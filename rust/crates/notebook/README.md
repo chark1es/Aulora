@@ -1,0 +1,75 @@
+# The shared notes of a workspace
+
+`aulora-notebook` keeps the notes of one account: the library with its folders and tags, open notes, what someone
+writes while others write too, the history, and the search. The desktop, iPhone and Android apps share it. It has
+no thread, clock, network, file or view. The rules for a single note are in
+[`aulora-client-notes`](../client-notes/README.md).
+
+**Owner:** the documents worker.
+
+| Part | What it does |
+| --- | --- |
+| [`Runner`](src/runner.rs) | The notebook together with `Accounts`. An app talks to this one |
+| [`Notebook`](src/notebook.rs) | Decides everything. One for each account, and all views share it |
+| [`Page`](src/page.rs) | One note: its text, what someone wrote, and whether that is saved |
+| [`History`](src/history.rs) | Earlier versions, compared with the one before or with the note now |
+| [`Search`](src/search.rs) | Hits from the server, and from titles and first lines until it answers |
+| [`Keeper`](src/keeper.rs) | What the device keeps, in the store's thread |
+| [`words`](src/words.rs) | What to say about all of this, as the web client does |
+
+## Use it
+
+An app has one `Runner` for each account, where its `Accounts` is, and one `Keeper` beside that account's store.
+Each call of `Runner` returns a `Step`. Do all of it before the next call:
+
+1. `dos` go where those of `Accounts` go.
+2. `jobs` go to `Keeper::run`, in the store's thread and in their order. What that returns goes to `Runner::back`.
+3. `says` is for the views, in order. `Say::Library` and `Say::Note` say what to draw again.
+4. `wake` says when to call `Runner::tick`. It replaces the last one, also with none.
+
+After every use of `Accounts`, pass all of `Accounts::told` on to `Runner::told`. Views read from `Runner::book`,
+and do something with `Runner::with`:
+
+```rust,ignore
+let ((), step) = runner.with(accounts, now, |book, now| ((), book.typed_body(&note, text, now)));
+let (act, step) = runner.with(accounts, now, |book, now| book.file(&note, Some(folder), now));
+```
+
+| A view that | reads | and calls |
+| --- | --- | --- |
+| shows the library | `state`, `age`, `is_whole`, `trouble`, `places`, `list`, `version` | `act` with any command but `UpdateNote`, `file`, `tag` |
+| shows a note | `page`: `title`, `body`, `note`, `version`, `is_gone`, `problem`; `is_behind` | `open`, `close`, `tick_box` |
+| lets someone write | `saving` with `words::saving`, `Page::conflict`, `may` | `begin_writing`, `typed_title`, `typed_body`, `save`, `end_writing`, `discard`, `keep_mine`, `take_theirs`, `as_new` |
+| shows the history | `Page::history` with `entries`, `compared`, `problem` | `look_back`, `compare`, `restore`, `look_away` |
+| searches | `search` with `hits` and `words::found` | `look_for`, `look_further` |
+
+- **`open` and `close`** are for each view that shows a note. The last `close` saves at once.
+- **A field takes the text over** when `Page::version` is another one than before. Typing doesn't change it, so a
+  caret stays where it is. The version also moves when somebody else's change came in.
+- **The buttons for Markdown** are `mark` in `aulora-client-notes`, and `parse` in `aulora-client-chat` reads a text
+  for display.
+- **Before the app goes out of sight**, call `pause`, and wait for `Say::Rested`.
+- **Ask first** before `discard`, `take_theirs`, `restore` and anything that deletes.
+
+## What it holds to
+
+- **Nothing that was typed is lost.** It is a draft on this device within about a second, until the server has it.
+  After a restart `unsaved` lists every note with one, open or not, and it is saved with the next connection. If the
+  device can't keep it, `Saving::Unkept` says so.
+- **One save at a time for each note.** If somebody was faster, their change to another part is taken in. If it was
+  the same part, nothing is sent until the person has decided.
+- **Everything but writing needs a connection**, and says so without one. A new note does too.
+- **Old content says how old it is.** `age` is `Now` only while the server has said that nothing is missing.
+- **When access ends, everything goes at once**, from the views and from the device. `Say::Rescue` hands back the
+  lines that this person wrote, once, and nothing of anyone else's.
+- **A deleted note keeps what someone was writing in it** until they copy it, make a new note of it, or discard it.
+
+## What the server doesn't have
+
+There are no favourites and no sharing of single notes in the API. Everyone who may see notes sees all of them:
+`words::READERS` says that.
+
+## Limits
+
+The device keeps the texts of the 100 notes that were read last, and what isn't saved up to 1 MiB for each note.
+Collections 24 to 28 of the store are the ones used here.

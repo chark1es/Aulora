@@ -1,0 +1,650 @@
+//! The library, and everything that comes from outside.
+
+use std::{cell::OnceCell, collections::BTreeMap};
+
+use aulora_api::{
+    Code, Failure, Id, Query,
+    access::{Me, Permission},
+    notes::{GetNote, Library, ListNotes, Note, NoteSummary, SearchNotes, Tag},
+};
+use aulora_api_client::{Link, News};
+use aulora_client_notes::{Branch, Shelves, Which};
+
+use crate::{
+    Back, Doing, Now, Out, Page, Question, Rescued, STREAM, Say, Search, Want,
+    acts::Acting,
+    keeper::{About, Came, Changed, Found, Work},
+    words,
+};
+
+const WORKSPACE: &str = "workspace";
+
+/// Before something that went wrong is tried again.
+pub(crate) const AGAIN_MS: u64 = 5000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Neither the device nor the server has said anything yet.
+    Loading,
+    Here,
+    /// This person may not see notes, or the workspace has none. Show nothing of them.
+    Hidden,
+}
+
+/// How old what is shown can be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Age {
+    /// It is what the server has.
+    Now,
+    /// It was, at this time of the server in Unix milliseconds. Say so.
+    Since(i64),
+    Unknown,
+}
+
+/// Everything beside the list, with numbers of notes. Archived ones count nowhere else.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Places {
+    pub all: usize,
+    pub unfiled: usize,
+    pub archived: usize,
+    /// Each before those inside it.
+    pub folders: Vec<Branch>,
+    /// By name.
+    pub tags: Vec<(Tag, usize)>,
+}
+
+/// What a question was about.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Asked {
+    List,
+    Note(Id),
+    /// Somebody was faster than this act. It goes on from what the note is now.
+    Revise(u64),
+    History(Id),
+    Revision(Id, i64),
+    Search(u64),
+}
+
+/// The notes of one account.
+#[derive(Debug)]
+pub struct Notebook {
+    pub(crate) me: Id,
+    pub(crate) rights: Option<Me>,
+    state: State,
+    /// The server closed the stream, whatever the rights say. It is tried again when they
+    /// change, or with the next connection.
+    barred: bool,
+    /// The device has said what it has.
+    opened: bool,
+    pub(crate) shelves: Option<Shelves>,
+    places: OnceCell<Places>,
+    version: u64,
+    /// The event before the first one after the last snapshot.
+    head: i64,
+    /// The last event that was used. Whoever else follows the stream can make it come again.
+    seen: i64,
+    pub(crate) online: bool,
+    /// The library is what the server has.
+    fresh: bool,
+    at: Option<i64>,
+    trouble: Option<String>,
+    /// When to ask for the rest of the list again.
+    rest_at: Option<u64>,
+    pub(crate) pages: BTreeMap<Id, Page>,
+    pub(crate) asks: BTreeMap<u64, Asked>,
+    pub(crate) acts: BTreeMap<u64, Acting>,
+    last: u64,
+    pub(crate) search: Search,
+    resting: bool,
+}
+
+impl Notebook {
+    /// The notes of the account that belongs to `me`.
+    pub fn new(me: Id) -> (Self, Out) {
+        let this = Self {
+            me,
+            rights: None,
+            state: State::Loading,
+            barred: false,
+            opened: false,
+            shelves: None,
+            places: OnceCell::new(),
+            version: 0,
+            head: 0,
+            seen: 0,
+            online: false,
+            fresh: false,
+            at: None,
+            trouble: None,
+            rest_at: None,
+            pages: BTreeMap::new(),
+            asks: BTreeMap::new(),
+            acts: BTreeMap::new(),
+            last: 0,
+            search: Search::default(),
+            resting: false,
+        };
+        let mut out = Out::default();
+        out.keep(Work::Open);
+        (this, out)
+    }
+
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    pub fn is_online(&self) -> bool {
+        self.online
+    }
+
+    pub fn age(&self) -> Age {
+        if self.online && self.fresh {
+            return Age::Now;
+        }
+        self.at.map_or(Age::Unknown, Age::Since)
+    }
+
+    /// Why the library can't be loaded now, as the server says it.
+    pub fn trouble(&self) -> Option<&str> {
+        self.trouble.as_deref()
+    }
+
+    /// Whether every note is in the lists. Until then say that older ones are still coming.
+    pub fn is_whole(&self) -> bool {
+        let shelves = self.shelves.as_ref();
+        shelves.is_some_and(|shelves| shelves.next().is_none())
+    }
+
+    /// Goes up when the library changes, so that a view can keep what it made of it.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Nothing before the library is here.
+    pub fn shelves(&self) -> Option<&Shelves> {
+        self.shelves.as_ref()
+    }
+
+    pub fn summary(&self, note: &Id) -> Option<&NoteSummary> {
+        self.shelves.as_ref()?.note(note)
+    }
+
+    /// Last changed first.
+    pub fn list(&self, which: &Which) -> Vec<&NoteSummary> {
+        let shelves = self.shelves.as_ref();
+        shelves.map_or_else(Vec::new, |shelves| shelves.notes(which))
+    }
+
+    /// Made once for each [`Notebook::version`].
+    pub fn places(&self) -> &Places {
+        self.places.get_or_init(|| {
+            let Some(shelves) = &self.shelves else {
+                return Places::default();
+            };
+            let notes = shelves.notes(&Which::All);
+            let mut counts: BTreeMap<&Id, usize> = BTreeMap::new();
+            for tag in notes.iter().flat_map(|note| &note.tags) {
+                *counts.entry(tag).or_default() += 1;
+            }
+            let count = |tag: &Tag| counts.get(&tag.id).copied().unwrap_or(0);
+            let tags = shelves.tags().into_iter();
+            Places {
+                all: notes.len(),
+                unfiled: shelves.count(&Which::Unfiled),
+                archived: shelves.count(&Which::Archived),
+                folders: shelves.tree(),
+                tags: tags.map(|tag| (tag.clone(), count(tag))).collect(),
+            }
+        })
+    }
+
+    pub(crate) fn number(&mut self) -> u64 {
+        self.last += 1;
+        self.last
+    }
+
+    pub(crate) fn ask(&mut self, asked: Asked, question: impl Into<Question>, out: &mut Out) {
+        let ask = self.number();
+        self.asks.insert(ask, asked);
+        let question = question.into();
+        out.wants.push(Want::Ask { ask, question });
+    }
+
+    fn changed(&mut self, out: &mut Out) {
+        self.version += 1;
+        self.places = OnceCell::new();
+        self.search.refresh(self.shelves.as_ref());
+        out.say(Say::Library);
+    }
+
+    /// What this person may do, as the account knows it, and whether the workspace has notes.
+    /// Call it after everything that the connection says. Nothing means that it isn't known,
+    /// and then nothing changes.
+    pub fn allow(&mut self, me: Option<&Me>, addon: Option<bool>, now: Now) -> Out {
+        let mut out = Out::default();
+        let Some(me) = me else {
+            return self.finish(out, now);
+        };
+        let sees = me.permissions.has(Permission::ViewNotes) && addon != Some(false);
+        if self.rights.as_ref() != Some(me) {
+            self.rights = Some(me.clone());
+            self.barred = false;
+            out.say(Say::Library);
+            self.about(&mut out);
+            for note in self.pages.keys() {
+                out.say(Say::Note(note.clone()));
+            }
+        }
+        if !sees {
+            self.lose(&mut out);
+        } else if self.state == State::Hidden && !self.barred {
+            self.state = State::Loading;
+            out.say(Say::Library);
+            if self.opened {
+                out.wants.push(Want::Follow(None));
+            }
+        }
+        self.go_all(now, &mut out);
+        self.finish(out, now)
+    }
+
+    /// Everything that the connection says, also about other streams.
+    pub fn hear(&mut self, news: &News, now: Now) -> Out {
+        let mut out = Out::default();
+        match news {
+            News::Link(Link::Online) | News::Welcome { .. } => {
+                if !self.online {
+                    self.online = true;
+                    self.barred = false;
+                    self.search.online(now.ticks);
+                    self.met(&mut out);
+                }
+            }
+            News::Link(_) => {
+                if self.online && self.fresh {
+                    self.at = Some(now.server);
+                    self.about(&mut out);
+                }
+                (self.online, self.fresh) = (false, false);
+                self.met(&mut out);
+            }
+            News::Snapshot { stream, head, data } if stream == STREAM => {
+                match serde_json::from_value(data.clone()) {
+                    Ok(library) => self.snapshot(*head, library, now, &mut out),
+                    Err(_) => self.unreadable(&mut out),
+                }
+            }
+            News::Event {
+                stream,
+                seq,
+                kind,
+                data,
+            } if stream == STREAM => {
+                self.event(*seq, kind, data.as_ref(), &mut out);
+            }
+            News::Ready { stream } if stream == STREAM && self.shelves.is_some() => {
+                self.fresh = true;
+                self.trouble = None;
+                self.at = Some(now.server);
+                self.about(&mut out);
+                out.say(Say::Library);
+            }
+            News::Delayed { stream, error } if stream == STREAM => {
+                self.fresh = false;
+                self.trouble = Some(error.message.clone());
+                out.say(Say::Library);
+            }
+            News::Closed { stream, .. } if stream == STREAM || stream == WORKSPACE => {
+                if self.state != State::Hidden {
+                    // The rights are gone with the workspace, and come with it again.
+                    self.barred = stream == STREAM;
+                    self.lose(&mut out);
+                }
+            }
+            _ => {}
+        }
+        self.go_all(now, &mut out);
+        self.finish(out, now)
+    }
+
+    /// The connection came or went.
+    fn met(&mut self, out: &mut Out) {
+        out.say(Say::Library);
+        out.say(Say::Found);
+        for (note, page) in &mut self.pages {
+            page.load_at = None;
+            if let Some(history) = &mut page.history {
+                history.again();
+            }
+            out.say(Say::Note(note.clone()));
+        }
+    }
+
+    fn unreadable(&mut self, out: &mut Out) {
+        self.trouble = Some(words::TOO_NEW.into());
+        out.say(Say::Library);
+    }
+
+    fn snapshot(&mut self, head: i64, library: Library, now: Now, out: &mut Out) {
+        (self.head, self.seen) = (head, head);
+        self.state = State::Here;
+        self.at = Some(now.server);
+        // What an earlier snapshot still asked for has other places in the list.
+        self.asks.retain(|_, asked| *asked != Asked::List);
+        self.rest_at = None;
+        out.keep(Work::Snapshot {
+            head,
+            library: Box::new(library.clone()),
+            about: Box::new(self.standing(library.next.is_none())),
+        });
+        self.shelves = Some(Shelves::new(library));
+        self.sort_out();
+        self.changed(out);
+        self.more_notes(out);
+    }
+
+    /// Finds the open notes that were deleted meanwhile.
+    fn sort_out(&mut self) {
+        let Some(shelves) = &self.shelves else { return };
+        let whole = shelves.next().is_none();
+        for (note, page) in &mut self.pages {
+            if shelves.note(note).is_some() {
+                page.gone = false;
+            } else if whole {
+                page.gone = true;
+            }
+        }
+    }
+
+    fn more_notes(&mut self, out: &mut Out) {
+        let shelves = self.shelves.as_ref();
+        if let Some(before) = shelves.and_then(Shelves::next).cloned() {
+            let before = Some(before);
+            self.ask(Asked::List, ListNotes { before }, out);
+        }
+    }
+
+    fn event(&mut self, seq: i64, kind: &str, data: Option<&serde_json::Value>, out: &mut Out) {
+        if seq <= self.seen {
+            return;
+        }
+        self.seen = seq;
+        let read = |data: serde_json::Value| {
+            Some(match kind {
+                "folder" => Changed::Folder(serde_json::from_value(data).ok()?),
+                "tag" => Changed::Tag(serde_json::from_value(data).ok()?),
+                "note" => Changed::Note(serde_json::from_value(data).ok()?),
+                _ => return None,
+            })
+        };
+        let change = data.cloned().and_then(read);
+        if let (Some(change), Some(shelves)) = (&change, &mut self.shelves) {
+            match change {
+                Changed::Folder(change) => shelves.folder_changed(change.clone()),
+                Changed::Tag(change) => shelves.tag_changed(change.clone()),
+                Changed::Note(change) => {
+                    shelves.note_changed(change.clone());
+                    if let Some(page) = self.pages.get_mut(&change.id) {
+                        page.gone = change.note.is_none();
+                        out.say(Say::Note(change.id.clone()));
+                    }
+                }
+            }
+            self.changed(out);
+        }
+        let change = change.map(Box::new);
+        out.keep(Work::Event { seq, change });
+    }
+
+    /// The answer to [`Want::Ask`] with this number.
+    pub fn answered(&mut self, ask: u64, answer: Result<String, Failure>, now: Now) -> Out {
+        let mut out = Out::default();
+        // Access has ended since, or something newer was asked.
+        let Some(asked) = self.asks.remove(&ask) else {
+            return self.finish(out, now);
+        };
+        match asked {
+            Asked::List => match read::<ListNotes>(answer) {
+                Ok(page) => {
+                    if let Some(shelves) = &mut self.shelves {
+                        shelves.add(page.clone());
+                    }
+                    let head = self.head;
+                    let page = Box::new(page);
+                    out.keep(Work::Rest { head, page });
+                    self.sort_out();
+                    self.changed(&mut out);
+                    if self.is_whole() {
+                        self.about(&mut out);
+                    }
+                    self.more_notes(&mut out);
+                }
+                Err(error) => self.rest_at = Some(now.ticks + pause(&error)),
+            },
+            Asked::Note(note) => self.arrived(&note, read::<GetNote>(answer), now, &mut out),
+            Asked::Revise(act) => self.revised(act, read::<GetNote>(answer), now, &mut out),
+            Asked::History(note) => self.listed(&note, answer, &mut out),
+            Asked::Revision(note, number) => self.looked_up(&note, number, answer, &mut out),
+            Asked::Search(round) => {
+                let more = self.search.answered(round, read::<SearchNotes>(answer));
+                if more {
+                    out.say(Say::Found);
+                }
+            }
+        }
+        self.go_all(now, &mut out);
+        self.finish(out, now)
+    }
+
+    /// What came of the jobs, in their order.
+    pub fn back(&mut self, backs: Vec<Back>, now: Now) -> Out {
+        let mut out = Out::default();
+        for back in backs {
+            match back.0 {
+                Came::Opened(found) => self.found(*found, now, &mut out),
+                Came::Read(note, kept) => self.recalled(&note, kept.map(|kept| *kept), &mut out),
+                Came::Drafted { note, mark, kept } => self.drafted(&note, mark, kept, &mut out),
+            }
+        }
+        self.go_all(now, &mut out);
+        self.finish(out, now)
+    }
+
+    /// An earlier start left this.
+    fn found(&mut self, found: Found, now: Now, out: &mut Out) {
+        self.opened = true;
+        for (note, editing) in found.unsaved {
+            // Someone can have written in it already, in this instant.
+            let page = self.pages.entry(note.clone()).or_default();
+            if !page.is_unsaved() {
+                *page = Page {
+                    views: page.views,
+                    note: page.note.take(),
+                    loading: page.loading,
+                    editing: Some(editing),
+                    // It goes to the server with the next connection.
+                    finishing: page.views == 0,
+                    save_at: Some(now.ticks),
+                    kept: Some(true),
+                    version: page.version + 1,
+                    ..Page::default()
+                };
+                page.weigh();
+            }
+            out.say(Say::Note(note));
+        }
+        if self.state == State::Hidden {
+            // It was lost before anyone knew what is here.
+            self.state = State::Loading;
+            self.lose(out);
+            return;
+        }
+        let mut from = None;
+        if let Some((cursor, about, library)) = found.library
+            && self.shelves.is_none()
+        {
+            from = about.whole.then_some(cursor);
+            self.seen = cursor;
+            self.at = Some(about.at);
+            if self.rights.is_none() {
+                self.rights = about.me;
+            }
+            self.shelves = Some(Shelves::new(library));
+            self.state = State::Here;
+            self.sort_out();
+            self.changed(out);
+        }
+        out.wants.push(Want::Follow(from));
+    }
+
+    /// Access has ended. Nothing of it stays, but the person's own words are theirs.
+    fn lose(&mut self, out: &mut Out) {
+        if self.state == State::Hidden {
+            return;
+        }
+        self.state = State::Hidden;
+        self.shelves = None;
+        (self.fresh, self.at, self.trouble) = (false, None, None);
+        self.rest_at = None;
+        self.asks.clear();
+        self.acts.clear();
+        self.search = Search::default();
+        self.changed(out);
+        out.say(Say::Found);
+        if !self.opened {
+            // What isn't saved comes with [`Came::Opened`], and has to be offered first.
+            return;
+        }
+        let pages = std::mem::take(&mut self.pages);
+        let words = pages.into_iter().filter_map(|(note, page)| {
+            out.say(Say::Note(note.clone()));
+            let text = page.own_words();
+            (!text.is_empty()).then_some(Rescued { note, text })
+        });
+        let words: Vec<Rescued> = words.collect();
+        if !words.is_empty() {
+            out.say(Say::Rescue(words));
+        }
+        out.wants.push(Want::Unfollow);
+        out.keep(Work::Purge);
+    }
+
+    fn standing(&self, whole: bool) -> About {
+        About {
+            at: self.at.unwrap_or_default(),
+            whole,
+            me: self.rights.clone(),
+        }
+    }
+
+    /// Lets the device know how things are, once there is something to say it about.
+    fn about(&self, out: &mut Out) {
+        if self.shelves.is_some() {
+            out.keep(Work::About(Box::new(self.standing(self.is_whole()))));
+        }
+    }
+
+    /// The app goes out of sight, or ends. Everything that isn't saved is written down, and
+    /// leaves if it can. [`Say::Rested`] says when the device has it.
+    pub fn pause(&mut self, now: Now) -> Out {
+        let mut out = Out::default();
+        if self.online && self.fresh {
+            self.at = Some(now.server);
+            self.about(&mut out);
+        }
+        for page in self.pages.values_mut().filter(|page| page.is_unsaved()) {
+            if page.kept != Some(true) || page.write_at.is_some() {
+                page.write_at = Some(now.ticks);
+            }
+            if page.save_at.is_some() {
+                page.save_at = Some(now.ticks);
+            }
+        }
+        self.resting = true;
+        self.go_all(now, &mut out);
+        self.finish(out, now)
+    }
+
+    /// Call it when [`Out::wake`] says so.
+    pub fn tick(&mut self, now: Now) -> Out {
+        let mut out = Out::default();
+        if self.online && self.rest_at.is_some_and(|at| at <= now.ticks) {
+            self.rest_at = None;
+            self.more_notes(&mut out);
+        }
+        self.go_all(now, &mut out);
+        self.finish(out, now)
+    }
+
+    /// Everything that each call ends with.
+    pub(crate) fn finish(&mut self, mut out: Out, now: Now) -> Out {
+        if self.online
+            && let Some((round, question)) = self.search.leaves(now.ticks)
+        {
+            self.ask(Asked::Search(round), question, &mut out);
+            out.say(Say::Found);
+        }
+        let known = |page: &Page| page.write_at.is_none() && page.kept.is_some();
+        if self.resting
+            && self
+                .pages
+                .values()
+                .all(|page| !page.is_unsaved() || known(page))
+        {
+            self.resting = false;
+            out.say(Say::Rested);
+        }
+        let online = self.online;
+        // Without the rights it would be due for ever.
+        let edits = self.may(Doing::Edit, now).is_ok();
+        let due = self.pages.values().flat_map(|page| {
+            let saves = page.save_at.filter(|_| edits && page.is_ready());
+            let server = [page.load_at, saves];
+            let server = server.into_iter().filter(move |_| online);
+            server.chain([page.write_at]).flatten()
+        });
+        let own = [self.rest_at, self.search.due()].into_iter().flatten();
+        let own = own.filter(|_| online);
+        let ends = self.timeout_ends(now);
+        let next = due.chain(own).chain(ends).min();
+        out.wake = next.map(|at| at.saturating_sub(now.ticks));
+        out
+    }
+
+    /// Unsaved text can leave once a timeout is over.
+    fn timeout_ends(&self, now: Now) -> Option<u64> {
+        let until = self.rights.as_ref()?.timeout_until?;
+        let left = u64::try_from(until - now.server)
+            .ok()
+            .filter(|left| *left > 0)?;
+        let waits = self.pages.values().any(Page::is_unsaved);
+        waits.then_some(now.ticks + left)
+    }
+
+    fn recalled(&mut self, note: &Id, kept: Option<Note>, out: &mut Out) {
+        let Some(page) = self.pages.get_mut(note) else {
+            return;
+        };
+        if let Some(kept) = kept
+            && page.note.is_none()
+        {
+            page.note = Some(kept);
+            page.version += 1;
+            page.weigh();
+        }
+        out.say(Say::Note(note.clone()));
+    }
+}
+
+/// How long to wait after this.
+pub(crate) fn pause(error: &Failure) -> u64 {
+    error.retry_after_ms.unwrap_or(AGAIN_MS).max(1000)
+}
+
+pub(crate) fn read<Q: Query>(answer: Result<String, Failure>) -> Result<Q::Output, Failure> {
+    serde_json::from_str(&answer?).map_err(|_| Failure {
+        code: Code::Invalid,
+        message: words::TOO_NEW.into(),
+        retry_after_ms: None,
+    })
+}
