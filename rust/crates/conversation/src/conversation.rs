@@ -546,7 +546,12 @@ impl Conversation {
         let (new, changes) = self.main.receive(&message, &self.me);
         self.rows(&Place::Channel, changes, out);
         for (root, thread) in &mut self.threads {
-            let (_, changes) = thread.line.receive(&message, &self.me);
+            let (is_next, changes) = thread.line.receive(&message, &self.me);
+            // Whoever replies, or is named in a reply, follows it from then on. The server does
+            // that by itself, also if they had left it.
+            if is_next && (message.author == self.me || message.mentions_me) {
+                thread.following = true;
+            }
             let place = Place::Thread(root.clone());
             out.rows
                 .extend(changes.into_iter().map(|one| (place.clone(), one)));

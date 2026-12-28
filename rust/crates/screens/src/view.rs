@@ -142,6 +142,8 @@ pub enum Action {
     Jump(Room, Jump),
     /// Saves a file of a message on the phone, by its account.
     SaveFile(u64, Id),
+    /// Opens the file of a message that was just saved in another app.
+    OpenSaved(u64, Id),
     /// The pinned messages of a channel, and more of them.
     OpenPins(u64, Id),
     MorePins(u64, Id),
@@ -150,6 +152,9 @@ pub enum Action {
     MoreThreads(u64),
     /// One of those: its channel, and then its first message.
     OpenThread(u64, Id, Id),
+    /// Puts the thread that this room shows into the list of those that someone follows, or
+    /// takes it out.
+    Follow(Room, bool),
     /// Something in a call, or to come into one, by its account.
     Call(u64, Act),
     /// The screen of the call that someone is in.
