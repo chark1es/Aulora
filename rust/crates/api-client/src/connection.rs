@@ -153,6 +153,8 @@ pub struct Connection {
     relayed: BTreeMap<Id, u32>,
     /// The server's time less ours.
     ahead: Option<i64>,
+    /// Nobody is at this device now.
+    away: bool,
     /// It can't see why the server refused a socket.
     page: bool,
     /// 0 to 1, for jitter.
@@ -177,6 +179,7 @@ impl Connection {
             pending: vec![],
             relayed: BTreeMap::new(),
             ahead: None,
+            away: false,
             page: true,
             random,
         }
@@ -494,6 +497,22 @@ impl Connection {
         out
     }
 
+    /// Whether someone is at this device: it was touched in the last five
+    /// minutes, and a window is shown. Call it whenever you know, because only
+    /// a change is sent. It decides about presence and about whether the
+    /// person's phone rings.
+    pub fn activity(&mut self, active: bool) -> Effects {
+        if self.away != active {
+            return vec![];
+        }
+        self.away = !active;
+        if self.link == Link::Online {
+            vec![Effect::Send(Client::Activity { active })]
+        } else {
+            vec![]
+        }
+    }
+
     /// Typing and the like. Dropped while offline, because it would be stale.
     pub fn signal(&mut self, stream: &str, kind: &str, data: Value) -> Effects {
         if self.link != Link::Online || !self.streams.contains_key(stream) {
@@ -625,6 +644,10 @@ impl Connection {
                 self.asked = None;
                 self.become_link(Link::Online, &mut out);
                 out.push(Effect::Tell(News::Welcome { epoch, user }));
+                // The server takes a new connection for an active one.
+                if self.away {
+                    out.push(Effect::Send(Client::Activity { active: false }));
+                }
                 self.streams
                     .retain(|_, stream| stream.leave.is_none_or(|at| at > now));
                 for (name, stream) in &mut self.streams {
@@ -1377,6 +1400,25 @@ mod tests {
         assert!(told(&out).contains(&News::Link(Link::SignedOut)));
         c.signed_in(2);
         assert!(sent(&c.received(welcome(9), 3)).is_empty());
+    }
+
+    #[test]
+    fn a_change_of_activity_is_sent_once_and_after_each_connection() {
+        let mut c = online();
+        assert!(c.activity(true).is_empty());
+        let away = Client::Activity { active: false };
+        assert_eq!(sent(&c.activity(false)), [away.clone()]);
+        assert!(c.activity(false).is_empty());
+        c.closed(1);
+        c.nudge(2);
+        assert_eq!(sent(&c.received(welcome(2000), 3)), [away]);
+        let back = Client::Activity { active: true };
+        assert_eq!(sent(&c.activity(true)), [back]);
+        c.closed(4);
+        // While offline, only the state on the next connection counts.
+        assert!(c.activity(false).is_empty() && c.activity(true).is_empty());
+        c.nudge(5);
+        assert!(sent(&c.received(welcome(3000), 6)).is_empty());
     }
 
     #[test]

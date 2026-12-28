@@ -84,6 +84,7 @@ Each `Connection` stands alone. A client with several servers or accounts keeps 
 | Another request finds that the session is over | `probed(Some(false), now)` |
 | The network went away | `offline` |
 | The network came back, or the device woke up | `nudge` |
+| Someone touched the device, or nobody has for five minutes | `activity` |
 | The last window was hidden | `background`, with the streams that go on, such as `user:<id>` |
 | A window is shown again | `foreground` |
 
