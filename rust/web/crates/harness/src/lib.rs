@@ -5,7 +5,7 @@ use aulora_api::{Command, Id};
 use aulora_storage::{
     Account, Change, Collection, DraftSave, Edge, Record, Saved, SearchText, Store, Submission,
 };
-use aulora_web_client::{Http, Live, Subscription, Update, check};
+use aulora_web_client::{Http, Live, StreamUpdate, Subscription, check};
 use aulora_web_storage::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -266,18 +266,18 @@ pub fn follow() {
     let subscription = live().subscribe(STREAM, move |update| {
         let mut followed = followed.borrow_mut();
         let kind = match update {
-            Update::Snapshot { data, .. } => {
+            StreamUpdate::Snapshot { data, .. } => {
                 let messages = data["messages"].as_array().cloned().unwrap_or_default();
                 followed.messages = messages.iter().map(seq).collect();
                 "snapshot"
             }
-            Update::Event { data, .. } => {
+            StreamUpdate::Event { data, .. } => {
                 followed.messages.extend(data.as_ref().map(seq));
                 "event"
             }
-            Update::Ready => "ready",
-            Update::Signal { .. } => "signal",
-            Update::Closed(_) => "closed",
+            StreamUpdate::Ready => "ready",
+            StreamUpdate::Signal { .. } => "signal",
+            StreamUpdate::Closed(_) => "closed",
         };
         followed.updates.push(kind);
     });

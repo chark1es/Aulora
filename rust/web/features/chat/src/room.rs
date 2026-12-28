@@ -10,7 +10,7 @@ use aulora_api::{
     },
 };
 use aulora_client_chat::{Rights, Typists};
-use aulora_web_client::{Subscription, Update};
+use aulora_web_client::{StreamUpdate, Subscription};
 use aulora_web_shell::{Route, Shell};
 use aulora_web_workspace::{chat_stream, workspace};
 use leptos::{prelude::*, task::spawn_local};
@@ -154,14 +154,14 @@ impl Room {
         });
     }
 
-    fn hear(&self, update: &Update) {
+    fn hear(&self, update: &StreamUpdate) {
         // A listener can be called once more after its view is gone.
         if !self.main.alive() {
             return;
         }
         let stream = self.id.with_value(chat_stream);
         match update {
-            Update::Snapshot { head, data } => {
+            StreamUpdate::Snapshot { head, data } => {
                 let Ok(found) = ChannelSnapshot::deserialize(data) else {
                     return;
                 };
@@ -174,7 +174,7 @@ impl Room {
                 }
                 self.main.show(found.window);
             }
-            Update::Event {
+            StreamUpdate::Event {
                 seq, kind, data, ..
             } => {
                 let message = data
@@ -188,14 +188,14 @@ impl Room {
                     self.receive(&message);
                 }
             }
-            Update::Signal { kind, data } if kind == "typing" => {
+            StreamUpdate::Signal { kind, data } if kind == "typing" => {
                 if let Ok(typist) = Typist::deserialize(data) {
                     let now = self.shell.live().server_time();
                     self.typists.update(|t| t.received(typist, now));
                     self.watch_typists();
                 }
             }
-            Update::Closed(_) => {
+            StreamUpdate::Closed(_) => {
                 self.closed.set(true);
                 self.thread.set(None);
                 self.main.show(Window {

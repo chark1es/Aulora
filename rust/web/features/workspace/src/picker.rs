@@ -160,13 +160,13 @@ pub fn NewConversation(open: RwSignal<bool>) -> impl IntoView {
     view! {
         <Dialog open title="New conversation">
             <PeoplePicker chosen />
-            <Show when=move || count() + 1 > MAX_GROUP>
+            <Show when=move || { count() + 1 > MAX_GROUP }>
                 <p class="problem">{format!("A group has at most {MAX_GROUP} people.")}</p>
             </Show>
             <button
                 class="button primary"
                 type="button"
-                disabled=move || count() == 0 || count() + 1 > MAX_GROUP
+                disabled=move || { count() == 0 || count() + 1 > MAX_GROUP }
                 on:click=start
             >
                 "Start"

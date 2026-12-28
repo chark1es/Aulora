@@ -166,7 +166,7 @@ pub fn new_id() -> Id {
 
 /// What a stream's subscriber gets, in order.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Update {
+pub enum StreamUpdate {
     /// Replaces everything held, up to and with event `head`.
     Snapshot {
         head: i64,
@@ -187,7 +187,7 @@ pub enum Update {
     Closed(Failure),
 }
 
-type Listener = Rc<dyn Fn(&Update)>;
+type Listener = Rc<dyn Fn(&StreamUpdate)>;
 type Watcher = Rc<dyn Fn(&News)>;
 type Answer = oneshot::Sender<Result<Value, Failure>>;
 
@@ -348,7 +348,11 @@ impl Live {
 
     /// Follows a stream from its state now. Views of the same stream share one
     /// subscription.
-    pub fn subscribe(&self, stream: &str, listener: impl Fn(&Update) + 'static) -> Subscription {
+    pub fn subscribe(
+        &self,
+        stream: &str,
+        listener: impl Fn(&StreamUpdate) + 'static,
+    ) -> Subscription {
         self.subscribe_from(stream, None, listener)
     }
 
@@ -358,7 +362,7 @@ impl Live {
         &self,
         stream: &str,
         from: Option<i64>,
-        listener: impl Fn(&Update) + 'static,
+        listener: impl Fn(&StreamUpdate) + 'static,
     ) -> Subscription {
         let id = self.0.next.get();
         self.0.next.set(id + 1);
@@ -529,7 +533,7 @@ impl Live {
             News::Failed { op, error } => self.answer(op, Err(error.clone())),
             News::Snapshot { stream, head, data } => {
                 let (head, data) = (*head, data.clone());
-                self.update(stream, &Update::Snapshot { head, data });
+                self.update(stream, &StreamUpdate::Snapshot { head, data });
             }
             News::Event {
                 stream,
@@ -538,15 +542,15 @@ impl Live {
                 data,
             } => {
                 let (seq, kind, data) = (*seq, kind.clone(), data.clone());
-                self.update(stream, &Update::Event { seq, kind, data });
+                self.update(stream, &StreamUpdate::Event { seq, kind, data });
             }
-            News::Ready { stream } => self.update(stream, &Update::Ready),
+            News::Ready { stream } => self.update(stream, &StreamUpdate::Ready),
             News::Signal { stream, kind, data } => {
                 let (kind, data) = (kind.clone(), data.clone());
-                self.update(stream, &Update::Signal { kind, data });
+                self.update(stream, &StreamUpdate::Signal { kind, data });
             }
             News::Closed { stream, error } => {
-                self.update(stream, &Update::Closed(error.clone()));
+                self.update(stream, &StreamUpdate::Closed(error.clone()));
             }
             // An operation from the outbox, which watches for its answers.
             News::Absent { .. } => {}
@@ -566,7 +570,7 @@ impl Live {
         }
     }
 
-    fn update(&self, stream: &str, update: &Update) {
+    fn update(&self, stream: &str, update: &StreamUpdate) {
         let listeners = self.0.listeners.borrow().get(stream).cloned();
         for (_, listener) in listeners.unwrap_or_default() {
             listener(update);

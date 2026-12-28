@@ -5,7 +5,7 @@ use aulora_api::{
     chat::{MAX_CHANNELS, ReadMark, Unread, UnreadCounts},
 };
 use aulora_client_chat::unread::{Total, total};
-use aulora_web_client::{Link, Subscription, Update};
+use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_workspace::{Workspace, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use serde::Deserialize;
@@ -170,8 +170,8 @@ impl Counts {
         let live = self.workspace.shell().live();
         let subscription = live.subscribe_from(&stream, Some(from.cursor), move |update| {
             let data = match update {
-                Update::Snapshot { data, .. } => data,
-                Update::Event {
+                StreamUpdate::Snapshot { data, .. } => data,
+                StreamUpdate::Event {
                     data: Some(data), ..
                 } => data,
                 _ => return,

@@ -10,7 +10,7 @@ use aulora_api::{
     },
     people::{MAX_LOOKUP, PeopleById, Person, Presence},
 };
-use aulora_web_client::{Link, Subscription, Update};
+use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_identity::account;
 use aulora_web_shell::Shell;
 use leptos::{prelude::*, task::spawn_local};
@@ -332,9 +332,9 @@ impl Workspace {
         self.profiles.set_value(Some(subscription));
     }
 
-    fn personal(&self, update: &Update) {
+    fn personal(&self, update: &StreamUpdate) {
         match update {
-            Update::Snapshot { data, .. } => {
+            StreamUpdate::Snapshot { data, .. } => {
                 let Some(found) = read::<UserSnapshot>(data) else {
                     return;
                 };
@@ -352,7 +352,7 @@ impl Workspace {
                     self.outside();
                 }
             }
-            Update::Event {
+            StreamUpdate::Event {
                 kind,
                 data: Some(data),
                 ..
@@ -387,9 +387,9 @@ impl Workspace {
         }
     }
 
-    fn shared(&self, update: &Update) {
+    fn shared(&self, update: &StreamUpdate) {
         match update {
-            Update::Snapshot { data, .. } => {
+            StreamUpdate::Snapshot { data, .. } => {
                 let Some(found) = read::<WorkspaceSnapshot>(data) else {
                     return;
                 };
@@ -401,7 +401,7 @@ impl Workspace {
                 self.members.set(BTreeMap::new());
                 self.ask_everyone_again();
             }
-            Update::Event {
+            StreamUpdate::Event {
                 kind,
                 data: Some(data),
                 ..
@@ -437,18 +437,20 @@ impl Workspace {
                 _ => {}
             },
             // Not a member any more. `user:<id>` says so too.
-            Update::Closed(failure) if matches!(failure.code, Code::Denied | Code::NotFound) => {
+            StreamUpdate::Closed(failure)
+                if matches!(failure.code, Code::Denied | Code::NotFound) =>
+            {
                 self.outside();
             }
             _ => {}
         }
     }
 
-    fn profiles(&self, update: &Update) {
+    fn profiles(&self, update: &StreamUpdate) {
         match update {
             // What changed before it is unknown, so ask for everyone again.
-            Update::Snapshot { .. } => self.ask_everyone_again(),
-            Update::Event {
+            StreamUpdate::Snapshot { .. } => self.ask_everyone_again(),
+            StreamUpdate::Event {
                 kind,
                 data: Some(data),
                 ..
@@ -549,8 +551,8 @@ impl Workspace {
             return;
         }
         let (workspace, round) = (*self, self.round.get_value());
+        let mut channels = access.channels;
         spawn_local(async move {
-            let mut channels = access.channels;
             loop {
                 let after = channels.last().map(|c| c.id.clone());
                 let Some(page) = workspace.patiently(round, &Channels { after }).await else {

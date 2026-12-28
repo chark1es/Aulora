@@ -8,7 +8,7 @@ use aulora_api::{
     chat::{Archive, ChannelSnapshot, MAX_MESSAGES, Message, MessagesById},
 };
 use aulora_storage::ArchivePage;
-use aulora_web_client::{Link, Update};
+use aulora_web_client::{Link, StreamUpdate};
 use aulora_web_shell::{Route, Shell};
 use aulora_web_ui::{Dialog, TextField};
 use aulora_web_workspace::{Workspace, chat_stream, pause, workspace};
@@ -129,12 +129,12 @@ impl Index {
         let name = stream.clone();
         let cursor = shelf::cursor(&local, &stream);
         let subscription = live.subscribe_from(&stream, cursor, move |update| match update {
-            Update::Snapshot { head, data } => {
+            StreamUpdate::Snapshot { head, data } => {
                 if let Ok(found) = ChannelSnapshot::deserialize(data) {
                     shelf::snapshot(&local, &name, *head, &found);
                 }
             }
-            Update::Event {
+            StreamUpdate::Event {
                 seq, kind, data, ..
             } => {
                 let message = data
@@ -143,8 +143,8 @@ impl Index {
                     .and_then(|data| Message::deserialize(data).ok());
                 shelf::event(&local, &name, *seq, message.as_ref());
             }
-            Update::Ready | Update::Closed(_) => ready.set(true),
-            Update::Signal { .. } => {}
+            StreamUpdate::Ready | StreamUpdate::Closed(_) => ready.set(true),
+            StreamUpdate::Signal { .. } => {}
         });
         for _ in 0..PATIENCE {
             if done.get() {

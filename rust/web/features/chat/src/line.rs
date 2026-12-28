@@ -5,7 +5,8 @@ use aulora_api::{
     Failure, Id,
     chat::{Anchor, GetThread, History, Message, ThreadView, Window},
 };
-use aulora_client_chat::{Track, track::together};
+// Under another name, because Leptos has a trait `Track`.
+use aulora_client_chat::{Track as Messages, track::together};
 use aulora_web_shell::Shell;
 use aulora_web_ui::Rows;
 use leptos::{prelude::*, task::spawn_local};
@@ -15,7 +16,7 @@ use std::collections::HashMap;
 const ESTIMATE: f64 = 64.;
 
 struct Inner {
-    track: Track,
+    track: Messages,
     /// The number of the first message's row.
     first: i64,
     /// The messages that are in the page now, by row.
@@ -63,7 +64,7 @@ impl Line {
             channel: StoredValue::new(channel),
             thread: StoredValue::new(thread),
             inner: StoredValue::new_local(Inner {
-                track: Track::default(),
+                track: Messages::default(),
                 first: 0,
                 drawn: HashMap::new(),
                 loading: false,
@@ -127,7 +128,7 @@ impl Line {
         let mut pending = None;
         self.inner.update_value(|i| {
             pending = i.pending.take();
-            i.track = Track::new(thread, window);
+            i.track = Messages::new(thread, window);
             i.first = first;
             i.drawn.clear();
             i.loading = false;
