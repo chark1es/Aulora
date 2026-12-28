@@ -952,6 +952,16 @@ pub fn cannot_play() {
     }
 }
 
+/// iOS has none for this kind of file, however much of it is here.
+pub fn no_player() {
+    if let Some(app) = running() {
+        app.run(|client, _| {
+            client.no_player();
+            vec![]
+        });
+    }
+}
+
 /// The call that someone is in.
 pub fn call() -> Option<Call> {
     running()?.client.borrow().call()

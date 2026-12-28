@@ -705,6 +705,18 @@ fn what_can_not_be_played_says_why_and_can_be_saved() {
 }
 
 #[test]
+fn a_film_that_the_system_has_no_player_for_stops_loading() {
+    let mut phone = at_a_film();
+    let load = phone.play("a1");
+    phone.arrives(load, Some(0));
+    phone.client.no_player();
+    assert!(phone.client.track().is_none());
+    assert!(status(&mut phone.client).contains("nothing that plays"));
+    let account = phone.account;
+    assert_eq!(phone.client.chores(), [Chore::Drop { account, load }]);
+}
+
+#[test]
 fn a_player_gets_a_film_once_more_when_all_of_it_is_here() {
     let mut phone = at_a_film();
     let load = phone.play("a1");

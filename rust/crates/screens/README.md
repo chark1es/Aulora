@@ -244,7 +244,8 @@ player gets it, by [`aulora-media-kind`](../media-kind/README.md), and not its n
 5. Pause it whenever `may_play()` says no: during a call, while one rings, behind another app and below another screen.
    It never goes on by itself.
 6. Call `cannot_play` if the system's player gives up. If parts were missing when it began, the file goes on loading, and
-   `track()` gives another one once all of it is here. Only a player that had everything ends it.
+   `track()` gives another one once all of it is here. Only a player that had everything ends it. If the system says at
+   once that it has none for this kind of file, call `no_player`, and the rest isn't loaded.
 
 There is one at most, because the client has room for one. The copy is a file without a name, so nobody finds it, and
 nothing is left of it after a crash.

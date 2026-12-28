@@ -238,7 +238,7 @@ pub fn follow() {
     if let (Some(track), None) = (track, now()) {
         let Some(new) = Player::open(track, mtm) else {
             // Something is being drawn right now, so it hears of that afterwards.
-            return turn::wake(app::cannot_play);
+            return turn::wake(app::no_player);
         };
         let new = Rc::new(new);
         NOW.set(Some(new.clone()));

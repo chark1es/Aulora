@@ -319,6 +319,13 @@ impl Client {
             };
             return;
         }
+        self.no_player();
+    }
+
+    /// The system has no player for what it is, and wouldn't have one for the whole file either.
+    /// So the rest needn't come.
+    pub fn no_player(&mut self) {
+        let Some(track) = self.track() else { return };
         let words = track.kind.words();
         let why = format!(
             "This phone has nothing that plays {words}, or the file is damaged. Save it to open it \
