@@ -85,6 +85,7 @@ know the account before connecting, say so with `belongs_to`.
 | When | Call |
 | --- | --- |
 | Someone signed in | `signed_in` |
+| Someone signs out | `sign_out`, first of all: before the stored data goes and before the server is asked |
 | Another request finds that the session is over | `probed(Some(false), now)` |
 | The network went away | `offline` |
 | The network came back, or the device woke up | `nudge` |
