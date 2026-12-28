@@ -361,6 +361,14 @@ impl Shell {
         let input = input::composer(cx, "Message #design-review");
         window.focus(&input.focus_handle(cx), cx);
         let live = chat::Connection::open(cx);
+        let trace = trace::Trace::from_env();
+        let messages = if live.is_some() {
+            vec![]
+        } else if trace.as_ref().is_some_and(trace::Trace::long) {
+            chat::long_history(chat::LONG)
+        } else {
+            chat::fixture()
+        };
         let mut shell = Self {
             workspace: fixture::workspace(),
             saved_ratio: INITIAL_RATIO,
@@ -402,7 +410,7 @@ impl Shell {
             anchor: Default::default(),
             reactions: cx.new(|_| Default::default()),
             design_tail: Default::default(),
-            messages: live.as_ref().map_or_else(chat::fixture, |_| vec![]),
+            messages,
             live,
             // Select the reader diagnosis.
             // nosemgrep: rust.lang.security.args.args
@@ -419,7 +427,7 @@ impl Shell {
             nested: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             #[cfg(test)]
             frames: 0,
-            trace: trace::Trace::from_env(),
+            trace,
             observer: None,
         };
         shell.fit_servers(SERVERS.len(), cx);

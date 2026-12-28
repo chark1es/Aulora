@@ -239,8 +239,9 @@ fn row_keys_find_their_row_by_its_focus_handle() {
     let os = rig.cx.read(|cx| cx.platform_info().os);
     let up = Keystroke::parse_with_os("up", os).unwrap();
     let key = |rig: &mut Rig, row: &FocusHandle| {
-        rig.shell
-            .update_in(&mut rig.cx, |s, w, cx| s.row_key(DESIGN, row, &up, w, cx))
+        rig.shell.update_in(&mut rig.cx, |s, w, cx| {
+            s.row_key(DESIGN, row, 23, &up, w, cx)
+        })
     };
     assert!(!key(&mut rig, &removed));
     assert!(key(&mut rig, &moved));

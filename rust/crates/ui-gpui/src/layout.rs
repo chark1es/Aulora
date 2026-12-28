@@ -369,6 +369,9 @@ impl Render for Shell {
         {
             self.directory_overlay = None;
         }
+        if let Some(phrase) = self.trace.as_mut().and_then(trace::Trace::phrase) {
+            self.open_find(Some(phrase.into()), w, cx);
+        }
         let marker = self.begin_frame(w, cx);
         let body = self.workspace_body(width, w, cx);
         self.application(body, w, cx)

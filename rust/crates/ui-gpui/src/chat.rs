@@ -87,6 +87,35 @@ pub(super) fn fixture() -> Vec<Message> {
     }
     messages
 }
+/// A long conversation, as in the plan's frame budget.
+pub(super) const LONG: usize = 100_000;
+
+/// The sample conversation, repeated backwards to `count` messages of one to
+/// many lines, with the same recent ones at the end.
+pub(super) fn long_history(count: usize) -> Vec<Message> {
+    let recent = fixture();
+    let before = count.saturating_sub(recent.len());
+    let mut messages: Vec<_> = (0..before)
+        .map(|i| {
+            let like = &recent[(i * 7 + i / 996) % 996];
+            Message {
+                // Above the IDs that the sample and the diagnostics use.
+                id: 10_000 + i,
+                author: like.author,
+                time: like.time.clone(),
+                body: match i % 5 {
+                    0 => format!("{0} {0} {0}", like.body).into(),
+                    1 => format!("{0} {0}", like.body).into(),
+                    _ => like.body.clone(),
+                },
+                attachment: like.attachment,
+                reactions: like.reactions,
+            }
+        })
+        .collect();
+    messages.extend(recent);
+    messages
+}
 fn rule(colors: Colors, new: bool) -> Div {
     let line = || {
         spacer()
@@ -439,7 +468,9 @@ impl Shell {
             .w_full()
             .on_key_down(move |e, w, cx| {
                 if shell
-                    .update(cx, |s, cx| s.row_key(tab, &handle, &e.keystroke, w, cx))
+                    .update(cx, |s, cx| {
+                        s.row_key(tab, &handle, index, &e.keystroke, w, cx)
+                    })
                     .unwrap_or(false)
                 {
                     cx.stop_propagation()

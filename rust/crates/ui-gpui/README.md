@@ -88,7 +88,12 @@ Sample servers keep their sample screens for as long as a feature isn't register
 in view and not on the length of the list, and the tests count rows to keep it so
 at 100,000 messages. Give each row a `RowKey` with the message's ID, and call
 `revise` when its content changes. Heights are remembered by ID, revision, width
-and text size.
+and text size. Look for text in one with `lookup`'s `Scan`, off the main thread.
+
+`aulora-desktop --trace --long-chat` times the frames of 100,000 messages of mixed
+height while they scroll, the panes resize and Find looks for something else every
+second. The registered `--trace` runs keep their 1,000 messages. Nobody has run the
+long one on the reference computers yet.
 
 ## Commands
 
