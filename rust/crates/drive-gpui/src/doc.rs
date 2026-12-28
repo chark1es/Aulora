@@ -7,7 +7,7 @@ use aulora_api::{
     documents::{Content, Edits},
     files::{FilePlace, Format, GoogleKind},
 };
-use aulora_client_edit::{grid::Area, look::Table, told::did};
+use aulora_client_edit::{look::Table, told::did};
 use aulora_client_files::{
     session::{State, Stop},
     view::Overview,
@@ -24,6 +24,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 
+use self::beside::{Beside, area_of};
 use crate::{
     browser::places,
     find::{Finding, Finds},
@@ -34,6 +35,8 @@ use crate::{
     route_to,
     section::{age, moment},
 };
+
+mod beside;
 
 const SAME_CELL: &str = "If you and somebody in Google Sheets change the same cell within the same second, only one \
                          of the two stays. The other is in Google’s version history.";
@@ -49,6 +52,9 @@ pub struct DocView {
     /// The title that the tab has.
     named: SharedString,
     paper: Paper,
+    /// What was typed beside how it is now, after the saving stopped.
+    beside: Option<Beside>,
+    beside_focus: FocusHandle,
     /// Somebody looks for words in it.
     finding: Option<Finding>,
     /// All of it is shown, to look at, and not the tab that can be changed.
@@ -96,6 +102,8 @@ impl DocView {
             id,
             named: SharedString::default(),
             paper: Paper::new(),
+            beside: None,
+            beside_focus: cx.focus_handle().tab_stop(true),
             finding: None,
             whole: false,
             from: None,
@@ -171,9 +179,11 @@ impl DocView {
     fn follow(&mut self, cx: &mut Context<Self>) {
         let Some(doc) = self.doc(cx) else {
             // Nobody is signed in there any more.
+            self.beside = None;
             return self.paper.clear();
         };
         if doc.fresh().is_gone() {
+            self.beside = None;
             let typed = self.paper.typed(cx);
             self.paper.clear();
             if let Some(typed) = typed {
@@ -182,6 +192,7 @@ impl DocView {
             }
             return;
         }
+        self.compare(doc);
         if self.whole {
             if self.take_all(doc) {
                 self.count_hits(cx);
@@ -198,16 +209,8 @@ impl DocView {
                 if held.tables.is_empty() {
                     held.tables.push(Table::new(tab.to_owned()));
                 }
-                let range = |from: u32, count: u32, all: u32| {
-                    let to = from.saturating_add(count).min(all);
-                    from.min(to) as usize..to as usize
-                };
-                let area = Area::new(
-                    range(cells.at.0, cells.count.0, size.0),
-                    range(cells.at.1, cells.count.1, size.1),
-                );
                 Part {
-                    areas: vec![area],
+                    areas: vec![area_of((cells, size))],
                     size: (size.0 as usize, size.1 as usize),
                 }
             });
@@ -297,10 +300,10 @@ impl DocView {
         cx.notify();
     }
 
-    /// Somebody has looked at what stopped the saving. What they typed is given up.
-    fn go_on(&mut self, cx: &mut Context<Self>) {
+    /// Somebody has looked at what stopped the saving. Only these steps are left of what they typed.
+    fn end(&mut self, steps: Option<Edits>, cx: &mut Context<Self>) {
         let id = self.id.clone();
-        self.call(cx, |drive, now| drive.go_on_doc(&id, None, now));
+        self.call(cx, |drive, now| drive.go_on_doc(&id, steps, now));
         self.paper.grows_old(cx);
         self.follow(cx);
         cx.notify();
@@ -308,7 +311,8 @@ impl DocView {
 
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let looks = self.is_looking(w, cx);
-        if self.find_key(event, w, cx) || (!looks && self.paper_key(event, w, cx)) {
+        let used = self.find_key(event, w, cx) || self.beside_key(event, w, cx);
+        if used || (!looks && self.paper_key(event, w, cx)) {
             cx.stop_propagation();
         }
     }
@@ -499,8 +503,18 @@ impl DocView {
             Stop::Conflict(_) | Stop::Gone => return None,
         };
         let own = doc.unsaved().map(|edits| typed(&edits));
-        let own = own.unwrap_or_default();
+        let mut own = own.unwrap_or_default();
+        if let Stop::Read { review } = stop {
+            let yours = review.iter().map(|one| one.yours.as_str());
+            let all: Vec<&str> = yours.chain([own.as_str()]).collect();
+            own = all.join("\n").trim_end().to_owned();
+        }
         both.extend(doc.unsaved().iter().flat_map(did));
+        // It says all of that, and better.
+        let beside = self.drawn_beside(doc, cx);
+        if beside.is_some() {
+            both.clear();
+        }
         let copy = (!own.is_empty()).then(|| {
             self.press("own", "Copy what I typed", true, cx, move |this, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(own.clone()));
@@ -508,7 +522,10 @@ impl DocView {
                 cx.notify();
             })
         });
-        let words_on = if copy.is_some() { "Drop mine" } else { "Go on" };
+        let words_on = match doc.unsaved() {
+            Some(_) if copy.is_some() && !self.is_there() => "Drop mine",
+            _ => "Go on",
+        };
         Some(
             div()
                 .flex()
@@ -521,6 +538,7 @@ impl DocView {
                 .children(both.into_iter().enumerate().map(|(at, words)| {
                     kit::paragraph(self.id(&format!("both.{at}")), words).line_clamp(4)
                 }))
+                .children(beside)
                 .child(
                     div()
                         .flex()
@@ -528,7 +546,7 @@ impl DocView {
                         .gap_2()
                         .children(copy)
                         .child(self.press("go-on", words_on, true, cx, |this, _, cx| {
-                            this.go_on(cx);
+                            this.end(None, cx);
                         })),
                 ),
         )
@@ -684,7 +702,8 @@ impl Finds for DocView {
 
 impl Works for DocView {
     fn revision(&self, cx: &App) -> u64 {
-        self.paper.revision(cx)
+        let chosen = self.beside.as_ref().map_or(0, Beside::revision);
+        self.paper.revision(cx).wrapping_add(chosen)
     }
 
     fn find(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {

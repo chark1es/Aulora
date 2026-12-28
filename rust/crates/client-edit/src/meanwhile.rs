@@ -1,0 +1,1212 @@
+//! What somebody typed into a Google document while others were faster, beside what stands there
+//! now. No older version of it is here, but each step names the words that it was made for. Those,
+//! the words after it and the words of today say who has changed what.
+//!
+//! **Others' words never go unless somebody chooses that.** What only this person has changed is
+//! chosen at once, and everything else waits for them.
+
+use std::{
+    cmp::Reverse,
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+};
+
+use aulora_api::{
+    documents::{CellContent, Content, Edits, SheetEdit, SlideEdit, WordEdit},
+    files::{self, Review, Side},
+};
+
+use crate::{
+    compare::{By, Region, hunks, quoted, together},
+    grid::Area,
+    look::{Line, Spot, line_change, lines, meant, place, tables, words},
+    told::did,
+};
+
+/// A paragraph with at least so many of a thousand words in common is taken for the same one.
+const ALIKE: usize = 500;
+
+/// Where it goes in the document as it is now.
+#[derive(Clone, Debug, PartialEq)]
+enum To {
+    Line(Spot),
+    Cell(Cell),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Cell {
+    sheet: String,
+    cell: String,
+    seen: CellContent,
+    content: CellContent,
+}
+
+impl Cell {
+    /// The same words for the same cell.
+    fn is(&self, other: &Self) -> bool {
+        self.sheet == other.sheet && self.cell == other.cell && self.content == other.content
+    }
+}
+
+/// Words that differ, in bytes of both texts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Part {
+    now: Range<usize>,
+    mine: Range<usize>,
+    by: By,
+}
+
+/// A paragraph or a cell.
+#[derive(Clone, Debug, PartialEq)]
+struct Place {
+    to: To,
+    name: String,
+    now: String,
+    mine: String,
+    parts: Vec<Part>,
+    /// A cell that isn't on screen. It read so when it was last here.
+    is_away: bool,
+}
+
+/// Both side by side. [`Side::Current`] is the document as it is now, and [`Side::Other`] what
+/// this person typed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Meanwhile {
+    places: Vec<Place>,
+    /// Each part by its place.
+    changes: Vec<(usize, usize)>,
+    /// With the cell, if it is one.
+    there: Vec<(String, Option<Cell>)>,
+    rest: Vec<String>,
+}
+
+/// Several steps in one paragraph are one here.
+struct OwnLine {
+    spot: Spot,
+    /// What it read before. After a save that others wrote over, what it reads since.
+    was: String,
+    /// Whether [`was`](Self::was) is from before both changes.
+    is_base: bool,
+    mine: String,
+}
+
+struct OwnCell {
+    sheet: String,
+    cell: String,
+    /// As for a line.
+    was: CellContent,
+    is_base: bool,
+    mine: CellContent,
+}
+
+/// A text after a step. The places of a step count characters.
+fn after(seen: &str, range: Range<usize>, new: &str) -> Option<String> {
+    let byte = |at: usize| {
+        let ends = std::iter::once(seen.len());
+        seen.char_indices()
+            .map(|(byte, _)| byte)
+            .chain(ends)
+            .nth(at)
+    };
+    let range = byte(range.start)?..byte(range.end)?;
+    seen.get(range.clone())?;
+    let mut text = seen.to_owned();
+    text.replace_range(range, new);
+    Some(text)
+}
+
+fn add_line(
+    all: &mut Vec<OwnLine>,
+    spot: Spot,
+    seen: &str,
+    range: Range<usize>,
+    new: &str,
+) -> bool {
+    let Some(mine) = after(seen, range, new) else {
+        return false;
+    };
+    let known = all
+        .iter_mut()
+        .find(|own| own.spot == spot && own.mine == seen);
+    match known {
+        Some(own) => own.mine = mine,
+        None => all.push(OwnLine {
+            spot,
+            was: seen.to_owned(),
+            is_base: true,
+            mine,
+        }),
+    }
+    true
+}
+
+// Finding a paragraph again.
+
+fn far(a: Spot, b: Spot) -> usize {
+    match (a, b) {
+        (Spot::Paragraph(a), Spot::Paragraph(b)) => a.abs_diff(b),
+        (
+            Spot::Slide {
+                slide: a,
+                text: shape,
+                paragraph,
+            },
+            Spot::Slide {
+                slide: b,
+                text: other,
+                paragraph: line,
+            },
+        ) => {
+            // Another slide is further away than anything on this one.
+            let on_slide = shape.abs_diff(other) * 1_000 + paragraph.abs_diff(line);
+            a.abs_diff(b) * 1_000_000 + on_slide
+        }
+        _ => usize::MAX,
+    }
+}
+
+fn bag(text: &str) -> HashMap<&str, usize> {
+    let mut all = HashMap::new();
+    for token in tokens(text) {
+        let word = &text[token];
+        if !word.trim().is_empty() {
+            *all.entry(word).or_default() += 1;
+        }
+    }
+    all
+}
+
+/// How many of a thousand words two texts share.
+fn share(a: &HashMap<&str, usize>, b: &HashMap<&str, usize>) -> usize {
+    let both: usize = a
+        .iter()
+        .map(|(word, count)| b.get(word).map_or(0, |there| *count.min(there)))
+        .sum();
+    let all = a.values().sum::<usize>() + b.values().sum::<usize>();
+    (2_000 * both).checked_div(all).unwrap_or(0)
+}
+
+/// Whether a text of the document is this paragraph, word for word.
+fn stands(own: &OwnLine, text: &str) -> bool {
+    text == own.was || text == own.mine
+}
+
+/// The line that a paragraph is now, and whether that is certain.
+fn find(own: &OwnLine, lines: &[Line], used: &BTreeSet<usize>) -> Option<(usize, bool)> {
+    let free = || {
+        let lines = lines.iter().enumerate();
+        lines.filter_map(move |(at, line)| {
+            let spot = line.spot.filter(|_| line.locked.is_none())?;
+            (!used.contains(&at)).then_some((at, far(own.spot, spot), line.text.as_str()))
+        })
+    };
+    let exact = free().filter(|(.., text)| stands(own, text));
+    if let Some((at, away, _)) = exact.clone().min_by_key(|(_, away, _)| *away) {
+        return Some((at, away == 0 || exact.count() == 1));
+    }
+    let was = bag(&own.was);
+    let near = free().map(|(at, away, text)| (share(&was, &bag(text)), Reverse(away), at));
+    let mut near: Vec<_> = near.filter(|(share, ..)| *share >= ALIKE).collect();
+    near.sort_unstable();
+    let (share, away, at) = near.pop()?;
+    let is_only = near.last().is_none_or(|(next, ..)| *next < share);
+    Some((at, away.0 == 0 || is_only))
+}
+
+// Comparing it.
+
+/// Words, spaces and signs. Whoever writes without spaces has each sign by itself.
+fn tokens(text: &str) -> Vec<Range<usize>> {
+    #[derive(PartialEq)]
+    enum Kind {
+        Word,
+        Space,
+        Sign,
+    }
+    let kind = |letter: char| match letter {
+        _ if letter.is_whitespace() => Kind::Space,
+        '\u{2e80}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}' => Kind::Sign,
+        _ if letter.is_ascii_punctuation() => Kind::Sign,
+        _ => Kind::Word,
+    };
+    let mut all: Vec<Range<usize>> = vec![];
+    let mut last = Kind::Sign;
+    for (at, letter) in text.char_indices() {
+        let own = kind(letter);
+        let end = at + letter.len_utf8();
+        match all.last_mut() {
+            Some(open) if own == last && own != Kind::Sign => open.end = end,
+            _ => all.push(at..end),
+        }
+        last = own;
+    }
+    all
+}
+
+/// The same number for the same words.
+fn numbers<'a>(
+    text: &'a str,
+    tokens: &[Range<usize>],
+    known: &mut HashMap<&'a str, u32>,
+) -> Vec<u32> {
+    let mut all = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        let next = known.len() as u32;
+        all.push(*known.entry(&text[token.clone()]).or_insert(next));
+    }
+    all
+}
+
+/// All between the first and the last difference.
+fn whole(now: &[u32], mine: &[u32]) -> Region {
+    let front = now.iter().zip(mine).take_while(|(a, b)| a == b).count();
+    let back = now[front..].iter().rev().zip(mine[front..].iter().rev());
+    let back = back.take_while(|(a, b)| a == b).count();
+    Region {
+        current: front..now.len() - back,
+        other: front..mine.len() - back,
+        by: By::Both,
+    }
+}
+
+/// Where somebody has to choose, or can. What only others have changed stays as it is.
+fn parts(was: Option<&str>, now: &str, mine: &str) -> Vec<Part> {
+    let (here, own) = (tokens(now), tokens(mine));
+    let mut known = HashMap::new();
+    let (now_is, mine_is) = (
+        numbers(now, &here, &mut known),
+        numbers(mine, &own, &mut known),
+    );
+    let regions = match was {
+        Some(was) => {
+            let old = numbers(was, &tokens(was), &mut known);
+            together(&hunks(&old, &now_is), &hunks(&old, &mine_is))
+        }
+        None => vec![whole(&now_is, &mine_is)],
+    };
+    let bytes = |tokens: &[Range<usize>], range: Range<usize>, end: usize| {
+        let start = tokens.get(range.start).map_or(end, |token| token.start);
+        let last = range.end.checked_sub(1).filter(|_| !range.is_empty());
+        start..last.map_or(start, |last| tokens[last].end)
+    };
+    let mut all: Vec<Part> = vec![];
+    for region in regions {
+        let differs = now_is[region.current.clone()] != mine_is[region.other.clone()];
+        if region.by == By::Current || !differs {
+            continue;
+        }
+        let part = Part {
+            now: bytes(&here, region.current, now.len()),
+            mine: bytes(&own, region.other, mine.len()),
+            by: region.by,
+        };
+        // Two words beside each other are one change to whoever wrote them.
+        if let Some(before) = all.last_mut()
+            && before.by == part.by
+        {
+            let between = &now[before.now.end..part.now.start];
+            let same = *between == mine[before.mine.end..part.mine.start];
+            if same && between.trim().is_empty() {
+                (before.now.end, before.mine.end) = (part.now.end, part.mine.end);
+                continue;
+            }
+        }
+        all.push(part);
+    }
+    all
+}
+
+fn name_of(spot: Spot) -> String {
+    match spot {
+        Spot::Paragraph(index) => format!("Paragraph {}", index + 1),
+        Spot::Slide { slide, .. } => format!("Slide {}", slide + 1),
+    }
+}
+
+impl Meanwhile {
+    /// `edits` is all that isn't saved, and `reviews` what the server says that others wrote over.
+    /// `now` is the tab that is shown as a whole, or, for a sheet, the cells of `area` in the one
+    /// of this name. Nothing if there is nothing to compare.
+    pub fn new(
+        edits: Option<&Edits>,
+        reviews: &[Review],
+        now: &Content,
+        area: Option<(&str, &Area)>,
+    ) -> Option<Self> {
+        let (mut own_lines, mut own_cells) = (vec![], vec![]);
+        let mut made = Self {
+            places: vec![],
+            changes: vec![],
+            there: vec![],
+            rest: vec![],
+        };
+        for review in reviews {
+            let spot = match &review.at {
+                Some(files::Place::Paragraph { index }) => Spot::Paragraph(*index),
+                Some(files::Place::Text {
+                    slide,
+                    text,
+                    paragraph,
+                }) => Spot::Slide {
+                    slide: *slide,
+                    text: *text,
+                    paragraph: *paragraph,
+                },
+                Some(files::Place::Cell { sheet, cell }) => {
+                    own_cells.push(OwnCell {
+                        sheet: sheet.clone(),
+                        cell: cell.clone(),
+                        was: meant(review.now.as_deref().unwrap_or_default()),
+                        is_base: false,
+                        mine: meant(&review.yours),
+                    });
+                    continue;
+                }
+                None => {
+                    made.lose(&review.yours);
+                    continue;
+                }
+            };
+            own_lines.push(OwnLine {
+                spot,
+                was: review.now.clone().unwrap_or_default(),
+                is_base: false,
+                mine: review.yours.clone(),
+            });
+        }
+        if let Some(edits) = edits {
+            made.rest
+                .extend(collect(edits, &mut own_lines, &mut own_cells));
+        }
+        made.put_lines(own_lines, now);
+        made.put_cells(own_cells, now, area);
+        if made.places.is_empty() && made.there.is_empty() {
+            return None;
+        }
+        made.count();
+        Some(made)
+    }
+
+    fn lose(&mut self, mine: &str) {
+        let words = format!("No place was found any more for {}.", quoted(mine));
+        self.rest.push(words);
+    }
+
+    /// It is in the document, by this person or by somebody else.
+    fn is_there(&mut self, mine: &str, name: &str) {
+        let words = format!("{name} already reads {}.", quoted(mine));
+        self.there.push((words, None));
+    }
+
+    fn put_lines(&mut self, mut own: Vec<OwnLine>, now: &Content) {
+        let lines = lines(now);
+        // Whoever still stands there word for word comes first, so that no other one is taken for it.
+        own.sort_by_key(|own| !lines.iter().any(|line| stands(own, &line.text)));
+        let mut used = BTreeSet::new();
+        let mut placed = vec![];
+        for own in own {
+            // Typed and taken back again.
+            if own.is_base && own.was == own.mine {
+                continue;
+            }
+            let Some((at, sure)) = find(&own, &lines, &used) else {
+                self.lose(&own.mine);
+                continue;
+            };
+            let line = &lines[at];
+            let Some(spot) = line.spot else { continue };
+            used.insert(at);
+            if line.text == own.mine {
+                self.is_there(&own.mine, &name_of(spot));
+                continue;
+            }
+            let mut parts = parts(
+                own.is_base.then_some(own.was.as_str()),
+                &line.text,
+                &own.mine,
+            );
+            if parts.is_empty() {
+                // Others have made the same change, and more.
+                self.is_there(&line.text, &name_of(spot));
+                continue;
+            }
+            if !sure {
+                parts.iter_mut().for_each(|part| part.by = By::Unknown);
+            }
+            let place = Place {
+                to: To::Line(spot),
+                name: name_of(spot),
+                now: line.text.clone(),
+                mine: own.mine,
+                parts,
+                is_away: false,
+            };
+            placed.push((at, place));
+        }
+        placed.sort_unstable_by_key(|(at, _)| *at);
+        self.places
+            .extend(placed.into_iter().map(|(_, place)| place));
+    }
+
+    fn put_cells(&mut self, own: Vec<OwnCell>, now: &Content, area: Option<(&str, &Area)>) {
+        if own.is_empty() {
+            return;
+        }
+        let all = tables(now);
+        for own in own {
+            // Typed and taken back again.
+            if own.is_base && own.was == own.mine {
+                continue;
+            }
+            let mine = words(&own.mine);
+            let name = format!("{}, {}", own.sheet, own.cell);
+            let shown = area.filter(|(sheet, _)| *sheet == own.sheet);
+            let at = place(&own.cell).filter(|at| shown.is_some_and(|(_, area)| area.has(*at)));
+            let is_away = at.is_none();
+            let seen = match at {
+                Some((row, column)) => {
+                    let table = all.iter().find(|table| table.name == own.sheet);
+                    let cell = table.and_then(|table| table.get(row, column));
+                    if cell.as_ref().is_some_and(|cell| cell.locked) {
+                        self.lose(&mine);
+                        continue;
+                    }
+                    let holds = cell.and_then(|cell| cell.holds.clone());
+                    holds.unwrap_or(CellContent::Empty)
+                }
+                None => own.was.clone(),
+            };
+            let is_old = own.is_base && own.was == seen;
+            let to = Cell {
+                sheet: own.sheet,
+                cell: own.cell,
+                seen,
+                content: own.mine,
+            };
+            if to.seen == to.content {
+                let words = format!("{name} already reads {}.", quoted(&mine));
+                self.there.push((words, Some(to)));
+                continue;
+            }
+            let now = words(&to.seen);
+            let part = Part {
+                now: 0..now.len(),
+                mine: 0..mine.len(),
+                by: if is_old { By::Other } else { By::Both },
+            };
+            self.places.push(Place {
+                to: To::Cell(to),
+                name,
+                now,
+                mine,
+                parts: vec![part],
+                is_away,
+            });
+        }
+    }
+
+    fn count(&mut self) {
+        let each = self.places.iter().enumerate();
+        self.changes = each
+            .flat_map(|(at, place)| (0..place.parts.len()).map(move |part| (at, part)))
+            .collect();
+    }
+
+    /// Takes over how cells were that somebody has scrolled away from since `old`. The server looks
+    /// whether they still hold that.
+    pub fn recall(&mut self, old: &Self) {
+        let (mut places, mut there) = (vec![], vec![]);
+        for mut place in std::mem::take(&mut self.places) {
+            if place.is_away
+                && let To::Cell(own) = &place.to
+            {
+                if let Some((words, cell)) = old
+                    .there
+                    .iter()
+                    .find(|(_, cell)| cell.as_ref().is_some_and(|cell| cell.is(own)))
+                {
+                    there.push((words.clone(), cell.clone()));
+                    continue;
+                }
+                let known = old
+                    .places
+                    .iter()
+                    .find(|before| matches!(&before.to, To::Cell(cell) if cell.is(own)));
+                if let Some(known) = known {
+                    place = known.clone();
+                }
+            }
+            places.push(place);
+        }
+        self.places = places;
+        self.there.extend(there);
+        self.count();
+    }
+
+    /// How many choices there are.
+    pub fn len(&self) -> usize {
+        self.changes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+    }
+
+    fn at(&self, change: usize) -> Option<(&Place, &Part)> {
+        let (place, part) = self.changes.get(change)?;
+        let place = &self.places[*place];
+        Some((place, &place.parts[*part]))
+    }
+
+    /// Never [`By::Current`]: what only others have changed is no choice.
+    pub fn by(&self, change: usize) -> By {
+        self.at(change).map_or(By::Unknown, |(_, part)| part.by)
+    }
+
+    /// Such as `Paragraph 4` or `Budget, B7`.
+    pub fn place(&self, change: usize) -> &str {
+        self.at(change).map_or("", |(place, _)| &place.name)
+    }
+
+    /// The whole paragraph or cell that a change is in.
+    pub fn text(&self, change: usize, side: Side) -> &str {
+        self.at(change).map_or("", |(place, _)| match side {
+            Side::Current => &place.now,
+            Side::Other => &place.mine,
+        })
+    }
+
+    /// Where [`text`](Self::text) of a side differs, in bytes, and which of these is this change.
+    pub fn marks(&self, change: usize, side: Side) -> Vec<(Range<usize>, bool)> {
+        let Some((place, own)) = self.at(change) else {
+            return vec![];
+        };
+        let mark = |part: &Part| {
+            let range = match side {
+                Side::Current => part.now.clone(),
+                Side::Other => part.mine.clone(),
+            };
+            (!range.is_empty()).then_some((range, part == own))
+        };
+        place.parts.iter().filter_map(mark).collect()
+    }
+
+    /// The words that would come or go by a choice.
+    fn words(&self, change: usize, side: Side) -> &str {
+        let text = self.text(change, side);
+        self.at(change).map_or("", |(_, part)| match side {
+            Side::Current => &text[part.now.clone()],
+            Side::Other => &text[part.mine.clone()],
+        })
+    }
+
+    /// Who has changed it, in a sentence.
+    pub fn who(&self, change: usize) -> &'static str {
+        if self.at(change).is_some_and(|(place, _)| place.is_away) {
+            return "This isn’t on screen. Yours only goes there if it still reads as you last saw it.";
+        }
+        match self.by(change) {
+            By::Current | By::Other => "Only you have changed this.",
+            By::Both => "Others have changed this too. Choose one.",
+            By::Unknown => "This can be another place by now. Choose one.",
+        }
+    }
+
+    /// All about a change, for a screen reader.
+    pub fn spoken(&self, change: usize, pick: Option<Side>) -> String {
+        let taken = match pick {
+            Some(Side::Current) => "It stays as it is now.",
+            Some(Side::Other) => "Yours is taken.",
+            None => "Nothing is chosen yet.",
+        };
+        format!(
+            "Change {} of {}, {}. {} Now: {}. Yours: {}. {taken} All of it reads now: {}.",
+            change + 1,
+            self.len(),
+            self.place(change),
+            self.who(change),
+            quoted(self.words(change, Side::Current)),
+            quoted(self.words(change, Side::Other)),
+            quoted(self.text(change, Side::Current)),
+        )
+    }
+
+    /// What was typed and is in the document already. Nothing is lost there.
+    pub fn there(&self) -> impl Iterator<Item = &str> {
+        self.there.iter().map(|(words, _)| words.as_str())
+    }
+
+    /// What can't be taken over here. **Show it, and offer to copy it:** it is gone once somebody
+    /// goes on.
+    pub fn rest(&self) -> &[String] {
+        &self.rest
+    }
+
+    /// What is chosen before anybody has looked: what nobody else has touched.
+    pub fn first_picks(&self) -> Vec<Option<Side>> {
+        let pick = |change| (self.by(change) == By::Other).then_some(Side::Other);
+        (0..self.len()).map(pick).collect()
+    }
+
+    /// The choices for a newer look at the same document. A choice stays where it still is between
+    /// the same words, and the rest begins anew.
+    pub fn carry(&self, picks: &[Option<Side>], new: &Self) -> Vec<Option<Side>> {
+        // A paragraph can have gone elsewhere, and a cell is always the same one.
+        fn key(of: &Meanwhile, change: usize) -> [&str; 4] {
+            let cell = match of.at(change) {
+                Some((place, _)) if matches!(place.to, To::Cell(_)) => place.name.as_str(),
+                _ => "",
+            };
+            let words = |side| of.words(change, side);
+            let mine = of.text(change, Side::Other);
+            [cell, mine, words(Side::Current), words(Side::Other)]
+        }
+        let mut made: HashMap<_, Vec<Option<Side>>> = HashMap::new();
+        for (at, pick) in picks.iter().enumerate().take(self.len()).rev() {
+            made.entry(key(self, at)).or_default().push(*pick);
+        }
+        let first = new.first_picks().into_iter().enumerate();
+        let pick = |(at, first): (usize, Option<Side>)| {
+            let known = made.get_mut(&key(new, at)).and_then(Vec::pop).flatten();
+            known.or(first)
+        };
+        first.map(pick).collect()
+    }
+
+    /// What to send so that the document gets what was chosen, and nothing if all of it stays as
+    /// it is. The first change without a choice if there is one.
+    pub fn steps(&self, picks: &[Option<Side>]) -> Result<Option<Edits>, usize> {
+        let pick = |at: usize| picks.get(at).copied().flatten();
+        if let Some(open) = (0..self.len()).find(|at| pick(*at).is_none()) {
+            return Err(open);
+        }
+        let (mut paragraphs, mut slides, mut cells) = (vec![], vec![], vec![]);
+        let mut from = 0;
+        for place in &self.places {
+            let taken = |part: &usize| pick(from + part) == Some(Side::Other);
+            // From the last to the first, so that none moves the place of another.
+            let taken: Vec<usize> = (0..place.parts.len()).rev().filter(taken).collect();
+            from += place.parts.len();
+            match &place.to {
+                To::Line(spot) => {
+                    let mut text = place.now.clone();
+                    for part in taken {
+                        let part = &place.parts[part];
+                        let mut new = text.clone();
+                        new.replace_range(part.now.clone(), &place.mine[part.mine.clone()]);
+                        // One step for each, so that what stands between keeps its look.
+                        match line_change(*spot, &text, &new) {
+                            Some(Edits::Word(more)) => paragraphs.extend(more),
+                            Some(Edits::Deck(more)) => slides.extend(more),
+                            _ => {}
+                        }
+                        text = new;
+                    }
+                }
+                To::Cell(own) if !taken.is_empty() => cells.push(SheetEdit::Set {
+                    sheet: own.sheet.clone(),
+                    cell: own.cell.clone(),
+                    seen: own.seen.clone(),
+                    content: own.content.clone(),
+                }),
+                To::Cell(_) => {}
+            }
+        }
+        // A document is of one kind.
+        Ok(if !paragraphs.is_empty() {
+            Some(Edits::Word(paragraphs))
+        } else if !slides.is_empty() {
+            Some(Edits::Deck(slides))
+        } else {
+            (!cells.is_empty()).then_some(Edits::Workbook(cells))
+        })
+    }
+}
+
+/// Puts steps in the same place together. Gives those without words of their own back in plain
+/// language, such as another format.
+fn collect(edits: &Edits, lines: &mut Vec<OwnLine>, cells: &mut Vec<OwnCell>) -> Vec<String> {
+    let mut rest = vec![];
+    match edits {
+        Edits::Word(all) => {
+            for step in all {
+                let placed = match step {
+                    WordEdit::Type {
+                        paragraph,
+                        seen,
+                        start,
+                        end,
+                        new,
+                    } => add_line(lines, Spot::Paragraph(*paragraph), seen, *start..*end, new),
+                    _ => false,
+                };
+                if !placed {
+                    rest.extend(did(&Edits::Word(vec![step.clone()])));
+                }
+            }
+        }
+        Edits::Deck(all) => {
+            for step in all {
+                let placed = match step {
+                    SlideEdit::Type {
+                        slide,
+                        text,
+                        paragraph,
+                        seen,
+                        start,
+                        end,
+                        new,
+                    } => {
+                        let spot = Spot::Slide {
+                            slide: *slide,
+                            text: *text,
+                            paragraph: *paragraph,
+                        };
+                        add_line(lines, spot, seen, *start..*end, new)
+                    }
+                    _ => false,
+                };
+                if !placed {
+                    rest.extend(did(&Edits::Deck(vec![step.clone()])));
+                }
+            }
+        }
+        Edits::Workbook(all) => {
+            for step in all {
+                let SheetEdit::Set {
+                    sheet,
+                    cell,
+                    seen,
+                    content,
+                } = step
+                else {
+                    rest.extend(did(&Edits::Workbook(vec![step.clone()])));
+                    continue;
+                };
+                let known = cells
+                    .iter_mut()
+                    .find(|own| own.sheet == *sheet && own.cell == *cell);
+                match known {
+                    Some(own) => own.mine = content.clone(),
+                    None => cells.push(OwnCell {
+                        sheet: sheet.clone(),
+                        cell: cell.clone(),
+                        was: seen.clone(),
+                        is_base: true,
+                        mine: content.clone(),
+                    }),
+                }
+            }
+        }
+        _ => rest.extend(did(edits)),
+    }
+    rest
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aulora_api::documents::{
+        Block, Cell as Filled, Cells, Deck, Locked, Paragraph, Shape, ShapeKind, Sheet, Slide,
+        SlideParagraph, TextFormat, Word, Workbook,
+    };
+
+    const MINE: Option<Side> = Some(Side::Other);
+    const THEIRS: Option<Side> = Some(Side::Current);
+
+    fn document(lines: &[&str]) -> Content {
+        let block = |(index, text): (usize, &&str)| {
+            Block::Paragraph(Paragraph {
+                index,
+                text: (*text).into(),
+                locked: vec![],
+                runs: vec![],
+                style: None,
+                align: None,
+                list: None,
+            })
+        };
+        Content::Word(Word {
+            styles: vec![],
+            blocks: lines.iter().enumerate().map(block).collect(),
+        })
+    }
+
+    /// The steps by which a paragraph got from one text to the next.
+    fn typed(paragraph: usize, texts: &[&str]) -> Vec<WordEdit> {
+        let step = |pair: &[&str]| match line_change(Spot::Paragraph(paragraph), pair[0], pair[1]) {
+            Some(Edits::Word(mut all)) => all.remove(0),
+            other => panic!("{other:?}"),
+        };
+        texts.windows(2).map(step).collect()
+    }
+
+    fn beside(steps: Vec<WordEdit>, now: &[&str]) -> Option<Meanwhile> {
+        Meanwhile::new(Some(&Edits::Word(steps)), &[], &document(now), None)
+    }
+
+    /// The document after these steps, each made as the server does: only over what it has seen.
+    fn made(now: &[&str], edits: Option<Edits>) -> Vec<String> {
+        let mut lines: Vec<String> = now.iter().map(|&line| line.into()).collect();
+        let Some(Edits::Word(steps)) = edits else {
+            panic!("{edits:?}")
+        };
+        for step in steps {
+            let WordEdit::Type {
+                paragraph,
+                seen,
+                start,
+                end,
+                new,
+            } = step
+            else {
+                panic!("{step:?}")
+            };
+            assert_eq!(lines[paragraph], seen);
+            lines[paragraph] = after(&seen, start..end, &new).unwrap();
+        }
+        lines
+    }
+
+    #[test]
+    fn changes_in_other_words_of_a_paragraph_both_stay() {
+        let now = ["Plan", "The lake is cold today"];
+        let steps = typed(1, &["The lake is cold", "The blue lake is cold"]);
+        let own = beside(steps, &now).unwrap();
+        assert_eq!((own.len(), own.by(0)), (1, By::Other));
+        assert_eq!(own.place(0), "Paragraph 2");
+        assert_eq!(own.text(0, Side::Current), now[1]);
+        assert_eq!(own.text(0, Side::Other), "The blue lake is cold");
+        assert_eq!(own.marks(0, Side::Other), [(4..9, true)]);
+        assert!(own.marks(0, Side::Current).is_empty());
+        let picks = own.first_picks();
+        assert_eq!(picks, [MINE]);
+        let lines = made(&now, own.steps(&picks).unwrap());
+        assert_eq!(lines, ["Plan", "The blue lake is cold today"]);
+    }
+
+    #[test]
+    fn where_others_changed_the_same_words_somebody_has_to_choose() {
+        let now = ["green tiles and slate"];
+        let steps = typed(0, &["red tiles and wood", "blue tiles and wood"]);
+        let own = beside(steps, &now).unwrap();
+        assert_eq!((own.len(), own.by(0)), (1, By::Both));
+        assert_eq!(own.steps(&own.first_picks()), Err(0));
+        assert_eq!(own.steps(&[THEIRS]), Ok(None));
+        let lines = made(&now, own.steps(&[MINE]).unwrap());
+        assert_eq!(lines, ["blue tiles and slate"]);
+        assert_eq!(
+            own.spoken(0, None),
+            "Change 1 of 1, Paragraph 1. Others have changed this too. Choose one. Now: “green”. \
+             Yours: “blue”. Nothing is chosen yet. All of it reads now: “green tiles and slate”."
+        );
+    }
+
+    #[test]
+    fn each_change_of_a_paragraph_is_a_choice_of_its_own() {
+        let texts = [
+            "one two three four five",
+            "öne two three four five",
+            "öne two three four fiver",
+        ];
+        let now = ["one two 3 four five"];
+        let own = beside(typed(0, &texts), &now).unwrap();
+        assert_eq!(own.len(), 2);
+        assert_eq!(own.marks(1, Side::Current), [(0..3, false), (15..19, true)]);
+        let after = |picks: &[Option<Side>]| made(&now, own.steps(picks).unwrap()).remove(0);
+        assert_eq!(after(&[MINE, THEIRS]), "öne two 3 four five");
+        assert_eq!(after(&[THEIRS, MINE]), "one two 3 four fiver");
+        assert_eq!(after(&[MINE, MINE]), "öne two 3 four fiver");
+        // Without others in between it is what was typed.
+        let old = [texts[0]];
+        let own = beside(typed(0, &texts), &old).unwrap();
+        let all = own.steps(&own.first_picks()).unwrap();
+        assert_eq!(made(&old, all), [texts[2]]);
+    }
+
+    #[test]
+    fn words_beside_each_other_are_one_change() {
+        let steps = typed(0, &["red tall tiles, please", "blue short tiles, please"]);
+        let own = beside(steps, &["red tall tiles, please!"]).unwrap();
+        assert_eq!(own.len(), 1);
+        assert_eq!(own.marks(0, Side::Other), [(0..10, true)]);
+        // Signs that stand without spaces count one by one.
+        let steps = typed(0, &["湖水很冷", "湖水不冷"]);
+        let own = beside(steps, &["湖水很冷吗"]).unwrap();
+        assert_eq!((own.len(), own.by(0)), (1, By::Other));
+        assert_eq!(own.marks(0, Side::Other), [(6..9, true)]);
+    }
+
+    #[test]
+    fn a_paragraph_is_found_where_it_went() {
+        let steps = || typed(1, &["Bring a coat", "Bring a warm coat"]);
+        let own = beside(steps(), &["Plan", "New", "Tides", "Bring a coat"]).unwrap();
+        assert_eq!((own.place(0), own.by(0)), ("Paragraph 4", By::Other));
+        // It went, and others have written into it.
+        let own = beside(
+            steps(),
+            &["New", "Plan", "Please bring a coat, Bring a coat"],
+        )
+        .unwrap();
+        assert_eq!(own.place(0), "Paragraph 3");
+        // Two could be it, so nothing is chosen for them.
+        let own = beside(steps(), &["Bring a coat", "Tides", "Bring a coat"]).unwrap();
+        assert_eq!((own.by(0), own.first_picks()), (By::Unknown, vec![None]));
+        // One of two that still stands there is it.
+        let own = beside(steps(), &["Bring a coat", "Bring a coat"]).unwrap();
+        assert_eq!((own.place(0), own.by(0)), ("Paragraph 2", By::Other));
+    }
+
+    #[test]
+    fn what_has_no_place_any_more_is_said_and_never_put_elsewhere() {
+        let steps = || typed(0, &["Bring a coat", "Bring a warm coat"]);
+        assert_eq!(beside(steps(), &["Tides", "Boats"]), None);
+        let mut both = steps();
+        both.extend(typed(1, &["Tides", "High tides"]));
+        both.push(WordEdit::FormatText {
+            paragraph: 1,
+            seen: "High tides".into(),
+            start: 0,
+            end: 4,
+            format: TextFormat::default(),
+            clear: false,
+        });
+        let own = beside(both, &["Tides"]).unwrap();
+        assert_eq!(own.len(), 1);
+        assert_eq!(
+            own.rest(),
+            [
+                "You changed how some text looks",
+                "No place was found any more for “Bring a warm coat”."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_paragraph_that_can_not_be_changed_is_no_place() {
+        let mut now = document(&["Bring a coat"]);
+        if let Content::Word(word) = &mut now
+            && let Block::Paragraph(own) = &mut word.blocks[0]
+        {
+            own.locked.push(Locked {
+                start: 0,
+                end: 1,
+                reason: "A picture.".into(),
+            });
+        }
+        let steps = Edits::Word(typed(0, &["Bring a coat", "Bring a warm coat"]));
+        assert_eq!(Meanwhile::new(Some(&steps), &[], &now, None), None);
+    }
+
+    #[test]
+    fn what_has_arrived_is_not_offered_again() {
+        // Google never said so, but it is there.
+        let steps = typed(0, &["Tides", "High tides"]);
+        let own = beside(steps, &["High tides"]).unwrap();
+        assert!(own.is_empty() && own.rest().is_empty());
+        let there: Vec<&str> = own.there().collect();
+        assert_eq!(there, ["Paragraph 1 already reads “High tides”."]);
+        assert_eq!(own.steps(&[]), Ok(None));
+        // Typed and taken back again is nothing at all.
+        assert_eq!(beside(typed(0, &["a", "ab", "a"]), &["a"]), None);
+    }
+
+    #[test]
+    fn what_others_wrote_over_can_be_put_back() {
+        let review = Review {
+            yours: "blue tiles".into(),
+            at: Some(files::Place::Paragraph { index: 0 }),
+            now: Some("red tiles".into()),
+        };
+        // It went on by one paragraph since then.
+        let now = ["New", "red tiles"];
+        let own = Meanwhile::new(None, std::slice::from_ref(&review), &document(&now), None);
+        let own = own.unwrap();
+        assert_eq!((own.place(0), own.by(0)), ("Paragraph 2", By::Both));
+        assert_eq!(
+            made(&now, own.steps(&[MINE]).unwrap()),
+            ["New", "blue tiles"]
+        );
+        let gone = Review { at: None, ..review };
+        assert_eq!(Meanwhile::new(None, &[gone], &document(&now), None), None);
+    }
+
+    fn costs(cells: &[(&str, CellContent)]) -> Content {
+        let cell = |(at, holds): &(&str, CellContent)| Filled {
+            at: (*at).into(),
+            holds: holds.clone(),
+            result: None,
+            format: 0,
+        };
+        Content::Workbook(Workbook {
+            sheets: vec![Sheet {
+                name: "Costs".into(),
+                hidden: false,
+                cells: true,
+                columns: vec![],
+                rows: vec![],
+                merged: vec![],
+                frozen: (0, 0),
+            }],
+            formats: vec![],
+            cells: vec![Cells {
+                sheet: 0,
+                cells: cells.iter().map(cell).collect(),
+            }],
+        })
+    }
+
+    fn set(cell: &str, seen: CellContent, new: CellContent) -> SheetEdit {
+        SheetEdit::Set {
+            sheet: "Costs".into(),
+            cell: cell.into(),
+            seen,
+            content: new,
+        }
+    }
+
+    #[test]
+    fn a_cell_is_taken_as_a_whole() {
+        let number = CellContent::Number;
+        let edits = Edits::Workbook(vec![
+            set("A1", number(1.), number(2.)),
+            set("A1", number(2.), number(3.)),
+            set("B2", CellContent::Empty, CellContent::Text("late".into())),
+            set("C1", number(5.), number(6.)),
+            set("D1", number(5.), number(6.)),
+            set("D1", number(6.), number(5.)),
+        ]);
+        let now = costs(&[("A1", number(1.)), ("B2", number(9.)), ("C1", number(6.))]);
+        let area = Area::new(0..200, 0..26);
+        let own = Meanwhile::new(Some(&edits), &[], &now, Some(("Costs", &area))).unwrap();
+        assert_eq!((own.len(), own.place(1)), (2, "Costs, B2"));
+        assert_eq!((own.by(0), own.by(1)), (By::Other, By::Both));
+        let there: Vec<&str> = own.there().collect();
+        assert_eq!(there, ["Costs, C1 already reads “6”."]);
+        let wanted = vec![
+            set("A1", number(1.), number(3.)),
+            set("B2", number(9.), CellContent::Text("late".into())),
+        ];
+        assert_eq!(own.steps(&[MINE, MINE]), Ok(Some(Edits::Workbook(wanted))));
+    }
+
+    #[test]
+    fn a_choice_for_a_cell_stays_when_somebody_scrolls_away() {
+        let number = CellContent::Number;
+        let edits = Edits::Workbook(vec![
+            set("A1", number(1.), number(3.)),
+            set("A2", number(5.), number(6.)),
+            set("A3", number(7.), number(8.)),
+            set("Z900", CellContent::Empty, number(7.)),
+        ]);
+        let now = costs(&[("A1", number(1.)), ("A2", number(9.)), ("A3", number(8.))]);
+        let compare = |now: &Content, rows| {
+            let area = Area::new(rows, 0..26);
+            Meanwhile::new(Some(&edits), &[], now, Some(("Costs", &area))).unwrap()
+        };
+        let top = compare(&now, 0..200);
+        // Nobody has seen the last one since, so it only goes over what it held before.
+        assert_eq!(top.first_picks(), [MINE, None, MINE]);
+        assert!(top.who(2).starts_with("This isn’t on screen."));
+        // Mira wants neither the first nor the last one any more.
+        let picks = [THEIRS, MINE, THEIRS];
+        let mut end = compare(&costs(&[]), 800..1_000);
+        end.recall(&top);
+        let kept = top.carry(&picks, &end);
+        assert_eq!((end.len(), &kept[..]), (3, &picks[..]));
+        // The third one was there already, and is no choice down here either.
+        assert_eq!(end.there().count(), 1);
+        let steps = vec![set("A2", number(9.), number(6.))];
+        assert_eq!(end.steps(&kept), Ok(Some(Edits::Workbook(steps))));
+        // Without that nobody would know here what the second one holds.
+        assert_eq!(compare(&costs(&[]), 800..1_000).len(), 4);
+        // Whatever somebody writes into a cell meanwhile asks again.
+        let now = costs(&[("A1", number(2.)), ("A2", number(9.)), ("A3", number(8.))]);
+        let mut again = compare(&now, 0..200);
+        again.recall(&end);
+        assert_eq!(end.carry(&kept, &again), [None, MINE, THEIRS]);
+    }
+
+    fn slides(texts: &[&str]) -> Content {
+        let slide = |text: &&str| Slide {
+            hidden: false,
+            layout: None,
+            notes: false,
+            shapes: vec![Shape {
+                id: 2,
+                name: "Text".into(),
+                kind: ShapeKind::Shape,
+                placeholder: None,
+                geometry: None,
+                inherited: false,
+                grouped: false,
+                fill: None,
+                line: aulora_api::documents::Line {
+                    paint: None,
+                    width: None,
+                },
+                text: Some(0),
+                paragraphs: vec![SlideParagraph {
+                    text: (*text).into(),
+                    locked: vec![],
+                    runs: vec![],
+                    align: None,
+                    level: 0,
+                    list: None,
+                }],
+            }],
+        };
+        Content::Deck(Deck {
+            slides: texts.iter().map(slide).collect(),
+            ..Deck::default()
+        })
+    }
+
+    #[test]
+    fn a_line_of_a_slide_goes_where_its_slide_is_now() {
+        let on = |slide: usize| Spot::Slide {
+            slide,
+            text: 0,
+            paragraph: 0,
+        };
+        let steps = line_change(on(0), "Tides", "High tides").unwrap();
+        let now = slides(&["New", "Tides", "Boats"]);
+        let own = Meanwhile::new(Some(&steps), &[], &now, None).unwrap();
+        assert_eq!((own.place(0), own.by(0)), ("Slide 2", By::Other));
+        assert_eq!(
+            own.steps(&[MINE]),
+            Ok(line_change(on(1), "Tides", "High tides"))
+        );
+        // Another line of the same slide is nearer than any of the next one.
+        let line = Spot::Slide {
+            slide: 0,
+            text: 2,
+            paragraph: 5,
+        };
+        assert!(far(on(0), line) < far(on(0), on(1)));
+    }
+
+    #[test]
+    fn a_paragraph_that_still_stands_there_is_not_taken_for_another() {
+        // The first one is gone, and the second one looks much like it.
+        let mut steps = typed(0, &["Bring a red coat", "Bring a warm red coat"]);
+        steps.extend(typed(1, &["Bring a blue coat", "Bring a new blue coat"]));
+        let own = beside(steps, &["Bring a blue coat"]).unwrap();
+        assert_eq!(own.text(0, Side::Other), "Bring a new blue coat");
+        assert_eq!((own.len(), own.rest().len()), (1, 1));
+    }
+
+    #[test]
+    fn choices_stay_while_others_go_on_elsewhere() {
+        let texts = ["red tiles and wood", "blue tiles and slate"];
+        let now = ["green tiles and wood"];
+        let old = beside(typed(0, &texts), &now).unwrap();
+        assert_eq!(old.first_picks(), [None, MINE]);
+        // Somebody writes above it.
+        let new = beside(typed(0, &texts), &["New", now[0]]).unwrap();
+        assert_eq!(old.carry(&[MINE, THEIRS], &new), [MINE, THEIRS]);
+        // Now the word itself is another one.
+        let new = beside(typed(0, &texts), &["grey tiles and wood"]).unwrap();
+        assert_eq!(old.carry(&[MINE, THEIRS], &new), [None, THEIRS]);
+    }
+}

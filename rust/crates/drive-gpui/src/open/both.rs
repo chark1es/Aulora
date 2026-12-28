@@ -7,9 +7,10 @@ use std::{ops::Range, rc::Rc};
 use aulora_api::files::PageSource;
 use aulora_client_edit::compare::{By, Comparison, Missing, NO_CHANGES, Row, WORDS_ONLY};
 use aulora_pdf_view::PdfView;
-use gpui::{HighlightStyle, ObjectFit, StyledText, UniformListScrollHandle, img, relative};
+use gpui::{ObjectFit, UniformListScrollHandle, img, relative};
 
 use super::*;
+use crate::half::{self, Half};
 
 const APART: &str = "These two versions can’t be compared here. Look at one after the other.";
 const NOT_LOADED: &str = "A version couldn’t be loaded.";
@@ -552,21 +553,7 @@ impl FileView {
         // It is read out whenever another change or choice is there.
         let told = kit::status(colors, self.id("both.where"), short, false);
         let (current, other) = words.apart(at);
-        let marked = HighlightStyle {
-            color: Some(kit::color(colors.ink).into()),
-            background_color: Some(kit::color(colors.highlight).into()),
-            font_weight: Some(gpui::FontWeight::BOLD),
-            ..HighlightStyle::default()
-        };
         let half = |(side, apart): (Side, Range<usize>)| {
-            let text = words.text(at, side);
-            let marks = (!apart.is_empty()).then_some((apart, marked));
-            let shown = match text.is_empty() {
-                true => kit::muted(colors, "Nothing").into_any_element(),
-                false => StyledText::new(text)
-                    .with_highlights(marks)
-                    .into_any_element(),
-            };
             let (name, taken, takes) = match side {
                 Side::Current => (
                     "both.take.current",
@@ -579,27 +566,14 @@ impl FileView {
                     "Take the other one’s",
                 ),
             };
-            let label = if pick == Some(side) { taken } else { takes };
-            let take = self.button(name, label, true, cx, move |this, cx| {
-                this.take_side(side, cx)
-            });
-            div()
-                .w(relative(0.5))
-                .min_w_0()
-                .px_2()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap_2()
-                .child(
-                    div()
-                        .id(self.id(&format!("{name}.text")))
-                        .w_full()
-                        .max_h(kit::space(32))
-                        .overflow_y_scroll()
-                        .child(shown),
-                )
-                .child(take)
+            let half = Half {
+                name,
+                title: None,
+                text: words.text(at, side),
+                marks: vec![(apart, true)],
+                label: if pick == Some(side) { taken } else { takes },
+            };
+            half::drawn(self, half, cx, move |this, cx| this.take_side(side, cx))
         };
         let last = words.len() - 1;
         let step = |name: &str, label: &'static str, may: bool, to: usize| {
