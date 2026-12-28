@@ -40,6 +40,15 @@ fn item(more: &[(&CFString, &CFType)]) -> CFRetained<Words> {
     words(&[&names[..], more].concat())
 }
 
+/// Says a refusal to a Mac that started the app, as Apple's number and without anything of the
+/// item.
+fn succeeded(what: &str, status: i32) -> bool {
+    if status != errSecSuccess {
+        eprintln!("the keychain refused to {what} the sign-ins: {status}");
+    }
+    status == errSecSuccess
+}
+
 impl Item for Keychain {
     fn read(&self) -> Result<Option<Vec<u8>>, Locked> {
         // SAFETY: a constant on every iOS.
@@ -51,6 +60,7 @@ impl Item for Keychain {
         if status == errSecItemNotFound {
             return Ok(None);
         }
+        succeeded("read", status);
         let found = NonNull::new(found.cast_mut()).filter(|_| status == errSecSuccess);
         let found = found.ok_or(Locked)?;
         // SAFETY: the call returns an object that belongs to the caller.
@@ -77,17 +87,18 @@ impl Item for Keychain {
         // SAFETY: both have the types that their keys expect.
         let status = unsafe { SecItemUpdate((*query).as_ref(), (*change).as_ref()) };
         if status != errSecItemNotFound {
-            return status == errSecSuccess;
+            return succeeded("change", status);
         }
         let new = item(&values);
         // SAFETY: the same, and nobody wants the item back.
-        unsafe { SecItemAdd((*new).as_ref(), null_mut()) == errSecSuccess }
+        let status = unsafe { SecItemAdd((*new).as_ref(), null_mut()) };
+        succeeded("add", status)
     }
 
     fn delete(&self) -> bool {
         let query = item(&[]);
         // SAFETY: the query has the types that its keys expect.
         let status = unsafe { SecItemDelete((*query).as_ref()) };
-        status == errSecSuccess || status == errSecItemNotFound
+        status == errSecItemNotFound || succeeded("delete", status)
     }
 }

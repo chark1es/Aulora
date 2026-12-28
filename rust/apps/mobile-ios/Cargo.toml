@@ -4,6 +4,16 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+# Both are only for CI, and are empty everywhere but on iOS.
+[[example]]
+name = "probe"
+path = "device/probe.rs"
+
+[[example]]
+name = "checks"
+path = "device/lib.rs"
+crate-type = ["cdylib", "staticlib"]
+
 [dependencies]
 aulora-account = { path = "../../crates/account" }
 aulora-api-client = { path = "../../crates/api-client" }
