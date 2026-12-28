@@ -4,74 +4,71 @@ use crate::{
     engine::Engine,
     js,
     mail::{Event, Mail},
+    plan::{Over, State},
     sending::Capture,
     signal::Source,
 };
 use core::cell::RefCell;
 use js_sys::Array;
 use std::rc::Rc;
-use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     DisplayMediaStreamConstraints, MediaDevices, MediaStream, MediaStreamConstraints,
     MediaStreamTrack, RtcPeerConnection,
 };
 
-#[wasm_bindgen]
-extern "C" {
-    /// What the engine tells a page. The page brings an object with all of
-    /// these. A source is `microphone`, `camera`, `share` or `share-sound`.
-    pub type Page;
-
-    /// Get a new grant and give it to `Call::grant`, or call `Call::refuse`.
-    #[wasm_bindgen(method)]
-    pub fn grant(this: &Page);
-
-    /// `connecting`, `connected`, `resuming` or `restarting`. After any other
-    /// it is over: `left`, `removed`, `displaced`, `closed`, `refused`, `lost`.
-    #[wasm_bindgen(method)]
-    pub fn state(this: &Page, state: &str);
-
-    #[wasm_bindgen(method)]
-    pub fn person(this: &Page, who: &str, here: bool);
-
-    /// Whether somebody has it `on`, `muted` or `off`.
-    #[wasm_bindgen(method)]
-    pub fn track(this: &Page, who: &str, source: &str, state: &str);
-
-    /// A picture to show, or that there is none for now.
-    #[wasm_bindgen(method)]
-    pub fn picture(this: &Page, who: &str, source: &str, stream: Option<&MediaStream>);
-
-    /// 0 is silence.
-    #[wasm_bindgen(method)]
-    pub fn speaking(this: &Page, who: &str, level: f32);
-
-    /// 0 poor, 1 good, 2 excellent, 3 lost.
-    #[wasm_bindgen(method)]
-    pub fn connection(this: &Page, who: &str, quality: u8);
-
-    /// Our own: `on`, `muted`, `off`, `lost` when the device went, `refused`
-    /// when the server doesn't take it.
-    #[wasm_bindgen(method)]
-    pub fn mine(this: &Page, source: &str, state: &str);
-
-    /// The browser plays no sound before a click. Then call `Call::listen`.
-    #[wasm_bindgen(method)]
-    pub fn blocked(this: &Page);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Now(State),
+    /// Nothing follows. Every device that the engine opened is off.
+    Over(Over),
 }
 
-#[wasm_bindgen]
+/// Somebody else's. A picture that is muted is off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Track {
+    On,
+    Muted,
+    Off,
+}
+
+/// Our own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mine {
+    On,
+    Muted,
+    Off,
+    /// The device went, or the share was ended in the browser's own bar.
+    Lost,
+    /// The server doesn't take it, or not any more.
+    Refused,
+}
+
+/// What the engine tells a page.
+pub trait Page {
+    /// Get a new grant and give it to [`Call::grant`], or call [`Call::refuse`].
+    fn grant(&self);
+    fn status(&self, status: Status);
+    fn person(&self, who: &str, here: bool);
+    fn track(&self, who: &str, source: Source, state: Track);
+    /// A picture to show, or that there is none for now.
+    fn picture(&self, who: &str, source: Source, stream: Option<&MediaStream>);
+    /// 0 is silence. It is also told of ourselves.
+    fn speaking(&self, who: &str, level: f32);
+    /// 0 poor, 1 good, 2 excellent, 3 lost.
+    fn connection(&self, who: &str, quality: u8);
+    fn mine(&self, source: Source, state: Mine);
+    /// The browser plays no sound before a click. Then call [`Call::listen`].
+    fn blocked(&self);
+}
+
 pub struct Call {
     mail: Rc<Mail>,
     open: Rc<RefCell<Vec<RtcPeerConnection>>>,
     /// Counts the wishes for each source, so that a slow answer to an old one
     /// is told from the newest.
     wishes: RefCell<[u32; 5]>,
-}
-
-fn source(name: &str) -> Result<Source, JsValue> {
-    Source::named(name).ok_or_else(|| js_sys::Error::new("There is no such source.").into())
 }
 
 fn devices() -> Result<MediaDevices, JsValue> {
@@ -86,11 +83,9 @@ fn first(tracks: &Array) -> Option<MediaStreamTrack> {
     (!track.is_undefined()).then(|| track.unchecked_into())
 }
 
-#[wasm_bindgen]
 impl Call {
-    #[wasm_bindgen(constructor)]
     #[must_use]
-    pub fn new(page: Page, relay_only: bool) -> Self {
+    pub fn new(page: Rc<dyn Page>, relay_only: bool) -> Self {
         let mail = Rc::new(Mail::default());
         let open = Rc::default();
         let engine = Engine::new(Rc::clone(&mail), page, relay_only, Rc::clone(&open));
@@ -125,19 +120,22 @@ impl Call {
         self.mail.push(Event::Allow(identities));
     }
 
-    /// Shows somebody's `camera` or `share`, in the pixels that the tile has.
-    /// 0 is for a tile that is out of sight. The sound of a share goes on then.
-    pub fn show(&self, who: String, picture: &str, width: u32, height: u32) -> Result<(), JsValue> {
-        let source = source(picture)?;
+    /// Shows somebody's camera or share, in the pixels that the tile has. 0 is
+    /// for a tile that is out of sight. The sound of a share goes on then.
+    pub fn show(&self, who: String, picture: Source, width: u32, height: u32) {
         let size = (width > 0 && height > 0).then_some((width, height));
-        self.mail.push(Event::Show { who, source, size });
-        Ok(())
+        self.mail.push(Event::Show {
+            who,
+            source: picture,
+            size,
+        });
     }
 
-    pub fn hide(&self, who: String, picture: &str) -> Result<(), JsValue> {
-        let source = source(picture)?;
-        self.mail.push(Event::Hide { who, source });
-        Ok(())
+    pub fn hide(&self, who: String, picture: Source) {
+        self.mail.push(Event::Hide {
+            who,
+            source: picture,
+        });
     }
 
     fn wish(&self, source: Source) -> u32 {
@@ -155,10 +153,10 @@ impl Call {
     /// Sends from a microphone, or changes to it. Takes what a browser takes as
     /// `audio`. The answer is false if it was no longer wanted, and an error of
     /// the browser if it gave none.
-    pub async fn microphone(&self, constraints: JsValue) -> Result<bool, JsValue> {
+    pub async fn microphone(&self, constraints: &JsValue) -> Result<bool, JsValue> {
         let wish = self.wish(Source::Microphone);
         let options = MediaStreamConstraints::new();
-        options.set_audio(&constraints);
+        options.set_audio(constraints);
         self.open(Source::Microphone, wish, &options, (0, 0, 0))
             .await
     }
@@ -166,14 +164,14 @@ impl Call {
     /// The same for a camera. The size is the most that it will ever have.
     pub async fn camera(
         &self,
-        constraints: JsValue,
+        constraints: &JsValue,
         width: u32,
         height: u32,
         rate: u32,
     ) -> Result<bool, JsValue> {
         let wish = self.wish(Source::Camera);
         let options = MediaStreamConstraints::new();
-        options.set_video(&constraints);
+        options.set_video(constraints);
         self.open(Source::Camera, wish, &options, (width, height, rate))
             .await
     }
@@ -248,13 +246,12 @@ impl Call {
     /// filter. The page also stops it.
     pub fn send(
         &self,
-        name: &str,
+        source: Source,
         track: MediaStreamTrack,
         width: u32,
         height: u32,
         rate: u32,
-    ) -> Result<(), JsValue> {
-        let source = source(name)?;
+    ) {
         self.wish(source);
         self.mail.push(Event::Send(Capture {
             source,
@@ -264,26 +261,21 @@ impl Call {
             rate,
             ours: false,
         }));
-        Ok(())
     }
 
     /// Turns a device off. Stopping a share stops its sound too.
-    pub fn stop(&self, name: &str) -> Result<(), JsValue> {
-        let source = source(name)?;
+    pub fn stop(&self, source: Source) {
         self.wish(source);
         self.mail.push(Event::Stop(source));
         if source == Source::Share {
             self.wish(Source::ShareSound);
             self.mail.push(Event::Stop(Source::ShareSound));
         }
-        Ok(())
     }
 
     /// Keeps the device but sends nothing. It holds for the next device too.
-    pub fn mute(&self, name: &str, muted: bool) -> Result<(), JsValue> {
-        let source = source(name)?;
+    pub fn mute(&self, source: Source, muted: bool) {
         self.mail.push(Event::Mute { source, muted });
-        Ok(())
     }
 
     /// From 0 to 1, for everything that comes from one person.

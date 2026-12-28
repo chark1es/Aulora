@@ -4,10 +4,6 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# A program of its own, which both pages load on the first call.
-[lib]
-crate-type = ["cdylib", "rlib"]
-
 [target.'cfg(target_family = "wasm")'.dependencies]
 js-sys.workspace = true
 wasm-bindgen.workspace = true

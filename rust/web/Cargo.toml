@@ -17,6 +17,7 @@ aulora-client-chat = { path = "../crates/client-chat" }
 aulora-chat = { path = "../crates/chat" }
 aulora-storage = { path = "../crates/storage" }
 aulora-tokens = { path = "../crates/tokens" }
+aulora-web-call = { path = "crates/call" }
 aulora-web-chat = { path = "features/chat" }
 aulora-web-client = { path = "crates/client" }
 aulora-web-identity = { path = "features/identity" }

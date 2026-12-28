@@ -108,12 +108,16 @@ export const open = {
         "--autoplay-policy=no-user-gesture-required",
       ],
     }),
-  /** With its own picker, which takes this very tab, and no other devices. */
+  /**
+   * With its own picker, which takes this very tab, and no other devices. The
+   * false answers for cameras would also choose a screen, so they stay out, and
+   * it needs a window. In CI that is one of xvfb.
+   */
   "chromium-picker": () =>
     playwright("chromium", {
       channel: "chromium",
+      headless: false,
       args: [
-        "--use-fake-ui-for-media-stream",
         "--auto-select-tab-capture-source-by-title=Aulora call trial",
         "--autoplay-policy=no-user-gesture-required",
       ],
