@@ -21,22 +21,15 @@ wasm-bindgen.workspace = true
 [target.'cfg(target_family = "wasm")'.dependencies.web-sys]
 workspace = true
 features = [
-    "AudioContext",
-    "AudioContextState",
-    "AudioDestinationNode",
-    "AudioNode",
-    "AudioParam",
     "Document",
     "DomRect",
     "Element",
-    "GainNode",
     "HtmlElement",
     "HtmlLiElement",
     "HtmlMediaElement",
     "HtmlVideoElement",
     "MediaStream",
     "Navigator",
-    "OscillatorNode",
     "PointerEvent",
     "Storage",
     "Window",

@@ -14,7 +14,6 @@ mod page;
 mod ring;
 mod stage;
 mod text;
-mod tone;
 
 pub use desk::{Facts, Place as Room, begin};
 pub use line::{Engine, Line, Open, Opening, engine};

@@ -53,6 +53,8 @@ fn facts() -> Facts {
             about.with(|about| about.as_ref().map(|about| about.voice_enabled))
         },
         owner: || workspace().is_owner(),
+        silence: aulora_web_notices::silence,
+        declined: aulora_web_notices::declined,
     }
 }
 

@@ -145,6 +145,9 @@ pub fn begin(shell: Shell) {
         },
         switched_on: || Some(SWITCHED_ON.get()),
         owner: || true,
+        // The demo has no notices, and so nothing that plays a ringtone.
+        silence: |_| {},
+        declined: |_| {},
     };
     aulora_web_calls::begin(shell, facts, ENGINE);
 }
