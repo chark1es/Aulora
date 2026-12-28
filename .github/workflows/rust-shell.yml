@@ -102,6 +102,8 @@ jobs:
   quick:
     # The fastest full answer: format, lints and every Linux test. The slower jobs
     # wait for it, so that code that doesn't compile takes one runner and not six.
+    # Once the tools are there, each check runs whatever the ones before it said, so that
+    # one round names everything. The job still fails if any of them did.
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-24.04
@@ -123,19 +125,25 @@ jobs:
         with:
           workspaces: rust
           key: quick-v1
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-deny@0.22.3
-      - name: Check dependency inventory and license policy
-        run: |
-          cargo xtask license-drift
-          cargo deny check licenses
+      # The last tool. It is only reached if everything above worked.
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        id: tools
         with:
           python-version: "3.12"
+      - run: cargo fmt --all --check
+      - if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
+      - name: Check dependency inventory
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: cargo xtask license-drift
+      - name: Check license policy
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: cargo deny check licenses
       - name: Test the workspace against Postgres
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         env:
           DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
           M0B_TEST_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
