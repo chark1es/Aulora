@@ -344,16 +344,14 @@ impl Desk {
         };
         spawn_local(async move {
             let file = self.shell.http().call::<Id>(Link::PATH, &order).await;
-            let there = self.ended();
+            // This page stays alive behind the file, and somebody can come back to it.
+            if self.ended() {
+                self.asks.set(false);
+                self.load();
+            }
             match file {
                 Ok(file) => self.shell.go(&Route::File(file)),
-                Err(failure) => {
-                    self.shell.tell(failure.message);
-                    if there {
-                        self.asks.set(false);
-                        self.load();
-                    }
-                }
+                Err(failure) => self.shell.tell(failure.message),
             }
         });
     }

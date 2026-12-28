@@ -112,7 +112,10 @@ test("picked files, one's documents and notices are in one place", async ({ owne
   const [link] = asked("/v2/files/drive/link");
   expect(link).toMatchObject({ driveFile: "Tides.docx", agreed: "t7", place: { kind: "private" } });
 
+  // The page behind it was kept, and nothing stands in front of it.
   await page.goBack();
+  await expect(picks).toBeVisible();
+  await expect(dialog).toHaveCount(0);
   await press(lists, "My files");
   await expect(picks).toHaveCount(0);
 });
