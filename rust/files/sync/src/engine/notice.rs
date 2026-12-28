@@ -335,7 +335,7 @@ async fn reroute(
             continue;
         }
         store::address(db, notice, &member).await?;
-        (line.actual, line.outcome) = (Some(&member), "rerouted");
+        (line.actual, line.outcome) = (Some(member.as_str()), "rerouted");
         return store::audit(db, line, at).await;
     }
     store::audit(db, line, at).await
