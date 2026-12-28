@@ -16,6 +16,7 @@ rehearsal = []
 anyhow = "1"
 aulora-api = { path = "../crates/api" }
 aulora-crypto = { path = "../crates/crypto" }
+aulora-legacy = { path = "../crates/legacy" }
 aulora-operator = { path = "../crates/operator" }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"

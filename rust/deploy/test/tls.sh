@@ -14,6 +14,7 @@ cat >> "$work/answers" <<'SETTINGS'
 AULORA_HTTP_BIND=127.0.0.1:8080
 AULORA_HTTPS_BIND=127.0.0.1:8443
 AULORA_LEGACY_HOSTS=convex.example.com
+AULORA_LEGACY_ORIGIN=https://convex.example.com:8443
 AULORA_OUTER_PROXIES=203.0.113.7
 LIVEKIT_FIND_ADDRESS=false
 NODE_IP=127.0.0.1
@@ -41,14 +42,33 @@ step 'the live socket over TLS'
 step "the address that 1.x had for its API serves nothing else"
 [ "$(code https://convex.example.com:8443/)" = 404 ]
 [ "$(code https://convex.example.com:8443/v2/config)" = 404 ]
-# Whatever the server says there, the proxy itself doesn't.
-for path in /api/query /api/1.48.0/sync /.well-known/aulora.json; do
-  for host in convex team; do
-    ask -D "$work/headers" -o /dev/null "https://$host.example.com:8443$path"
-    compose logs --no-color proxy | has "\"GET $path\"" || fail "$path didn't reach the proxy"
-    if [ "$(code "https://$host.example.com:8443$path")" = 503 ]; then fail "$path has no server"; fi
-  done
+
+step 'a 1.x client learns that it must update, at every address that it may know'
+json=(-H 'content-type: application/json' -X POST)
+for host in convex team; do
+  old=https://$host.example.com:8443
+  ask "$old/.well-known/aulora.json" > "$work/discovery"
+  grep -q '"apiVersion":1' "$work/discovery"
+  grep -q '"convexUrl":"https://convex.example.com:8443"' "$work/discovery"
+  grep -q '"siteUrl":"https://team.example.com"' "$work/discovery"
+  ask "${json[@]}" -d '{"path":"server:publicConfig","format":"json","args":[{}]}' "$old/api/query" |
+    has '"minClientVersion":"2.0.0"'
+  [ "$(code "${json[@]}" -d '{"path":"messages:send","args":[{}]}' "$old/api/mutation")" = 560 ]
+  # Desktop apps call from an address of their own, and must be able to read this.
+  ask -D - -H 'Origin: tauri://localhost' "$old/api/auth/get-session" > "$work/session"
+  grep -q ' 401' "$work/session"
+  grep -qi '^access-control-allow-origin: tauri://localhost' "$work/session"
 done
+python3 -I "$here/legacy.py" convex.example.com 8443 "$work/chain.pem" 'Another name' > "$work/legacy" &
+old=$!
+for _ in {1..60}; do
+  if grep -q refused "$work/legacy"; then break; fi
+  sleep 1
+done
+sql "UPDATE workspace SET name = 'Another name'"
+sql "SELECT pg_notify('aulora', '{\"stream\":\"workspace\"}')"
+wait "$old" || fail 'the old client learned nothing'
+grep -q renamed "$work/legacy"
 
 step 'only the bundled proxy may say who a visitor is'
 trusted=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(compose ps -q server)" |

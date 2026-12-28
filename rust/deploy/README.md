@@ -43,8 +43,10 @@ if it owns its tables, or if the database has other migrations than its own.
 - **Another proxy has it** (Caddy, Traefik, a tunnel): send it to `127.0.0.1:8080` with WebSockets, and
   put its address into `AULORA_OUTER_PROXIES` as the bundled proxy sees it. That is usually the first
   address of the `front` network, `172.31.238.1`. Without it everyone shares one rate limit.
-- **Coming from 1.x:** put the host names of the old Convex addresses into `AULORA_LEGACY_HOSTS`, and
-  keep their DNS and certificates. They only tell old apps to update.
+- **Coming from 1.x:** put the host names of the old Convex addresses into `AULORA_LEGACY_HOSTS` and the
+  one that apps used for the API into `AULORA_LEGACY_ORIGIN`. Keep their DNS and certificates. They only
+  tell old apps to update. If the old address had a port, such as `:3210`, publish it for the proxy in
+  `compose.override.yaml`.
 
 Calls need 7881/tcp and 7882/udp open, and a relay 3478 for both protocols and 49160–49200/udp.
 

@@ -102,6 +102,28 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
         Some("on") => problems.push("AULORA_TLS is on, and AULORA_TLS_DIR is missing".into()),
         Some(_) => problems.push("AULORA_TLS must be on or off".into()),
     }
+    if let Some(origin) = get("AULORA_LEGACY_ORIGIN") {
+        let host = |text: &str| Some(Url::parse(text).ok()?.host_str()?.to_owned());
+        match host(origin) {
+            None => problems.push(
+                "AULORA_LEGACY_ORIGIN must be the old Convex address, such as \
+                 https://convex.example.com"
+                    .into(),
+            ),
+            old => {
+                let hosts = get("AULORA_LEGACY_HOSTS").unwrap_or_default();
+                let served = hosts.split(' ').any(|name| old.as_deref() == Some(name))
+                    || get("AULORA_SITE_URL").and_then(host) == old;
+                if !served {
+                    problems.push(
+                        "AULORA_LEGACY_ORIGIN has a host name that isn't in AULORA_LEGACY_HOSTS, \
+                         so old apps wouldn't learn that they must update"
+                            .into(),
+                    );
+                }
+            }
+        }
+    }
     let profiles = get("COMPOSE_PROFILES").unwrap_or_default();
     let on = |name: &str| profiles.split(',').any(|profile| profile.trim() == name);
     if on("calls") && (get("LIVEKIT_API_SECRET").is_none() || get("LIVEKIT_API_URL").is_none()) {
@@ -291,6 +313,10 @@ mod tests {
         let found = problems(&env);
         assert_eq!(found.len(), 4, "{found:?}");
         assert!(!found.join(" ").contains("hunter2"));
+        env.set("AULORA_LEGACY_ORIGIN", "https://convex.example.com");
+        assert_eq!(problems(&env).len(), 5);
+        env.set("AULORA_LEGACY_HOSTS", "old.example.com convex.example.com");
+        assert_eq!(problems(&env).len(), 4);
         env.set("SMPT_HOST", "typo");
         assert_eq!(unknown(&env), ["SMPT_HOST"]);
     }

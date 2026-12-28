@@ -32,6 +32,7 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `AULORA_FRONT_RANGE` | 172.31.238.8/29 | Where the other containers in that network get their addresses. It must not contain the proxy's. |
 | `AULORA_MAX_UPLOAD` | 100m | The largest request that the proxy lets through. |
 | `AULORA_LEGACY_HOSTS` |  | Host names that 1.x had for its API, with spaces between them. They only tell old apps to update. Keep their DNS and certificates through 2.x. |
+| `AULORA_LEGACY_ORIGIN` |  | The address of the old Convex API, such as `https://convex.example.com`, as 1.x advertised it. Leave it empty on a new installation. |
 
 ## Mail
 

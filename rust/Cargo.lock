@@ -564,6 +564,7 @@ dependencies = [
  "anyhow",
  "aulora-api",
  "aulora-crypto",
+ "aulora-legacy",
  "aulora-operator",
  "axum",
  "base64 0.22.1",

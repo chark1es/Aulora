@@ -205,6 +205,13 @@ pub const SETTINGS: &[Setting] = &[
         "Host names that 1.x had for its API, with spaces between them. They only tell old apps to update. Keep their DNS and certificates through 2.x.",
     ),
     set(
+        NETWORK,
+        "AULORA_LEGACY_ORIGIN",
+        "",
+        SERVER,
+        "The address of the old Convex API, such as `https://convex.example.com`, as 1.x advertised it. Leave it empty on a new installation.",
+    ),
+    set(
         MAIL,
         "AULORA_EMAIL_FROM",
         "required",
