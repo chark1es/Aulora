@@ -106,7 +106,8 @@ of what: a version of a file, or a PDF that a message or a card carries. Notes c
   isn't tried again for two minutes, unless there is a new version.
 - **Memory is bounded, whoever reads.** 32 pictures go out at once, and 6 of them to one person. Each takes its place
   before it is drawn or found. Whoever takes nothing for 30 seconds loses the place and the picture, as with downloads:
-  see [`seats.rs`](../seats.rs).
+  see [`seats.rs`](../seats.rs). Of the pictures out of presentations, which
+  [`images.rs`](images.rs) gives out, 8 go out at once and 2 to one person: each can have 20 MiB.
 - **Nothing is stored.** The latest pictures stay in memory, 32 MiB for five minutes, by version and width.
   All of them go, and the open processes with them, as soon as anybody's access changes on any server or a file
   is deleted. So nothing has to be sealed, limited in the bucket, or deleted with the file. A page costs 30 to 80 ms, and

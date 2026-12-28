@@ -1,5 +1,6 @@
 //! One picture out of a presentation, over its own address.
 use super::*;
+use crate::seats::STALLED;
 use aulora_api::files::GetImages;
 
 /// Has one picture in every presentation, and something that only looks like one by its name.
@@ -7,6 +8,9 @@ struct Pictures;
 
 const PICTURE: &str = "ppt/media/harbour plan.png";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nand so on";
+/// So long that no connection takes all of it before somebody reads.
+const LARGE: &str = "ppt/media/large.png";
+const LENGTH: usize = 16 * 1024 * 1024;
 
 impl Editor for Pictures {
     fn edits(&self, _: Format) -> bool {
@@ -22,6 +26,11 @@ impl Editor for Pictures {
         assert_eq!(format, Format::Pptx);
         match part {
             PICTURE => Ok(PNG.to_vec()),
+            LARGE => {
+                let mut large = PNG.to_vec();
+                large.resize(LENGTH, 0);
+                Ok(large)
+            }
             "ppt/media/page.png" => Ok(b"<html><script>alert(1)</script>".to_vec()),
             _ => Err(Refusal::No("there is no such picture in the file".into())),
         }
@@ -87,6 +96,36 @@ async fn a_picture_of_a_presentation_follows_the_rights_of_its_file() {
     };
     world.run("mira", nobody).await.unwrap();
     assert_eq!(world.get(&picture, None).await.status, 404);
+    world.server.close().await;
+}
+
+/// Each picture is in memory for as long as somebody takes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_takes_nothing_of_a_picture_keeps_only_their_own_places() {
+    let Some(world) = world().await else { return };
+    use_editors(&world.server.state, vec![std::sync::Arc::new(Pictures)]);
+    let bytes = crate::files::engines::blank(Format::Pptx).unwrap();
+    let create = Create {
+        file: file(1),
+        once: once(&world, "make"),
+        name: "Harbour.pptx".into(),
+        format: Format::Pptx,
+        place: FilePlace::Private,
+        people: vec![person("theo", false)],
+        upload: world.upload_own("mira", &bytes).await,
+    };
+    let made: Saved = world.act("mira", &create).await.unwrap();
+    let own = world.act("mira", &images(1, made.revision)).await.unwrap();
+    let theirs = world.act("theo", &images(1, made.revision)).await.unwrap();
+    let begun = std::time::Instant::now();
+    let _stalled = stall(&world, &own.of(LARGE), IMAGES_EACH).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let got = world.get(&theirs.of(LARGE), None).await;
+    assert_eq!((got.status, got.body.len()), (200, LENGTH));
+    assert!(begun.elapsed() < STALLED, "it waited for the others");
+    // Their own next one comes once they have lost the places.
+    assert_eq!(world.get(&own.of(PICTURE), None).await.body, PNG);
+    assert!(begun.elapsed() >= STALLED, "nothing kept a place");
     world.server.close().await;
 }
 

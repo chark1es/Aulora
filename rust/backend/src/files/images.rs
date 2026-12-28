@@ -6,6 +6,7 @@ use super::{
     from_log,
     host::actor,
     log,
+    pages::hand_out,
 };
 use crate::{
     Caller, Error, Result, State,
@@ -18,7 +19,7 @@ use aulora_api::{
 };
 use aulora_files::Actor;
 use axum::{
-    body::Body,
+    body::Bytes,
     extract::{Path, Query, State as Shared},
     http::HeaderMap,
     response::Response,
@@ -85,14 +86,18 @@ pub(super) async fn image(
     let key = format!("files.images:{}", ticket.user);
     limit::take(&mut db, state.now(), &key, AT_ONCE, A_MINUTE).await?;
     drop(db);
-    let _room = state.files().room(&ticket.user).await?;
+    // The first is kept until the last byte is out. Whoever takes the bytes slowly holds up no
+    // change, which only needs the second.
+    let seat = state.files().image(&ticket.user).await?;
+    let room = state.files().room(&ticket.user).await?;
     // The log proves the session, and asks for access again for every picture.
     let session = ticket.session().as_str().as_bytes().to_vec();
     let actor = Actor::new(ticket.user.as_str(), session, 0);
     let bytes = version(&state, &actor, &file, revision).await?;
     let engine = editor(&state, &file).await?;
     let found = work(move || engine.editor.image(engine.format, &part, &bytes)).await?;
-    let found = found.map_err(refused)?;
+    drop(room);
+    let found = Bytes::from(found.map_err(refused)?);
     let mime = mime(&found).ok_or_else(Error::not_found)?;
     let size = found.len() as u64;
     let Ok(range) = serve::range(&headers, size) else {
@@ -106,8 +111,8 @@ pub(super) async fn image(
         inline: true,
     };
     let bytes = match range {
-        Some(range) => found[range.start as usize..range.end as usize].to_vec(),
+        Some(range) => found.slice(range.start as usize..range.end as usize),
         None => found,
     };
-    sending.response(Body::from(bytes))
+    sending.response(hand_out(bytes, seat))
 }
