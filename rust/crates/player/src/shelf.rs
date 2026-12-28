@@ -42,6 +42,7 @@ impl LocalCopy {
         for _ in 0..1_000 {
             let next = NEXT.fetch_add(1, Relaxed);
             let folder = place.join(format!("{PREFIX}{}-{next}", std::process::id()));
+            #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix has modes"))]
             let mut builder = DirBuilder::new();
             #[cfg(unix)]
             std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

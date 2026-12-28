@@ -1,4 +1,5 @@
-//! The foreground audio service, its listeners, and its audio thread.
+//! The foreground audio service and its listeners, for a call and for the trial, and the
+//! trial's audio thread.
 
 use jni::{
     Env,
@@ -10,7 +11,7 @@ use jni::{
 
 use crate::{
     android::{Intent, Service, VoiceService},
-    voice,
+    call, voice,
 };
 
 /// Audio that ended with its process doesn't start again by itself.
@@ -24,6 +25,9 @@ pub fn on_start_command<'local>(
     intent: Intent<'local>,
 ) -> Result<jint> {
     let service = env.cast_local::<Service>(service)?;
+    if call::began(env, id, &service, &intent)? {
+        return Ok(START_NOT_STICKY);
+    }
     let end = !intent.is_null() && voice::is_end(env, &intent)?;
     if end {
         voice::stop(env)?;
@@ -41,6 +45,7 @@ pub fn on_destroy<'local>(
     id: jlong,
     _: VoiceService<'local>,
 ) -> Result<()> {
+    call::ended(env, id)?;
     voice::ended(env, id)
 }
 
@@ -51,7 +56,18 @@ pub fn on_audio_focus_change<'local>(
     _: jint,
     change: jint,
 ) -> Result<()> {
+    if call::is_mine(id) {
+        return call::focus_changed(env, change);
+    }
     voice::focus_changed(env, id, change)
+}
+
+fn outputs_changed(env: &mut Env, id: jlong) -> Result<()> {
+    if call::is_mine(id) {
+        call::outputs_changed(env, id)
+    } else {
+        voice::outputs_changed(env, id)
+    }
 }
 
 pub fn on_audio_devices_added<'local>(
@@ -60,7 +76,7 @@ pub fn on_audio_devices_added<'local>(
     id: jlong,
     _: jint,
 ) -> Result<()> {
-    voice::outputs_changed(env, id)
+    outputs_changed(env, id)
 }
 
 pub fn on_audio_devices_removed<'local>(
@@ -69,7 +85,7 @@ pub fn on_audio_devices_removed<'local>(
     id: jlong,
     _: jint,
 ) -> Result<()> {
-    voice::outputs_changed(env, id)
+    outputs_changed(env, id)
 }
 
 pub fn on_communication_device_changed<'local>(
@@ -78,6 +94,9 @@ pub fn on_communication_device_changed<'local>(
     id: jlong,
     _: jint,
 ) -> Result<()> {
+    if call::is_mine(id) {
+        return call::output_confirmed(env);
+    }
     voice::output_confirmed(env, id)
 }
 

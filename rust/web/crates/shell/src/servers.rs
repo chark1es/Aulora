@@ -72,6 +72,21 @@ pub fn written(servers: &[Server]) -> String {
     Value::Array(all).to_string()
 }
 
+/// Whether somebody can have meant this as an address. Chromium takes white space in
+/// a host and writes it as `%20`, where others refuse it.
+#[cfg(any(target_family = "wasm", test))]
+fn can_be_address(typed: &str) -> bool {
+    !typed.is_empty()
+        && !typed.contains(|letter: char| letter.is_whitespace() || letter.is_control())
+}
+
+/// Whether what a browser made of an address names a server. No host has a `%`: that
+/// stands for a letter that can't be in one.
+#[cfg(any(target_family = "wasm", test))]
+fn is_host(name: &str) -> bool {
+    !name.is_empty() && !name.contains('%')
+}
+
 /// What people call an address.
 pub fn host(address: &str) -> &str {
     address.split_once("://").map_or(address, |(_, host)| host)
@@ -82,7 +97,7 @@ pub use page::Servers;
 
 #[cfg(target_family = "wasm")]
 mod page {
-    use super::{Server, host, read, tidy_name, written};
+    use super::{Server, can_be_address, host, is_host, read, tidy_name, written};
     use crate::Shared;
     use leptos::prelude::*;
     use web_sys::Url;
@@ -109,6 +124,9 @@ mod page {
     /// The browser reads the address, so a name in foreign letters works too.
     fn tidy(typed: &str) -> Option<String> {
         let typed = typed.trim();
+        if !can_be_address(typed) {
+            return None;
+        }
         let whole = if typed.contains("://") {
             typed.to_owned()
         } else {
@@ -117,7 +135,7 @@ mod page {
         let url = Url::new(&whole).ok()?;
         let plain = url.username().is_empty() && url.password().is_empty();
         let web = matches!(url.protocol().as_str(), "https:" | "http:");
-        (plain && web && !url.hostname().is_empty()).then(|| url.origin())
+        (plain && web && is_host(&url.hostname())).then(|| url.origin())
     }
 
     fn load() -> Vec<Server> {
@@ -261,6 +279,32 @@ mod tests {
         }
         for text in ["", "null", "{}", "[", "\"https://a.example.org\""] {
             assert!(read(text, OWN, tidy).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_address_has_no_white_space_and_no_host_a_percent_sign() {
+        for bad in [
+            "",
+            "not an address",
+            "a b.example.org",
+            "https://a\tb",
+            "a\u{a0}b",
+            "a\u{0}b",
+        ] {
+            assert!(!can_be_address(bad), "{bad:?}");
+        }
+        assert!(can_be_address("trail.example.org:8443/chat"));
+        for bad in ["", "not%20an%20address", "a%00b"] {
+            assert!(!is_host(bad), "{bad}");
+        }
+        for good in [
+            "trail.example.org",
+            "xn--mnchen-3ya.example",
+            "[::1]",
+            "192.168.1.4",
+        ] {
+            assert!(is_host(good), "{good}");
         }
     }
 

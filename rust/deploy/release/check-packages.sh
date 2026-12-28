@@ -104,7 +104,7 @@ debian() {
       case $VERSION in
         1.*) ;;
         *)
-          dpkg-query -W -f "\${Recommends}" aulora | grep -q gstreamer1.0-libav
+          dpkg-query -W -f "\${Recommends}" aulora | grep gstreamer1.0-libav >/dev/null
           if dpkg-query -W -f "\${Depends}" aulora | grep gstreamer; then exit 1; fi
           ;;
       esac

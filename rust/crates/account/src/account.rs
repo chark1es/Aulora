@@ -5,15 +5,20 @@ use std::collections::VecDeque;
 use aulora_api::{
     Code, Command, Failure, Id, Query, Server,
     access::{Channels, Directs, GetJoining, Joining},
+    bots::BotNames,
     chat::{MAX_CHANNELS, ReadMark, Unread, UnreadCounts},
     identity::{self, Sessions},
     people::PeopleById,
+    webhooks::WebhookNames,
 };
 use aulora_api_client::{
     Connection, Effect, Link, News, Origin, Reader, Secret,
     sign_in::{Method, Session},
 };
-use aulora_client_chat::unread::{Total, total};
+use aulora_client_chat::{
+    authors::Kind,
+    unread::{Total, total},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
@@ -257,9 +262,10 @@ impl Account {
         self.act(now, tickets, |live, _| live.expired(live.session()))
     }
 
-    /// No window is shown. The account's own stream goes on, and with `hears` everything
-    /// else too. Nobody is at this device either way, which the server has to know: it
-    /// decides about presence, and about whether the person's phone rings.
+    /// No window is shown. The account's own stream goes on, and so do its calls, for an app that
+    /// follows them: they ring, and one can be running. With `hears` everything else does too.
+    /// Nobody is at this device either way, which the server has to know: it decides about
+    /// presence, and about whether the person's phone rings.
     pub(crate) fn background(&mut self, hears: bool, now: u64, tickets: &mut Tickets) -> Vec<Do> {
         self.awake = hears;
         if hears {
@@ -267,7 +273,7 @@ impl Account {
         }
         let own = self.own_stream();
         self.act(now, tickets, |live, _| {
-            let mut effects = live.background(&[own.as_str()]);
+            let mut effects = live.background(&[own.as_str(), "calls"]);
             effects.extend(live.activity(false));
             effects
         })
@@ -479,6 +485,8 @@ impl Account {
             Need::Names(users) => query(&PeopleById {
                 users: users.clone(),
             }),
+            Need::Authors(Kind::Bot) => query(&BotNames {}),
+            Need::Authors(Kind::Webhook) => query(&WebhookNames {}),
             Need::Joining => query(&GetJoining {}),
             Need::Counts(channels) => query(&UnreadCounts {
                 channels: channels.clone(),
@@ -531,8 +539,12 @@ impl Account {
             }
             // Such as after losing the workspace meanwhile. The stream says so too.
             Err(_) => {
-                if let Need::Counts(wanted) = &need {
-                    self.counts.unanswered(wanted);
+                match need {
+                    Need::Counts(wanted) => self.counts.unanswered(&wanted),
+                    Need::Authors(kind) => {
+                        self.lists.answered_authors(kind, None);
+                    }
+                    _ => {}
                 }
                 return vec![];
             }
@@ -545,10 +557,8 @@ impl Account {
                 read(&text).map(|page| self.lists.more_channels(round, page))
             }
             Need::Directs(round, _) => read(&text).map(|page| self.lists.more_directs(round, page)),
-            Need::Names(wanted) => read(&text).map(|people| {
-                self.lists.found(&wanted, people);
-                vec![]
-            }),
+            Need::Names(wanted) => read(&text).map(|people| self.lists.found(&wanted, people)),
+            Need::Authors(kind) => Some(self.lists.answered_authors(kind, read(&text))),
             Need::Joining => {
                 self.joining = read(&text);
                 None

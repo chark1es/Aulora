@@ -16,7 +16,7 @@ use aulora_api::{
     Code, Failure, Server,
     access::Permission,
     attachments::Discard,
-    chat::{ChannelSnapshot, Located, Mentions, Replies, ThreadView, Window as Messages},
+    chat::{ChannelSnapshot, Located, Mentions, Reaction, Replies, ThreadView, Window as Messages},
 };
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_client_chat::{text::Unsendable, unread::Total};
@@ -584,6 +584,163 @@ fn a_thread_opens_beside_the_channel(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_reply_goes_to_the_channel_too_if_someone_wants_that(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let root = message(1, "theo", "Where do we meet?");
+    stage.has(vec![root.clone()], 1, cx);
+    stage.name_everyone(cx);
+    assert!(!stage.page(cx).contains("Also send to the channel"));
+    stage.press("shift-tab", cx);
+    stage.tab_to("Open the thread", cx);
+    stage.press("enter", cx);
+    let thread = ThreadView {
+        root,
+        replies: Messages {
+            messages: vec![],
+            older: false,
+            newer: false,
+        },
+        following: false,
+    };
+    let thread = serde_json::to_value(thread).unwrap();
+    stage.answer("chat.thread", &thread, cx);
+    assert_eq!(stage.focused(cx), "Reply in the thread");
+    type_in(stage.window, "At the boat house", cx);
+    stage.tab_to("Also send to the channel", cx);
+    stage.press("enter", cx);
+    for _ in 0..10 {
+        if stage.focused(cx) == "Reply in the thread" {
+            break;
+        }
+        stage.press("shift-tab", cx);
+    }
+    stage.press("enter", cx);
+    // The server takes them one by one.
+    let take = |stage: &mut Stage, nth: usize, cx: &mut TestAppContext| {
+        stage.wait("a message", cx, |this, _| {
+            this.left("chat.send").len() > nth
+        });
+        let sent = stage.left("chat.send")[nth].clone();
+        let seq = 2 + nth as i64;
+        let output = json!({"id": format!("m{seq}"), "seq": seq, "at": seq});
+        let op = id(sent["op"].as_str().unwrap());
+        stage.hear(Server::Done { op, output }, cx);
+        sent
+    };
+    let reply = take(&mut stage, 0, cx);
+    let copy = take(&mut stage, 1, cx);
+    assert_eq!(reply["args"]["thread"], "m1");
+    assert!(copy["args"]["thread"].is_null(), "{copy}");
+    assert_eq!(copy["args"]["body"], "At the boat house");
+    assert_ne!(copy["op"], reply["op"]);
+
+    // It counts for one reply.
+    type_in(stage.window, "Fine", cx);
+    stage.press("enter", cx);
+    let next = take(&mut stage, 2, cx);
+    assert_eq!(next["args"]["body"], "Fine");
+    assert_eq!(next["args"]["thread"], "m1");
+    let limits = aulora_api::attachments::GetLimits {};
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    // What was asked after it is on its way, and no other message.
+    cx.update(|cx| access.ask(&limits, cx)).detach();
+    stage.wait("a later question", cx, |this, _| {
+        this.asked.iter().any(|(_, to)| to.ends_with("limits"))
+    });
+    assert_eq!(stage.left("chat.send").len(), 3);
+}
+
+#[gpui::test]
+fn a_bot_and_a_webhook_have_their_names_and_say_what_they_are(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let messages = vec![
+        message(1, "bot_b1", "Good morning"),
+        message(2, "webhook_w1", "Release 7 is out"),
+        message(3, "theo", "Nice"),
+    ];
+    stage.has(messages, 3, cx);
+    let known = json!([
+        fixtures::person("theo", "Theo Park", None),
+        fixtures::person("bot_b1", "Helper", None),
+    ]);
+    stage.answer("people.by_id", &known, cx);
+    let hooks = json!([{"user": "webhook_w1", "name": "Deploys"}]);
+    stage.answer("webhooks.names", &hooks, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Helper, Bot, "), "{page}");
+    assert!(page.contains("Deploys, Webhook, "), "{page}");
+    assert!(!page.contains("Theo Park, Bot") && !page.contains("Former member"));
+
+    stage.press("shift-tab", cx);
+    stage.press("up", cx);
+    stage.tab_to("Copy the text of this message", cx);
+    stage.press("enter", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("Release 7 is out"));
+    assert!(stage.focused(cx).starts_with("Deploys"), "back on the row");
+}
+
+#[gpui::test]
+fn a_conversation_has_options_for_whoever_reads_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "Hello")], 1, cx);
+    stage.name_everyone(cx);
+    assert!(!stage.page(cx).contains("Hide from list"));
+    stage.tab_to("Options of this conversation", cx);
+    stage.press("enter", cx);
+    stage.tab_to("Hide from list", cx);
+    stage.press("enter", cx);
+    stage.wait("the change", cx, |this, _| {
+        !this.left("access.hide_channel").is_empty()
+    });
+    let args = &stage.left("access.hide_channel")[0]["args"];
+    assert_eq!(*args, json!({"channel": "general", "hidden": true}));
+    // What had the keyboard is gone.
+    assert_eq!(stage.focused(cx), "Message");
+    assert!(!stage.page(cx).contains("Hide from list"));
+}
+
+#[gpui::test]
+fn everyone_who_reacted_can_be_seen(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let reaction = |emoji: &str, count, users: &[&str]| Reaction {
+        emoji: emoji.into(),
+        count,
+        mine: users.contains(&"mira"),
+        users: users.iter().map(|user| id(user)).collect(),
+    };
+    let own = Message {
+        reactions: vec![
+            reaction("🚀", 2, &["theo", "mira"]),
+            reaction("🎉", 3, &["theo"]),
+        ],
+        ..message(1, "theo", "Ready?")
+    };
+    stage.has(vec![own, message(2, "theo", "Yes")], 2, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    stage.press("shift-tab", cx);
+    // Nobody has reacted to this one.
+    assert!(!stage.page(cx).contains("Show who reacted"));
+    stage.press("up", cx);
+    stage.tab_to("Show who reacted", cx);
+    stage.press("enter", cx);
+    assert!(stage.focused(cx).contains("Ready?"));
+    // The message has everyone for one emoji, and the first few for the other.
+    assert!(stage.reads("🚀 Theo Park and you", cx));
+    assert!(stage.reads("🎉 Theo Park and 2 others", cx));
+    let all = json!({"items": ["theo", "ana", "sam"], "next": null});
+    stage.answer("chat.reactors", &all, cx);
+    let more = json!([fixtures::person("ana", "Ana Holm", None)]);
+    stage.answer("people.by_id", &more, cx);
+    assert!(stage.reads("🎉 Theo Park, Ana Holm and Former member", cx));
+    stage.tab_to("Show who reacted", cx);
+    stage.press("enter", cx);
+    assert!(!stage.page(cx).contains("Ana Holm"));
+}
+
+#[gpui::test]
 fn names_can_be_chosen_while_someone_types(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     stage.has(vec![message(1, "theo", "Who comes along?")], 1, cx);
@@ -808,6 +965,186 @@ fn other_features_use_the_account_of_their_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_app_ends_only_once_the_store_has_everything(cx: &mut TestAppContext) {
+    use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering::SeqCst};
+    let mut stage = Stage::new(cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let written = Arc::new(AtomicBool::new(false));
+    let slow = written.clone();
+    let work = move |_: &mut aulora_storage::Store| {
+        std::thread::sleep(Duration::from_millis(50));
+        slow.store(true, SeqCst);
+    };
+    cx.update(|cx| access.store(work, cx)).detach();
+    let ended = Rc::new(std::cell::Cell::new(None));
+    let (ends, before) = (ended.clone(), written.clone());
+    cx.update(|cx| {
+        let saved = stage.people.read(cx).saved();
+        cx.spawn(async move |_| {
+            saved.await;
+            ends.set(Some(before.load(SeqCst)));
+        })
+        .detach();
+    });
+    stage.wait("the store", cx, |_, _| ended.get().is_some());
+    assert_eq!(ended.get(), Some(true));
+}
+
+/// Keeps the store busy until the test says something, or is over.
+fn hold_the_disk(stage: &Stage, cx: &mut TestAppContext) -> std::sync::mpsc::Sender<()> {
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let (goes_on, waits) = std::sync::mpsc::channel::<()>();
+    let work = move |_: &mut aulora_storage::Store| {
+        let _ = waits.recv();
+    };
+    cx.update(|cx| access.store(work, cx)).detach();
+    goes_on
+}
+
+fn later(seconds: u64, cx: &mut TestAppContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(seconds));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn quitting_waits_for_a_slow_disk_and_says_so(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let goes_on = hold_the_disk(&stage, cx);
+    cx.update(|cx| stage.desktop.request_quit(cx));
+    // Quitting twice is no way around it.
+    cx.update(|cx| stage.desktop.request_quit(cx));
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt() && !crate::session::has_agreed());
+    let page = stage.page(cx);
+    assert!(
+        !page.contains("still saving"),
+        "nobody has to read that yet"
+    );
+    later(1, cx);
+    let page = stage.page(cx);
+    assert!(
+        page.contains("Aulora is still saving what you wrote."),
+        "{page}"
+    );
+    assert!(!page.contains(crate::saving::ANYWAY));
+    assert!(!crate::session::has_agreed());
+    goes_on.send(()).unwrap();
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+}
+
+#[gpui::test]
+fn a_disk_that_never_answers_can_be_given_up(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let _goes_on = hold_the_disk(&stage, cx);
+    cx.update(|cx| stage.desktop.request_quit(cx));
+    later(1, cx);
+    later(9, cx);
+    // It says that something can be lost, and waits for somebody who has read that.
+    assert!(stage.page(cx).contains("may not be saved"));
+    later(60, cx);
+    assert!(!crate::session::has_agreed());
+    stage.tab_to(crate::saving::ANYWAY, cx);
+    stage.press("enter", cx);
+    cx.run_until_parked();
+    assert!(crate::session::has_agreed());
+}
+
+#[gpui::test]
+fn the_last_window_stays_until_the_disk_has_everything(cx: &mut TestAppContext) {
+    if cfg!(target_os = "macos") {
+        // The Dock keeps the app there.
+        return;
+    }
+    let mut stage = Stage::new(cx);
+    let goes_on = hold_the_disk(&stage, cx);
+    let close = |cx: &mut TestAppContext| {
+        VisualTestContext::from_window(stage.window.into(), cx).simulate_close()
+    };
+    assert!(!close(cx));
+    later(1, cx);
+    assert!(stage.page(cx).contains("still saving"));
+    assert!(!close(cx) && !crate::session::has_agreed());
+    goes_on.send(()).unwrap();
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+}
+
+/// A broken server, or one that means harm. It always has more than the app has just taken.
+#[gpui::test]
+fn whoever_is_flooded_can_still_sign_out(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let socket = stage.socket;
+    let flood = move |people: &People| {
+        let noise = |_| Event::Received {
+            socket,
+            frame: Server::Signal {
+                stream: "chat:nowhere".into(),
+                kind: "typing".into(),
+                data: Value::Null,
+            },
+        };
+        people.bring((0..40).map(noise).collect());
+    };
+    let rounds = Rc::new(std::cell::Cell::new(0));
+    let count = rounds.clone();
+    let _floods = cx.update(|cx| {
+        cx.observe(&stage.people, move |people, cx| {
+            count.set(count.get() + 1);
+            assert!(count.get() < 100, "nothing else gets a turn");
+            flood(people.read(cx));
+        })
+    });
+    stage.people.update(cx, |people, _| flood(people));
+    // This comes back, although the server never ends.
+    cx.run_until_parked();
+    let turn = |cx: &mut TestAppContext| {
+        rounds.set(0);
+        cx.executor().advance_clock(crate::people::TURN);
+        cx.run_until_parked();
+    };
+    for _ in 0..3 {
+        turn(cx);
+        assert!(rounds.get() > 0, "it goes on");
+    }
+    assert!(stage.page(cx).contains("general"));
+
+    stage.people.update(cx, |people, cx| {
+        let number = people.accounts().all()[0].number;
+        people.sign_out(number, cx);
+    });
+    cx.run_until_parked();
+    assert!(stage.page(cx).contains("Add a workspace"));
+    // The server hears of it too, although its own noise stands before that.
+    stage.wait("the goodbye", cx, |this, cx| {
+        turn(cx);
+        let path = aulora_api::identity::path::SIGN_OUT;
+        this.asked.iter().any(|(_, to)| to == path)
+    });
+}
+
+#[gpui::test]
+fn a_feature_that_does_nothing_wakes_nobody(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let heard = Rc::new(std::cell::Cell::new(0));
+    let count = heard.clone();
+    let people = stage.people.clone();
+    cx.update(|cx| cx.observe(&people, move |_, _| count.set(count.get() + 1)))
+        .detach();
+    cx.update(|cx| access.run(cx, |_, _| ((), vec![])));
+    cx.run_until_parked();
+    assert_eq!(heard.get(), 0);
+    // A question leaves, so something can look different.
+    let limits = aulora_api::attachments::GetLimits {};
+    cx.update(|cx| access.ask(&limits, cx)).detach();
+    cx.run_until_parked();
+    assert!(heard.get() > 0);
+}
+
+#[gpui::test]
 fn any_emoji_can_be_found_with_the_keyboard(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     stage.has(vec![message(1, "theo", "Ready?")], 1, cx);
@@ -858,6 +1195,53 @@ fn any_emoji_can_be_found_with_the_keyboard(cx: &mut TestAppContext) {
     stage.press("enter", cx);
     stage.press("escape", cx);
     assert_eq!(stage.focused(cx), "Message");
+}
+
+#[gpui::test]
+fn the_group_that_is_marked_follows_the_wheel(cx: &mut TestAppContext) {
+    use aulora_client_emoji::Group;
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "Ready?")], 1, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    stage.tab_to("Add an emoji", cx);
+    stage.press("enter", cx);
+    let names = Group::ALL.map(Group::name);
+    // Where the marked one stands among all groups.
+    let marked = |stage: &Stage, cx: &mut TestAppContext| {
+        let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();
+        let nodes = page["nodes"].as_object().unwrap().values();
+        let marked = nodes.filter(|node| node["aria"]["selected"] == true);
+        let marked = marked.filter_map(|node| {
+            let label = node["aria"]["label"].as_str()?;
+            names.iter().position(|name| *name == label)
+        });
+        marked.collect::<Vec<_>>()
+    };
+    // Turns the wheel all over the window, so some of it is over the emojis.
+    let wheel = |stage: &Stage, by: f32, cx: &mut TestAppContext| {
+        let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+        for x in (50_u16..1440).step_by(100) {
+            for y in (50_u16..900).step_by(100) {
+                view.simulate_event(ScrollEvent {
+                    position: point(px(x.into()), px(y.into())),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+                    ..ScrollEvent::default()
+                });
+            }
+        }
+        view.run_until_parked();
+    };
+    assert_eq!(marked(&stage, cx), [0]);
+    wheel(&stage, -300., cx);
+    let first = marked(&stage, cx);
+    assert!(first.len() == 1 && first[0] > 0, "{first:?}");
+    wheel(&stage, -300., cx);
+    let second = marked(&stage, cx);
+    assert!(second.len() == 1 && second[0] > first[0], "{second:?}");
+    wheel(&stage, 3_000., cx);
+    assert_eq!(marked(&stage, cx), [0]);
 }
 
 #[gpui::test]
@@ -1100,6 +1484,7 @@ fn a_film_plays_in_its_row_until_a_call_begins_or_its_message_goes(cx: &mut Test
         server: "s".into(),
         route: aulora_workspace::Route::home("chat").unwrap(),
         elapsed: Duration::ZERO,
+        push_to_talk: false,
     };
     let window = stage.window;
     window

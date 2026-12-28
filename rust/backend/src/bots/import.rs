@@ -123,8 +123,8 @@ impl Import for Bots {
             }
             sqlx::query(
                 "INSERT INTO bots (id, user_id, name, description, created_by, created_at,
-                    revision, token_hash, token_hint, status_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                    revision, token_hash, token_hint, status_at, stands_still)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             )
             .bind(&id)
             .bind(&row.user_id)
@@ -136,6 +136,7 @@ impl Import for Bots {
             .bind(hash)
             .bind(hint)
             .bind(row.status_at.0)
+            .bind(row.was_hosted())
             .execute(to.db())
             .await?;
             // 1.x didn't know who made the newest state, or when.
@@ -173,7 +174,7 @@ impl Import for Bots {
                     'shown', p.bot_name, 'description', b.description, 'by', b.created_by,
                     'at', b.created_at, 'revision', b.revision, 'language', v.language,
                     'token', encode(b.token_hash, 'hex'), 'hint', b.token_hint,
-                    'since', b.status_at, 'status', b.status,
+                    'since', b.status_at, 'status', b.status, 'still', b.stands_still,
                     'runs', b.deployed IS NOT NULL OR b.hosted_hash IS NOT NULL,
                     'deleted', b.deleted_at)
                  FROM bots b JOIN bot_revisions v ON v.bot_id = b.id AND v.revision = b.revision
@@ -200,6 +201,7 @@ impl Import for Bots {
                 "hint": row.token_hash.as_ref().map(|_| hint),
                 "since": row.status_at.0,
                 "status": "stopped",
+                "still": row.was_hosted(),
                 "runs": false,
                 "deleted": null,
             });

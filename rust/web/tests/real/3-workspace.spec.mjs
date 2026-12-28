@@ -66,9 +66,15 @@ test("the rail has icons, and says what they mean", async ({ owner }) => {
   await tip.hover();
   await page.keyboard.press("Escape");
   await expect(tip).toBeHidden();
+  // The mouse still rests where the tip comes up again, and nobody moves it.
   await people.focus();
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
+  await expect(tip).toHaveText("People");
+  // The mouse is somewhere else. What the focus brought stays all the same.
+  await page.mouse.move(700, 500);
+  await page.mouse.move(720, 520);
+  await page.waitForTimeout(400);
   await expect(tip).toHaveText("People");
   await page.keyboard.press("Tab");
   await expect(tip).not.toHaveText("People");
@@ -79,12 +85,15 @@ test("other servers are links, taken over from 1.x", async ({ owner }) => {
     { id: SITE, baseUrl: SITE, name: "Ridgeline" },
     { id: "https://north.example.test", baseUrl: "https://north.example.test", name: "North Bay" },
     { id: "bad", baseUrl: "javascript:alert(1)", name: "Trap" },
+    { id: "odd", baseUrl: "https://not an address", name: "Nowhere" },
   ];
-  await owner.context.addInitScript((saved) => {
+  await owner.context.addInitScript(({ saved, site }) => {
+    // A new tab begins with an empty page, which has no storage.
+    if (location.origin !== site) return;
     if (!localStorage.getItem("aulora.servers")) {
       localStorage.setItem("aulora.profiles.v1", JSON.stringify(saved));
     }
-  }, saved);
+  }, { saved, site: SITE });
   const page = await owner.open("/settings/servers");
   const asked = [];
   page.on("request", (one) => asked.push(new URL(one.url()).hostname));
@@ -97,9 +106,14 @@ test("other servers are links, taken over from 1.x", async ({ owner }) => {
   }
   const form = view(page).getByRole("region", { name: "Other servers" });
   const address = form.getByRole("textbox", { name: "Address of the server" });
-  await address.fill("not an address");
-  await form.getByRole("button", { name: "Add server" }).click();
-  await expect(form.getByRole("alert")).toContainText("isn't a server address");
+  for (const bad of ["not an address", "a b.example.org"]) {
+    await address.fill(bad);
+    await form.getByRole("button", { name: "Add server" }).click();
+    await expect(form.getByRole("alert")).toContainText("isn't a server address");
+    // Adding one empties the field.
+    await expect(address).toHaveValue(bad);
+    await expect(list.getByRole("link")).toHaveText(["North Bay"]);
+  }
   await address.fill("trail.example.test/chat");
   await form.getByRole("textbox", { name: "What you call it" }).fill("Open Trail");
   await form.getByRole("button", { name: "Add server" }).click();
@@ -132,6 +146,35 @@ test("the settings are in groups, each with an address", async ({ owner }) => {
   await expect(view(page).getByRole("textbox", { name: "Name", exact: true })).toBeVisible();
   await page.goto("/settings/nothing");
   await expect(view(page).getByText("There are no such settings.")).toBeVisible();
+});
+
+test("a box shows what is true again after a refusal", async ({ owner }) => {
+  let refuses = true;
+  await owner.context.routeWebSocket(/\/v2\/sync$/, (page) => {
+    const server = page.connectToServer();
+    page.onMessage((text) => {
+      const { type, name, op } = JSON.parse(text);
+      if (!refuses || type !== "command" || name !== "access.update_settings") {
+        return server.send(text);
+      }
+      const error = { code: "denied", message: "Not today." };
+      page.send(JSON.stringify({ type: "failed", op, error }));
+    });
+  });
+  const page = await owner.open("/admin/workspace");
+  const box = view(page).getByRole("checkbox", { name: "Only people with an invite can join" });
+  await expect(box).toBeVisible();
+  const before = await box.isChecked();
+  await box.click();
+  await expect(page.getByText("Not today.")).toBeVisible();
+  await expect(box).toBeChecked({ checked: before });
+  refuses = false;
+  await box.click();
+  await expect(box).toBeChecked({ checked: !before });
+  const now = async () => (await owner.ask("access.settings", {})).inviteOnly;
+  await expect.poll(now).toBe(!before);
+  await owner.run("access.update_settings", { inviteOnly: before });
+
 });
 
 test("a role is made and given to someone", async ({ owner, member }) => {
@@ -170,8 +213,12 @@ test("an invite lets someone in, and removal shuts the door", async ({
 }) => {
   const page = await owner.open("/admin/invites");
   await view(page).getByRole("button", { name: "Make an invite" }).click();
-  const link = await view(page).locator("code").textContent();
+  const shown = page.getByRole("dialog");
+  const link = await shown.locator("pre").innerText();
   expect(link).toMatch(/\/invite\/[0-9a-f]{48}$/);
+  // It is there once.
+  await shown.getByRole("button", { name: "Close" }).click();
+  await expect(page.getByText(link)).toHaveCount(0);
 
   await owner.run("access.update_settings", { inviteOnly: true });
   const context = await browser.newContext(contextOptions);

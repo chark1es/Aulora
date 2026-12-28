@@ -93,8 +93,9 @@ impl Http {
         self.ask_as(name, args.to_string()).await
     }
 
-    /// The part that is the same for every query.
-    async fn ask_as(&self, name: &str, body: String) -> Result<Value, Failure> {
+    /// The part that is the same for every query, for a caller that has it once
+    /// for all of its own.
+    pub async fn ask_as(&self, name: &str, body: String) -> Result<Value, Failure> {
         let path = format!("{QUERY}/{name}");
         answered(self.post(&path, &body).await)
     }

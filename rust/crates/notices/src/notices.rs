@@ -209,6 +209,13 @@ impl Notices {
         (found, self.finish(accounts, step, now))
     }
 
+    /// Whose notice this is, by [`Notice::id`](crate::Notice::id). Nothing if nobody is signed in
+    /// to that account any more.
+    pub fn whose(&self, id: &str) -> Option<u64> {
+        let mut all = self.ones.iter();
+        all.find_map(|(number, one)| one.own_id(id).map(|_| *number))
+    }
+
     /// The app has something to say that no server tells of, such as that a long task is done.
     /// It is decided like everything else: not while this device is quiet, and not if the place
     /// is in front of someone. `route` names that place for the app, with IDs and no content. A

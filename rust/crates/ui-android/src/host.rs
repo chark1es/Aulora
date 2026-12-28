@@ -39,6 +39,8 @@ pub struct Host {
     keyboard: Cell<bool>,
     /// Whether the screen has something to go back to.
     goes_back: Cell<bool>,
+    /// Whether there is a line under the title.
+    line: Cell<bool>,
     shown: RefCell<Option<Rc<dyn Screen>>>,
 }
 
@@ -62,6 +64,7 @@ impl Host {
             number: Cell::new(0),
             keyboard: Cell::new(false),
             goes_back: Cell::new(false),
+            line: Cell::new(false),
             shown: RefCell::default(),
         });
         HOSTS.with_borrow_mut(|hosts| hosts.insert(id, host.clone()));
@@ -89,6 +92,7 @@ impl Host {
         // Callbacks from the last screen are stale from here on.
         let number = self.number.get() + 1;
         self.number.set(number);
+        self.line.set(false);
         let screen = build(env, number)?;
         self.shown.replace(Some(screen.clone()));
         screen.fill(env, self)?;
@@ -109,6 +113,21 @@ impl Host {
             }
             _ => self.activity.move_task_to_back(env, true).map(drop),
         }
+    }
+
+    /// Shows one line under the title of the screen, whichever it is, or takes it away. The
+    /// next screen begins without. A tap on it reaches [`Screen::line_pressed`].
+    pub fn show_line(&self, env: &mut Env, words: Option<&str>) -> Result<()> {
+        let shown = self.shown();
+        let Some(base) = shown.as_ref().and_then(|shown| shown.base()) else {
+            return Ok(());
+        };
+        self.line.set(words.is_some());
+        base.show_line(env, words)
+    }
+
+    pub(crate) fn has_line(&self) -> bool {
+        self.line.get()
     }
 
     pub(crate) fn set_keyboard(&self, open: bool) {

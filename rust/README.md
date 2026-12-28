@@ -21,6 +21,7 @@ cargo test --locked --workspace --all-targets
 cargo install --locked cargo-deny --version 0.22.3
 cargo deny check licenses
 cargo xtask license-drift
+cargo xtask test-only
 ```
 
 ## Native client previews

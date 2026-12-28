@@ -11,6 +11,7 @@ writes the files that people download. It never publishes anything.
 docs/rust-redesign/releasing-2.md explains the whole.
 """
 import hashlib
+import html
 import json
 import os
 import pathlib
@@ -58,7 +59,26 @@ STORES = {
 # The invitation that is built into every 1.x app.
 OLD_INVITATION = "https://testflight.apple.com/join/YUp4ugyv"
 # What a program contains beside crates. Pictures that the import draws have text.
-ASSETS = {"aulora-backend": {"DM Sans": "crates/ui-gpui/assets/fonts/dmsans-OFL.txt"}}
+ASSETS = {
+    "aulora-backend": {"DM Sans": "crates/ui-gpui/assets/fonts/dmsans-OFL.txt"},
+    "aulora-web": {
+        "DM Sans": "crates/ui-gpui/assets/fonts/dmsans-OFL.txt",
+        "Space Grotesk": "crates/ui-gpui/assets/fonts/spacegrotesk-OFL.txt",
+    },
+}
+# The web client is a workspace of its own, and its guest page a second program.
+WEB = {"aulora-web": ("aulora-web", "aulora-web-guest")}
+# What tools write into the client's scripts, under a licence of theirs.
+WRITTEN = {"aulora-web": [("wasm_split_cli_support", "0.2.5", "MIT OR Apache-2.0")]}
+# Crates that come without the text, by their repository or their name. The texts are those
+# of the repositories. For the last two there is none anywhere, only "MIT" and the authors.
+HELD = {
+    "https://github.com/leptos-rs/leptos": "leptos",
+    "https://github.com/rs-tml/rstml": "rstml",
+    "qrcodegen": "qrcodegen",
+    "erased": "erased",
+    "convert_case_extras": "convert_case_extras",
+}
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?")
 INDEX = "application/vnd.oci.image.index.v1+json"
 
@@ -290,13 +310,61 @@ def expression(license):
     return re.sub(r"\s*/\s*", " OR ", license or "")
 
 
+def library(targets):
+    """Rust's standard library, which is in every program, and the crates inside it."""
+    sysroot = pathlib.Path(subprocess.run(
+        ["rustc", "--print", "sysroot"], cwd=RUST, capture_output=True, text=True, check=True).stdout.strip())
+    compiled = set()
+    for target in targets:
+        files = list((sysroot / "lib/rustlib" / target / "lib").glob("*.rlib"))
+        if not files:
+            raise Refused(f"the toolchain has no library for {target}. Run rustup target add {target}")
+        compiled |= {file.name.removeprefix("lib").rsplit("-", 1)[0] for file in files}
+    place = sysroot / "share/doc/rust"
+    return described((place / "COPYRIGHT-library.html").read_text(), place / "licenses", compiled)
+
+
+def described(page, licences, compiled):
+    """What the toolchain's own page says about the crates that were compiled into it."""
+    plain = lambda text: html.unescape(re.sub(r"<[^>]*>", "", text))
+    own, _, others = page.partition('id="out-of-tree-dependencies"')
+    own = own.partition('id="in-tree-files"')[2]
+    if not own or not others:
+        raise Refused("the toolchain describes its library in another way now")
+    lines = (" ".join(plain(line).split()) for line in own.splitlines()[1:])
+    rest = [(licences / f"{name}.txt").read_text().strip()
+            for name in ("MIT", "Apache-2.0", "LLVM-exception", "Unicode-3.0", "BSD-2-Clause")]
+    text = "\n".join(line for line in lines if line and not line.startswith("<"))
+    found = [("The Rust Standard Library", "\n\n".join([text, *rest]))]
+    for entry in re.split(r"<h3>\W*", others)[1:]:
+        title, _, body = entry.partition("</h3>")
+        name, version = re.fullmatch(r"(.+?)-(\d.*)", title.strip()).groups()
+        if name.replace("-", "_") not in compiled:
+            continue
+        notices = [plain(one).strip() for one in re.findall(r"<pre>(.*?)</pre>", body, re.S)]
+        if not notices:
+            raise Refused(f"the toolchain has no licence for {title}")
+        found.append((f"{name} {version}, in the Rust Standard Library", "\n\n".join(notices)))
+    return found
+
+
+def data(crate):
+    """What a crate of ours contains of others that is no crate: `licenses/` beside it."""
+    folder = pathlib.Path(crate["manifest_path"]).parent / "licenses"
+    return [(f"{file.stem}, in {crate['name']}", file.read_text()) for file in sorted(folder.glob("*.txt"))]
+
+
 def texts(package):
     folder = pathlib.Path(package["manifest_path"]).parent
     wanted = ("LICEN", "COPYING", "NOTICE", "UNLICEN", "COPYRIGHT")
     files = sorted(
-        path for path in folder.iterdir()
+        path for path in (folder.iterdir() if folder.is_dir() else ())
         if path.is_file() and path.name.upper().startswith(wanted)
     )
+    if not files and package["license"] == "MIT":
+        repository = (package.get("repository") or "").removesuffix(".git").rstrip("/")
+        name = HELD.get(repository) or HELD.get(package["name"])
+        files = [HERE.parent / f"licenses/web/{name}.txt"] if name else []
     return [path.read_text(errors="replace").strip() for path in files]
 
 
@@ -320,7 +388,7 @@ def notices(crates, assets=()):
             raise Refused(f"{name} ({license}) comes without its licence. Add it by hand")
         groups[apache][1].append(f"{name}, under Apache-2.0")
     for name, text in assets:
-        groups[name] = (text.strip(), [name])
+        groups.setdefault(" ".join(text.split()), (text.strip(), []))[1].append(name)
     out = ["Aulora contains the software below. Each text applies to the packages above it.\n"]
     for text, names in sorted(groups.values(), key=lambda group: group[1][0]):
         out.append("=" * 80)
@@ -355,9 +423,9 @@ def bill(crates, package, version, checksums):
     }
 
 
-def locked():
+def locked(workspace):
     import tomllib
-    lock = tomllib.loads((RUST / "Cargo.lock").read_text())
+    lock = tomllib.loads((workspace / "Cargo.lock").read_text())
     return {(p["name"], p["version"]): p["checksum"] for p in lock["package"] if "checksum" in p}
 
 
@@ -365,18 +433,27 @@ def write_crates(package, out):
     out = pathlib.Path(out)
     out.mkdir(parents=True, exist_ok=True)
     everything = {}
+    workspace = RUST / "web" if package in WEB else RUST
     for target in os.environ["TARGETS"].split():
         done = subprocess.run(
             ["cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", target],
-            cwd=RUST, capture_output=True, text=True, check=True,
+            cwd=workspace, capture_output=True, text=True, check=True,
         )
-        for crate in shipped(json.loads(done.stdout), package):
-            everything[crate["name"], crate["version"], crate["source"]] = crate
+        metadata = json.loads(done.stdout)
+        for program in WEB.get(package, (package,)):
+            for crate in shipped(metadata, program):
+                everything[crate["name"], crate["version"], crate["source"] or ""] = crate
     crates = [everything[key] for key in sorted(everything, key=lambda key: key[:2])]
     third = [crate for crate in crates if crate["source"]]
     assets = [(name, (RUST / path).read_text()) for name, path in ASSETS.get(package, {}).items()]
-    (out / f"{package}-licenses.txt").write_text(notices(third, assets))
-    listed = bill(crates, package, os.environ["VERSION"], locked())
+    assets += [one for crate in crates if not crate["source"] for one in data(crate)]
+    assets += library(os.environ["TARGETS"].split())
+    written = [
+        {"name": name, "version": version, "license": license, "manifest_path": str(HERE / "none/Cargo.toml")}
+        for name, version, license in WRITTEN.get(package, ())
+    ]
+    (out / f"{package}-licenses.txt").write_text(notices([*third, *written], assets))
+    listed = bill(crates, package, os.environ["VERSION"], locked(workspace))
     (out / f"{package}.cdx.json").write_text(json.dumps(listed, indent=1) + "\n")
     print(f"{package}: {len(third)} crates from others")
 
@@ -505,7 +582,7 @@ def assemble(given, out, facts, parts):
     for name in ("LICENSE", "NOTICE", "COMMERCIAL.md"):
         shutil.copyfile(ROOT / name, out / name)
     listed = sorted((given / "inventory").iterdir())
-    expected = {f"{p}{end}" for p in ("aulora-backend", "aulora-operator")
+    expected = {f"{p}{end}" for p in ("aulora-backend", "aulora-operator", "aulora-web")
                 for end in ("-licenses.txt", ".cdx.json")}
     expected |= {f"aulora-{image}-{arch}.spdx.json" for image in IMAGES for arch in ARCHES}
     missing = expected - {path.name for path in listed}

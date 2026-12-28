@@ -57,6 +57,21 @@ impl Command for RequestBackup {
     type Output = Id;
 }
 
+/// Turns the nightly backups on or off. Owners can ask for one in either case. After they
+/// were off, the runner makes up for the last night at once.
+///
+/// It is refused if the deployment has turned them off, see
+/// [`Backups::can_switch`](crate::administration::Backups::can_switch).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SwitchNights {
+    pub on: bool,
+}
+impl Command for SwitchNights {
+    const NAME: &'static str = "operations.switch_nights";
+    type Output = ();
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UpdateAction {

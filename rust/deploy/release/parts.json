@@ -42,7 +42,7 @@
     "files": ["Aulora_{version}_ios.ipa"]
   },
   "web": {
-    "ready": false,
+    "ready": true,
     "workflow": null,
     "files": []
   }
