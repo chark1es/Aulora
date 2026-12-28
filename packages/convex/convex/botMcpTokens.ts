@@ -8,11 +8,11 @@ import { BOT_LIMITS, BOT_MCP_LIMITS, Permission } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
-import { mutation, query } from "./_generated/server";
 import { accountNames } from "./lib/accountNames";
 import { writeAudit } from "./lib/audit";
 import { botMcpTokenLast4, generateBotMcpToken, hashBotMcpToken } from "./lib/botMcpAuth";
 import type { BotMcpTokenCreated, BotMcpTokenSummary } from "./lib/botMcpTypes";
+import { mutation, query } from "./lib/functions";
 import { requireWorkspaceContext } from "./lib/permissions";
 
 const DAY_MS = 24 * 60 * 60 * 1000;

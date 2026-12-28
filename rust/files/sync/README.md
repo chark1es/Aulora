@@ -502,10 +502,14 @@ from the fake's true history, which the engine cannot read.
   and prints its evidence. A full run must also have reached each outcome in
   `REQUIRED`.
 - **Planted bugs** (`planted` feature, test builds only): the simulation fails
-  for each of accepting U by content, resending after a lost reply, saving the
-  cursor before its jobs, trusting a pull's first head read, committing a capture
-  nobody verified, ordering captures by their times, pinning the head, asking for a
-  pin again unread, and taking a gap for the end of the doubt. Both fail for R12's
+  for each of accepting U by content, resending after a lost reply, trusting a
+  pull's first head read, committing a capture nobody verified, ordering captures by
+  their times, pinning the head, and asking for a pin again unread. Each search starts
+  at the seed that last showed the bug. Chance hardly ever meets the other two, so each
+  has its shortest history: saving the cursor before its jobs
+  (`changes::catches_…`: the link says that all is well for up to an hour while Drive
+  is ahead), and taking a gap for the end of the doubt (`evidence::catches_…`: a push
+  goes over an edit it knew of). Both simulations fail for R12's
   first rule, which took whatever was recorded before the send for older:
   once with an edit seen before the send, once with one first seen after the
   watch. The interleaved one also finds the edit lost without (a) and (b).

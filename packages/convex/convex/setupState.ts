@@ -1,9 +1,9 @@
 import { EVERYONE_ROLE_ID, Permission } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import type { MutationCtx } from "./_generated/server";
-import { internalMutation, internalQuery } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
 import { randomToken, sha256Hex } from "./lib/crypto";
+import { internalMutation, internalQuery } from "./lib/functions";
 import { addMemberRoleLink } from "./lib/memberRoles";
 import { ownerIdsOf } from "./lib/owners";
 import { consumeRateLimit } from "./lib/rateLimit";

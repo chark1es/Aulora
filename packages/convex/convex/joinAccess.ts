@@ -1,12 +1,12 @@
 import { maskEmail, normalizeEmail } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
-import { type MutationCtx, mutation, query } from "./_generated/server";
 import { accountIdentity } from "./lib/accountNames";
 import { writeAudit } from "./lib/audit";
 import { requireAuth } from "./lib/auth";
 import { listActiveBans } from "./lib/bans";
 import { randomDigits, sha256Hex } from "./lib/crypto";
+import { type MutationCtx, mutation, query } from "./lib/functions";
 import { emailIsAllowlisted, emailTransportConfigured } from "./lib/inviteAccess";
 import {
   JOIN_CODE_DIGITS,

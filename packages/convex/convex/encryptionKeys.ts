@@ -1,8 +1,13 @@
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalAction, internalMutation, query } from "./_generated/server";
 import { getEkmSettings } from "./lib/ekm";
 import { getEncryptionSettings } from "./lib/env";
+import {
+  internalAction,
+  internalActionWhileFrozen,
+  internalMutation,
+  query,
+} from "./lib/functions";
 import { requireInstanceAdmin } from "./lib/instance";
 import { clearKeyCache, encryptionConfigured, primeMasterKey } from "./lib/sse";
 
@@ -156,7 +161,7 @@ export const ensureRegistered = internalAction({
  * a network round trip, so a cron keeps the key cached for queries/mutations.
  * The local provider derives its key on demand and is a no-op here.
  */
-export const prime = internalAction({
+export const prime = internalActionWhileFrozen({
   args: {},
   handler: async () => {
     const settings = getEkmSettings(process.env);

@@ -435,8 +435,8 @@ both!(
         let status = world.status().await;
         assert!(status.reasons[0].starts_with("diverged"), "{status:?}");
         assert!(world.fake.aulora_writes(&world.drive_file).is_empty());
-        let capture = world.capture_of(&hidden).await;
-        assert_eq!(world.bytes(capture.captured).await, pdf("synthetic-B1"));
+        let gaps = ["G7 ambiguous placement"];
+        world.recovered(&hidden, status.revision, &gaps).await;
         assert_eq!(world.fake.pin_requests(&hidden), 1);
         assert_eq!(world.owed().await, ["delivery"]);
         world.check().await;

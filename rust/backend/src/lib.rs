@@ -1,21 +1,27 @@
 //! The 2.0 server. See the README for how a feature plugs in.
+mod address;
 mod base;
 mod command;
+mod env;
 mod error;
 mod http;
 mod hub;
 mod jobs;
 pub mod limit;
 mod module;
+mod outbound;
 mod session;
 mod socket;
 mod view;
 
+pub use address::{Address, Proxies};
 pub use command::{Ctx, check, execute};
+pub use env::Env;
 pub use error::{Error, Result};
 pub use http::COOKIE;
 pub use jobs::{Run, run_next, spawn_workers};
-pub use module::{Answer, Event, Handle, Job, Module, Stream};
+pub use module::{Answer, Cleanup, Event, Handle, Job, Module, Stream};
+pub use outbound::{HttpClient, Outbound, Reply, Request, Sending, Unreachable};
 pub use session::{Caller, new_id, stored_id, token_hash};
 pub use view::{View, query};
 
@@ -52,6 +58,10 @@ pub struct Settings {
     pub min_client_version: String,
     pub recommended_client_version: Option<String>,
     pub clock: Clock,
+    /// Feature settings are read from here, never from the process.
+    pub env: Env,
+    pub outbound: Outbound,
+    pub proxies: Proxies,
 }
 
 impl Settings {
@@ -62,6 +72,9 @@ impl Settings {
             min_client_version: "2.0.0".into(),
             recommended_client_version: None,
             clock: Clock::System,
+            env: Env::default(),
+            outbound: Outbound::system(),
+            proxies: Proxies::default(),
         }
     }
 
@@ -89,6 +102,10 @@ impl Settings {
         }
         settings.recommended_client_version =
             std::env::var("AULORA_RECOMMENDED_CLIENT_VERSION").ok();
+        settings.env = Env::process();
+        if let Some(list) = settings.env.get("AULORA_TRUSTED_PROXIES") {
+            settings.proxies = Proxies::parse(list)?;
+        }
         Ok(settings)
     }
 }
@@ -131,6 +148,12 @@ impl State {
     }
     pub fn now(&self) -> i64 {
         self.0.settings.clock.now()
+    }
+    pub fn env(&self) -> &Env {
+        &self.0.settings.env
+    }
+    pub fn outbound(&self) -> &Outbound {
+        &self.0.settings.outbound
     }
     pub(crate) fn registry(&self) -> &Registry {
         &self.0.registry
