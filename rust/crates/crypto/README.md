@@ -60,6 +60,18 @@ For attachments use `ChunkSealer`. To read, collect bytes until `FileHead::parse
 
 To convert a 1.x file, pipe `WholeOpener` into `ChunkSealer`, open the result, then swap the object.
 
+## Recognizing without storing
+
+`Keyring::fingerprint` is an HMAC-SHA256 under a key that is derived for one purpose, as
+`aulora-mac-v1.<version>.<tag>`. A plain hash of something short, such as a message or a code, lets
+anyone with a copy of the database try guesses. This one needs the root key, which isn't in the database.
+
+`Keyring::matches` uses the version that the value names, so it also works after a rotation. If that
+version's key is gone, it returns an error and never a no.
+
+Random secrets of 128 bits and more, such as session tokens, can keep a plain hash. Don't use a
+fingerprint for what must outlive its key version, because it can't be made again without the value.
+
 ## Root keys
 
 `Providers::from_env` reads the 1.x variables. Differences from 1.x:
