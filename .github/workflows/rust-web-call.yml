@@ -3,17 +3,8 @@ name: Rust web call engine
 # The trial of our own LiveKit client. It has a workflow of its own, so that it
 # doesn't wait for the other tests of the web client.
 on:
-  pull_request:
-    paths:
-      - "rust/web/crates/call/**"
-      - "rust/web/crates/call-trial/**"
-      - "rust/web/crates/cover/**"
-      - "rust/web/crates/quiet/**"
-      - "rust/crates/person/**"
-      - "rust/web/tests/call/**"
-      - "rust/web/Cargo.lock"
-      - "rust/rust-toolchain.toml"
-      - ".github/workflows/rust-web-call.yml"
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
   workflow_dispatch:
     inputs:
       rounds:
@@ -24,7 +15,7 @@ on:
         default: ""
 
 concurrency:
-  group: rust-web-call-${{ github.ref }}
+  group: rust-web-call-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:

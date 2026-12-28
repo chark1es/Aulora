@@ -1,105 +1,13 @@
 name: Rust web client
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "rust/web/**"
-      - "rust/crates/api/**"
-      - "rust/crates/api-client/**"
-      # What the tests with the real server use of it.
-      - "rust/backend/src/access/**"
-      - "rust/backend/src/calls/**"
-      - "rust/backend/src/administration/**"
-      - "rust/backend/src/bots/**"
-      - "rust/backend/src/chat/**"
-      - "rust/backend/src/files/**"
-      - "rust/backend/src/identity/**"
-      - "rust/backend/src/licensing/**"
-      - "rust/backend/src/mail/**"
-      - "rust/backend/src/meetings/**"
-      - "rust/backend/src/operations/**"
-      - "rust/backend/src/people/**"
-      - "rust/backend/src/webhooks/**"
-      - "rust/backend/src/command.rs"
-      - "rust/backend/src/http.rs"
-      - "rust/backend/src/hub.rs"
-      - "rust/backend/src/session.rs"
-      - "rust/backend/src/socket.rs"
-      - "rust/backend/src/view.rs"
-      - "rust/crates/chat/**"
-      - "rust/crates/client-board/**"
-      - "rust/crates/client-calls/**"
-      - "rust/crates/client-clean/**"
-      - "rust/crates/client-edit/**"
-      - "rust/crates/client-files/**"
-      - "rust/crates/client-log/**"
-      - "rust/crates/client-notes/**"
-      - "rust/crates/person/**"
-      - "rust/crates/account/**"
-      - "rust/crates/client-settings/**"
-      - "rust/crates/client-chat/**"
-      - "rust/crates/client-connections/**"
-      - "rust/crates/client-emoji/**"
-      - "rust/crates/notices/**"
-      - "rust/crates/crypto/**"
-      - "rust/crates/storage/**"
-      - "rust/crates/tokens/**"
-      - "rust/crates/ui-gpui/assets/**"
-      # They collect the licences of what is in the client.
-      - "rust/deploy/licenses/web/**"
-      - "rust/deploy/release/release.py"
-      - "rust/rust-toolchain.toml"
-      - ".github/workflows/rust-web.yml"
-  pull_request:
-    paths:
-      - "rust/web/**"
-      - "rust/crates/api/**"
-      - "rust/crates/api-client/**"
-      # What the tests with the real server use of it.
-      - "rust/backend/src/access/**"
-      - "rust/backend/src/calls/**"
-      - "rust/backend/src/administration/**"
-      - "rust/backend/src/bots/**"
-      - "rust/backend/src/chat/**"
-      - "rust/backend/src/files/**"
-      - "rust/backend/src/identity/**"
-      - "rust/backend/src/licensing/**"
-      - "rust/backend/src/mail/**"
-      - "rust/backend/src/meetings/**"
-      - "rust/backend/src/operations/**"
-      - "rust/backend/src/people/**"
-      - "rust/backend/src/webhooks/**"
-      - "rust/backend/src/command.rs"
-      - "rust/backend/src/http.rs"
-      - "rust/backend/src/hub.rs"
-      - "rust/backend/src/session.rs"
-      - "rust/backend/src/socket.rs"
-      - "rust/backend/src/view.rs"
-      - "rust/crates/chat/**"
-      - "rust/crates/client-board/**"
-      - "rust/crates/client-calls/**"
-      - "rust/crates/client-clean/**"
-      - "rust/crates/client-edit/**"
-      - "rust/crates/client-files/**"
-      - "rust/crates/client-log/**"
-      - "rust/crates/client-notes/**"
-      - "rust/crates/person/**"
-      - "rust/crates/account/**"
-      - "rust/crates/client-settings/**"
-      - "rust/crates/client-chat/**"
-      - "rust/crates/client-connections/**"
-      - "rust/crates/client-emoji/**"
-      - "rust/crates/notices/**"
-      - "rust/crates/crypto/**"
-      - "rust/crates/storage/**"
-      - "rust/crates/tokens/**"
-      - "rust/crates/ui-gpui/assets/**"
-      # They collect the licences of what is in the client.
-      - "rust/deploy/licenses/web/**"
-      - "rust/deploy/release/release.py"
-      - "rust/rust-toolchain.toml"
-      - ".github/workflows/rust-web.yml"
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
+    inputs:
+      quick:
+        description: Only what rust-quick.yml wants for each push
+        type: boolean
+        default: false
   merge_group:
   workflow_dispatch:
 
@@ -208,7 +116,7 @@ jobs:
 
   build:
     needs: changes
-    if: needs.changes.outputs.relevant == 'true'
+    if: needs.changes.outputs.relevant == 'true' && !inputs.quick
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -344,6 +252,7 @@ jobs:
 
   platform:
     needs: [check, client]
+    if: ${{ !inputs.quick }}
     strategy:
       fail-fast: false
       matrix:
@@ -411,7 +320,7 @@ jobs:
   # The real server, for the client as it is released.
   server:
     needs: changes
-    if: needs.changes.outputs.relevant == 'true'
+    if: needs.changes.outputs.relevant == 'true' && !inputs.quick
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -559,7 +468,7 @@ jobs:
   # Where the bytes are. It fails only if it can't measure.
   weigh:
     needs: changes
-    if: needs.changes.outputs.relevant == 'true'
+    if: needs.changes.outputs.relevant == 'true' && !inputs.quick
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:

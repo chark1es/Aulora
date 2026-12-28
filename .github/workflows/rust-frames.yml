@@ -1,21 +1,16 @@
 name: Rust frame times
 
-# How long the desktop app needs for one picture of a large table and of a presentation. It runs by
-# hand, and when what draws them changes:
+# How long the desktop app needs for one picture of a large table and of a presentation. To
+# measure one branch by hand:
 #
 #   gh workflow run rust-frames.yml --ref <branch>
 on:
-  pull_request:
-    paths:
-      - ".github/workflows/rust-frames.yml"
-      - "rust/crates/client-edit/src/canvas.rs"
-      - "rust/crates/client-edit/src/grid.rs"
-      - "rust/crates/drive-gpui/src/canvas.rs"
-      - "rust/crates/drive-gpui/src/grid.rs"
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
-  group: rust-frames-${{ github.ref }}
+  group: rust-frames-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
