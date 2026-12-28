@@ -5,7 +5,7 @@ use crate::{
     env_file::EnvFile,
     files,
     host::{Folder, Machine, ask, ask_secret},
-    push,
+    import, push,
     release::{self, Release},
     settings,
     update::{self, Updater},
@@ -80,7 +80,7 @@ fn make_secrets(env: &mut EnvFile) -> anyhow::Result<()> {
         }
     }
     let local = env.get("AULORA_EKM_PROVIDER").is_none_or(|p| p == "local");
-    if local && env.get("AULORA_ENCRYPTION_KEY").is_none() {
+    if local && check::root_key(env).is_none() {
         env.set("AULORA_ENCRYPTION_KEY", &random_key()?);
     }
     Ok(())
@@ -402,9 +402,10 @@ impl Installer<'_> {
             let mut header = EnvFile::default();
             header
                 .note("# Every secret of this Aulora server. Keep it private, and keep a copy of");
-            header.note(
-                "# AULORA_ENCRYPTION_KEY on another machine: no backup can be read without it.",
-            );
+            header.note(&format!(
+                "# {} on another machine: no backup can be read without it.",
+                check::root_key(&env).unwrap_or("it")
+            ));
             for name in env.names() {
                 header.set(name, env.get(name).unwrap_or_default());
             }
@@ -417,6 +418,12 @@ impl Installer<'_> {
             machine.say("Not started, as you asked. Run auloractl install again to go on");
             return Ok(());
         }
+        // A new installation can't have an import yet.
+        if !old.is_empty()
+            && let Some(why) = import::refusal(machine)
+        {
+            bail!("{why}");
+        }
         self.start()?;
         self.open(env)
     }
@@ -425,7 +432,7 @@ impl Installer<'_> {
     fn must_be_whole(&self, old: &EnvFile) -> anyhow::Result<()> {
         let local = old.get("AULORA_EKM_PROVIDER").is_none_or(|p| p == "local");
         ensure!(
-            !local || old.get("AULORA_ENCRYPTION_KEY").is_some(),
+            !local || check::root_key(old).is_some(),
             "{} has no AULORA_ENCRYPTION_KEY. Put the old one back. A new one couldn't read what \
              is already stored",
             self.folder.env().display()
@@ -571,9 +578,10 @@ impl Installer<'_> {
             "\nThe relay accepted the mail. Check that it arrived.\n\
              Aulora runs at {site}\n\n\
              Now:\n\
-             - Keep a copy of AULORA_ENCRYPTION_KEY from {} on another machine.\n\
+             - Keep a copy of {} from {} on another machine.\n\
              - Run auloractl check to see whether everything can be reached.\n\
              - Run auloractl service install, so that owners can update from the app.",
+            check::root_key(&env).unwrap_or("the settings"),
             self.folder.env().display()
         ));
         if env.get("BACKUP_S3_ENDPOINT_URL").is_none() {
@@ -670,6 +678,49 @@ mod tests {
         assert!(!secrets.iter().any(|secret| said.contains(secret)));
         crate::env_file::check_private(&place.0.env()).unwrap();
         assert!(fake.position("up -d") < fake.position("test-mail mira@example.com"));
+    }
+
+    #[test]
+    fn a_server_from_1x_keeps_its_oldest_root_key() {
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::create();
+        let (public, private) = push::new_keys().unwrap();
+        let options = answers(&[
+            ("INSTANCE_SECRET", "a synthetic old secret"),
+            (push::PUBLIC, &public),
+            (push::PRIVATE, &private),
+        ]);
+        run(&fake, &place.0, &options).unwrap();
+        let env = place.0.load().unwrap();
+        assert_eq!(env.get("AULORA_ENCRYPTION_KEY"), None);
+        assert_eq!(env.get("INSTANCE_SECRET"), Some("a synthetic old secret"));
+        let said = fake.said.borrow().join("\n");
+        assert!(said.contains("a copy of INSTANCE_SECRET"));
+        // Repairing it asks for no other key either.
+        run(&fake, &place.0, &answers(&[])).unwrap();
+        let env = place.0.load().unwrap();
+        assert_eq!(env.get("AULORA_ENCRYPTION_KEY"), None);
+    }
+
+    #[test]
+    fn an_open_import_is_named_before_anything_starts() {
+        let place = Temporary::create();
+        let first = docker(Rc::new(Cell::new(true)));
+        let mut options = answers(&[]);
+        options.no_start = true;
+        run(&first, &place.0, &options).unwrap();
+        let fake = Fake::new(|call| {
+            Ok(if call.starts_with("compose version") {
+                "2.30.1".into()
+            } else if call.ends_with("import --status") {
+                "the import from 1.x isn't verified".into()
+            } else {
+                String::new()
+            })
+        });
+        let error = run(&fake, &place.0, &answers(&[])).unwrap_err();
+        assert!(error.to_string().contains("isn't verified"), "{error:#}");
+        assert_eq!(fake.count("up -d"), 0);
     }
 
     #[test]

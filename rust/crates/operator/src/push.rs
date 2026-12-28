@@ -46,8 +46,16 @@ pub fn belong_together(public: &str, private: &str) -> bool {
     .is_ok()
 }
 
+/// Only a server that moves here has any of these.
 fn comes_from_1x(env: &EnvFile) -> bool {
-    env.get("AULORA_LEGACY_ORIGIN").is_some() || env.get("AULORA_LEGACY_HOSTS").is_some()
+    [
+        "AULORA_LEGACY_ORIGIN",
+        "AULORA_LEGACY_HOSTS",
+        "BETTER_AUTH_SECRET",
+        "INSTANCE_SECRET",
+    ]
+    .iter()
+    .any(|name| env.get(name).is_some())
 }
 
 /// Makes the keys of a new server. One that comes from 1.x needs its old pair,

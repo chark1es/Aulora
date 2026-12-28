@@ -9,6 +9,7 @@ use crate::{
     env_file::{EnvFile, write_private},
     files::{self, Files},
     host::{Folder, Machine},
+    import,
     release::{self, MANIFEST_URL, Release},
 };
 use anyhow::{Context, bail, ensure};
@@ -191,6 +192,9 @@ impl Updater<'_> {
             journal.stage == Stage::Ready,
             "an earlier update was interrupted. Run auloractl resume first"
         );
+        if let Some(why) = import::refusal(self.machine) {
+            bail!("{why}");
+        }
         journal.stage = Stage::Stopped;
         self.write(&journal)?;
         if let Err(e) = self.prepare(&mut journal) {

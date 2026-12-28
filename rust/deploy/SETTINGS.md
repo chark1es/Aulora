@@ -74,12 +74,20 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `OIDC_GROUP_CLAIM` |  | The claim that lists someone's groups. |
 | `OIDC_GROUP_ROLE_MAP` |  | Which group gets which role, as a JSON object. |
 
+## Chat
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `SEND_RATE_LIMIT` | 30 | How many messages somebody can send in a burst. |
+| `SEND_RATE_WINDOW_MS` | 10000 | In how many milliseconds that many can be sent again. |
+
 ## Encryption keys
 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `AULORA_EKM_PROVIDER` | local | Who holds the root key: `local`, `vault`, `aws-kms`, `gcp-kms` or `http`. |
 | `AULORA_ENCRYPTION_KEY` 🔒 | generated | The root key of `local`: 32 bytes in base64. **Without it no backup can be read.** Keep a copy away from this machine. |
+| `INSTANCE_SECRET` 🔒 |  | Only for a server from 1.x that had no `AULORA_ENCRYPTION_KEY`: its root key. **Without it no backup can be read.** |
 | `AULORA_ENCRYPTION_KEY_VERSION` | 1 | Which version new data is sealed with. Raise it for a new key and keep the old one below. |
 | `AULORA_RETIRED_KEYS` 🔒 |  | Older versions: a JSON object from version to the settings that differ for it. |
 | `AULORA_EKM_KEY_ID` | aulora-kek | The key's name in the manager. |
@@ -183,3 +191,11 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `AULORA_COOLIFY_URL` |  | Coolify's address. |
 | `AULORA_COOLIFY_APPLICATION_UUID` |  | This server's application there. |
 | `AULORA_COOLIFY_API_TOKEN` 🔒 |  | A token that may change and deploy it. |
+
+## Moving from 1.x
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `BETTER_AUTH_SECRET` 🔒 |  | The old server's. It opens the second factors for the import. Remove it after the move. |
+| `AUDIT_LOG_RETENTION_DAYS` |  | For how many days the imported workspace keeps its audit log. 1.x kept it for 180 without this. |
+| `AULORA_OPEN_REHEARSAL` |  | `1` starts a server on a rehearsal of the move, to look at it. It runs no jobs and reaches nobody. |

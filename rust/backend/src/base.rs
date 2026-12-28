@@ -72,6 +72,11 @@ pub fn module() -> Module {
         )
         .migration(300, "core", include_str!("../migrations/0300_core.sql"))
         .migration(
+            301,
+            "keyed receipts",
+            include_str!("../migrations/0301_keyed_receipts.sql"),
+        )
+        .migration(
             1600,
             "installation",
             include_str!("../migrations/1600_installation.sql"),

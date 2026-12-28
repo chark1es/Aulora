@@ -1,7 +1,9 @@
 //! What other features call. Commands are tested in `tests/access.rs`.
 use super::*;
-use crate::support::{Fixture, Socket, call, server_with};
-use crate::{Error, execute, modules};
+use crate::{
+    Error, execute, modules,
+    support::{Fixture, Socket, call, server_with},
+};
 use aulora_api::access::{
     AddChannelMember, Addon, BanUser, Channel, ChannelKind, CreateChannel, CreateInvite, EVERYONE,
     InviteKind, OpenDirect, Override, PinDirect, SetOverrides, SetPrivate, Target, UpdateChannel,

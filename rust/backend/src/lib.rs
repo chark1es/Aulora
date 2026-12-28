@@ -2,19 +2,18 @@
 // Unit tests share `tests/support`, which names this crate from outside.
 #[cfg(test)]
 extern crate self as aulora_backend;
-#[cfg(test)]
-#[path = "../tests/support/mod.rs"]
-mod support;
 
 mod access;
 mod address;
 mod base;
+mod chat;
 mod command;
 mod env;
 mod error;
 mod http;
 mod hub;
 mod identity;
+pub mod import;
 mod installation;
 mod jobs;
 mod keys;
@@ -27,10 +26,15 @@ mod outbound;
 mod roles;
 mod session;
 mod socket;
+// Once for all unit tests, because Clippy refuses a file that is two modules.
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
 mod view;
 mod waiting;
 
 pub use address::{Address, Proxies};
+pub use chat::{Happening, MessageHook, Posted};
 pub use command::{Ctx, check, execute};
 pub use env::Env;
 pub use error::{Error, Result};
@@ -75,7 +79,9 @@ pub fn modules() -> Vec<Module> {
     let mut modules = vec![
         access::module(),
         identity::module(),
+        import::module(),
         mail::module(),
+        chat::module(),
         operations::module(),
     ];
     modules.extend(rehearsal());
@@ -291,7 +297,7 @@ async fn migrate(pool: &PgPool, modules: &[Module]) -> anyhow::Result<()> {
 }
 
 /// Migrates as the owner and gives the serving role its rights.
-async fn prepare(owner: &PgPool, role: &str, modules: &[Module]) -> anyhow::Result<()> {
+async fn migrate_and_grant(owner: &PgPool, role: &str, modules: &[Module]) -> anyhow::Result<()> {
     migrate(owner, modules).await?;
     let limits = roles::Limits {
         append_only: modules
@@ -313,7 +319,7 @@ pub async fn prepare_database(
 ) -> anyhow::Result<()> {
     let mut modules = vec![base::module()];
     modules.extend(features);
-    prepare(owner, &roles::name(serving).await?, &modules).await?;
+    migrate_and_grant(owner, &roles::name(serving).await?, &modules).await?;
     roles::check(serving).await
 }
 
@@ -344,25 +350,37 @@ async fn up_to_date(pool: &PgPool, modules: &[Module]) -> anyhow::Result<()> {
     }
 }
 
-/// Brings the database up to date and builds the server. Workers are separate,
-/// see [`spawn_workers`].
-pub async fn start(
-    pool: PgPool,
-    mut settings: Settings,
+/// Makes sure that the database is what this version needs: as the owner it
+/// migrates, and as a role that can't it only checks.
+async fn prepare(
+    pool: &PgPool,
+    settings: &Settings,
     features: Vec<Module>,
-) -> anyhow::Result<(Router, State)> {
+) -> anyhow::Result<Vec<Module>> {
     let mut modules = vec![base::module()];
     modules.extend(features);
     match &settings.migrations {
-        Some(owner) => prepare(owner, &roles::name(&pool).await?, &modules).await?,
-        None if settings.separate_roles => up_to_date(&pool, &modules).await?,
-        None => migrate(&pool, &modules).await?,
+        Some(owner) => migrate_and_grant(owner, &roles::name(pool).await?, &modules).await?,
+        None if settings.separate_roles => up_to_date(pool, &modules).await?,
+        None => migrate(pool, &modules).await?,
     }
     if settings.separate_roles {
-        roles::check(&pool).await?;
+        roles::check(pool).await?;
     }
+    Ok(modules)
+}
+
+/// Builds the server on a prepared database. Nothing runs by itself yet.
+async fn build(
+    pool: PgPool,
+    mut settings: Settings,
+    mut modules: Vec<Module>,
+) -> anyhow::Result<(Router, State)> {
     let keys = keys::load(&pool, &settings).await?;
-    let held = installation::held(&pool, &settings).await?;
+    let mut held = installation::held(&pool, &settings).await?;
+    if held.is_none() && import::is_rehearsal(&pool).await? {
+        held = Some("it is a rehearsal of the move from 1.x".into());
+    }
     // Keys are fetched with the real client, also by a server that is held.
     let for_keys = (!settings.without_keys).then(|| settings.clone());
     if let Some(reason) = &held {
@@ -382,12 +400,6 @@ pub async fn start(
         providers: identity::Cache::default(),
         held,
     }));
-    // A version on trial does this once it is accepted.
-    if installation::trial_since(state.pool()).await?.is_none() {
-        jobs::schedule(&state)
-            .await
-            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    }
     let router = modules
         .into_iter()
         .filter_map(|m| m.routes)
@@ -399,6 +411,26 @@ pub async fn start(
     };
     if let Some(settings) = for_keys {
         tokio::spawn(keys::open_missing(state.clone(), settings));
+    }
+    Ok((router, state))
+}
+
+/// Brings the database up to date and builds the server. Workers are separate,
+/// see [`spawn_workers`]. It refuses while an import from 1.x is unfinished or
+/// unverified.
+pub async fn start(
+    pool: PgPool,
+    settings: Settings,
+    features: Vec<Module>,
+) -> anyhow::Result<(Router, State)> {
+    let modules = prepare(&pool, &settings, features).await?;
+    import::may_start(&pool, &settings).await?;
+    let (router, state) = build(pool, settings, modules).await?;
+    // A version on trial does this once it is accepted.
+    if installation::trial_since(state.pool()).await?.is_none() {
+        jobs::schedule(&state)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     }
     Ok((router, state))
 }

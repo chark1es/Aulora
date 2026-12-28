@@ -1,0 +1,13 @@
+//! The move from 1.x, on exports that this suite builds itself.
+#[path = "../support/mod.rs"]
+mod support;
+
+mod content;
+mod damage;
+mod decisions;
+mod export;
+mod resume;
+mod rows;
+mod sign_in;
+mod stack;
+mod world;

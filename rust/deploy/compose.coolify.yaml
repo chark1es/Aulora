@@ -9,7 +9,8 @@
 #
 # Set these in Coolify before the first deployment:
 #   AULORA_SITE_URL, AULORA_EMAIL_FROM, SMTP_HOST and what your relay needs
-#   AULORA_ENCRYPTION_KEY, from `openssl rand -base64 32`. Keep a copy elsewhere
+#   AULORA_ENCRYPTION_KEY, from `openssl rand -base64 32`. Keep a copy elsewhere.
+#   A server that comes from 1.x keeps its old one, or its INSTANCE_SECRET
 #   VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY for browser notifications, from
 #   `auloractl push-keys`. A server that comes from 1.x keeps its old pair
 #   AULORA_VERSION and the three AULORA_*_IMAGE lines of the release, which
@@ -56,7 +57,8 @@ x-keys: &keys
   AULORA_SITE_URL: ${AULORA_SITE_URL:?set the public address}
   AULORA_EKM_PROVIDER: ${AULORA_EKM_PROVIDER:-local}
   AULORA_EKM_KEY_ID: ${AULORA_EKM_KEY_ID:-aulora-kek}
-  AULORA_ENCRYPTION_KEY: ${AULORA_ENCRYPTION_KEY:?make one with openssl rand -base64 32}
+  AULORA_ENCRYPTION_KEY: ${AULORA_ENCRYPTION_KEY:-}
+  INSTANCE_SECRET: ${INSTANCE_SECRET:-}
   AULORA_ENCRYPTION_KEY_VERSION: ${AULORA_ENCRYPTION_KEY_VERSION:-1}
   AULORA_RETIRED_KEYS: ${AULORA_RETIRED_KEYS:-}
   AULORA_KEK_WRAPPED: ${AULORA_KEK_WRAPPED:-}
@@ -72,6 +74,33 @@ x-keys: &keys
   GCP_KMS_KEY_NAME: ${GCP_KMS_KEY_NAME:-}
   EKM_PROXY_URL: ${EKM_PROXY_URL:-}
   EKM_PROXY_TOKEN: ${EKM_PROXY_TOKEN:-}
+
+# How people sign in. The import from 1.x compares it with the old server.
+x-people: &people
+  AUTH_LOCAL_ENABLED: ${AUTH_LOCAL_ENABLED:-}
+  AUTH_LOCAL_SIGNUP: ${AUTH_LOCAL_SIGNUP:-}
+  AUTH_MIN_PASSWORD_LENGTH: ${AUTH_MIN_PASSWORD_LENGTH:-}
+  AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-}
+  AULORA_ALLOW_UI_ENV_OVERRIDES: ${AULORA_ALLOW_UI_ENV_OVERRIDES:-}
+  GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+  GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  MICROSOFT_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-}
+  MICROSOFT_CLIENT_SECRET: ${MICROSOFT_CLIENT_SECRET:-}
+  MICROSOFT_TENANT_ID: ${MICROSOFT_TENANT_ID:-}
+  APPLE_CLIENT_ID: ${APPLE_CLIENT_ID:-}
+  APPLE_CLIENT_SECRET: ${APPLE_CLIENT_SECRET:-}
+  OIDC_DISPLAY_NAME: ${OIDC_DISPLAY_NAME:-}
+  OIDC_ISSUER: ${OIDC_ISSUER:-}
+  OIDC_DISCOVERY_URL: ${OIDC_DISCOVERY_URL:-}
+  OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+  OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+  OIDC_SCOPES: ${OIDC_SCOPES:-}
+  OIDC_TRUST_EMAIL: ${OIDC_TRUST_EMAIL:-}
+  OIDC_GROUP_CLAIM: ${OIDC_GROUP_CLAIM:-}
+  OIDC_GROUP_ROLE_MAP: ${OIDC_GROUP_ROLE_MAP:-}
+  AULORA_OPEN_REHEARSAL: ${AULORA_OPEN_REHEARSAL:-}
 
 x-backups: &backups
   AULORA_SITE_URL: ${AULORA_SITE_URL:?set the public address}
@@ -150,7 +179,7 @@ services:
     <<: *sealed
     image: ${AULORA_SERVER_IMAGE:?take it from the release}
     environment:
-      <<: [*serving, *storage, *keys]
+      <<: [*serving, *storage, *keys, *people]
       AULORA_LISTEN: 0.0.0.0:38200
       AULORA_SEPARATE_ROLES: "true"
       # The bundled proxy, then Coolify's, which is the only one that can reach it.
@@ -171,29 +200,8 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
-      AUTH_LOCAL_ENABLED: ${AUTH_LOCAL_ENABLED:-}
-      AUTH_LOCAL_SIGNUP: ${AUTH_LOCAL_SIGNUP:-}
-      AUTH_MIN_PASSWORD_LENGTH: ${AUTH_MIN_PASSWORD_LENGTH:-}
-      AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-}
-      AULORA_ALLOW_UI_ENV_OVERRIDES: ${AULORA_ALLOW_UI_ENV_OVERRIDES:-}
-      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
-      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
-      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
-      MICROSOFT_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-}
-      MICROSOFT_CLIENT_SECRET: ${MICROSOFT_CLIENT_SECRET:-}
-      MICROSOFT_TENANT_ID: ${MICROSOFT_TENANT_ID:-}
-      APPLE_CLIENT_ID: ${APPLE_CLIENT_ID:-}
-      APPLE_CLIENT_SECRET: ${APPLE_CLIENT_SECRET:-}
-      OIDC_DISPLAY_NAME: ${OIDC_DISPLAY_NAME:-}
-      OIDC_ISSUER: ${OIDC_ISSUER:-}
-      OIDC_DISCOVERY_URL: ${OIDC_DISCOVERY_URL:-}
-      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
-      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
-      OIDC_SCOPES: ${OIDC_SCOPES:-}
-      OIDC_TRUST_EMAIL: ${OIDC_TRUST_EMAIL:-}
-      OIDC_GROUP_CLAIM: ${OIDC_GROUP_CLAIM:-}
-      OIDC_GROUP_ROLE_MAP: ${OIDC_GROUP_ROLE_MAP:-}
+      SEND_RATE_LIMIT: ${SEND_RATE_LIMIT:-}
+      SEND_RATE_WINDOW_MS: ${SEND_RATE_WINDOW_MS:-}
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
       VAPID_SUBJECT: ${VAPID_SUBJECT:-}
@@ -266,7 +274,10 @@ services:
     restart: "no"
     command: ["help"]
     environment:
-      <<: [*owner, *serving, *reading, *storage, *keys, *backups]
+      <<: [*owner, *serving, *reading, *storage, *keys, *people, *backups]
+      # Only for the import from 1.x.
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
+      AUDIT_LOG_RETENTION_DAYS: ${AUDIT_LOG_RETENTION_DAYS:-}
     volumes: ["${BACKUP_PATH:-backup}:/backup"]
     networks: [data, out]
     depends_on:
