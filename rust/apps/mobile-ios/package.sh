@@ -42,7 +42,8 @@ mkdir -p "$app/Legal"
 cp "$built/$name" "$app/$name"
 # Cargo leaves a link there.
 cp -RL "$built/$name.dSYM" "$app.dSYM"
-xcrun strip -rSx "$app/$name"
+# Everything but the names that the system looks up.
+xcrun strip -u -r "$app/$name"
 fonts=crates/ui-gpui/assets/fonts
 cp "$fonts"/{dmsans-400.ttf,dmsans-600.ttf,spacegrotesk-600.ttf} \
   "$fonts"/{dmsans-OFL.txt,spacegrotesk-OFL.txt} "$app/"

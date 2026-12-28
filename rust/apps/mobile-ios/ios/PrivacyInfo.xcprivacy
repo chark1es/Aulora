@@ -24,11 +24,12 @@
 		</dict>
 		<dict>
 			<key>NSPrivacyAccessedAPIType</key>
-			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
-			<!-- To measure how long something takes. -->
+			<string>NSPrivacyAccessedAPICategoryDiskSpace</string>
+			<!-- SQLite asks on which kind of file system a store is, before it writes there. No
+			     reason of Apple's names that, and this is the nearest. -->
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
-				<string>35F9.1</string>
+				<string>E174.1</string>
 			</array>
 		</dict>
 	</array>

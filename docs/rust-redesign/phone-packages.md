@@ -66,8 +66,9 @@ don't read them yet.** One shared crate will, for desktop and phones. Until then
 Someone who updates from 1.9.1 or older has no such files. 2.0 then finds only 1.x's own store.
 
 **1.x's session stays on the phone as plain text**, in its store: `databases/RKStorage` on Android, and
-`RCTAsyncLocalStorage_V1` on iOS. While a server still runs 1.x, it is worth something. So 2.0 should delete that store
-once it has taken over what it can. Nobody has built that yet.
+`RCTAsyncLocalStorage_V1` on iOS. While a server still runs 1.x, it is worth something. So 2.0 deletes the tokens, the
+cookies and what is cached, but only after it has taken over the workspaces, drafts and unsent messages. What it couldn't
+take over stays until the person has seen or copied it. Nobody has built that yet.
 
 ## Calls
 
@@ -101,6 +102,8 @@ By name only. Never send a value to anybody.
       also encrypts what it keeps on the phone. The answer is yours
 - [ ] Apple, privacy: 1.x says that the app collects nothing, because everything goes to a server that somebody else
       runs. If you run servers for other people, look at it again
+- [ ] Apple's privacy manifest: SQLite asks on which kind of file system a store is. No reason of Apple's names that, so
+      the manifest gives the nearest one, E174.1
 - [ ] iOS 18 and Android 10 as the oldest systems
 - [ ] Google: the data safety form below, and the address where people ask for their account to be deleted
 
