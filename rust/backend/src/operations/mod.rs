@@ -20,12 +20,15 @@ pub(crate) use doctor::{Effort, Finding, Level, encryption, examine};
 pub(crate) use jobs::{Queue, requeue};
 pub(crate) use replaced::{may_delete_objects, objects_stay, replaced_since, why_it_matters};
 
-use crate::{Answer, Ctx, Error, Handle, Module, Result, View, access, identity, stored_id};
+use crate::{
+    Answer, Ctx, Env, Error, Handle, Module, Result, View, access, administration, identity,
+    stored_id,
+};
 use aulora_api::{
     Id,
     operations::{
         Backup, BackupState, BackupTrigger, Backups, GetUpdates, RequestBackup, RequestUpdate,
-        UpdateAction, UpdatePhase, UpdateProvider, Updates,
+        SwitchNights, UpdateAction, UpdatePhase, UpdateProvider, Updates,
     },
 };
 use serde_json::json;
@@ -41,9 +44,15 @@ pub fn module() -> Module {
             "operations",
             include_str!("../../migrations/1601_operations.sql"),
         )
+        .migration(
+            1603,
+            "nights",
+            include_str!("../../migrations/1603_nights.sql"),
+        )
         .kept("host_updates")
         .query::<Backups>()
         .command::<RequestBackup>()
+        .command::<SwitchNights>()
         .query::<GetUpdates>()
         .command::<RequestUpdate>()
         .job::<coolify::Step>()
@@ -139,6 +148,38 @@ async fn queue_backup(
     .fetch_one(db)
     .await?;
     stored_id(id)
+}
+
+/// Whether the deployment wants nightly backups at all. Within that an owner decides.
+pub(crate) fn nights_allowed(env: &Env) -> bool {
+    env.get("BACKUP_ENABLED") != Some("false")
+}
+
+impl Handle for SwitchNights {
+    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+        let (user, now) = (ctx.user()?, ctx.now);
+        access::require_owner(ctx.db(), &user, now).await?;
+        if !nights_allowed(ctx.state.env()) {
+            return Err(Error::conflict(
+                "Whoever runs this server has turned nightly backups off with BACKUP_ENABLED.",
+            ));
+        }
+        let changed = sqlx::query(
+            "UPDATE installation SET nights_off_since = CASE WHEN $1 THEN NULL ELSE $2::bigint END
+             WHERE (nights_off_since IS NULL) <> $1",
+        )
+        .bind(self.on)
+        .bind(now)
+        .execute(ctx.db())
+        .await?;
+        if changed.rows_affected() == 0 {
+            return Ok(());
+        }
+        administration::changed(ctx, "overview");
+        // As 1.x called it.
+        let metadata = json!({"enabled": self.on});
+        access::audit(ctx, "instance.backups.update", None, metadata).await
+    }
 }
 
 impl Handle for RequestBackup {

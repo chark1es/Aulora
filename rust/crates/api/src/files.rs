@@ -889,6 +889,67 @@ pub enum Refreshed {
     },
 }
 
+// --- Before others can read a picture ---
+
+/// Whether a file says where it was taken, or when and with what. **Ask this before a file goes
+/// where others can read it**, by moving or sharing it, and ask the person first if it does or
+/// if nobody can tell. Drive keeps what somebody uploaded, so nothing is taken out by itself.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetTells {
+    pub file: Id,
+}
+action!(GetTells, "/v2/files/tells", Told);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Told {
+    /// The current version when it was looked at, for [`CopyClean`].
+    pub revision: i64,
+    pub current: Finding,
+    /// All other versions together that are still kept. Whoever may read the file can open
+    /// them too, so sharing the file as it is shares what they say.
+    pub older: Finding,
+}
+
+/// Nothing of it is set if the picture says nothing, and for a file that is no picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Finding {
+    /// Where it was taken.
+    pub place: bool,
+    /// When, with what, or by whom.
+    pub camera: bool,
+    /// Something couldn't be looked at for certain, so it can say either.
+    pub unsure: bool,
+}
+
+impl Finding {
+    pub fn is_empty(self) -> bool {
+        self == Self::default()
+    }
+}
+
+/// Copies one version of a picture into a new file without place and camera data. The original
+/// and all of its versions stay as they are and where they are, so **say that there are two
+/// files then**. The copy has no history and no link to Drive. A picture that can't be cleaned
+/// for certain is refused.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CopyClean {
+    pub file: Id,
+    /// From [`Told::revision`].
+    pub revision: i64,
+    /// Of the new file, as in [`Create`].
+    pub copy: Id,
+    pub once: Once,
+    pub name: String,
+    pub place: FilePlace,
+    #[serde(default)]
+    pub people: Vec<Person>,
+}
+action!(CopyClean, "/v2/files/copy-clean", Saved);
+
 /// Keeps a file that was picked in Drive the same here and there. The pick must not have
 /// ended, see [`GetPicked`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
