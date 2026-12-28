@@ -11,12 +11,13 @@ mod time;
 
 use std::rc::Rc;
 
-use aulora_client_notices::{Badge, Cue, Notice, Settings, View};
-use aulora_ui_gpui::features;
-use aulora_workspace::Route;
+use aulora_api::Id;
+use aulora_client_notices::{Badge, Cue, Notice, Place, Settings, View};
+use aulora_ui_gpui::features::{self, Seen};
+use aulora_workspace::{Link, Route};
 use gpui::{App, Entity};
 
-pub use self::model::Model;
+pub use self::model::{Model, Opened};
 
 /// What the app does for the model. Everything is called on the interface's thread, and none
 /// of it may wait.
@@ -31,8 +32,9 @@ pub trait System: 'static {
     fn badge(&self, badge: Badge, cx: &mut App);
     /// The numbers of one account have changed: see [`Model::waiting`].
     fn count(&self, account: u64, cx: &mut App);
-    /// What someone sees now, over all windows.
-    fn front(&self, cx: &App) -> Vec<View>;
+    /// What someone sees now, over all windows: see [`views`]. Nothing if that can't be known
+    /// at the moment.
+    fn front(&self, cx: &mut App) -> Option<Vec<View>>;
     /// Keeps the settings for the next start.
     fn keep(&self, settings: &Settings, cx: &mut App);
     /// Says why something didn't work, once.
@@ -50,4 +52,64 @@ pub fn start(settings: Settings, system: impl System, cx: &mut App) -> Entity<Mo
 /// The page of a server that has everything.
 pub fn route() -> Option<Route> {
     Route::home(page::ID).ok()
+}
+
+/// What the windows show, as places. Take it from `Shell::in_front`.
+pub fn views(seen: &[Seen], cx: &App) -> Vec<View> {
+    let views = seen.iter().filter_map(|one| {
+        let account = aulora_feature::account(&one.server, cx)?.number();
+        Some(
+            places(one)
+                .into_iter()
+                .map(move |place| View { account, place }),
+        )
+    });
+    views.flatten().collect()
+}
+
+fn places(seen: &Seen) -> Vec<Place> {
+    let route = &seen.route;
+    let id = route.id().and_then(Id::new);
+    match (route.feature(), route.kind(), id) {
+        ("chat", Some("channel"), Some(channel)) => {
+            let threads = seen.within.iter().filter_map(|thread| {
+                Some(Place::Thread {
+                    channel: channel.clone(),
+                    thread: Id::new(thread)?,
+                    message: None,
+                })
+            });
+            let mut all: Vec<Place> = threads.collect();
+            all.push(Place::Channel {
+                channel,
+                message: None,
+            });
+            all
+        }
+        ("board", Some("card"), Some(card)) => vec![Place::Card { board: None, card }],
+        ("meetings", Some("meeting"), Some(meeting)) => vec![Place::Meeting { meeting }],
+        ("drive", Some("file"), Some(file)) => vec![Place::File { file }],
+        (page::ID, None, _) => vec![Place::ForYou],
+        _ => vec![],
+    }
+}
+
+/// Where a click on a notice leads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Way {
+    Here(Link),
+    /// In the browser.
+    Web(String),
+}
+
+/// Nothing if nobody is signed in to that account any more.
+pub fn way(account: u64, place: &Place, cx: &App) -> Option<Way> {
+    let server = aulora_feature::numbered(account, cx)?.server(cx)?;
+    match page::way(place)? {
+        page::Way::Tab(route, at) => {
+            let link = Link::new(&server, route, at.as_deref()).ok()?;
+            Some(Way::Here(link))
+        }
+        page::Way::Web(page) => Some(Way::Web(page)),
+    }
 }

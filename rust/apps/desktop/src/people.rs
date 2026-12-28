@@ -248,6 +248,13 @@ impl People {
         aulora_feature::install(features::Behind(people.downgrade()), cx);
         cx.observe(&people, |_, cx| aulora_feature::touch(cx))
             .detach();
+        // From the tray it still tells about new messages and calls.
+        people.update(cx, |people, _| {
+            people.desk.act(|accounts, _| {
+                accounts.keep_hearing(true);
+                vec![]
+            });
+        });
         let this = people.downgrade();
         cx.spawn(async move |cx| {
             while let Ok((number, backs)) = came.recv().await {
@@ -786,7 +793,7 @@ impl People {
     }
 
     /// On the page for signing in if that is open, and otherwise in a notice.
-    fn say(&mut self, text: &str, cx: &mut Context<Self>) {
+    pub fn say(&mut self, text: &str, cx: &mut Context<Self>) {
         let alone = self.accounts().all().is_empty();
         if !alone || !self.say_there(text) {
             self.said.push(text.to_owned());

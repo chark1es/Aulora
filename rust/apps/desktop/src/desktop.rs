@@ -4,7 +4,7 @@ use crate::{
     Event,
     account::AccountFeature,
     instance::Handed,
-    motion, open,
+    motion, notices, open,
     people::{Heard, People},
     session,
     sign_in::SignIn,
@@ -13,6 +13,7 @@ use crate::{
     workspace::WorkspaceFeature,
 };
 use async_channel::Sender;
+use aulora_client_notices::Badge;
 use aulora_conversation::Say;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run, run_dir};
 use aulora_ui_gpui::{
@@ -60,6 +61,10 @@ pub struct Desktop {
     activation: RefCell<Option<String>>,
     /// Links that wait for a window.
     links: RefCell<Vec<Link>>,
+    /// What waits for whoever is signed in, once someone can be.
+    alerts: OnceCell<Entity<aulora_for_you::Model>>,
+    /// The number on the app's icon.
+    badge: Cell<Badge>,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     tray: RefCell<Option<tray::Tray>>,
     menus: Cell<Option<MenuState>>,
@@ -251,6 +256,8 @@ impl Desktop {
             kept: Cell::default(),
             activation: RefCell::default(),
             links: RefCell::default(),
+            alerts: OnceCell::new(),
+            badge: Cell::default(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             tray: RefCell::default(),
             menus: Cell::default(),
@@ -406,6 +413,10 @@ impl Desktop {
         let desktop = self.clone();
         shell.update(cx, |_, cx| {
             cx.observe_window_activation(window, move |_, window, cx| {
+                if let Some(alerts) = desktop.alerts.get().cloned() {
+                    // What someone sees now. This window can't be asked before it is done.
+                    cx.defer(move |cx| alerts.update(cx, |alerts, cx| alerts.look_around(cx)));
+                }
                 if !window.is_window_active() {
                     return;
                 }
@@ -461,7 +472,20 @@ impl Desktop {
             }
         })
         .detach();
-        let _ = self.people.set(people);
+        let _ = self.people.set(people.clone());
+        let alerts = notices::start(self, self.events.clone(), cx);
+        let looking = alerts.downgrade();
+        cx.observe(&people, move |people, cx| {
+            // An answer to the accounts themselves is told to nobody.
+            let _ = looking.update(cx, |alerts, cx| {
+                let people = people.clone();
+                if alerts.is_behind(people.read(cx).accounts()) {
+                    alerts.look(cx);
+                }
+            });
+        })
+        .detach();
+        let _ = self.alerts.set(alerts);
     }
 
     /// Shows a new window what the others show. The first one leaves the sample.
@@ -721,8 +745,11 @@ impl Desktop {
     }
 
     /// The reader knows what goes with the app.
-    fn end(&self, cx: &App) {
+    fn end(&self, cx: &mut App) {
         session::agree();
+        if let Some(alerts) = self.alerts.get().cloned() {
+            alerts.update(cx, |alerts, cx| alerts.close(cx));
+        }
         cx.quit();
     }
 
@@ -1109,6 +1136,13 @@ impl Desktop {
             Event::Show => self.show(cx),
             Event::Open(url) => self.follow(&url, cx),
             Event::Quit => self.request_quit(cx),
+            Event::Notice(id) => {
+                // Also if it leads nowhere any more: someone wants to see Aulora.
+                self.show(cx);
+                if let Some(alerts) = self.alerts.get().cloned() {
+                    alerts.update(cx, |alerts, cx| alerts.clicked(&id, cx));
+                }
+            }
             #[cfg(target_os = "linux")]
             Event::SessionEnds => session::answer(),
             Event::ReducedMotion(reduce_motion) => {
@@ -1136,6 +1170,40 @@ impl Desktop {
                 tray::Choice::Show => self.show(cx),
                 tray::Choice::Quit => self.request_quit(cx),
             },
+        }
+    }
+
+    /// The number on the app's icon. False if it is what it was.
+    pub fn set_badge(&self, badge: Badge, cx: &App) -> bool {
+        if self.badge.replace(badge) == badge {
+            return false;
+        }
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        if let Some(tray) = &*self.tray.borrow() {
+            tray.update(self.call(cx), badge);
+        }
+        #[cfg(target_os = "macos")]
+        let _ = cx;
+        true
+    }
+
+    /// The numbers of an account are others.
+    pub fn count(&self, account: u64, cx: &mut App) {
+        let (people, alerts) = (self.people.get().cloned(), self.alerts.get().cloned());
+        if let (Some(people), Some(alerts)) = (people, alerts) {
+            // The model may be changing right now.
+            cx.defer(move |cx| {
+                let total = alerts.read(cx).waiting(account, cx);
+                people.update(cx, |people, cx| people.set_waiting(account, total, cx));
+            });
+        }
+    }
+
+    /// Says why something didn't work, in the next window that comes to the front.
+    pub fn say(&self, words: &str, cx: &mut App) {
+        if let Some(people) = self.people.get().cloned() {
+            let words = words.to_owned();
+            cx.defer(move |cx| people.update(cx, |people, cx| people.say(&words, cx)));
         }
     }
 
@@ -1169,7 +1237,7 @@ impl Desktop {
         if before.map(|it| it.call) != Some(state.call)
             && let Some(tray) = &*self.tray.borrow()
         {
-            tray.update(state.call);
+            tray.update(state.call, self.badge.get());
         }
         if cfg!(target_os = "macos") {
             self.set_menus(state, cx);

@@ -235,12 +235,18 @@ impl List {
 
     fn row(&mut self, entry: Entry, cx: &mut Context<Self>) -> Stateful<Div> {
         let colors = self.host.colors(cx);
-        let id = |name: &str| self.host.control_id(&format!("for-you.{name}.{}", entry.id));
+        let id = |name: &str| {
+            self.host
+                .control_id(&format!("for-you.{name}.{}", entry.id))
+        };
         let now = self
             .account
             .and_then(|account| Some(numbered(account, cx)?.server_time(cx)));
         let zone = TimeZone::system();
-        let time = entry.at.zip(now).map(|(at, now)| time::words(at, now, &zone));
+        let time = entry
+            .at
+            .zip(now)
+            .map(|(at, now)| time::words(at, now, &zone));
         let when = entry.when.zip(now);
         let when = when.map(|(at, now)| format!("Starts: {}", time::words(at, now, &zone)));
         let mut facts: Vec<String> = [time, when].into_iter().flatten().collect();

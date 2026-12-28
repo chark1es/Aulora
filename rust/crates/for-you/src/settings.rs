@@ -15,8 +15,8 @@ use aulora_ui_gpui::{
 };
 use aulora_workspace::Route;
 use gpui::{
-    AnyView, App, AppContext as _, Context, Div, Entity, FocusHandle, Role, SharedString,
-    Stateful, Subscription, Window, div, prelude::*,
+    AnyView, App, AppContext as _, Context, Div, Entity, FocusHandle, Role, SharedString, Stateful,
+    Subscription, Window, div, prelude::*,
 };
 use jiff::{Zoned, tz::TimeZone};
 
@@ -80,6 +80,13 @@ struct Settings {
     /// The channel or category that is open for changes.
     chosen: Option<Scope>,
     _follows: [Subscription; 3],
+}
+
+fn small(words: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .text_size(kit::small())
+        .child(words.into())
 }
 
 /// Minutes after midnight, as people write them.
@@ -228,7 +235,7 @@ impl Settings {
             .gap_3()
             .bg(kit::color(colors.surface_2))
             .child(div().flex_1().min_w_0().child(name))
-            .child(kit::small_words(words))
+            .child(small(words))
             .on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
     }
 
@@ -245,12 +252,18 @@ impl Settings {
             let own = self.id(&format!("{id}.{at}"));
             let act = one.act;
             let mark = if one.on { "✓ " } else { "" };
-            kit::button(colors, own, format!("{mark}{}", one.name), Look::Other, true)
-                .role(Role::RadioButton)
-                .aria_label(one.name)
-                .aria_toggled(one.on.into())
-                .when(one.on, |x| x.border_color(kit::color(colors.control)))
-                .on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
+            kit::button(
+                colors,
+                own,
+                format!("{mark}{}", one.name),
+                Look::Other,
+                true,
+            )
+            .role(Role::RadioButton)
+            .aria_label(one.name)
+            .aria_toggled(one.on.into())
+            .when(one.on, |x| x.border_color(kit::color(colors.control)))
+            .on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
         });
         let answers: Vec<_> = answers.collect();
         div()
@@ -288,13 +301,11 @@ impl Settings {
             .flex_col()
             .gap_3()
             .child(kit::section(self.id("device"), "On this device"))
-            .child(self.switch(
-                "on",
-                "Show notifications",
-                own.on,
-                cx,
-                |this, cx| this.set(|own| own.on = !own.on, cx),
-            ))
+            .child(
+                self.switch("on", "Show notifications", own.on, cx, |this, cx| {
+                    this.set(|own| own.on = !own.on, cx)
+                }),
+            )
             .child(self.answers("content", "What they show", content.into(), cx))
             .child(self.switch(
                 "badge",
@@ -376,30 +387,28 @@ impl Settings {
         let state = kit::status(colors, self.id("quiet.now"), words, false);
         let paused = own.paused_until.is_some_and(|until| until > unix);
         let pause = |id: &str, name: &'static str, until: Option<i64>| {
-            kit::button(colors, self.id(id), name, Look::Other, true).on_click(cx.listener(
-                move |this, _, _, cx| this.set(|own| own.paused_until = until, cx),
-            ))
+            kit::button(colors, self.id(id), name, Look::Other, true).on_click(
+                cx.listener(move |this, _, _, cx| this.set(|own| own.paused_until = until, cx)),
+            )
         };
         let pauses = div()
             .flex()
             .flex_wrap()
             .gap_2()
-            .child(pause("pause.30", "Pause for 30 minutes", Some(unix + HOUR / 2)))
+            .child(pause(
+                "pause.30",
+                "Pause for 30 minutes",
+                Some(unix + HOUR / 2),
+            ))
             .child(pause("pause.60", "Pause for an hour", Some(unix + HOUR)))
             .child(pause("pause.day", "Pause until 8:00", time::morning(&now)))
-            .when(paused, |x| x.child(pause("pause.end", "End the pause", None)));
-        let hours = self.switch(
-            "hours",
-            "Quiet hours",
-            own.hours.on,
-            cx,
-            |this, cx| this.set(|own| own.hours.on = !own.hours.on, cx),
-        );
-        let mut all = vec![
-            div().child(state),
-            pauses,
-            div().child(hours),
-        ];
+            .when(paused, |x| {
+                x.child(pause("pause.end", "End the pause", None))
+            });
+        let hours = self.switch("hours", "Quiet hours", own.hours.on, cx, |this, cx| {
+            this.set(|own| own.hours.on = !own.hours.on, cx)
+        });
+        let mut all = vec![div().child(state), pauses, div().child(hours)];
         if own.hours.on {
             let good = clock(&self.from.value(cx)).is_some() && clock(&self.to.value(cx)).is_some();
             let problem = (!good).then(|| {
@@ -410,13 +419,19 @@ impl Settings {
                 let on = own.hours.days >> at & 1 == 1;
                 let mark = if on { "✓ " } else { "" };
                 let id = self.id(&format!("day.{at}"));
-                kit::button(colors, id, format!("{mark}{}", &name[..3]), Look::Other, true)
-                    .role(Role::CheckBox)
-                    .aria_label(name)
-                    .aria_toggled(on.into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set(|own| own.hours.days ^= 1 << at, cx);
-                    }))
+                kit::button(
+                    colors,
+                    id,
+                    format!("{mark}{}", &name[..3]),
+                    Look::Other,
+                    true,
+                )
+                .role(Role::CheckBox)
+                .aria_label(name)
+                .aria_toggled(on.into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set(|own| own.hours.days ^= 1 << at, cx);
+                }))
             });
             let days: Vec<_> = days.collect();
             all.push(
@@ -540,7 +555,12 @@ impl Settings {
             .child(everyone)
             .when(chosen.saving, |x| {
                 let words = "Not saved yet. This is sent as soon as there is a connection.";
-                x.child(kit::status(colors, self.id(&format!("{id}.saving")), words, false))
+                x.child(kit::status(
+                    colors,
+                    self.id(&format!("{id}.saving")),
+                    words,
+                    false,
+                ))
             })
     }
 
@@ -586,10 +606,12 @@ impl Settings {
                     cx,
                     move |this, cx| this.choose(&Edit::NoConnections(!connections), cx),
                 ))
-                .child(self.switch("dnd", "Do Not Disturb", dnd, cx, move |this, cx| {
-                    let choice = if dnd { Choice::Automatic } else { Choice::Dnd };
-                    this.choose(&Edit::Status(choice), cx);
-                }))
+                .child(
+                    self.switch("dnd", "Do Not Disturb", dnd, cx, move |this, cx| {
+                        let choice = if dnd { Choice::Automatic } else { Choice::Dnd };
+                        this.choose(&Edit::Status(choice), cx);
+                    }),
+                )
                 .child(self.answers("silences", "Do Not Disturb silences", silences.into(), cx))
                 .when(saving, |x| {
                     let words = "Not saved yet.";
@@ -634,7 +656,7 @@ impl Settings {
                     .px_3()
                     .gap_3()
                     .child(div().flex_1().min_w_0().truncate().child(name))
-                    .child(kit::small_words(words))
+                    .child(small(words))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let open = this.chosen.as_ref() == Some(&own);
                         this.chosen = (!open).then(|| own.clone());

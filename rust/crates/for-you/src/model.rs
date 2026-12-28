@@ -3,18 +3,27 @@
 use std::{collections::BTreeMap, mem, rc::Rc, time::Duration};
 
 use aulora_account::{Accounts, Now, Told};
+use aulora_client_chat::unread::Total;
 use aulora_client_notices::{
-    Chosen, Cue, Edit, Inbox, Kind, Notice, Notices, Place, Scope, Settings, Step, View,
+    Choices, Chosen, Cue, Edit, Inbox, Kind, Notice, Notices, Place, Scope, Settings, Step, View,
 };
-use aulora_client_notices::Choices;
-use aulora_feature::{decide, hear_all, numbered};
-use gpui::{App, AppContext as _, Context, Entity, Subscription, Task};
+use aulora_feature::{accounts, decide, hear_all, now, numbered};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use jiff::tz::TimeZone;
 
 use crate::{System, time};
 
 /// How often a call rings.
 const RING: Duration = Duration::from_secs(3);
+
+/// Someone clicked on a notice. Go there: see [`way`](crate::way).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub account: u64,
+    pub place: Place,
+}
+
+impl EventEmitter<Opened> for Model {}
 
 /// Observe it to draw what it has.
 pub struct Model {
@@ -24,6 +33,10 @@ pub struct Model {
     zone: i32,
     /// How many tabs show the list of an account.
     lists: BTreeMap<u64, usize>,
+    /// What the system shows, from this run of the app.
+    shown: Vec<String>,
+    /// A notice that someone clicked on before it was known here where it leads.
+    clicked: Option<String>,
     /// Calls that ring now.
     rings: Vec<String>,
     ringing: Option<Task<()>>,
@@ -40,6 +53,8 @@ impl Model {
             front: vec![],
             zone,
             lists: BTreeMap::new(),
+            shown: vec![],
+            clicked: None,
             rings: vec![],
             ringing: None,
             wake: None,
@@ -53,20 +68,23 @@ impl Model {
         })
     }
 
-    /// Something about the accounts may be different. Call it whenever they change: it does
-    /// nothing if this knows all of it.
-    pub fn look(&mut self, accounts: &Accounts, cx: &mut Context<Self>) {
-        if self.notices.is_behind(accounts) {
-            self.drive(cx, |notices, accounts, now| {
-                notices.told(accounts, &[], now)
-            });
-        }
+    /// The accounts know something new that nobody told.
+    pub fn look(&mut self, cx: &mut Context<Self>) {
+        self.drive(cx, |notices, accounts, now| {
+            notices.told(accounts, &[], now)
+        });
+    }
+
+    /// Whether the accounts know something that this doesn't. It is quick, so ask it before
+    /// [`Self::look`], which changes the accounts itself.
+    pub fn is_behind(&self, accounts: &Accounts) -> bool {
+        self.notices.is_behind(accounts)
     }
 
     /// Another window has the focus, or shows something else.
     pub fn look_around(&mut self, cx: &mut Context<Self>) {
-        let front = self.system.front(cx);
-        if front != self.front {
+        let front = self.system.clone().front(cx);
+        if let Some(front) = front.filter(|front| *front != self.front) {
             self.front.clone_from(&front);
             self.drive(cx, |notices, accounts, now| {
                 notices.front(accounts, front, now)
@@ -81,16 +99,31 @@ impl Model {
         }
     }
 
-    /// Someone clicked on a notice. Returns where to go, with its account. Nothing if that
-    /// isn't signed in any more.
-    pub fn clicked(&mut self, id: &str, cx: &mut Context<Self>) -> Option<(u64, Place)> {
+    /// Someone clicked on a notice. [`Opened`] says where it leads, at once or as soon as the
+    /// store has said it. Nothing if nobody is signed in there any more.
+    pub fn clicked(&mut self, id: &str, cx: &mut Context<Self>) {
         let mut found = None;
         self.drive(cx, |notices, accounts, now| {
             let (place, step) = notices.touched(accounts, id, now);
             found = place;
             step
         });
-        found.filter(|(account, _)| numbered(*account, cx).is_some())
+        self.clicked = match found {
+            Some((account, place)) => {
+                cx.emit(Opened { account, place });
+                None
+            }
+            None => Some(id.to_owned()),
+        };
+    }
+
+    /// The app ends. A click on a notice couldn't lead anywhere then, so they go too. The next
+    /// start doesn't announce them again.
+    pub fn close(&mut self, cx: &mut App) {
+        self.ringing = None;
+        for id in mem::take(&mut self.shown) {
+            self.system.hide(&id, cx);
+        }
     }
 
     /// This person doesn't want to answer the call.
@@ -128,6 +161,9 @@ impl Model {
                         this.drive(cx, |notices, accounts, now| {
                             notices.back(accounts, back, now)
                         });
+                        if let Some(id) = this.clicked.take() {
+                            this.clicked(&id, cx);
+                        }
                     });
                 }
             })
@@ -138,6 +174,7 @@ impl Model {
             system.hide(id, cx);
         }
         self.rings.retain(|id| !step.hides.contains(id));
+        self.shown.retain(|id| !step.hides.contains(id));
         for notice in &step.shows {
             self.show(notice, cx);
         }
@@ -166,6 +203,8 @@ impl Model {
     fn show(&mut self, notice: &Notice, cx: &mut Context<Self>) {
         let system = self.system.clone();
         system.show(notice, cx);
+        self.shown.retain(|id| *id != notice.id);
+        self.shown.push(notice.id.clone());
         let Some(cue) = notice.cue else { return };
         system.play(cue, self.settings().sounds.volume, cx);
         if notice.kind != Kind::Ring {
@@ -192,10 +231,8 @@ impl Model {
     }
 
     fn count(&self, cx: &mut Context<Self>) {
-        let numbers: Vec<u64> = with_accounts(cx, |accounts| {
-            accounts.all().iter().map(|own| own.number).collect()
-        })
-        .unwrap_or_default();
+        let all = accounts(cx).map(Accounts::all).unwrap_or_default();
+        let numbers: Vec<u64> = all.iter().map(|own| own.number).collect();
         let badge = with_now(cx, |accounts, now| self.notices.badge(accounts, now));
         self.system.badge(badge.unwrap_or_default(), cx);
         for number in numbers {
@@ -228,11 +265,11 @@ impl Model {
     }
 
     /// How much waits in one account.
-    pub fn waiting(&self, account: u64, cx: &App) -> (u32, bool) {
+    pub fn waiting(&self, account: u64, cx: &App) -> Total {
         let total = with_now(cx, |accounts, now| {
             self.notices.waiting(accounts, account, now)
         });
-        total.map_or((0, false), |total| (total.for_you, total.activity))
+        total.unwrap_or_default()
     }
 
     pub fn inbox(&self, account: u64, cx: &App) -> Option<Inbox> {
@@ -292,11 +329,6 @@ impl Model {
     }
 }
 
-fn with_accounts<R>(cx: &App, read: impl FnOnce(&Accounts) -> R) -> Option<R> {
-    aulora_feature::accounts(cx).map(read)
-}
-
 fn with_now<R>(cx: &App, read: impl FnOnce(&Accounts, Now) -> R) -> Option<R> {
-    let now = aulora_feature::now(cx)?;
-    with_accounts(cx, |accounts| read(accounts, now))
+    Some(read(accounts(cx)?, now(cx)?))
 }
