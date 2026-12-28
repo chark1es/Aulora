@@ -47,7 +47,7 @@ use zeroize::Zeroizing;
 
 /// What a server's minimum is compared with. Packages name the version of their release when
 /// they are built. With a fixed one, an updated app would be told to update for ever.
-const VERSION: &str = match option_env!("AULORA_VERSION") {
+pub const VERSION: &str = match option_env!("AULORA_VERSION") {
     Some(version) => version,
     None => "2.0.0",
 };
@@ -1129,6 +1129,7 @@ impl People {
                 self.waiting.remove(number);
                 self.talking.remove(number);
                 self.follow_calls(cx, Calls::follow_accounts);
+                self.forget_plays(cx);
                 if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
                     self.begin(cx);
                 }

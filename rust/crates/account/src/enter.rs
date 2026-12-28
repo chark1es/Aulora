@@ -20,6 +20,8 @@ const NO_BROWSER: &str = "No browser could open the sign-in page.";
 pub enum Problem {
     /// Nothing was sent, because of the server's certificate.
     Refused(Refusal),
+    /// The server wants a newer app.
+    OldApp,
     Said(String),
 }
 
@@ -27,6 +29,7 @@ impl Problem {
     pub fn message(&self) -> &str {
         match self {
             Self::Refused(refusal) => refusal.message(),
+            Self::OldApp => OLD_CLIENT,
             Self::Said(text) => text,
         }
     }
@@ -268,8 +271,11 @@ impl Enter {
                 self.problem = Some(Problem::Refused(refused));
                 return Outcome::Nothing;
             }
+            (Gate::OldClient { .. }, _) => {
+                self.problem = Some(Problem::OldApp);
+                return Outcome::Nothing;
+            }
             (Gate::OldServer, _) => OLD_SERVER,
-            (Gate::OldClient { .. }, _) => OLD_CLIENT,
             (Gate::Offline, _) => UNREACHABLE,
             (Gate::Unknown, _) => UNKNOWN,
         };
