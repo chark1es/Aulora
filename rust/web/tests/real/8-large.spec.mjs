@@ -171,6 +171,9 @@ test("a library with 2,000 notes opens and is filed", async ({ owner, member }) 
   // scrolled: Playwright's WebKit doesn't go to a link in a row that the browser skips.
   const rows = view(page).getByRole("list", { name: "Everything" }).getByRole("link");
   await expect(rows).toHaveCount(100);
+  // For the keys too: the next one must not lead out of the list.
+  await rows.last().focus();
+  await expect.poll(() => rows.count()).toBeGreaterThan(100);
   const toEnd = () => view(page).evaluate((shown) => shown.scrollTo(0, shown.scrollHeight));
   await expect
     .poll(
