@@ -5,7 +5,7 @@
 //! two pipes before it gets the file. See [`rust/pdf-pages`](aulora_pdf_pages). The
 //! server believes nothing that comes back, and makes the pictures from bare pixels.
 use super::{
-    MAX_FILE,
+    MAX_FILE, Seat, Seats,
     act::{Act, version},
     busy,
     engines::{self, WorkerHealth},
@@ -15,9 +15,10 @@ use crate::{
     Caller, Error, Result, State,
     attachments::{link, pdf, serve},
     hub::Wake,
+    limit,
 };
 use aulora_api::{
-    Code, Id,
+    Code, Failure, Id,
     files::{self as api, MOST_WIDE, PageSource, PageText, Pages},
 };
 use aulora_files::Actor;
@@ -40,7 +41,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{
     Mutex as Turn, OwnedMutexGuard,
@@ -73,6 +74,19 @@ const TICKET: &str = "pages:";
 const IDLE: Duration = Duration::from_secs(60);
 /// How long a request waits for a process that draws something else.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// How long a process may take to start and to read its file.
+const OPENING: Duration = Duration::from_secs(10);
+/// Nothing new is begun for a request that has had a process for so long. With the slowest answer
+/// behind it, which may take ten seconds, that is still less than others wait.
+const TURN: Duration = Duration::from_secs(15);
+/// How many answers of a process one person gets at once, and then in a minute. Whoever scrolls
+/// needs two for each page. A picture that is still in memory doesn't count.
+const BURST: u32 = 240;
+const A_MINUTE: u32 = 600;
+/// How long a page or a file that a process failed at isn't tried again, and how many of them are
+/// remembered. A new version is another file here.
+const FAILED_MS: i64 = 2 * 60 * 1000;
+const FAILED: usize = 1_000;
 /// What a process may use on top of its file, in MiB.
 const MEMORY: u64 = 256;
 
@@ -108,6 +122,21 @@ impl Reader {
 /// One picture: of what, which page, and how wide.
 type Sheet = (PageSource, u32, u32);
 
+/// What of a file a process works on. Without one it is all of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Picture(u32),
+    Text(u32),
+}
+
+/// What a process has failed at, and what the next one who asks hears.
+struct Failed {
+    of: PageSource,
+    part: Option<Part>,
+    until: i64,
+    why: Failure,
+}
+
 /// A place for one process, and the PDF that it has open.
 struct Slot<P = Open> {
     open: Option<(PageSource, P)>,
@@ -121,6 +150,12 @@ impl<P> Default for Slot<P> {
             open: None,
             used: 0,
         }
+    }
+}
+
+impl<P> Slot<P> {
+    fn holds(&self, of: &PageSource) -> bool {
+        self.open.as_ref().is_some_and(|(open, _)| open == of)
     }
 }
 
@@ -145,6 +180,10 @@ pub(super) struct Desk {
     /// For other letters that a font lacks. It is beside PDFium too.
     letters: Option<PathBuf>,
     slots: Vec<Arc<Turn<Slot>>>,
+    /// Whoever has something drawn, one place each. All of them have a file in memory at most, so
+    /// there is only one more than processes.
+    seats: Seats,
+    failed: Mutex<VecDeque<Failed>>,
     /// The operator doesn't want any pages drawn.
     off: bool,
     /// Counts every time that somebody's access may have ended. What was drawn before is
@@ -174,6 +213,8 @@ impl Desk {
                 font,
                 letters,
                 slots: (0..slots).map(|_| Arc::default()).collect(),
+                seats: Seats::new(slots + 1, 1),
+                failed: Mutex::default(),
                 order: Mutex::new((0..slots).map(|at| (at, None)).collect()),
                 kept: Mutex::default(),
             });
@@ -252,6 +293,70 @@ impl Desk {
         Ok(slot)
     }
 
+    /// A process for this person, and the file's bytes if it hasn't got them.
+    ///
+    /// All that can take long without a process comes first: one's own place, and reading the file.
+    /// So nobody holds a process while nothing is drawn, and nobody holds two.
+    async fn turn<F: Future<Output = Result<Vec<u8>>>>(
+        &self,
+        user: &Id,
+        of: &PageSource,
+        read: impl FnOnce() -> F,
+    ) -> Result<(Seat, OwnedMutexGuard<Slot>, Option<Vec<u8>>)> {
+        let seat = self.seats.take(user).await?;
+        let known = |(_, last): &(usize, Option<PageSource>)| last.as_ref() == Some(of);
+        let known = hold(&self.order).iter().any(known);
+        if known {
+            let slot = self.slot(of).await?;
+            if slot.holds(of) {
+                return Ok((seat, slot, None));
+            }
+            // It has ended since. Somebody else can have this place while the file is read.
+        }
+        let bytes = read().await?;
+        let slot = self.slot(of).await?;
+        Ok((seat, slot, Some(bytes)))
+    }
+
+    /// Why a process has just failed at this.
+    fn failure(&self, of: &PageSource, part: Option<Part>, now: i64) -> Result<()> {
+        let mut failed = hold(&self.failed);
+        failed.retain(|one| one.until > now);
+        let same = |one: &&Failed| one.of == *of && (one.part.is_none() || one.part == part);
+        match failed.iter().find(same) {
+            Some(one) => Err(Error::Failure(one.why.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// Remembers it if the file is to blame, and says why.
+    fn fail(&self, of: &PageSource, part: Option<Part>, now: i64, fault: &Fault) -> Error {
+        let why = faulty(fault);
+        let own = match fault {
+            // The process goes on after that, unless it can't open the file at all.
+            Fault::No(_) => part.is_none(),
+            Fault::TooSlow
+            | Fault::TooMuchMemory
+            | Fault::Ended
+            | Fault::Forbidden
+            | Fault::Nonsense => true,
+            Fault::Unguarded | Fault::Broken(_) | Fault::Io(_) => false,
+        };
+        if own && let Error::Failure(failure) = &why {
+            let mut failed = hold(&self.failed);
+            failed.push_back(Failed {
+                of: of.clone(),
+                part,
+                until: now + FAILED_MS,
+                why: failure.clone(),
+            });
+            if failed.len() > FAILED {
+                failed.pop_front();
+            }
+        }
+        why
+    }
+
     fn setup(&self, bytes: usize) -> Setup {
         // The file, and room for it to grow while it arrives.
         let file = 2 * (bytes as u64 >> 20);
@@ -263,6 +368,7 @@ impl Desk {
             letters: self.letters.clone(),
             limits: Limits {
                 memory: MEMORY + file,
+                open: OPENING,
                 ..Limits::default()
             },
         }
@@ -316,6 +422,11 @@ fn rest<P: Send + 'static>(slot: &Arc<Turn<Slot<P>>>, used: u64, idle: Duration)
     });
 }
 
+/// For the operator. Without such a filter PDFium could reach the network with a stranger's file.
+const UNGUARDED: &str = "this system can't close the process that draws pages, so none are drawn. \
+                         That needs seccomp filters: Linux on x86-64 or ARM64 whose kernel has \
+                         CONFIG_SECCOMP_FILTER, and a container runtime that lets a program set one";
+
 /// Draws an empty page and says how that went, for `aulora doctor`.
 pub async fn examine_pages(state: &State) -> (WorkerHealth, String) {
     let desk = Desk::of(state);
@@ -331,24 +442,22 @@ pub async fn examine_pages(state: &State) -> (WorkerHealth, String) {
     let setup = desk.setup(0);
     let drawn = tokio::task::spawn_blocking(move || {
         let mut open = Open::open(&setup, &aulora_pdf::blank(), None)?;
-        draw(&mut open, 0, WIDTHS[0]).map(|_| open.guard())
+        draw(&mut open, 0, WIDTHS[0], Instant::now()).map(|_| open.guard())
     });
     match drawn.await {
-        Ok(Ok(guard)) if guard.closed && guard.ends => {
+        Ok(Ok(guard)) if guard.ends => {
             let held = "the process that draws pages works, and can open nothing";
             (WorkerHealth::Ok, held.into())
         }
-        Ok(Ok(guard)) if guard.closed => {
+        Ok(Ok(_)) => {
             let held = "the process that draws pages works, but this system has only a part of \
                         what keeps it in";
             (WorkerHealth::Warning, held.into())
         }
-        Ok(Ok(_)) => {
-            let why = "this system can't close the process that draws pages, so none are drawn. \
-                       Use a container runtime that allows seccomp, on x86-64 or ARM64, or Linux \
-                       7.2 or later with Landlock";
-            (WorkerHealth::Warning, why.into())
-        }
+        Ok(Err(Fault::Unguarded)) => (
+            WorkerHealth::Warning,
+            format!("{UNGUARDED}. The web and phones offer to save the file instead"),
+        ),
         Ok(Err(fault)) => (
             WorkerHealth::Broken,
             format!("no page can be drawn: {fault}"),
@@ -363,6 +472,10 @@ fn faulty(fault: &Fault) -> Error {
         Fault::No(why) => Error::invalid(format!("That doesn't work: {why}.")),
         Fault::TooSlow | Fault::TooMuchMemory | Fault::Ended | Fault::Nonsense => {
             Error::invalid("This page can't be shown. Save the file to open it.")
+        }
+        Fault::Unguarded => {
+            eprintln!("{UNGUARDED}");
+            missing()
         }
         Fault::Forbidden | Fault::Broken(_) | Fault::Io(_) => {
             // The kind of failure only: nothing of the file.
@@ -399,7 +512,9 @@ async fn check(state: &State, reader: &Reader, of: &PageSource) -> Result<()> {
     }
 }
 
+/// With a place among the changes, which hold whole files in memory too.
 async fn load(state: &State, reader: &Reader, of: &PageSource) -> Result<Vec<u8>> {
+    let _room = state.files().room(&reader.user).await?;
     match of {
         PageSource::File { file, revision } => {
             version(state, &reader.actor(), file, *revision).await
@@ -421,58 +536,60 @@ async fn again(state: &State, reader: &Reader, of: &PageSource) -> Result<()> {
     still
 }
 
-/// Does something with an open PDF, on a thread where that may take its time. The
-/// caller has checked access.
+/// Does something with an open PDF, on a thread where that may take its time. It gets the moment at
+/// which its turn began. The caller has checked access.
 async fn with<T: Send + 'static>(
     state: &State,
     reader: &Reader,
     of: &PageSource,
-    work: impl FnOnce(&mut Open) -> Result<T, Fault> + Send + 'static,
+    part: Option<Part>,
+    work: impl FnOnce(&mut Open, Instant) -> Result<T, Fault> + Send + 'static,
 ) -> Result<T> {
     let desk = Desk::of(state);
     if desk.off || !desk.library.is_file() {
         return Err(missing());
     }
-    let (own, ends) = (desk.clone(), desk.ends.load(Relaxed));
-    let mut slot = desk.slot(of).await?;
-    if slot.open.as_ref().is_none_or(|(open, _)| open != of) {
-        // First, so that two files are never in memory for one slot.
-        let old = slot.open.take();
-        let _ = tokio::task::spawn_blocking(move || drop(old)).await;
-        let bytes = {
-            let _room = state.files().room(&reader.user).await?;
-            load(state, reader, of).await?
-        };
-        let setup = desk.setup(bytes.len());
-        let made = tokio::task::spawn_blocking(move || Open::open(&setup, &bytes, None)).await;
-        let made = made.map_err(anyhow::Error::from)?;
-        let open = made.map_err(|fault| faulty(&fault))?;
-        // In a container with less than that, a file from a stranger would have more
-        // to work with than anybody promised.
-        if cfg!(target_os = "linux") && !open.guard().closed {
-            eprintln!("this system can't close a process, so no pages are drawn");
-            return Err(missing());
-        }
-        slot.open = Some((of.clone(), open));
+    desk.failure(of, part, state.now())?;
+    {
+        let mut db = state.pool().acquire().await?;
+        let key = format!("files.pages:{}", reader.user);
+        limit::take(&mut db, state.now(), &key, BURST, A_MINUTE).await?;
     }
+    let ends = desk.ends.load(Relaxed);
+    let read = || load(state, reader, of);
+    let (seat, mut slot, bytes) = desk.turn(&reader.user, of, read).await?;
+    // Somebody else may have found out while this waited.
+    let now = state.now();
+    desk.failure(of, part, now)?;
     slot.used += 1;
-    let (used, place) = (slot.used, OwnedMutexGuard::mutex(&slot).clone());
+    let (own, of) = (desk.clone(), of.clone());
+    // All in one, so that the places stay taken until the process is done, also if whoever asked
+    // has gone.
     let done = tokio::task::spawn_blocking(move || {
+        let _seat = seat;
+        let begun = Instant::now();
+        let (used, place) = (slot.used, OwnedMutexGuard::mutex(&slot).clone());
+        if let Some(bytes) = bytes.filter(|_| !slot.holds(&of)) {
+            // First, so that there are never two processes for one slot. This waits for its end.
+            drop(slot.open.take());
+            let open = Open::open(&own.setup(bytes.len()), &bytes, None);
+            let open = open.map_err(|fault| own.fail(&of, None, now, &fault))?;
+            slot.open = Some((of.clone(), open));
+        }
         let Some((_, open)) = &mut slot.open else {
-            return Err(Fault::Ended);
+            return Err(faulty(&Fault::Ended));
         };
-        let done = work(open);
+        let done = work(open, begun);
         let gone = done.as_ref().is_err_and(|e| !matches!(e, Fault::No(_)));
         // Its process is gone, or somebody may not read the file any more. The next request
         // gets a new one.
         if gone || own.ends.load(Relaxed) != ends {
             slot.open = None;
         }
-        done
+        rest(&place, used, IDLE);
+        done.map_err(|fault| own.fail(&of, part, now, &fault))
     });
-    let done = done.await.map_err(anyhow::Error::from)?;
-    rest(&place, used, IDLE);
-    done.map_err(|fault| faulty(&fault))
+    done.await.map_err(anyhow::Error::from)?
 }
 
 /// How large a page is drawn: as wide as asked for, unless that is too high.
@@ -496,13 +613,17 @@ struct Pixels {
     rgb: Vec<u8>,
 }
 
-fn draw(open: &mut Open, page: u32, width: u32) -> Result<Pixels, Fault> {
+/// `begun` is when its turn did.
+fn draw(open: &mut Open, page: u32, width: u32, begun: Instant) -> Result<Pixels, Fault> {
     let size = open.sizes().get(page as usize).copied();
     let size = size.ok_or(Fault::No(aulora_pdf_pages::Refusal::NoSuchPage))?;
     let fitted = fitted(size, width);
     let (scale, width, height) = fitted.ok_or(Fault::No(aulora_pdf_pages::Refusal::Damaged))?;
     let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
     for top in (0..height).step_by(MOST_SIDE as usize) {
+        if begun.elapsed() > TURN {
+            return Err(Fault::TooSlow);
+        }
         let area = Area {
             x: 0,
             y: top as i32,
@@ -553,7 +674,10 @@ impl Act for api::GetPages {
     async fn act(self, state: &State, caller: &Caller) -> Result<Pages> {
         let (reader, of) = (Reader::of(caller), self.of);
         check(state, &reader, &of).await?;
-        let sizes = with(state, &reader, &of, |open| Ok(open.sizes().to_vec())).await?;
+        let sizes = with(state, &reader, &of, None, |open, _| {
+            Ok(open.sizes().to_vec())
+        })
+        .await?;
         again(state, &reader, &of).await?;
         let what = format!("{TICKET}{}", serde_json::to_string(&of)?);
         let token = link::issue(state, caller, what, state.now())?;
@@ -569,7 +693,14 @@ impl Act for api::GetPageText {
     async fn act(self, state: &State, caller: &Caller) -> Result<PageText> {
         let (reader, of, page) = (Reader::of(caller), self.of, self.page);
         check(state, &reader, &of).await?;
-        let found = with(state, &reader, &of, move |open| open.text(page)).await?;
+        let found = with(
+            state,
+            &reader,
+            &of,
+            Some(Part::Text(page)),
+            move |open, _| open.text(page),
+        )
+        .await?;
         again(state, &reader, &of).await?;
         // A tenth of a point is far less than anybody sees, and half as long to send.
         let short = |place: &[f32; 4]| place.map(|side| (side * 10.0).round() / 10.0);
@@ -607,8 +738,9 @@ pub(super) async fn picture(
     let picture = match desk.known(&key, state.now()) {
         Some(picture) => picture,
         None => {
-            let drawn = with(&state, &reader, &of, move |open| {
-                let pixels = draw(open, page, width)?;
+            let part = Some(Part::Picture(page));
+            let drawn = with(&state, &reader, &of, part, move |open, begun| {
+                let pixels = draw(open, page, width, begun)?;
                 // Still in its slot, so that only so many are made at once.
                 encode(&pixels).map_err(|e| Fault::Io(std::io::Error::other(e)))
             });
@@ -699,9 +831,107 @@ mod tests {
             font: None,
             letters: None,
             slots: (0..slots).map(|_| Arc::default()).collect(),
+            seats: Seats::new(slots + 1, 1),
+            failed: Mutex::default(),
             order: Mutex::new((0..slots).map(|at| (at, None)).collect()),
             kept: Mutex::default(),
         }
+    }
+
+    /// Reads a file as the server does, with a place among the changes.
+    async fn read(changes: &Seats, user: &Id) -> Result<Vec<u8>> {
+        changes.take(user).await.map(|_| vec![1])
+    }
+
+    #[tokio::test]
+    async fn whoever_waits_for_their_own_places_holds_no_process() {
+        let [mira, theo] = ["mira", "theo"].map(|name| Id::new(name).unwrap());
+        let [a, b, c] = ["a", "b", "c"].map(version_of);
+        for slots in [1, 2] {
+            let (desk, changes) = (desk(slots), Seats::new(4, 2));
+            // Mira changes two files, and asks for the pages of two others.
+            let _changing = (
+                changes.take(&mira).await.unwrap(),
+                changes.take(&mira).await.unwrap(),
+            );
+            let first = desk.turn(&mira, &a, || read(&changes, &mira));
+            let second = desk.turn(&mira, &b, || read(&changes, &mira));
+            let third = desk.turn(&theo, &c, || read(&changes, &theo));
+            let third = tokio::time::timeout(Duration::from_secs(5), third);
+            tokio::select! {
+                biased;
+                _ = first => panic!("there was no place to read the first file"),
+                _ = second => panic!("there was no place to read the second file"),
+                theirs = third => {
+                    let (.., bytes) = theirs.expect("it waited for Mira").unwrap();
+                    assert_eq!(bytes, Some(vec![1]));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn nobody_has_two_processes_at_once() {
+        let [mira, theo] = ["mira", "theo"].map(|name| Id::new(name).unwrap());
+        let [a, b, c] = ["a", "b", "c"].map(version_of);
+        let (desk, changes) = (desk(2), Seats::new(4, 2));
+        let drawing = desk.turn(&mira, &a, || read(&changes, &mira)).await;
+        let drawing = drawing.unwrap();
+        let soon = Duration::from_millis(50);
+        let second = desk.turn(&mira, &b, || read(&changes, &mira));
+        assert!(tokio::time::timeout(soon, second).await.is_err());
+        let theirs = desk.turn(&theo, &c, || read(&changes, &theo));
+        let theirs = tokio::time::timeout(Duration::from_secs(5), theirs).await;
+        theirs.expect("it waited for Mira").unwrap();
+        // Hers is next as soon as the first is done.
+        drop(drawing);
+        let second = desk.turn(&mira, &b, || read(&changes, &mira));
+        let second = tokio::time::timeout(Duration::from_secs(5), second).await;
+        second.expect("it still waits").unwrap();
+    }
+
+    #[test]
+    fn what_a_process_failed_at_is_not_tried_again_at_once() {
+        let desk = desk(1);
+        let (a, b) = (version_of("a"), version_of("b"));
+        let newer = PageSource::File {
+            file: Id::new("a").unwrap(),
+            revision: 2,
+        };
+        let [third, fourth] = [3, 4].map(|page| Some(Part::Picture(page)));
+        let said = |why: Error| match why {
+            Error::Failure(why) => why,
+            other => panic!("{other:?}"),
+        };
+        let why = said(desk.fail(&a, third, 0, &Fault::TooSlow));
+        assert_eq!(said(desk.failure(&a, third, 1).unwrap_err()), why);
+        // Only that page, and what it says can still be read.
+        for part in [None, fourth, Some(Part::Text(3))] {
+            assert!(desk.failure(&a, part, 1).is_ok(), "{part:?}");
+        }
+        assert!(desk.failure(&newer, third, 1).is_ok());
+        assert!(desk.failure(&a, third, FAILED_MS).is_ok());
+
+        // Nothing is left of a file that can't be opened.
+        let damaged = Fault::No(aulora_pdf_pages::Refusal::Damaged);
+        desk.fail(&b, None, 0, &damaged);
+        for part in [None, third] {
+            assert!(desk.failure(&b, part, 1).is_err(), "{part:?}");
+        }
+        // A page that isn't there costs nothing, and the server's own trouble is no file's fault.
+        desk.fail(
+            &a,
+            third,
+            0,
+            &Fault::No(aulora_pdf_pages::Refusal::NoSuchPage),
+        );
+        desk.fail(&a, None, 0, &Fault::Broken("no library".into()));
+        desk.fail(&a, None, 0, &Fault::Unguarded);
+        assert!(desk.failure(&a, third, 1).is_ok());
+        for page in 0..FAILED as u32 + 5 {
+            desk.fail(&a, Some(Part::Text(page)), 0, &Fault::Ended);
+        }
+        assert_eq!(hold(&desk.failed).len(), FAILED);
     }
 
     fn version_of(name: &str) -> PageSource {

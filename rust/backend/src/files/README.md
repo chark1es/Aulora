@@ -95,10 +95,15 @@ of what: a version of a file, or a PDF that a message or a card carries. Notes c
 
 - **PDFium never runs in the server's process.** It is C++ and reads files from strangers. Each open file has a
   process of its own, which gives up files, network, programs and unlisted system calls before it gets the
-  file: see [`rust/pdf-pages`](../../../pdf-pages/README.md). On a system that can't close it, no page is drawn.
+  file: see [`rust/pdf-pages`](../../../pdf-pages/README.md). On a system that can't close it, it gets no file and no
+  page is drawn: that needs seccomp filters.
   Nothing it gives back is saved in a file: the server makes the picture from bare pixels.
 - **Two processes at most**, and one on a machine with less than 2 GB. Each has 256 MiB and twice the size of
   its file. It stays for a minute after the last page, so that the next one doesn't load the file again.
+- **Nobody holds up everybody else.** One person has one process at a time, and only while it works: their other
+  requests wait before that, and so does reading the file. A turn begins nothing new after 15 seconds, so whoever waits
+  gets the next one. Each person has 240 answers at once and 600 a minute. A page or a file that a process failed at
+  isn't tried again for two minutes, unless there is a new version.
 - **Nothing is stored.** The latest pictures stay in memory, 32 MiB for five minutes, by version and width.
   All of them go, and the open processes with them, as soon as anybody's access changes on any server or a file
   is deleted. So nothing has to be sealed, limited in the bucket, or deleted with the file. A page costs 30 to 80 ms, and
