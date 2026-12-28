@@ -1176,6 +1176,54 @@ fn scrolls(what: &str, stage: &Stage, cx: &mut TestAppContext) {
     assert!(!last.is_empty() && first != last);
 }
 
+#[gpui::test]
+fn a_slide_shows_its_pictures_and_says_which_it_cannot(cx: &mut TestAppContext) {
+    let boat = placed(2_000_000, 2_000_000, 3_000_000, 1_500_000);
+    let mut deck = boats(1, &boat, &Value::Null);
+    let slide = &mut deck["content"]["holds"]["slides"][0];
+    let image = |name: &str, sum: u32| json!({"part": name, "sum": sum});
+    slide["background"] = json!({"image": image("ppt/media/sky.png", 1)});
+    slide["shapes"][1]["kind"] = json!("picture");
+    slide["shapes"][1]["image"] = image("ppt/media/boat.png", 2);
+    let mut stage = open_as("boats.pptx", "pptx", &deck["content"], cx);
+    let boxed = "can’t be shown here. Open the presentation in another app";
+    says(&mut stage, "Slide 1 with 2 shapes", cx);
+    let url = json!({"url": "/v2/files/content/t/image"});
+    stage.answer("files/images", &url, cx);
+    stage.wait("both pictures", cx, |this, _| this.fetches.len() == 2);
+    // One that is on its way isn't called missing.
+    assert!(!stage.page(cx).contains(boxed));
+    let comes = |stage: &mut Stage, bytes: Vec<u8>, cx: &mut TestAppContext| {
+        let ticket = stage.fetches.remove(0);
+        let fetched = Event::Fetched {
+            ticket,
+            status: 206,
+            bytes: Some(Bytes(bytes)),
+        };
+        stage.happens(fetched, cx);
+    };
+    comes(&mut stage, plain_picture(), cx);
+    comes(&mut stage, plain_picture(), cx);
+    assert!(!stage.page(cx).contains(boxed));
+
+    // The next version has the same sky. Only the boat is another one, and it is damaged.
+    press_on(&stage, "Picture: Boat", cx);
+    stage.press("right", cx);
+    let moved = placed(2_090_000, 2_000_000, 3_000_000, 1_500_000);
+    let mut next = boats(2, &moved, &Value::Null);
+    let holds = deck["content"]["holds"]["slides"][0].clone();
+    next["content"]["holds"]["slides"][0] = holds;
+    let own = &mut next["content"]["holds"]["slides"][0]["shapes"][1];
+    own["geometry"] = moved;
+    own["image"] = image("ppt/media/boat.png", 3);
+    takes(&mut stage, &next, cx);
+    stage.answer("files/images", &url, cx);
+    stage.wait("the other boat", cx, |this, _| !this.fetches.is_empty());
+    assert_eq!(stage.fetches.len(), 1);
+    comes(&mut stage, b"no picture".to_vec(), cx);
+    says(&mut stage, boxed, cx);
+}
+
 /// How large the table is that the plan names.
 const ROWS: usize = 10_000;
 const COLUMNS: usize = 100;

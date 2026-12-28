@@ -17,6 +17,8 @@ use std::collections::HashMap;
 const PART: usize = 1024 * 1024;
 /// All parts together. They stay in the server's memory for a while.
 const MOST: usize = 64 * 1024 * 1024;
+const TOO_MUCH: &str =
+    "it holds too much to be shown here. Save it to your computer and open it in another app";
 
 pub(super) fn limits() -> aulora_documents::Limits {
     aulora_documents::Limits {
@@ -241,7 +243,7 @@ pub(super) fn view(format: Format, kind: TextKind, bytes: &[u8]) -> Result<Vec<V
         let part = serde_json::to_vec(&part).map_err(|_| odd())?;
         total += part.len();
         if total > MOST {
-            return Err(Refusal::No("it holds too much to be shown here".into()));
+            return Err(Refusal::No(TOO_MUCH.into()));
         }
         made.push(part);
     }

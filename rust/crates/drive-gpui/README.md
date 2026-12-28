@@ -20,6 +20,7 @@ decides. It gets its account through [`aulora-feature`](../feature/README.md), a
 | [`paper`](src/paper.rs) | Lines and tables on screen, and changing one of them. Files and Google documents share it |
 | [`open/marks`](src/open/marks.rs) | Highlights, comments and drawings in a PDF, also removing those that are saved, over the pages of [`aulora-pdf-view`](../pdf-view/README.md) |
 | [`canvas`](src/canvas.rs) | A presentation, one slide at a time: choosing, moving, resizing, turning and painting its shapes |
+| [`album`](src/album.rs) | The pictures of an open presentation: loading those of the slide on screen, and letting go of others |
 | [`grid`](src/grid.rs) | A table that scrolls in both directions to its real end, and draws only the cells in view |
 | [`open/frame`](src/open/frame.rs) | Turning a picture and keeping a part of it |
 
@@ -50,8 +51,9 @@ that they can read, the screen asks once for all files. Nothing leaves until eve
 nothing. PDFs and Office files aren't looked at. For a picture that is here already the server looks, also at its older
 versions, and the others can get a copy that says nothing.
 
-**A slide shows where things are, not how they look in the end.** The server doesn't tell its background, the design's own
-letters or what is in a picture or a chart, and the screen says so. A shape is saved when somebody lets go of it. With the
+**A slide shows where things are, not exactly how they look in the end.** The server doesn't tell the design's own letters or
+what is in a chart, and the screen says so. A picture is a box with its name if it is turned, if it is no PNG, JPEG or WebP,
+or if the presentation is Google's. A shape is saved when somebody lets go of it. With the
 keyboard that is a moment after the last key, so that ten presses are one step.
 
 **A Google Sheet comes in pieces.** The cells in view are asked for once nobody scrolls any more. Until they are here they

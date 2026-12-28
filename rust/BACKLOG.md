@@ -122,11 +122,17 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 
 ## Files section of the native apps
 
-1.x has neither of these, and the feature audit asks for neither.
+1.x has none of these, and the feature audit asks for none.
 
 - **Tabs of a Google Doc** can be opened and changed, but not added, renamed or removed. The server takes all three
   (`GoogleChange::AddTab` and the two after it).
 - **Two versions side by side.** Someone who decides between two versions looks at one after the other.
+- **A full workbook of 10,000 × 100 cells can't be opened.** A million numbers are 78 MiB as the server sends them, and
+  [a view holds at most 64](backend/src/files/engines/view.rs). It says so, and to save the file and open it in another
+  app. Sending the cells of a file in parts, as those of a Google Sheet come, would solve it.
+- **Pictures in a Google presentation** are boxes with their names. Google gives only addresses to them that end soon, so
+  the server would have to fetch each one and pass it on.
+- **Drawings of Windows (EMF, WMF), GIFs and turned pictures** on a slide are boxes with their names too.
 
 ## Drive sync (M0d slices 3a, 3b and 4)
 

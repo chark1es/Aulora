@@ -2,17 +2,18 @@
 //! resizes, turns and paints them, with the pointer or with the keyboard, and its lines below.
 //! What comes of it, `aulora_client_edit::canvas` decides.
 //!
-//! It shows where things are and not what a slide looks like in the end: backgrounds, the
-//! design's own letters and what is in a picture or a chart aren't told by the server.
+//! It shows where things are and not what a slide looks like in the end: the design's own letters
+//! and what is in a chart aren't told by the server.
 
 use std::{
     cell::{Cell, OnceCell},
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
 use aulora_api::documents::{
-    Align, Content, Edits, Geometry, Paint, Shape, ShapeKind, Slide, SlideParagraph,
+    Align, Content, Edits, Geometry, Image, Paint, Shape, ShapeKind, Slide, SlideParagraph,
 };
 use aulora_client_edit::{
     canvas::{self as rules, Grip, Look, Nudge},
@@ -20,14 +21,18 @@ use aulora_client_edit::{
 };
 use aulora_ui_gpui::kit::{self, Kind, Row};
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, CursorStyle, Div, FocusHandle,
-    FontStyle, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    PathBuilder, Pixels, Point, Rgba, Role, SharedString, Stateful, StrikethroughStyle, Task,
-    TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill, outline, point, prelude::*, px,
-    size as sized,
+    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, Corners, CursorStyle, Div,
+    FocusHandle, FontStyle, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, PathBuilder, Pixels, Point, RenderImage, Rgba, Role, SharedString, Stateful,
+    StrikethroughStyle, Task, TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill,
+    outline, point, prelude::*, px, size as sized,
 };
 
-use crate::paper::{Held, Shows};
+use crate::{
+    album::Album,
+    model::Picture,
+    paper::{Held, Shows},
+};
 
 /// Room around the slide for what is taken hold of, in pixels.
 const EDGE: f32 = 28.;
@@ -48,8 +53,10 @@ const SETTLES: Duration = Duration::from_millis(400);
 
 const HELP: &str = "Page Up and Page Down choose a shape. The arrow keys move it, and with Control or Command they \
                     make it larger or smaller. [ and ] turn it. Shift goes in small steps. Escape lets go of it.";
-const PLAINLY: &str = "This shows where everything is. Backgrounds and the design’s own letters aren’t shown, and the \
-                       words of a turned shape stay level.";
+const PLAINLY: &str = "This shows where everything is, and not exactly how it looks in the end. The design’s own letters \
+                       aren’t shown, and the words of a turned shape stay level.";
+const BOXED: &str = "A picture that is only a box with its name can’t be shown here. Open the presentation in another \
+                     app to see it.";
 
 /// Where the slide is in the window, and how many pixels its unit has.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -163,10 +170,59 @@ const INK: Hsla = Hsla {
 
 /// Black or white if the letters could hardly be read on what is behind them: a file can count
 /// on a background that isn't shown here.
-fn legible(own: Option<Hsla>, behind: Hsla) -> Hsla {
+///
+/// Nobody knows what a picture looks like behind them, so there they keep their own colour.
+fn legible(own: Option<Hsla>, behind: Option<Hsla>) -> Hsla {
+    let Some(behind) = behind else {
+        return own.unwrap_or(INK);
+    };
     let plain = if behind.l > 0.5 { INK } else { WHITE };
     own.filter(|own| (own.l - behind.l).abs() > 0.25)
         .unwrap_or(plain)
+}
+
+/// A picture that fills a shape or the slide, and what is cut off at its four sides.
+#[derive(Clone)]
+struct Filled {
+    picture: Arc<RenderImage>,
+    crop: [f64; 4],
+}
+
+/// The picture, if it is here.
+fn filled(image: Option<&Image>, album: Option<&Album>) -> Option<Filled> {
+    let image = image?;
+    let Picture::Here(picture) = album?.picture(image)? else {
+        return None;
+    };
+    let crop = image.crop.unwrap_or_default();
+    Some(Filled {
+        picture: picture.clone(),
+        crop: crop.map(|side| f64::from(side) / 100_000.),
+    })
+}
+
+/// Where all of a picture is, if the part that isn't cut off fills `area`. Nothing if nothing is
+/// left of it.
+fn uncut(area: Bounds<Pixels>, [left, top, right, bottom]: [f64; 4]) -> Option<Bounds<Pixels>> {
+    let (across, down) = (1. - left - right, 1. - top - bottom);
+    if across < 0.001 || down < 0.001 {
+        return None;
+    }
+    let (wide, high) = (
+        f64::from(area.size.width.as_f32()) / across,
+        f64::from(area.size.height.as_f32()) / down,
+    );
+    Some(Bounds {
+        origin: area.origin - point(px((wide * left) as f32), px((high * top) as f32)),
+        size: sized(px(wide as f32), px(high as f32)),
+    })
+}
+
+/// What is behind the shapes of a slide.
+#[derive(Clone)]
+struct Ground {
+    color: Hsla,
+    picture: Option<Filled>,
 }
 
 /// What is drawn of a shape.
@@ -176,12 +232,13 @@ struct Drawn {
     /// For what isn't shown as it is, such as a picture.
     words: Option<SharedString>,
     fill: Option<Hsla>,
+    picture: Option<Filled>,
     line: Option<(Hsla, f64)>,
     text: Vec<SlideParagraph>,
     size: f32,
 }
 
-fn drawn(shape: &Shape, place: Geometry) -> Drawn {
+fn drawn(shape: &Shape, place: Geometry, album: Option<&Album>) -> Drawn {
     let color = |paint: &Option<Paint>| match paint {
         Some(Paint::Solid { color }) => shade(color),
         _ => None,
@@ -191,11 +248,14 @@ fn drawn(shape: &Shape, place: Geometry) -> Drawn {
         shape.kind,
         ShapeKind::Shape | ShapeKind::Connector | ShapeKind::Group
     );
+    let picture = filled(shape.image.as_ref(), album).filter(|_| is_level(&place));
+    let is_boxed = !shows && picture.is_none();
     Drawn {
         place,
         kind: shape.kind,
-        words: (!shows).then(|| rules::name(shape).into()),
-        fill: color(&shape.fill),
+        words: is_boxed.then(|| rules::name(shape).into()),
+        fill: color(&shape.fill).or_else(|| shade(shape.shade.as_deref()?)),
+        picture,
         line: color(&shape.line.paint).map(|color| {
             let width = shape.line.width.unwrap_or(POINT as u32);
             (color, f64::from(width))
@@ -206,7 +266,7 @@ fn drawn(shape: &Shape, place: Geometry) -> Drawn {
 }
 
 /// The letters of a paragraph with their looks. All have the size of the largest.
-fn runs(own: &SlideParagraph, usual: f32, behind: Hsla, w: &Window) -> (f32, Vec<TextRun>) {
+fn runs(own: &SlideParagraph, usual: f32, behind: Option<Hsla>, w: &Window) -> (f32, Vec<TextRun>) {
     let font = w.text_style().font();
     let run = |len: usize| TextRun {
         len,
@@ -255,8 +315,12 @@ fn runs(own: &SlideParagraph, usual: f32, behind: Hsla, w: &Window) -> (f32, Vec
     (size, all)
 }
 
-fn text(own: &Drawn, view: &View, w: &mut Window, cx: &mut App) {
-    let behind = own.fill.unwrap_or(WHITE);
+fn text(own: &Drawn, view: &View, ground: &Ground, w: &mut Window, cx: &mut App) {
+    let below = ground.picture.is_none().then_some(ground.color);
+    let behind = match own.picture {
+        Some(_) => None,
+        None => own.fill.or(below),
+    };
     let wide = view.long((own.place.width as f64 - 2. * INSET.0).max(POINT));
     let (x, y) = (own.place.x as f64 + INSET.0, own.place.y as f64 + INSET.1);
     let mut at = view.on_screen((x, y));
@@ -316,7 +380,15 @@ fn outlined(corners: &[(f64, f64); 4], view: &View, width: Pixels, color: Hsla, 
     }
 }
 
-fn paint(own: &Drawn, view: &View, faint: Hsla, w: &mut Window, cx: &mut App) {
+/// Fills an area with a picture. One that can't be drawn leaves it as it was.
+fn hang(own: &Filled, area: Bounds<Pixels>, w: &mut Window) {
+    if let Some(whole) = uncut(area, own.crop) {
+        let none = Corners::default();
+        let _ = w.paint_image(area, whole, none, own.picture.clone(), 0, false);
+    }
+}
+
+fn paint(own: &Drawn, view: &View, ground: &Ground, faint: Hsla, w: &mut Window, cx: &mut App) {
     let corners = rules::corners(&own.place);
     if own.kind == ShapeKind::Connector {
         let (color, width) = own.line.unwrap_or((INK, POINT));
@@ -343,18 +415,28 @@ fn paint(own: &Drawn, view: &View, faint: Hsla, w: &mut Window, cx: &mut App) {
             w.paint_path(path, color);
         }
     }
+    if let Some(picture) = &own.picture {
+        let place = (own.place.x as f64, own.place.y as f64);
+        let size = (own.place.width as f64, own.place.height as f64);
+        let area = Bounds {
+            origin: view.on_screen(place),
+            size: sized(view.long(size.0), view.long(size.1)),
+        };
+        hang(picture, area, w);
+    }
     match own.line {
         Some((color, width)) => {
             outlined(&corners, view, view.long(width).max(px(1.)), color, w);
         }
         // Or nobody would see where it is.
-        None => outlined(&corners, view, px(1.), faint, w),
+        None if own.picture.is_none() => outlined(&corners, view, px(1.), faint, w),
+        None => {}
     }
     if let Some(words) = &own.words {
         let run = TextRun {
             len: words.len(),
             font: w.text_style().font(),
-            color: INK,
+            color: legible(None, Some(ground.color)),
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -372,7 +454,7 @@ fn paint(own: &Drawn, view: &View, faint: Hsla, w: &mut Window, cx: &mut App) {
             cx,
         );
     }
-    text(own, view, w, cx);
+    text(own, view, ground, w, cx);
 }
 
 /// What somebody can take hold of around the chosen shape.
@@ -398,6 +480,22 @@ fn nudges() -> [(&'static str, &'static str, Nudge); 10] {
         ("turn-left", "Turn left", Nudge::Turn(-1)),
         ("turn-right", "Turn right", Nudge::Turn(1)),
     ]
+}
+
+/// Whether a picture stays a box with its name, and isn't only on its way.
+fn is_boxed(shape: &Shape, album: Option<&Album>) -> bool {
+    let turned = shape.geometry.is_some_and(|own| !is_level(&own));
+    let failed = match (album, &shape.image) {
+        (Some(album), Some(image)) => matches!(album.picture(image), Some(Picture::Failed)),
+        // Nobody loads any here, or the server didn't say which one it is.
+        _ => true,
+    };
+    shape.kind == ShapeKind::Picture && (turned || failed)
+}
+
+/// Nothing here can turn a picture.
+fn is_level(own: &Geometry) -> bool {
+    rules::degrees(own) == 0 && !own.flip_horizontal && !own.flip_vertical
 }
 
 /// Whether a line is a text of this slide.
@@ -764,11 +862,19 @@ pub trait Slides: Shows {
             Some(pull) => rules::preview(slide, pull.shape, pull.now),
             None => slide.shapes.iter().map(|own| own.geometry).collect(),
         };
+        let album = self.album().map(|album| album.read(cx));
+        let below = slide.background.as_ref();
+        let ground = Ground {
+            color: below
+                .and_then(|own| shade(own.color.as_deref()?))
+                .unwrap_or(WHITE),
+            picture: filled(below.and_then(|own| own.image.as_ref()), album),
+        };
         let all: Vec<Drawn> = slide
             .shapes
             .iter()
             .zip(&places)
-            .filter_map(|(shape, place)| Some(drawn(shape, (*place)?)))
+            .filter_map(|(shape, place)| Some(drawn(shape, (*place)?, album)))
             .collect();
         let chosen = self.shape_chosen().and_then(|shape| {
             let at = slide.shapes.iter().position(|own| own.id == shape.id)?;
@@ -790,9 +896,12 @@ pub trait Slides: Shows {
                     size: sized(view.long(size.0 as f64), view.long(size.1 as f64)),
                 };
                 w.with_content_mask(Some(ContentMask { bounds }), |w| {
-                    w.paint_quad(fill(sheet, WHITE));
+                    w.paint_quad(fill(sheet, ground.color));
+                    if let Some(picture) = &ground.picture {
+                        hang(picture, sheet, w);
+                    }
                     for own in &all {
-                        paint(own, &view, faint, w, cx);
+                        paint(own, &view, &ground, faint, w, cx);
                     }
                     w.paint_quad(outline(sheet, border, BorderStyle::Solid));
                     let Some((shape, place)) = &chosen else {
@@ -892,6 +1001,11 @@ pub trait Slides: Shows {
                 },
             ))
         });
+        let album = self.album().map(|album| album.read(cx));
+        let note = match slide.shapes.iter().any(|shape| is_boxed(shape, album)) {
+            true => format!("{PLAINLY} {BOXED}"),
+            false => PLAINLY.to_owned(),
+        };
         let id = self.part("slide");
         div()
             .id(id)
@@ -909,7 +1023,7 @@ pub trait Slides: Shows {
                 "Shapes, from back to front",
             ))
             .children(rows)
-            .child(kit::note(colors, self.part("shapes.note"), PLAINLY))
+            .child(kit::note(colors, self.part("shapes.note"), note))
             .children(lines)
     }
 
@@ -1026,13 +1140,33 @@ mod tests {
     }
 
     #[test]
+    fn what_is_cut_off_a_picture_lies_beside_its_shape() {
+        let area = Bounds {
+            origin: point(px(100.), px(50.)),
+            size: sized(px(200.), px(100.)),
+        };
+        assert_eq!(uncut(area, [0.; 4]), Some(area));
+        // The left half is cut off, and there is room below.
+        let whole = uncut(area, [0.5, 0., 0., -1.]).unwrap();
+        assert_eq!(whole.origin, point(px(-100.), px(50.)));
+        assert_eq!(whole.size, sized(px(400.), px(50.)));
+        assert_eq!(uncut(area, [0.5, 0., 0.5, 0.]), None);
+        assert_eq!(uncut(area, [2., 0., 0., 0.]), None);
+    }
+
+    #[test]
     fn letters_can_always_be_read() {
         let dark = shade("202124").unwrap();
-        assert_eq!(legible(Some(WHITE), WHITE), INK);
-        assert_eq!(legible(Some(WHITE), dark), WHITE);
-        assert_eq!(legible(None, dark), WHITE);
+        assert_eq!(legible(Some(WHITE), Some(WHITE)), INK);
+        assert_eq!(legible(Some(WHITE), Some(dark)), WHITE);
+        assert_eq!(legible(None, Some(dark)), WHITE);
         let blue = shade("1a73e8").unwrap();
-        assert_eq!(legible(Some(blue), WHITE), blue);
+        assert_eq!(legible(Some(blue), Some(WHITE)), blue);
+        // Over a picture.
+        assert_eq!(
+            (legible(Some(WHITE), None), legible(None, None)),
+            (WHITE, INK)
+        );
         assert_eq!(shade("no colour"), None);
     }
 }

@@ -7,7 +7,7 @@ use std::{
     hash::{DefaultHasher, Hash as _, Hasher as _},
 };
 
-use aulora_api::documents::{Content, Edits};
+use aulora_api::documents::{Content, Edits, Image};
 use aulora_client_edit::{
     format::{self, Marks, Toggle},
     grid::Layout,
@@ -20,11 +20,13 @@ use aulora_ui_gpui::{
     kit::{self, Kind},
 };
 use gpui::{
-    AnyElement, App, Context, Div, FocusHandle, Focusable as _, KeyDownEvent, Modifiers, Role,
-    ScrollHandle, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable as _, KeyDownEvent, Modifiers,
+    Role, ScrollHandle, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*,
+    px,
 };
 
 use crate::{
+    album::Album,
     canvas::{Slides as _, Stage},
     grid::{Grid, Grids as _, Part},
 };
@@ -247,6 +249,20 @@ impl Paper {
         self.lay_out();
     }
 
+    /// The pictures of the slide on screen, and what is behind it. Nothing if this isn't a
+    /// presentation.
+    pub fn images(&self) -> Option<Vec<Image>> {
+        let content = &self.held.as_ref()?.content;
+        if !matches!(content, Content::Deck(_)) {
+            return None;
+        }
+        let slide = aulora_client_edit::canvas::slide(content, self.stage.slide);
+        let behind = slide.and_then(|slide| slide.background.as_ref()?.image.as_ref());
+        let shapes = slide.map(|slide| &slide.shapes).into_iter().flatten();
+        let own = shapes.filter_map(|shape| shape.image.as_ref());
+        Some(own.chain(behind).cloned().collect())
+    }
+
     pub fn rows(&self) -> &UniformListScrollHandle {
         &self.rows
     }
@@ -360,6 +376,10 @@ pub trait Shows: Sized + 'static {
     /// Asks for other cells of a large sheet that isn't here as a whole: the first row and column,
     /// and how many of both.
     fn read_cells(&mut self, _at: (u32, u32), _count: (u32, u32), _cx: &mut Context<Self>) {}
+    /// The pictures of a presentation, where they can be loaded.
+    fn album(&self) -> Option<&Entity<Album>> {
+        None
+    }
     /// What has the keyboard while nothing in the document has it.
     fn rest(&self) -> FocusHandle;
 

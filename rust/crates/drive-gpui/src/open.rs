@@ -34,6 +34,7 @@ use jiff::tz::TimeZone;
 use self::{frame::Frame, link::Supplying, marks::Sheets};
 use crate::{
     adding::{Adding, LEFT},
+    album::Album,
     browser::save_as,
     find::{Finding, Finds, Hit},
     managing::{Manages, Managing, readers},
@@ -139,6 +140,8 @@ pub struct FileView {
     frame: Option<Frame>,
     /// The picture's version, and its number in the model.
     picture: Option<(i64, u64)>,
+    /// The pictures of a presentation.
+    album: Option<(Entity<Album>, Subscription)>,
     /// The pages of a PDF, and what is marked on them.
     pdf: Option<Sheets>,
     /// A new version that waits for an answer.
@@ -203,6 +206,7 @@ impl FileView {
             framing: None,
             frame: None,
             picture: None,
+            album: None,
             pdf: None,
             asking: None,
             supplying: None,
@@ -295,6 +299,7 @@ impl FileView {
             // Nobody is signed in there any more.
             self.paper.clear();
             self.writing = None;
+            self.album = None;
             self.forget_frame(cx);
             self.close_pdf(cx);
             return;
@@ -309,6 +314,7 @@ impl FileView {
                 .collect();
             self.paper.clear();
             self.writing = None;
+            self.album = None;
             self.forget_frame(cx);
             if !typed.is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(typed.join("\n")));
@@ -360,12 +366,36 @@ impl FileView {
             });
             self.picture = Some((revision, view));
         }
+        self.look_at_slide(cx);
         self.follow_frame(cx);
         self.follow_pdf(cx);
         let name: SharedString = self.name(cx).into();
         if name != self.named {
             self.named = name.clone();
             self.host.set_title(name, cx);
+        }
+    }
+
+    /// Has the pictures loaded that the slide on screen shows. An older version has others.
+    fn look_at_slide(&mut self, cx: &mut Context<Self>) {
+        // Between two versions there is nothing for a moment, and the pictures stay for the next.
+        let Some(held) = &self.paper.held else { return };
+        let revision = held.version.parse().ok();
+        let (Some(images), Some(revision)) = (self.paper.images(), revision) else {
+            self.album = None;
+            return;
+        };
+        if self.album.is_none() {
+            if images.is_empty() {
+                return;
+            }
+            let (files, id) = (self.files.clone(), self.id.clone());
+            let album = files.update(cx, |files, cx| files.album(&id, revision, cx));
+            let hears = cx.observe(&album, |_, _, cx| cx.notify());
+            self.album = Some((album, hears));
+        }
+        if let Some((album, _)) = &self.album {
+            album.update(cx, |album, cx| album.look(revision, &images, cx));
         }
     }
 
@@ -1200,6 +1230,10 @@ impl Shows for FileView {
 
     fn caught_up(&mut self, cx: &mut Context<Self>) {
         self.follow(cx);
+    }
+
+    fn album(&self) -> Option<&Entity<Album>> {
+        self.album.as_ref().map(|(album, _)| album)
     }
 
     fn rest(&self) -> FocusHandle {

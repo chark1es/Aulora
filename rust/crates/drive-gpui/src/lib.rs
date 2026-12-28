@@ -2,6 +2,7 @@
 //! open one. `aulora-drive` decides what is there and what may be done. See the README.
 
 mod adding;
+mod album;
 mod browser;
 mod canvas;
 mod doc;
