@@ -108,7 +108,17 @@ fn send(phone: &Phone, text: &str) -> Outcome {
     said(phone, "You", text)?;
     let left = field(phone, MESSAGE)?;
     ensure!(left.is_empty(), "the field still holds “{left}”");
-    Ok(())
+    sending(phone, false)
+}
+
+/// Waits until the button beside the field can be pressed, or can't be.
+fn sending(phone: &Phone, possible: bool) -> Outcome {
+    let word = if possible { "enabled" } else { "disabled" };
+    phone.until(&format!("button “Send” that is {word}"), 10, || {
+        let mut nodes = phone.app()?.into_iter();
+        let button = nodes.find(|node| node.class == BUTTON && node.label() == "Send");
+        Ok(button.filter(|button| button.enabled == possible).map(drop))
+    })
 }
 
 /// A message goes to the server and stays, and so does what isn't sent yet.
@@ -119,6 +129,10 @@ pub fn writes(phone: &Phone) -> Outcome {
     signed_in(phone)?;
     open_channel(phone)?;
     said(phone, "Mira Solen", FIRST)?;
+    // There is nothing to send yet, and the button says so.
+    sending(phone, false)?;
+    phone.set_text(MESSAGE, SECOND)?;
+    sending(phone, true)?;
     let room = [("Back", BUTTON), ("Send", BUTTON)];
     audit(phone, "conversation", &room)?;
     send(phone, SECOND)?;

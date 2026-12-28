@@ -108,6 +108,8 @@ pub struct Talk {
     field: Global<EditText<'static>>,
     button: Global<Button<'static>>,
     is_edit: Cell<bool>,
+    /// Whether the button does anything, as it is shown.
+    can_send: Cell<bool>,
     /// What the list shows now. It asks for one row at a time.
     keys: RefCell<Vec<Key>>,
     /// Newer messages exist that aren't in the list, so its end isn't where new ones come.
@@ -219,6 +221,7 @@ impl Talk {
             field: env.new_global_ref(&field)?,
             button: env.new_global_ref(&button)?,
             is_edit: Cell::new(false),
+            can_send: Cell::new(true),
             keys: RefCell::default(),
             behind: Cell::new(false),
             looked: Cell::new(None),
@@ -306,6 +309,19 @@ impl Talk {
         let changed = was_empty != new.is_empty();
         self.offers.replace(new);
         Ok(changed)
+    }
+
+    /// Shows whether the button does anything, also to a screen reader.
+    fn allow_sending(&self, env: &mut Env, can_send: bool) -> Result<()> {
+        const FAINT: f32 = 0.4;
+        let button: &View = self.button.as_ref();
+        if !can_send && button.has_focus(env)? {
+            // Someone with a keyboard writes the next message, and shouldn't begin at the top.
+            let field: &View = self.field.as_ref();
+            field.request_focus(env)?;
+        }
+        button.set_enabled(env, can_send)?;
+        button.set_alpha(env, if can_send { 1. } else { FAINT })
     }
 
     fn follow(&self, env: &mut Env, host: &Host) -> Result<()> {
@@ -655,6 +671,9 @@ impl Screen for Talk {
             let label = if field.is_edit { "Save" } else { "Send" };
             let button: &TextView = self.button.as_ref();
             set_text(env, button, label)?;
+        }
+        if self.can_send.replace(field.can_send) != field.can_send {
+            self.allow_sending(env, field.can_send)?;
         }
         if self.refusal.say(env, field.refusal.as_deref())? {
             show_if(env, self.composer.as_ref(), field.refusal.is_none())?;
