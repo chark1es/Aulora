@@ -322,7 +322,7 @@ impl Face {
     pub fn new(id: &Id, name: &str) -> Self {
         let first = |word: &str| word.chars().find(|c| c.is_alphanumeric());
         let mut words = name.split_whitespace().filter_map(first);
-        let ends = words.next().into_iter().chain(words.last());
+        let ends = words.next().into_iter().chain(words.next_back());
         let sum = id.as_str().bytes().fold(0_usize, |sum, byte| {
             sum.wrapping_mul(31).wrapping_add(usize::from(byte))
         });
