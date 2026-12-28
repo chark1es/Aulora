@@ -60,7 +60,12 @@ pub struct Settings {
     /// The person has been told that this version can't hide their background, and wants the
     /// camera on all the same. Without that it stays off. It means nothing once effects run.
     pub background_shown: bool,
+    /// They have read that something can be put behind them, so nobody says it again.
+    pub background_offered: bool,
     pub join_muted: bool,
+    /// Their camera goes on when they join any call. Its name is another one than in 1.x, where
+    /// it was on for everybody: a room is only seen once somebody has chosen that here.
+    #[serde(rename = "cameraWhenJoining")]
     pub join_with_camera: bool,
 }
 
@@ -89,8 +94,9 @@ impl Default for Settings {
             background_blur: BlurStrength::Strong,
             background_image: "dusk".into(),
             background_shown: false,
+            background_offered: false,
             join_muted: false,
-            join_with_camera: true,
+            join_with_camera: false,
         }
     }
 }
@@ -224,8 +230,9 @@ impl Settings {
                 base.background_image
             },
             background_shown: stored.take("backgroundShown", false),
+            background_offered: stored.take("backgroundOffered", false),
             join_muted: stored.take("joinMuted", base.join_muted),
-            join_with_camera: stored.take("joinWithCamera", base.join_with_camera),
+            join_with_camera: stored.take("cameraWhenJoining", base.join_with_camera),
         }
     }
 
@@ -273,6 +280,7 @@ mod tests {
         let mut settings = Settings {
             input_device_id: Some("usb-mic".into()),
             stream_frame_rate: 30,
+            join_with_camera: true,
             ..Settings::default()
         };
         settings.set_suppression(Suppression::Enhanced);
@@ -350,14 +358,14 @@ mod tests {
             "voice": {"noiseSuppression": true, "enhancedNoiseSuppression": true,
             "autoGainControl": false, "inputVolume": 1.4, "echoCancellation": null,
             "inputDeviceId": "web", "backgroundEffect": "blur", "backgroundShown": true,
-            "joinMuted": true, "joinWithCamera": null}, "sounds": null}"#;
+            "joinMuted": true, "joinWithCamera": true}, "sounds": null}"#;
         let settings = Settings::from_1x(file);
         assert_eq!(settings.suppression(), Suppression::Enhanced);
         assert!(!settings.auto_gain_control && settings.join_muted);
         assert!((settings.input_volume - 1.4).abs() < 1e-6);
         let usual = Settings::default();
         assert_eq!(settings.echo_cancellation, usual.echo_cancellation);
-        assert_eq!(settings.join_with_camera, usual.join_with_camera);
+        assert!(!settings.join_with_camera, "nobody has chosen that here");
         assert_eq!(settings.input_device_id, None);
         // They hid their room, and nobody has asked them yet.
         assert_eq!(settings.background_effect, BackgroundEffect::Blur);

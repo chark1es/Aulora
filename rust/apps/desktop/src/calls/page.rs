@@ -581,6 +581,7 @@ impl CallsView {
             all.push(notice.into_any_element());
         }
         all.extend(self.background_question(view, cx));
+        all.extend(self.background_offer(view, cx));
         let said = view.problems.iter();
         let said = said.filter(|one| **one != Problem::BackgroundUnavailable);
         let said = said.map(words::problem);
@@ -1180,7 +1181,7 @@ impl CallsView {
             (None, Some(Beside::Devices)) => {
                 let panel = self.panel("Devices", cx).child(self.level(cx));
                 let panel = panel.children(self.devices(view, cx));
-                Some(panel.children(self.tuning(cx)).into_any_element())
+                Some(panel.children(self.tuning(true, cx)).into_any_element())
             }
             (None, None) => None,
         };

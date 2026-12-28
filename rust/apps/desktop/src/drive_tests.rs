@@ -8,7 +8,9 @@ use aulora_api::{
         Block, CellContent, CellFormat, Content, Paragraph, SheetEdit, Text, TextFormat, TextKind,
         Word, WordEdit,
     },
+    files::File,
 };
+use aulora_storage::DraftSave;
 use aulora_ui_gpui::kit;
 use gpui::{
     Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
@@ -681,7 +683,8 @@ fn a_percentage_that_is_typed_is_a_number_unless_somebody_wants_a_text(cx: &mut 
         },
     };
     let quarter = CellContent::Number(0.25);
-    let mut now = json!({"revision": 2, "parts": 1, "content": first});
+    let both = costs(&[("A1", "share"), ("A2", "25%")]);
+    let mut now = json!({"revision": 2, "parts": 1, "content": both});
     now["content"]["holds"]["formats"] = json!([{}, {"number": "0%"}]);
     now["content"]["holds"]["cells"][0]["cells"][1] =
         json!({"at": "A2", "holds": quarter, "result": null, "format": 1});
@@ -1106,7 +1109,7 @@ fn a_picture_that_is_here_goes_to_others_only_after_an_answer(cx: &mut TestAppCo
     assert_eq!(stage.focused(cx), "Move to");
     stage.tab_to("general", cx);
     stage.press("enter", cx);
-    says(&mut stage, "Looking at the picture first", cx);
+    says(&mut stage, "Looking at the file first", cx);
     let told = json!({"revision": 1, "current": {}, "older": {"place": true}});
     stage.answer("files/tells", &told, cx);
     says(
@@ -2142,21 +2145,27 @@ fn a_sheet_that_is_here_as_a_whole_says_nothing_of_the_kind(cx: &mut TestAppCont
     assert!(!stage.page(cx).contains(SOME));
 }
 
+fn walk(revision: i64) -> Value {
+    let mut file = file(revision);
+    (file["name"], file["format"]) = (json!("walk.pdf"), json!("pdf"));
+    json!({"file": file, "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []})
+}
+
+/// It has one page, which lies on its side in the file.
+fn walk_holds(revision: i64, annotations: &Value) -> Value {
+    json!({"revision": revision, "parts": 1, "content": {"kind": "pdf", "holds": {"pages": [{
+        "crop": {"left": 0.0, "bottom": 0.0, "right": 100.0, "top": 200.0},
+        "rotate": 90, "userUnit": 1.0, "annotations": annotations}]}}})
+}
+
+fn walk_pages() -> Value {
+    json!({"sizes": [[200.0, 100.0]], "url": "/v2/files/pages/t1"})
+}
+
 #[gpui::test]
 fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
-    let opened = |revision: i64| {
-        let mut file = file(revision);
-        (file["name"], file["format"]) = (json!("walk.pdf"), json!("pdf"));
-        json!({"file": file, "way": "edit_original", "reason": null,
-            "url": "/v2/files/content/a", "links": []})
-    };
-    // One page that lies on its side in the file.
-    let about = |revision: i64, annotations: Value| {
-        json!({"revision": revision, "parts": 1, "content": {"kind": "pdf", "holds": {"pages": [{
-            "crop": {"left": 0.0, "bottom": 0.0, "right": 100.0, "top": 200.0},
-            "rotate": 90, "userUnit": 1.0, "annotations": annotations}]}}})
-    };
-    let pages = json!({"sizes": [[200.0, 100.0]], "url": "/v2/files/pages/t1"});
+    let pages = walk_pages();
     let words = "The lake";
     let boxes: Vec<[f32; 4]> = (0..words.chars().count())
         .map(|at| [10. + at as f32 * 5., 20., 15. + at as f32 * 5., 30.])
@@ -2165,9 +2174,9 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
 
     let mut stage = Stage::new(cx);
     stage.go("drive/file/lake", cx);
-    stage.answer("files.open", &opened(1), cx);
+    stage.answer("files.open", &walk(1), cx);
     stage.answer("files/pages", &pages, cx);
-    stage.answer("files/view", &about(1, json!([])), cx);
+    stage.answer("files/view", &walk_holds(1, &json!([])), cx);
     stage.page(cx);
     stage.answer("files/page-text", &text, cx);
     says(&mut stage, "Page 1 of 1. The lake", cx);
@@ -2217,7 +2226,7 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
     stage.answer("files/pages", &pages, cx);
     let note = json!([{"kind": "Text", "rect": null, "author": "Mira", "text": "Is it deep?",
         "name": "n1", "hidden": false}]);
-    stage.answer("files/view", &about(2, note), cx);
+    stage.answer("files/view", &walk_holds(2, &note), cx);
     says(&mut stage, "Mira, page 1", cx);
     assert!(!stage.page(cx).contains("saved yet"));
 
@@ -2241,18 +2250,22 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
         "saved": {"revision": 3, "head": 3, "conflict": null, "fork": null}});
     stage.answer("files/edit", &saved, cx);
     stage.answer("files/pages", &pages, cx);
-    stage.answer("files/view", &about(3, json!([])), cx);
+    stage.answer("files/view", &walk_holds(3, &json!([])), cx);
     says(&mut stage, "Nobody has marked anything on these pages.", cx);
     assert!(!stage.page(cx).contains("Make a copy with the marks"));
+}
 
-    // Somebody else has highlighted something, and a copy has that drawn into its pages.
+/// Somebody else has highlighted something, and a copy has that drawn into its pages.
+#[gpui::test]
+fn a_copy_of_a_pdf_has_its_marks_drawn_in(cx: &mut TestAppContext) {
+    let pages = walk_pages();
     let mut stage = Stage::new(cx);
     stage.go("drive/file/lake", cx);
-    stage.answer("files.open", &opened(4), cx);
+    stage.answer("files.open", &walk(4), cx);
     stage.answer("files/pages", &pages, cx);
     let light = json!([{"kind": "Highlight", "rect": null, "author": "Theo", "text": null,
         "name": "h1", "hidden": false}]);
-    stage.answer("files/view", &about(4, light), cx);
+    stage.answer("files/view", &walk_holds(4, &light), cx);
     press_on(&stage, "Marks and comments", cx);
     press_on(&stage, "Make a copy with the marks drawn in", cx);
     stage.wait("the copy", cx, |this, _| {
@@ -2282,7 +2295,8 @@ fn files_of_whoever_was_removed_go_without_anybody_opening_drive(cx: &mut TestAp
         let tell = tell.clone();
         let look = move |store: &mut aulora_storage::Store| {
             if writes {
-                store.save_draft(LIST.0, LIST.1, 0, "{}").unwrap();
+                let saved = store.save_draft(LIST.0, LIST.1, 0, "{}").unwrap();
+                assert!(matches!(saved, DraftSave::Saved(_)), "{saved:?}");
             }
             let kept = store.draft(LIST.0, LIST.1);
             tell.send(kept.is_ok_and(|kept| !kept.text.is_empty()))
@@ -2341,6 +2355,8 @@ fn times(what: &str, count: usize, mut act: impl FnMut(usize)) {
 fn open_as(name: &str, format: &str, content: &Value, cx: &mut TestAppContext) -> Stage {
     let mut file = file(1);
     (file["name"], file["format"]) = (json!(name), json!(format));
+    // The app would take no notice of an answer that it can't read, and ask for nothing more.
+    let file: File = serde_json::from_value(file).unwrap();
     let opened = json!({"file": file, "way": "edit_original", "reason": null,
         "url": "/v2/files/content/a", "links": []});
     let mut stage = Stage::new(cx);
@@ -2351,18 +2367,14 @@ fn open_as(name: &str, format: &str, content: &Value, cx: &mut TestAppContext) -
     stage
 }
 
-/// The middle of the window, which a file fills. `debug_bounds` knows no places in a release
-/// build, and with its debug assertions gpui would take longer than in the app.
-fn middle(view: &mut VisualTestContext) -> Point<Pixels> {
-    let size = view.update(|w, _| w.viewport_size());
-    point(size.width / 2., size.height / 2.)
-}
-
 /// Goes down and to the right through a table, and back.
-fn scrolls(what: &str, stage: &Stage, cx: &mut TestAppContext) {
+fn scrolls(what: &str, stage: &mut Stage, cx: &mut TestAppContext) {
     const FRAMES: usize = 600;
+    stage.wait("the cells", cx, |this, cx| !cells(this, cx).is_empty());
     let mut view = VisualTestContext::from_window(stage.window.into(), cx);
-    let position = middle(&mut view);
+    // GPUI's own `debug_bounds` knows no places in a release build, and with its debug assertions
+    // it would take longer than in the app.
+    let position = aulora_drive_gpui::fixtures::room().unwrap().center();
     let mut step = |back: bool| {
         let way = if back { 1. } else { -1. };
         view.simulate_event(ScrollEvent {
@@ -2379,8 +2391,7 @@ fn scrolls(what: &str, stage: &Stage, cx: &mut TestAppContext) {
     times(what, FRAMES, |at| step(at > FRAMES / 2));
 }
 
-/// Where the pointer takes hold of a shape, which is chosen then. The slide is in the upper part of
-/// the window, and what stands beside it can push it to one side.
+/// Where the pointer takes hold of a shape, which is chosen then, from the middle of the slide.
 fn on_a_shape(stage: &Stage, cx: &mut TestAppContext) -> Point<Pixels> {
     // The place and the size of every shape.
     let said = |cx: &mut TestAppContext| -> Vec<(String, String)> {
@@ -2391,7 +2402,7 @@ fn on_a_shape(stage: &Stage, cx: &mut TestAppContext) -> Point<Pixels> {
             .collect()
     };
     let mut view = VisualTestContext::from_window(stage.window.into(), cx);
-    let middle = middle(&mut view);
+    let middle = aulora_drive_gpui::fixtures::room().unwrap().center();
     let (left, plain) = (MouseButton::Left, Modifiers::default());
     let beside = [0., 50., 100., 150., 200., -50., -100.];
     let places = (0..18).flat_map(|up| beside.map(|across| (across, up as f32 * -11.)));
@@ -2498,11 +2509,11 @@ fn how_long_a_frame_takes_in_a_workbook() {
     holds["formats"] = json!([{"bold": true}, {}]);
     holds["cells"][0]["cells"] = filled.map(cell).collect();
     let mut cx = with_letters();
-    let stage = open_as("tides.xlsx", "xlsx", &book, &mut cx);
+    let mut stage = open_as("tides.xlsx", "xlsx", &book, &mut cx);
     drop(book);
     scrolls(
         "Workbook, 10,000 × 100 cells, frozen lines",
-        &stage,
+        &mut stage,
         &mut cx,
     );
 }
@@ -2514,8 +2525,9 @@ fn how_long_a_frame_takes_in_a_csv_file() {
     let rows: Vec<Vec<String>> = (0..ROWS).map(row).collect();
     let grid = json!({"kind": "grid", "holds": {"rows": rows}});
     let mut cx = with_letters();
-    let stage = open_as("tides.csv", "text", &grid, &mut cx);
-    scrolls("CSV, 10,000 × 100 cells", &stage, &mut cx);
+    // To the server that is a text, and the name says which.
+    let mut stage = open_as("tides.csv", "text", &grid, &mut cx);
+    scrolls("CSV, 10,000 × 100 cells", &mut stage, &mut cx);
 }
 
 /// 20 slides with 100 shapes each.

@@ -69,7 +69,7 @@ large needs a program or a decision of its own.
 | 7 | One's own messages on the right (D03) | Desktop | Medium | Waits for Q8. The web has it. Most parts of a message are as wide as the window there. The choice from 1.x doesn't come along either: `choices.json` hasn't got it |
 | 8 | Sorting notes by title, or by when they were made (M09) | Both phones | Small | Open |
 | 9 | Guides, settings and downloads on the website (P01, P03, P04) | Website | Large | Open. All 19 guides are about 1.x. Whoever moves a server has only [the README](../../rust/deploy/README.md) |
-| 10 | Phones without Apple or Google are woken (N06) | Server | Small | Built, without the relay, and Android registers. [What it leaves open](../../rust/BACKLOG.md#what-unifiedpush-leaves-open) |
+| 10 | Phones without Google's services are woken (N06) | Server, Android | Small | Written, by another app over UnifiedPush. [No real phone has tried it](../../rust/BACKLOG.md#what-unifiedpush-leaves-open) |
 | 11 | Voice isolation (V12) | Desktop, web | Large | Waits for Q8. The desktop doesn't say that it takes something else |
 | 12 | Sharing an iPhone's screen (V08) | iPhone | Large | Waits for the owner. By its code, [it probably never worked in 1.x](ios-client.md#sharing-the-screen) |
 | 13 | A swipe from a conversation to its members, and more ticks under the finger (M01) | Both phones | Small | Open. The members are in the menu |

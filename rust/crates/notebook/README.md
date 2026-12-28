@@ -15,7 +15,7 @@ no thread, clock, network, file or view. The rules for a single note are in
 | [`History`](src/history.rs) | Earlier versions, compared with the one before or with the note now |
 | [`Search`](src/search.rs) | Hits from the server, and from titles and first lines until it answers |
 | [`Keeper`](src/keeper.rs) | What the device keeps, in the store's thread |
-| [`words`](src/words.rs) | What to say about all of this, as the web client does |
+| [`words`](src/words.rs) | What to say about all of this, as the web client does, and the names of the orders for `sort_by` |
 
 ## Use it
 

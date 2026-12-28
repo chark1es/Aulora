@@ -1,7 +1,7 @@
 //! What an app says about notes, in the words that the web client uses.
 
 use aulora_api::notes::{RevisionAction, Tag};
-use aulora_client_notes::{Refusal, Which};
+use aulora_client_notes::{Order, Refusal, Which};
 
 use crate::{Notebook, Saving, Search};
 
@@ -61,6 +61,22 @@ pub fn retagged(now: &Tag) -> String {
         "Someone else has changed this tag meanwhile. Its name is “{name}” now, and its color is \
          {color}."
     )
+}
+
+/// What comes first in a list, for someone who chooses it under "Sort by".
+pub const ORDERS: [(Order, &str); 3] = [
+    (Order::Updated, "Recently updated"),
+    (Order::Created, "Recently created"),
+    (Order::Title, "Title (A–Z)"),
+];
+
+/// For a screen reader, once someone has chosen it.
+pub fn sorted(order: Order) -> &'static str {
+    match order {
+        Order::Updated => "The notes that changed last come first.",
+        Order::Created => "The newest notes come first.",
+        Order::Title => "The notes are in the order of their titles.",
+    }
 }
 
 /// What a list of notes is called.

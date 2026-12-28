@@ -8,6 +8,8 @@ mod canvas;
 mod cells;
 mod doc;
 mod find;
+#[cfg(feature = "fixtures")]
+pub mod fixtures;
 mod grid;
 mod half;
 mod managing;

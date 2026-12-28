@@ -103,7 +103,10 @@ impl Feature for Notes {
             Model::need_titles(model, cx);
         }
         let book = model.as_ref().and_then(|model| model.read(cx).book());
-        let notes = book.map(|book| book.list(&Which::All)).unwrap_or_default();
+        // Those that changed last, whatever the library goes by.
+        let shelves = book.and_then(|book| book.shelves());
+        let notes = shelves.map(|all| all.notes(&Which::All));
+        let notes = notes.unwrap_or_default();
         let notes = notes.into_iter().take(JUMP);
         let entry = |title: &str, id| Some((named(title, "note").into(), route_to(id)?));
         notes
