@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Kind, Known, Place,
     account::{One, is_nameless, knock, lost, name, review},
+    short::object,
+    table::sort,
     words,
 };
 
@@ -49,6 +51,22 @@ pub struct Entry {
     /// The server's entry for it, and when that was new.
     pub(crate) mark: Option<(Id, i64)>,
 }
+object!(Entry {
+    id: "id",
+    kind: "kind",
+    place: "place",
+    who: "who",
+    name: "name",
+    title: "title",
+    text: "text",
+    at: "at",
+    when: "when",
+    count: "count",
+    new: "new",
+    quiet: "quiet",
+    can_be_seen: "canBeSeen",
+    mark: "mark",
+});
 
 /// For you, in one account. New entries come first, and then the latest.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -108,7 +126,7 @@ impl One {
         let doors = self.knocks.values().flatten().map(|one| &one.user);
         let all = said.chain(roots).chain(items).chain(hosts).chain(doors);
         let mut all: Vec<Id> = all.cloned().collect();
-        all.sort();
+        sort(&mut all, |a, b| a < b);
         all.dedup();
         all
     }
@@ -311,7 +329,8 @@ impl One {
         for row in &mut rows {
             row.name = row.who.as_ref().and_then(called);
         }
-        rows.sort_by_key(|one| (!one.new, Reverse(one.at)));
+        let place = |one: &Entry| (!one.new, Reverse(one.at));
+        sort(&mut rows, |a, b| place(a) < place(b));
         rows
     }
 

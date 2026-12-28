@@ -41,7 +41,7 @@ use crate::{
         self, Call, CallChange, Calls, Card, Connection, FileNotice, Meeting, MeetingChange,
         Meetings, OnCard, Queue, Queued, Status, Waiting, WaitingChange, parse, read,
     },
-    table::Table,
+    table::{Table, sort},
     waits::{Kept, Seeing},
     words::{self, Said},
 };
@@ -917,7 +917,7 @@ impl One {
                 (counts.mentions > 0 || direct).then(|| (channel.id.clone(), seen))
             })
             .collect();
-        waits.sort_by_key(|(_, (.., last))| std::cmp::Reverse(*last));
+        sort(&mut waits, |(_, a), (_, b)| a.3 > b.3);
         waits.truncate(WORDS);
         self.words
             .retain(|channel, _| waits.iter().any(|(own, _)| own == channel));

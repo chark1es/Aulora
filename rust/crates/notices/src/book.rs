@@ -3,9 +3,14 @@
 
 use aulora_api::Id;
 use aulora_storage::{DraftSave, Store};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 
-use crate::{Place, short, waits::Kept};
+use crate::{
+    Place,
+    short::{self, Read, object},
+    table::sort,
+    waits::Kept,
+};
 
 /// Under the person's own stream, so it goes away with everything else of the account.
 const SLOT: &str = ":notices";
@@ -32,6 +37,13 @@ pub(crate) struct Shown {
     #[serde(default)]
     pub until: Option<i64>,
 }
+object!(Shown {
+    id: "id",
+    place: "place",
+    at: "at",
+    seq: "seq" or 0,
+    until: "until",
+});
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -44,6 +56,12 @@ pub(crate) struct Book {
     pub decided: Vec<(String, i64)>,
     pub shown: Vec<Shown>,
 }
+object!(Book default {
+    since: "since",
+    cursor: "cursor",
+    decided: "decided",
+    shown: "shown",
+});
 
 fn set(list: &mut Vec<(String, i64)>, id: &str, at: i64) {
     match list.iter_mut().find(|(own, _)| own == id) {
@@ -55,7 +73,7 @@ fn set(list: &mut Vec<(String, i64)>, id: &str, at: i64) {
 /// Keeps the newest.
 fn cut(list: &mut Vec<(String, i64)>) {
     if list.len() > DECIDED {
-        list.sort_by_key(|(_, at)| *at);
+        sort(list, |a, b| a.1 < b.1);
         list.drain(..list.len() - DECIDED);
     }
 }
@@ -116,7 +134,7 @@ impl Book {
             shown: shown.cloned().collect(),
             ..self.clone()
         };
-        serde_json::to_string(&ledger).unwrap_or_default()
+        written(&ledger).unwrap_or_default()
     }
 
     /// Nothing in it if this version can't read it.
@@ -149,7 +167,12 @@ pub struct Back {
     pub(crate) list: Box<Kept>,
 }
 
-fn read<T: Default + DeserializeOwned>(store: &Store, stream: &str, slot: &str) -> Option<T> {
+/// Always through a value, so that the code of each type is there once.
+fn written(what: &impl Serialize) -> Option<String> {
+    Some(serde_json::to_value(what).ok()?.to_string())
+}
+
+fn read<T: Default + Read>(store: &Store, stream: &str, slot: &str) -> Option<T> {
     let draft = store.draft(stream, slot).ok()?;
     // Without an older one, or with one that this version can't read, it starts anew.
     Some(short::read(&draft.text).unwrap_or_default())
@@ -161,7 +184,7 @@ fn keep(store: &mut Store, stream: &str, slot: &str, what: &impl Serialize) {
     let Ok(draft) = store.draft(stream, slot) else {
         return;
     };
-    if let Ok(text) = serde_json::to_string(what) {
+    if let Some(text) = written(what) {
         let saved = store.save_draft(stream, slot, draft.revision, &text);
         debug_assert!(!matches!(saved, Ok(DraftSave::Conflict(_))));
     }
@@ -247,6 +270,23 @@ mod tests {
             seq: 0,
             until: None,
         }
+    }
+
+    #[test]
+    fn it_is_read_as_serde_reads_it() {
+        use crate::short::tests::agree;
+        let shown = shown("card:k");
+        let one = serde_json::to_value(&shown).unwrap();
+        assert!(agree::<Shown>(&[one]) > 3);
+        let book = Book {
+            since: 3,
+            cursor: Some(4),
+            decided: vec![("message:a".into(), 5)],
+            shown: vec![shown],
+        };
+        let whole = serde_json::to_value(&book).unwrap();
+        assert!(agree::<Book>(&[whole, serde_json::json!({})]) > 5);
+        assert_eq!(short::read(&written(&book).unwrap()), Some(book));
     }
 
     #[test]

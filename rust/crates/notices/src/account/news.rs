@@ -277,7 +277,7 @@ impl One {
             }
         }
         let mut newest: Vec<(Id, Message)> = newest.into_iter().collect();
-        newest.sort_by_key(|(_, message)| message.seq);
+        sort(&mut newest, |(_, a), (_, b)| a.seq < b.seq);
         let first = newest.len().saturating_sub(GROUP);
         for (thread, message) in newest.drain(first..) {
             self.reply(channel, &thread, Reason::Message, message, cx);
