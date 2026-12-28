@@ -250,6 +250,9 @@ const somewhere = () => `10.${[...randomBytes(3)].join(".")}`;
 let outage = false;
 /** What pages say on their sockets is lost. They still hear the server. */
 let mute = false;
+/** Requests of pages to this path wait until it is null again. */
+let held = null;
+let waiting = [];
 /** What pages asked for since a test looked last, also in an outage. */
 let asked = [];
 const sockets = new Set();
@@ -270,6 +273,10 @@ function file(path, response) {
 }
 
 function pass(request, response) {
+  // The tests' own requests don't say what kind they are, and never wait.
+  if (request.url === held && request.headers["sec-fetch-mode"]) {
+    return waiting.push(() => pass(request, response));
+  }
   asked.push(request.url);
   if (outage === "all") {
     response.writeHead(502);
@@ -315,6 +322,12 @@ async function control(name, request, response) {
   }
   if (name === "person") person = args;
   if (name === "mute") mute = args.on;
+  if (name === "hold") {
+    held = args.path ?? null;
+    const now = waiting;
+    waiting = [];
+    for (const go of now) go();
+  }
   if (name === "limit") await limit(args.on);
   if (name === "asked") {
     const list = asked;

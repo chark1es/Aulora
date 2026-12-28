@@ -107,6 +107,7 @@ export const test = base.extend({
     await use(owner);
     await stage(context, "outage", { on: false });
     await stage(context, "mute", { on: false });
+    await stage(context, "hold");
     await stage(context, "limit", { on: false });
     await context.close();
   },

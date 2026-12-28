@@ -207,18 +207,13 @@ test("a slow answer about what is unread doesn't lose the place", async ({
   await expect(heading(page)).toHaveText("People");
   for (let n = 1; n <= 30; n++) await owner.say(id, `line ${n}`);
   // The messages come from this browser and the socket, long before this.
-  let answer;
-  const asked = new Promise((resolve) => (answer = resolve));
-  await page.route("**/v2/query/chat.unread", async (route) => {
-    await asked;
-    await route.continue();
-  });
+  await stage(owner.context, "hold", { path: "/v2/query/chat.unread" });
   await page.goto(`/chat/${id}`);
   await expect(row(page, "line 30")).toBeVisible();
   // Longer than it takes to count as read.
   await page.waitForTimeout(1_500);
   expect((await read()).read).toBe(before);
-  answer();
+  await stage(owner.context, "hold");
   await view(page).getByRole("button", { name: "Go to the first unread message" }).click();
   await expect(row(page, /line 1(?!\d)/)).toContainText("New");
   // Now it counts what is read, up to the end.
