@@ -34,13 +34,39 @@ const TABLES: &str = "
 /// Called before each durable step. Tests fail or kill the process here.
 pub type StepHook = Box<dyn FnMut(&'static str) -> std::io::Result<()> + Send>;
 
+/// Keeps every other process out while a store is open.
+///
+/// On Unix a process that this one starts holds a copy of the open file until
+/// it runs its own program. The system releases the lock once every copy is
+/// closed, or at once when any copy unlocks it. So unlock instead of only
+/// closing the file, or a store can't be opened again while a helper starts.
+struct Lock(fs::File);
+
+impl Lock {
+    fn acquire(path: &Path) -> Result<Self> {
+        let file = private::file(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self(file)),
+            Err(fs::TryLockError::WouldBlock) => Err(Error::InUse),
+            Err(fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Closing the file is the fallback.
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct SqliteBackend {
     dir: PathBuf,
     db: Option<Connection>,
     blocked: bool,
     hook: Option<StepHook>,
     // Declared last, so the database closes before another process may enter.
-    _lock: fs::File,
+    _lock: Lock,
 }
 
 impl From<rusqlite::Error> for Error {
@@ -86,12 +112,7 @@ impl SqliteBackend {
     fn enter(root: &Path, account: &Account, clear: bool) -> Result<Self> {
         let dir = root.join(account.storage_name());
         private::directory(&dir)?;
-        let lock = private::file(&dir.join("lock"))?;
-        match lock.try_lock() {
-            Ok(()) => (),
-            Err(fs::TryLockError::WouldBlock) => return Err(Error::InUse),
-            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
-        }
+        let lock = Lock::acquire(&dir.join("lock"))?;
         let file = dir.join("store.db");
         // An empty file is what a failed erase leaves when it can write no
         // marker. A crash during creation also leaves one and loses nothing.
@@ -354,5 +375,47 @@ fn delete(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_of_the_lock_file_does_not_keep_a_closed_store_locked() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("aulora-lock-{}", std::process::id()));
+        let account = Account::new("https://fixture.test", "mira")?;
+        let store = SqliteBackend::open(&root, &account)?;
+        let copy = store._lock.0.try_clone()?;
+        // A real child keeps the copy, as one does for a moment after a fork.
+        #[cfg(unix)]
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .stdin(copy)
+            .spawn()?;
+        // While the store is open, it's refused every time. A refusal must not
+        // release the lock either.
+        for _ in 0..2 {
+            let second = SqliteBackend::open(&root, &account);
+            assert!(matches!(second, Err(Error::InUse)));
+        }
+        drop(store);
+        let again = SqliteBackend::open(&root, &account);
+        #[cfg(unix)]
+        {
+            assert!(child.try_wait()?.is_none(), "the child ended too early");
+            child.kill()?;
+            child.wait()?;
+        }
+        #[cfg(not(unix))]
+        drop(copy);
+        // The new owner is protected, whatever happens to the old copies.
+        let again = again?;
+        let third = SqliteBackend::open(&root, &account);
+        assert!(matches!(third, Err(Error::InUse)));
+        drop(again);
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 }
