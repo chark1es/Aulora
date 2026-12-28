@@ -81,8 +81,10 @@ test("a note and a nickname stay while something else about the person comes", a
 
 test("saving one value for signing in leaves the next one alone", async ({ owner }) => {
   const page = await owner.open("/admin/sign-in");
-  const value = (key) => view(page).getByRole("textbox", { name: new RegExp(`^${key} \\(`) });
-  const row = (key) => view(page).getByRole("listitem").filter({ has: value(key) });
+  const own = (key) => page.getByRole("textbox", { name: new RegExp(`^${key} \\(`) });
+  const value = (key) => view(page).locator(own(key));
+  // What `has` gets is looked for inside each item, so it can't start at the view.
+  const row = (key) => view(page).getByRole("listitem").filter({ has: own(key) });
   try {
     await value("GOOGLE_CLIENT_ID").fill("not saved yet");
     await value("GITHUB_CLIENT_ID").fill("synthetic-client");

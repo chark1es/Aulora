@@ -141,11 +141,12 @@ test("a bot that stands still since the move says so and what to do", async ({ o
   });
   const words = /^This bot has stood still since the move from 1\.x\. Deploy it here,/;
   const page = await owner.open("/admin/bots");
-  const row = view(page).getByRole("listitem").filter({ hasText: words });
+  // The text of the whole item begins with the bot's name.
+  const row = view(page).getByRole("listitem").filter({ has: page.getByText(words) });
   await expect(row).toHaveCount(1);
   await expect(row.getByRole("link")).toHaveAttribute("href", `/admin/bots/${bot}`);
   await row.getByRole("link").click();
-  await expect(view(page).getByText(words)).toBeVisible();
+  await expect(part(page, "Running it here").getByText(words)).toBeVisible();
   await owner.context.unroute(answers);
   await owner.run("bots.delete", { bot });
 });
