@@ -572,7 +572,7 @@ fn names_can_be_chosen_while_someone_types(cx: &mut TestAppContext) {
         !this.left("chat.send").is_empty()
     });
     let sent = stage.left("chat.send")[0]["args"].clone();
-    assert_eq!(sent["body"], "hi @Theo Park ");
+    assert_eq!(sent["body"], "hi @Theo Park");
     assert_eq!(sent["mentions"]["users"], json!(["theo"]));
     let op = id(stage.left("chat.send")[0]["op"].as_str().unwrap());
     let own = message(2, "mira", "hi @Theo Park");
