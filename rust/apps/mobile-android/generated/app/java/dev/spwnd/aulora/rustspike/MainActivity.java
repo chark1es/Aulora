@@ -41,6 +41,12 @@ public final class MainActivity extends android.app.Activity {
     }
     private static native void nativeOnDestroy(long session, MainActivity self);
 
+    @Override protected void onActivityResult(int code, int result, android.content.Intent intent) {
+        super.onActivityResult(code, result, intent);
+        nativeOnActivityResult(session, this, code, result, intent);
+    }
+    private static native void nativeOnActivityResult(long session, MainActivity self, int code, int result, android.content.Intent intent);
+
     @Override public void dump(java.lang.String prefix, java.io.FileDescriptor file, java.io.PrintWriter writer, java.lang.String[] arguments) {
         nativeDump(session, this, writer);
     }

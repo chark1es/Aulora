@@ -67,3 +67,4 @@
 -keep class dev.spwnd.aulora.rustspike.NetNotice { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.NetworkListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.rustspike.EngineNotice { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.rustspike.PictureListener { <init>(...); native <methods>; }

@@ -1,9 +1,15 @@
 import { makeFunctionReference } from "convex/server";
 import { ConvexError, convexToJson, jsonToConvex, type Value, v } from "convex/values";
+import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 // The freeze controls must work while everything else is refused, so this is the
 // one module that uses the unguarded builders.
-import { internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
+import {
+  internalAction,
+  internalMutation,
+  internalQuery,
+  type QueryCtx,
+} from "./_generated/server";
 import { endCall } from "./lib/calls";
 import { getEkmSettings } from "./lib/ekm";
 import { API_VERSION, AULORA_VERSION } from "./lib/env";
@@ -20,6 +26,9 @@ import schema from "./schema";
 
 const CALLS_PER_RUN = 10;
 const JOBS_PER_PAGE = 200;
+/** One run of `scanJobs` ends after so many pages, or soon after so many jobs. */
+const PAGES_PER_SCAN = 200;
+const JOBS_PER_SCAN = 1000;
 const HELD_JOBS_PER_RUN = 100;
 /** One-time upgrades `setup` records in `server.appliedMigrations`. */
 const REQUIRED_MIGRATIONS = ["restrict-kanban-editing", "grant-scheduled-calls-view"] as const;
@@ -151,19 +160,32 @@ async function isRefused(
   return held === null;
 }
 
+interface FoundJob {
+  readonly id: JobId;
+  readonly name: string;
+  readonly scheduledTime: number;
+  readonly state: string;
+}
+
+interface JobsPage {
+  readonly jobs: FoundJob[];
+  readonly cursor: string;
+  readonly isDone: boolean;
+}
+
 /**
  * One page of unfinished or, once frozen, refused jobs. Convex keeps finished
  * jobs for a week without an index on their state, so the caller pages through.
  */
 export const jobs = internalQuery({
   args: { cursor: v.union(v.string(), v.null()) },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<JobsPage> => {
     const frozenAt = (await ctx.db.query("bridgeFreeze").first())?.frozenAt;
     const page = await ctx.db.system
       .query("_scheduled_functions")
       .order("desc")
       .paginate({ numItems: JOBS_PER_PAGE, cursor: args.cursor });
-    const found: { id: JobId; name: string; scheduledTime: number; state: string }[] = [];
+    const found: FoundJob[] = [];
     for (const job of page.page) {
       const { kind } = job.state;
       if (kind === "pending" || kind === "inProgress" || (await isRefused(ctx, job, frozenAt))) {
@@ -175,6 +197,26 @@ export const jobs = internalQuery({
       cursor: page.continueCursor,
       isDone: page.isDone,
     };
+  },
+});
+
+/**
+ * Many pages of `jobs` in one run. Every message leaves a finished job for a week,
+ * and starting the operator's tool anew for each page takes about half a second.
+ */
+export const scanJobs = internalAction({
+  args: { cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, args): Promise<JobsPage> => {
+    const found: FoundJob[] = [];
+    let cursor = args.cursor;
+    for (let pages = 1; ; pages++) {
+      const page: JobsPage = await ctx.runQuery(internal.bridge.jobs, { cursor });
+      found.push(...page.jobs);
+      cursor = page.cursor;
+      if (page.isDone || pages >= PAGES_PER_SCAN || found.length >= JOBS_PER_SCAN) {
+        return { jobs: found, cursor, isDone: page.isDone };
+      }
+    }
   },
 });
 

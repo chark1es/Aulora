@@ -45,3 +45,13 @@ jobs:
           key: ios-v1
       - name: Check the keychain, the test runner and the app
         run: apps/mobile-ios/device/prove.sh 18.5 26.2
+        env:
+          AULORA_EVIDENCE: ${{ runner.temp }}/ios-evidence
+      # Only the app without anyone signed in, so there is nothing private in it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ios-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ios-evidence
+          retention-days: 7
+          if-no-files-found: warn

@@ -250,6 +250,10 @@ const somewhere = () => `10.${[...randomBytes(3)].join(".")}`;
 let outage = false;
 /** What pages say on their sockets is lost. They still hear the server. */
 let mute = false;
+/** Files with this in their name aren't here, as after a new release. */
+let lost = null;
+/** Such a file breaks off instead, as when the connection is lost. */
+let cut = false;
 /** Requests of pages to this path wait until it is null again. */
 let held = null;
 let waiting = [];
@@ -261,6 +265,10 @@ function file(path, response) {
   const wanted = normalize(join(dist, decodeURIComponent(path)));
   const inside = wanted.startsWith(normalize(dist)) && existsSync(wanted);
   let found = inside && statSync(wanted).isFile() ? wanted : null;
+  if (lost && path.includes(lost)) {
+    if (cut) return response.destroy();
+    found = null;
+  }
   if (!found && /\.[^/]*$/.test(path)) {
     response.writeHead(404);
     return response.end();
@@ -274,7 +282,7 @@ function file(path, response) {
 
 function pass(request, response) {
   // The tests' own requests don't say what kind they are, and never wait.
-  if (request.url === held && request.headers["sec-fetch-mode"]) {
+  if (request.url.split("?")[0] === held && request.headers["sec-fetch-mode"]) {
     return waiting.push(() => pass(request, response));
   }
   asked.push(request.url);
@@ -322,6 +330,7 @@ async function control(name, request, response) {
   }
   if (name === "person") person = args;
   if (name === "mute") mute = args.on;
+  if (name === "lose") [lost, cut] = [args.file ?? null, !!args.cut];
   if (name === "hold") {
     held = args.path ?? null;
     const now = waiting;

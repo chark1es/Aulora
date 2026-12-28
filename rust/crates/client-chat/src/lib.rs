@@ -1,5 +1,6 @@
 //! What every client decides in the same way about messages, without network,
 //! views or a clock. See the README for how the parts fit together.
+pub mod document;
 pub mod markup;
 pub mod mentions;
 pub mod outbox;

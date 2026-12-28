@@ -51,5 +51,7 @@ while True:
     if first & 15 in (0, 1, 2):
         break
     assert first & 15 != 8, f"LiveKit closed the call: {answer!r}"
-for server in sorted(set(re.findall(rb"(?:stun|turn)s?:[A-Za-z0-9.:\[\]-]+", answer))):
+# In Protobuf the length stands before a name, and the next field follows without a gap.
+named = re.finditer(rb"\n([\x05-\x7f])(?=(?:stun|turn)s?:)", answer, re.S)
+for server in sorted({answer[one.end() : one.end() + one[1][0]] for one in named}):
     print(server.decode())
