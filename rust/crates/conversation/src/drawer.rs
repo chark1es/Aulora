@@ -199,7 +199,7 @@ impl Drawer {
                 vec![Came::Unsent(post.unsent().to_vec())]
             }
             Work::Leave(own) => {
-                let _ = store.retain(&BTreeSet::from([own.as_str()]));
+                let _ = store.retain("", &BTreeSet::from([own.as_str()]));
                 post.refresh(store);
                 vec![Came::Unsent(post.unsent().to_vec())]
             }
