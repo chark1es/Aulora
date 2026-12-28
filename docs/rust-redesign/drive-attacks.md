@@ -102,7 +102,7 @@ the file was gone before the device had read that text back (`what_nobody_has_sa
 | Fill the server's storage by saving in Drive again and again | Holds: a full server takes no more, and the link waits | `files/tests/drive`, `a_full_server_waits_with_what_comes_from_drive` |
 | Many large files at once | Holds: only so many are in memory for each person, and in all | `files/tests/picked`, `a_link_waits_for_room_before_it_fetches_the_file`, and `files/tests`, `one_person_has_only_some_of_the_places` |
 | An empty file, or one that isn't what its name says | Holds: the log looks at the bytes of each version, and the link stops and says why. It goes on once the file is right again | `link`, `what_is_no_document_stays_in_drive_until_it_is_put_right` |
-| Use up the 200 places for old versions in Drive | Aulora stops at 180 and says so. Whoever can write to the file can still use them up in Drive | `cases_pins` |
+| Use up the 200 places for old versions in Drive, by saving there again and again | Aulora takes up to 120 for that, keeps 60 for versions that its own saves replace, and stops at 180. It says so. Whoever can write to the file can still use them up in Drive | `cases_pins`, `the_last_places_are_for_what_aulora_displaces` |
 
 ## What times can tell
 

@@ -3,7 +3,7 @@
 use super::{Engine, access::AUDIENCE};
 use crate::{
     Drive, Error,
-    rules::{EARLY_PURGE, PIN_HEADROOM, PUSH_DEADLINE_MS},
+    rules::{EARLY_PURGE, PIN_HEADROOM, PUSH_DEADLINE_MS, capture::RESERVE},
     store::{self, COPY_DONE, Ending, Link, LinkState},
 };
 use aulora_files::{Actor, Host, ObjectStore};
@@ -119,10 +119,12 @@ const NOTICES: &str = "SELECT j.why FROM drive_jobs j JOIN drive_links l ON l.id
 
 async fn gaps(db: &mut PgConnection, link: &str) -> Result<Vec<GapNote>, Error> {
     let rows = sqlx::query_as::<_, (i64, bool, String, String, Option<String>)>(
-        "SELECT id, EXISTS (SELECT FROM drive_reviews r WHERE r.gap_id=g.id), reason, detail,
-           revision_id FROM drive_gaps g WHERE link_id=$1 ORDER BY id",
+        "SELECT id, detail=$2 OR EXISTS (SELECT FROM drive_reviews r WHERE r.gap_id=g.id), reason,
+           detail, revision_id FROM drive_gaps g WHERE link_id=$1 ORDER BY id",
     )
     .bind(link)
+    // Nobody has to do anything about it: Drive has the version, as without Aulora.
+    .bind(RESERVE)
     .fetch_all(db)
     .await?;
     let gap = |(id, reviewed, reason, detail, revision)| GapNote {

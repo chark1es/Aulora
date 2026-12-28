@@ -238,13 +238,10 @@ The [sync engine](files/sync/README.md) has run only against its fake, and the
 Google itself [still has to show](files/sync/google/README.md#owed-live) needs the
 owner's accounts.
 
-- **Pins on busy files, for the owner.** A busy synthetic file costs
-  [6 permanent pins a day](files/sync/README.md#what-a-busy-file-costs-in-pins), 11 at the
-  p95, so its 180 slots last 16 to 30 such days. Only 2% of them went to a version
-  that Aulora had displaced. The rest were quick saves in Drive that the next one
-  there replaced. Choose between keeping every one of them, letting a
-  `modifiedTime` well outside each push excuse a pin (the council ruled times out as
-  proof on 21 December), and a lower cap for each day.
+- **Pins on busy files.** By the measured 6 to 11 a day, a busy file uses up 120 of its places in
+  11 to 20 such days, and [keeps the last 60](files/sync/README.md#what-a-busy-file-costs-in-pins)
+  for what Aulora itself displaces. The next long run of `ordinary.rs` has to say how long those
+  last.
 - Two links to one Drive file count pins apart, so both can take the 180th.
 - A head that every read hides can be pinned and captured, then imported again.
   Its bytes are then in the log twice, on a branch nobody needs.

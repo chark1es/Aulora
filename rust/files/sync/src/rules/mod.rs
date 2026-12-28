@@ -37,6 +37,11 @@ pub const FULL_BYTES_MS: i64 = 15 * 60_000;
 pub const FULL_BYTES_PROBE_MS: i64 = 60_000;
 /// New pins are asked for only below this many (D17 rule 5).
 pub const PIN_HEADROOM: usize = 180;
+/// From this many on, only for a revision that a write of Aulora's may have displaced, or that
+/// holds up pushes. Whatever a save in Drive displaced is in Drive's history as without Aulora.
+pub const PIN_ORDINARY: usize = 120;
+/// How far from one of our writes a revision's time may lie, since each side has its own clock.
+pub const NEAR_WRITE_MS: i64 = 2 * 60_000;
 /// Drive's own limit on pinned revisions of a file (fact B).
 pub const PIN_LIMIT: usize = 200;
 /// With this many unpinned, the next upload may purge old ones early (fact C).

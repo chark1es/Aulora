@@ -156,9 +156,24 @@ three ([`tests/ordinary.rs`](tests/ordinary.rs)):
 The other 98% went to a save that the next save in Drive had displaced before any
 head read saw it. Drive's replies do not tell the two apart. A listing has no
 `version`, and the council ruled out times as proof. Refusing to guess is what the
-gate asks for, and it uses up a busy file's slots in weeks. After that every loss is
-a G5 on record, and sync goes on. **This needs the owner's decision.** It is in
-[the backlog](../../BACKLOG.md#drive-sync-m0d-slices-3a-3b-and-4).
+gate asks for, and it uses up a busy file's slots in weeks.
+
+**So the last 60 are a reserve.** From 120 on, a pin goes only to a revision that a write of
+Aulora's may have displaced, or that holds up pushes (`store::is_reserved`). For the rest, a G5
+`pin-reserve` is on record, and Drive has the version as it would without Aulora. The holder is
+told once, when it begins. A revision counts as maybe displaced if it is a candidate of a push,
+or if its time is near one: Drive may list it only after the push is over. The time only ever
+speaks for a revision. One that is listed late *and* has a time far from every push gets no
+place then, and its gap says so.
+
+**No place is ever freed.** Drive refuses to clear the mark, so the only way is to delete the
+version from its history for good. Nothing in Drive says who set a mark, so that could take a
+version that somebody there marked to keep, or that of a person who has no account here. Our
+own copy is only for whoever may read the file in Aulora, and a restore of an older backup
+loses it.
+
+How long the 60 last isn't measured yet. `ordinary.rs` now counts the pins that went to
+candidates.
 
 ## When both sides changed
 

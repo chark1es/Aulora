@@ -1,7 +1,7 @@
 //! What stands between a revision Drive showed and its bytes in the log: the
 //! pin's attribution and headroom (D17), and what a failure ends as (G2 to G6).
 
-use super::{LOOK_AGAIN_MS, PIN_HEADROOM, PIN_LIMIT};
+use super::{LOOK_AGAIN_MS, NEAR_WRITE_MS, PIN_HEADROOM, PIN_LIMIT, PIN_ORDINARY, account::millis};
 use crate::drive::{DriveError, RevisionMeta};
 use std::collections::BTreeSet;
 
@@ -42,9 +42,33 @@ pub fn pinned(listing: &[RevisionMeta], known: &[String]) -> usize {
     listed.chain(known).collect::<BTreeSet<_>>().len()
 }
 
-/// Whether one more pin may be asked for.
-pub fn has_headroom(pinned: usize) -> bool {
-    pinned < PIN_HEADROOM
+/// On the gap of a revision that didn't get one of the last places.
+pub const RESERVE: &str = "pin-reserve";
+
+/// Whether one more pin may be asked for. The last places are for those that are `reserved`.
+pub fn has_headroom(pinned: usize, reserved: bool) -> bool {
+    pinned < if reserved { PIN_HEADROOM } else { PIN_ORDINARY }
+}
+
+/// When one of our own writes was on its way.
+#[derive(Clone, Copy, Debug)]
+pub struct Written {
+    pub from: i64,
+    /// Nothing if nobody knows when it landed, or whether.
+    pub to: Option<i64>,
+}
+
+/// Whether a time that Drive gives is near one of our writes. Nobody can rely on such a time, so
+/// it only ever speaks for a revision: an unreadable one does too.
+pub fn near_a_write(modified: Option<&str>, writes: &[Written]) -> bool {
+    let Some(at) = modified.and_then(millis) else {
+        return true;
+    };
+    let near = |own: &Written| {
+        let end = own.to.map(|to| to + NEAR_WRITE_MS);
+        own.from - NEAR_WRITE_MS <= at && end.is_none_or(|end| at <= end)
+    };
+    writes.iter().any(near)
 }
 
 /// What a refused pin was, by a count made after it.

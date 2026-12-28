@@ -234,6 +234,9 @@ pub fn turn(when: &str) -> String {
     )
 }
 
+/// With so many places left or fewer, Aulora keeps only what its own saves replace.
+const RESERVED: u32 = 60;
+
 /// What Drive's history of a file holds, in words. Show it before a file is linked and afterwards.
 pub fn depth(history: &DriveHistory) -> String {
     let versions = match history.versions {
@@ -245,11 +248,15 @@ pub fn depth(history: &DriveHistory) -> String {
         1 => "One of them is".to_owned(),
         many => format!("{many} of them are"),
     };
+    let only = match history.headroom {
+        ..=RESERVED => ", for versions that a save from here replaces",
+        _ => "",
+    };
     let more = match history.headroom {
         0 => "Aulora keeps no more there, so a version that somebody replaces can be lost."
             .to_owned(),
-        1 => "Aulora can keep one more there.".to_owned(),
-        many => format!("Aulora can keep {many} more there."),
+        1 => format!("Aulora can keep one more there{only}."),
+        many => format!("Aulora can keep {many} more there{only}."),
     };
     let purge = if history.early_purge {
         " The next upload can make Google Drive delete old ones earlier than after 30 days."
@@ -295,6 +302,9 @@ mod tests {
         );
         (history.unpinned, history.early_purge) = (100, true);
         assert!(depth(&history).ends_with("earlier than after 30 days."));
+        history.headroom = 60;
+        let last = "keep 60 more there, for versions that a save from here replaces.";
+        assert!(depth(&history).contains(last));
         history.headroom = 0;
         assert!(depth(&history).contains("can be lost"));
         let new = DriveHistory {
