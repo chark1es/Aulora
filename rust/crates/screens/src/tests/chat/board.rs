@@ -684,7 +684,7 @@ fn lost_access_takes_the_board_and_leaves_the_own_words() {
         },
     });
     let shown = view(&mut phone.client).shape;
-    assert_eq!(shown.title, "Not sent");
+    assert_eq!(shown.title, "What you wrote");
     let words = shown.text.unwrap();
     assert!(
         words.contains("Trail") || words.contains("Card c1"),

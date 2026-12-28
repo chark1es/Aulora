@@ -16,7 +16,8 @@ const fail = (why) => {
 };
 
 const files = readdirSync(from);
-for (const file of ["index.html", "guest.html", "sw.js", "manifest.webmanifest", "icon.svg", "headers.json"]) {
+const whole = ["index.html", "guest.html", "licences.html", "sw.js", "manifest.webmanifest", "icon.svg", "headers.json"];
+for (const file of whole) {
   if (!files.includes(file)) fail(`it has no ${file}`);
 }
 const assets = readdirSync(join(from, "assets"));

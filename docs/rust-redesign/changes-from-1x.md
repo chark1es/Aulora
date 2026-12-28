@@ -81,6 +81,7 @@ These were checked because they may look like changes.
 | A conversation rang everyone in it. | It rings only those who could answer, so nobody in a timeout. | People in a timeout | Nothing |
 | Calls and camera had one token for 4 hours and screens another for an hour. | One token for ten minutes, for one device and one room. | Nobody. The app gets a new one for each connection | Nothing |
 | Tokens let an old connection of the same person in. | Each entry has an identity of its own, and the earlier one is refused. | Nobody | Nothing |
+| A picture of one's own could stand behind one in calls. | It still can. The desktop app doesn't bring it along, because 1.x keeps it to itself. The room is blurred until they choose it once more, and the settings say so. | People who had such a picture in the desktop app | Nothing |
 | A call could last without its media server. | It ends after five minutes, if neither the server nor any app in it reaches LiveKit. | People in a call during a long outage | Nothing |
 
 ### New
