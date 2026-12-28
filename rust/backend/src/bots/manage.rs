@@ -1,6 +1,7 @@
 //! What people who manage bots can do with them.
 use super::{
     Actor, belongs, changed, digest, hint, hosting, managing,
+    reach::{Beyond, Change},
     source::{self, control},
     store,
 };
@@ -233,13 +234,6 @@ impl Handle for SetGrants {
         // All of them, and not only the new ones: whoever saves this answers
         // for everything that the bot may do.
         member.may_grant(self.grants)?;
-        // Somebody may have the token already. So it mustn't begin to read where the
-        // caller can't.
-        let history = |grants: Permissions| grants.contains(Permission::ReadHistory);
-        let everywhere = bot.channels.is_some() && self.channels.is_none();
-        if history(self.grants) && (!history(bot.grants) || everywhere) {
-            store::within_reach(ctx.db(), &actor.user, &bot).await?;
-        }
         if let Some(channels) = &self.channels {
             let now = ctx.now;
             let seen = visible_channels(ctx.db(), &actor.user, now).await?;
@@ -250,7 +244,15 @@ impl Handle for SetGrants {
                 return Err(Error::not_found());
             }
         }
+        // Somebody may have the token already. So the bot mustn't begin to read where the
+        // caller can't. Taking away is always possible.
+        let now = ctx.now;
+        let before = Beyond::of(ctx.db(), &bot, &actor.user, now).await?;
         access::save_bot(ctx, &bot.user, self.grants, self.channels.as_deref()).await?;
+        let after = Beyond::of(ctx.db(), &bot, &actor.user, now).await?;
+        let new = after.since(&before);
+        new.check()?;
+        new.leave(ctx, &bot, &actor.user, Change::Rights).await?;
         changed(ctx, &bot.id);
         let channels = self.channels.map(|channels| channels.len());
         let metadata = json!({"grants": self.grants, "channels": channels});
@@ -259,12 +261,17 @@ impl Handle for SetGrants {
 }
 
 impl Handle for Deploy {
+    // The bot leaves conversations.
+    const REVOKES: bool = true;
+
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let actor = Actor::caller(ctx)?;
-        let member = actor.manages(ctx).await?;
+        let member = actor.changes(ctx).await?;
         let bot = store::lock(ctx.db(), &self.bot).await?;
         control(&member, &bot)?;
-        store::within_reach(ctx.db(), &actor.user, &bot).await?;
+        let now = ctx.now;
+        let beyond = Beyond::of(ctx.db(), &bot, &actor.user, now).await?;
+        beyond.check()?;
         if hosting::switch(&ctx.state).is_none() {
             return Err(Error::conflict(
                 "This server doesn't run bots. Run it elsewhere with its API token.",
@@ -280,6 +287,7 @@ impl Handle for Deploy {
             .bind(self.revision)
             .execute(ctx.db())
             .await?;
+        beyond.leave(ctx, &bot, &actor.user, Change::Code).await?;
         changed(ctx, &bot.id);
         let metadata = json!({"revision": self.revision});
         actor.note(ctx, "bot.deploy", &bot.id, metadata).await
@@ -329,10 +337,12 @@ impl Handle for SetToken {
 
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let actor = Actor::caller(ctx)?;
-        let member = actor.manages(ctx).await?;
+        let member = actor.changes(ctx).await?;
         let bot = store::lock(ctx.db(), &self.bot).await?;
         control(&member, &bot)?;
-        store::within_reach(ctx.db(), &actor.user, &bot).await?;
+        let now = ctx.now;
+        let beyond = Beyond::of(ctx.db(), &bot, &actor.user, now).await?;
+        beyond.check()?;
         if !is_secret(&self.token, TOKEN_PREFIX) {
             return Err(Error::invalid("That isn't a new API token."));
         }
@@ -352,6 +362,7 @@ impl Handle for SetToken {
             .bind(hint(&self.token))
             .execute(ctx.db())
             .await?;
+        beyond.leave(ctx, &bot, &actor.user, Change::Token).await?;
         end_for_bot(ctx, &bot.user).await?;
         changed(ctx, &bot.id);
         actor
@@ -426,8 +437,8 @@ impl Handle for DeleteBot {
 impl Answer for Bots {
     async fn run(self, view: &mut View) -> Result<Vec<Bot>> {
         managing(view).await?;
-        let user = view.caller.user.clone();
-        store::list(view.db(), &user).await
+        let (user, now) = (view.caller.user.clone(), view.now);
+        store::list(view.db(), &user, now).await
     }
 }
 

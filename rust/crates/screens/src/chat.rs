@@ -7,7 +7,7 @@ use aulora_api::{
     chat::{Message, System},
 };
 use aulora_client_chat::{
-    Rights, Unsent,
+    Rights, Unsent, lines,
     text::{Unsendable, check},
     typing,
 };
@@ -266,12 +266,10 @@ fn many(count: u32, one: &str, more: &str) -> String {
 }
 
 fn happened(system: &System) -> String {
-    match system.kind.as_str() {
-        "pin" => "pinned a message",
+    lines::happened(system)
         // Another feature draws its own later.
-        _ => "did something that this version can’t show",
-    }
-    .into()
+        .unwrap_or("did something that this version can’t show")
+        .into()
 }
 
 fn quote(lists: &Lists, author: &Id, excerpt: Option<&str>) -> (String, String) {

@@ -15,7 +15,7 @@ use aulora_api::{
     access::ChannelKind,
     chat::{Message, Reaction, Reactors},
 };
-use aulora_client_chat::{Names, Unsent, authors, rights::Rights, text::Unsendable, typing};
+use aulora_client_chat::{Names, Unsent, authors, lines, rights::Rights, text::Unsendable, typing};
 use aulora_client_emoji::spoken;
 use aulora_conversation::{
     Change, Conversation, Key, Line, Place, Pressed, Row, Say, Slot, codes, nameable, named,
@@ -1557,10 +1557,10 @@ impl Lane {
             return muted("This message was deleted.");
         }
         if let Some(system) = &message.system {
-            return match system.kind.as_str() {
-                "pin" => muted(&format!("{name} pinned a message.")),
+            return match lines::happened(system) {
+                Some(what) => muted(&format!("{name} {what}.")),
                 // Another feature's, which this version doesn't know.
-                _ => muted("Something happened here that this version can’t show."),
+                None => muted("Something happened here that this version can’t show."),
             };
         }
         let Some(body) = &message.body else {

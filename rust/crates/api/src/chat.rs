@@ -43,9 +43,10 @@ pub struct Mentions {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct System {
-    /// `pin`, or a name that another feature brings.
+    /// `pin`, or a name that another feature brings: `bot.token`, `bot.code` and `bot.rights`
+    /// when a bot leaves a conversation.
     pub kind: String,
-    /// What it speaks of. For `pin`, the pinned message.
+    /// What it speaks of. For `pin`, the pinned message, and for the others the bot.
     pub target: Option<Id>,
 }
 

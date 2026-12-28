@@ -10,11 +10,16 @@ Accounts that a program acts through. The wire types and addresses are in
   nothing from the everyone role. `BLOCKED` lists what no bot ever gets, whoever grants it.
 - **Nobody gives a bot more than they hold,** and nobody changes the code, environment or token of a bot
   that holds more than they do. Otherwise the bot would be a way around the first rule.
-- **Nobody reads a private channel or a conversation through a bot.** Whoever isn't in every one that the bot
-  is in can't give it a token, code or variables, deploy it, or read its log. That holds for owners too, and
-  for an AI client with their token. Nor can they give it `ReadHistory` or lift the limit to some channels,
-  because somebody may have its token already. Revoking, taking off the server, switching off and deleting
-  work for everyone who manages bots. So a bot that people write to needs its token, code and rights first.
+- **Nobody reads a channel through a bot that they can't read themselves** ([`reach.rs`](reach.rs)). As long
+  as the bot reads one, they can't give it a token, code or variables, deploy it, or read its log. That
+  holds for private channels and for public ones that are closed to them, for owners, and for an AI client
+  with their token. Nor can they let the bot begin to read there, because somebody may have its token
+  already. The answer doesn't name the channel. Limiting the bot to other channels, revoking, taking off the
+  server, switching off and deleting always work.
+- **Whoever writes to a bot writes to those who run it, and to nobody who comes later.** With a new token, a
+  deployment or the first `ReadHistory`, the bot leaves every conversation that the person who does it isn't
+  in. A line of the kind `bot.token`, `bot.code` or `bot.rights` says so there. A conversation of two is
+  archived, and a group goes on without the bot. Whoever writes to it again gets a new conversation.
 - **Whoever adds a channel to a bot's list has to see it.** A private channel also needs the bot as one of
   its people.
 - **Switching off, revoking or deleting ends the bot's sessions at once,** by the same rule as for people.

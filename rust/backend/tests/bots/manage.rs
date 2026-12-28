@@ -226,10 +226,10 @@ async fn nobody_gives_a_bot_more_than_they_hold() {
     server.close().await;
 }
 
-/// A bot reads as much as somebody in the room. So whoever isn't in there gets neither
+/// A bot reads as much as somebody in the room. So whoever can't read there gets neither
 /// its token nor its code nor what it prints, also as an owner.
 #[tokio::test(flavor = "multi_thread")]
-async fn nobody_reads_a_private_place_through_a_bot() {
+async fn nobody_reads_a_channel_through_a_bot() {
     let Some(server) = workspace().await else {
         return;
     };
@@ -274,10 +274,12 @@ async fn nobody_reads_a_private_place_through_a_bot() {
         for refused in refused {
             let failure = refused.unwrap_err().into_failure();
             assert_eq!(failure.code, Code::Denied);
-            assert!(failure.message.contains("private channel"), "{failure:?}");
+            assert!(failure.message.contains("you can't read"), "{failure:?}");
+            // Whoever may not know of the channel doesn't learn its name.
+            assert!(!failure.message.contains("secret"), "{failure:?}");
         }
         let bots = ask(&server, user, Bots {}).await.unwrap();
-        let said = bots[0].status_message.clone().unwrap();
+        let said = bots[0].status_message.clone().unwrap_or_default();
         assert!(!said.contains("quoted words"), "{said}");
         let (_, token) = server.sign_in(user).await;
         let mut socket = server.connect(&token).await;
@@ -292,13 +294,28 @@ async fn nobody_reads_a_private_place_through_a_bot() {
     let said = look(&server, &bot.id).await.status_message;
     assert_eq!(said.as_deref(), Some("quoted words"));
 
-    // Somebody else's conversation with it is nobody else's business.
-    let talk = OpenDirect {
-        users: vec![bot.user.clone()],
-        group: false,
+    // The same goes for one that everybody but the caller can read.
+    sql(
+        &server,
+        "DELETE FROM channel_members WHERE channel_id = 'secret'",
+    )
+    .await;
+    let keep_out = |users: Vec<Id>| BlockUsers {
+        channel: id("random"),
+        users,
     };
-    run(&server, "mira", talk).await.unwrap();
-    refused("owner").await;
+    run(&server, "owner", keep_out(vec![id("admin")]))
+        .await
+        .unwrap();
+    refused("admin").await;
+    // One that is off is as good as on, because anybody can switch it on again.
+    switch(&server, &bot.id, false).await;
+    refused("admin").await;
+    run(&server, "owner", keep_out(vec![])).await.unwrap();
+    run(&server, "admin", new_token()).await.unwrap();
+    run(&server, "owner", keep_out(vec![id("admin")]))
+        .await
+        .unwrap();
 
     // Everything that stops it still works.
     let id = || bot.id.clone();
@@ -315,7 +332,7 @@ async fn nobody_reads_a_private_place_through_a_bot() {
 
 /// Whoever made a bot may have kept its token.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bot_in_a_private_place_isnt_given_eyes_from_outside() {
+async fn nobody_gives_a_bot_eyes_where_they_have_none() {
     let Some(server) = workspace().await else {
         return;
     };
@@ -337,7 +354,117 @@ async fn a_bot_in_a_private_place_isnt_given_eyes_from_outside() {
         .unwrap();
     let refused = grant(&server, "admin", &bot.id, TALKS, None).await;
     assert_eq!(code(refused), Code::Denied);
+    assert_eq!(
+        look(&server, &bot.id).await.channels,
+        Some(vec![id("general")])
+    );
     grant(&server, "admin", &bot.id, blind, None).await.unwrap();
+    server.close().await;
+}
+
+/// Whoever writes to a bot writes to those who run it, and to nobody who comes later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_with_another_key_or_program_leaves_what_was_said_before() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let bot = talking(&server, "Helper").await;
+    let talk = async |user: &str, others: &[&str]| {
+        let mut users: Vec<Id> = others.iter().map(|other| id(other)).collect();
+        users.push(bot.user.clone());
+        let open = OpenDirect {
+            group: users.len() > 1,
+            users,
+        };
+        run(&server, user, open).await.unwrap()
+    };
+    let history = |channel: &Id| History {
+        channel: channel.clone(),
+        from: Anchor::Newest,
+        limit: None,
+    };
+    let seen = async |user: &str, channel: &Id| {
+        let channel = GetChannel {
+            channel: channel.clone(),
+        };
+        ask(&server, user, channel).await.unwrap()
+    };
+    let session = sign_in(&server, &bot.id).await;
+    let old = talk("mira", &[]).await;
+    let own = talk("admin", &[]).await;
+    let group = talk("mira", &["owner"]).await;
+    for channel in [&old, &group] {
+        run(&server, "mira", text(channel.as_str(), "before"))
+            .await
+            .unwrap();
+        assert_eq!(question(&server, &session, &history(channel)).await.0, 200);
+    }
+
+    // `admin` isn't in two of them.
+    let session = sign_in(&server, &bot.id).await;
+    for channel in [&old, &group] {
+        assert_eq!(question(&server, &session, &history(channel)).await.0, 404);
+    }
+    assert_eq!(question(&server, &session, &history(&own)).await.0, 200);
+    drain(&server).await;
+    for channel in [&old, &group] {
+        let messages = ask(&server, "mira", history(channel))
+            .await
+            .unwrap()
+            .messages;
+        assert_eq!(messages[0].body.as_deref(), Some("before"));
+        let line = messages[1].system.as_ref().unwrap();
+        assert_eq!(line.kind, "bot.token");
+        assert_eq!(line.target.as_ref(), Some(&bot.user));
+        assert_eq!(messages[1].author, id("admin"));
+        assert_eq!(messages.len(), 2);
+    }
+    // Its name still stands over the conversation, and nobody writes to it in vain.
+    let shown = seen("mira", &old).await;
+    assert!(shown.archived && shown.people.contains(&bot.user));
+    let refused = run(&server, "mira", text(old.as_str(), "Hello?")).await;
+    assert_eq!(code(refused), Code::Denied);
+    // The others in the group go on without it.
+    let shown = seen("mira", &group).await;
+    assert!(!shown.archived && !shown.people.contains(&bot.user));
+    run(&server, "owner", text(group.as_str(), "It left"))
+        .await
+        .unwrap();
+    assert!(!seen("admin", &own).await.archived);
+
+    // The next word begins another one, and what is said there reaches it.
+    let next = talk("mira", &[]).await;
+    assert_ne!(next, old);
+    assert_eq!(talk("mira", &[]).await, next);
+    assert_ne!(talk("mira", &["owner"]).await, group);
+    run(&server, "mira", text(next.as_str(), "again"))
+        .await
+        .unwrap();
+    let (status, found) = question(&server, &session, &history(&next)).await;
+    assert_eq!(
+        (status, &found["messages"][0]["body"]),
+        (200, &json!("again"))
+    );
+
+    // Writing code changes nothing yet. Another program does.
+    let written = save(&bot.id, vec![file("a.ts", "x")]);
+    run(&server, "admin", written).await.unwrap();
+    assert_eq!(question(&server, &session, &history(&next)).await.0, 200);
+    deploy(&server, &bot.id, 2).await.unwrap();
+    assert_eq!(question(&server, &session, &history(&next)).await.0, 404);
+    drain(&server).await;
+    let messages = ask(&server, "mira", history(&next)).await.unwrap().messages;
+    assert_eq!(messages[1].system.as_ref().unwrap().kind, "bot.code");
+
+    // So does reading at all, if it couldn't before.
+    let blind = TALKS.without(Permissions::of(&[Permission::ReadHistory]));
+    grant(&server, "admin", &bot.id, blind, None).await.unwrap();
+    let last = talk("mira", &[]).await;
+    run(&server, "mira", text(last.as_str(), "unread"))
+        .await
+        .unwrap();
+    grant(&server, "admin", &bot.id, TALKS, None).await.unwrap();
+    assert_eq!(question(&server, &session, &history(&last)).await.0, 404);
     server.close().await;
 }
 
