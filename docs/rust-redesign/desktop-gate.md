@@ -89,7 +89,7 @@ and Windows, without a real display. No test here has seen a graphics card, a sc
 | Composing a word in the composer and the palette, whose Enter sends nothing | Proved with GPUI's own events: `marked_text_replacement`, `preedit_precedes_commands`. In Find: **nothing** |
 | **Real input methods for Japanese, Chinese and Korean, and dictation** | **Nothing.** Owner |
 | Shortcuts on German, French, Dvorak, Czech and Cyrillic keyboards | Shift with a digit is proved: `shifted_digits_follow_the_keyboard_layout`. Keys by their place aren't built, because GPUI 0.3 doesn't pass them on |
-| Changing a shortcut | Proved in the model: `changes_survive_a_restart_including_a_swap`. There is [no page for it](../../rust/BACKLOG.md#desktop-shell-m1), as in 1.x |
+| Changing a shortcut | Proved: `a_shortcut_is_changed_with_the_keyboard_alone` ◦, `changes_survive_a_restart_including_a_swap`. [Keys inside editors](../../rust/BACKLOG.md#desktop-shell-m1) can't be changed |
 
 ### The system around it
 
