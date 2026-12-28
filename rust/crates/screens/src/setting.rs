@@ -293,8 +293,8 @@ impl Desks {
         if deleted {
             let name = accounts.account(account).map(Account::name);
             let name = name.unwrap_or_default();
-            let words =
-                format!("Your account in {name} is deleted, and nothing of it is left here.");
+            // Whether the store is clear is said apart, if it isn't.
+            let words = format!("Your account in {name} is deleted.");
             self.farewells.insert(account, words);
             // The session is over at the server. This takes everything off the phone too.
             out.dos.extend(accounts.sign_out(account, now));
