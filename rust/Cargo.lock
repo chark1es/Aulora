@@ -746,6 +746,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-notices"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-chat",
+ "aulora-storage",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "aulora-connections"
 version = "0.1.0"
 dependencies = [
@@ -813,11 +827,13 @@ dependencies = [
  "aulora-client-chat",
  "aulora-client-emoji",
  "aulora-client-files",
+ "aulora-client-notices",
  "aulora-conversation",
  "aulora-desktop-board",
  "aulora-desktop-notes",
  "aulora-drive-gpui",
  "aulora-feature",
+ "aulora-for-you",
  "aulora-local-files",
  "aulora-player",
  "aulora-preferences",
@@ -835,6 +851,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "raw-window-handle",
  "rustls",
  "rustls-platform-verifier",
  "serde_json",
@@ -977,6 +994,22 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "zeroize",
+]
+
+[[package]]
+name = "aulora-for-you"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-client-chat",
+ "aulora-client-notices",
+ "aulora-feature",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "jiff 0.2.46",
+ "serde_json",
 ]
 
 [[package]]
