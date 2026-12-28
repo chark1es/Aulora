@@ -27,6 +27,22 @@ On macOS with Docker Desktop, run `./update.sh --install-service` from the check
 
 Restart the watcher and re-run setup after changing its environment settings. Without it, update checks can still show version information, but installation uses host or hosting-provider controls.
 
+### "Expected one engine image"
+
+The updaters of releases 1.5.0 to 1.9.1 stop with this message. They read the engine's image with a Docker Compose command that also lists the images of other services. The server keeps running the old release.
+
+| You ran | What to do |
+| --- | --- |
+| `./update.sh --apply` | Run it again when a release after 1.9.1 is available. The new release brings its own, corrected `deploy.sh` |
+| **Restart** in the instance settings, or `./update.sh --restart` | Do it again. The first attempt has already moved the checkout to the new release, so the second one uses its corrected updater. Until then the server runs the old release unchanged |
+| `./deploy.sh` in a checkout of 1.5.0 to 1.9.1 | Check out a later release and run it there |
+
+The app only says that the host updater failed. The message itself is in the updater's log and in `infra/docker/.update-status.json`.
+
+Don't run `docker compose up` between the two attempts: the checkout already names the new images, but the backend functions are still the old ones.
+
+If you use `./deploy.sh --rollback` and it says that the pinned image is not a web image, a previous updater noted the wrong one. Check out the release you want and run `./deploy.sh` there.
+
 ## Coolify
 
 Configure the Coolify API integration described in [Deploy on Coolify](coolify.md#upgrade) to enable **Install update** in the instance settings. Coolify builds and deploys the release in one step, so there is no separate Download button and no host watcher. The owner starts installation explicitly; automatic host updates do not trigger Coolify deployments.
@@ -40,7 +56,7 @@ After reviewing the intended commit and confirming your backup, update the check
 ```sh
 cd infra/docker
 ./deploy.sh
-# Include --profile backups if you use the backup runner.
+# A backup runner that is running is updated too. Add --profile backups to start one.
 ```
 
 Running setup alone reuses its current image and can deploy old code. `deploy.sh` rebuilds the source-containing images, deploys the backend first, and recreates the web container only after `setup` succeeds. The release's schema and functions must accept the previous web build during that window.

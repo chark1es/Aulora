@@ -1,12 +1,13 @@
 import { makeFunctionReference } from "convex/server";
 import { ConvexError, convexToJson, jsonToConvex, type Value, v } from "convex/values";
+import type { Id } from "./_generated/dataModel";
 // The freeze controls must work while everything else is refused, so this is the
 // one module that uses the unguarded builders.
-import { internalMutation, internalQuery } from "./_generated/server";
+import { internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
 import { endCall } from "./lib/calls";
 import { getEkmSettings } from "./lib/ekm";
 import { API_VERSION, AULORA_VERSION } from "./lib/env";
-import { readFreezePhase } from "./lib/freeze";
+import { type ActionPhase, readFreezePhase } from "./lib/freeze";
 import { ownerIdsOf } from "./lib/owners";
 import { openString, sealString } from "./lib/sse";
 import schema from "./schema";
@@ -23,13 +24,22 @@ const HELD_JOBS_PER_RUN = 100;
 /** One-time upgrades `setup` records in `server.appliedMigrations`. */
 const REQUIRED_MIGRATIONS = ["restrict-kanban-editing", "grant-scheduled-calls-view"] as const;
 
-const phaseValidator = v.union(v.literal("open"), v.literal("draining"), v.literal("frozen"));
+const phaseValidator = v.union(
+  v.literal("open"),
+  v.literal("draining"),
+  v.literal("pausing"),
+  v.literal("frozen"),
+);
 
 /** The current phase, for actions and HTTP routes. */
 export const phase = internalQuery({
   args: {},
   returns: phaseValidator,
-  handler: async (ctx) => await readFreezePhase(ctx),
+  handler: async (ctx): Promise<ActionPhase> => {
+    const row = await ctx.db.query("bridgeFreeze").first();
+    if (row === null) return "open";
+    return row.phase === "draining" && row.jobsPausedAt !== undefined ? "pausing" : row.phase;
+  },
 });
 
 /** Announces the move and stops new calls. Messages are still accepted. */
@@ -68,6 +78,25 @@ export const endCalls = internalMutation({
   },
 });
 
+/**
+ * Keeps scheduled actions from starting, while everything else goes on. Once the
+ * running ones have finished, the freeze can't cut an action short: it can only
+ * refuse mutations, and those leave nothing behind.
+ */
+export const pauseJobs = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const row = await ctx.db.query("bridgeFreeze").first();
+    if (row === null) {
+      throw new ConvexError("Drain the server before pausing its jobs");
+    }
+    if (row.phase === "draining" && row.jobsPausedAt === undefined) {
+      await ctx.db.patch(row._id, { jobsPausedAt: Date.now() });
+    }
+    return null;
+  },
+});
+
 /** Refuses every later write in the same transaction order as the write itself. */
 export const freeze = internalMutation({
   args: {},
@@ -94,6 +123,34 @@ export const freeze = internalMutation({
   },
 });
 
+type JobId = Id<"_scheduled_functions">;
+
+interface EndedJob {
+  readonly _id: JobId;
+  readonly state: { readonly kind: string };
+  readonly completedTime?: number | undefined;
+}
+
+/**
+ * True for a job the freeze refused and nobody has held yet. Scheduled actions
+ * have finished or wait when the freeze begins (`jobAction`), so a job that
+ * fails afterwards is a mutation. Its transaction left nothing behind and it can
+ * safely run again.
+ */
+async function isRefused(
+  ctx: QueryCtx,
+  job: EndedJob,
+  frozenAt: number | undefined,
+): Promise<boolean> {
+  if (job.state.kind !== "failed" || frozenAt === undefined) return false;
+  if ((job.completedTime ?? 0) < frozenAt) return false;
+  const held = await ctx.db
+    .query("bridgeHeldJobs")
+    .withIndex("by_job", (q) => q.eq("jobId", job._id))
+    .first();
+  return held === null;
+}
+
 /**
  * One page of unfinished or, once frozen, refused jobs. Convex keeps finished
  * jobs for a week without an index on their state, so the caller pages through.
@@ -106,17 +163,15 @@ export const jobs = internalQuery({
       .query("_scheduled_functions")
       .order("desc")
       .paginate({ numItems: JOBS_PER_PAGE, cursor: args.cursor });
+    const found: { id: JobId; name: string; scheduledTime: number; state: string }[] = [];
+    for (const job of page.page) {
+      const { kind } = job.state;
+      if (kind === "pending" || kind === "inProgress" || (await isRefused(ctx, job, frozenAt))) {
+        found.push({ id: job._id, name: job.name, scheduledTime: job.scheduledTime, state: kind });
+      }
+    }
     return {
-      jobs: page.page.flatMap((job) => {
-        const { kind } = job.state;
-        const refused =
-          job.state.kind === "failed" &&
-          frozenAt !== undefined &&
-          (job.completedTime ?? 0) >= frozenAt;
-        return kind === "pending" || kind === "inProgress" || refused
-          ? [{ id: job._id, name: job.name, scheduledTime: job.scheduledTime, state: kind }]
-          : [];
-      }),
+      jobs: found,
       cursor: page.continueCursor,
       isDone: page.isDone,
     };
@@ -128,13 +183,15 @@ function heldJobContext(recordId: string) {
 }
 
 /**
- * Moves pending jobs out of the scheduler, where they would run, be refused and
- * be lost. Arguments can carry an invite code, so they are sealed.
+ * Keeps jobs for a rollback: pending ones, which leave the scheduler before they
+ * run and are refused, and those already refused. Arguments can carry an invite
+ * code, so they are sealed.
  */
 export const holdJobs = internalMutation({
   args: { ids: v.array(v.id("_scheduled_functions")) },
   handler: async (ctx, args) => {
-    if ((await readFreezePhase(ctx)) !== "frozen") {
+    const row = await ctx.db.query("bridgeFreeze").first();
+    if (row?.phase !== "frozen") {
       throw new ConvexError("Jobs are only held while the server is frozen");
     }
     if (args.ids.length > HELD_JOBS_PER_RUN) {
@@ -143,7 +200,9 @@ export const holdJobs = internalMutation({
     let held = 0;
     for (const id of args.ids) {
       const job = await ctx.db.system.get("_scheduled_functions", id);
-      if (job?.state.kind !== "pending") continue;
+      if (job === null) continue;
+      const pending = job.state.kind === "pending";
+      if (!pending && !(await isRefused(ctx, job, row.frozenAt))) continue;
       await ctx.db.insert("bridgeHeldJobs", {
         jobId: id,
         name: job.name,
@@ -153,7 +212,7 @@ export const holdJobs = internalMutation({
           JSON.stringify(convexToJson((job.args[0] ?? {}) as Value)),
         ),
       });
-      await ctx.scheduler.cancel(id);
+      if (pending) await ctx.scheduler.cancel(id);
       held++;
     }
     return { held };
@@ -227,6 +286,7 @@ export const readiness = internalQuery({
         id: row?._id ?? null,
         phase: row?.phase ?? ("open" as const),
         drainingAt: row?.drainingAt ?? null,
+        jobsPausedAt: row?.jobsPausedAt ?? null,
         frozenAt: row?.frozenAt ?? null,
       },
       backfills,

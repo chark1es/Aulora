@@ -12,9 +12,9 @@ import { coolifyConfiguration, createCoolifyUpdater } from "./lib/coolifyUpdates
 import { AULORA_VERSION } from "./lib/env";
 import {
   action,
-  internalAction,
   internalMutation,
   internalQuery,
+  jobAction,
   mutation,
   query,
 } from "./lib/functions";
@@ -308,7 +308,7 @@ export const reportCoolify = internalMutation({
   },
 });
 
-export const deployCoolify = internalAction({
+export const deployCoolify = jobAction("updates:deployCoolify")({
   args: { id: v.id("coolifyUpdate") },
   returns: v.null(),
   handler: async (ctx, { id }) => {
@@ -339,7 +339,7 @@ export const deployCoolify = internalAction({
   },
 });
 
-export const pollCoolify = internalAction({
+export const pollCoolify = jobAction("updates:pollCoolify")({
   args: { id: v.id("coolifyUpdate") },
   returns: v.null(),
   handler: async (ctx, { id }) => {

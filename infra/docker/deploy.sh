@@ -13,7 +13,7 @@
 # Where the images come from:
 #   - HEAD is exactly the tag v<AULORA_VERSION> (a release checkout), or
 #     --pull-images: pull ghcr.io/chark1es/aulora-*:<AULORA_VERSION>. If the
-#     pull fails, warn and build locally instead.
+#     pull fails three times, warn and build locally instead.
 #   - Anything else (a development checkout, or --build): build from source and
 #     tag the images `local` (AULORA_IMAGE_TAG=local), so a checkout of `main`
 #     never silently runs an older published release.
@@ -23,18 +23,23 @@
 #   ./deploy.sh --build             # always build from source
 #   ./deploy.sh --pull-images       # always pull the published images
 #   ./deploy.sh --pull              # also refresh pinned upstream images
-#   ./deploy.sh --profile backups   # enable an optional compose profile
+#   ./deploy.sh --profile backups   # also start the backup runner (a running one is always updated)
 #   ./deploy.sh --rollback          # restore the web image pinned by the last deploy
 #
 set -euo pipefail
 
 self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 cd "$(dirname "$self")"
+# shellcheck source=helpers.sh
+. ./helpers.sh
+# Without this, Bash would go on after Ctrl+C whenever Compose ends by itself.
+trap 'exit 130' INT
 
 compose=(docker compose)
 pull=0
 rollback=0
 image_source=auto
+with_backups=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --rollback)
@@ -53,9 +58,11 @@ while [ $# -gt 0 ]; do
       shift
       [ $# -gt 0 ] || { echo "deploy.sh: --profile needs a name" >&2; exit 2; }
       compose+=(--profile "$1")
+      [ "$1" != backups ] || with_backups=1
       ;;
     --profile=*)
       compose+=(--profile "${1#*=}")
+      [ "${1#*=}" != backups ] || with_backups=1
       ;;
     -h | --help)
       sed -n '2,29p' "$self" | sed 's/^# \{0,1\}//'
@@ -78,7 +85,7 @@ if [ "${rollback}" = 1 ]; then
 fi
 
 # Rollback only restores a pinned image; the checks below need Compose 2.24+
-# (`config --images`, `up --wait`).
+# (`up --wait`).
 # A missing plugin (or docker itself) fails the probe; say so instead of letting
 # `set -e` end the script on a raw docker error.
 compose_version="$(docker compose version --short 2>/dev/null || true)"
@@ -94,11 +101,19 @@ fi
 
 if [ "${pull}" = 1 ]; then
   echo "==> Pulling pinned upstream images"
-  "${compose[@]}" pull --ignore-buildable
+  try_download "${compose[@]}" pull --ignore-buildable
 fi
 
 version="$(sed -n 's/^export const AULORA_VERSION = "\([^"]*\)";.*/\1/p' ../../packages/convex/convex/lib/env.ts)"
 services=(web setup smtp-gateway bot-runner transcriber)
+# The backup runner is optional. Update it where it runs (also when it keeps
+# restarting), but don't start one that the operator stopped.
+if [ -n "$("${compose[@]}" --profile backups ps -q backup)" ]; then
+  with_backups=1
+fi
+if [ "${with_backups}" = 1 ]; then
+  services+=(backup)
+fi
 
 # Decide the image source before anything else so every later Compose call
 # (including the rollback pin) resolves the same image names.
@@ -129,28 +144,32 @@ fi
 
 if [ "${use_registry}" = 1 ]; then
   echo "==> Pulling Aulora images for release ${version}"
-  if ! "${compose[@]}" pull "${services[@]}"; then
-    echo "warning: could not pull the published images; building locally instead" >&2
+  if ! try_download "${compose[@]}" pull "${services[@]}"; then
+    echo "warning: could not pull the published images in three attempts; see Docker's message above." >&2
+    echo "warning: building them from source now instead. This takes much longer and needs more memory." >&2
+    echo "         Nothing has changed yet. To wait for the download, press Ctrl+C and run this again later." >&2
     use_registry=0
     export AULORA_IMAGE_TAG=local
   fi
 fi
 if [ "${use_registry}" = 0 ]; then
-  echo "==> Rebuilding local images (web, setup, smtp-gateway, bot-runner, transcriber)"
+  echo "==> Rebuilding local images (${services[*]})"
   "${compose[@]}" build "${services[@]}"
 fi
 
 # Compare immutable engine image IDs before setup; matching engines are kept.
 echo "==> Checking the Convex engine image"
-engine_image="$("${compose[@]}" config --images convex-backend)"
-if [ -z "$engine_image" ] || [[ "$engine_image" == *$'\n'* ]]; then
-  echo "deploy.sh: Expected one engine image for convex-backend, got: ${engine_image:-none}" >&2
-  exit 1
-fi
+engine_image="$(./update/service-image.sh convex-backend)"
 if ! engine_target="$(docker image inspect --format '{{.Id}}' "$engine_image")"; then
-  "${compose[@]}" pull convex-backend
+  try_download "${compose[@]}" pull convex-backend
   engine_target="$(docker image inspect --format '{{.Id}}' "$engine_image")"
 fi
+# Compose only names the step that failed. `setup` below prints its own log.
+engine_failed() {
+  echo "deploy.sh: the Convex engine did not start. The end of its log and of the steps before it, without secrets:" >&2
+  "${compose[@]}" logs --no-color --tail=60 postgres-init minio-init convex-backend 2>&1 | mask_secrets ./.env >&2 || true
+  exit 1
+}
 engine_container="$("${compose[@]}" ps -a -q convex-backend)"
 engine_running=""
 if [ -n "$engine_container" ]; then
@@ -159,18 +178,25 @@ fi
 if [ -z "$engine_container" ]; then
   # A fresh deployment also needs Postgres/object-storage dependencies started.
   # `--wait` already gates on the engine healthcheck, so no second wait is needed.
-  "${compose[@]}" up -d --no-build --wait --wait-timeout 120 convex-backend
+  "${compose[@]}" up -d --no-build --wait --wait-timeout 120 convex-backend || engine_failed
 else
   if [ "$engine_running" != "$engine_target" ]; then
     "${compose[@]}" up -d --no-deps --no-build --force-recreate convex-backend
   fi
-  "${compose[@]}" up -d --no-deps --no-build --no-recreate --wait --wait-timeout 120 convex-backend
+  "${compose[@]}" up -d --no-deps --no-build --no-recreate --wait --wait-timeout 120 convex-backend || engine_failed
 fi
 
 # Backend first. The release's schema and functions must accept both the old
 # and new frontend, so an old web bundle keeps working during this window and
 # a failed setup leaves the previously serving frontend in place.
 echo "==> Deploying Convex functions and refreshing the well-known document"
+if [ "${with_backups}" = 1 ]; then
+  # A starting runner saves its token in Convex, which then refuses to deploy.
+  # The one of releases 1.1.0 to 1.9.1 starts again and again. If anything fails
+  # before the new runner is up, the old one has to come back.
+  trap '"${compose[@]}" --profile backups start backup || true' EXIT
+  "${compose[@]}" --profile backups stop backup
+fi
 "${compose[@]}" run --rm setup
 
 echo "==> Recreating the web container after the backend is current"
@@ -186,6 +212,26 @@ echo "==> Starting the bot runner"
 # Start the service with the token setup persisted; no model downloads at startup.
 echo "==> Starting the transcriber"
 "${compose[@]}" up -d --no-deps --force-recreate transcriber
+
+if [ "${with_backups}" = 1 ]; then
+  echo "==> Updating the backup runner"
+  "${compose[@]}" --profile backups up -d --no-deps --force-recreate backup
+  trap - EXIT
+fi
+
+# Two more optional services, only where they run. Compose recreates them if this
+# release changed their image or settings, and otherwise leaves them alone.
+if [ -n "$("${compose[@]}" --profile push-relay ps -q push-relay)" ]; then
+  echo "==> Updating the push relay"
+  if [ "${use_registry}" = 0 ]; then
+    "${compose[@]}" --profile push-relay build push-relay
+  fi
+  "${compose[@]}" --profile push-relay up -d --no-deps push-relay
+fi
+if [ -n "$("${compose[@]}" --profile turn ps -q coturn)" ]; then
+  echo "==> Updating the call relay"
+  "${compose[@]}" --profile turn up -d --no-deps coturn
+fi
 
 # Never advertise a completed deployment until both healthchecks pass.
 "${compose[@]}" up -d --no-deps --no-build --no-recreate --wait --wait-timeout 120 convex-backend web
