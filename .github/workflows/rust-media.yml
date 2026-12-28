@@ -75,7 +75,7 @@ jobs:
           key: core-v1
       - run: cargo fmt --all --check
       - run: cargo clippy --locked -p aulora-media --no-default-features --all-targets -- -D warnings
-      - run: cargo test --locked -p aulora-media --no-default-features
+      - run: cargo test --locked --no-fail-fast -p aulora-media --no-default-features
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-deny@0.22.3
@@ -120,13 +120,13 @@ jobs:
           directory=$(python webrtc.py ${{ matrix.webrtc }} "$RUNNER_TEMP/webrtc")
           echo "LK_CUSTOM_WEBRTC=$directory" >> "$GITHUB_ENV"
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace
+      - run: cargo test --locked --no-fail-fast --workspace
       - name: Capture a real X11 screen and window
         if: runner.os == 'Linux'
         run: |
           xvfb-run -a -s "-screen 0 1280x720x24" bash -c '
             xclock -geometry 400x300 & sleep 2
-            cargo test --locked -p aulora-media x11_ -- --ignored'
+            cargo test --locked --no-fail-fast -p aulora-media x11_ -- --ignored'
 
   phones:
     # Compiles the foreground sound of the phones. Nothing runs here.
