@@ -16,6 +16,7 @@ have been through several rounds with the real server. The web client still has 
 | [`Post`](src/post.rs) | Messages on their way, one for each account |
 | [`Index`, `Archives`](src/search.rs) | Fill the search on the device: first what each channel had since the last time, then its past, a page at a time |
 | [`Talks`](src/talks.rs) | All open conversations of one account and its search, together with its store and connection. An app talks to this one |
+| [`Talks::recent`](src/talks.rs), [`codes`](src/codes.rs) | The emojis that someone used last, from the store of the account, and `:codes:` while they write. The list and the picker are in [`aulora-client-emoji`](../client-emoji/README.md) |
 | [`Talks::post`](src/talks.rs) | The outbox for the commands of every other feature. They leave with the messages, and in the order of their stream |
 | [`Drawer`](src/drawer.rs) | Does what `Talks` wants from the store, in the store's thread |
 | [`nameable`, `named`](src/naming.rs) | Whom and what someone can name in a conversation, and what the names in a message stand for |

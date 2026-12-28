@@ -5,6 +5,7 @@
 //! and answers with [`Out`]: what to do about it, and which rows look different now. The
 //! rules for messages are those of `aulora-client-chat`.
 
+pub mod codes;
 mod conversation;
 mod drawer;
 mod files;

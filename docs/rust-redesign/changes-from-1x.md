@@ -249,6 +249,7 @@ sign-in stops the move.
 | The line about a pin made a channel unread in the list and not in the badge. | It is quiet in both. | Nobody misses anything. | Nothing. |
 
 New: people can unfollow a thread, or follow one that they haven't replied in.
+Also new: every emoji of Unicode with a search, skin tones and the last used ones. 1.x offered 32.
 
 ### The same as 1.x
 
