@@ -14,8 +14,9 @@ use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    Blob, BlobPropertyBag, CanvasRenderingContext2d, HtmlCanvasElement, HtmlVideoElement,
-    ImageBitmap, MediaStream, MediaStreamTrack, MessageEvent, Window, Worker,
+    Blob, BlobPropertyBag, CanvasRenderingContext2d, HtmlCanvasElement, HtmlImageElement,
+    HtmlVideoElement, ImageBitmap, ImageData, MediaStream, MediaStreamTrack, MessageEvent, Url,
+    Window, Worker,
 };
 
 /// How long it may take until it is ready, in milliseconds.
@@ -68,13 +69,16 @@ pub fn uncovered() -> JsValue {
     js::object(&[("name", UNCOVERED.into())]).into()
 }
 
+fn reason(error: &JsValue) -> String {
+    error
+        .as_string()
+        .unwrap_or_else(|| [js::text(error, "name"), js::text(error, "message")].join(": "))
+}
+
 /// The same with what went wrong, for whoever looks for the reason. No page shows it.
 fn because(error: &JsValue) -> JsValue {
-    let reason = error
-        .as_string()
-        .unwrap_or_else(|| [js::text(error, "name"), js::text(error, "message")].join(": "));
     let failed = uncovered();
-    js::set(&failed, "message", &reason.into());
+    js::set(&failed, "message", &reason(error).into());
     failed
 }
 
@@ -84,26 +88,61 @@ pub fn is_uncovered(error: &JsValue) -> bool {
 }
 
 /// What a `data:` address has in it. A page may not ask for one like for a file.
-#[must_use]
-pub fn picture(address: &str) -> Option<Blob> {
-    let (head, data) = address.strip_prefix("data:")?.split_once(',')?;
-    let kind = head.strip_suffix(";base64")?;
-    if !kind.starts_with("image/") {
-        return None;
-    }
-    let text = web_sys::window()?.atob(data).ok()?;
+/// The error says what kind it was and how much of it there is, and nothing of what it shows.
+pub fn picture(address: &str) -> Result<Blob, JsValue> {
+    let (head, data) = address.split_once(',').unwrap_or_default();
+    let kind = head
+        .strip_prefix("data:")
+        .and_then(|head| head.strip_suffix(";base64"))
+        .filter(|kind| kind.starts_with("image/") && !data.is_empty());
+    let Some(kind) = kind else {
+        let head: String = head.chars().take(40).collect();
+        let long = data.len();
+        return Err(format!("this isn't a picture: \"{head}\" with {long} letters").into());
+    };
+    let text = web_sys::window().ok_or(JsValue::UNDEFINED)?.atob(data)?;
     let bytes: Vec<u8> = text.chars().map(|letter| letter as u8).collect();
     let about = BlobPropertyBag::new();
     about.set_type(kind);
     let parts = Array::of1(&Uint8Array::from(&bytes[..]));
-    Blob::new_with_u8_array_sequence_and_options(&parts, &about).ok()
+    Blob::new_with_u8_array_sequence_and_options(&parts, &about)
 }
 
-fn canvas() -> Result<(HtmlCanvasElement, CanvasRenderingContext2d), JsValue> {
+/// Its pixels. None of this leaves the process of the page: Safari has an `ImageBitmap` and an
+/// ordinary canvas in another, out of which it gives nothing on a computer without graphics.
+async fn pixels(address: &str) -> Result<ImageData, JsValue> {
+    let file = picture(address)?;
+    let fails = |what: &'static str| {
+        let (kind, size) = (file.type_(), file.size());
+        move |error: JsValue| -> JsValue {
+            let why = reason(&error);
+            format!("a picture of {kind} with {size} bytes, {what}: {why}").into()
+        }
+    };
+    let url = Url::create_object_url_with_blob(&file).map_err(fails("its address"))?;
+    let image = HtmlImageElement::new()?;
+    image.set_src(&url);
+    let decoded = in_time(&image.decode(), PATIENCE).await;
+    let _ = Url::revoke_object_url(&url);
+    decoded.map_err(fails("decode"))?;
+    let (canvas, pen) = canvas(true)?;
+    let (width, height) = (image.natural_width(), image.natural_height());
+    canvas.set_width(width);
+    canvas.set_height(height);
+    pen.draw_image_with_html_image_element(&image, 0.0, 0.0)
+        .map_err(fails("drawImage"))?;
+    pen.get_image_data(0.0, 0.0, width.into(), height.into())
+        .map_err(fails("getImageData"))
+}
+
+/// `is_read`: whether its pixels are wanted back.
+fn canvas(is_read: bool) -> Result<(HtmlCanvasElement, CanvasRenderingContext2d), JsValue> {
     let document = web_sys::window().and_then(|window| window.document());
     let document = document.ok_or(JsValue::UNDEFINED)?;
     let canvas: HtmlCanvasElement = document.create_element("canvas")?.unchecked_into();
-    let pen = canvas.get_context("2d")?.ok_or(JsValue::UNDEFINED)?;
+    let how = js::object(&[("willReadFrequently", is_read.into())]);
+    let pen = canvas.get_context_with_context_options("2d", &how)?;
+    let pen = pen.ok_or(JsValue::UNDEFINED)?;
     Ok((canvas, pen.unchecked_into()))
 }
 
@@ -161,7 +200,7 @@ impl Pump {
         video.set_muted(true);
         video.set_attribute("playsinline", "")?;
         video.set_src_object(Some(&MediaStream::new_with_tracks(&Array::of1(raw))?));
-        let (canvas, pen) = canvas()?;
+        let (canvas, pen) = canvas(false)?;
         Ok(Rc::new(Self {
             window,
             worker: worker.clone(),
@@ -348,11 +387,7 @@ async fn begin(raw: MediaStreamTrack, behind: Behind, told: Told) -> Result<Film
             let colors: Array = colors.into_iter().map(JsValue::from_str).collect();
             js::object(&[("colors", colors.into())])
         }
-        // The thread reads it. Where the page did, Safari never covered a room with one.
-        Behind::Picture(address) => {
-            let file = picture(&address).ok_or("this isn't a picture")?;
-            js::object(&[("picture", file.into())])
-        }
+        Behind::Picture(address) => js::object(&[("picture", pixels(&address).await?.into())]),
     };
     let message = js::object(&[("program", program.into()), ("behind", what.into())]);
     let made = if let Some(stream) = stream {

@@ -389,7 +389,8 @@ const KNOWN = ["000000", "ffffff", "00c800", "808080", "101010", "f0f0f0"];
 /** They stand beside each other, each over the whole height. */
 function known() {
   const canvas = Object.assign(document.createElement("canvas"), { width: 1280, height: 720 });
-  const pen = canvas.getContext("2d");
+  // Read by the processor, as in `paint`. Safari gives "data:," for others there.
+  const pen = canvas.getContext("2d", { willReadFrequently: true });
   KNOWN.forEach((color, at) => {
     pen.fillStyle = `#${color}`;
     pen.fillRect((at * 1280) / KNOWN.length, 0, 1280 / KNOWN.length + 1, 720);
@@ -1068,7 +1069,7 @@ const trial = {
   async cover_writes() {
     const named = (name) => document.querySelector(`meta[name=${name}]`).content;
     const worker = new Worker(named("cover"));
-    const picture = await new Promise((done) => known().toBlob(done, "image/png"));
+    const picture = known().getContext("2d").getImageData(0, 0, 1280, 720);
     const wall = new OffscreenCanvas(1280, 720);
     const pen = wall.getContext("2d");
     pen.fillStyle = "rgb(190, 190, 190)";

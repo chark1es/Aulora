@@ -200,11 +200,16 @@ class Cover {
 
   /** What stands behind the person instead: a picture, or soft colours. */
   paint(width, height) {
+    // Drawn in this process. Safari may give nothing out of the one for graphics.
+    const here = { willReadFrequently: true };
     const canvas = new OffscreenCanvas(width, height);
-    const pen = canvas.getContext("2d");
+    const pen = canvas.getContext("2d", here);
     const { picture, colors } = this.behind;
     if (picture) {
-      pen.drawImage(picture, ...cut(picture, width, height), 0, 0, width, height);
+      // It comes as its pixels: Safari can lose an `ImageBitmap` on its way into a thread.
+      const all = new OffscreenCanvas(picture.width, picture.height);
+      all.getContext("2d", here).putImageData(picture, 0, 0);
+      pen.drawImage(all, ...cut(picture, width, height), 0, 0, width, height);
     } else {
       const across = pen.createLinearGradient(0, 0, width, height);
       colors.forEach((color, at) => across.addColorStop(at / (colors.length - 1), color));
@@ -370,8 +375,6 @@ async function begin({ program, behind, stream: given, track }) {
   const reply = await fetch(program);
   if (!reply.ok) throw new Error("the program isn't there");
   const { instance } = await WebAssembly.instantiate(await reply.arrayBuffer());
-  // It comes as a file: Safari can lose an `ImageBitmap` on its way into a thread.
-  if (behind.picture) behind.picture = await createImageBitmap(behind.picture);
   cover = new Cover(instance.exports, behind, Boolean(stream));
   // The first look is slow, and nobody should wait for it with the camera on.
   instance.exports.cover_picture();

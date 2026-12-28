@@ -267,7 +267,14 @@ async fn redrawn(file: &File) -> Result<String, JsValue> {
     pen.unchecked_into::<CanvasRenderingContext2d>()
         .draw_image_with_image_bitmap_and_dw_and_dh(&picture, 0.0, 0.0, width, height)?;
     picture.close();
-    canvas.to_data_url_with_type_and_encoder_options("image/jpeg", &0.85.into())
+    let drawn = canvas.to_data_url_with_type_and_encoder_options("image/jpeg", &0.85.into())?;
+    // Safari gives "data:," and no error if its graphics give nothing back. That would be kept,
+    // and a blur would stand there without a word.
+    if drawn.starts_with("data:image/") {
+        Ok(drawn)
+    } else {
+        Err(JsValue::UNDEFINED)
+    }
 }
 
 type Seen = RwSignal<Option<MediaStream>, LocalStorage>;
