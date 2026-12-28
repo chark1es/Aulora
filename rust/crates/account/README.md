@@ -24,6 +24,16 @@ let next = accounts.handle(Event::Recalled(saved), now);
 for told in accounts.told() {}
 ```
 
+For everything beyond the lists, an app uses an account's connection through these:
+
+| | |
+| --- | --- |
+| `follow(number, stream, from, now)`, `unfollow` | A stream, as `Told::News`. Readers of one stream share it |
+| `signal` | Typing and the like, which nobody keeps |
+| `ask(number, &query)` | One question. `Told::Answer` brings the answer, or why there is none |
+| `change(number, &command, now)` | A change, sent again until there is an answer. Lost if the app ends |
+| `transmit`, `check` | An operation that the app keeps itself, for an outbox. It left if they return anything |
+
 While nobody is signed in, the app calls `begin` to add a workspace. It turns its fields and buttons into
 an `Act`, and draws the step that `enter` returns. `net::Server` carries out `Do::Check`, `Do::Send` and
 `Do::Open`. An app gives it a `Trust`, which has to be as strict as the system.
