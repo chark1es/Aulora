@@ -135,6 +135,19 @@ const group = (key) => {
   }
   return [...groups.values()].sort((a, b) => b.size - a.size);
 };
+/** Whose code a function is: also a copy of library code that was made for our types.
+ * Of several of our modules in its name, the one that knows the most of the others. */
+const LAST = ["aulora_api", "aulora_web_ui", "aulora_web_shell", "aulora_web_client"];
+const owner = (name) => {
+  const all = [...name.matchAll(/\b(aulora_\w+)(?:::([a-z_]\w*))?/g)];
+  const rank = ([, own]) => LAST.length - LAST.indexOf(own);
+  const best = all.sort((a, b) => rank(b) - rank(a))[0];
+  if (!best) return "nobody alone";
+  return best[2] ? `${best[1]}::${best[2]}` : best[1];
+};
+/** The types of the server's interface that something reads or writes. */
+const read = (name) =>
+  /serde/.test(name) ? (/\baulora_api(?:::\w+)+/.exec(name)?.[0] ?? "") : "";
 const short = (name) => `\`${name.replaceAll("|", "\\|").slice(0, 150)}\``;
 const table = (heading, columns, rows) => {
   console.log(`\n**${heading}**\n\n| ${columns.join(" | ")} |\n|${"---|".repeat(columns.length)}`);
@@ -149,6 +162,20 @@ table(
   group(crate)
     .slice(0, 30)
     .map((c) => [c.name, c.size, brotli(Buffer.concat(c.bodies)), c.count]),
+);
+const compressed = (g) => [g.name, g.size, brotli(Buffer.concat(g.bodies)), g.count];
+table(
+  "For which of our modules, with the library code that was made for it",
+  ["module", "bytes", "brotli", "functions"],
+  group(owner).slice(0, 60).map(compressed),
+);
+table(
+  "Reading and writing the server's types",
+  ["type", "bytes", "brotli", "functions"],
+  group(read)
+    .filter((g) => g.name)
+    .slice(0, 30)
+    .map(compressed),
 );
 table(
   "Largest functions",
