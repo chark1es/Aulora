@@ -1,4 +1,4 @@
-# Calls on a computer
+# Calls, for the desktop and the phones
 
 `aulora-calls` joins [the call engine](../media/README.md) to the accounts that are signed in. It has no views,
 and it doesn't know what draws them.
@@ -9,6 +9,7 @@ and it doesn't know what draws them.
 | `control` | The engine's side of the server. Each request becomes an `Order` for the thread that has the accounts |
 | `exchange` | One account: follows its stream `calls`, sends what the engine asks for, and finds who waits for an answer |
 | `convert` | The server's types to the engine's, and its refusals |
+| `words` | What to say about a call, a refusal and an end. Don't write others |
 
 **Nothing here waits.** The engine and the network have threads of their own. An app does this:
 
@@ -27,6 +28,9 @@ calls.send(number, Command::Join(target))?;
 - **`hosts` is `None`** in a build without LiveKit. `send` then says `NoEngine`.
 - **After each new connection** the stream starts from a fresh snapshot, because a server that got calls in the
   meantime has no event about that.
+- **On phones** `hosts` is `aulora_media::phone::hosts`. Send `Command::Settings` before the first `Join`, with
+  `join_muted` if the person hasn't allowed the microphone. [The engine's README](../media/README.md) says when it
+  opens, and what to do about interruptions.
 - **An installation has an ID,** `client`, that stays the same between starts. The server knows by it which seat is
   this app's.
 

@@ -77,6 +77,10 @@ impl Transport for LiveKitTransport {
         }
     }
 
+    fn records(&self) -> bool {
+        self.system_audio
+    }
+
     fn connect(
         &self,
         grant: Grant,
@@ -404,6 +408,14 @@ impl Joined {
         options: TrackPublishOptions,
     ) -> Result<(), TransportError> {
         self.unpublish(source).await;
+        // Before anything is sent, or a first moment of a microphone that the system
+        // records would get out.
+        if source == Source::Microphone
+            && self.state().muted
+            && let LocalTrack::Audio(track) = &track
+        {
+            track.mute();
+        }
         let publication = self
             .room
             .local_participant()
@@ -411,8 +423,13 @@ impl Joined {
             .await
             .map_err(lost)?;
         let mut state = self.state();
-        if source == Source::Microphone && state.muted {
-            publication.mute();
+        // It can have changed meanwhile.
+        if source == Source::Microphone && state.muted != publication.is_muted() {
+            if state.muted {
+                publication.mute();
+            } else {
+                publication.unmute();
+            }
         }
         state.local.insert(source, publication);
         Ok(())
@@ -509,7 +526,11 @@ impl Connection for Joined {
         muted: bool,
     ) -> BoxFuture<'_, Result<Arc<dyn AudioSink>, TransportError>> {
         Box::pin(async move {
-            self.state().muted = muted;
+            // Never the other way: it can have been muted since this was asked for. The
+            // engine says the newest state once this is done.
+            if muted {
+                self.state().muted = true;
+            }
             let options = TrackPublishOptions {
                 source: TrackSource::Microphone,
                 audio_encoding: Some(AudioEncoding {

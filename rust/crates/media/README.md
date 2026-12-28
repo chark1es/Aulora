@@ -124,6 +124,15 @@ only draws `transcriber`, and offers these:
 - **Sound** is played by the engine, so there are no audio tracks to handle. `Volume`,
   `Mute`, `Deafen` and `Talk` (push-to-talk) change it. Levels move too often for the
   view: read `level` and `microphone_level` while drawing a meter.
+- **When the system takes the sound,** such as for a phone call, send
+  `Interrupted(true)`, and `false` when it gives it back. Nothing is sent or played
+  meanwhile, others see the person as muted, and what they chose stays. Don't use `Mute`
+  for that: someone who was muted before would be heard afterwards.
+- **On phones** libwebrtc records by itself. The engine opens the microphone only once
+  someone can be heard: not muted, no notice pending, and the key down for push-to-talk.
+  So whoever joins muted is never asked for it, and can listen without it. Ask the system
+  before the first `Mute(false)`, and don't send that if the person refuses. Once open it
+  stays open for the call, and muting stops the track.
 - **Microphones and speakers** are in `devices` during a call, or while
   `TestMicrophone(true)` runs a meter for the settings page.
 - **Cameras and shareable screens** come from `hosts.camera.devices()` and
