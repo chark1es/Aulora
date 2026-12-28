@@ -1,0 +1,568 @@
+//! What Android needs while someone is in a call: a service in the foreground with its
+//! notification, the sound's focus, and where the sound goes. Without the service, Android would
+//! take the microphone away as soon as another app is in front.
+//!
+//! The call itself is `aulora-screens`' business, and libwebrtc has the microphone and the
+//! speaker. [`follow`] runs after everything that happened, and brings the service in line with
+//! the call that there is. All of it runs on the main thread.
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use aulora_screens::calling::{self, Act, Call, Sound};
+use jni::{
+    Env,
+    errors::Result,
+    refs::{Global, Reference as _},
+    sys::{jint, jlong},
+};
+
+use crate::{
+    android::*,
+    app::{self, App},
+    model::voice::{Choice, Output, next, output_name, sound},
+    voice::{self, notification, output, tidy},
+};
+
+/// The number of the notification. The trial has another one.
+const NOTICE: jint = 2;
+const CHANNEL: &str = "calls";
+
+/// What the notification itself does in the activity: it opens the call.
+pub const OPEN: &str = "call";
+// What the service is told, by the app and by the buttons of the notification.
+const BEGIN: &str = "call-begin";
+const MUTE: &str = "call-mute";
+const UNMUTE: &str = "call-unmute";
+const LEAVE: &str = "call-leave";
+
+// Which question an answer is for.
+const ASKS_MICROPHONE: jint = 2;
+const ASKS_NOTIFICATIONS: jint = 3;
+
+const REFUSED: &str = "Android didn’t let the call begin. Open Aulora and try again.";
+const INTERRUPTED: &str = "Something else has the sound now.";
+
+// Values of public constants in the Android SDK.
+const PERMISSION_GRANTED: jint = 0;
+const AUDIOFOCUS_REQUEST_DELAYED: jint = 2;
+
+thread_local! {
+    static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
+    /// The service was asked for, and hasn't begun.
+    static STARTS: Cell<bool> = const { Cell::new(false) };
+    /// Someone is being asked for the microphone. Android takes one question at a time.
+    static ASKS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What Android holds during a call.
+struct Held {
+    /// The service's own number, which its listeners carry.
+    id: jlong,
+    service: Global<Service<'static>>,
+    manager: Global<AudioManager<'static>>,
+    request: Global<AudioFocusRequest<'static>>,
+    routes: Option<Global<AudioRouteListener<'static>>>,
+    changes: Option<Global<OutputListener<'static>>>,
+    choice: Choice,
+    /// The one that Android says it uses.
+    output: Option<Output>,
+    notice: Option<Notice>,
+}
+
+/// What the notification says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Notice {
+    title: String,
+    text: String,
+    /// What the button about the microphone does, if there is one.
+    mute: Option<bool>,
+    /// Whether the service may use the microphone.
+    records: bool,
+}
+
+impl Notice {
+    /// `allowed` says whether the app may use the microphone. Without that, nobody can be asked
+    /// from a notification, so it has no button for it.
+    fn of(call: &Call, allowed: bool) -> Self {
+        let how = if call.is_interrupted {
+            INTERRUPTED
+        } else {
+            call.state.unwrap_or(if call.is_muted {
+                "You’re muted."
+            } else {
+                "The others can hear you."
+            })
+        };
+        let transcript = call.transcript.map(|about| about.sentence);
+        let parts = [Some(how), transcript];
+        Self {
+            title: call.title.clone(),
+            text: parts.into_iter().flatten().collect::<Vec<_>>().join(" "),
+            mute: allowed.then_some(!call.is_muted),
+            records: allowed,
+        }
+    }
+
+    fn build<'local>(
+        &self,
+        env: &mut Env<'local>,
+        context: &Context,
+    ) -> Result<Notification<'local>> {
+        let open = env.new_string(OPEN)?;
+        let open = notification::intent::<MainActivity>(env, context)?.set_action(env, &open)?;
+        let mut buttons = Vec::new();
+        match self.mute {
+            Some(true) => buttons.push(("Mute", MUTE)),
+            Some(false) => buttons.push(("Unmute", UNMUTE)),
+            None => {}
+        }
+        buttons.push(("Leave call", LEAVE));
+        let content = notification::Content {
+            channel: (CHANNEL, "Calls"),
+            title: &self.title,
+            text: &self.text,
+            open,
+            buttons: &buttons,
+        };
+        notification::build(env, context, &content)
+    }
+
+    /// Android ends an app that doesn't do this soon after it has asked for a service.
+    fn promote(&self, env: &mut Env, service: &Service) -> Result<()> {
+        let notice = self.build(env, service.as_ref())?;
+        // Android 11 brought the type for the microphone, and Android 14 refuses it to an app
+        // that may not use that. Whoever says no can still listen.
+        let kind = match (since(30), self.records) {
+            (false, _) => voice::FOREGROUND_SERVICE_TYPE_MANIFEST,
+            (true, false) => voice::FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            (true, true) => {
+                voice::FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    | voice::FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+        };
+        service.start_foreground(env, NOTICE, &notice, kind)
+    }
+}
+
+fn is_held() -> bool {
+    HELD.with_borrow(Option::is_some)
+}
+
+/// Whether a callback is about the call. The trial uses the same service.
+pub fn is_mine(id: jlong) -> bool {
+    HELD.with_borrow(|held| held.as_ref().is_some_and(|held| held.id == id))
+}
+
+fn is_allowed(env: &mut Env, context: &Context) -> Result<bool> {
+    let microphone = env.new_string(voice::MICROPHONE)?;
+    Ok(context.check_self_permission(env, &microphone)? == PERMISSION_GRANTED)
+}
+
+/// The call that someone is in or comes into.
+fn current(app: &App) -> Option<Call> {
+    app.call().filter(Call::is_on)
+}
+
+/// Starts the service when a call begins, keeps its notification as the call is, and ends it
+/// with the call.
+pub fn follow(env: &mut Env, app: &Rc<App>) -> Result<()> {
+    match (current(app), is_held()) {
+        (Some(call), true) => update(env, &call),
+        (Some(_), false) => start(env, app),
+        (None, true) => {
+            release(env);
+            Ok(())
+        }
+        (None, false) => Ok(()),
+    }
+}
+
+fn start(env: &mut Env, app: &Rc<App>) -> Result<()> {
+    let Some(host) = app.front() else {
+        return Ok(());
+    };
+    if STARTS.replace(true) {
+        return Ok(());
+    }
+    let context: &Context = host.activity.as_ref();
+    let started = notification::service_intent(env, context, Some(BEGIN))
+        .and_then(|intent| context.start_foreground_service(env, &intent).map(drop));
+    if started.is_ok() {
+        return Ok(());
+    }
+    // Android has rules for when a service may start, and they change.
+    env.exception_clear();
+    STARTS.set(false);
+    app.leave_call(env, Some(REFUSED))
+}
+
+fn update(env: &mut Env, call: &Call) -> Result<()> {
+    let service = HELD.with_borrow(|held| match held {
+        Some(held) => env.new_local_ref(&held.service).map(Some),
+        None => Ok(None),
+    })?;
+    let Some(service) = service else {
+        return Ok(());
+    };
+    let context: &Context = service.as_ref();
+    let new = Notice::of(call, is_allowed(env, context)?);
+    let old = HELD.with_borrow_mut(|held| held.as_mut()?.notice.replace(new.clone()));
+    if old.as_ref() == Some(&new) {
+        return Ok(());
+    }
+    let shown = if old.is_some_and(|old| old.records == new.records) {
+        new.build(env, context)
+            .and_then(|notice| notification::show(env, context, NOTICE, &notice))
+    } else {
+        new.promote(env, &service)
+    };
+    if shown.is_err() {
+        // The call goes on with the notification that there is.
+        env.exception_clear();
+    }
+    Ok(())
+}
+
+/// Android started the service. False if that wasn't for a call.
+pub fn began(env: &mut Env, id: jlong, service: &Service, intent: &Intent) -> Result<bool> {
+    if intent.is_null() {
+        return Ok(false);
+    }
+    let action = intent.get_action(env)?;
+    if action.is_null() {
+        return Ok(false);
+    }
+    let act = match action.try_to_string(env)?.as_str() {
+        BEGIN => return begin(env, id, service).map(|()| true),
+        MUTE => Act::Mute(true),
+        UNMUTE => Act::Mute(false),
+        LEAVE => Act::Leave,
+        _ => return Ok(false),
+    };
+    match app::running() {
+        Some(app) if is_mine(id) => app.act_in_call(env, act)?,
+        // A notification of a process that has ended, whose service Android started for this.
+        _ => service.stop_self(env)?,
+    }
+    Ok(true)
+}
+
+fn begin(env: &mut Env, id: jlong, service: &Service) -> Result<()> {
+    STARTS.set(false);
+    let context: &Context = service.as_ref();
+    let app = app::running();
+    let call = app.as_ref().and_then(|app| current(app));
+    let allowed = is_allowed(env, context)?;
+    let notice = match &call {
+        Some(call) => Notice::of(call, allowed),
+        // It has ended meanwhile, and Android wants to see a notification all the same.
+        None => Notice {
+            title: "Call".into(),
+            text: "The call has ended.".into(),
+            mute: None,
+            records: false,
+        },
+    };
+    let promoted = notice.promote(env, service);
+    let (Some(app), Some(_)) = (app, call) else {
+        if promoted.is_err() {
+            env.exception_clear();
+        }
+        voice::leave_foreground(env, service);
+        return Ok(());
+    };
+    if is_held() {
+        return promoted;
+    }
+    let begun = promoted.and_then(|()| Held::take(env, id, service, notice));
+    let Ok(sound) = begun else {
+        env.exception_clear();
+        if is_held() {
+            release(env);
+        } else {
+            voice::leave_foreground(env, service);
+        }
+        return app.leave_call(env, Some(REFUSED));
+    };
+    if allowed {
+        // Nobody has to be asked, also when they unmute from the notification.
+        app.microphone(env, true)?;
+    }
+    app.call_sound(env, sound)?;
+    outputs_changed(env, id)?;
+    ask_for_notifications(env, &app)
+}
+
+impl Held {
+    /// Asks for the sound. After an error, whatever was taken by then is in [`HELD`].
+    fn take(env: &mut Env, id: jlong, service: &Service, notice: Notice) -> Result<Sound> {
+        let context: &Context = service.as_ref();
+        let name = env.new_string(voice::AUDIO_SERVICE)?;
+        let manager = context.get_system_service(env, &name)?;
+        let manager = env.cast_local::<AudioManager>(manager)?;
+        let listener = AudioFocusListener::new(env, id, 0)?;
+        let attributes = voice::attributes(env)?;
+        // During a phone call Android gives the sound later, and says when.
+        let request = AudioFocusRequestBuilder::new(env, voice::AUDIOFOCUS_GAIN_TRANSIENT)?
+            .set_audio_attributes(env, &attributes)?
+            .set_accepts_delayed_focus_gain(env, true)?
+            .set_on_audio_focus_change_listener(env, &listener)?
+            .set_will_pause_when_ducked(env, true)?
+            .build(env)?;
+        let answer = manager.request_audio_focus(env, &request)?;
+        HELD.set(Some(Self {
+            id,
+            service: env.new_global_ref(service)?,
+            manager: env.new_global_ref(&manager)?,
+            request: env.new_global_ref(&request)?,
+            routes: None,
+            changes: None,
+            choice: Choice::default(),
+            output: None,
+            notice: Some(notice),
+        }));
+        let sound = match answer {
+            voice::AUDIOFOCUS_REQUEST_GRANTED => Sound::Began,
+            AUDIOFOCUS_REQUEST_DELAYED => Sound::Interrupted,
+            _ => return Ok(Sound::Ended),
+        };
+        if sound == Sound::Began {
+            manager.set_mode(env, voice::MODE_IN_COMMUNICATION)?;
+        }
+        let looper = Looper::get_main_looper(env)?;
+        let handler = Handler::new(env, &looper)?;
+        let routes = AudioRouteListener::new(env, id, 0)?;
+        let kept = env.new_global_ref(&routes)?;
+        Self::update(|held| held.routes = Some(kept));
+        manager.register_audio_device_callback(env, &routes, &handler)?;
+        let changes = output::listen(env, context, &manager, id)?;
+        Self::update(|held| held.changes = changes);
+        Ok(sound)
+    }
+
+    fn update(change: impl FnOnce(&mut Self)) {
+        HELD.with_borrow_mut(|held| {
+            if let Some(held) = held {
+                change(held);
+            }
+        });
+    }
+}
+
+/// Gives everything back to Android. Every step on its own, because one that fails must not
+/// keep the notification, the focus or the call mode.
+fn release(env: &mut Env) {
+    let Some(held) = HELD.take() else { return };
+    if let Some(routes) = &held.routes {
+        tidy(env, |env| {
+            held.manager.unregister_audio_device_callback(env, routes)
+        });
+    }
+    output::release(env, &held.manager, held.changes.as_ref());
+    tidy(env, |env| held.manager.set_mode(env, voice::MODE_NORMAL));
+    tidy(env, |env| {
+        held.manager.abandon_audio_focus_request(env, &held.request)
+    });
+    voice::leave_foreground(env, &held.service);
+}
+
+/// The service is gone. Usually because the call had ended, and else whoever stopped it.
+pub fn ended(env: &mut Env, id: jlong) -> Result<()> {
+    if !is_mine(id) {
+        return Ok(());
+    }
+    release(env);
+    match app::running() {
+        Some(app) => app.leave_call(env, None),
+        None => Ok(()),
+    }
+}
+
+pub fn focus_changed(env: &mut Env, change: jint) -> Result<()> {
+    let (Some(app), Some(sound)) = (app::running(), sound(change)) else {
+        return Ok(());
+    };
+    if sound == Sound::Returned
+        && let Some(manager) = manager(env)?
+    {
+        // A phone call had its own.
+        manager.set_mode(env, voice::MODE_IN_COMMUNICATION)?;
+    }
+    app.call_sound(env, sound)?;
+    if sound == Sound::Returned {
+        route(env, |outputs, choice, current| {
+            choice.among(outputs, current)
+        })?;
+    }
+    Ok(())
+}
+
+/// Something was plugged in or removed.
+pub fn outputs_changed(env: &mut Env, id: jlong) -> Result<()> {
+    if !is_mine(id) {
+        return Ok(());
+    }
+    route(env, |outputs, choice, current| {
+        choice.among(outputs, current)
+    })
+}
+
+/// Goes to the next output.
+pub fn switch_output(env: &mut Env) -> Result<()> {
+    route(env, |outputs, choice, current| {
+        let ids: Vec<_> = outputs.iter().map(|output| output.id).collect();
+        let next = next(&ids, current.map(|output| output.id))?;
+        choice.picked = Some(ids[next]);
+        Some(next)
+    })
+}
+
+/// Android changed the output, now or some time after it was asked to.
+pub fn output_confirmed(env: &mut Env) -> Result<()> {
+    match manager(env)? {
+        Some(manager) => tell_outputs(env, &manager),
+        None => Ok(()),
+    }
+}
+
+fn manager<'local>(env: &mut Env<'local>) -> Result<Option<AudioManager<'local>>> {
+    HELD.with_borrow(|held| match held {
+        Some(held) => env.new_local_ref(&held.manager).map(Some),
+        None => Ok(None),
+    })
+}
+
+/// Asks for one of the outputs, and tells which one Android then uses.
+fn route(
+    env: &mut Env,
+    choose: impl FnOnce(&[Output], &mut Choice, Option<Output>) -> Option<usize>,
+) -> Result<()> {
+    let Some(manager) = manager(env)? else {
+        return Ok(());
+    };
+    let devices = output::available(env, &manager)?;
+    let outputs: Vec<Output> = devices.iter().map(|(output, _)| *output).collect();
+    let chosen = HELD.with_borrow_mut(|held| {
+        let held = held.as_mut()?;
+        choose(&outputs, &mut held.choice, held.output)
+    });
+    if let Some(index) = chosen {
+        output::choose(env, &manager, &devices[index])?;
+    }
+    tell_outputs(env, &manager)
+}
+
+fn tell_outputs(env: &mut Env, manager: &AudioManager) -> Result<()> {
+    let devices = output::available(env, manager)?;
+    let current = output::current(env, manager)?;
+    Held::update(|held| held.output = current);
+    let outputs = devices.iter().map(|(output, _)| calling::Output {
+        id: output.id,
+        name: output_name(output.kind).into(),
+    });
+    let outputs = outputs.collect();
+    match app::running() {
+        Some(app) => app.outputs(env, outputs, current.map(|output| output.id)),
+        None => Ok(()),
+    }
+}
+
+/// Someone wants to be heard. Android asks once, and later only in its settings.
+pub fn ask_for_microphone(env: &mut Env, app: &Rc<App>, activity: &Activity) -> Result<()> {
+    if is_allowed(env, activity.as_ref())? {
+        return app.microphone(env, true);
+    }
+    ASKS.set(true);
+    voice::request(env, activity, voice::MICROPHONE, ASKS_MICROPHONE)
+}
+
+/// Asks for the notification, which has the shortest way to leave. The call never waits for the
+/// answer.
+fn ask_for_notifications(env: &mut Env, app: &Rc<App>) -> Result<()> {
+    let Some(host) = app.front() else {
+        return Ok(());
+    };
+    if ASKS.get() || !is_held() {
+        return Ok(());
+    }
+    voice::ask_for_notifications(env, &host.activity, ASKS_NOTIFICATIONS)
+}
+
+/// What someone answered. There are no `results` if something interrupted the question, and it
+/// comes again when they want to be heard.
+pub fn answered(env: &mut Env, app: &Rc<App>, code: jint, results: &[jint]) -> Result<()> {
+    match (code, results.first()) {
+        (ASKS_MICROPHONE, answer) => {
+            ASKS.set(false);
+            if let Some(answer) = answer {
+                app.microphone(env, *answer == PERMISSION_GRANTED)?;
+            }
+            ask_for_notifications(env, app)
+        }
+        (ASKS_NOTIFICATIONS, Some(&PERMISSION_GRANTED)) => {
+            // Android didn't show the one that is there already.
+            Held::update(|held| held.notice = None);
+            follow(env, app)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Numbers for `adb shell dumpsys activity`.
+pub fn report() -> [(&'static str, u64); 1] {
+    [("call", is_held().into())]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call() -> Call {
+        Call {
+            account: 1,
+            title: "general".into(),
+            state: None,
+            since: None,
+            people: vec![],
+            stage: vec![],
+            is_muted: true,
+            is_deafened: false,
+            is_interrupted: false,
+            wants_microphone: false,
+            transcript: None,
+            question: None,
+            ended: None,
+            outputs: vec![],
+            output: None,
+        }
+    }
+
+    #[test]
+    fn the_notification_says_whether_the_others_can_hear() {
+        let muted = Notice::of(&call(), true);
+        assert_eq!((muted.title.as_str(), muted.mute), ("general", Some(false)));
+        assert_eq!(muted.text, "You’re muted.");
+        let heard = Call {
+            is_muted: false,
+            ..call()
+        };
+        let notice = Notice::of(&heard, true);
+        assert_eq!(notice.text, "The others can hear you.");
+        assert_eq!(notice.mute, Some(true));
+        // Nobody hears them during a phone call, whatever they chose.
+        let waits = Call {
+            is_interrupted: true,
+            ..heard
+        };
+        assert_eq!(Notice::of(&waits, true).text, INTERRUPTED);
+    }
+
+    #[test]
+    fn whoever_refused_the_microphone_gets_no_button_that_does_nothing() {
+        let notice = Notice::of(&call(), false);
+        assert_eq!((notice.mute, notice.records), (None, false));
+    }
+}

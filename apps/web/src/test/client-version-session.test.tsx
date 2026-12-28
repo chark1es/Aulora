@@ -1,4 +1,8 @@
-import type { ServerProfile } from "@aulora/core";
+import {
+  MOVED_SERVER_FIRST_LOOK_MS,
+  MOVED_SERVER_NEXT_LOOK_MS,
+  type ServerProfile,
+} from "@aulora/core";
 import { act, render, screen } from "@testing-library/react";
 import type { ConvexReactClient } from "convex/react";
 import { getFunctionName } from "convex/server";
@@ -75,6 +79,13 @@ function config(clientVersion: object) {
   return { setupRequired: false, version: "1.9.1", features: {}, clientVersion };
 }
 
+/** What a server answers at the address of its workspace. */
+function discovery(version: string) {
+  const { name, iconSeed, apiVersion, convexUrl, siteUrl, auth } = PROFILE;
+  const answer = { name, version, apiVersion, convexUrl, siteUrl, iconSeed, auth };
+  return { ok: true, json: async () => answer };
+}
+
 function renderGate(session: object) {
   const refetch = () => Promise.resolve();
   return render(
@@ -103,6 +114,49 @@ describe("AULORA_MIN_CLIENT_VERSION=2.0.0", () => {
     expect(screen.getByRole("button", { name: "Use a different server" })).toBeInTheDocument();
     // An expired login must not start a reconnect loop behind the screen.
     expect(CONNECTION.retry).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["gives no answer at its old API address", undefined],
+    ["was still moving when it was last heard", config({ minClientVersion: "2.0.0" })],
+  ])("finds the new server at the workspace’s address when it %s", async (_name, last) => {
+    vi.useFakeTimers();
+    const answer = vi.fn(async () => discovery("1.9.1"));
+    vi.stubGlobal("fetch", answer);
+    try {
+      harness.config = last;
+      renderGate(SESSIONS.unreachable);
+      const text = /needs Aulora v2\.0\.0 or newer/;
+      await act(() => vi.advanceTimersByTimeAsync(MOVED_SERVER_FIRST_LOOK_MS));
+      expect(answer).toHaveBeenCalledWith(
+        "https://chat.example.com/.well-known/aulora.json",
+        expect.anything(),
+      );
+      // The old server still answers there, so nobody is sent to the new app.
+      expect(screen.queryByText(text)).not.toBeInTheDocument();
+      answer.mockImplementation(async () => discovery("2.0.1"));
+      await act(() => vi.advanceTimersByTimeAsync(MOVED_SERVER_NEXT_LOOK_MS + 1_000));
+      expect(screen.getByText(text)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Reload to update" })).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks nobody while the server answers", async () => {
+    vi.useFakeTimers();
+    const answer = vi.fn(async () => discovery("2.0.1"));
+    vi.stubGlobal("fetch", answer);
+    try {
+      harness.config = config({ minClientVersion: null, recommendedClientVersion: null });
+      renderGate(SESSIONS["signed in"]);
+      await act(() => vi.advanceTimersByTimeAsync(MOVED_SERVER_NEXT_LOOK_MS));
+      expect(answer).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 
   it("blocks a guest page that is too old", () => {

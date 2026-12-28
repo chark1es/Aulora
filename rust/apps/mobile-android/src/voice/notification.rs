@@ -28,7 +28,7 @@ pub fn allowed(env: &mut Env, context: &Context) -> Result<bool> {
     manager(env, context)?.are_notifications_enabled(env)
 }
 
-fn intent<'local, T: Reference>(
+pub fn intent<'local, T: Reference>(
     env: &mut Env<'local>,
     context: &Context,
 ) -> Result<Intent<'local>> {
@@ -51,38 +51,50 @@ pub fn service_intent<'local>(
     }
 }
 
+/// What a notification says and does. Each kind has a channel, which people can turn off by
+/// itself in Android's settings.
+pub struct Content<'a, 'local> {
+    /// Its ID, and what the settings call it.
+    pub channel: (&'a str, &'a str),
+    pub title: &'a str,
+    pub text: &'a str,
+    /// Where a tap leads.
+    pub open: Intent<'local>,
+    /// The buttons, and what each tells the service.
+    pub buttons: &'a [(&'a str, &'a str)],
+}
+
 pub fn build<'local>(
     env: &mut Env<'local>,
     context: &Context,
-    phase: Phase,
+    content: &Content,
 ) -> Result<Notification<'local>> {
-    let channel_id = env.new_string(CHANNEL)?;
-    let channel_name = env.new_string("Audio")?;
+    let (channel_id, channel_name) = content.channel;
+    let channel_id = env.new_string(channel_id)?;
+    let channel_name = env.new_string(channel_name)?;
     // Does nothing if the channel is there.
     let channel = NotificationChannel::new(env, &channel_id, &channel_name, IMPORTANCE_LOW)?;
     manager(env, context)?.create_notification_channel(env, &channel)?;
 
     let icon = icon(env, context)?;
-    let open = env.new_string(OPEN)?;
-    let open = intent::<SpikeActivity>(env, context)?.set_action(env, &open)?;
-    let open = PendingIntent::get_activity(env, context, 0, &open, FLAG_IMMUTABLE)?;
-    let end = service_intent(env, context, Some(END))?;
-    let end = PendingIntent::get_service(env, context, 0, &end, FLAG_IMMUTABLE)?;
-    let label = env.new_string("Stop")?;
-    let image = Icon::create_with_resource(env, context, icon)?;
-    let stop = NotificationActionBuilder::new(env, &image, &label, &end)?.build(env)?;
-    let title = env.new_string("Audio is on")?;
-    let text = env.new_string(match phase {
-        Phase::Interrupted => "Paused while another app uses the audio",
-        _ => "The microphone is in use",
-    })?;
+    let open = PendingIntent::get_activity(env, context, 0, &content.open, FLAG_IMMUTABLE)?;
+    let title = env.new_string(content.title)?;
+    let text = env.new_string(content.text)?;
     let mut builder = NotificationBuilder::new(env, context, &channel_id)?
         .set_small_icon(env, icon)?
         .set_content_title(env, &title)?
         .set_content_text(env, &text)?
         .set_content_intent(env, &open)?
-        .set_ongoing(env, true)?
-        .add_action(env, &stop)?;
+        .set_ongoing(env, true)?;
+    let image = Icon::create_with_resource(env, context, icon)?;
+    for (label, action) in content.buttons {
+        let does = service_intent(env, context, Some(action))?;
+        // Android tells them apart by their actions.
+        let does = PendingIntent::get_service(env, context, 0, &does, FLAG_IMMUTABLE)?;
+        let label = env.new_string(label)?;
+        let button = NotificationActionBuilder::new(env, &image, &label, &does)?.build(env)?;
+        builder = builder.add_action(env, &button)?;
+    }
     if since(31) {
         // Older versions never wait.
         builder = builder.set_foreground_service_behavior(env, FOREGROUND_SERVICE_IMMEDIATE)?;
@@ -90,9 +102,35 @@ pub fn build<'local>(
     builder.build(env)
 }
 
+/// The one of the trial.
+pub fn of_trial<'local>(
+    env: &mut Env<'local>,
+    context: &Context,
+    phase: Phase,
+) -> Result<Notification<'local>> {
+    let open = env.new_string(OPEN)?;
+    let open = intent::<SpikeActivity>(env, context)?.set_action(env, &open)?;
+    let content = Content {
+        channel: (CHANNEL, "Audio"),
+        title: "Audio is on",
+        text: match phase {
+            Phase::Interrupted => "Paused while another app uses the audio",
+            _ => "The microphone is in use",
+        },
+        open,
+        buttons: &[("Stop", END)],
+    };
+    build(env, context, &content)
+}
+
 pub fn update(env: &mut Env, context: &Context, phase: Phase) -> Result<()> {
-    let notification = build(env, context, phase)?;
-    manager(env, context)?.notify(env, ID, &notification)
+    let notification = of_trial(env, context, phase)?;
+    show(env, context, ID, &notification)
+}
+
+/// Puts it in place of the one with the same number.
+pub fn show(env: &mut Env, context: &Context, id: jint, notification: &Notification) -> Result<()> {
+    manager(env, context)?.notify(env, id, notification)
 }
 
 fn icon(env: &mut Env, context: &Context) -> Result<jint> {
