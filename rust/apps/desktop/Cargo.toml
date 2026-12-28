@@ -18,6 +18,7 @@ aulora-client-chat = { path = "../../crates/client-chat" }
 aulora-conversation = { path = "../../crates/conversation" }
 aulora-desktop-notes = { path = "../../crates/desktop-notes" }
 aulora-feature = { path = "../../crates/feature" }
+aulora-player = { path = "../../crates/player" }
 aulora-preferences = { path = "../../crates/preferences" }
 aulora-prose = { path = "../../crates/prose" }
 aulora-storage = { path = "../../crates/storage" }
@@ -28,10 +29,9 @@ aulora-workspace = { path = "../../crates/workspace" }
 async-channel = "2"
 # Days and times where the reader is.
 jiff = "0.2.46"
-# Small pictures of what someone sends, and those in messages. GPUI has it already.
-image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 aulora-client-emoji = { path = "../../crates/client-emoji" }
 aulora-client-files = { path = "../../crates/client-files" }
+aulora-local-files = { path = "../../crates/local-files" }
 zeroize = "1"
 
 # The tray is a StatusNotifierItem on the session bus.
@@ -50,5 +50,7 @@ tray-icon = { version = "0.27", default-features = false }
 
 [dev-dependencies]
 aulora-account = { path = "../../crates/account", features = ["fixtures"] }
+aulora-player = { path = "../../crates/player", features = ["fixtures"] }
 gpui = { workspace = true, features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
