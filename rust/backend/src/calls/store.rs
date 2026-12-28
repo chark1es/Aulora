@@ -182,6 +182,17 @@ pub(super) async fn live_in(db: &mut PgConnection, channel: &Id) -> Result<Optio
     id.map(stored_id).transpose()
 }
 
+/// Who sits in the live call of a channel. A guest's ID is that of no account.
+pub(crate) async fn seated_in(db: &mut PgConnection, channel: &Id) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT s.user_id FROM call_seats s JOIN calls c ON c.id = s.call_id
+         WHERE c.channel_id = $1 AND c.status <> 'ended'",
+    )
+    .bind(channel.as_str())
+    .fetch_all(db)
+    .await?)
+}
+
 /// Finds a call for a member who may be in it as far as their permissions go. One
 /// that they can't see doesn't exist. Take it before any other lock.
 pub(super) async fn reach(ctx: &mut Ctx, id: &Id) -> Result<(Row, Member)> {

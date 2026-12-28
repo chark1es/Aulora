@@ -8,8 +8,8 @@ use aulora_api::{
     Code, Id,
     access::{
         ArchiveChannel, BanUser, Kick, LeaveChannel, Override, Permission, Permissions,
-        RemoveChannelMember, Scope, SetOverrides, SetRolePermissions, Target, TimeOut,
-        UpdateSettings,
+        RemoveChannelMember, Scope, SetOverrides, SetPrivate, SetRolePermissions, Staying, Target,
+        TimeOut, UpdateSettings,
     },
     calls::*,
     identity::RevokeSession,
@@ -260,6 +260,40 @@ async fn whoever_loses_the_channel_is_out_at_once() {
     is_out(&world, &boss, &call, seat, &token).await;
     world.jobs().await;
     assert!(world.livekit.rooms().is_empty());
+    world.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_goes_on_when_its_channel_becomes_private_or_public() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let (boss, sam) = (world.person("boss").await, world.person("sam").await);
+    // Nobody has to join a public channel for its call.
+    let (call, _, _) = world.arrive(&boss, "voice").await;
+    world.arrive(&sam, "voice").await;
+    let staying = Staying {
+        channel: id("voice"),
+    };
+    let staying = world.ask(&boss, &staying).await.unwrap();
+    assert_eq!(staying, [id("boss"), id("sam")]);
+    let private = |private: bool| SetPrivate {
+        channel: id("voice"),
+        private,
+        members: vec![],
+    };
+    world.run(&boss, &private(true)).await.unwrap();
+    assert_eq!(users(&world.see(&boss, &call).await), ["boss", "sam"]);
+    assert_eq!(world.see(&sam, &call).await.status, CallStatus::Active);
+    // For everybody else it is gone.
+    let theo = world.person("theo").await;
+    let start = world.run(&theo, &voice(&theo, "voice")).await;
+    assert_eq!(code(start), Code::NotFound);
+
+    world.run(&boss, &private(false)).await.unwrap();
+    assert_eq!(users(&world.see(&theo, &call).await), ["boss", "sam"]);
+    world.jobs().await;
+    assert_eq!(world.livekit.people().len(), 2);
     world.close().await;
 }
 

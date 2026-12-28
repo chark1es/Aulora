@@ -141,6 +141,7 @@ pub fn module() -> Module {
         .query::<api::Directs>()
         .query::<api::GetOverrides>()
         .query::<api::ChannelMembers>()
+        .query::<api::Staying>()
         .query::<api::Readers>()
         .query::<api::Members>()
         .query::<api::MembersById>()

@@ -320,7 +320,7 @@ async fn require_tells_hidden_from_forbidden() {
         members: vec![id("theo")],
     };
     run(&server, "owner", &without).await.unwrap();
-    sqlx::query("DELETE FROM channel_members WHERE user_id = 'owner'")
+    sqlx::query("DELETE FROM channel_members WHERE user_id IN ('owner', 'mira')")
         .execute(server.state.pool())
         .await
         .unwrap();

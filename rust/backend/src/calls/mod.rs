@@ -18,7 +18,7 @@ pub(crate) use address::{
     Address as MediaAddress, judge as judge_address, missing as missing_address, why_none,
 };
 pub(crate) use meet::*;
-pub(crate) use store::{codec_names, codecs};
+pub(crate) use store::{codec_names, codecs, seated_in};
 pub use unheard::{Silencer, Unheard, without_speak};
 pub(crate) use watch::WatchEntry;
 pub use watch::{Admission, CallInfo, CallMoment, CallWatch};

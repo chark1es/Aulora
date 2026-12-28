@@ -335,7 +335,12 @@ async fn nothing_works_without_the_right_for_it() {
         assert_eq!(send(&mira, name, args).await, Code::NotFound, "{name}");
         assert_eq!(send(&stranger, name, args).await, Code::NotFound, "{name}");
     }
-    for name in ["access.channel", "access.channel_members", "access.readers"] {
+    for name in [
+        "access.channel",
+        "access.channel_members",
+        "access.readers",
+        "access.staying",
+    ] {
         let args = json!({"channel": hidden, "before": null});
         let args = if name == "access.channel_members" {
             args
@@ -1309,7 +1314,7 @@ async fn a_private_channel_belongs_to_its_people() {
     let kick = Kick { user: id("boss") };
     run(&server, "owner", kick).await.unwrap();
     assert_eq!(readers().await, ids(&["mod"]));
-    // Public again: the list is gone and everyone reads.
+    // Public again: everyone reads, and whoever was in it is still in it.
     let public = SetPrivate {
         channel: channel.clone(),
         private: false,
@@ -1319,7 +1324,7 @@ async fn a_private_channel_belongs_to_its_people() {
     assert_eq!(readers().await, ids(&["mira", "mod", "owner", "theo"]));
     assert_eq!(
         count(&server, "SELECT count(*) FROM channel_members").await,
-        0
+        1
     );
     let join = JoinChannel {
         channel: channel.clone(),
@@ -1330,10 +1335,9 @@ async fn a_private_channel_belongs_to_its_people() {
         channel,
         before: None,
     };
-    assert_eq!(
-        ask(&server, "theo", page).await.unwrap().items,
-        ids(&["mira"])
-    );
+    let mut inside = ask(&server, "theo", page).await.unwrap().items;
+    inside.sort();
+    assert_eq!(inside, ids(&["mira", "mod"]));
     server.close().await;
 }
 
@@ -1356,6 +1360,60 @@ async fn whoever_makes_a_channel_is_in_it() {
         let inside = ask(&server, "mod", page).await.unwrap().items;
         assert_eq!(inside, ids(&["mod"]));
     }
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_that_becomes_private_keeps_its_people_and_nobody_else() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let channel = run(&server, "mod", text("general")).await.unwrap();
+    for user in ["mira", "theo"] {
+        let join = JoinChannel {
+            channel: channel.clone(),
+        };
+        run(&server, user, join).await.unwrap();
+    }
+    // Theo joined, and can't see it any more. Being in it would be enough once it is private.
+    let block = BlockUsers {
+        channel: channel.clone(),
+        users: ids(&["theo"]),
+    };
+    run(&server, "mod", block).await.unwrap();
+    let staying = || Staying {
+        channel: channel.clone(),
+    };
+    // It says before who will be in it. The owner sees the channel, and hasn't joined it.
+    let before = ask(&server, "mod", staying()).await.unwrap();
+    assert_eq!(before, ids(&["mira", "mod"]));
+    assert_eq!(code(ask(&server, "mira", staying()).await), Code::Denied);
+    let private = |private: bool, members: &[&str]| SetPrivate {
+        channel: channel.clone(),
+        private,
+        members: ids(members),
+    };
+    let inside = async || {
+        let page = ChannelMembers {
+            channel: channel.clone(),
+            before: None,
+        };
+        let mut inside = ask(&server, "mod", page).await.unwrap().items;
+        inside.sort();
+        inside
+    };
+    run(&server, "mod", private(true, &[])).await.unwrap();
+    assert_eq!(inside().await, before);
+    for user in ["theo", "owner"] {
+        let channel = channel.clone();
+        let seen = ask(&server, user, GetChannel { channel }).await;
+        assert_eq!(code(seen), Code::NotFound, "{user}");
+    }
+    // More people can come in with the same command, and nobody falls out.
+    run(&server, "mod", private(true, &["boss"])).await.unwrap();
+    assert_eq!(inside().await, ids(&["boss", "mira", "mod"]));
+    run(&server, "mod", private(false, &[])).await.unwrap();
+    assert_eq!(inside().await, ids(&["boss", "mira", "mod"]));
     server.close().await;
 }
 
