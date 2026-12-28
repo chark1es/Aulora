@@ -6,6 +6,7 @@
 mod api;
 mod faults;
 mod revisions;
+mod sharing;
 mod state;
 mod upload;
 mod world;

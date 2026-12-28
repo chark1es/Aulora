@@ -5,6 +5,7 @@ mod beside;
 mod call;
 mod capture;
 mod cleanup;
+mod connect;
 mod copy;
 mod deliver;
 mod drain;
@@ -24,6 +25,7 @@ mod worker;
 
 #[cfg(feature = "synthetic")]
 pub use cleanup::SyntheticDrive;
+pub use connect::{Affected, Repicked};
 pub use link::Pick;
 pub use notice::{Delivery, Inbox, Notice, Unreached};
 pub use planted::Planted;

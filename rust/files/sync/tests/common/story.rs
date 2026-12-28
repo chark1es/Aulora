@@ -1,6 +1,7 @@
 //! What step 4 made of a story, as its cases ask for it.
 
 use super::{World, pdf};
+use aulora_files::{Choice, Resolve};
 use aulora_sync::Capture;
 
 impl World {
@@ -61,6 +62,43 @@ impl World {
         .fetch_optional(&self.base.pool)
         .await
         .unwrap()
+    }
+
+    /// A person resolves the newest open conflict. Gives the resolution.
+    pub async fn resolve(&self, choice: Choice) -> i64 {
+        let merged = matches!(choice, Choice::Merged).then(|| pdf("synthetic-merged"));
+        let files = &self.base.files;
+        let open = files.conflicts(&self.mira, &self.file).await.unwrap();
+        let conflict = open.last().expect("an open conflict");
+        let command = Resolve {
+            file: self.file.clone(),
+            save: format!("resolve-{}", conflict.id),
+            epoch: self.mira.epoch,
+            conflict: conflict.id,
+            head: files.head(&self.mira, &self.file).await.unwrap().id,
+            tip: conflict.tip,
+            choice,
+        };
+        let done = files.resolve(&self.mira, command, merged.as_deref()).await;
+        done.unwrap().revision
+    }
+
+    /// The conflicted copy as a world of its own: its link, its file.
+    pub async fn copy(&self) -> World {
+        let copy = self.status().await.copy.expect("a copy");
+        self.beside(copy.link.expect("a linked copy"), copy.drive_file)
+    }
+
+    /// The gap of this kind that a person has to decide about.
+    pub async fn gap(&self, starts: &str) -> i64 {
+        let status = self.status().await;
+        let found = status
+            .gaps
+            .iter()
+            .find(|g| !g.reviewed && format!("{} {}", g.reason, g.detail).starts_with(starts));
+        found
+            .unwrap_or_else(|| panic!("no {starts}: {status:?}"))
+            .id
     }
 
     /// The revision's exact bytes are in the log, beside the head, after

@@ -1,12 +1,13 @@
 //! The read side of Drive: metadata, content, revisions and Changes.
 
 use super::{
-    Effect, Failure, Fake, Kind, Side,
-    state::{Entry, File, Grant, Rev, State},
+    Effect, Failure, Fake, Kind, Sender, Side,
+    state::{self, Entry, File, Rev, State},
 };
 use aulora_sync::{
-    Call, Change, ChangePage, ChangesQuery, Chunk, Drive, DriveError, Head, Metadata, Reply,
-    RevisionMeta, RevisionPage, SessionUri, UploadReply,
+    Account, Call, Change, ChangePage, ChangesQuery, Chunk, Drive, DriveError, Grant, Head,
+    Metadata, NewFile, Permission, PermissionPage, Reply, RevisionMeta, RevisionPage, SessionUri,
+    UploadReply,
 };
 
 impl Fake {
@@ -97,6 +98,7 @@ impl Fake {
             trashed: found.trashed,
             can_modify: found.can_modify,
             google_native: found.google,
+            can_share: found.can_share,
         };
         self.leave(Kind::Metadata, effect, reply)
     }
@@ -166,7 +168,7 @@ impl Fake {
         drop(state);
         match order {
             1 => entries.reverse(),
-            2 => entries.sort_by_key(|r| super::state::md5_hex(r.id.as_bytes())),
+            2 => entries.sort_by_key(|r| state::md5_hex(r.id.as_bytes())),
             _ => {}
         }
         let from: usize = page.map_or(0, |p| p.parse().unwrap());
@@ -239,7 +241,7 @@ impl Fake {
 }
 
 /// One page of a log's entries, with the token that continues it.
-fn page_of(state: &State, grant: &Grant, log: &str, entries: &[&Entry], after: u64) -> Page {
+fn page_of(state: &State, grant: &state::Grant, log: &str, entries: &[&Entry], after: u64) -> Page {
     let size = state.page_size.max(1);
     let changes: Vec<Change> = entries
         .iter()
@@ -266,6 +268,51 @@ type Page = (Vec<Change>, Option<String>, Option<String>);
 impl Drive for Fake {
     fn chunk_multiple(&self) -> u64 {
         self.state().chunk_multiple
+    }
+
+    async fn about(&self, call: &Call) -> Reply<Account> {
+        self.about_now(call)
+    }
+
+    async fn generate_id(&self, call: &Call) -> Reply<String> {
+        self.id_now(call)
+    }
+
+    async fn start_create(
+        &self,
+        call: &Call,
+        file: &NewFile<'_>,
+        length: u64,
+    ) -> Reply<SessionUri> {
+        self.create_now(call, file, length)
+    }
+
+    async fn rename(&self, call: &Call, file: &str, all_drives: bool, name: &str) -> Reply<()> {
+        self.rename_now(call, file, all_drives, name)
+    }
+
+    async fn list_permissions(
+        &self,
+        call: &Call,
+        file: &str,
+        all_drives: bool,
+        page: Option<&str>,
+    ) -> Reply<PermissionPage> {
+        self.permissions_now(call, file, all_drives, page)
+    }
+
+    async fn grant(
+        &self,
+        call: &Call,
+        file: &str,
+        all_drives: bool,
+        grant: &Grant<'_>,
+    ) -> Reply<Permission> {
+        self.give_now(call, file, all_drives, grant)
+    }
+
+    async fn revoke(&self, call: &Call, file: &str, all: bool, permission: &str) -> Reply<()> {
+        self.take_now(call, file, all, permission)
     }
 
     async fn metadata(&self, call: &Call, file: &str, all_drives: bool) -> Reply<Metadata> {
@@ -345,6 +392,14 @@ impl Drive for Fake {
     ) -> Reply<UploadReply> {
         // The request leaves now, whatever the fake's own bookkeeping takes.
         let start = self.clock.now();
+        if self
+            .state()
+            .sessions
+            .get(&uri.0)
+            .is_some_and(|s| s.creates.is_some())
+        {
+            return self.chunk_now(call, session, uri, &chunk, Sender::default());
+        }
         let sender = self.audit(session, true).await;
         let last = chunk.offset + chunk.bytes.len() as u64 == chunk.total;
         if last {

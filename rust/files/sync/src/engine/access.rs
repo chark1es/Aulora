@@ -16,6 +16,28 @@ use sqlx::PgConnection;
 /// The stop reason that approval clears.
 pub(crate) const AUDIENCE: &str = "the file's audience changed: review it";
 
+pub(crate) const DISCONNECTED: &str = "the grant was disconnected";
+/// Consent alone brings back no file: each has to be picked again.
+pub(crate) const PICK_AGAIN: &str = "pick this file again in Drive to go on";
+const NOT_EDITOR: &str = "the grant holder can no longer edit the file";
+const TRASHED: &str = "the Drive file is in the trash";
+const MOVED: &str = "the Drive file moved";
+const READ_ONLY: &str = "Drive does not allow changes";
+const GONE: &str = "the Drive file is gone or no longer shared";
+const LOST: &str = "access to the Drive file was lost";
+/// What a person can put right in Drive or in Aulora, and then ask to go on.
+pub(crate) const RESUMABLE: [&str; 9] = [
+    NOT_EDITOR,
+    TRASHED,
+    MOVED,
+    READ_ONLY,
+    GONE,
+    LOST,
+    "access was lost",
+    "the grant holder lost access to the file",
+    "the grant holder can no longer read the file",
+];
+
 /// Who reads and edits the Aulora file, as JSON: two audiences never encode
 /// alike, whatever a member is called.
 pub(crate) async fn audience(db: &mut PgConnection, file: &str) -> Result<String, Error> {
@@ -50,10 +72,13 @@ pub(crate) async fn unusable(
     link: &Link,
 ) -> Result<Option<&'static str>, Error> {
     if link.grant_revoked {
-        return Ok(Some("the grant was disconnected"));
+        return Ok(Some(DISCONNECTED));
+    }
+    if store::has_halt(db, &link.id, PICK_AGAIN).await? {
+        return Ok(Some(PICK_AGAIN));
     }
     if !can_export(db, &link.file, &link.holder).await? {
-        return Ok(Some("the grant holder can no longer edit the file"));
+        return Ok(Some(NOT_EDITOR));
     }
     Ok(None)
 }
@@ -92,10 +117,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             })
             .await;
         Ok(match found {
-            Ok(file) if file.trashed => Some("the Drive file is in the trash"),
-            Ok(file) if file.drive_id != link.drive_id => Some("the Drive file moved"),
+            Ok(file) if file.trashed => Some(TRASHED),
+            Ok(file) if file.drive_id != link.drive_id => Some(MOVED),
             Ok(file) if file.google_native => Some("the Drive file is a Google document"),
-            Ok(file) if writing && !file.can_modify => Some("Drive does not allow changes"),
+            Ok(file) if writing && !file.can_modify => Some(READ_ONLY),
             Ok(_) => None,
             Err(Error::Drive(error)) => Some(lost(error).ok_or(error)?),
             Err(error) => return Err(error),
@@ -113,8 +138,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
 /// The replies that mean the link cannot go on at all.
 pub(crate) fn lost(error: DriveError) -> Option<&'static str> {
     match error {
-        DriveError::NotFound => Some("the Drive file is gone or no longer shared"),
-        DriveError::Denied => Some("access to the Drive file was lost"),
+        DriveError::NotFound => Some(GONE),
+        DriveError::Denied => Some(LOST),
         _ => None,
     }
 }

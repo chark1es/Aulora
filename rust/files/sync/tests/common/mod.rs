@@ -259,6 +259,25 @@ impl World {
         }
     }
 
+    /// Another link of the same history, as its world.
+    pub fn beside(&self, link: String, drive_file: String) -> World {
+        World {
+            base: self.base.clone(),
+            fake: self.fake.clone(),
+            clock: self.clock.clone(),
+            engine: self.base.engine_now(self),
+            mira: self.mira.clone(),
+            shared: false,
+            shape: self.shape,
+            drive_file,
+            file: self.file.clone(),
+            link,
+            grant: self.grant.clone(),
+            saves: AtomicU64::new(1 << 32),
+            starts: self.starts.clone(),
+        }
+    }
+
     /// One chunk holds the whole of a synthetic file.
     pub async fn single(shared: bool) -> Self {
         let shape = Shape {

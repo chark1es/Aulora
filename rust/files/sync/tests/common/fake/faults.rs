@@ -23,6 +23,17 @@ pub enum Kind {
     Pin,
     /// `revisions.get?alt=media`.
     Media,
+    About,
+    GenerateId,
+    StartCreate,
+    /// Bytes of a create.
+    Create,
+    Rename,
+    Permissions,
+    /// `permissions.create`.
+    Give,
+    /// `permissions.delete`.
+    Take,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

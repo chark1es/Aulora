@@ -5,6 +5,7 @@
 
 use super::{
     Engine,
+    access::unusable,
     call::{point, request},
     worker::{Claim, Outcome},
 };
@@ -56,7 +57,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let (mut db, link) = self.fenced(claim).await?;
         store::put_off_copy(&mut db, &link.id, self.now() + LOOK_MS).await?;
         self.commit(db, "look at the copy's access").await?;
-        if link.copy_of.is_none() || link.grant_revoked {
+        let mut db = self.pool.acquire().await?;
+        let refused = unusable(&mut db, &link).await?;
+        drop(db);
+        if link.copy_of.is_none() || refused.is_some() {
             return Ok(Outcome::Done);
         }
         self.settle_access(claim).await?;

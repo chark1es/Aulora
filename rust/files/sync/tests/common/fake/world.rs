@@ -4,6 +4,17 @@ use super::{
     Fake,
     state::{Entry, File, Grant, Rev, Write, Writer},
 };
+use aulora_sync::{Account, Grantee, Role};
+
+/// `grant-mira`, and `grant-mira-2` after she connects again, are Mira's.
+pub(super) fn account_of(grant: &str) -> Account {
+    let name = grant.trim_start_matches("grant-");
+    let name = name.split('-').next().unwrap_or(name);
+    Account {
+        id: format!("account-{name}"),
+        address: format!("{name}@example.test"),
+    }
+}
 
 /// Milliseconds since 1970 as Drive writes them, from 2026 on. Good to 2099,
 /// where every fourth year is a leap year.
@@ -50,23 +61,35 @@ impl Fake {
             version: 10,
             trashed: false,
             can_modify: true,
+            can_share: true,
             google: false,
+            permissions: Vec::new(),
+            made_by: None,
             past: Vec::new(),
             stale_left: 0,
             stale_at: 0,
         };
         self.state().files.insert(id.into(), file);
         self.share(grant, id);
+        // On a shared drive the holder is a member like the others.
+        let role = match drive {
+            Some(_) => Role::Organizer,
+            None => Role::Owner,
+        };
+        let holder = account_of(grant).address;
+        self.allow(id, Grantee::User(holder), role);
         self.write(id, bytes, Writer::Other("owner".into()));
     }
 
     /// `drive.file`: a grant reaches only files picked or created with it.
     pub fn share(&self, grant: &str, file: &str) {
+        let account = account_of(grant);
         let mut state = self.state();
         let grant = state.grants.entry(grant.into()).or_insert_with(|| Grant {
             files: Default::default(),
             lost: Default::default(),
             revoked: false,
+            account,
         });
         grant.files.insert(file.into());
         grant.lost.remove(file);
@@ -75,6 +98,11 @@ impl Fake {
     /// Another user's content write. Returns the new revision's ID.
     pub fn edit(&self, file: &str, bytes: &[u8]) -> String {
         self.write(file, bytes, Writer::Other("writer-b".into()))
+    }
+
+    /// The same by somebody whose account Drive names.
+    pub fn edit_by(&self, file: &str, bytes: &[u8], account: &str) -> String {
+        self.write(file, bytes, Writer::Other(account.into()))
     }
 
     pub(super) fn write(&self, file: &str, bytes: &[u8], writer: Writer) -> String {

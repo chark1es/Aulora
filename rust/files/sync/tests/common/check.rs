@@ -404,6 +404,11 @@ async fn proofs_and_echoes(world: &World, records: &Records) -> Check {
 async fn went_on_or_said_why(world: &World, records: &Records) -> Check {
     let violations = world.fake.violations();
     ensure!(violations.is_empty(), "forbidden calls: {violations:?}");
+    let exposed = world.fake.state().exposed.clone();
+    ensure!(
+        exposed.is_empty(),
+        "a copy was seen by who may not see the original: {exposed:?}"
+    );
     let over = world
         .count(
             "SELECT count(*) FROM drive_jobs WHERE link_id=$1

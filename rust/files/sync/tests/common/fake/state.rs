@@ -1,5 +1,5 @@
 use super::faults::Fault;
-use aulora_sync::{CompletedFile, Head};
+use aulora_sync::{Account, CompletedFile, Head, Permission};
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -63,7 +63,12 @@ pub struct File {
     pub version: i64,
     pub trashed: bool,
     pub can_modify: bool,
+    pub can_share: bool,
     pub google: bool,
+    /// Who may see it, inherited or not. The writer of a create is its owner.
+    pub permissions: Vec<Permission>,
+    /// The file the app made it as, not a person in Drive.
+    pub made_by: Option<String>,
     /// The head after each change, for replica lag.
     pub past: Vec<(String, i64)>,
     /// How many more head reads a lagging replica answers, and from which of
@@ -117,6 +122,8 @@ impl File {
 pub struct Session {
     pub uri: String,
     pub file: String,
+    /// For a create: the name. The file is there once every byte is.
+    pub creates: Option<String>,
     pub grant: String,
     pub total: u64,
     pub data: Vec<u8>,
@@ -169,6 +176,8 @@ pub struct Grant {
     /// happens to them since (fact R).
     pub lost: BTreeSet<String>,
     pub revoked: bool,
+    /// Whose it is. Every grant of one person has the same.
+    pub account: Account,
 }
 
 /// A payload that will arrive after its sender gave up.
@@ -254,6 +263,15 @@ pub struct State {
     pub wrong: BTreeSet<(String, String)>,
     /// What the synthetic cleanup took away.
     pub deleted: Vec<String>,
+    /// Generated and not used yet.
+    pub free_ids: BTreeSet<String>,
+    /// Addresses that Drive will share nothing with.
+    pub unshareable: BTreeSet<String>,
+    /// Every moment somebody could see a copy who could not see its original:
+    /// `(copy, address or domain)`.
+    pub exposed: BTreeSet<(String, String)>,
+    /// The original of each file the app made.
+    pub originals: BTreeMap<String, String>,
 }
 
 impl State {
@@ -332,6 +350,10 @@ impl Default for State {
             pin_limit: 200,
             wrong: BTreeSet::new(),
             deleted: Vec::new(),
+            free_ids: BTreeSet::new(),
+            unshareable: BTreeSet::new(),
+            exposed: BTreeSet::new(),
+            originals: BTreeMap::new(),
         }
     }
 }
