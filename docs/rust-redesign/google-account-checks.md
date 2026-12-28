@@ -83,7 +83,7 @@ over some days:
 
 | What | Demanded by |
 | --- | --- |
-| Ten saves by B during ten uploads by A, on each kind of drive. Aulora has to find and keep all ten by itself | Checkpoint C, 10 of 10 |
+| Ten saves by B during ten uploads by A, on each kind of drive. Aulora has to find and keep all ten by itself. This, the next two and the 1,000 files are [one command](../../rust/files/sync/google/README.md#with-real-accounts) | Checkpoint C, 10 of 10 |
 | The file in Drive stays as it is until the last part of an upload, and how long the last check and the upload lie apart, by size | D16 |
 | The eight kinds of failures, one at a time | Checkpoint C, 8 of 8 |
 | No new pins from reading alone. At 200 pins, what Google answers | D17 |
