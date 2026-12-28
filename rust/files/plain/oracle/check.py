@@ -11,29 +11,35 @@ import sys
 import zlib
 
 
+def require(condition, message):
+    """An `assert` would be left out of an optimised run, and pass everything."""
+    if not condition:
+        raise ValueError(message)
+
+
 def png(data):
     """An 8-bit RGB picture as rows of pixels, from the specification."""
-    assert data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG"
+    require(data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG")
     at, packed, header = 8, b"", None
     while at < len(data):
         (length,) = struct.unpack(">I", data[at : at + 4])
         kind, body = data[at + 4 : at + 8], data[at + 8 : at + 8 + length]
         (told,) = struct.unpack(">I", data[at + 8 + length : at + 12 + length])
-        assert zlib.crc32(kind + body) == told, "a chunk's checksum is wrong"
+        require(zlib.crc32(kind + body) == told, "a chunk's checksum is wrong")
         if kind == b"IHDR":
             header = struct.unpack(">IIBBBBB", body)
         if kind == b"IDAT":
             packed += body
         at += 12 + length
     width, height, depth, colour, _, _, interlaced = header
-    assert (depth, colour, interlaced) == (8, 2, 0), f"not plain RGB: {header}"
+    require((depth, colour, interlaced) == (8, 2, 0), f"not plain RGB: {header}")
     raw, stride, rows = zlib.decompress(packed), width * 3, []
     before = bytes(stride)
     for y in range(height):
         start = y * (stride + 1)
         before = unfilter(raw[start], raw[start + 1 : start + 1 + stride], before)
         rows.append([before[x : x + 3] for x in range(0, stride, 3)])
-    assert len(raw) == height * (stride + 1), "too much picture data"
+    require(len(raw) == height * (stride + 1), "too much picture data")
     return rows
 
 
@@ -62,7 +68,7 @@ def picture(before, after, said):
     wanted = png(before)
     for edit in said:
         wanted = edited(wanted, edit)
-    assert png(after) == wanted, "the pixels aren't those asked for"
+    require(png(after) == wanted, "the pixels aren't those asked for")
 
 
 def table(before, after, said):
@@ -70,13 +76,11 @@ def table(before, after, said):
     wanted, found = read(before), read(after)
     # A blank line is a row of one empty field to the editor and none to Python.
     row, column = said["row"], said["column"]
-    assert wanted[row][column] == said["seen"], "the field held something else"
+    require(wanted[row][column] == said["seen"], "the field held something else")
     wanted[row][column] = said["value"].replace("\n", "\r\n")
-    assert found == wanted, "another table than was asked for"
-    start = next(i for i, (a, b) in enumerate(zip(before, after)) if a != b)
-    assert before[:3] == after[:3] == b"\xef\xbb\xbf", "the byte-order mark went"
-    lines = before.count(b"\n"), after.count(b"\n") - 1
-    assert start and after.count(b"\r\n") == after.count(b"\n"), f"endings: {lines}"
+    require(found == wanted, "another table than was asked for")
+    require(before[:3] == after[:3] == b"\xef\xbb\xbf", "the byte-order mark went")
+    require(after.count(b"\r\n") == after.count(b"\n"), "a line ending is of another kind")
 
 
 def main(root):

@@ -977,6 +977,15 @@ rotation. Errors carry no keys, plaintext or signed URLs, and nothing is logged.
 - **Workspace.** Merge the lockfile, extend `rust/licenses/inventory.toml` (the
   LibreOffice test image included), and fold this workspace's CI into the Rust
   workflow.
+- **License inventory, left open on purpose.** `cargo xtask license-drift` holds
+  `rust/licenses/inventory.toml` to `rust/Cargo.lock` alone, so an entry for a
+  crate that only this workspace uses would fail as stale. Until the lockfiles
+  are one, `cargo deny` checks this workspace's licenses in CI and nothing checks
+  its inventory. `image` brought in the crates to add then: `pxfm` 0.2.4,
+  `zune-core` 0.5.6 and `zune-jpeg` 0.5.19 have no entry at that version. Compare
+  again at the merge, since versions will have moved. The three `fuzz/Cargo.lock`
+  files are for testing only and neither check covers them: decide whether the
+  inventory should.
 - **Load.** Move hashing and encryption to blocking threads. The type check is on
   one already.
 - **Sync.** `0001_sync.sql` follows as its own migration. A `Drive` adapter,
