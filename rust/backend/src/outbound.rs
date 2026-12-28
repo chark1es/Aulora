@@ -97,6 +97,11 @@ impl Outbound {
         Self(Arc::new(System::default()))
     }
 
+    /// Reaches nothing. A restored copy gets this one.
+    pub(crate) fn held() -> Self {
+        Self(Arc::new(Held))
+    }
+
     pub async fn send(&self, request: Request) -> Result<Reply, Unreachable> {
         let (timeout, max) = (request.timeout, request.max_reply);
         match tokio::time::timeout(timeout, self.0.send(request)).await {
@@ -109,6 +114,14 @@ impl Outbound {
 impl fmt::Debug for Outbound {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Outbound")
+    }
+}
+
+struct Held;
+
+impl HttpClient for Held {
+    fn send(&self, _: Request) -> Sending<'_> {
+        Box::pin(async { Err(Unreachable) })
     }
 }
 

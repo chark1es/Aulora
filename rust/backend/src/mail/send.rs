@@ -29,6 +29,7 @@ pub(super) enum Undelivered {
     SignIn,
     Refused,
     Later,
+    Held,
 }
 
 impl Undelivered {
@@ -42,6 +43,7 @@ impl Undelivered {
             Self::SignIn => "The mail relay refused the username or password.",
             Self::Refused => "The mail relay refused the sender or the recipient.",
             Self::Later => "The mail relay can't take mail right now.",
+            Self::Held => "This is a restored copy, so it sends no mail until it goes live.",
         }
     }
 }
@@ -53,6 +55,9 @@ pub(super) async fn deliver(
     letter: &Letter,
     id: &str,
 ) -> Result<(), Undelivered> {
+    if state.held().is_some() {
+        return Err(Undelivered::Held);
+    }
     let host = state.settings().origin.split_once("://");
     let host = host.map_or("localhost", |(_, host)| {
         host.split(':').next().unwrap_or(host)

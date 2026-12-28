@@ -71,5 +71,13 @@ pub fn module() -> Module {
             include_str!("../migrations/0102_session_details.sql"),
         )
         .migration(300, "core", include_str!("../migrations/0300_core.sql"))
+        .migration(
+            1600,
+            "installation",
+            include_str!("../migrations/1600_installation.sql"),
+        )
+        .kept("encryption_keys")
+        .kept("reseal_cursors")
+        .kept("installation")
         .job::<Prune>()
 }
