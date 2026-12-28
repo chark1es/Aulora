@@ -2,7 +2,11 @@
 // everything that can be used, an outline, room for large text and narrow pages, targets that
 // a finger hits, and the keyboard. Each finding says its page. Nothing stops at the first one.
 import { randomUUID } from "node:crypto";
-import { composer, expect, heading, phone, test, view } from "./people.mjs";
+import { nameless, shape, tooWide, walk } from "../pages.mjs";
+import { composer, expect, heading, phone, stage, test, view } from "./people.mjs";
+
+/** The view on screen. */
+const VIEW = "[data-view]:not([inert])";
 
 const PAGES = [
   ["the start page", () => "/chat"],
@@ -17,7 +21,15 @@ const PAGES = [
   ["a note", ({ note }) => `/notes/${note}`],
   ["the history of a note", ({ note }) => `/notes/${note}/history`],
   ["files", () => "/drive"],
-  ...["", "/appearance", "/servers", "/log"].map((group) => [
+  ["a file", ({ file }) => `/drive/${file}`],
+  ["for you", () => "/for-you"],
+  ["a voice channel", ({ voice }) => `/chat/${voice}`],
+  ["meetings", () => "/meetings"],
+  ["a meeting", ({ meeting }) => `/meetings/${meeting}`],
+  ["a call that isn't there", () => "/calls/nothing"],
+  ["the calendar", () => "/calendar"],
+  ["GitHub", () => "/github"],
+  ...["", "/appearance", "/servers", "/log", "/connections", "/notifications", "/sound"].map((group) => [
     `settings${group}`,
     () => `/settings${group}`,
   ]),
@@ -48,7 +60,10 @@ const PAGES = [
 async function furnished(owner, newChannel) {
   const long = "Wettersteinhüttenverwaltungsgemeinschaft";
   const id = randomUUID().slice(0, 8);
-  for (const addon of ["kanban", "notes"]) await owner.run("access.set_addon", { addon, enabled: true });
+  const addons = ["kanban", "notes", "scheduledCalls", "guestCalls", "github", "calendar"];
+  for (const addon of addons) await owner.run("access.set_addon", { addon, enabled: true });
+  // Without LiveKit nobody can join, and the pages are all there.
+  await stage(owner.context, "calls", { on: true });
   const channel = await newChannel("every-page");
   const root = await owner.say(channel, `${long} https://example.test/${"path".repeat(20)}`);
   await owner.say(channel, "A reply", { thread: root.id });
@@ -56,7 +71,25 @@ async function furnished(owner, newChannel) {
   const card = await owner.run("board.create_card", { board, column: "todo", title: long });
   const body = `# ${long}\n\n- [ ] ${long}\n\n\`\`\`\n${"wide ".repeat(40)}\n\`\`\``;
   const note = await owner.run("notes.create", { title: `${long} ${id}`, body });
-  return { channel, root: root.id, board, card, note, user: owner.user };
+  const kind = { kind: "voice", name: `every-room-${id}`, private: false, members: [] };
+  const voice = await owner.run("access.create_channel", kind);
+  const meeting = await owner.run("meetings.create", {
+    title: long,
+    startsAt: Date.now() + 3 * 60 * 60 * 1000,
+    durationMinutes: 45,
+    channel: voice,
+    inviteOnly: true,
+  });
+  const file = randomUUID().replaceAll("-", "");
+  await owner.post("/v2/files/new", {
+    file,
+    once: { save: randomUUID(), epoch: Date.now() },
+    name: `${long} ${id}.docx`,
+    format: "docx",
+    place: { kind: "private" },
+    people: [],
+  });
+  return { channel, root: root.id, board, card, note, voice, meeting, file, user: owner.user };
 }
 
 /** Goes to a page and waits until nothing on it is still coming. */
@@ -64,30 +97,6 @@ async function arrive(page, path) {
   await page.goto(path);
   await expect(heading(page)).not.toBeEmpty();
   await expect(view(page).getByText("Loading…")).toHaveCount(0, { timeout: 20_000 });
-}
-
-/** Runs in the page: what sticks out to the side, and by how much. */
-function tooWide() {
-  const root = document.documentElement;
-  const found = [];
-  if (root.scrollWidth > root.clientWidth + 1) found.push(`the page by ${root.scrollWidth - root.clientWidth}`);
-  const view = document.querySelector("[data-view]:not([inert])");
-  if (view && view.scrollWidth > view.clientWidth + 1) {
-    // Names whatever reaches furthest, unless it scrolls by itself.
-    const edge = view.getBoundingClientRect().right;
-    const scrolls = (one) => {
-      for (let up = one.parentElement; up && up !== view; up = up.parentElement) {
-        if (["auto", "scroll", "hidden", "clip"].includes(getComputedStyle(up).overflowX)) return true;
-      }
-      return false;
-    };
-    const out = [...view.querySelectorAll("*")].filter(
-      (one) => one.getBoundingClientRect().right > edge + 1 && !scrolls(one),
-    );
-    const last = out.at(-1);
-    found.push(`the view by ${view.scrollWidth - view.clientWidth}: <${last?.localName} class="${last?.className}">`);
-  }
-  return found;
 }
 
 test("every page has names, an outline and targets that a finger hits", async ({
@@ -99,35 +108,8 @@ test("every page has names, an outline and targets that a finger hits", async ({
   const page = await owner.open("/chat");
   for (const [name, path] of PAGES) {
     await arrive(page, path(things));
-    // What a screen reader gets. Something to use without a name has nothing behind its role.
-    const tree = await page.locator("body").ariaSnapshot();
-    const nameless = tree
-      .split("\n")
-      .filter((line) =>
-        /^\s*- (button|link|textbox|searchbox|checkbox|radio|combobox|slider|switch|tab|menuitem|img|dialog|region|form)( \[[^\]]*\])*:?\s*$/.test(line),
-      );
-    expect.soft(nameless, `${name}: without a name`).toEqual([]);
-    const found = await page.evaluate(() => {
-      const seen = (one) => one.checkVisibility({ visibilityProperty: true }) && !one.closest("[inert]");
-      const ids = [...document.querySelectorAll("[id]")].map((one) => one.id);
-      const levels = [...document.querySelectorAll("[data-view]:not([inert]) :is(h1, h2, h3, h4)")]
-        .filter((one) => seen(one) && !one.closest("dialog, .document-text, .text"))
-        .map((one) => Number(one.localName[1]));
-      const small = [...document.querySelectorAll("button, [role=button], a[href], summary")]
-        .filter((one) => seen(one) && getComputedStyle(one).display !== "inline")
-        .map((one) => [one, one.getBoundingClientRect()])
-        // The rule of WCAG 2.2 for the level AA.
-        .filter(([one, box]) => box.width > 0 && (box.width < 24 || box.height < 24) && !one.matches(".link, .skip"))
-        .map(([one, box]) => `${one.textContent.trim().slice(0, 30)} ${Math.round(box.width)}×${Math.round(box.height)}`);
-      return {
-        twice: [...new Set(ids.filter((id, at) => ids.indexOf(id) !== at))],
-        h1: levels.filter((level) => level === 1).length,
-        jumps: levels.filter((level, at) => level > (levels[at - 1] ?? 0) + 1),
-        small,
-        language: document.documentElement.lang,
-        title: document.title,
-      };
-    });
+    expect.soft(await nameless(page), `${name}: without a name`).toEqual([]);
+    const found = await shape(page, VIEW);
     expect.soft(found.twice, `${name}: the same ID twice`).toEqual([]);
     expect.soft(found.h1, `${name}: one heading of the first level`).toBe(1);
     expect.soft(found.jumps, `${name}: no level of the outline is left out`).toEqual([]);
@@ -146,11 +128,11 @@ test("every page fits a narrow screen, and text of twice the size", async ({ own
     // As wide as WCAG asks for, which is also a page at 400% on a desktop.
     await page.setViewportSize({ width: 320, height: 640 });
     await arrive(page, path(things));
-    expect.soft(await page.evaluate(tooWide), `${name}, 320 pixels wide`).toEqual([]);
+    expect.soft(await tooWide(page, VIEW), `${name}, 320 pixels wide`).toEqual([]);
     await page.setViewportSize(own);
     // What a larger text in the browser's settings does.
     await page.evaluate(() => document.documentElement.style.setProperty("font-size", "200%"));
-    expect.soft(await page.evaluate(tooWide), `${name}, text at 200%`).toEqual([]);
+    expect.soft(await tooWide(page, VIEW), `${name}, text at 200%`).toEqual([]);
   }
 });
 
@@ -160,7 +142,7 @@ test("the keyboard gets through every page, and always sees where it is", async 
   browserName,
 }) => {
   test.skip(phone(), "A phone has no Tab key.");
-  test.setTimeout(240_000);
+  test.setTimeout(600_000);
   const things = await furnished(owner, newChannel);
   const page = await owner.open("/chat");
   // Safari leaves links out unless somebody has it set otherwise.
@@ -172,46 +154,7 @@ test("the keyboard gets through every page, and always sees where it is", async 
   await expect(page.getByRole("link", { name: "Skip to content" })).toBeFocused();
   for (const [name, path] of PAGES) {
     await arrive(page, path(things));
-    await page.evaluate(() => {
-      document.getElementById("view").focus();
-      window.stops = new Set();
-      window.last = undefined;
-    });
-    const problems = [];
-    let reached = false;
-    for (let step = 0; step < 25; step++) {
-      await page.keyboard.press(key);
-      const stop = await page.evaluate(async () => {
-        const one = document.activeElement;
-        if (!one || one === document.body) return { out: true };
-        // A field for a date has several stops of its own.
-        if (window.last === one) return { same: true };
-        if (window.stops.has(one)) return { again: true };
-        window.last = one;
-        // The browser scrolls to it with one of the next frames.
-        for (let frame = 0; frame < 2; frame++) await new Promise((done) => requestAnimationFrame(done));
-        window.stops.add(one);
-        const box = one.getBoundingClientRect();
-        const style = getComputedStyle(one);
-        const about = `<${one.localName}> ${(one.getAttribute("aria-label") ?? one.textContent).trim().slice(0, 40)}`;
-        return {
-          about,
-          inside: !!one.closest("[data-view]"),
-          onScreen: box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth,
-          marked: style.outlineStyle !== "none" || style.boxShadow !== "none",
-        };
-      });
-      // Round once, or out of the page into the browser's own controls.
-      if (stop.out || stop.again) break;
-      if (stop.same) continue;
-      if (!stop.onScreen) problems.push(`${stop.about} isn't on screen`);
-      if (!stop.marked) problems.push(`${stop.about} has no mark`);
-      reached ||= stop.inside;
-    }
-    // Whether something in the view itself can be reached, if there is anything.
-    const usable = await view(page).locator("a[href], button, input, textarea, select").count();
-    if (usable > 0 && !reached) problems.push("Tab never came into the view");
-    expect.soft(problems, name).toEqual([]);
+    expect.soft(await walk(page, VIEW, key), name).toEqual([]);
   }
 });
 

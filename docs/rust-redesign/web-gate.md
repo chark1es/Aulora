@@ -59,7 +59,7 @@ of Playwright 1.64.1, at the size of a desktop, and in Chromium and WebKit at th
 | The same for a page that is open while the server is updated | Proved: `demo` ◦. Before, nothing said so. The page goes on, so that nobody loses work |
 | What is typed stays through that | A draft, and the browser asks before it leaves a form with changes. Proved for drafts |
 | Another open tab after the update | By code: it goes on, and a part that it hasn't loaded yet says that it needs a reload |
-| An update during a call | **Nothing.** The plan says that it waits for the end of the call. The button is there all the time |
+| An update during a call | Proved: `demo-calls`. It waits for the end of the call |
 | Coming from 1.x: its service worker is replaced | By code: the same scope. It kept no files, so none can be stale |
 | Coming from 1.x: servers and the side of one's messages are taken over | Proved: `real/3-workspace`, `real/2-chat` ◦ |
 
@@ -67,19 +67,19 @@ of Playwright 1.64.1, at the size of a desktop, and in Chromium and WebKit at th
 
 | What | State |
 | --- | --- |
-| Everything that can be used has a name, one `h1`, no level left out, no ID twice, a title | Proved on 35 pages: `real/19-every-page` ◦ |
+| Everything that can be used has a name, one `h1`, no level left out, no ID twice, a title | Proved on 46 pages: `real/19-every-page`, and for guests in `harness-guest` ◦ |
 | Targets of 24 pixels and more (WCAG 2.2, 2.5.8) | The same ◦ |
-| The keyboard reaches each page's own content, each stop is on screen and marked | The same ◦, at a desktop's size |
+| The keyboard reaches everything on each page, each stop is on screen and marked | The same ◦, at a desktop's size. Each page is walked from its beginning to its end |
 | Moving channels, cards and folders by keys and by a menu | Proved: `real/15-order`, `real/6-board`. Folders and notes: by a dialog |
 | Dialogs keep the focus and give it back | Proved in many tests, for example `real/2-chat` |
 | New messages are spoken once, and old ones never | Proved: `demo`, `real/2-chat` |
 | A list of 10,000 messages by keys, with position and size | Proved on the component: `trial` |
-| 320 pixels wide, and text at 200%, without scrolling to the side | Proved on the same 35 pages: `real/19-every-page` ◦ |
+| 320 pixels wide, and text at 200%, without scrolling to the side | Proved on the same pages ◦ |
 | Contrast of text, controls and focus in both themes | Proved on the tokens: `crates/tokens`. Role colours are only a dot beside the name |
 | Less motion | Proved: `real/19-every-page` ◦ |
 | High contrast (`forced-colors`) | By code: the style sheet has rules for it |
 | **VoiceOver, NVDA, Orca, TalkBack** | **Nothing.** Owner evidence |
-| Pages of meetings, calendar, GitHub, notifications and pictures | Not in the list of `19-every-page` yet, because they aren't on `main`. Each adds its line when it comes |
+| Pages of the calendar, GitHub and connected accounts with an account behind them | **Nothing.** `19-every-page` sees them as somebody does who has connected none |
 
 ## Input methods
 
@@ -97,10 +97,10 @@ of Playwright 1.64.1, at the size of a desktop, and in Chromium and WebKit at th
 | Messages in one account | 100,000 open in 531 to 953 ms, with 49 MB of Wasm memory | Measured in each run: `harness` |
 | Messages in a list | Only what is near the viewport is drawn | Proved: `trial`, 10,000 |
 | Channels | 300 | Measured and held below 10 s: `real/20-limits` ◦ |
-| Cards on a board | 500, the server's limit | Held below 5 s: `real/8-large` |
+| Cards on a board | 500, the server's limit | Held below 2 s: `real/8-large` |
 | Notes | 2,000, the server's limit | Held below 5 s: `real/8-large` |
 | Members | They come in pages of the server | By code. No test with thousands |
-| Views that stay in the page | 5 | Proved: `kept.rs` |
+| Views that stay in the page | 5, and those with something unsaved | Proved: `kept.rs`, `real/20-limits` ◦ |
 | Many pages one after the other leave nothing behind | 78 views | Proved in Chromium: `real/20-limits` ◦ |
 | The first screen | 550 kB compressed | Held by `budget.mjs` |
 | Opening a channel for the first time | 260 to 698 ms near the server, 832 to 1,284 ms with 80 ms there and back | Measured: `real/17-open` |
@@ -111,24 +111,21 @@ of Playwright 1.64.1, at the size of a desktop, and in Chromium and WebKit at th
 | What | State |
 | --- | --- |
 | Nothing readable is stored, and the key can't be taken out | Proved: `harness` |
-| Signing out leaves nothing, also without a server and in every tab | Proved: `harness`, `real/4-session` |
+| Signing out leaves nothing, also without a server and in every tab | Proved: `harness`, and `real/4-session` ◦ over everything that a page can store. What stays says nothing about anybody: `own.rs` |
 | Another account in the same browser sees and sends nothing of the first | Proved: `real/4-session` |
-| A guest gets no cookie, no stored data and none of the client | Proved: `harness` |
+| A guest gets no cookie, no data that outlives the tab and none of the client | Proved: `harness` |
 | The policy stops code from elsewhere | Proved: `harness`, `trial` |
 
 ## Calls
 
 Members' calls are proved with a made-up engine (`demo-calls`), and the engine by itself with the real LiveKit in
-Chromium, Firefox and Safari (`tests/call`). **Nothing joins the two:** no test has a call between two pages of the
-real client over the real LiveKit. Two real devices, Bluetooth and forced TURN are owner evidence. Guests, meetings,
-devices and moderation come with #300.
+Chromium, Firefox and Safari (`tests/call`). `real/21-call` joins the two: two people in the real client over the real
+LiveKit, in Chromium and Firefox. Two real devices, Bluetooth and forced TURN are owner evidence.
 
 ## Still open
 
 | What | Who |
 | --- | --- |
-| A call between two pages of the client over the real LiveKit | Calls worker |
-| An update during a call | Calls worker, with the shell |
 | Safari itself, the oldest browsers, real phones, screen readers, input methods | Owner |
 | Lines for new pages in `real/19-every-page` | Whoever adds a page |
 | A test with thousands of members | Web worker, later |
