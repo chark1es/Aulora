@@ -67,7 +67,7 @@ struct World {
     next_session: u64,
     /// Makes the service worker differ, as a new release would.
     release: u32,
-    /// Refuses questions and sockets, like a proxy without its server.
+    /// Only the files of the client are there, as with a proxy whose server is away.
     outage: bool,
     script: scripted::Script,
 }
@@ -166,7 +166,14 @@ fn sign_in_first() -> Response {
     )
 }
 
+fn away() -> Response {
+    StatusCode::BAD_GATEWAY.into_response()
+}
+
 async fn discovery(State(shared): App) -> Response {
+    if shared.world().outage {
+        return away();
+    }
     match shared.world().kind {
         Kind::Modern => Json(Discovery::default()).into_response(),
         Kind::Old => StatusCode::NOT_FOUND.into_response(),
@@ -175,6 +182,9 @@ async fn discovery(State(shared): App) -> Response {
 }
 
 async fn legacy(State(shared): App) -> Response {
+    if shared.world().outage {
+        return away();
+    }
     let version = match shared.world().kind {
         Kind::Old => "1.9.1",
         Kind::Modern => "2.0.0",
@@ -188,9 +198,12 @@ async fn legacy(State(shared): App) -> Response {
     .into_response()
 }
 
-async fn config(State(shared): App) -> Json<Config> {
+async fn config(State(shared): App) -> Response {
     // Locked once. Twice in one expression, and the second waits for the first.
     let world = shared.world();
+    if world.outage {
+        return away();
+    }
     Json(Config {
         api_version: aulora_api::API_VERSION,
         version: "2.0.0".into(),
@@ -198,6 +211,7 @@ async fn config(State(shared): App) -> Json<Config> {
         recommended_client_version: None,
         capabilities: world.script.capabilities(),
     })
+    .into_response()
 }
 
 async fn query(
@@ -207,7 +221,7 @@ async fn query(
     Json(args): Json<Value>,
 ) -> Response {
     if shared.world().outage {
-        return StatusCode::BAD_GATEWAY.into_response();
+        return away();
     }
     let cookie = session(&headers).is_some();
     shared
@@ -248,7 +262,7 @@ async fn query(
 
 async fn sync(State(shared): App, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
     if shared.world().outage {
-        return StatusCode::BAD_GATEWAY.into_response();
+        return away();
     }
     if !signed_in(&shared, &headers) {
         return sign_in_first();
