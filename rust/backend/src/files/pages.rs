@@ -5,7 +5,7 @@
 //! two pipes before it gets the file. See [`rust/pdf-pages`](aulora_pdf_pages). The
 //! server believes nothing that comes back, and makes the pictures from bare pixels.
 use super::{
-    MAX_FILE, Seat, Seats,
+    MAX_FILE,
     act::{Act, version},
     busy,
     engines::{self, WorkerHealth},
@@ -16,6 +16,7 @@ use crate::{
     attachments::{link, pdf, serve},
     hub::Wake,
     limit,
+    seats::{Seat, Seats, tap},
 };
 use aulora_api::{
     Code, Failure, Id,
@@ -83,6 +84,10 @@ const TURN: Duration = Duration::from_secs(15);
 /// needs two for each page. A picture that is still in memory doesn't count.
 const BURST: u32 = 240;
 const A_MINUTE: u32 = 600;
+/// How many pictures go out at once, and how many of them to one person: as many as a browser asks
+/// for at once without waiting for itself. Each is in memory until it is written, up to a few MiB.
+const READERS: usize = 32;
+const READERS_EACH: usize = 6;
 /// How long a page or a file that a process failed at isn't tried again, and how many of them are
 /// remembered. A new version is another file here.
 const FAILED_MS: i64 = 2 * 60 * 1000;
@@ -183,6 +188,8 @@ pub(super) struct Desk {
     /// Whoever has something drawn, one place each. All of them have a file in memory at most, so
     /// there is only one more than processes.
     seats: Seats,
+    /// Whoever gets a picture, from before it is in memory until it is written.
+    readers: Seats,
     failed: Mutex<VecDeque<Failed>>,
     /// The operator doesn't want any pages drawn.
     off: bool,
@@ -214,6 +221,7 @@ impl Desk {
                 letters,
                 slots: (0..slots).map(|_| Arc::default()).collect(),
                 seats: Seats::new(slots + 1, 1),
+                readers: Seats::new(READERS, READERS_EACH),
                 failed: Mutex::default(),
                 order: Mutex::new((0..slots).map(|at| (at, None)).collect()),
                 kept: Mutex::default(),
@@ -303,7 +311,7 @@ impl Desk {
         of: &PageSource,
         read: impl FnOnce() -> F,
     ) -> Result<(Seat, OwnedMutexGuard<Slot>, Option<Vec<u8>>)> {
-        let seat = self.seats.take(user).await?;
+        let seat = self.seats.take(user.as_str()).await?;
         let known = |(_, last): &(usize, Option<PageSource>)| last.as_ref() == Some(of);
         let known = hold(&self.order).iter().any(known);
         if known {
@@ -713,6 +721,18 @@ impl Act for api::GetPageText {
     }
 }
 
+/// Gives a picture out. It is let go of with the place, also if somebody has stopped reading and the
+/// connection hasn't noticed yet: only copies of two pieces are on their way.
+fn hand_out(bytes: Bytes, seat: Seat) -> Body {
+    let (tap, body) = tap();
+    tokio::spawn(async move {
+        tap.pour(&bytes).await;
+        drop(bytes);
+        drop(seat);
+    });
+    body
+}
+
 /// One page for a token from [`api::Pages`].
 pub(super) async fn picture(
     Shared(state): Shared<State>,
@@ -732,6 +752,9 @@ pub(super) async fn picture(
         session: ticket.session().clone(),
     };
     let desk = Desk::of(&state).clone();
+    // Before the picture is in memory, or those who wait would keep one each. And before access is
+    // checked, which can end while somebody waits.
+    let seat = desk.readers.take(reader.user.as_str()).await?;
     let ends = desk.ends.load(Relaxed);
     check(&state, &reader, &of).await?;
     let key = (of.clone(), page, width);
@@ -767,12 +790,13 @@ pub(super) async fn picture(
             .slice(range.start as usize..range.end as usize),
         None => picture.bytes,
     };
-    sending.response(Body::from(bytes))
+    sending.response(hand_out(bytes, seat))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::seats::STALLED;
 
     fn size(width: f32, height: f32) -> Size {
         Size { width, height }
@@ -832,6 +856,7 @@ mod tests {
             letters: None,
             slots: (0..slots).map(|_| Arc::default()).collect(),
             seats: Seats::new(slots + 1, 1),
+            readers: Seats::new(READERS, READERS_EACH),
             failed: Mutex::default(),
             order: Mutex::new((0..slots).map(|at| (at, None)).collect()),
             kept: Mutex::default(),
@@ -840,7 +865,7 @@ mod tests {
 
     /// Reads a file as the server does, with a place among the changes.
     async fn read(changes: &Seats, user: &Id) -> Result<Vec<u8>> {
-        changes.take(user).await.map(|_| vec![1])
+        changes.take(user.as_str()).await.map(|_| vec![1])
     }
 
     #[tokio::test]
@@ -851,8 +876,8 @@ mod tests {
             let (desk, changes) = (desk(slots), Seats::new(4, 2));
             // Mira changes two files, and asks for the pages of two others.
             let _changing = (
-                changes.take(&mira).await.unwrap(),
-                changes.take(&mira).await.unwrap(),
+                changes.take(mira.as_str()).await.unwrap(),
+                changes.take(mira.as_str()).await.unwrap(),
             );
             let first = desk.turn(&mira, &a, || read(&changes, &mira));
             let second = desk.turn(&mira, &b, || read(&changes, &mira));
@@ -888,6 +913,44 @@ mod tests {
         let second = desk.turn(&mira, &b, || read(&changes, &mira));
         let second = tokio::time::timeout(Duration::from_secs(5), second).await;
         second.expect("it still waits").unwrap();
+    }
+
+    /// A picture that says how often it is still in memory.
+    struct Held(Arc<Vec<u8>>);
+
+    impl AsRef<[u8]> for Held {
+        fn as_ref(&self) -> &[u8] {
+            &self.0
+        }
+    }
+
+    #[tokio::test]
+    async fn whoever_stops_reading_keeps_no_picture_and_no_place() {
+        let desk = desk(1);
+        let picture = Arc::new(vec![7; 4 << 20]);
+        let mut unread = Vec::new();
+        for _ in 0..READERS_EACH {
+            let seat = desk.readers.take("mira").await.unwrap();
+            let bytes = Bytes::from_owner(Held(picture.clone()));
+            unread.push(hand_out(bytes, seat));
+        }
+        assert_eq!(Arc::strong_count(&picture), 1 + READERS_EACH);
+        let soon = |who| tokio::time::timeout(Duration::from_millis(50), desk.readers.take(who));
+        assert!(soon("mira").await.is_err(), "she has no place left");
+        let theirs = soon("theo").await.expect("it waited for Mira").unwrap();
+        let read = hand_out(Bytes::from_owner(Held(picture.clone())), theirs);
+        let read = axum::body::to_bytes(read, usize::MAX).await.unwrap();
+        assert!(read == *picture);
+        // The connections are still there, and nothing of hers is.
+        let free = async {
+            while Arc::strong_count(&picture) > 1 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let free = tokio::time::timeout(3 * STALLED, free).await;
+        free.expect("the pictures are still in memory");
+        assert!(soon("mira").await.is_ok());
+        assert_eq!(unread.len(), READERS_EACH);
     }
 
     #[test]
