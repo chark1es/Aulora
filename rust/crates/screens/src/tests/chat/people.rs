@@ -245,7 +245,7 @@ fn a_note_survives_the_end_of_the_app() {
     phone.people(Of::Note(id("theo")));
     phone.answer(NOTE, Value::Null);
     phone.put(&paper, 0, "Moves in May");
-    phone.pass(400);
+    phone.is_left();
     let mut phone = phone.again();
     phone.people(Of::Note(id("theo")));
     phone.answer(NOTE, Value::Null);

@@ -74,6 +74,8 @@ struct About {
     mime: String,
     shape: Option<(u32, u32)>,
     small: Option<Vec<u8>>,
+    /// That of the name, if the file is what the library has.
+    ending: Option<String>,
 }
 
 impl From<image::About> for About {
@@ -82,6 +84,7 @@ impl From<image::About> for About {
             mime: about.mime,
             shape: Some(about.shape),
             small: about.small,
+            ending: None,
         }
     }
 }
@@ -118,6 +121,7 @@ fn take_as_it_is(from: &Path, into: &Path) -> Result<About, Lost> {
         mime: kind_of(from),
         shape: None,
         small: None,
+        ending: None,
     })
 }
 
@@ -251,16 +255,25 @@ impl Files {
             turn::wake(self.wake);
             return;
         };
-        let is_picture = kind.to_string() == pick::PICTURE;
+        let kind_name = kind.to_string();
+        let is_seen = [pick::PICTURE, pick::FILM].contains(&kind_name.as_str());
+        // Drive gets the photo itself, and only a message a JPEG of it.
+        let is_original = chores::is_original(number.1);
+        let is_drawn = kind_name == pick::PICTURE && !is_original;
         let (sender, wake) = (self.sender.clone(), self.wake);
         let ready = RcBlock::new(move |url: *mut NSURL, _: *mut NSError| {
             // SAFETY: a valid URL or null, for the whole call. Its file is gone after that.
             let from = unsafe { url.as_ref() }.and_then(|url| url.to_file_path());
             let about = match from {
-                Some(from) if is_picture => image::take_photo(&from, &into)
+                Some(from) if is_drawn => image::take_photo(&from, &into)
                     .map(About::from)
                     .ok_or(Lost::Unreadable),
-                Some(from) => take_as_it_is(&from, &into),
+                Some(from) => take_as_it_is(&from, &into).map(|about| {
+                    // The name of anything else has its ending already.
+                    let ending = from.extension().filter(|_| is_original && is_seen);
+                    let ending = ending.map(|ending| ending.to_string_lossy().into_owned());
+                    About { ending, ..about }
+                }),
                 None => Err(Lost::Unreachable),
             };
             let _ = sender.send(Found::Taken(number, into.clone(), about));
@@ -325,7 +338,12 @@ impl Files {
             let is_picture = mime.starts_with("image/");
             let seen = is_picture.then(|| image::inspect(&from)).flatten();
             let (shape, small) = seen.map_or((None, None), |(shape, small)| (Some(shape), small));
-            let about = About { mime, shape, small };
+            let about = About {
+                mime,
+                shape,
+                small,
+                ending: None,
+            };
             Found::Taken(number, from, Ok(about))
         });
     }
@@ -371,19 +389,27 @@ impl Files {
         let owner = client.owner(number.0).map(str::to_owned);
         let all = owner.zip(random()).ok_or(Lost::Unreadable);
         let mut picks = self.picks.borrow_mut();
-        let (About { mime, shape, small }, (owner, random)) =
-            match about.and_then(|about| Ok((about, all?))) {
-                Ok(all) if picks.contains_key(&number) => all,
-                found => {
-                    let _ = fs::remove_file(path);
-                    // If someone has taken it out, there is nothing to say.
-                    picks.remove(&number)?;
-                    let lost = found.err()?;
-                    return Some(Done::Lost(number.0, number.1, lost));
-                }
-            };
+        let (about, (owner, random)) = match about.and_then(|about| Ok((about, all?))) {
+            Ok(all) if picks.contains_key(&number) => all,
+            found => {
+                let _ = fs::remove_file(path);
+                // If someone has taken it out, there is nothing to say.
+                picks.remove(&number)?;
+                let lost = found.err()?;
+                return Some(Done::Lost(number.0, number.1, lost));
+            }
+        };
+        let About {
+            mime,
+            shape,
+            small,
+            ending,
+        } = about;
         let pick = picks.get_mut(&number)?;
         pick.progress = None;
+        if let Some(ending) = ending {
+            pick.name = format!("{}.{ending}", pick.name);
+        }
         let size = small.as_ref().map(|small| small.len() as u64);
         pick.about = Some((mime, shape, size));
         let source = match small {

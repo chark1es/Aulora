@@ -210,6 +210,11 @@ impl Phone {
         self.settle(out);
     }
 
+    /// Someone goes to another app. Android can end this one from now on, and says nothing.
+    fn is_left(&mut self) {
+        self.call(|client, now| client.shown(false, now));
+    }
+
     fn hear(&mut self, frame: Server) {
         let socket = self.socket;
         self.call(|client, now| client.handle(Event::Received { socket, frame }, now));

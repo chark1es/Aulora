@@ -59,8 +59,8 @@ What happens to a file is decided in [`aulora-screens`](../../crates/screens/REA
   permission, and the app can read only what someone picks. That is copied into the app's private folder, which is
   left out of backups, because Android soon takes the right to read it back.
 - **Photos.** A picture up to 32 MB is read once before it is copied, for its size and for a small one of at most 640
-  pixels that others see first. A HEIC photo becomes a JPEG, because few others can show it. One that this phone can't
-  read goes as it is.
+  pixels that others see first. In a message, a HEIC photo becomes a JPEG, because few others can show it. One that this
+  phone can't read goes as it is. Drive gets every photo as it is, with its name and its kind.
 - **Places.** `Helper` takes the place and the camera out of photos and films once they are copied, so that only the clean
   file is on the phone. If that isn't possible, the file waits above the field with a question, and nothing of it leaves
   before someone has answered.

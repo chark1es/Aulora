@@ -774,8 +774,16 @@ fn lost_access_takes_the_board_and_leaves_the_own_words() {
     assert_eq!(phone.column(0).len(), 2);
 }
 
+/// Android can end the app without a word as soon as they leave it. An iPhone asks for a pause
+/// before that, and waits for the store.
 #[test]
 fn what_someone_wrote_is_there_after_a_restart() {
+    for pauses in [false, true] {
+        writes_and_starts_again(pauses);
+    }
+}
+
+fn writes_and_starts_again(pauses: bool) {
     let mut phone = Phone::at_card();
     // On its way, and the server hasn't answered.
     let text = Text::Card(id("c1"), Spot::Comment);
@@ -786,9 +794,11 @@ fn what_someone_wrote_is_there_after_a_restart() {
     phone.opens(Pane::Write(text.clone()));
     phone.writes_in(&text, "Bring screws", false);
     phone.client.hints();
-    // The system stops the app, which waits for the store.
-    phone.call(Client::pause);
-    assert!(phone.client.hints().contains(&Hint::Rested));
+    phone.is_left();
+    if pauses {
+        phone.call(Client::pause);
+        assert!(phone.client.hints().contains(&Hint::Rested));
+    }
     let place = phone.client.place().unwrap();
     let saved = serde_json::to_string(&place).unwrap();
     assert!(

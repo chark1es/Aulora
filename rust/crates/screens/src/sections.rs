@@ -112,7 +112,8 @@ pub(crate) trait Part {
     /// Something is on its way that would be lost if the app ended now.
     fn is_busy(&self) -> bool;
 
-    /// The system is about to stop the app, so everything has to be written down.
+    /// Nobody sees the app any more, or the system is about to stop it. So everything has to be
+    /// written down now.
     fn pause(&mut self, accounts: &mut Accounts, now: Now) -> Outcome;
 
     /// After that, whether the store hasn't got everything yet.

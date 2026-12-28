@@ -255,6 +255,9 @@ On a phone where a saved file is a file of its own, say so with `saved`. The scr
 "Open", and `Hint::OpenSaved` asks for another app that can show it. Android does this. An iPhone has the system's sheet,
 where someone chooses such an app at once.
 
+**Leaving the app.** `shown(false)` writes down whatever someone has typed, because Android can end the app at any moment
+after that. Files on their way go on.
+
 **Stopping.** `is_busy` says whether something is still on its way. Before the system stops the app, call `pause`, and
 wait for `Hint::Rested`. `go_on` is for when it doesn't stop after all.
 

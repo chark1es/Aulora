@@ -22,7 +22,7 @@ use std::{
 use aulora_account::Bytes;
 use aulora_api::attachments::MAX_THUMBNAIL;
 use aulora_screens::{
-    chores::{self, Done as Helped, Goal, Helper, Loaded, Picture as Portrait, Source},
+    chores::{self, Done as Helped, Goal, Helper, Loaded, Picture as Portrait, Source, Whose},
     drive::Copied,
     files::{Chore, Fetched, File as Shown, Lost, Picked, Read},
     pictures::{What, shrink},
@@ -126,7 +126,7 @@ pub type Picture = (Global<Bitmap<'static>>, usize);
 struct Ready {
     account: u64,
     file: u64,
-    owner: String,
+    whose: Whose,
     about: About,
     source: Source,
     most: Option<u64>,
@@ -352,6 +352,12 @@ impl Files {
     pub fn take(&self, chosen: Chosen) {
         let (account, file) = (chosen.account, chosen.file);
         let desk = self.desk.clone();
+        let Some(helper) = &self.helper else {
+            desk.tell(Done::Lost(account, file, Lost::Unreadable));
+            return;
+        };
+        // They can sign out before the other app is done.
+        let whose = helper.whose(file, chosen.owner.clone());
         let begun =
             thread::Builder::new()
                 .name("pick".into())
@@ -360,7 +366,7 @@ impl Files {
                         let ready = Ready {
                             account,
                             file,
-                            owner: chosen.owner,
+                            whose,
                             about,
                             source,
                             most: chosen.most,
@@ -399,7 +405,7 @@ impl Files {
             return;
         };
         self.picks.borrow_mut().insert(key, ready.about);
-        helper.take(key, ready.owner, ready.source, ready.most, ready.random);
+        helper.take_for(key, ready.whose, ready.source, ready.most, ready.random);
     }
 }
 
@@ -474,7 +480,8 @@ impl Desk {
         })
     }
 
-    /// Opens a file. A picture is read at once, for a small one that others see first.
+    /// Opens a file. A picture for a message is read at once, for a small one that others see
+    /// first. Drive gets what was picked.
     fn prepare(self: &Arc<Self>, chosen: &Chosen) -> std::result::Result<(About, Source), Lost> {
         let opened = match &chosen.from {
             Held::App(from) | Held::Lent { address: from, .. } => self.open(from),
@@ -492,6 +499,9 @@ impl Desk {
             had: 0,
             said: 0,
         };
+        if chores::is_original(chosen.file) {
+            return Ok((about, Source::Stream(Box::new(from))));
+        }
         let Some(drafts) = self
             .drafts
             .as_ref()
