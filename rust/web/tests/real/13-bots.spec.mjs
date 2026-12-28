@@ -147,7 +147,9 @@ test("a bot that stands still since the move says so and what to do", async ({ o
   await expect(row.getByRole("link")).toHaveAttribute("href", `/admin/bots/${bot}`);
   await row.getByRole("link").click();
   await expect(part(page, "Running it here").getByText(words)).toBeVisible();
-  await owner.context.unroute(answers);
+  // The page can still be asking. Without waiting, that request goes on past the function
+  // above, which then has an answer for nobody.
+  await owner.context.unrouteAll({ behavior: "wait" });
   await owner.run("bots.delete", { bot });
 });
 
