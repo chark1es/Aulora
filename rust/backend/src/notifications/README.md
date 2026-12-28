@@ -38,13 +38,15 @@ it does nothing. **Name generously:** each person is checked again just before t
 | Meetings | It is planned, changed or cancelled, it opens, or someone knocks | `Meeting`, with `people` and without a channel. Done, in [`meetings.rs`](meetings.rs) |
 | Board | Someone is assigned or named | `Card`, with `people` and without a channel. Connected |
 | Board | A comment on a card | `Card`, with `followers` that `told_since` doesn't name. Connected |
+| Connected accounts | GitHub waits for someone's review | `Review`, with `people`. The subject is the entry of the queue. Connected |
+| Connected accounts | An account has to be connected again | `Connection`, with `people`. The subject is the connection. Connected |
 | Bots | They post messages | Nothing of their own: chat sends the notice |
 
 Chat and calls are connected in [`hooks.rs`](hooks.rs), so they need no call of their own. Meetings and
 the board call `notify` themselves.
 
 **Who may see it** depends on the kind: `Message` needs `ReadHistory` in the channel, `Card` asks
-`board::may_see_card`, and the others need to see the channel, or without one to be a member. A meeting with a
+`board::may_see_card`, `Review` and `Connection` ask whether it is still true, and the others need to see the channel, or without one to be a member. A meeting with a
 narrower circle must name only the people in it.
 
 ## Who is woken
@@ -58,7 +60,8 @@ narrower circle must name only the people in it.
    wants that.
 5. Someone who unfollowed a thread hears only of replies that name them, directly or through a role. Being
    named makes them follow it again, which chat decides.
-6. Whoever may see it at that moment.
+6. Someone who switched off reviews or lost connections hears nothing of those.
+7. Whoever may see it at that moment.
 
 ## Delivery
 

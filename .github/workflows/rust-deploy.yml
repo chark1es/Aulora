@@ -8,9 +8,12 @@ on:
       - "rust/backend/**"
       - "rust/crates/operator/**"
       - "rust/deploy/**"
+      # Says which headers the proxy has to send.
+      - "rust/web/crates/bundle/**"
       - ".github/workflows/rust-deploy.yml"
   pull_request:
     paths:
+      - "rust/web/crates/bundle/**"
       - "rust/crates/operator/**"
       - "rust/deploy/**"
       - "rust/backend/migrations/**"
@@ -94,6 +97,25 @@ jobs:
           . deploy/test/wait.sh
           wait_for_container deploy-pg docker exec deploy-pg pg_isready -h 127.0.0.1 -U postgres
           cargo test -p aulora-backend --lib --locked --no-fail-fast -- operations installation
+      - name: Bundle two stand-ins for the web client
+        working-directory: rust/web
+        run: |
+          for version in first next; do
+            for entry in app guest; do
+              mkdir -p "$RUNNER_TEMP/bindings/$version/$entry"
+              printf '// %s\n' "$version" > "$RUNNER_TEMP/bindings/$version/$entry/app.js"
+              # The smallest Wasm file.
+              printf '\0asm\1\0\0\0' > "$RUNNER_TEMP/bindings/$version/$entry/app_bg.wasm"
+            done
+            cargo run --locked -q -p aulora-web-bundle -- "$RUNNER_TEMP/bindings/$version/app" \
+              "$RUNNER_TEMP/bindings/$version/guest" "$RUNNER_TEMP/web/$version"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deploy-web
+          path: ${{ runner.temp }}/web
+          retention-days: 1
+          if-no-files-found: error
       - name: Write the export of a synthetic 1.x server
         env:
           AULORA_WRITE_EXPORT: ${{ runner.temp }}/export
@@ -272,6 +294,10 @@ jobs:
         with:
           name: deploy-export
           path: ${{ runner.temp }}/export
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deploy-web
+          path: ${{ runner.temp }}/web
       - name: Start the registry of this run
         run: |
           mkdir -p "$RUNNER_TEMP/share" "$RUNNER_TEMP/work"
@@ -288,6 +314,7 @@ jobs:
         env:
           SCRIPTS: ${{ matrix.scripts }}
           EXPORT: ${{ runner.temp }}/export
+          WEB: ${{ runner.temp }}/web
         run: |
           for script in $SCRIPTS; do
             echo "::group::$script"

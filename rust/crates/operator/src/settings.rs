@@ -67,6 +67,7 @@ const fn secret(
 const SERVER: &[To] = &[To::Server];
 const KEYS: &[To] = &[To::Server, To::Owner];
 const FILES: &[To] = &[To::Server, To::Owner, To::Backup];
+const EVERYWHERE: &[To] = &[To::Server, To::Owner, To::Backup, To::Proxy];
 const SAVES: &[To] = &[To::Backup, To::Owner];
 const NIGHTS: &[To] = &[To::Server, To::Backup, To::Owner];
 /// The import from 1.x compares how people signed in there and will here, the key
@@ -101,7 +102,7 @@ pub const SETTINGS: &[Setting] = &[
         WORKSPACE,
         "AULORA_SITE_URL",
         "required",
-        FILES,
+        EVERYWHERE,
         "The public address, such as `https://team.example.com`, without a path. It must be https, except for localhost.",
     ),
     set(
@@ -207,7 +208,7 @@ pub const SETTINGS: &[Setting] = &[
         "AULORA_LEGACY_HOSTS",
         "",
         &[To::Proxy],
-        "Host names that 1.x had for its API, with spaces between them. They only tell old apps to update. Keep their DNS and certificates through 2.x.",
+        "Host names that 1.x had for its API, with spaces between them, but never the one of `AULORA_SITE_URL`. They only tell old apps to update. Keep their DNS and certificates through 2.x.",
     ),
     set(
         NETWORK,

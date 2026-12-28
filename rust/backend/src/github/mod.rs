@@ -11,7 +11,7 @@ mod webhook;
 #[allow(unused_imports)] // The board, chat and notifications packages use them.
 pub(crate) use {
     links::{Link, link, links},
-    queue::waiting,
+    queue::{still_waiting, waiting},
     share::shared,
 };
 
@@ -19,9 +19,9 @@ use crate::{Ctx, Job, Module, Result, Run, State};
 use aulora_api::{
     Id,
     github::{
-        Comments, Fetch, Files, GetCards, GetItem, GetPreview, GetQueue, GetSent, Installations,
-        Items, RefreshQueue, Repositories, Resolve, ReviewComments, Reviews, SendComment,
-        ShareLink, UnshareLink,
+        Comments, Fetch, Files, GetCards, GetItem, GetPreview, GetQueue, GetSent, GetWaiting,
+        Installations, Items, RefreshQueue, Repositories, Resolve, ReviewComments, Reviews,
+        SendComment, ShareLink, UnshareLink,
     },
 };
 use axum::{Router, extract::DefaultBodyLimit, routing::post};
@@ -138,12 +138,18 @@ pub fn module() -> Module {
             "github cards",
             include_str!("../../migrations/1121_github_cards.sql"),
         )
+        .migration(
+            1122,
+            "github queue ids",
+            include_str!("../../migrations/1122_github_queue_ids.sql"),
+        )
         .import::<import::Tokens>()
         .message_hook::<cards::Follow>()
         .query::<GetCards>()
         .command::<ShareLink>()
         .command::<UnshareLink>()
         .query::<GetQueue>()
+        .query::<GetWaiting>()
         .query::<GetSent>()
         .command::<RefreshQueue>()
         .command::<SendComment>()

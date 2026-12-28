@@ -21,6 +21,7 @@ export interface InstanceSettingsValues {
   readonly pushRelayUrl: string | null;
   readonly serverId: string | null;
   readonly backupsEnabled: boolean;
+  readonly backupsChangedAt: number | null;
   readonly authProviders: AuthProviderToggles | null;
 }
 
@@ -39,6 +40,7 @@ export const DEFAULT_INSTANCE_SETTINGS: InstanceSettingsValues = {
   pushRelayUrl: null,
   serverId: null,
   backupsEnabled: true,
+  backupsChangedAt: null,
   authProviders: null,
 };
 
@@ -73,6 +75,7 @@ export async function loadInstanceSettings(ctx: ReadCtx): Promise<InstanceSettin
     pushRelayUrl: row.pushRelayUrl ?? null,
     serverId: row.serverId ?? null,
     backupsEnabled: row.backupsEnabled,
+    backupsChangedAt: row.backupsChangedAt ?? null,
     authProviders: row.authProviders ?? null,
   };
 }
@@ -186,6 +189,7 @@ export async function saveInstanceSettings(
       ...(next.pushRelayUrl !== null ? { pushRelayUrl: next.pushRelayUrl } : {}),
       ...(next.serverId !== null ? { serverId: next.serverId } : {}),
       backupsEnabled: next.backupsEnabled,
+      ...(next.backupsChangedAt !== null ? { backupsChangedAt: next.backupsChangedAt } : {}),
       ...(next.authProviders !== null ? { authProviders: next.authProviders } : {}),
     });
   } else {
@@ -196,6 +200,7 @@ export async function saveInstanceSettings(
       pushRelayUrl: next.pushRelayUrl ?? undefined,
       serverId: next.serverId ?? undefined,
       backupsEnabled: next.backupsEnabled,
+      backupsChangedAt: next.backupsChangedAt ?? undefined,
       authProviders: next.authProviders ?? undefined,
     });
   }

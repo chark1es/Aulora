@@ -143,6 +143,23 @@ async fn each_kind_of_damage_is_found_before_the_first_write() {
     world.close().await;
 }
 
+/// With rows it is one of the reasons above.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_table_that_nobody_knows_stops_no_move() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let digest = workspace().write_with(&world.directory, |package, manifest| {
+        replace(package, manifest, "surprises", "");
+    });
+    let report = world.import(&real(&digest)).await.unwrap();
+    assert_eq!(report.unknown, ["surprises"]);
+    assert!(report.to_string().contains("doesn't know\n  surprises\n"));
+    let report = world.verify(0).await.unwrap();
+    assert!(report.verified, "{report}");
+    world.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn every_problem_is_named_at_once() {
     let Some(mut world) = World::new().await else {

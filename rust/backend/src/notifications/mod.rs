@@ -11,7 +11,7 @@ mod spread;
 mod tests;
 mod wakes;
 
-#[allow(unused_imports)] // For the board.
+#[allow(unused_imports)] // For the board and connected accounts.
 pub(crate) use spread::{Audience, Notice, notify, told_since, withdraw};
 
 use crate::{Cleanup, Ctx, Module, Result};
@@ -25,6 +25,11 @@ pub fn module() -> Module {
             "notifications",
             include_str!("../../migrations/0610_notifications.sql"),
         )
+        .migration(
+            611,
+            "notifications of services",
+            include_str!("../../migrations/0611_notification_services.sql"),
+        )
         .job::<spread::Deliver>()
         .job::<spread::Sweep>()
         .cleanup::<Personal>()
@@ -37,6 +42,8 @@ pub fn module() -> Module {
         .command::<api::SetMute>()
         .command::<api::SetBroadcasts>()
         .command::<api::SetDnd>()
+        .command::<api::SetReviews>()
+        .command::<api::SetConnections>()
         .command::<api::RevokeDevice>()
         .query::<api::GetPreferences>()
         .query::<api::Devices>()

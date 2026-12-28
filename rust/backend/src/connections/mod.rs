@@ -12,7 +12,7 @@ mod visit;
 
 pub(crate) use app::setup;
 pub(crate) use aulora_api::connections::Access;
-pub(crate) use grant::{Answer, Token, Trouble, Whose, call, still};
+pub(crate) use grant::{Answer, Token, Trouble, Whose, call, is_lost, still};
 pub(crate) use picks::{PICKED_MS, Pick, picks, require_pick};
 pub(crate) use provider::{GITHUB_API, GOOGLE_API, access as allows, configured};
 

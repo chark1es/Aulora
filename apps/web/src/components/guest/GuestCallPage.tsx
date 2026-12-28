@@ -1,6 +1,9 @@
-import { ConvexProvider, type ConvexReactClient, useMutation } from "convex/react";
-import { useCallback, useState } from "react";
+import { clientVersionState } from "@aulora/core";
+import { Button } from "@aulora/ui-web";
+import { ConvexProvider, type ConvexReactClient, useMutation, useQuery } from "convex/react";
+import { type ReactNode, useCallback, useState } from "react";
 import { api } from "../../../../../packages/convex/convex/_generated/api";
+import { CLIENT_VERSION } from "../../lib/client-version";
 import { guestClientId } from "../../lib/guest/client-id";
 import { classifyJoinFailure, type JoinFailure } from "../../lib/guest/page-state";
 import {
@@ -46,8 +49,35 @@ export interface GuestCallPageProps {
 export function GuestCallPage(props: GuestCallPageProps) {
   return (
     <ConvexProvider client={props.client}>
-      <GuestFlow {...props} />
+      <GuestVersionGate>
+        <GuestFlow {...props} />
+      </GuestVersionGate>
     </ConvexProvider>
+  );
+}
+
+/** A cached page can outlive a server upgrade; guests get the same gate as members. */
+function GuestVersionGate({ children }: { readonly children: ReactNode }) {
+  const config = useQuery(api.server.publicConfig, {});
+  if (clientVersionState(CLIENT_VERSION, config?.clientVersion) !== "required") {
+    return children;
+  }
+  return (
+    <GuestMessageScreen
+      icon="download"
+      title="Update required"
+      action={
+        <Button
+          onClick={() => {
+            globalThis.location.reload();
+          }}
+        >
+          Reload to update
+        </Button>
+      }
+    >
+      This page is older than the workspace needs. Reload it, or open the guest link again.
+    </GuestMessageScreen>
   );
 }
 

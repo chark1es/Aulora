@@ -93,7 +93,7 @@ async fn a_title_shows_only_after_its_author_agreed() {
     assert_eq!(kind, "github");
     assert_eq!(data, Some(json!({"message": message})));
     let shown = cards(&world, &theo, &message).await;
-    assert_eq!(shown, [seen.shared.clone()]);
+    assert_eq!(shown, std::slice::from_ref(&seen.shared));
     assert_eq!(shown[0].title, "Plan 3");
     let leaked = "github_cards c WHERE to_jsonb(c)::text LIKE '%Plan%'";
     assert_eq!(world.count(leaked).await, 0);

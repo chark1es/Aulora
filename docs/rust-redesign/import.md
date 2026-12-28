@@ -169,7 +169,8 @@ its reports, the server's other settings with the storage limits, bios and profi
 devices, notification preferences, and the statuses that people chose.
 
 Everything else stays behind on purpose. `tables.rs` gives the reason for each table, and the report
-counts its rows. A table that isn't in `tables.rs` stops the import.
+counts its rows. A table that isn't in `tables.rs` stops the import, unless it is empty. Then the report
+names it.
 
 **The files of a message** keep their IDs, also those of files that are gone. Messages that 1.x had deleted
 come without any.

@@ -433,7 +433,7 @@ async fn build(
     let for_keys = (!settings.without_keys).then(|| settings.clone());
     if let Some(reason) = &held {
         eprintln!("nothing is sent to the outside: {reason}");
-        settings.outbound = Outbound::held();
+        settings.outbound = settings.outbound.held();
     }
     let registry = Registry::new(&mut modules, &settings.env);
     let hub = Hub::start(&pool)

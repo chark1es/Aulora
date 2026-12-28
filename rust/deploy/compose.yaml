@@ -294,6 +294,8 @@ services:
     environment:
       AULORA_TLS: ${AULORA_TLS:-off}
       AULORA_MAX_UPLOAD: ${AULORA_MAX_UPLOAD:-100m}
+      # Its own name, which no old one may take away from it.
+      AULORA_SITE_URL: ${AULORA_SITE_URL:?run auloractl install}
       AULORA_LEGACY_HOSTS: ${AULORA_LEGACY_HOSTS:-}
       # Only for the policy that lets browsers reach it.
       LIVEKIT_URL: ${LIVEKIT_URL:-}
@@ -310,7 +312,8 @@ services:
       certificate: { condition: service_completed_successfully }
       server: { condition: service_healthy }
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/up"]
+      # Asks for the page under the name that people use. start.sh writes how.
+      test: ["CMD", "curl", "-fsS", "-m", "4", "-o", "/dev/null", "-K", "/tmp/aulora/health"]
       interval: 10s
       timeout: 5s
       retries: 6

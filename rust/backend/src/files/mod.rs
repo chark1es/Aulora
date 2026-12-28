@@ -256,6 +256,7 @@ fn fault(fault: Fault) -> StoreError {
         Fault::Exists => StoreError::Exists,
         Fault::TooLarge => StoreError::TooLarge,
         Fault::Failed => StoreError::Failed("no answer or a refusal".into()),
+        Fault::Held => StoreError::Failed("a copy only reads".into()),
     }
 }
 

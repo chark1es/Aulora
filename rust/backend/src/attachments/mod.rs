@@ -16,8 +16,8 @@ mod sweep;
 pub(crate) mod tests;
 mod upload;
 
-#[allow(unused_imports)] // Some wait for the features that will call them.
 pub(crate) use import_bytes::problem as import_problem;
+#[allow(unused_imports)] // Some wait for the features that will call them.
 pub(crate) use serve::describe;
 #[allow(unused_imports)]
 pub(crate) use store::{Holder, attach, copy, held, release};

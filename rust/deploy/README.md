@@ -54,8 +54,17 @@ if it owns its tables, or if the database has other migrations than its own.
   address of the `front` network, `172.31.238.1`. Without it everyone shares one rate limit.
 - **Coming from 1.x:** put the host names of the old Convex addresses into `AULORA_LEGACY_HOSTS` and the
   one that apps used for the API into `AULORA_LEGACY_ORIGIN`. Keep their DNS and certificates. They only
-  tell old apps to update. If the old address had a port, such as `:3210`, publish it for the proxy in
-  `compose.override.yaml`.
+  tell old apps to update. **Never put the server's own name there.** If both had one name and the API
+  another port, as 1.x has it by default, `AULORA_LEGACY_HOSTS` stays empty. A port of the old address, such as
+  `:3210`, has to lead to the proxy. Publish it in `compose.override.yaml`, with `8443` instead of `8080` if
+  the bundled proxy has the certificate:
+
+  ```yaml
+  services:
+    proxy:
+      ports: ["3210:8080"]
+  ```
+
   Also copy `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` from the old server's `.env`.
   Browsers know the server by that key, and with another one everyone's browser notifications end
   without a word. The installer refuses to go on without the pair. If the old server had none, add
@@ -167,7 +176,7 @@ auloractl go-live
   `BACKUP_S3_ENDPOINT_URL` for a second copy somewhere else.
 - A restored server sends **no mail, push, webhook or licence report** until `go-live`. The same is true
   of any copy of the database at another address. Jobs that were waiting stay put (`aulora jobs dead`),
-  and everyone signs in again. Its backups stay on its own machine, so that it can't push the real
+  and everyone signs in again. It shows files, and stores and deletes none. Its backups stay on its own machine, so that it can't push the real
   server's backups out of the second store.
 - **The replaced database is kept** as the way back. `auloractl restore --undo` exchanges the two again,
   and `auloractl restore --forget` gives it up. Both databases use the same storage, so **until then no
@@ -270,9 +279,14 @@ digests of `server`, `tools` and `proxy`. A release also fills in `@VERSION@` an
   `state.held()`.
 - **A new address** needs a place in [site.conf](proxy/site.conf) unless it begins with `/v2/` or `/api/`.
   Otherwise visitors get the client's page there. A test compares it with every route of the server.
-- **The web client** replaces `index.html` and `guest.html` in `/srv/aulora` of the proxy's image and puts its
+- **The web client** is the output of `rust/web/crates/bundle`. It replaces `index.html` and `guest.html` in
+  `/srv/aulora` of the proxy's image and puts its
   files beside them. `/call/guest` always shows `guest.html`, with a stricter policy, no referrer and no copy
-  in any cache. If `headers.json` of the bundle changes, change `site.conf` too.
+  in any cache. If `headers.json` of the bundle changes, change `page.conf`, `files.conf` or `site.conf` too:
+  `test/web.py` compares them with the real bundler, also after a change of that alone.
+- **After an update**, files with a digest in their name are other files. An open tab has its own ones from the
+  service worker until somebody switches to the new version. Without one it gets a 404 that nothing
+  remembers, and the client then says that the page has to be reloaded.
 - **A new setting** goes into [settings.rs](../crates/operator/src/settings.rs), the Compose files and
   SETTINGS.md. Tests compare them with the server's source.
 

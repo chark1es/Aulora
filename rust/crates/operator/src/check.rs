@@ -93,6 +93,17 @@ pub fn root_key(env: &EnvFile) -> Option<&'static str> {
         .find(|name| env.get(name).is_some())
 }
 
+/// The host name in an address.
+fn host(address: &str) -> Option<String> {
+    Some(Url::parse(address).ok()?.host_str()?.to_owned())
+}
+
+/// Whether the proxy takes both for the same name.
+pub fn same_host(one: &str, other: &str) -> bool {
+    let plain = |name: &str| name.trim_end_matches('.').to_ascii_lowercase();
+    plain(one) == plain(other)
+}
+
 /// Every problem of the settings at once, in plain words.
 pub fn problems(env: &EnvFile) -> Vec<String> {
     let mut problems = Vec::new();
@@ -159,18 +170,25 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
         Some("on") => problems.push("AULORA_TLS is on, and AULORA_TLS_DIR is missing".into()),
         Some(_) => problems.push("AULORA_TLS must be on or off".into()),
     }
+    let old_hosts = get("AULORA_LEGACY_HOSTS").unwrap_or_default();
+    let is_old = |name: &str| old_hosts.split(' ').any(|old| same_host(old, name));
+    let own = get("AULORA_SITE_URL").and_then(host);
+    if own.as_deref().is_some_and(is_old) {
+        problems.push(
+            "AULORA_LEGACY_HOSTS has the host name of AULORA_SITE_URL. Take it out. Old apps are \
+             answered there anyway, and an old name serves nothing else"
+                .into(),
+        );
+    }
     if let Some(origin) = get("AULORA_LEGACY_ORIGIN") {
-        let host = |text: &str| Some(Url::parse(text).ok()?.host_str()?.to_owned());
         match host(origin) {
             None => problems.push(
                 "AULORA_LEGACY_ORIGIN must be the old Convex address, such as \
                  https://convex.example.com"
                     .into(),
             ),
-            old => {
-                let hosts = get("AULORA_LEGACY_HOSTS").unwrap_or_default();
-                let served = hosts.split(' ').any(|name| old.as_deref() == Some(name))
-                    || get("AULORA_SITE_URL").and_then(host) == old;
+            Some(old) => {
+                let served = is_old(&old) || own.is_some_and(|own| same_host(&own, &old));
                 if !served {
                     problems.push(
                         "AULORA_LEGACY_ORIGIN has a host name that isn't in AULORA_LEGACY_HOSTS, \
@@ -637,6 +655,17 @@ mod tests {
         env.set("AULORA_LEGACY_ORIGIN", "https://convex.example.com");
         assert_eq!(problems(&env).len(), 5);
         env.set("AULORA_LEGACY_HOSTS", "old.example.com convex.example.com");
+        assert_eq!(problems(&env).len(), 4);
+        // Its own name there would leave it with nothing but the old addresses.
+        for own in ["team.example.com", "Team.Example.com."] {
+            env.set("AULORA_LEGACY_HOSTS", &format!("{own} convex.example.com"));
+            let found = problems(&env);
+            assert_eq!(found.len(), 5, "{own}: {found:?}");
+            assert!(found.iter().any(|text| text.contains("Take it out")));
+        }
+        // One name with two ports needs no old name.
+        env.set("AULORA_LEGACY_HOSTS", "");
+        env.set("AULORA_LEGACY_ORIGIN", "https://team.example.com:3210");
         assert_eq!(problems(&env).len(), 4);
         for (address, count) in [("192.168.1.20", 4), ("192.168.1.0/24", 5), ("a.example", 5)] {
             env.set("NODE_IP", address);

@@ -17,6 +17,7 @@ import {
   resolveManifestUrl,
   updateChannel,
 } from "../../../packages/core/src/updates.ts";
+import { decodeEnvValue } from "./env-value.mjs";
 
 const dockerDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(dockerDir, "../..");
@@ -41,14 +42,7 @@ export function readEnvFile() {
       continue;
     }
     const key = trimmed.slice(0, eq).replace(/^export\s+/, "");
-    let value = trimmed.slice(eq + 1).trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1);
-    }
-    values.set(key, value);
+    values.set(key, decodeEnvValue(trimmed.slice(eq + 1)));
   }
   return values;
 }

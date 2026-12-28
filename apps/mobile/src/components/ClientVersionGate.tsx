@@ -3,6 +3,7 @@ import { Button, Heading, Text } from "@aulora/ui-native";
 import { Linking, View } from "react-native";
 import { MOBILE_CLIENT_VERSION, MOBILE_STORE_URL } from "../lib/client-version";
 import { ScreenContainer } from "./layout/ScreenContainer";
+import { RecoveryButton } from "./RecoveryButton";
 
 /**
  * Blocks a native client older than the server’s minimum version. Mobile has no
@@ -23,9 +24,11 @@ export function ClientVersionRequired({ policy }: { readonly policy: ClientVersi
         </Text>
         <Text tone="muted" size="sm" className="text-center">
           Install the newer build before signing in so your messages and calls stay compatible with
-          the server.
+          the server. Drafts and unsent messages on this device don’t move to the new version, so
+          export them first.
         </Text>
         <Button onPress={() => void Linking.openURL(MOBILE_STORE_URL)}>Open store</Button>
+        <RecoveryButton />
       </View>
     </ScreenContainer>
   );

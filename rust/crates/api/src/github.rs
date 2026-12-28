@@ -370,6 +370,15 @@ impl Query for GetQueue {
     const NAME: &'static str = "github.queue";
     type Output = Queue;
 }
+/// The entry that a wake was about, by its `subject`. `None` once it is done.
+#[derive(Serialize, Deserialize)]
+pub struct GetWaiting {
+    pub entry: Id,
+}
+impl Query for GetWaiting {
+    const NAME: &'static str = "github.waiting";
+    type Output = Option<Waiting>;
+}
 /// Asks GitHub again now.
 #[derive(Serialize, Deserialize)]
 pub struct RefreshQueue {}

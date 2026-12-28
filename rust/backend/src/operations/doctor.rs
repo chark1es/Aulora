@@ -295,11 +295,19 @@ async fn storage(state: &State) -> Finding {
     if let Some(why) = administration::proxy_refuses_parts(state.env()) {
         return finding("object storage", Level::Broken, why);
     }
-    match store.probe(backup::PROBES).await {
+    // A copy can have the real server's bucket, so it only looks.
+    let (looked, what) = if state.held().is_some() {
+        let looked = store.list(backup::PROBES).await.map(drop);
+        (looked, "answers, and this copy only reads there")
+    } else {
+        let looked = store.probe(backup::PROBES).await;
+        (looked, "stores, returns and deletes objects")
+    };
+    match looked {
         Ok(()) => finding(
             "object storage",
             Level::Ok,
-            format!("{} stores, returns and deletes objects", store.host()),
+            format!("{} {what}", store.host()),
         ),
         Err(e) => finding("object storage", Level::Broken, format!("{e:#}")),
     }

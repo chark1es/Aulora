@@ -135,6 +135,10 @@ pub struct ChannelPreference {
 pub struct Preferences {
     pub workspace: Preference,
     pub dnd: Dnd,
+    /// Whether [`NoticeKind::Review`] is left out.
+    pub no_reviews: bool,
+    /// Whether [`NoticeKind::Connection`] is left out.
+    pub no_connections: bool,
     /// Only channels and conversations with a setting of their own, by ID.
     pub channels: Vec<ChannelPreference>,
     pub next: Option<Id>,
@@ -220,6 +224,10 @@ pub enum NoticeKind {
     Meeting,
     /// A card on the board.
     Card,
+    /// Someone on GitHub waits for this person's review. Ask `github.waiting`.
+    Review,
+    /// A connected account that has to be connected again.
+    Connection,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -228,7 +236,8 @@ pub struct Woken {
     /// To ask for the same one again, for example after signing in.
     pub wake: Id,
     pub kind: NoticeKind,
-    /// The message, call, meeting or card. Its own feature has the content.
+    /// The message, call, meeting, card, connection or entry of the GitHub queue.
+    /// Its own feature has the content.
     pub subject: Id,
     pub channel: Option<Id>,
     pub at: i64,
@@ -252,7 +261,7 @@ macro_rules! requests {
 }
 
 // `channel` is a channel or a conversation, and without one it is the whole
-// workspace. After each of the first three the caller's other devices get the
+// workspace. After each but the last the caller's other devices get the
 // event `notifications` on `user:<id>`, with the channel's ID.
 requests! { Command:
     /// Without a level, a channel follows the workspace and the workspace is
@@ -271,6 +280,15 @@ requests! { Command:
     }
     SetDnd("notifications.set_dnd") -> () {
         silences: Dnd,
+    }
+    /// Reviews that GitHub waits for. They are wanted unless someone says no, and
+    /// then still follow the level, the mute and Do Not Disturb.
+    SetReviews("notifications.set_reviews") -> () {
+        no_reviews: bool,
+    }
+    /// Connected accounts that have to be connected again. The same rules.
+    SetConnections("notifications.set_connections") -> () {
+        no_connections: bool,
     }
     /// Stops the wakes of one device. It stays signed in.
     RevokeDevice("notifications.revoke_device") -> () {
