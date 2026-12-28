@@ -814,6 +814,7 @@ dependencies = [
  "aulora-conversation",
  "aulora-storage",
  "aulora-ui-gpui",
+ "aulora-workspace",
  "gpui",
  "serde_json",
 ]

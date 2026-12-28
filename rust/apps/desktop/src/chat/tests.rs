@@ -26,7 +26,7 @@ use jiff::civil::date;
 use serde_json::{Value, json};
 use std::{rc::Rc, time::Duration};
 
-fn id(text: &str) -> Id {
+pub(crate) fn id(text: &str) -> Id {
     fixtures::id(text)
 }
 
@@ -58,15 +58,15 @@ pub(crate) struct Stage {
     pub(crate) desktop: Rc<Desktop>,
     pub(crate) people: Entity<People>,
     pub(crate) window: WindowHandle<Shell>,
-    socket: u64,
+    pub(crate) socket: u64,
     /// What went to the server on the connection.
     pub(crate) frames: Vec<Value>,
     /// Requests that wait for an answer: ticket and path.
     pub(crate) asked: Vec<(u64, String)>,
     /// Parts of files on their way to the server: ticket and bytes.
-    puts: Vec<(u64, Vec<u8>)>,
+    pub(crate) puts: Vec<(u64, Vec<u8>)>,
     /// Tickets of files that were asked for.
-    fetches: Vec<u64>,
+    pub(crate) fetches: Vec<u64>,
     pub(crate) events: async_channel::Receiver<crate::Event>,
 }
 
@@ -131,15 +131,19 @@ impl Stage {
         general["permissions"] = json!(rights.to_string());
         let workspace = fixtures::workspace(&[], &[general]);
         this.snapshot("workspace", 1, workspace, cx);
-        let id = this.server(cx);
-        let link = format!("aulora://open/{id}/chat/channel/general");
-        cx.update(|cx| this.desktop.follow(&link, cx));
+        this.go("chat/channel/general", cx);
         this.wait("the channel's stream", cx, |this, _| {
             let own =
                 |frame: &Value| frame["type"] == "subscribe" && frame["stream"] == "chat:general";
             this.frames.iter().any(own)
         });
         this
+    }
+
+    /// Opens this route in the window.
+    pub(crate) fn go(&self, route: &str, cx: &mut TestAppContext) {
+        let link = format!("aulora://open/{}/{route}", self.server(cx));
+        cx.update(|cx| self.desktop.follow(&link, cx));
     }
 
     /// The account's name in the shell.
