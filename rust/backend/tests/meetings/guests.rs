@@ -162,10 +162,16 @@ async fn every_link_that_does_not_work_gets_the_same_answer() {
     let once = hall.link(&mira, |link| link.max_uses = Some(1)).await;
     let guest = Guest::new("Sam");
     hall.receive(&mira, &call, &once, &guest).await;
-    let revoked = hall.link(&mira, |_| {}).await;
-    let newest = links(&hall, &mira, &call).await.remove(0);
-    hall.run(&mira, &revoke(&newest.id)).await.unwrap();
-    hall.run(&mira, &revoke(&newest.id)).await.unwrap();
+    let label = "For revoking";
+    let revoked = hall
+        .link(&mira, |link| link.label = Some(label.into()))
+        .await;
+    // By its label: these links are of the same moment, so none is the newest.
+    let mut made = links(&hall, &mira, &call).await.into_iter();
+    let made = made.find(|link| link.label.as_deref() == Some(label));
+    let made = made.unwrap();
+    hall.run(&mira, &revoke(&made.id)).await.unwrap();
+    hall.run(&mira, &revoke(&made.id)).await.unwrap();
     hall.server.advance(MINUTE);
     let unknown = secret("agu_");
     let mut answers = Vec::new();
