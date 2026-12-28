@@ -9,6 +9,7 @@ use aulora_storage::{Result, Store};
 use crate::{
     Ctx, Part,
     cabinet::{Came, Job, stream},
+    letters::{KEPT, has_refused},
 };
 
 const PREFIX: &str = "connections.draft.";
@@ -16,14 +17,16 @@ const PREFIX: &str = "connections.draft.";
 const WRITTEN: &str = "connections.drafts";
 const UNKEPT: &str = "What you write here can’t be saved on this device. It’s gone when you quit.";
 
-/// Whether this device has a form or a comment that this person hasn't sent, also if nobody has
-/// looked at any since the start. Ask before all of it is deleted. Can wait for the disk.
+/// Whether this device has a form or a comment that this person hasn't sent, or one that GitHub or
+/// Google has refused, also if nobody has looked at any since the start. Ask before all of it is deleted. Can wait for the disk.
 ///
 /// # Errors
 ///
 /// The store can't be read. Then there can be some.
 pub fn has_unsaved(store: &Store, me: &Id) -> Result<bool> {
-    Ok(!store.draft(&stream(me), WRITTEN)?.text.is_empty())
+    let stream = stream(me);
+    let written = store.draft(&stream, WRITTEN)?;
+    Ok(!written.text.is_empty() || has_refused(&store.draft(&stream, KEPT)?.text))
 }
 
 #[derive(Default)]
@@ -62,9 +65,8 @@ impl Drafts {
         (self.known || !self.written.is_empty()).then_some(!self.written.is_empty())
     }
 
-    /// Another number after each change. Nothing if nothing is written, or if nobody knows yet.
-    pub fn mark(&self) -> Option<u64> {
-        (!self.written.is_empty()).then_some(self.changes)
+    pub fn changes(&self) -> u64 {
+        self.changes
     }
 
     fn list(&self) -> Job {

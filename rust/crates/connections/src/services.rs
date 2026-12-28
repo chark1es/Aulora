@@ -22,7 +22,7 @@ use crate::{
     Shown, Step, Subject, Transcripts, Wish,
     drafts::Drafts,
     github::Look,
-    letters::{End, Letters},
+    letters::{End, KEPT, Letters},
 };
 
 const WORKSPACE: &str = "workspace";
@@ -116,6 +116,7 @@ impl Services {
         let step = this.act(accounts, now, |this, ctx| {
             this.links.begin(ctx);
             this.drafts.begin(ctx);
+            this.letters.begin(ctx);
             this.agenda.begin(ctx);
             this.meetings.begin(ctx);
             let account = ctx.accounts.account(ctx.number);
@@ -419,6 +420,10 @@ impl Services {
             for Back { slot, came } in backs {
                 if Drafts::is_own(&slot) {
                     this.drafts.came(ctx, &slot, came);
+                    continue;
+                }
+                if slot == KEPT {
+                    this.letters.came(ctx, &came);
                     continue;
                 }
                 if this.links.came(ctx, &slot, &came) {
@@ -1001,17 +1006,24 @@ impl Services {
     }
 
     /// Whether something is written in any draft of this account, also in one that nobody has
-    /// opened since the start. For the question before someone signs out, which takes them all.
-    /// Nothing until the device has said it.
+    /// opened since the start, or whether GitHub or Google has refused something that is only on
+    /// this device. For the question before someone signs out, which takes them all. Nothing
+    /// until the device has said it.
     pub fn has_drafts(&self) -> Option<bool> {
-        self.drafts.is_any()
+        match (self.drafts.is_any(), self.letters.is_any_refused()) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        }
     }
 
-    /// Stands for what is written in all of them. Another number after each change, so that the
-    /// question can come again. Nothing if nothing is written. Right after a start only
+    /// Stands for all of that. Another number after each change, so that the question can come
+    /// again. Nothing if there is nothing. Right after a start only
     /// [`has_unsaved`](crate::has_unsaved) knows.
     pub fn unsaved_mark(&self) -> Option<u64> {
-        self.drafts.mark()
+        // Both only go up, so their sum is never the same again.
+        let changes = self.drafts.changes() + self.letters.changes();
+        (self.has_drafts() == Some(true)).then_some(changes)
     }
 
     /// Whether everything of it is written down.
