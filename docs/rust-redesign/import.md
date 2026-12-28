@@ -69,7 +69,8 @@ Nothing is written until all of this is right, and every problem is listed at on
 - every key version, by opening real content with it, and `BETTER_AUTH_SECRET` with a second factor
 - an owner for each table, and an importer for each part of it
 - the file storage, if the export has stored files
-- an empty database, or one with an unfinished import of the same export.
+- an empty database, or one with an unfinished import of the same export
+- no `AULORA_OPEN_REHEARSAL=1` without `--rehearsal`.
 
 The server refuses to start on an import that is unfinished or unverified. Once it has started, the
 import can't run or be verified again.
@@ -98,7 +99,10 @@ database.
 `--rehearsal` accepts any 1.x build and goes on without the missing importers. All other checks stay.
 Such a database never becomes a real server. To look at it, start the server with
 `AULORA_OPEN_REHEARSAL=1`. It then runs no jobs and is held like a restored copy, so it sends no mail and
-reaches no other service. The same holds while it is verified.
+reaches no other service. Its backups stay on its machine. The same holds while it is verified.
+
+**If somebody forgets `--rehearsal`,** the database is a real one. With `AULORA_OPEN_REHEARSAL=1` no server
+opens it, because that would write to everybody.
 
 ## How it works
 
