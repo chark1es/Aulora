@@ -50,6 +50,13 @@ if it owns its tables, or if the database has other migrations than its own.
 
 Calls need 7881/tcp and 7882/udp open, and a relay 3478 for both protocols and 49160–49200/udp.
 
+**In a private network** (at home, in an office, over a VPN), LiveKit can't find its address by asking
+the Internet. Set `NODE_IP` to this machine's own address there, such as `192.168.1.20`, before
+`auloractl install --relay`. The relay refuses every private address, so that nobody can use it to look
+around the network. `NODE_IP` is the only exception, and never a range. `TURN_URLS` must name an address
+that the apps can reach, and `TURN_EXTERNAL_IP` is `NODE_IP` unless you set it. `auloractl check` sends
+data through the relay to LiveKit and back.
+
 ## Updates
 
 ```sh

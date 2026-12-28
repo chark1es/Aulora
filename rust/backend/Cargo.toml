@@ -20,8 +20,10 @@ aulora-legacy = { path = "../crates/legacy" }
 aulora-operator = { path = "../crates/operator" }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
+futures-util = { version = "0.3", features = ["sink"] }
 httpdate = "1"
 lettre = { version = "0.11", default-features = false, features = ["ring", "rustls-native-certs", "smtp-transport", "tokio1-rustls"] }
+md-5 = "0.10"
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "stream"] }
 ring = "0.17"
@@ -32,8 +34,7 @@ sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "migrate", "json"] }
 subtle = "2"
 tokio = { workspace = true, features = ["fs", "io-util", "process", "signal"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }
 url = "2"
 
 [dev-dependencies]
-futures-util = { version = "0.3", features = ["sink"] }
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }

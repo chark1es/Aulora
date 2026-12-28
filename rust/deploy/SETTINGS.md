@@ -129,8 +129,7 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `LIVEKIT_API_URL` |  | Where the server reaches LiveKit. The bundled one is `http://livekit:7880`. Without it calls are off. |
 | `LIVEKIT_API_KEY` |  | The name of the key that both share. |
 | `LIVEKIT_API_SECRET` 🔒 | generated with calls | The key that both share. |
-| `LIVEKIT_FIND_ADDRESS` | true | Asks a public STUN server for this machine's address. `false` on a network without the Internet. |
-| `NODE_IP` | found by LiveKit | The address that apps send media to, if LiveKit can't find it. |
+| `NODE_IP` | found by LiveKit | The one IPv4 address that apps send media to. Set it if LiveKit can't find it by itself, or if the server is in a private network. The relay then lets packets through to a private one, and to no other private address. |
 | `TURN_URLS` |  | Relays for networks that block direct media, with commas between them, such as `turn:team.example.com:3478`. |
 | `TURN_SECRET` 🔒 | generated with a relay | The secret that server and relay share. |
 | `TURN_TTL_SECONDS` | 3600 | How long the relay accepts one sign-in. |

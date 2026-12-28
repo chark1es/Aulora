@@ -571,6 +571,7 @@ dependencies = [
  "futures-util",
  "httpdate",
  "lettre",
+ "md-5 0.10.6",
  "rand 0.9.5",
  "reqwest",
  "ring",

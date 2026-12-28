@@ -9,17 +9,18 @@ step 'a certificate from an authority of this job'
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
   -subj '/CN=team.example.com' -addext 'subjectAltName=DNS:team.example.com,DNS:convex.example.com' \
   -keyout "$work/key.pem" -out "$work/chain.pem" 2>/dev/null
+# This machine's own address, a private one, as in an office.
+node=$(hostname -I | cut -d' ' -f1)
 answers > "$work/answers"
+printf '%s\n' "NODE_IP=$node" "TURN_URLS='turn:$node:3478?transport=udp'" >> "$work/answers"
 cat >> "$work/answers" <<'SETTINGS'
 AULORA_HTTP_BIND=127.0.0.1:8080
 AULORA_HTTPS_BIND=127.0.0.1:8443
 AULORA_LEGACY_HOSTS=convex.example.com
 AULORA_LEGACY_ORIGIN=https://convex.example.com:8443
 AULORA_OUTER_PROXIES=203.0.113.7
-LIVEKIT_FIND_ADDRESS=false
-NODE_IP=127.0.0.1
 SETTINGS
-clean_install --cert "$work/chain.pem" --key "$work/key.pem" --calls
+clean_install --cert "$work/chain.pem" --key "$work/key.pem" --relay
 
 ask() {
   curl -sS --max-time 20 --cacert "$work/chain.pem" --resolve team.example.com:8443:127.0.0.1 \
@@ -81,6 +82,33 @@ step 'LiveKit has our settings and our key'
 [ "$(code https://team.example.com:8443/livekit/)" = 200 ]
 aulora doctor | tee "$work/doctor"
 grep -q 'LiveKit answers and knows the key' "$work/doctor"
+
+step "the relay carries data to LiveKit's private address"
+[ "$(setting TURN_EXTERNAL_IP)" = "$node" ]
+grep -qF "carries data to LiveKit at $node:7882 and back" "$work/doctor"
+
+step 'and to no other private address'
+inside() { docker inspect -f '{{range .NetworkSettings.Networks}}{{println .IPAddress}}{{end}}' "$(compose ps -q "$1")"; }
+mapfile -t others < <(for service in postgres minio server proxy livekit; do inside "$service"; done | grep .)
+[ "${#others[@]}" -ge 5 ]
+others+=(127.0.0.1 169.254.169.254 10.255.255.254 192.168.255.254)
+python3 -I "$here/turn.py" "$node" "$(setting TURN_SECRET)" "$node" "${others[@]}" | tee "$work/peers"
+grep -qxF "$node 200" "$work/peers"
+[ "$(grep -c ' 403$' "$work/peers")" = "${#others[@]}" ] || fail 'the relay reaches more than LiveKit'
+
+step 'a relay that only gives out addresses is called broken, and a range opens nothing'
+for wrong in '' '10.0.0.0-10.255.255.255' '0.0.0.0-255.255.255.255'; do
+  printf 'services: {coturn: {environment: {NODE_IP: "%s"}}}\n' "$wrong" > "$site/compose.override.yaml"
+  compose up -d coturn
+  sleep 3
+  if aulora doctor > "$work/doctor"; then fail 'the doctor saw nothing wrong'; fi
+  grep "^BROKEN" "$work/doctor"
+  grep -qF "refuses to pass anything on to LiveKit at $node" "$work/doctor"
+done
+rm -f -- "${site:?}/compose.override.yaml"
+compose up -d coturn
+sleep 3
+aulora doctor | has 'carries data to LiveKit'
 
 step 'a renewed certificate, and a broken one'
 cp "$work/key.pem" "$work/other.pem"

@@ -8,6 +8,7 @@ mod database;
 mod doctor;
 mod host;
 mod jobs;
+mod relay;
 mod restore;
 mod store;
 #[cfg(test)]

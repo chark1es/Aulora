@@ -651,17 +651,10 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         CALLS,
-        "LIVEKIT_FIND_ADDRESS",
-        "true",
-        &[To::LiveKit],
-        "Asks a public STUN server for this machine's address. `false` on a network without the Internet.",
-    ),
-    set(
-        CALLS,
         "NODE_IP",
         "found by LiveKit",
-        &[To::LiveKit],
-        "The address that apps send media to, if LiveKit can't find it.",
+        &[To::LiveKit, To::Turn],
+        "The one IPv4 address that apps send media to. Set it if LiveKit can't find it by itself, or if the server is in a private network. The relay then lets packets through to a private one, and to no other private address.",
     ),
     set(
         CALLS,
@@ -1085,6 +1078,73 @@ mod tests {
                         .is_some_and(|(_, digest)| digest.len() == 64);
                     assert!(pinned || image.starts_with("${AULORA_"), "{image}");
                 }
+            }
+        }
+    }
+
+    /// The relay's image expands each argument with `eval "echo …"`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_relay_reaches_one_private_address_and_never_a_range() {
+        let argument = |file: &str| {
+            let line = file.lines().find(|line| line.contains("--allowed-peer-ip"));
+            let line = line.unwrap().trim().strip_prefix("- '").unwrap();
+            line.strip_suffix('\'').unwrap().replace("$$", "$")
+        };
+        assert_eq!(argument(COMPOSE), argument(COOLIFY));
+        let expand = |address: &str| {
+            let run = std::process::Command::new("bash")
+                .args(["-c", r#"eval "echo $1""#, "bash", &argument(COMPOSE)])
+                .env("NODE_IP", address)
+                .output()
+                .unwrap();
+            assert!(run.stderr.is_empty(), "{run:?}");
+            String::from_utf8(run.stdout).unwrap().trim().to_owned()
+        };
+        for private in [
+            "10.0.0.5",
+            "192.168.1.20",
+            "172.16.0.1",
+            "172.25.0.1",
+            "172.31.255.1",
+            "100.64.0.1",
+            "100.99.1.1",
+            "100.115.92.1",
+            "100.127.0.1",
+        ] {
+            assert_eq!(expand(private), format!("--allowed-peer-ip={private}"));
+        }
+        for other in [
+            "",
+            "203.0.113.7",
+            "172.15.0.1",
+            "172.32.0.1",
+            "172.2.0.1",
+            "100.63.0.1",
+            "100.7.1.1",
+            "100.128.0.1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "10.0.0.0-10.255.255.255",
+            "10.0.0.0/8",
+            "10.0.0.1 --no-auth",
+            "10.0.0.1$(touch /tmp/x)",
+            "10.0.0.1,10.0.0.2",
+            "10.0.0.1.2",
+        ] {
+            assert_eq!(expand(other), "--no-multicast-peers", "{other}");
+        }
+        for file in [COMPOSE, COOLIFY] {
+            for range in [
+                "10.0.0.0-10.255.255.255",
+                "100.64.0.0-100.127.255.255",
+                "172.16.0.0-172.31.255.255",
+                "192.168.0.0-192.168.255.255",
+            ] {
+                assert!(
+                    file.contains(&format!("- --denied-peer-ip={range}\n")),
+                    "{range}"
+                );
             }
         }
     }

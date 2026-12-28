@@ -132,6 +132,10 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
     if on("turn") && (get("TURN_SECRET").is_none() || get("TURN_URLS").is_none()) {
         problems.push("the call relay is on, and TURN_SECRET or TURN_URLS is missing".into());
     }
+    let node = get("NODE_IP").map(|text| text.parse::<std::net::Ipv4Addr>());
+    if let Some(Err(_)) = node {
+        problems.push("NODE_IP must be one IPv4 address, such as 192.168.1.20".into());
+    }
     if get("BACKUP_S3_ENDPOINT_URL").is_some()
         && (get("BACKUP_S3_ACCESS_KEY").is_none() || get("BACKUP_S3_SECRET_KEY").is_none())
     {
@@ -317,6 +321,10 @@ mod tests {
         assert_eq!(problems(&env).len(), 5);
         env.set("AULORA_LEGACY_HOSTS", "old.example.com convex.example.com");
         assert_eq!(problems(&env).len(), 4);
+        for (address, count) in [("192.168.1.20", 4), ("192.168.1.0/24", 5), ("a.example", 5)] {
+            env.set("NODE_IP", address);
+            assert_eq!(problems(&env).len(), count, "{address}");
+        }
         env.set("SMPT_HOST", "typo");
         assert_eq!(unknown(&env), ["SMPT_HOST"]);
     }

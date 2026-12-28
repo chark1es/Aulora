@@ -261,15 +261,16 @@ services:
     <<: *sealed
     image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
     environment:
-      # Without a value Compose leaves it out, and LiveKit finds the address.
-      NODE_IP:
+      NODE_IP: ${NODE_IP:-}
       LIVEKIT_KEYS: "aulora: ${SERVICE_PASSWORD_64_LIVEKIT}"
       LIVEKIT_CONFIG: |
         port: 7880
         rtc:
           tcp_port: 7881
           udp_port: 7882
-          use_external_ip: ${LIVEKIT_FIND_ADDRESS:-true}
+          # LiveKit asks the Internet for its address and then ignores NODE_IP,
+          # so this becomes "false #true" once NODE_IP is set.
+          use_external_ip: ${NODE_IP:+false #}true
         # Without this a removed member can come back until their token ends. It
         # has to be longer than the ten minutes of a token.
         token_revocation:
@@ -300,6 +301,7 @@ services:
     environment:
       TURN_SECRET: ${SERVICE_PASSWORD_64_TURN}
       REAL_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
+      NODE_IP: ${NODE_IP:-}
     # The image's entrypoint expands each argument in a shell, so the secret
     # and the address are filled in there.
     command:
@@ -332,6 +334,9 @@ services:
       - --denied-peer-ip=::1
       - --denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
       - --denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      # The one exception: LiveKit's own address, if NODE_IP says that it is a
+      # private one. Never a range. Anything else repeats a flag from above.
+      - '$$(case "$$NODE_IP" in *[!0-9.]* | *.*.*.*.*) echo --no-multicast-peers ;; 10.* | 192.168.* | 172.1[6-9].* | 172.2?.* | 172.3[01].* | 100.6[4-9].* | 100.[7-9]?.* | 100.1[01]?.* | 100.12[0-7].*) echo "--allowed-peer-ip=$$NODE_IP" ;; *) echo --no-multicast-peers ;; esac)'
       - --external-ip=$$(detect-external-ip)
     ports:
       - "3478:3478/udp"
