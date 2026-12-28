@@ -1,7 +1,7 @@
 //! The one engine of an app, and the calls of everyone who is signed in.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, btree_map::Entry},
     io,
     sync::{
         Arc,
@@ -122,9 +122,9 @@ impl Calls {
         }
         let mut out = vec![];
         for number in here {
-            if !self.exchanges.contains_key(&number) {
+            if let Entry::Vacant(place) = self.exchanges.entry(number) {
                 let (new, first) = Exchange::new(number, accounts, now);
-                self.exchanges.insert(number, new);
+                place.insert(new);
                 out.extend(first);
             }
         }
