@@ -284,10 +284,10 @@ pub(super) async fn messages(
     reader: &Id,
     rows: Vec<Stored>,
 ) -> Result<Vec<Message>> {
-    let shown: Vec<&str> = rows
+    let shown: Vec<String> = rows
         .iter()
         .filter(|row| row.deleted_at.is_none())
-        .map(|row| row.id.as_str())
+        .map(|row| row.id.clone())
         .collect();
     if shown.is_empty() {
         let nothing = Around::default();
@@ -357,7 +357,7 @@ async fn reactions(
     state: &State,
     db: &mut PgConnection,
     reader: &Id,
-    messages: &[&str],
+    messages: &[String],
 ) -> Result<HashMap<String, Vec<Reaction>>> {
     let rows = sqlx::query_as::<_, ReactionRow>(
         "SELECT e.message_id, e.emoji, r.count, r.mine, r.users

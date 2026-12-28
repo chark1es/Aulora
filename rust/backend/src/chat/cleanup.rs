@@ -60,7 +60,7 @@ impl Forget {
             return Ok(false);
         }
         let found: BTreeSet<(String, String)> = found.into_iter().collect();
-        let messages: Vec<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
+        let messages: Vec<String> = found.iter().map(|(id, _)| id.clone()).collect();
         // Whoever reacts takes the same locks.
         sqlx::query("SELECT 1 FROM messages WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE")
             .bind(&messages)
