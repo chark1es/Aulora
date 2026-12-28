@@ -621,7 +621,9 @@ pub fn types_in_a_long_note(phone: &Phone) -> Outcome {
     // It is saved after a pause, which would be in the time otherwise. What stands there now can
     // still be about the letters before.
     sleep(Duration::from_secs(3));
+    // In view, though the text fills more than the screen.
     phone.find("Saved")?;
+    phone.picture("note-long")?;
     let long = per_letter()?;
     phone.note(&format!(
         "a letter takes {long:.1} ms in 500 paragraphs, and {short:.1} ms in a few words"

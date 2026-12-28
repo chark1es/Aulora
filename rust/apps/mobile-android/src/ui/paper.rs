@@ -13,7 +13,7 @@ use aulora_screens::{
     paper::{self, FORMATS, Paper, Typing},
     view::{self, Action, Row, Typed},
 };
-use aulora_tokens::Size;
+use aulora_tokens::{Size, space};
 use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{Env, errors::Result, refs::Global, sys::jint};
 
@@ -166,27 +166,80 @@ impl Field {
             .select(env, from, place(change.chosen.end).min(end))
     }
 
-    /// Everything but the text itself.
-    fn show(&self, env: &mut Env, host: &Host, new: paper::Field) -> Result<()> {
+    /// Everything but the text itself. Its state is said in `elsewhere`, if there is such a line.
+    fn show(
+        &self,
+        env: &mut Env,
+        host: &Host,
+        new: paper::Field,
+        elsewhere: Option<&Line>,
+    ) -> Result<()> {
         let palette = host.style.palette;
         if self.is_locked.replace(new.is_locked) != new.is_locked {
             show_if(env, self.edit.as_ref(), !new.is_locked)?;
             show_if(env, self.locked.as_ref(), new.is_locked)?;
         }
+        let line = elsewhere.unwrap_or(&self.state);
         if let Some((_, needs)) = &new.state {
             let color = if *needs {
                 palette.danger
             } else {
                 palette.text_muted
             };
-            self.state.view().set_text_color(env, argb(color))?;
+            line.view().set_text_color(env, argb(color))?;
         }
         let state = new.state.as_ref().map(|(words, _)| words.as_str());
-        self.state.say(env, state)?;
+        line.say(env, state)?;
+        if elsewhere.is_some() {
+            self.state.say(env, None)?;
+        }
         self.theirs.say(env, new.theirs.as_deref())?;
         self.names
             .show(env, self.edit.as_ref(), new.offers)
             .map(drop)
+    }
+}
+
+/// The state of the last field, above the buttons for Markdown. A long text pushes whatever is
+/// below it out of view, and nobody would see that it isn't saved. It keeps its place while there
+/// is nothing to say, so that the text doesn't move under the first letter.
+struct Saved {
+    place: Global<LinearLayout<'static>>,
+    line: Line,
+    /// How much of the screen it takes. The sentence can need several lines.
+    height: Cell<jint>,
+}
+
+impl Saved {
+    fn new(env: &mut Env, host: &Host, root: &LinearLayout) -> Result<Self> {
+        let style = &host.style;
+        let context: &Context = host.activity.as_ref();
+        let place = LinearLayout::new(env, context)?;
+        place.set_orientation(env, VERTICAL)?;
+        let color = style.palette.text_muted;
+        let text = style.text(env, context, Size::Ui, color, &style.body)?;
+        let view: &View = text.as_ref();
+        style.pad(env, view, 4, 1)?;
+        announce_changes(env, view)?;
+        let least = text.get_line_height(env)? + 2 * style.px(space(1));
+        let own: &View = place.as_ref();
+        own.set_minimum_height(env, least)?;
+        show_if(env, own, false)?;
+        add(env, &place, &text, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        add(env, root, &place, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        Ok(Self {
+            place: env.new_global_ref(&place)?,
+            line: Line::new(env, &text)?,
+            height: Cell::new(0),
+        })
+    }
+
+    /// Whether it takes more or less room than before.
+    fn measure(&self, env: &mut Env, is_there: bool) -> Result<bool> {
+        let view: &View = self.place.as_ref();
+        // A view that is gone still has its last height.
+        let height = if is_there { view.get_height(env)? } else { 0 };
+        Ok(self.height.replace(height) != height)
     }
 }
 
@@ -227,9 +280,12 @@ pub struct PaperScreen {
     status: Global<TextView<'static>>,
     fields: Vec<Field>,
     buttons: Buttons,
+    saved: Saved,
     /// For Markdown in the last field, right above the keyboard.
     formats: Global<HorizontalScrollView<'static>>,
     has_formats: Cell<bool>,
+    /// Says when the state has its place on the screen.
+    layout: Global<LayoutListener<'static>>,
     /// Below the fields, and in the same scroll. They aren't recycled, so that nothing takes a
     /// field away from under the keyboard.
     column: Global<LinearLayout<'static>>,
@@ -290,8 +346,13 @@ impl PaperScreen {
         let column = LinearLayout::new(env, context)?;
         column.set_orientation(env, VERTICAL)?;
         add(env, &all, &column, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let saved = Saved::new(env, host, &frame.root)?;
         let formats = new_formats(env, host, &frame.click)?;
         add(env, &frame.root, &formats, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let listener = LayoutListener::new(env, host.id, number)?;
+        let root: &View = frame.root.as_ref();
+        root.get_view_tree_observer(env)?
+            .add_on_global_layout_listener(env, &listener)?;
         let later = Later::new(env, host.id, number)?;
         Ok(Self {
             app,
@@ -300,8 +361,10 @@ impl PaperScreen {
             status: env.new_global_ref(&status)?,
             fields,
             buttons,
+            saved,
             formats: env.new_global_ref(&formats)?,
             has_formats: Cell::new(false),
+            layout: env.new_global_ref(&listener)?,
             column: env.new_global_ref(&column)?,
             rows: RefCell::default(),
             views: RefCell::default(),
@@ -462,14 +525,21 @@ impl Screen for PaperScreen {
         self.app.open_call(env)
     }
 
-    /// The field that someone writes in, and the buttons below it.
+    /// The field that someone writes in, and its state and the buttons below it.
     fn room(&self, style: &Style) -> jint {
         let formats = if self.has_formats.get() {
             style.px(TARGET)
         } else {
             0
         };
-        style.bar() + formats
+        style.bar() + self.saved.height.get() + formats
+    }
+
+    fn laid_out(&self, env: &mut Env, _: &Host) -> Result<()> {
+        if self.saved.measure(env, self.has_formats.get())? {
+            self.base.root.request_apply_insets(env)?;
+        }
+        Ok(())
     }
 
     fn fill(&self, env: &mut Env, host: &Host) -> Result<()> {
@@ -500,6 +570,10 @@ impl Screen for PaperScreen {
     fn close(&self, env: &mut Env, host: &Host) -> Result<()> {
         let told = self.tell(env);
         self.base.root.remove_callbacks(env, &self.later)?;
+        self.base
+            .root
+            .get_view_tree_observer(env)?
+            .remove_on_global_layout_listener(env, &self.layout)?;
         self.base.close(env, host)?;
         told
     }
@@ -571,8 +645,11 @@ impl Screen for PaperScreen {
                 return self.app.wrote(env, &self.at, at, now);
             }
         }
-        for (field, new) in self.fields.iter().zip(page.fields) {
-            field.show(env, host, new)?;
+        let last = page.fields.len();
+        for (nth, (field, new)) in (1..).zip(self.fields.iter().zip(page.fields)) {
+            // The buttons are about the last one, and stay in view like this.
+            let elsewhere = (page.has_marks && nth == last).then_some(&self.saved.line);
+            field.show(env, host, new, elsewhere)?;
         }
         // It can come later than the page, such as while a note is loading.
         if page.starts_in.is_some() && self.is_new.replace(false) {
@@ -580,6 +657,7 @@ impl Screen for PaperScreen {
         }
         self.buttons.show(env, host, &page.buttons)?;
         if self.has_formats.replace(page.has_marks) != page.has_marks {
+            show_if(env, self.saved.place.as_ref(), page.has_marks)?;
             show_if(env, self.formats.as_ref(), page.has_marks)?;
             self.base.root.request_apply_insets(env)?;
         }
