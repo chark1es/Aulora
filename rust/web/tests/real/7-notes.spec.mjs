@@ -1,0 +1,170 @@
+// Notes: the library, and two people who write at the same time.
+import { randomUUID } from "node:crypto";
+import { expect, heading, phone, stage, test, view } from "./people.mjs";
+
+const press = (within, name) => within.getByRole("button", { name, exact: true }).click();
+const words = (page) => view(page).getByRole("textbox", { name: "Text, with Markdown" });
+const list = (page, name) => view(page).getByRole("list", { name, exact: true });
+const places = (page) => view(page).getByRole("navigation", { name: "Folders and tags" });
+const place = (page, name) => places(page).getByRole("button", { name: new RegExp(`^${name}\\b`) });
+const text = async (person, note) => (await person.ask("notes.note", { note })).body;
+
+const withNotes = test.extend({
+  /** Makes a note with a title of its own. */
+  write: async ({ owner }, use) => {
+    await owner.run("access.set_addon", { addon: "notes", enabled: true });
+    const made = [];
+    await use(async (title, body = "", more = {}) => {
+      const name = `${title} ${randomUUID().slice(0, 8)}`;
+      const id = await owner.run("notes.create", { title: name, body, ...more });
+      made.push(id);
+      return { id, title: name };
+    });
+    for (const note of made) await owner.run("notes.delete", { note }).catch(() => null);
+  },
+});
+
+/** Theo may see, make and change notes. */
+async function writer(owner, member) {
+  const theo = await member("Theo Park");
+  const permissions = String((1n << 34n) | (1n << 35n) | (1n << 36n));
+  const role = await owner.run("access.create_role", { name: "Scribes", permissions });
+  await owner.run("access.assign_role", { user: theo.user, role });
+  return theo;
+}
+
+withNotes("a note is made, written and filed", async ({ owner, member, write }) => {
+  const theo = await writer(owner, member);
+  await write("Already here");
+  const page = await owner.open("/notes");
+  await expect(heading(page)).toHaveText("Notes");
+  const folder = `Trips ${randomUUID().slice(0, 8)}`;
+  await press(view(page), "New folder");
+  await page.getByRole("dialog").getByRole("textbox", { name: "Name" }).fill(folder);
+  await press(page.getByRole("dialog"), "Create");
+  await place(page, folder).click();
+  await press(view(page), "New note");
+  await page.getByRole("dialog").getByRole("textbox", { name: "Title" }).fill("Autumn");
+  await press(page.getByRole("dialog"), "Create");
+  await expect(heading(page)).toHaveText("Autumn");
+  const id = page.url().split("/").at(-1);
+
+  await press(view(page), "Edit");
+  await expect(words(page)).toBeFocused();
+  await words(page).fill("Bring maps");
+  // It saves itself.
+  await expect(view(page).getByText("Saved", { exact: true })).toBeVisible();
+  expect(await text(owner, id)).toBe("Bring maps");
+  // The buttons mark what is chosen, and the browser's undo takes it back.
+  await words(page).evaluate((area) => area.setSelectionRange(6, 10));
+  await press(view(page), "Bold");
+  await expect(words(page)).toHaveValue("Bring **maps**");
+  await words(page).press("ControlOrMeta+z");
+  await expect(words(page)).toHaveValue("Bring maps");
+  await words(page).fill("## Things\n\n- [ ] maps\n- [ ] **rope**");
+  await press(view(page), "Done");
+  await expect(view(page).getByRole("heading", { name: "Things" })).toBeVisible();
+
+  // Someone else ticks two boxes, one right after the other.
+  const theirs = await theo.open(`/notes/${id}`);
+  const box = (page, name) => view(page).getByRole("checkbox", { name });
+  await box(theirs, "maps").click();
+  await box(theirs, "rope").click();
+  await expect(box(page, "rope")).toBeChecked();
+  await expect(box(page, "maps")).toBeChecked();
+  expect(await text(owner, id)).toBe("## Things\n\n- [x] maps\n- [x] **rope**");
+
+  await theirs.goto("/notes");
+  await place(theirs, folder).click();
+  await expect(list(theirs, folder).getByRole("link")).toHaveText(["Autumn"]);
+  await press(view(theirs), "Actions for Autumn");
+  await theirs.getByRole("dialog").getByLabel("Folder").selectOption({ label: "No folder" });
+  await press(theirs.getByRole("dialog"), "Archive");
+  await press(theirs.getByRole("dialog"), "Close");
+  await expect(view(theirs).getByText("There is no note here.")).toBeVisible();
+  await place(theirs, "Archived").click();
+  await expect(list(theirs, "Archived").getByRole("link", { name: "Autumn" })).toBeVisible();
+  await owner.run("notes.delete", { note: id });
+  await expect(heading(page)).toHaveText("Not available");
+});
+
+withNotes("two people write in one note, and nothing is lost", async ({ owner, member, write }) => {
+  const theo = await writer(owner, member);
+  const { id, title } = await write("Plan", "one\ntwo\nthree");
+  const [mine, theirs] = [await owner.open(`/notes/${id}`), await theo.open(`/notes/${id}`)];
+  for (const page of [mine, theirs]) {
+    await expect(heading(page)).toHaveText(title);
+    await press(view(page), "Edit");
+  }
+  // Different parts: both are kept, and the other's shows up while writing.
+  await view(mine).getByRole("textbox", { name: "Title" }).fill(`${title} B`);
+  await words(theirs).fill("one\ntwo\nthree\nfour");
+  await expect(words(mine)).toHaveValue("one\ntwo\nthree\nfour");
+  await expect(view(theirs).getByRole("textbox", { name: "Title" })).toHaveValue(`${title} B`);
+  // The same part, while one of them is offline.
+  await stage(owner.context, "mute", { on: true });
+  await words(theirs).fill("one\n2\nthree\nfour");
+  await theirs.waitForTimeout(2_000);
+  await stage(owner.context, "mute", { on: false });
+  const { summary } = await owner.ask("notes.note", { note: id });
+  await owner.run("notes.update", { note: id, revision: summary.revision, body: "one\nTWO" });
+  await expect(view(theirs).getByText(/^Someone else has changed this meanwhile/)).toBeVisible();
+  const changes = view(theirs).getByRole("list", { name: "Changes" });
+  await expect(changes).toContainText("TWO");
+  await expect(words(theirs)).toHaveValue("one\n2\nthree\nfour");
+  // It is still there after the page was closed.
+  await theirs.reload();
+  await expect(words(theirs)).toHaveValue("one\n2\nthree\nfour");
+  await press(view(theirs), "Keep mine");
+  await expect.poll(() => text(owner, id)).toBe("one\n2\nthree\nfour");
+  await press(view(theirs), "Done");
+  await expect(words(theirs)).toHaveCount(0);
+});
+
+withNotes("an earlier version is compared and brought back", async ({ owner, write }) => {
+  const { id, title } = await write("Recipe", "flour\nwater\nsalt");
+  await owner.run("notes.update", { note: id, revision: 0, body: "flour\nmilk\nsalt" });
+  const page = await owner.open(`/notes/${id}`);
+  await view(page).getByRole("link", { name: "History" }).click();
+  await expect(heading(page)).toHaveText(`History of ${title}`);
+  const entries = list(page, "Changes of this note").locator("> li");
+  await expect(entries).toHaveCount(2);
+  await entries.first().getByRole("button").first().click();
+  const changes = entries.first().getByRole("list", { name: "Changes" });
+  await expect(changes).toContainText("Removed: water");
+  await expect(changes).toContainText("Added: milk");
+  await entries.last().getByRole("button").first().click();
+  await press(entries.last(), "Bring this version back");
+  await press(page.getByRole("dialog"), "Bring it back");
+  await expect(heading(page)).toHaveText(title);
+  await expect(view(page).getByText("water")).toBeVisible();
+  expect(await text(owner, id)).toBe("flour\nwater\nsalt");
+});
+
+withNotes("notes are found by their words, and dragged into a folder", async ({ owner, write }) => {
+  const word = `marmot${randomUUID().slice(0, 6)}`;
+  const { id, title } = await write("Sightings", `We saw a ${word} today`);
+  const folder = await owner.run("notes.create_folder", { name: `Animals ${word}` });
+  const page = await owner.open("/notes");
+  await press(view(page), "Search");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "Words in a note" }).fill(word.slice(0, 9));
+  await press(dialog, "Search");
+  await expect(dialog.getByText(/^One note was found/)).toBeVisible();
+  await dialog.getByRole("link", { name: title }).click();
+  await expect(heading(page)).toHaveText(title);
+  await view(page).getByRole("link", { name: "All notes" }).click();
+  if (!phone()) {
+    await list(page, "All notes")
+      .getByRole("link", { name: title })
+      .dragTo(place(page, `Animals ${word}`));
+    await expect
+      .poll(async () => (await owner.ask("notes.note", { note: id })).summary.folder)
+      .toBe(folder);
+    await expect(place(page, `Animals ${word}`)).toContainText("1");
+  }
+  await owner.run("access.set_addon", { addon: "notes", enabled: false });
+  await expect(view(page).getByText("You can't see any notes.")).toBeVisible();
+  await expect(view(page).getByText(title)).toHaveCount(0);
+  await owner.run("access.set_addon", { addon: "notes", enabled: true });
+});

@@ -1,4 +1,4 @@
-use crate::fresh_id;
+use crate::{fresh_id, once_drawn};
 use leptos::{children::ChildrenFn, html, prelude::*};
 
 /// A modal dialog. It is the browser's own, so focus stays inside, Escape
@@ -21,7 +21,7 @@ pub fn Dialog(
             return;
         }
         // The content is there by then, so its first field gets the focus.
-        request_animation_frame(move || {
+        once_drawn(move || {
             let Some(dialog) = node.try_get_untracked().flatten() else {
                 return;
             };

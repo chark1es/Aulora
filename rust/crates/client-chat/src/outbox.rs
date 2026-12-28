@@ -13,7 +13,7 @@ use aulora_api::{
 use aulora_storage::{
     Error, Operation, OperationState, Reply, Result, Store, Submission, Transmission,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -25,6 +25,7 @@ const LOOK: Duration = Duration::from_millis(700);
 /// How long to wait if the server is busy and doesn't say how long.
 const PAUSE: u64 = 1000;
 const UNKNOWN: &str = "This message wasn't sent.";
+const UNDONE: &str = "This change wasn't saved.";
 
 /// A message without a final answer.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +35,33 @@ pub struct Unsent {
     pub stream: String,
     /// Why it wasn't sent. Only the reader can try it again.
     pub failed: Option<String>,
+}
+
+/// Any other command without a final answer, such as a change of a card. It goes the same way
+/// as a message.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Posted {
+    pub id: Id,
+    pub stream: String,
+    /// The command, by its [`Command::NAME`].
+    pub name: String,
+    pub args: Value,
+    /// Why it wasn't done. Only the person can try it again.
+    pub failed: Option<String>,
+}
+
+/// A command to store, for [`post`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Posting {
+    /// A new one.
+    pub id: Id,
+    /// Commands of one stream leave in their order, one at a time. They are deleted when the
+    /// person loses access to it.
+    pub stream: String,
+    pub name: String,
+    pub args: Value,
+    /// The slot and the revision of the draft that it came from.
+    pub draft: Option<(String, u64)>,
 }
 
 /// An operation that has to leave now.
@@ -53,9 +81,8 @@ pub enum Answer<'a> {
 }
 
 /// What the store holds of an operation, as JSON: `{"name", "args"}`.
-fn write(message: &SendMessage) -> Option<Vec<u8>> {
-    let args = serde_json::to_value(message).ok()?;
-    serde_json::to_vec(&json!({"name": SendMessage::NAME, "args": args})).ok()
+fn write(name: &str, args: &impl Serialize) -> Option<Vec<u8>> {
+    serde_json::to_vec(&json!({"name": name, "args": args})).ok()
 }
 
 fn read(operation: &Operation) -> Option<(String, Value)> {
@@ -73,7 +100,7 @@ pub fn save(
     message: &SendMessage,
     draft: Option<(&str, u64)>,
 ) -> Result<()> {
-    let payload = write(message).ok_or(Error::Invalid("operation payload"))?;
+    let payload = write(SendMessage::NAME, message).ok_or(Error::Invalid("operation payload"))?;
     let submission = Submission {
         id: id.as_str(),
         stream: &format!("chat:{}", message.channel),
@@ -85,7 +112,24 @@ pub fn save(
     Ok(())
 }
 
-/// Tries a failed message again, as a new one at the end.
+/// Stores any other command, with the draft that it came from, as [`save`] does. An error
+/// means that nothing was saved.
+pub fn post(store: &mut Store, posting: &Posting) -> Result<()> {
+    let payload = write(&posting.name, &posting.args);
+    let payload = payload.ok_or(Error::Invalid("operation payload"))?;
+    let draft = posting.draft.as_ref();
+    let submission = Submission {
+        id: posting.id.as_str(),
+        stream: &posting.stream,
+        payload: &payload,
+        replaces: None,
+        draft: draft.map(|(slot, revision)| (slot.as_str(), *revision)),
+    };
+    store.enqueue(&submission)?;
+    Ok(())
+}
+
+/// Tries a failed message or command again, as a new one at the end.
 pub fn retry(store: &mut Store, failed: &Id, id: &Id) -> Result<()> {
     let old = store.operations()?;
     let old = old.iter().find(|old| old.id == failed.as_str());
@@ -147,6 +191,24 @@ impl Outbox {
             })
         };
         Ok(store.operations()?.iter().filter_map(unsent).collect())
+    }
+
+    /// The same for all other commands.
+    pub fn posted(&self, store: &Store) -> Result<Vec<Posted>> {
+        let posted = |operation: &Operation| {
+            let (name, args) = read(operation)?;
+            let id = Id::new(operation.id.clone())?;
+            let failed = operation.state == OperationState::Failed;
+            let reason = || self.reasons.get(&id).map_or(UNDONE, String::as_str);
+            (name != SendMessage::NAME).then(|| Posted {
+                failed: failed.then(|| reason().to_owned()),
+                stream: operation.stream.clone(),
+                name,
+                args,
+                id: id.clone(),
+            })
+        };
+        Ok(store.operations()?.iter().filter_map(posted).collect())
     }
 
     /// What has to leave now, in order. Give it to [`send`]. `epoch` is that of

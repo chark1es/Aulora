@@ -50,6 +50,8 @@ EVERYWHERE = PHONES | DESKTOP
 COMPONENTS = {
     "DM Sans": ("crates/ui-gpui/assets/fonts/dmsans-OFL.txt", EVERYWHERE),
     "Space Grotesk": ("crates/ui-gpui/assets/fonts/spacegrotesk-OFL.txt", EVERYWHERE),
+    "Unicode emoji data": ("crates/client-emoji/licenses/UNICODE.txt", EVERYWHERE),
+    "gemoji": ("crates/client-emoji/licenses/GEMOJI.txt", EVERYWHERE),
     "GPUI input example": ("crates/ui-gpui/GPUI-LICENSE-APACHE", DESKTOP),
 }
 BROUGHT_BY = {
@@ -65,8 +67,6 @@ ELSEWHERE = {
     "AndroidX RecyclerView", "Firebase Cloud Messaging", "Google Play services",
     "PDFium", "Droid Sans Fallback", "Liberation Sans Regular",
 }
-# No app has client-emoji yet. The first one that does moves them to COMPONENTS.
-ELSEWHERE |= {"Unicode emoji data", "gemoji"}
 
 # Files with a licence, and folders whose code isn't compiled.
 LICENCE = re.compile(r"(licen[cs]e|copying|copyright|notice|unlicense|ofl|patents)([-_. ].*)?|ftl\.txt",
