@@ -14,7 +14,9 @@ use crate::{
     view::{Sign, View},
 };
 
-fn parts(Color(all): Color) -> [u8; 3] {
+/// What names stand on.
+pub(crate) fn background(scheme: Scheme) -> [u8; 3] {
+    let Color(all) = scheme.palette().bg;
     let [_, red, green, blue] = all.to_be_bytes();
     [red, green, blue]
 }
@@ -66,10 +68,7 @@ pub(super) fn one(
     let color = parse(&text);
     let mut list = List::new(account, numbers, format!("color {id}"));
     let says = match color {
-        Some(color) => {
-            let on = |scheme: Scheme| parts(scheme.palette().bg);
-            advice(color, on(Scheme::Light), on(Scheme::Dark))
-        }
+        Some(color) => advice(color, background(Scheme::Light), background(Scheme::Dark)),
         None if text.trim().is_empty() => "Names have the color of other text.",
         None => "This isn’t a color. Write it like #0e9f8e.",
     };

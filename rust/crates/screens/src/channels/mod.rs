@@ -19,6 +19,7 @@ use aulora_people::{Of, Offer, blocked, offers};
 use aulora_settings::{Field, Page, Settings, Why};
 use serde::{Deserialize, Serialize};
 
+pub(crate) use self::colors::background;
 pub use self::rights::Level;
 use crate::{
     Client, Numbers,

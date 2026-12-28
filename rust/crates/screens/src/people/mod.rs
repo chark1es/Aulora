@@ -3,6 +3,7 @@
 //! and `aulora-settings` keep all of it current and decide what is allowed. This says what each
 //! screen shows and what a tap means.
 
+mod beside;
 mod desks;
 mod inviting;
 mod moderation;
@@ -18,6 +19,7 @@ use aulora_people::{Choosing, Group, Of, People, Picture, Step, name, words};
 use aulora_settings::{Page, Settings};
 use serde::{Deserialize, Serialize};
 
+pub use self::beside::Ink;
 pub(crate) use self::desks::{Desk, Desks, SLOT, Wanted};
 use crate::{
     Client, Numbers, channels,
@@ -708,6 +710,9 @@ impl Client {
                 match pane {
                     crate::Pane::People(pane) => pane.wants(&mut wanted),
                     crate::Pane::Channels(pane) => wanted.lists.extend(pane.list()),
+                    crate::Pane::Room(room) => {
+                        wanted.people.extend(beside::authors(&self.rooms, room));
+                    }
                     _ => {}
                 }
             }

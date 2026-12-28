@@ -300,3 +300,37 @@ fn whoever_is_taken_out_sees_nobody_any_more() {
     assert!(!format!("{:?}", view(&mut phone.client)).contains("Theo"));
     assert!(phone.client.panes.open(&phone.account).is_empty());
 }
+
+#[test]
+fn whoever_wrote_something_gets_a_picture_and_a_color() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let (account, user) = (phone.account, id("theo"));
+    let before = phone.client.look_of(account, &user);
+    let unknown = phone.client.face(account, &user).unwrap();
+    assert_eq!((unknown.picture, unknown.status), (None, None));
+    assert_eq!(phone.client.ink(account, &user), None);
+
+    let role = |id: &str, position: i32, color: Value| {
+        json!({"id": id, "name": id, "color": color, "position": position,
+            "permissions": "0", "hoisted": false, "mentionable": false})
+    };
+    // The highest one has no color.
+    let roles = json!([
+        role("chief", 3, Value::Null),
+        role("lead", 2, json!("#ffff00")),
+        role("guest", 1, json!("#0000ff")),
+    ]);
+    phone.tell("workspace", "roles", roles);
+    let mut theo = theo();
+    theo["avatar"] = "file1".into();
+    theo["member"]["roles"] = json!(["guest", "chief", "lead"]);
+    phone.pass(100);
+    assert!(phone.answer("/v2/query/people.by_id", json!([theo])));
+    let face = phone.client.face(account, &user).unwrap();
+    assert_eq!(face.picture, Some((account, id("file1"))));
+    assert_eq!(face.status, Some(Status::Online));
+    // Yellow can't be read on a light page.
+    let ink = phone.client.ink(account, &user).unwrap();
+    assert_eq!((ink.light, ink.dark), (None, Some("#ffff00".into())));
+    assert_ne!(phone.client.look_of(account, &user), before);
+}
