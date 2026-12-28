@@ -77,11 +77,11 @@ impl Run {
     /// Fails for a manifest that can't be read.
     pub fn read(
         name: &str,
-        manifest: &[u8],
+        manifest: impl std::io::Read,
         workspace: Option<&str>,
         pinned: bool,
     ) -> anyhow::Result<Self> {
-        let head: Head = serde_json::from_slice(manifest)?;
+        let head: Head = serde_json::from_reader(std::io::BufReader::new(manifest))?;
         Ok(Self {
             name: name.into(),
             ours: workspace.is_some() && head.workspace.as_deref() == workspace,
@@ -305,9 +305,9 @@ impl Archive {
         let mut runs = Vec::new();
         for name in &names {
             let pinned = self.pinned(name);
-            let text = std::fs::read(self.run(name).join("manifest.json"))?;
+            let file = std::fs::File::open(self.run(name).join("manifest.json"))?;
             // One that can't be read is hardly whole, and nobody else writes here.
-            let run = Run::read(name, &text, workspace, pinned).unwrap_or_else(|_| Run {
+            let run = Run::read(name, file, workspace, pinned).unwrap_or_else(|_| Run {
                 name: name.clone(),
                 ours: workspace.is_some(),
                 whole: false,

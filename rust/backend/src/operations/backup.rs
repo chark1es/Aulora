@@ -112,6 +112,30 @@ pub(super) struct Runner {
     current: Mutex<Option<String>>,
 }
 
+/// What the lists of one stored file take in memory while a backup is made, and what
+/// everything else does. Measured by a test below.
+const PER_FILE: u64 = 1000;
+const OTHERWISE: u64 = 50 * 1024 * 1024;
+
+/// Fails if the lists of so many files don't fit into the memory of this service. The kernel
+/// would end it in the middle, and nobody would know why.
+fn enough_memory(files: usize, limit: Option<u64>) -> anyhow::Result<()> {
+    let need = (OTHERWISE + files as u64 * PER_FILE).div_ceil(1024 * 1024);
+    let have = limit.map(|limit| limit / (1024 * 1024));
+    ensure!(
+        have.is_none_or(|have| need <= have),
+        "a backup of {files} stored files needs about {need} MB of memory, and this service may \
+         take {}. Set BACKUP_MEMORY_LIMIT={}m",
+        have.unwrap_or(0),
+        need.next_multiple_of(256)
+    );
+    Ok(())
+}
+
+fn memory_limit() -> Option<u64> {
+    aulora_operator::limits::Usage::here().and_then(|usage| usage.limit())
+}
+
 struct Done {
     name: String,
     bytes: i64,
@@ -413,15 +437,23 @@ impl Runner {
         // The next dump is hardly smaller than the last one.
         let dump = earlier.as_ref().map_or(0, |earlier| earlier.dump.bytes);
         self.archive.room(dump)?;
+        let known: BTreeSet<String> = earlier
+            .iter()
+            .flat_map(Manifest::lost)
+            .map(str::to_owned)
+            .collect();
         let (mut manifest, wanted) = self.dump(&name, at, &partial).await?;
         let mut saved = 0;
         if let Some(store) = &self.store {
             self.copy(store, earlier.as_ref(), &mut manifest, &wanted)
                 .await?;
+            // Each of these lists every file, and there are more to come.
+            drop(earlier);
             saved = self.save(&mut manifest, &wanted).await?;
         } else if !wanted.is_empty() {
             bail!("the database names stored files, and S3_ENDPOINT_URL isn't set");
         }
+        drop(wanted);
         let file = partial.join("manifest.json");
         // Not as one text in memory, because it names every stored file.
         let mut out = std::io::BufWriter::new(std::fs::File::create(&file)?);
@@ -446,7 +478,6 @@ impl Runner {
                 .with_context(|| format!("backup {name} is here, but its second copy failed"))?;
         }
         let old = old?;
-        let known = earlier.as_ref().map(Manifest::lost).unwrap_or_default();
         let lost = manifest.lost();
         let sizes: BTreeMap<&str, u64> = manifest
             .objects
@@ -463,7 +494,7 @@ impl Runner {
             kept,
             free,
             growing: missing as u64 * manifest.dump.bytes,
-            new: lost.difference(&known).count(),
+            new: lost.iter().filter(|key| !known.contains(**key)).count(),
             lost: lost.len(),
             saved,
             one_disk: self.one_disk() || (stays.is_some() && !self.settings.separate_disk),
@@ -511,6 +542,7 @@ impl Runner {
             .fetch_one(&mut *tx)
             .await?;
         let wanted = references(&mut tx).await?;
+        enough_memory(wanted.len(), memory_limit())?;
         let keys: Vec<(String, String, String, String)> = sqlx::query_as(
             "SELECT version, provider, kek_id, status FROM encryption_keys
              WHERE removed_at IS NULL ORDER BY version",
@@ -577,6 +609,7 @@ impl Runner {
         };
         let mut there = store.list("").await?;
         there.retain(|(key, _)| !key.starts_with(PROBES));
+        enough_memory(there.len(), memory_limit())?;
         let more = there
             .iter()
             .filter(|(key, size)| copy_of(key, *size).is_none());
@@ -715,8 +748,8 @@ impl Runner {
             let key = format!("runs/{name}/manifest.json");
             let file = scratch.join(name);
             there.fetch(&key, &file).await?.context("a run vanished")?;
-            let text = tokio::fs::read(&file).await?;
-            match Run::read(name, &text, workspace, self.archive.pinned(name)) {
+            let text = std::fs::File::open(&file)?;
+            match Run::read(name, text, workspace, self.archive.pinned(name)) {
                 Ok(run) => runs.push(run),
                 Err(_) => {
                     eprintln!(
@@ -738,8 +771,8 @@ impl Runner {
         }
         let mut wanted = BTreeSet::new();
         for name in names.iter().filter(|name| !old.contains(name)) {
-            let text = tokio::fs::read(scratch.join(name)).await?;
-            let manifest: Manifest = serde_json::from_slice(&text)
+            let text = std::io::BufReader::new(std::fs::File::open(scratch.join(name))?);
+            let manifest: Manifest = serde_json::from_reader(text)
                 .with_context(|| format!("the second copy of {name} is damaged"))?;
             let objects = manifest.objects.into_values();
             wanted.extend(objects.map(|object| object_path(&object.sha256)));
@@ -829,8 +862,9 @@ async fn bring(there: &Store, archive: &Archive, name: &str) -> anyhow::Result<(
         ensure!(dump.is_some(), "there is no backup {name} off site");
     }
     let damaged = || format!("the second copy of {name} is damaged");
-    let text = tokio::fs::read(partial.join("manifest.json")).await?;
-    let manifest: Manifest = serde_json::from_slice(&text).with_context(damaged)?;
+    let file = std::fs::File::open(partial.join("manifest.json"))?;
+    let file = std::io::BufReader::new(file);
+    let manifest: Manifest = serde_json::from_reader(file).with_context(damaged)?;
     let sound = manifest.objects.values();
     let sound = sound
         .map(|object| &object.sha256)
@@ -880,7 +914,97 @@ async fn bring(there: &Store, archive: &Archive, name: &str) -> anyhow::Result<(
 
 #[cfg(test)]
 mod tests {
-    use super::space;
+    use super::*;
+
+    /// The process has to be its own, so CI runs this one alone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "measures the memory of the whole process"]
+    fn the_lists_of_a_backup_take_what_the_guide_says() {
+        const FILES: usize = 300_000;
+        let root = std::env::temp_dir().join(format!("aulora-{:032x}", rand::random::<u128>()));
+        let archive = Archive::new(&root);
+        let key = |n: usize| format!("a/{n:052x}");
+        let sha = |n: usize| format!("{n:064x}");
+        let empty = |name: &str| Manifest {
+            format: FORMAT,
+            name: name.into(),
+            created_at: 0,
+            server_version: String::new(),
+            origin: String::new(),
+            workspace: Some("ours".into()),
+            migration: 0,
+            dump: archive::File {
+                sha256: sha(0),
+                bytes: 0,
+            },
+            objects: BTreeMap::new(),
+            missing: vec![],
+            altered: vec![],
+            keys: vec![],
+        };
+        let store = |manifest: &Manifest| {
+            let run = archive.run(&manifest.name);
+            std::fs::create_dir_all(&run).unwrap();
+            let file = std::fs::File::create(run.join("manifest.json")).unwrap();
+            let mut out = std::io::BufWriter::new(file);
+            serde_json::to_writer_pretty(&mut out, manifest).unwrap();
+            out.flush().unwrap();
+        };
+        let object = |n: usize| Object {
+            sha256: sha(n),
+            bytes: 1,
+            referenced: true,
+        };
+        let mut before = empty("20261227T030000Z");
+        before.objects = (0..FILES).map(|n| (key(n), object(n))).collect();
+        store(&before);
+        drop(before);
+
+        // The same steps as in `write`, with the same lists at the same time.
+        let earlier = archive.manifest("20261227T030000Z").unwrap();
+        let reference = |n: usize| Reference {
+            sha256: Some(sha(n)),
+            bytes: Some(1),
+        };
+        let wanted: BTreeMap<String, Reference> =
+            (0..FILES).map(|n| (key(n), reference(n))).collect();
+        let there: Vec<(String, u64)> = (0..FILES).map(|n| (key(n), 1)).collect();
+        let mut manifest = empty("20261228T030000Z");
+        for (key, _) in there {
+            let object = earlier.objects[&key].clone();
+            assert!(wanted[&key].matches(&object.sha256, object.bytes));
+            manifest.objects.insert(key, object);
+        }
+        drop(earlier);
+        drop(wanted);
+        store(&manifest);
+        archive.prune(7, Some("ours")).unwrap();
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+        let peak = peak.unwrap().trim().trim_end_matches(" kB");
+        let peak = peak.parse::<u64>().unwrap() * 1024;
+        std::fs::remove_dir_all(root).unwrap();
+        let each = peak / FILES as u64;
+        println!(
+            "{FILES} files: {} MB, {each} bytes each",
+            peak / 1024 / 1024
+        );
+        assert!(
+            (PER_FILE / 2..=PER_FILE).contains(&each),
+            "{each} bytes each"
+        );
+    }
+
+    #[test]
+    fn too_many_files_for_the_memory_are_named_before_the_dump() {
+        const MB: u64 = 1024 * 1024;
+        assert!(enough_memory(480_000, Some(512 * MB)).is_ok());
+        assert!(enough_memory(5_000_000, None).is_ok());
+        let error = enough_memory(1_000_000, Some(512 * MB)).unwrap_err();
+        let error = error.to_string();
+        assert!(error.contains("BACKUP_MEMORY_LIMIT=1024m"), "{error}");
+    }
 
     #[test]
     fn a_disk_that_will_be_too_small_is_named_before_it_is_full() {
