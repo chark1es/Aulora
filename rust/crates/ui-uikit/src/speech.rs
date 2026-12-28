@@ -4,8 +4,9 @@ use objc2::msg_send;
 use objc2::runtime::AnyObject;
 use objc2_foundation::{NSArray, NSString};
 use objc2_ui_kit::{
-    UIAccessibilityAnnouncementNotification, UIAccessibilityLayoutChangedNotification,
-    UIAccessibilityPostNotification, UIAccessibilityScreenChangedNotification, UIView,
+    NSObjectUIAccessibility, UIAccessibilityAnnouncementNotification,
+    UIAccessibilityLayoutChangedNotification, UIAccessibilityPostNotification,
+    UIAccessibilityScreenChangedNotification, UIView,
 };
 
 /// Says something once, such as why a sign-in failed. The focus stays where it is.
@@ -34,6 +35,23 @@ pub fn parts_are(cell: &UIView, parts: &[&UIView]) {
     // SAFETY: a property of every object, which takes a list of objects. The view says that this
     // is the main thread.
     let () = unsafe { msg_send![cell, setAccessibilityElements: &*parts] };
+}
+
+/// Whether a table has anything to read. If iOS looks into one without rows, it remembers that, and
+/// never finds those that come later, although everybody sees them. So a screen reader leaves the
+/// table out while it is empty. Call it whenever rows came or went, once the table knows of them.
+pub fn has_rows(table: &UIView, has: bool, mtm: MainThreadMarker) {
+    if table.accessibilityElementsHidden(mtm) != has {
+        return;
+    }
+    if has {
+        // The rows have to be there before anybody looks.
+        table.layoutIfNeeded();
+    }
+    table.setAccessibilityElementsHidden(!has, mtm);
+    if has && table.window().is_some() {
+        parts_changed(mtm);
+    }
 }
 
 /// Parts of the screen came or went. The focus stays where it is.

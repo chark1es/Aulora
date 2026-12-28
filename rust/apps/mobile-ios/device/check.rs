@@ -65,6 +65,7 @@ extern "C" fn register() {
         testServerRefused: server::refuses,
         testServerSignIn: server::signs_in,
         testServerStays: server::stays,
+        testServerLate: server::fills_late,
         testServerMessage: server::writes,
         testServerReturns: server::returns,
         testServerNews: server::hears,

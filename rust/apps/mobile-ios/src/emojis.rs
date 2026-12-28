@@ -426,6 +426,7 @@ impl Emojis {
         table.setSeparatorStyle(UITableViewCellSeparatorStyle::None);
         table.setKeyboardDismissMode(UIScrollViewKeyboardDismissMode::OnDrag);
         table.setEstimatedRowHeight(TARGET);
+        speech::has_rows(&table, false, mtm);
         // SAFETY: both are UITableViewCells. UIKit holds the data source and the delegate
         // weakly, and this controller owns the table.
         unsafe {
@@ -492,6 +493,7 @@ impl Emojis {
         parts.touches.before();
         self.ivars().shown.replace(new.clone());
         parts.table.reloadData();
+        speech::has_rows(&parts.table, !new.rows.is_empty(), self.mtm());
         if is_own {
             parts.touches.moved();
         }

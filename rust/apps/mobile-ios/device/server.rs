@@ -8,9 +8,11 @@
 
 use std::{
     any::Any,
+    env, fs,
     io::{Read, Write},
     net::TcpStream,
     panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
     thread::sleep,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -61,10 +63,11 @@ pub fn fetches(who: &str, file: &str) -> Vec<u8> {
     act(&format!(r#"{{"who": "{who}", "file": "{file}"}}"#))
 }
 
-/// The bytes that somebody else gets of the first version of a file in Drive.
-pub fn reads(who: &str, file: &str) -> Vec<u8> {
+/// The bytes that somebody else gets of this version of a file in Drive. Versions have their
+/// numbers from all files together.
+pub fn reads(who: &str, file: &str, revision: u64) -> Vec<u8> {
     act(&format!(
-        r#"{{"who": "{who}", "content": {{"file": "{file}", "revision": 1}}}}"#
+        r#"{{"who": "{who}", "content": {{"file": "{file}", "revision": {revision}}}}}"#
     ))
 }
 
@@ -78,6 +81,14 @@ pub fn after<'a>(said: &'a str, start: &str) -> &'a str {
     let rest = said.split_once(start).map(|(_, rest)| rest);
     let text = rest.and_then(|rest| rest.split('"').next());
     text.unwrap_or_else(|| panic!("the server said nothing with {start}"))
+}
+
+/// The same for a number, up to whatever comes behind it.
+pub fn number(said: &str, start: &str) -> u64 {
+    let rest = said.split_once(start).map(|(_, rest)| rest);
+    let digits = rest.map(|rest| rest.split(|one: char| !one.is_ascii_digit()).next());
+    let found = digits.flatten().and_then(|digits| digits.parse().ok());
+    found.unwrap_or_else(|| panic!("the server said no number with {start}"))
 }
 
 /// The same words with a number, so that no check finds what an earlier one has left.
@@ -146,7 +157,8 @@ pub fn way_back(app: &App) -> Element {
 }
 
 pub fn go_back(app: &App) {
-    let list = app.begins(Kind::Row, CHANNEL);
+    // The first channel. The others can be below the screen.
+    let list = app.begins(Kind::Row, LAKE);
     // Drive lists the channels too.
     let drive = app.element(Kind::Row, OWN);
     let back = way_back(app);
@@ -154,7 +166,7 @@ pub fn go_back(app: &App) {
     while !list.is_there() || drive.is_there() {
         assert!(
             start.elapsed().as_secs_f64() < PATIENCE,
-            "the app doesn't show “{CHANNEL}”, and there is no way back to it"
+            "the app doesn't show “{LAKE}”, and there is no way back to it"
         );
         if back.is_there() {
             back.tap();
@@ -188,7 +200,7 @@ pub fn signs_in() {
     app.element(Kind::Secret, "Password").tap();
     app.types(PASSWORD);
     app.element(Kind::Button, "Sign in").tap();
-    app.begins(Kind::Row, CHANNEL).wait();
+    app.begins(Kind::Row, LAKE).wait();
 }
 
 /// The app was ended, and opens without asking anybody anything.
@@ -199,7 +211,7 @@ pub fn stays() {
 pub fn writes() {
     let answer = once("We come on Friday");
     let app = lists();
-    app.begins(Kind::Row, CHANNEL).tap();
+    app.open_row(CHANNEL);
     app.contains(Kind::Row, FIRST).wait();
     app.element(Kind::Area, "Message").tap();
     app.types(&answer);
@@ -212,7 +224,7 @@ pub fn writes() {
 pub fn returns() {
     let app = lists();
     if !leaves_out("conversation") {
-        app.begins(Kind::Row, CHANNEL).tap();
+        app.open_row(CHANNEL);
         app.element(Kind::Area, "Message").wait();
     }
     let app = open();
@@ -222,11 +234,45 @@ pub fn returns() {
     app.begins(Kind::Row, LAKE).wait();
 }
 
+/// The app, while nothing comes from the disk or the server. [`Hold::go_on`] lets it come.
+pub struct Hold(PathBuf);
+
+impl Hold {
+    pub fn open() -> (App, Self) {
+        let file = env::temp_dir().join(once("aulora-hold").replace(' ', "-"));
+        fs::write(&file, "").expect("the runner has a folder of its own");
+        let app = App::open_held(&given("AULORA_APP"), &file.to_string_lossy());
+        (app, Self(file))
+    }
+
+    pub fn go_on(self) {
+        fs::remove_file(&self.0).expect("the file is still there");
+    }
+}
+
+/// iOS looks at the lists before there is a row in them, as it can on every slow start. It has to
+/// find the rows that come after that.
+pub fn fills_late() {
+    lists();
+    let (app, hold) = Hold::open();
+    app.element(Kind::Button, "Search").wait();
+    let row = app.begins(Kind::Row, LAKE);
+    let is_early = row.is_there();
+    if !leaves_out("rows") {
+        hold.go_on();
+    }
+    assert!(
+        !is_early,
+        "the rows came before anybody had looked, so this shows nothing"
+    );
+    row.wait();
+}
+
 /// The app ends right after it has opened a conversation again, as it would with one that it can't
 /// show. The start after that opens the lists and says why.
 pub fn gives_up() {
     let app = lists();
-    app.begins(Kind::Row, CHANNEL).tap();
+    app.open_row(CHANNEL);
     app.element(Kind::Area, "Message").wait();
     let mut app = open();
     if !leaves_out("end") {
@@ -239,7 +285,7 @@ pub fn gives_up() {
         let mut lines = kinds.map(|kind| app.contains(kind, "The last page was closed"));
         lines.any(|line| line.is_there())
     });
-    app.begins(Kind::Row, CHANNEL).tap();
+    app.open_row(CHANNEL);
     app.element(Kind::Area, "Message").wait();
     go_back(&app);
 }

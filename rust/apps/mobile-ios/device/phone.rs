@@ -90,7 +90,7 @@ impl App {
         Self::open_with(id, &NSDictionary::new())
     }
 
-    /// The same, but nothing comes from the disk before this file is gone.
+    /// The same, but nothing comes from the disk or the server before this file is gone.
     pub fn open_held(id: &str, file: &str) -> Self {
         let names = [ns_string!("AULORA_HOLD")];
         Self::open_with(
@@ -302,6 +302,26 @@ impl App {
         }
     }
 
+    /// The same upwards, to what is further down.
+    fn swipe_up(&self) {
+        // SAFETY: the first table of the app, and a gesture on it.
+        unsafe {
+            let tables: Retained<AnyObject> = msg_send![&*self.0, tables];
+            let first: Retained<AnyObject> = msg_send![&*tables, firstMatch];
+            let () = msg_send![&*first, swipeUp];
+        }
+    }
+
+    /// Opens a row that can be below the screen, where a list has no cells yet.
+    pub fn open_row(&self, name: &str) {
+        let row = self.begins(Kind::Row, name);
+        let is_near = row.comes(3.);
+        if !is_near {
+            self.swipe_up();
+        }
+        row.tap();
+    }
+
     /// Types where the focus is. Fails if it is nowhere.
     pub fn types(&self, text: &str) {
         // SAFETY: takes a string.
@@ -367,7 +387,7 @@ impl App {
         let heard = RcBlock::new(move |issue: *mut AnyObject| {
             // SAFETY: an XCUIAccessibilityAuditIssue, or nil, for as long as this runs.
             if let Some(issue) = unsafe { issue.as_ref() } {
-                if is_apples(issue) {
+                if is_no_fault(issue) {
                     eprintln!("checks: the audit passes over {}", described(issue));
                     return Bool::YES;
                 }
@@ -393,17 +413,25 @@ impl App {
     }
 }
 
-/// The button that empties a search field is too small for the audit in every app. It is Apple's
-/// own, and so is its place. Nothing else is passed over.
-fn is_apples(issue: &AnyObject) -> bool {
+/// Two things, and nothing else. The button that empties a search field is too small for the audit
+/// in every app. It is Apple's own, and so is its place. And the title of a file is what somebody
+/// has called it, also if that is no word: `files.mjs` of the Android app has made the one here.
+fn is_no_fault(issue: &AnyObject) -> bool {
     /// `XCUIAccessibilityAuditTypeHitRegion`
     const TOO_SMALL: u64 = 1 << 2;
+    /// `XCUIAccessibilityAuditTypeSufficientElementDescription`
+    const NO_WORD: u64 = 1 << 3;
     // SAFETY: two properties of an XCUIAccessibilityAuditIssue.
     let (kind, element): (u64, Option<Retained<AnyObject>>) =
         unsafe { (msg_send![issue, auditType], msg_send![issue, element]) };
-    let name = "Clear text".to_owned();
+    let name = match kind {
+        TOO_SMALL => "Clear text",
+        NO_WORD => "huts.csv",
+        _ => return false,
+    };
+    let name = name.to_owned();
     let element = element.map(|object| Element { object, name });
-    kind == TOO_SMALL && element.is_some_and(|own| own.is_there() && own.label() == own.name)
+    element.is_some_and(|own| own.is_there() && own.label() == own.name)
 }
 
 /// What the audit says about one of its findings, and what it is about.

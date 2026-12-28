@@ -491,6 +491,7 @@ impl Talk {
         table.setKeyboardDismissMode(UIScrollViewKeyboardDismissMode::Interactive);
         table.setEstimatedRowHeight(72.);
         table.setAccessibilityLabel(Some(ns_string!("Messages")), mtm);
+        speech::has_rows(&table, false, mtm);
         // SAFETY: the class is a UITableViewCell. UIKit holds the data source and the delegate
         // weakly, and this controller owns the table.
         unsafe {
@@ -1001,6 +1002,8 @@ impl Talk {
             }
             None => table.reloadData(),
         }
+        let has = !ivars.keys.borrow().is_empty();
+        speech::has_rows(table, has, self.mtm());
         self.go(reading);
     }
 

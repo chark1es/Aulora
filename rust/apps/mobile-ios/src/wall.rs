@@ -542,6 +542,7 @@ impl Wall {
                 table.insertRowsAtIndexPaths_withRowAnimation(&paths(&[to]), none);
             });
             table.performBatchUpdates_completion(Some(&update), None);
+            speech::has_rows(table, true, self.mtm());
         }
         let mut keys = ivars.keys.borrow().clone().into_iter();
         let Some(at) = keys.position(|(own, _)| own == id) else {
@@ -615,6 +616,7 @@ impl Wall {
             .constraintGreaterThanOrEqualToConstant(TARGET)
             .setActive(true);
 
+        speech::has_rows(&table, false, mtm);
         let (strip, heads) = names(mtm);
         strip.setHidden(false);
         heads.setSpacing(f64::from(tokens::space(1)));
@@ -818,6 +820,7 @@ impl Wall {
         let found = changes(&old, &new).filter(|_| !is_other && has == old.len());
         let Some(found) = found else {
             table.reloadData();
+            speech::has_rows(table, !new.is_empty(), self.mtm());
             if is_other && !new.is_empty() {
                 let top = UITableViewScrollPosition::Top;
                 table.scrollToRowAtIndexPath_atScrollPosition_animated(&path(0), top, false);
@@ -836,5 +839,6 @@ impl Wall {
         if !found.changed.is_empty() {
             table.reconfigureRowsAtIndexPaths(&paths(&found.changed));
         }
+        speech::has_rows(table, !new.is_empty(), self.mtm());
     }
 }

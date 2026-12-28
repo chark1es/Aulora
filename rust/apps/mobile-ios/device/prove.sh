@@ -325,6 +325,7 @@ check_server() {
   step "nothing comes in while nobody writes" "${run[@]}" testServerNews 0/1 chat.send || true
   step "nobody comes back to a conversation that they never opened" \
     "${run[@]}" testServerReturns 0/1 conversation || true
+  step "no rows are made up before they come" "${run[@]}" testServerLate 0/1 rows || true
   step "a page that didn't end the app isn't closed" \
     "${run[@]}" testServerGivesUp 0/1 end || true
   step "a card that goes elsewhere isn't in the next column" \
@@ -382,6 +383,7 @@ check_server() {
     testMeetingComes passed "a meeting comes, changes and goes, in the calendar too" \
     testMeetingPlan passed "a meeting is planned, and a draft is there after the app was ended" \
     testServerGivesUp passed "a page that ended the app isn't opened again" \
+    testServerLate passed "iOS finds rows that come after it has looked" \
     testServerMessage passed "they read and answer a message" \
     testServerNews passed "what somebody else writes comes in" \
     testServerReturns passed "the app opens there again, and the lists are behind it" \

@@ -133,6 +133,7 @@ define_class!(
                 let touches = Touches::on(self, &table, self.mtm());
                 let _ = self.ivars().touches.set(touches);
             }
+            self.has_rows();
             self.refresh();
         }
 
@@ -602,6 +603,7 @@ impl PageScreen {
                 // Nothing happens to the field that someone writes in.
                 let rows = NSIndexSet::indexSetWithIndex(ROWS as usize);
                 table.reloadSections_withRowAnimation(&rows, UITableViewRowAnimation::None);
+                self.has_rows();
             }
         }
         self.refresh();
@@ -645,9 +647,17 @@ impl PageScreen {
         }
     }
 
-    /// The table has it from the beginning, also while it is empty. A text can come from the disk
-    /// after the page is on the screen. Without a row by then, VoiceOver remembers that the table
-    /// has none, and never finds the one that comes later.
+    /// The cell of the fields counts only once there is something in it, because a text can come
+    /// from the disk after the page is on the screen.
+    fn has_rows(&self) {
+        let ivars = self.ivars();
+        let has = ivars.parts.borrow().is_some() || !ivars.view.borrow().rows.is_empty();
+        if let Some(table) = self.tableView() {
+            speech::has_rows(&table, has, self.mtm());
+        }
+    }
+
+    /// The table has it from the beginning, also while it is empty.
     fn fields_cell(&self) -> &Retained<UITableViewCell> {
         self.ivars().fields.get_or_init(|| {
             let cell = UITableViewCell::new(self.mtm());
@@ -764,6 +774,7 @@ impl PageScreen {
         if has_other_parts {
             speech::parts_are(self.fields_cell(), &parts.in_view());
         }
+        self.has_rows();
         self.begin(&page);
         let is_seen = self.view().is_some_and(|own| own.window().is_some());
         if (is_new || are_others) && is_seen {

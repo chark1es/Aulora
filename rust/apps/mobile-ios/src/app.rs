@@ -353,10 +353,11 @@ fn more_news(_: u64) {
     news();
 }
 
-/// Whether a check holds what comes from the disk, to look at the app before that. It does for as
-/// long as the file is there that `AULORA_HOLD` names. Only a build for checks knows of this.
+/// Whether a check holds what comes from the disk and from the server, to look at the app before
+/// that. It does for as long as the file is there that `AULORA_HOLD` names. Only a build for checks
+/// knows of this.
 #[cfg(debug_assertions)]
-fn is_disk_held() -> bool {
+fn is_held() -> bool {
     use std::sync::atomic::{AtomicBool, Ordering};
     static LOOKS: AtomicBool = AtomicBool::new(false);
     fn again(_: u64) {
@@ -372,14 +373,15 @@ fn is_disk_held() -> bool {
 }
 
 #[cfg(not(debug_assertions))]
-fn is_disk_held() -> bool {
+fn is_held() -> bool {
     false
 }
 
 /// The network, a store or a file has something to say, or a pause is over.
 fn news() {
     let Some(app) = running() else { return };
-    let stored = if is_disk_held() {
+    let is_held = is_held();
+    let stored = if is_held {
         vec![]
     } else {
         app.stores.borrow().events()
@@ -390,10 +392,17 @@ fn news() {
     // UIKit hears of these once the client is done.
     let mut after = Vec::new();
     let mut has_more = false;
+    let events = |most| {
+        if is_held {
+            (vec![], false)
+        } else {
+            app.net.some_events(most)
+        }
+    };
     // Whatever still has to wait sets it again.
     app.pause.at.set(None);
     app.run(|client, now| {
-        let (mut todo, more) = client.hear_some(|most| app.net.some_events(most), now);
+        let (mut todo, more) = client.hear_some(events, now);
         has_more = more;
         for event in stored {
             todo.extend(client.stored(event, now));

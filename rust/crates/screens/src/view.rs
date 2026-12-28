@@ -75,6 +75,14 @@ impl Kind {
         }
     }
 
+    /// What an iPhone shows in it while it is empty. It has to fit with the largest letters.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::FindFile => "Find a file",
+            other => other.label(),
+        }
+    }
+
     /// Whether it stands above a list, which then shows what is found.
     pub fn is_search(self) -> bool {
         matches!(

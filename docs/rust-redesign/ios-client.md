@@ -134,9 +134,14 @@ same title as somebody else, and loses a board in the middle of a sentence. Andr
 
 **Notes** have theirs in [`notes.rs`](../../rust/apps/mobile-ios/device/notes.rs): writing with a button for Markdown and
 "Undo", somebody else who writes at the same time, a draft after the app was ended, a text that grows, and lost access.
-One opens a note before its text has come from the disk, which iOS once took for a page without anything on it. Left to
-luck, that happened in about two of nine starts. So the check holds the disk with a file whose name it gives the app in
-`AULORA_HOLD`, looks at the page, and lets go. Only a debug build knows of this.
+One opens a note before its text has come from the disk, which iOS once took for a page without anything on it.
+
+**A table without rows stays empty for iOS.** If it looks into one before the first row is there, it remembers that. The
+rows come and everybody sees them, but VoiceOver never finds them until the screen is left. That happened to every kind of
+list on a slow start. So `has_rows` in `ui-uikit` keeps a table out of its reach for as long as it is empty. Whoever adds
+a table calls it whenever rows come or go. Left to luck, few starts show this. So `testServerLate` and `testNoteOpens` hold
+the disk and the server with a file whose name they give the app in `AULORA_HOLD`, look at the screen, and let go. Only a
+debug build knows of this.
 
 **A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything
 about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends
