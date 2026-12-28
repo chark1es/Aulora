@@ -103,6 +103,10 @@ impl<V: Render + Focusable + Works> Screen for Shown<V> {
     fn unsaved(&self, cx: &App) -> bool {
         self.revision(cx) != 0
     }
+
+    fn find(&self, w: &mut Window, cx: &mut App) -> bool {
+        self.0.clone().update(cx, |view, cx| view.find(w, cx))
+    }
 }
 
 /// What a tab shows whose account is gone.

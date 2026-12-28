@@ -827,6 +827,7 @@ dependencies = [
  "aulora-drive",
  "aulora-feature",
  "aulora-local-files",
+ "aulora-pdf-view",
  "aulora-tokens",
  "aulora-ui-gpui",
  "aulora-workspace",

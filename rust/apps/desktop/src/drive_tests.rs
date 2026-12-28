@@ -349,3 +349,70 @@ fn slides_and_paragraphs_are_added_with_the_keyboard_alone(cx: &mut TestAppConte
         cx,
     );
 }
+
+#[gpui::test]
+fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let opened = |revision: i64| {
+        let mut file = file(revision);
+        (file["name"], file["format"]) = (json!("walk.pdf"), json!("pdf"));
+        json!({"file": file, "way": "edit_original", "reason": null,
+            "url": "/v2/files/content/a", "links": []})
+    };
+    // One page that lies on its side in the file.
+    let about = |revision: i64, annotations: Value| {
+        json!({"revision": revision, "parts": 1, "content": {"kind": "pdf", "holds": {"pages": [{
+            "crop": {"left": 0.0, "bottom": 0.0, "right": 100.0, "top": 200.0},
+            "rotate": 90, "userUnit": 1.0, "annotations": annotations}]}}})
+    };
+    let pages = json!({"sizes": [[200.0, 100.0]], "url": "/v2/files/pages/t1"});
+    let words = "The lake";
+    let boxes: Vec<[f32; 4]> = (0..words.chars().count())
+        .map(|at| [10. + at as f32 * 5., 20., 15. + at as f32 * 5., 30.])
+        .collect();
+    let text = json!({"text": words, "boxes": boxes, "complete": true, "missing": false});
+
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    stage.answer("files.open", &opened(1), cx);
+    stage.answer("files/pages", &pages, cx);
+    stage.answer("files/view", &about(1, json!([])), cx);
+    stage.page(cx);
+    stage.answer("files/page-text", &text, cx);
+    says(&mut stage, "Page 1 of 1. The lake", cx);
+    // Nothing is selected, so there is nothing to highlight.
+    tab_until(&stage, "Find in this PDF", cx);
+    type_in(stage.window, "lake", cx);
+    stage.press("enter", cx);
+    says(&mut stage, "1 of 1.", cx);
+    press_on(&stage, "Highlight", cx);
+    says(&mut stage, "One mark isn’t saved yet.", cx);
+    // It says who will see it before it is saved.
+    assert!(
+        stage
+            .page(cx)
+            .contains("Whoever can open the file sees your marks")
+    );
+    // Without a selection there is a place at the top of the page.
+    press_on(&stage, "Comment", cx);
+    press_on(&stage, "At the top of page 1", cx);
+    assert_eq!(stage.focused(cx), "Comment");
+    type_in(stage.window, "Is it deep?", cx);
+    stage.press("enter", cx);
+    says(&mut stage, "2 marks aren’t saved yet.", cx);
+    press_on(&stage, "Comments", cx);
+    says(&mut stage, "You, not saved yet, page 1", cx);
+
+    press_on(&stage, "Save marks", cx);
+    std::thread::sleep(Duration::from_millis(900));
+    cx.executor().advance_clock(Duration::from_millis(900));
+    let saved = json!({"is": "saved", "merged": false, "staleCharts": false,
+        "saved": {"revision": 2, "head": 2, "conflict": null, "fork": null}});
+    stage.answer("files/edit", &saved, cx);
+    // The new version has them, and nothing is left to save.
+    stage.answer("files/pages", &pages, cx);
+    let note = json!([{"kind": "Text", "rect": null, "author": "Mira", "text": "Is it deep?",
+        "name": "n1", "hidden": false}]);
+    stage.answer("files/view", &about(2, note), cx);
+    says(&mut stage, "Mira, page 1", cx);
+    assert!(!stage.page(cx).contains("saved yet"));
+}

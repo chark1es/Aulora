@@ -7,18 +7,17 @@ use aulora_api::{
     Failure, Id,
     documents::{Content, Edits},
     files::{
-        Conflict, Conflicts, CopyOf, DriveLink, Edited, File, GetLink, Open, Opened, PageText,
-        Pages, Side, Version, Viewed,
+        Conflict, Conflicts, CopyOf, DriveLink, Edited, File, GetLink, Open, Opened, Side, Version,
+        Viewed,
     },
 };
 use aulora_client_edit::structure::{is_structure, waits};
 use aulora_client_files::{
     conflict::Compared,
     history::Versions,
-    pages::{self, Column},
     session::{Draft, Effect, Request, Session, State, Stop, Target},
     view::{Reading, Step},
-    viewer::{Can, Pdf, Shown, Viewer, shown},
+    viewer::{Can, Shown, Viewer, shown},
 };
 use serde_json::Value;
 
@@ -54,8 +53,6 @@ pub struct Sheet {
     problems: BTreeMap<i64, String>,
     /// The version that the views show.
     current: Option<i64>,
-    pages: Option<Column>,
-    texts: BTreeMap<u32, PageText>,
     versions: Option<Versions>,
     versions_asked: bool,
     links: BTreeMap<Id, Option<DriveLink>>,
@@ -86,8 +83,6 @@ impl Sheet {
             readings: BTreeMap::new(),
             problems: BTreeMap::new(),
             current: None,
-            pages: None,
-            texts: BTreeMap::new(),
             versions: None,
             versions_asked: false,
             links: BTreeMap::new(),
@@ -140,15 +135,6 @@ impl Sheet {
     /// Why the content of a version can't be shown.
     pub fn problem(&self, revision: i64) -> Option<&str> {
         self.problems.get(&revision).map(String::as_str)
-    }
-
-    /// The pages of a PDF, once the server has said how large they are.
-    pub fn pages(&self) -> Option<&Column> {
-        self.pages.as_ref()
-    }
-
-    pub fn page_text(&self, page: u32) -> Option<&PageText> {
-        self.texts.get(&page)
     }
 
     /// Latest first. Nothing before [`Drive::history`](crate::Drive::history).
@@ -550,88 +536,6 @@ impl Sheets {
         news
     }
 
-    pub fn paged(
-        &mut self,
-        hub: &mut Hub,
-        id: &Id,
-        revision: i64,
-        answer: Result<Pages, Failure>,
-        now: Now,
-    ) {
-        let Some(sheet) = self.open.get_mut(id) else {
-            return;
-        };
-        // Another version is there by now.
-        if sheet
-            .file
-            .as_ref()
-            .is_some_and(|file| file.revision != revision)
-        {
-            return;
-        }
-        let same = sheet.current == Some(revision);
-        if let Some(pages) = sheet.pages.as_mut().filter(|_| same) {
-            pages.renewed(answer.ok(), now.server);
-        } else {
-            match answer {
-                Ok(new) => {
-                    sheet.pages = Some(Column::new(id.clone(), revision, new, now.server));
-                    (sheet.current, sheet.texts) = (Some(revision), BTreeMap::new());
-                }
-                Err(why) => sheet.fail(revision, refusal(&why)),
-            }
-        }
-        hub.say(Say::File(id.clone()));
-    }
-
-    /// The address of the pictures of pages has ended, or the server `refused` one.
-    pub fn renew_pages(&mut self, hub: &mut Hub, id: &Id, refused: bool, now: Now) {
-        let Some(sheet) = self.open.get_mut(id) else {
-            return;
-        };
-        let question = sheet
-            .pages
-            .as_mut()
-            .and_then(|it| it.renew(refused, now.server));
-        if let Some(question) = question {
-            let revision = question.revision;
-            let file = id.clone();
-            hub.send(question, Asked::Pages { file, revision });
-        }
-    }
-
-    pub fn read_page(&mut self, hub: &mut Hub, id: &Id, page: u32) {
-        let Some(sheet) = self.open.get(id) else {
-            return;
-        };
-        if let (Some(pages), Some(revision)) = (&sheet.pages, sheet.current)
-            && !sheet.texts.contains_key(&page)
-        {
-            let file = id.clone();
-            let asked = Asked::PageText {
-                file,
-                revision,
-                page,
-            };
-            hub.send(pages.text(page), asked);
-        }
-    }
-
-    pub fn page_text(
-        &mut self,
-        hub: &mut Hub,
-        id: &Id,
-        (revision, page): (i64, u32),
-        answer: Result<PageText, Failure>,
-    ) {
-        if let (Some(sheet), Ok(text)) = (self.open.get_mut(id), answer)
-            && sheet.current == Some(revision)
-        {
-            sheet.texts.insert(page, text);
-            hub.say(Say::File(id.clone()));
-        }
-    }
-
     pub fn history(&mut self, hub: &mut Hub, id: &Id) {
         if let Some(sheet) = self.open.get_mut(id) {
             match &mut sheet.versions {
@@ -952,10 +856,10 @@ impl Sheet {
 
     /// Asks for what a view of the current version needs.
     fn follow(&mut self, hub: &mut Hub) {
-        let (Some(file), Some(shown)) = (&self.file, &self.shown) else {
+        let (Some(file), Some(_)) = (&self.file, &self.shown) else {
             return;
         };
-        let (revision, viewer) = (file.revision, shown.viewer);
+        let revision = file.revision;
         let unsaved = self.session.as_ref().is_some_and(|it| {
             // After a stop somebody has to see how the file is now.
             it.draft().is_some() && it.stop().is_none()
@@ -964,15 +868,11 @@ impl Sheet {
         if self.current == Some(revision) || unsaved {
             return;
         }
-        match viewer {
-            Viewer::Pages(Pdf::Server) => {
-                let file = self.id.clone();
-                let question = pages::ask(file.clone(), revision);
-                hub.send(question, Asked::Pages { file, revision });
-            }
-            _ if self.has_content() => self.read(hub, revision),
-            // The view loads the bytes itself.
-            _ => self.current = Some(revision),
+        if self.has_content() {
+            self.read(hub, revision);
+        } else {
+            // The view loads the bytes, or the pages of a PDF, itself.
+            self.current = Some(revision);
         }
     }
 

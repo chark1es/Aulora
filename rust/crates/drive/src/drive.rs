@@ -315,19 +315,6 @@ impl Drive {
         self.finish(now)
     }
 
-    /// The text of a page of a PDF, to select, search and read aloud.
-    pub fn read_page(&mut self, file: &Id, page: u32, now: Now) -> Out {
-        self.sheets.read_page(&mut self.hub, file, page);
-        self.finish(now)
-    }
-
-    /// Call it when [`pictures`](aulora_client_files::pages::Column::pictures) of the pages is
-    /// empty although some are in view, or if the server `refused` one.
-    pub fn renew_pages(&mut self, file: &Id, refused: bool, now: Now) -> Out {
-        self.sheets.renew_pages(&mut self.hub, file, refused, now);
-        self.finish(now)
-    }
-
     /// Someone typed. It is written down at once, and saved after a short pause. If it can't be
     /// changed, this says why, and the view has to take it back.
     pub fn edit(&mut self, file: &Id, edits: Edits, now: Now) -> (Result<(), String>, Out) {
@@ -1084,17 +1071,6 @@ impl Drive {
                     .sheets
                     .viewed(hub, &file, revision, parsed(answer), now);
                 self.learn(&file, news, now);
-            }
-            Asked::Pages { file, revision } => {
-                self.sheets.paged(hub, &file, revision, parsed(answer), now);
-            }
-            Asked::PageText {
-                file,
-                revision,
-                page,
-            } => {
-                let at = (revision, page);
-                self.sheets.page_text(hub, &file, at, parsed(answer));
             }
             Asked::Edit(file) => {
                 let news = self.sheets.edited_answer(hub, &file, parsed(answer), now);
