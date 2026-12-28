@@ -1,0 +1,39 @@
+[package]
+name = "aulora-web-attachments"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+aulora-api.workspace = true
+aulora-client-clean.workspace = true
+aulora-client-files.workspace = true
+aulora-web-client.workspace = true
+aulora-web-shell.workspace = true
+aulora-web-ui.workspace = true
+futures-channel = "0.3"
+js-sys.workspace = true
+leptos.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures = "0.4"
+
+[target.'cfg(target_family = "wasm")'.dependencies.web-sys]
+workspace = true
+features = [
+    "Blob",
+    "CanvasRenderingContext2d",
+    "ClipboardEvent",
+    "DataTransfer",
+    "Document",
+    "DragEvent",
+    "Element",
+    "File",
+    "FileList",
+    "HtmlAnchorElement",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "HtmlMediaElement",
+    "ImageBitmap",
+    "Window",
+]

@@ -10,6 +10,7 @@ types of [`aulora-api`](../api/src/board.rs): no network, no storage, no views a
 | [`detail`](src/detail.rs) | One open card: changes on their way, comments in order, activity |
 | [`edit`](src/edit.rs) | A change to a card while others change it too, and drafts of texts |
 | [`day`](src/day.rs) | The days of a card, which are in UTC as in 1.x |
+| [`links`](src/links.rs) | How to ask for the title of what a card links to |
 | [`filter`](src/filter.rs) | Which cards are shown |
 | [`lib`](src/lib.rs) | The list of boards, the order of columns, and the time on a card |
 
