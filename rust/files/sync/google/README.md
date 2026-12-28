@@ -12,6 +12,7 @@ The Drive API v3 behind the sync engine's [`Drive`](../src/drive.rs) trait.
 | [`http`](src/http.rs) | One request: quota, token, deadline, trace |
 | [`upload`](src/upload.rs) | Resumable sessions: chunks, status queries, 308 and `Range` |
 | [`error`](src/error.rs) | What each error of Drive's means to the engine |
+| [`native`](src/native.rs) | Google Docs, Sheets and Slides: what they are, and exports of them. Read only |
 | [`quota`](src/quota.rs) | Requests in flight for the project and each user, and the pause after a limit |
 | [`wire`](src/wire.rs) | Drive's JSON. A missing field makes a reply unreadable |
 | [`trace`](src/trace.rs) | What is known of a request afterwards |
@@ -85,3 +86,5 @@ of the gate's fixture (m) is among them.
 - The production capture test (10/10), F1–F8, RT1–RT6, and revoke, reconnect and
   re-pick with real consent.
 - Real quotas with many links.
+- Exports: that `drive.file` allows them for picked documents, also on a shared drive, that
+  `modifiedTime` moves with each change and not with a look, and what answers above 10 MB.

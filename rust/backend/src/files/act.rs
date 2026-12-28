@@ -73,6 +73,11 @@ pub(super) fn routes() -> Router<State> {
     router = route::<api::Link>(router);
     router = route::<api::GetPicked>(router);
     router = route::<api::Import>(router);
+    router = route::<api::AddGoogle>(router);
+    router = route::<api::OpenGoogle>(router);
+    router = route::<api::ViewGoogle>(router);
+    router = route::<api::CopyGoogle>(router);
+    router = route::<api::RefreshCopy>(router);
     router = route::<api::Decide>(router);
     router = route::<api::GetLink>(router);
     router
@@ -213,7 +218,7 @@ async fn editor(state: &State, file: &Id) -> Result<Edits> {
     })
 }
 
-fn refused(why: Refusal) -> Error {
+pub(super) fn refused(why: Refusal) -> Error {
     match why {
         Refusal::No(why) | Refusal::Moved(why) => {
             Error::invalid(format!("That doesn't work: {why}."))
@@ -224,7 +229,7 @@ fn refused(why: Refusal) -> Error {
 
 /// Runs an editor away from the requests, since it reads bytes from strangers and may
 /// take a while.
-async fn work<T: Send + 'static>(
+pub(super) async fn work<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Refusal> + Send + 'static,
 ) -> Result<Result<T, Refusal>> {
     let done = tokio::task::spawn_blocking(work).await;

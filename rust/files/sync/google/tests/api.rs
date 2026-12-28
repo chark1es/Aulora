@@ -547,3 +547,41 @@ async fn nothing_secret_is_ever_written_down() {
     assert_eq!((last.method, last.all_drives), ("revisions.list", false));
     assert_eq!((last.status, last.outcome.as_str()), (Some(200), "ok"));
 }
+
+#[tokio::test]
+async fn a_google_document_is_looked_at_and_exported_and_never_changed() {
+    const PDF: &str = "application/pdf";
+    for shared in [false, true] {
+        let rig = Rig::new(shared).await;
+        let drive = shared.then_some(DRIVE);
+        rig.google.create_native("doc", drive, "document", "Plan");
+        rig.google.write_native("doc", 7, PDF, b"synthetic");
+        let found = rig.drive.native(&rig.call(), "doc").await.unwrap();
+        assert_eq!(found.name, "Plan");
+        assert_eq!(found.mime, "application/vnd.google-apps.document");
+        assert_eq!(found.modified, "2027-01-01T00:00:07.000Z");
+        assert_eq!(found.drive_id.as_deref(), drive);
+        assert!(found.can_download && !found.trashed);
+        let bytes = rig.drive.export(&rig.call(), "doc", PDF).await.unwrap();
+        assert_eq!(bytes, b"synthetic");
+
+        // Too large, not allowed, and not such a file at all.
+        let large = vec![0; aulora_google_drive::MOST_EXPORT + 1];
+        rig.google.write_native("doc", 8, PDF, &large);
+        let refused = rig.drive.export(&rig.call(), "doc", PDF).await;
+        assert_eq!(refused, Err(DriveError::Refused(403)));
+        rig.google.write_native("doc", 9, PDF, b"synthetic");
+        rig.google.state().natives.get_mut("doc").unwrap().locked = true;
+        let found = rig.drive.native(&rig.call(), "doc").await.unwrap();
+        assert!(!found.can_download);
+        for file in ["doc", FILE] {
+            let refused = rig.drive.export(&rig.call(), file, PDF).await;
+            assert_eq!(refused, Err(DriveError::Refused(403)), "{file}");
+        }
+        let missing = rig.drive.export(&rig.call(), "../doc", PDF).await;
+        assert_eq!(missing, Err(DriveError::NotFound));
+        let state = rig.google.state();
+        assert!(state.seen.iter().all(|request| request.method == "GET"));
+        assert!(state.violations.is_empty(), "{:?}", state.violations);
+    }
+}

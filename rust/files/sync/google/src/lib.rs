@@ -5,16 +5,19 @@
 //!   engine's, which journals them. The one exception is an expired access token,
 //!   refreshed once.
 //! - Nothing logs a token, a session URI, an address or a name. See [`Trace`].
+//! - Google Docs, Sheets and Slides are only looked at and exported, see [`Native`].
 //! - There is no `drives.list`, no delete of a file or a revision, and no way to
 //!   take a pin back.
 
 mod error;
 mod http;
+mod native;
 mod quota;
 mod trace;
 mod upload;
 mod wire;
 
+pub use native::{MOST_EXPORT, Native};
 pub use quota::Quota;
 pub use trace::{Event, NoTrace, Trace};
 

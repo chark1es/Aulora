@@ -5,7 +5,7 @@ use super::{
     drive::{from_sync, sync, throttle},
     from_log,
     host::{access, actor},
-    log,
+    log, native,
     rights::{self, Hold},
     to_format,
 };
@@ -46,7 +46,7 @@ fn judge(meta: &Metadata) -> (PickedUse, Option<&'static str>) {
         return (PickedUse::Nothing, Some("It is in Google Drive's trash."));
     }
     if meta.google_native {
-        let why = "Google Docs, Sheets and Slides stay in Google Drive.";
+        let why = "Google's own files stay in Google Drive.";
         return (PickedUse::Nothing, Some(why));
     }
     match by_name(&meta.name) {
@@ -63,10 +63,18 @@ fn judge(meta: &Metadata) -> (PickedUse, Option<&'static str>) {
 }
 
 /// `None` if Drive didn't answer, which can be another in a moment.
-async fn look(engine: &super::drive::Syncing, pick: &connections::Pick) -> Option<PickedFile> {
+async fn look(state: &State, pick: &connections::Pick) -> Option<PickedFile> {
+    let engine = sync(state).await.ok()?;
     match engine.look(pick.connection.as_str(), &pick.file).await {
         Ok(meta) => {
-            let (can, why) = judge(&meta);
+            let (mut can, why) = judge(&meta);
+            // Which of Google's kinds it is takes another question.
+            if meta.google_native && !meta.trashed {
+                let google = native::look(state, pick.connection.as_str(), &pick.file).await;
+                if native::kind_of(&google.ok()?.0.mime).is_some() {
+                    can = PickedUse::Google;
+                }
+            }
             Some(PickedFile {
                 name: Some(meta.name),
                 can,
@@ -124,13 +132,13 @@ impl Act for api::GetPicked {
         if picks.is_empty() {
             return Ok(Vec::new());
         }
-        let engine = sync(state).await?;
+        sync(state).await?;
         let mut linked = linked(state, user, &picks).await?;
         let mut seen = Vec::with_capacity(picks.len());
         for some in picks.chunks(AT_ONCE) {
             let mut asked = Vec::with_capacity(some.len());
             for pick in some {
-                asked.push(look(engine, pick));
+                asked.push(look(state, pick));
             }
             seen.extend(join_all(asked).await);
         }
@@ -163,7 +171,7 @@ pub(super) async fn may_link(state: &State, caller: &Caller, link: &api::Link) -
 }
 
 /// Drive takes names that the log doesn't.
-fn name_of(name: &str) -> String {
+pub(super) fn name_of(name: &str) -> String {
     let name: String = name.chars().filter(|c| !c.is_control()).collect();
     let name = name.trim();
     if name.is_empty() {
@@ -235,17 +243,22 @@ impl Act for api::Import {
 
 /// What the same request came to before. Whoever can't read the file any more hears
 /// nothing of it.
-async fn done(state: &State, caller: &Caller, file: &Id, save: &str) -> Result<Option<Saved>> {
+pub(super) async fn done(
+    state: &State,
+    caller: &Caller,
+    file: &Id,
+    save: &str,
+) -> Result<Option<Saved>> {
     let mut db = state.pool().acquire().await?;
-    let row: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT revision_id, head_id FROM file_receipts
+    let row: Option<(i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT revision_id, head_id, conflict_id FROM file_receipts
          WHERE file_id = $1 AND save_id = $2 AND revision_id IS NOT NULL AND head_id IS NOT NULL",
     )
     .bind(file.as_str())
     .bind(save)
     .fetch_optional(&mut *db)
     .await?;
-    let Some((revision, head)) = row else {
+    let Some((revision, head, conflict)) = row else {
         return Ok(None);
     };
     rights::reads(&mut db, &caller.user, file.as_str(), Hold::No, state.now()).await?;
@@ -257,7 +270,7 @@ async fn done(state: &State, caller: &Caller, file: &Id, save: &str) -> Result<O
     Ok(Some(Saved {
         revision,
         head,
-        conflict: None,
+        conflict,
         fork: None,
     }))
 }

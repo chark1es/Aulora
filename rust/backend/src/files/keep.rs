@@ -83,10 +83,12 @@ async fn purge(run: &Run) -> Result<()> {
                 .bind(file)
                 .execute(ctx.db())
                 .await?;
-            sqlx::query("DELETE FROM file_edits WHERE file_id = $1")
-                .bind(file)
-                .execute(ctx.db())
-                .await?;
+            for table in ["file_edits", "google_copies"] {
+                sqlx::query(&format!("DELETE FROM {table} WHERE file_id = $1"))
+                    .bind(file)
+                    .execute(ctx.db())
+                    .await?;
+            }
             ctx.commit().await?;
         }
         if (due.len() as i64) < BATCH {
@@ -102,6 +104,7 @@ pub(super) struct Personal;
 impl Cleanup for Personal {
     async fn account(ctx: &mut Ctx, user: &Id) -> Result<()> {
         super::grants::ended(ctx, user).await?;
+        super::native::ended(ctx, user).await?;
         let user = user.as_str();
         sqlx::query("DELETE FROM file_people WHERE user_id = $1")
             .bind(user)

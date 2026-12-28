@@ -1,6 +1,7 @@
 //! Drive's JSON, as far as it is asked for. What is missing or malformed makes a
 //! reply unreadable: nothing is filled in.
 
+use crate::Native;
 use aulora_drive_sync::{
     Account, Change, ChangePage, CompletedFile, DriveError, Grant, Grantee, Head, Metadata,
     PermissionPage, Reply, RevisionMeta, RevisionPage, Role,
@@ -40,6 +41,7 @@ impl About {
 struct Capabilities {
     can_modify_content: bool,
     can_share: bool,
+    can_download: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -50,6 +52,7 @@ pub(crate) struct File {
     drive_id: Option<String>,
     trashed: Option<bool>,
     mime_type: Option<String>,
+    modified_time: Option<String>,
     capabilities: Capabilities,
     head_revision_id: Option<String>,
     md5_checksum: Option<String>,
@@ -76,6 +79,17 @@ impl File {
             md5: head.md5,
             size: head.size,
             version: head.version,
+        })
+    }
+
+    pub fn native(self) -> Reply<Native> {
+        Ok(Native {
+            name: self.name.ok_or(DriveError::Unreadable)?,
+            mime: self.mime_type.ok_or(DriveError::Unreadable)?,
+            modified: self.modified_time.ok_or(DriveError::Unreadable)?,
+            trashed: self.trashed.ok_or(DriveError::Unreadable)?,
+            drive_id: self.drive_id,
+            can_download: self.capabilities.can_download,
         })
     }
 

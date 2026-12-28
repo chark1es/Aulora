@@ -124,6 +124,19 @@ pub struct Opened {
     /// `None` if they are lost.
     pub url: Option<String>,
     pub links: Vec<Id>,
+    /// Set if Google wrote it as a copy of a document.
+    #[serde(default)]
+    pub copy_of: Option<CopyOf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyOf {
+    /// How old the document was when it was fetched last, and when that was.
+    pub modified_at: i64,
+    pub fetched_at: i64,
+    /// The document, if it is in the caller's own list. Then [`RefreshCopy`] can fetch it.
+    pub google: Option<Id>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -498,6 +511,8 @@ pub enum PickedUse {
     Link,
     /// Only [`Import`].
     Copy,
+    /// A Google Doc, Sheet or Slides file, which stays in Drive: [`AddGoogle`].
+    Google,
     Nothing,
 }
 
@@ -518,6 +533,139 @@ pub struct Import {
     pub people: Vec<Person>,
 }
 action!(Import, "/v2/files/drive/import", Saved);
+
+// --- Google Docs, Sheets and Slides ---
+//
+// They stay in Drive, and nothing here ever writes to one. Each person has a list of their
+// own, with their own access to Google: nobody else sees that a document is in it.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoogleKind {
+    Document,
+    Spreadsheet,
+    Presentation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleFile {
+    pub id: Id,
+    /// As of the last look. `None` if it can't be opened any more.
+    pub name: Option<String>,
+    pub kind: GoogleKind,
+    /// Google's own page for it. Open it only after a click.
+    pub url: String,
+    /// When it last changed, as of the last look.
+    pub modified_at: i64,
+    pub added_at: i64,
+    /// False once the connection has ended. Picking it again brings it back.
+    pub connected: bool,
+}
+
+/// Puts a document that was picked into the caller's list. Again gives the same one.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AddGoogle {
+    pub connection: Id,
+    pub drive_file: String,
+}
+action!(AddGoogle, "/v2/files/google/add", GoogleFile);
+
+/// The caller's list, those that changed last first. It doesn't ask Google.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetGoogleFiles {}
+query!(GetGoogleFiles, "files.google", Vec<GoogleFile>);
+
+/// Takes it off the list. The document and its copies stay.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoveGoogle {
+    pub google: Id,
+}
+command!(RemoveGoogle, "files.removeGoogle", ());
+
+/// Asks Google how it stands now.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenGoogle {
+    pub google: Id,
+}
+action!(OpenGoogle, "/v2/files/google/open", OpenedGoogle);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedGoogle {
+    pub file: GoogleFile,
+    pub trashed: bool,
+    /// What a copy can be. Empty if its owner allows none, and then there is no view either.
+    pub formats: Vec<Format>,
+    /// Files here that Google wrote from it, latest first.
+    pub copies: Vec<Id>,
+}
+
+/// What it holds, by way of a copy that isn't kept. Google writes that as an Office file,
+/// so it can look different than in Google. Nothing can be changed in it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ViewGoogle {
+    pub google: Id,
+    /// From the answer to the first part, for the others. If the next answer has another
+    /// one, the document has changed: start again with part 0.
+    #[serde(default)]
+    pub modified_at: Option<i64>,
+    #[serde(default)]
+    pub part: usize,
+}
+action!(ViewGoogle, "/v2/files/google/view", GoogleView);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleView {
+    pub modified_at: i64,
+    pub parts: usize,
+    pub content: Holds,
+}
+
+/// Has Google write a copy into a new file here. Whoever may read that file reads what the
+/// document held at that moment, whatever their access in Google is.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CopyGoogle {
+    pub google: Id,
+    /// One of [`OpenedGoogle::formats`].
+    pub format: Format,
+    /// As in [`Create`].
+    pub file: Id,
+    pub once: Once,
+    pub place: FilePlace,
+    #[serde(default)]
+    pub people: Vec<Person>,
+}
+action!(CopyGoogle, "/v2/files/google/copy", Saved);
+
+/// Fetches a copy again, as a new version of the same file. If somebody has changed the
+/// copy since, nothing is overwritten: [`Saved::conflict`] says what to decide.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RefreshCopy {
+    pub file: Id,
+    pub once: Once,
+}
+action!(RefreshCopy, "/v2/files/google/refresh", Refreshed);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum Refreshed {
+    /// The document is as it was.
+    Unchanged {
+        modified_at: i64,
+    },
+    Saved {
+        saved: Saved,
+    },
+}
 
 /// Keeps a file that was picked in Drive the same here and there. The pick must not have
 /// ended, see [`GetPicked`].

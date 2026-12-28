@@ -52,6 +52,15 @@ pub struct File {
     pub permissions: Vec<Value>,
 }
 
+/// What only a Google Docs, Sheets or Slides file has.
+#[derive(Clone, Debug)]
+pub struct Native {
+    pub modified: String,
+    pub locked: bool,
+    /// What an export into each type gives.
+    pub exports: BTreeMap<String, Vec<u8>>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Session {
     pub file: String,
@@ -115,6 +124,8 @@ pub struct State {
     pub tokens: Vec<String>,
     /// Requests that were cut off before they were answered.
     pub cut: u64,
+    /// Google Docs, Sheets and Slides by ID. Each is among `files` too.
+    pub natives: BTreeMap<String, Native>,
     /// Another user's write, made just before the final chunk is taken.
     pub before_final: VecDeque<(String, Vec<u8>)>,
 }
@@ -177,6 +188,30 @@ impl Google {
         };
         self.state().files.insert(id.into(), file);
         self.write(id, bytes, "account-mira");
+    }
+
+    /// A Google Docs, Sheets or Slides file, which has no revisions with bytes.
+    pub fn create_native(&self, id: &str, drive: Option<&str>, kind: &str, name: &str) {
+        self.create(id, drive, b"");
+        let mut state = self.state();
+        let file = state.files.get_mut(id).unwrap();
+        file.name = name.into();
+        file.mime = format!("application/vnd.google-apps.{kind}");
+        file.revisions.clear();
+        let native = Native {
+            modified: "2027-01-01T00:00:00.000Z".into(),
+            locked: false,
+            exports: BTreeMap::new(),
+        };
+        state.natives.insert(id.into(), native);
+    }
+
+    /// Somebody writes in it. From then on an export into `mime` gives these bytes.
+    pub fn write_native(&self, id: &str, second: u32, mime: &str, bytes: &[u8]) {
+        let mut state = self.state();
+        let native = state.natives.get_mut(id).unwrap();
+        native.modified = format!("2027-01-01T00:00:{second:02}.000Z");
+        native.exports.insert(mime.into(), bytes.to_vec());
     }
 
     /// A content write. Gives the new revision's ID.

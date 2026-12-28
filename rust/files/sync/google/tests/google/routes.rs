@@ -23,6 +23,7 @@ pub fn route(origin: &str, state: &mut State, asked: &Asked, take: Option<usize>
         ("GET", ["drive", "v3", "changes"]) => changes(state, asked),
         ("GET", ["drive", "v3", "files", "generateIds"]) => ids(state, asked),
         ("GET", ["drive", "v3", "files", file]) => get(state, asked, file),
+        ("GET", ["drive", "v3", "files", file, "export"]) => export(state, asked, file),
         ("PATCH", ["drive", "v3", "files", file]) => rename(state, asked, file),
         ("GET", ["drive", "v3", "files", file, "revisions"]) => revisions(state, asked, file),
         ("GET", ["drive", "v3", "files", file, "revisions", id]) => {
@@ -81,9 +82,14 @@ pub fn resource(state: &State, file: &str) -> Value {
     if let Some(drive) = &file.drive {
         body["driveId"] = drive.as_str().into();
     }
-    // A Docs editors file has none of these (fact A).
+    if let Some(native) = state.natives.get(&file.id) {
+        body["modifiedTime"] = native.modified.as_str().into();
+        body["capabilities"]["canDownload"] = (!native.locked).into();
+    }
+    // A Docs editors file has no revision, checksum or size (fact A).
     if let Some(head) = file.revisions.last() {
         body["headRevisionId"] = head.id.as_str().into();
+        body["modifiedTime"] = head.modified.as_str().into();
         body["md5Checksum"] = md5_hex(&head.bytes).into();
         body["size"] = head.bytes.len().to_string().into();
     }
@@ -175,6 +181,28 @@ fn media(bytes: &[u8]) -> Answer {
     let mut response = answer(200, None);
     *response.body_mut() = axum::body::Body::from(bytes.to_vec());
     Ok(response)
+}
+
+/// Only for Docs, Sheets and Slides, and only up to 10 MB.
+fn export(state: &mut State, asked: &Asked, file: &str) -> Answer {
+    only(state, asked, &["mimeType"])?;
+    if !state.files.contains_key(file) {
+        return Err(refuse(404, "notFound"));
+    }
+    let Some(native) = state.natives.get(file) else {
+        return Err(refuse(403, "fileNotExportable"));
+    };
+    if native.locked {
+        return Err(refuse(403, "cannotExportFile"));
+    }
+    let wanted = asked.get("mimeType").unwrap_or_default();
+    match native.exports.get(wanted) {
+        None => Err(refuse(400, "badRequest")),
+        Some(bytes) if bytes.len() > 10 * 1024 * 1024 => {
+            Err(refuse(403, "exportSizeLimitExceeded"))
+        }
+        Some(bytes) => media(bytes),
+    }
 }
 
 fn get(state: &mut State, asked: &Asked, file: &str) -> Answer {

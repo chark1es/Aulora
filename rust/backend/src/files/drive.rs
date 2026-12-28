@@ -159,10 +159,12 @@ pub(super) async fn sync(state: &State) -> Result<&Syncing> {
                 Quota::default(),
                 Arc::new(NoTrace),
             );
+            let drive = Arc::new(drive.map_err(anyhow::Error::from)?);
+            let _ = state.files().google.set(drive.clone());
             let setup = Setup {
                 pool: state.pool().clone(),
                 files: log(state).await?.clone(),
-                drive: Arc::new(drive.map_err(anyhow::Error::from)?),
+                drive: drive.clone(),
                 time: Arc::new(Waiting(state.settings().clock.clone())),
                 ids: Arc::new(Random),
                 keys: Arc::new(Keys::load(state.pool(), state.keys()).await?),
@@ -172,6 +174,13 @@ pub(super) async fn sync(state: &State) -> Result<&Syncing> {
             Engine::new(setup).map_err(from_sync)
         })
         .await
+}
+
+/// Google itself, for what the engine has nothing to do with.
+pub(super) async fn google(state: &State) -> Result<&GoogleDrive> {
+    sync(state).await?;
+    let google = state.files().google.get();
+    Ok(google.ok_or_else(|| anyhow::anyhow!("the engine has no adapter"))?)
 }
 
 pub(super) fn from_sync(e: aulora_drive_sync::Error) -> Error {
