@@ -238,6 +238,10 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           cargo fetch --locked --manifest-path rust/Cargo.toml
+          # Rust's own library is in each program too, with other crates for each target.
+          (cd rust && rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
+            x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin x86_64-apple-darwin \
+            x86_64-pc-windows-msvc wasm32-unknown-unknown)
           TARGETS='x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu' \
             python3 -B rust/deploy/release/release.py crates aulora-backend "$RUNNER_TEMP/inventory"
           TARGETS='x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc' \

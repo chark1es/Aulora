@@ -11,6 +11,7 @@ writes the files that people download. It never publishes anything.
 docs/rust-redesign/releasing-2.md explains the whole.
 """
 import hashlib
+import html
 import json
 import os
 import pathlib
@@ -309,6 +310,50 @@ def expression(license):
     return re.sub(r"\s*/\s*", " OR ", license or "")
 
 
+def library(targets):
+    """Rust's standard library, which is in every program, and the crates inside it."""
+    sysroot = pathlib.Path(subprocess.run(
+        ["rustc", "--print", "sysroot"], cwd=RUST, capture_output=True, text=True, check=True).stdout.strip())
+    compiled = set()
+    for target in targets:
+        files = list((sysroot / "lib/rustlib" / target / "lib").glob("*.rlib"))
+        if not files:
+            raise Refused(f"the toolchain has no library for {target}. Run rustup target add {target}")
+        compiled |= {file.name.removeprefix("lib").rsplit("-", 1)[0] for file in files}
+    place = sysroot / "share/doc/rust"
+    return described((place / "COPYRIGHT-library.html").read_text(), place / "licenses", compiled)
+
+
+def described(page, licences, compiled):
+    """What the toolchain's own page says about the crates that were compiled into it."""
+    plain = lambda text: html.unescape(re.sub(r"<[^>]*>", "", text))
+    own, _, others = page.partition('id="out-of-tree-dependencies"')
+    own = own.partition('id="in-tree-files"')[2]
+    if not own or not others:
+        raise Refused("the toolchain describes its library in another way now")
+    lines = (" ".join(plain(line).split()) for line in own.splitlines()[1:])
+    rest = [(licences / f"{name}.txt").read_text().strip()
+            for name in ("MIT", "Apache-2.0", "LLVM-exception", "Unicode-3.0", "BSD-2-Clause")]
+    text = "\n".join(line for line in lines if line and not line.startswith("<"))
+    found = [("The Rust Standard Library", "\n\n".join([text, *rest]))]
+    for entry in re.split(r"<h3>\W*", others)[1:]:
+        title, _, body = entry.partition("</h3>")
+        name, version = re.fullmatch(r"(.+?)-(\d.*)", title.strip()).groups()
+        if name.replace("-", "_") not in compiled:
+            continue
+        notices = [plain(one).strip() for one in re.findall(r"<pre>(.*?)</pre>", body, re.S)]
+        if not notices:
+            raise Refused(f"the toolchain has no licence for {title}")
+        found.append((f"{name} {version}, in the Rust Standard Library", "\n\n".join(notices)))
+    return found
+
+
+def data(crate):
+    """What a crate of ours contains of others that is no crate: `licenses/` beside it."""
+    folder = pathlib.Path(crate["manifest_path"]).parent / "licenses"
+    return [(f"{file.stem}, in {crate['name']}", file.read_text()) for file in sorted(folder.glob("*.txt"))]
+
+
 def texts(package):
     folder = pathlib.Path(package["manifest_path"]).parent
     wanted = ("LICEN", "COPYING", "NOTICE", "UNLICEN", "COPYRIGHT")
@@ -343,7 +388,7 @@ def notices(crates, assets=()):
             raise Refused(f"{name} ({license}) comes without its licence. Add it by hand")
         groups[apache][1].append(f"{name}, under Apache-2.0")
     for name, text in assets:
-        groups[name] = (text.strip(), [name])
+        groups.setdefault(" ".join(text.split()), (text.strip(), []))[1].append(name)
     out = ["Aulora contains the software below. Each text applies to the packages above it.\n"]
     for text, names in sorted(groups.values(), key=lambda group: group[1][0]):
         out.append("=" * 80)
@@ -401,6 +446,8 @@ def write_crates(package, out):
     crates = [everything[key] for key in sorted(everything, key=lambda key: key[:2])]
     third = [crate for crate in crates if crate["source"]]
     assets = [(name, (RUST / path).read_text()) for name, path in ASSETS.get(package, {}).items()]
+    assets += [one for crate in crates if not crate["source"] for one in data(crate)]
+    assets += library(os.environ["TARGETS"].split())
     written = [
         {"name": name, "version": version, "license": license, "manifest_path": str(HERE / "none/Cargo.toml")}
         for name, version, license in WRITTEN.get(package, ())

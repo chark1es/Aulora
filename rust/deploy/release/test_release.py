@@ -281,6 +281,34 @@ class Files(unittest.TestCase):
         self.assertEqual(listed[0]["licenses"], [{"expression": "MIT OR Apache-2.0"}])
         self.assertEqual(listed[0]["hashes"], [{"alg": "SHA-256", "content": "ff"}])
 
+    def test_the_library_of_rust_is_in_the_notices(self):
+        """With the words of the toolchain of 1.100.0, shortened."""
+        licences = self.place / "licenses"
+        licences.mkdir()
+        for name in ("MIT", "Apache-2.0", "LLVM-exception", "Unicode-3.0", "BSD-2-Clause"):
+            (licences / f"{name}.txt").write_text(f"text of {name}")
+        page = """<a href="#in-tree-files">In-tree files</a><h2 id="in-tree-files">In-tree files</h2>
+            <p><b>File/Directory:</b> <code>.</code></p>
+            <p><b>Copyright:</b> The Rust Project Developers</p>
+            <h2 id="out-of-tree-dependencies">Out-of-tree dependencies</h2>
+            <h3>\N{PACKAGE} cfg-if-1.0.4</h3><details><pre>
+              &#60;MIT&#62; of cfg-if</pre></details>
+            <h3>\N{PACKAGE} wasip2-1.0.2+wasi-0.2.9</h3><details><pre>for others</pre></details>"""
+        own, inside = release.described(page, licences, {"cfg_if", "std"})
+        self.assertEqual(own[0], "The Rust Standard Library")
+        self.assertIn("Copyright: The Rust Project Developers\n\ntext of MIT", own[1])
+        self.assertNotIn("<", own[1])
+        self.assertEqual(inside, ("cfg-if 1.0.4, in the Rust Standard Library", "<MIT> of cfg-if"))
+        with self.assertRaises(Refused):
+            release.described("another page", licences, set())
+
+    def test_data_in_our_own_crates_brings_its_notice(self):
+        ours = {**self.crate("aulora-client-emoji", "Ours", {}), "source": None}
+        folder = self.place / "aulora-client-emoji/licenses"
+        folder.mkdir()
+        (folder / "GEMOJI.txt").write_text("MIT of gemoji")
+        self.assertEqual(release.data(ours), [("GEMOJI, in aulora-client-emoji", "MIT of gemoji")])
+
     def test_only_what_ships_counts(self):
         def package(name, source=None):
             return {"id": name, "name": name, "version": "1", "source": source}
