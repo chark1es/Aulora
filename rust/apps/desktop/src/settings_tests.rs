@@ -755,7 +755,7 @@ fn a_file_of_a_bot_gets_another_name_with_the_keyboard(cx: &mut TestAppContext) 
 fn whoever_is_in_a_list_is_there_with_their_picture(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     stage.snapshot("workspace", 2, workspace(true, &[]), cx);
-    stage.go("administration/page/people", cx);
+    stage.go("administration/page/members", cx);
     let mut theo = fixtures::person("theo", "Theo", None);
     theo["avatar"] = "f1".into();
     let found = json!({"items": [theo], "next": null});
