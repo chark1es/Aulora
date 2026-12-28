@@ -28,6 +28,7 @@ difference in permissions that isn't listed here. Each package adds its own sect
 
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
+| Invite codes were stored as a plain SHA-256. Anyone with a copy of the database could check guesses of a typed code, such as `welcome-team`. | They are stored under a secret of the server, so a copy confirms nothing. Imported codes keep working. | Nobody. **Backups of 1.x still hold the plain hashes** of codes that work in 2.0. | After the move, revoke typed codes that are still open and make new ones, or let the old backups expire. Generated links and codes are too long to guess. |
 | Any signed-in owner session could promote or demote owners. | The session must have been confirmed in the last ten minutes. | Owners, who are asked for their password or second factor. | Nothing. |
 | Moving a channel needed `ManageChannels` in the channel only. | It is also needed in the target category, or in the workspace when moving out of all categories. | Managers of single categories. | Grant `ManageChannels` in both. |
 | A role that an identity provider's group created started at the top. | It starts at the bottom. Neither has permissions. | New roles only. Existing ones keep their place. | Move the role up. |
