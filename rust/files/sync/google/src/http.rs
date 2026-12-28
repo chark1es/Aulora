@@ -1,7 +1,7 @@
 //! One request: its place in the quota, its token, its deadline and its trace.
 
 use crate::{AccessToken, GoogleDrive, TokenError, error, trace::Event};
-use aulora_sync::{Call, DriveError, Reply};
+use aulora_drive_sync::{Call, DriveError, Reply};
 pub(crate) use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde_json::Value;

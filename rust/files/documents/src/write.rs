@@ -272,7 +272,11 @@ fn ends(bytes: &[u8], archive: &Archive, now: &Directory) -> Result<Vec<u8>, Ref
 
 /// A new entry: its local header with the data, and its directory record. It
 /// has the earliest time there is, as Office gives every entry.
-fn new_entry(name: &str, content: &[u8], offset: usize) -> Result<(Vec<u8>, Vec<u8>), Refusal> {
+pub(crate) fn new_entry(
+    name: &str,
+    content: &[u8],
+    offset: usize,
+) -> Result<(Vec<u8>, Vec<u8>), Refusal> {
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(content).map_err(|_| DAMAGED)?;
     let packed = encoder.finish().map_err(|_| DAMAGED)?;

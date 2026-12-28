@@ -1,7 +1,7 @@
 //! Drive's JSON, as far as it is asked for. What is missing or malformed makes a
 //! reply unreadable: nothing is filled in.
 
-use aulora_sync::{
+use aulora_drive_sync::{
     Account, Change, ChangePage, CompletedFile, DriveError, Grant, Grantee, Head, Metadata,
     PermissionPage, Reply, RevisionMeta, RevisionPage, Role,
 };
@@ -215,7 +215,7 @@ pub(crate) struct Permission {
 }
 
 impl Permission {
-    pub fn permission(self) -> Option<aulora_sync::Permission> {
+    pub fn permission(self) -> Option<aulora_drive_sync::Permission> {
         // Without an address it is still somebody who can see the file. An empty
         // one can be given nothing, so access never looks equal by leaving it out.
         let address = self.email_address.unwrap_or_default();
@@ -236,7 +236,7 @@ impl Permission {
             _ => return None,
         };
         let details = &self.permission_details;
-        Some(aulora_sync::Permission {
+        Some(aulora_drive_sync::Permission {
             id: self.id?,
             who,
             role,

@@ -260,6 +260,16 @@ name = "aulora-chat"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-client-chat"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "aulora-storage",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-storage"
 version = "0.1.0"
 dependencies = [
@@ -291,7 +301,10 @@ dependencies = [
 name = "aulora-web"
 version = "2.0.0"
 dependencies = [
+ "aulora-web-chat",
+ "aulora-web-identity",
  "aulora-web-shell",
+ "aulora-web-workspace",
  "leptos",
  "wasm-bindgen",
 ]
@@ -303,6 +316,27 @@ dependencies = [
  "aulora-web-theme",
  "serde_json",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "aulora-web-chat"
+version = "2.0.0"
+dependencies = [
+ "aulora-api",
+ "aulora-client-chat",
+ "aulora-storage",
+ "aulora-web-client",
+ "aulora-web-identity",
+ "aulora-web-shell",
+ "aulora-web-storage",
+ "aulora-web-ui",
+ "aulora-web-workspace",
+ "js-sys",
+ "leptos",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
@@ -373,6 +407,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-web-identity"
+version = "2.0.0"
+dependencies = [
+ "aulora-api",
+ "aulora-web-client",
+ "aulora-web-shell",
+ "aulora-web-ui",
+ "futures-channel",
+ "js-sys",
+ "leptos",
+ "qrcodegen",
+ "serde_json",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "aulora-web-shell"
 version = "2.0.0"
 dependencies = [
@@ -422,6 +473,24 @@ dependencies = [
  "js-sys",
  "leptos",
  "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
+name = "aulora-web-workspace"
+version = "2.0.0"
+dependencies = [
+ "aulora-api",
+ "aulora-web-client",
+ "aulora-web-identity",
+ "aulora-web-shell",
+ "aulora-web-ui",
+ "js-sys",
+ "leptos",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 
@@ -2038,6 +2107,12 @@ dependencies = [
  "syn 3.0.11",
  "version_check",
 ]
+
+[[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 
 [[package]]
 name = "quote"

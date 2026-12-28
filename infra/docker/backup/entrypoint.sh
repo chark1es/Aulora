@@ -6,7 +6,8 @@
 #   2. ensures a `BACKUP_TOKEN` deployment secret exists (generating one, and
 #      persisting it to infra/docker/.env, when absent)
 #   3. mints the admin key with the backend's own /convex/generate_key
-#   4. sleeps until BACKUP_HOUR_UTC (default 03:00) every day and runs backup.sh
+#   4. starts runner.mjs, which runs backup.sh every day at BACKUP_HOUR_UTC
+#      (default 03:00) and when an owner requests a backup in Instance admin
 #
 # Backups include encrypted content and sensitive metadata/configuration. The
 # original key is required for recovery. Set BACKUP_RUN_ONCE=1 to run a
@@ -24,7 +25,7 @@ CONVEX_SELF_HOSTED_URL="${CONVEX_SELF_HOSTED_URL:-http://convex-backend:3210}"
 CONVEX_PROJECT_DIR="${CONVEX_PROJECT_DIR:-/app/packages/convex}"
 HOST_ENV_FILE="${HOST_ENV_FILE:-/host/.env}"
 BACKUP_DIR="${BACKUP_DIR:-/backup}"
-BACKUP_HOUR_UTC="${BACKUP_HOUR_UTC:-3}"
+export BACKUP_HOUR_UTC="${BACKUP_HOUR_UTC:-3}"
 BACKUP_ENABLED="${BACKUP_ENABLED:-true}"
 
 log() { printf '[backup] %s\n' "$*"; }
@@ -40,12 +41,13 @@ env_set() {
   local key="$1" value="$2" file="$3"
   [ -f "$file" ] || return 0
   if grep -qE "^[[:space:]]*(export[[:space:]]+)?${key}=" "$file"; then
-    KEY="$key" VALUE="$value" awk '
+    # The new file holds every secret of the old one, so keep it private, and
+    # never replace the old one with an incomplete copy.
+    ( umask 077 && KEY="$key" VALUE="$value" awk '
       BEGIN { k = ENVIRON["KEY"]; v = ENVIRON["VALUE"] }
       $0 ~ "^[[:space:]]*(export[[:space:]]+)?" k "=" { print k "=" v; next }
       { print }
-    ' "$file" > "${file}.tmp"
-    mv "${file}.tmp" "$file"
+    ' "$file" > "${file}.tmp" ) && mv "${file}.tmp" "$file"
   else
     printf '%s=%s\n' "$key" "$value" >> "$file"
   fi
@@ -96,25 +98,23 @@ fi
 export BACKUP_TOKEN="$BACKUP_TOKEN_VALUE"
 convex env set BACKUP_TOKEN "$BACKUP_TOKEN_VALUE" >/dev/null
 if [ -f "$HOST_ENV_FILE" ]; then
-  env_set BACKUP_TOKEN "$BACKUP_TOKEN_VALUE" "$HOST_ENV_FILE"
-  log "persisted BACKUP_TOKEN to ${HOST_ENV_FILE}"
+  # The deployment already has the token, and the next start sets a new one, so
+  # a file that can't be written is no reason to stop making backups.
+  if env_set BACKUP_TOKEN "$BACKUP_TOKEN_VALUE" "$HOST_ENV_FILE"; then
+    log "persisted BACKUP_TOKEN to ${HOST_ENV_FILE}"
+  else
+    log "WARNING: cannot write ${HOST_ENV_FILE}; BACKUP_TOKEN is not saved there"
+  fi
 fi
-
-mkdir -p "$BACKUP_DIR"
 
 # The runner exports stored content without decrypting it
 # while it runs. Provider/keyId/version are non-secret and stay for the manifest.
 unset AULORA_ENCRYPTION_KEY AULORA_KEK_WRAPPED VAULT_TOKEN EKM_PROXY_TOKEN
 
-run_backup() {
-  if ! /app/backup/backup.sh "$1"; then
-    log "backup run reported failure (recorded in Convex)"
-  fi
-}
-
 if [ "${BACKUP_RUN_ONCE:-0}" = "1" ]; then
-  run_backup manual
-  exit 0
+  /app/backup/backup.sh manual && exit 0
+  log "the manual backup FAILED; the reason is above"
+  exit 1
 fi
 
 if [ "$BACKUP_ENABLED" != "true" ]; then
@@ -123,9 +123,4 @@ if [ "$BACKUP_ENABLED" != "true" ]; then
 fi
 
 log "backup runner ready; hour=${BACKUP_HOUR_UTC}:00 UTC, bucket=${BACKUP_BUCKET:-aulora-backups}"
-while :; do
-  DELAY="$(node "$BACKUP_PLAN" delay "$BACKUP_HOUR_UTC")"
-  log "next backup in ${DELAY}s"
-  sleep "$DELAY"
-  run_backup cron
-done
+exec node /app/backup/runner.mjs

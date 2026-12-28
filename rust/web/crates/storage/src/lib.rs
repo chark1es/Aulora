@@ -10,4 +10,6 @@ mod local;
 #[cfg(target_family = "wasm")]
 mod vault;
 #[cfg(target_family = "wasm")]
+pub use database::Turn;
+#[cfg(target_family = "wasm")]
 pub use local::{Local, Saving};

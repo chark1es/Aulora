@@ -302,7 +302,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         }
         let mut db = self.pool.acquire().await?;
         let link = store::load_link(&mut db, &claim.link.id).await?;
-        let refused = unusable(&mut db, &link).await?;
+        let refused = unusable(self.files.host(), &mut db, &link).await?;
         drop(db);
         if let Some(why) = refused {
             return self.give_up(claim, why).await;

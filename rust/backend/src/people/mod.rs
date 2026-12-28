@@ -8,7 +8,7 @@ mod stream;
 mod tests;
 
 pub(crate) use presence::{Connection, Connections, Standing, standings};
-#[allow(unused_imports)] // For files and bots.
+#[allow(unused_imports)] // For bots.
 pub(crate) use profiles::{is_avatar, set_avatar, set_bot_name};
 
 use crate::{Cleanup, Ctx, Module, Result, State};

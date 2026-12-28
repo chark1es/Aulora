@@ -92,7 +92,17 @@ pub fn with_uploads() -> Vec<Module> {
                 90_001,
                 "uploads",
                 "CREATE TABLE uploads (id text PRIMARY KEY, owner text NOT NULL, message text);
-                 CREATE TABLE happenings (n bigserial, what text NOT NULL);",
+                 CREATE TABLE happenings (n bigserial, what text NOT NULL);
+                 -- The server's own feature for files checks each of them as well.
+                 CREATE FUNCTION upload_too() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN
+                    INSERT INTO attachments (id, uploader, place, state, size, created_at,
+                        idle_since) VALUES (NEW.id, NEW.owner, 'own', 'ready', 1, 1,
+                        1800000000000);
+                    RETURN NEW;
+                 END $$;
+                 CREATE TRIGGER upload_too BEFORE INSERT ON uploads
+                    FOR EACH ROW EXECUTE FUNCTION upload_too();",
             )
             .message_hook::<Uploads>(),
     );

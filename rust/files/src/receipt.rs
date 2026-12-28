@@ -1,7 +1,6 @@
 //! Save receipts: claimed first by a commit, and read by replays.
 
 use crate::{Actor, Command, Error, Files, ObjectStore, newfile::taken, payload::Content, tx};
-use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
 /// What a command committed. A replay returns the same one.
@@ -57,7 +56,7 @@ pub(crate) async fn claim(
     now: i64,
 ) -> Result<Prior, Error> {
     let stored = sqlx::query_as::<_, Stored>(&format!(
-        "INSERT INTO save_receipts(file_id,save_id,payload,created_at) VALUES ($1,$2,$3,$4)
+        "INSERT INTO file_receipts(file_id,save_id,payload,created_at) VALUES ($1,$2,$3,$4)
          ON CONFLICT (file_id,save_id) DO UPDATE SET save_id=excluded.save_id
          RETURNING {STORED}"
     ))
@@ -77,7 +76,7 @@ pub(crate) async fn record(
 ) -> Result<(), Error> {
     let (fork_file, fork_revision) = receipt.fork.clone().unzip();
     sqlx::query(
-        "UPDATE save_receipts SET revision_id=$3, head_id=$4, conflict_id=$5, fork_file=$6,
+        "UPDATE file_receipts SET revision_id=$3, head_id=$4, conflict_id=$5, fork_file=$6,
          fork_revision=$7 WHERE file_id=$1 AND save_id=$2",
     )
     .bind(command.file())
@@ -92,21 +91,26 @@ pub(crate) async fn record(
     Ok(())
 }
 
-/// Who may ask about a command's receipt. Decided before the receipt is read,
-/// so the answer cannot depend on whether there is one.
-async fn may_replay(db: &mut PgConnection, actor: &Actor, command: &Command) -> Result<(), Error> {
-    if let Command::Create(_) = command {
-        actor.live(db, false).await?;
-        // A free ID has no receipts, and is this caller's to create.
-        if !taken(db, command.file()).await? {
-            return Ok(());
-        }
-    }
-    actor.editor(db, command.file(), false).await?;
-    Ok(())
-}
-
 impl<S: ObjectStore> Files<S> {
+    /// Who may ask about a command's receipt. Decided before the receipt is read,
+    /// so the answer cannot depend on whether there is one.
+    async fn may_replay(
+        &self,
+        db: &mut PgConnection,
+        actor: &Actor,
+        command: &Command,
+    ) -> Result<(), Error> {
+        if let Command::Create(_) = command {
+            self.host.live(db, actor, false).await?;
+            // A free ID has no receipts, and is this caller's to create.
+            if !taken(db, command.file()).await? {
+                return Ok(());
+            }
+        }
+        self.editor(db, actor, command.file(), false).await?;
+        Ok(())
+    }
+
     /// The stored result, for an authorized repeat of the same command.
     pub async fn replay(
         &self,
@@ -116,9 +120,9 @@ impl<S: ObjectStore> Files<S> {
     ) -> Result<Option<Receipt>, Error> {
         command.validate()?;
         let mut db = tx::snapshot(&self.pool).await?;
-        may_replay(&mut db, actor, command).await?;
+        self.may_replay(&mut db, actor, command).await?;
         let stored = sqlx::query_as::<_, Stored>(&format!(
-            "SELECT {STORED} FROM save_receipts WHERE file_id=$1 AND save_id=$2"
+            "SELECT {STORED} FROM file_receipts WHERE file_id=$1 AND save_id=$2"
         ))
         .bind(command.file())
         .bind(command.save())
@@ -127,9 +131,9 @@ impl<S: ObjectStore> Files<S> {
         let Some(found) = stored.map(prior) else {
             return Ok(None);
         };
-        let content = content.map(|b| (Sha256::digest(b).to_vec(), b.len() as i64));
+        let content = content.map(|b| (self.digests.content(b), b.len() as i64));
         let content: Content = content.as_ref().map(|(d, length)| (&d[..], *length));
-        if !command.is_payload(&found.payload, actor, content) {
+        if !command.is_payload(&self.digests, &found.payload, actor, content) {
             return Err(Error::Reused);
         }
         Ok(found.done)

@@ -263,3 +263,13 @@ fn marks_cross_a_process_boundary() {
     assert_eq!(sent[0]["pages"][0]["media"]["right"], 612.0);
     assert_eq!(sent[1]["text"], "Ridgeline page 1 of the plan");
 }
+
+#[test]
+fn a_new_file_has_one_page_and_takes_a_mark() {
+    let made = aulora_pdf::blank();
+    assert_eq!(made, aulora_pdf::blank());
+    assert_eq!(open(&made).pages().len(), 1);
+    let after = annotate(&made, &[Mark::Ink(ink(0, "line"))]).unwrap();
+    assert!(after.starts_with(&made));
+    assert_eq!(open(&after).annotations(0).unwrap().len(), 1);
+}

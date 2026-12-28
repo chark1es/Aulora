@@ -2,8 +2,7 @@
 //! version, so that a field added to a command later cannot change the digest of
 //! one already stored.
 
-use crate::{Actor, Choice, Command, Fork, Member, Side};
-use sha2::{Digest, Sha256};
+use crate::{Actor, Choice, Command, Digests, Fork, Member, Side};
 
 const CURRENT: u8 = 1;
 
@@ -90,7 +89,13 @@ impl Encoding {
 
 /// The retry epoch is deliberately left out: a session renewal must not turn a
 /// repeat of a committed command into a different one.
-fn encode(version: u8, member: &str, command: &Command, content: Content) -> Option<Vec<u8>> {
+fn encode(
+    digests: &Digests,
+    version: u8,
+    member: &str,
+    command: &Command,
+    content: Content,
+) -> Option<Vec<u8>> {
     if version != 1 {
         return None;
     }
@@ -103,18 +108,24 @@ fn encode(version: u8, member: &str, command: &Command, content: Content) -> Opt
         encoding.text(digest);
         encoding.number(length);
     }
-    Some([&[version][..], &Sha256::digest(&encoding.0)].concat())
+    Some([&[version][..], &digests.tag("command", &encoding.0)].concat())
 }
 
 impl Command {
-    pub(crate) fn payload(&self, actor: &Actor, content: Content) -> Vec<u8> {
-        encode(CURRENT, &actor.member, self, content).expect("the current version")
+    pub(crate) fn payload(&self, digests: &Digests, actor: &Actor, content: Content) -> Vec<u8> {
+        encode(digests, CURRENT, &actor.member, self, content).expect("the current version")
     }
 
     /// Whether `stored`, of whatever version, names this command.
-    pub(crate) fn is_payload(&self, stored: &[u8], actor: &Actor, content: Content) -> bool {
+    pub(crate) fn is_payload(
+        &self,
+        digests: &Digests,
+        stored: &[u8],
+        actor: &Actor,
+        content: Content,
+    ) -> bool {
         let version = stored.first().copied().unwrap_or_default();
-        encode(version, &actor.member, self, content).is_some_and(|ours| ours == stored)
+        encode(digests, version, &actor.member, self, content).is_some_and(|ours| ours == stored)
     }
 }
 
@@ -134,17 +145,18 @@ mod tests {
 
     #[test]
     fn version_one_never_changes() {
-        let encoded = encode(1, "mira", &save(1), Some((&[9; 32], 3))).unwrap();
+        let digests = Digests::new(zeroize::Zeroizing::new([7; 32]));
+        let encoded = encode(&digests, 1, "mira", &save(1), Some((&[9; 32], 3))).unwrap();
         let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(
             hex,
-            "0178531d7992cfcea5828cc98216eb2b2d174c23b9f8668913b9fec9a29f82e694"
+            "011d954a6a3fc9e64dd88ba92450e290c146018b0f74324c75bc0e04be6700cb84"
         );
         // Nor does the epoch take part.
         assert_eq!(
-            encode(1, "mira", &save(2), Some((&[9; 32], 3))),
+            encode(&digests, 1, "mira", &save(2), Some((&[9; 32], 3))),
             Some(encoded)
         );
-        assert_eq!(encode(2, "mira", &save(1), None), None);
+        assert_eq!(encode(&digests, 2, "mira", &save(1), None), None);
     }
 }

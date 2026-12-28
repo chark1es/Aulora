@@ -3,8 +3,8 @@
 
 mod common;
 
-use aulora_sync::rules::sharing::{ACT_MS, LEARN_MS};
-use aulora_sync::{Planted, Role};
+use aulora_drive_sync::rules::sharing::{ACT_MS, LEARN_MS};
+use aulora_drive_sync::{Planted, Role};
 use common::*;
 
 /// A copy that Vera may see as well, and Vera then loses the original.

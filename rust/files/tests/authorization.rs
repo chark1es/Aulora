@@ -42,8 +42,8 @@ async fn reads_denied(env: &Env, actor: &Actor, file: &str, revision: i64) {
 }
 
 async fn untouched(env: &Env) {
-    assert_eq!(env.count("SELECT count(*) FROM revisions").await, 3);
-    assert_eq!(env.count("SELECT count(*) FROM save_receipts").await, 3);
+    assert_eq!(env.count("SELECT count(*) FROM file_revisions").await, 3);
+    assert_eq!(env.count("SELECT count(*) FROM file_receipts").await, 3);
     assert_eq!(env.stored().await.len(), 3);
 }
 
@@ -70,7 +70,7 @@ async fn outsiders_learn_nothing() {
         denied(env.files.create(&actor, create, &pdf("take")).await);
     }
     // Stages for the refused creates are all that was added.
-    assert_eq!(env.count("SELECT count(*) FROM revisions").await, 3);
+    assert_eq!(env.count("SELECT count(*) FROM file_revisions").await, 3);
     assert_eq!(env.count("SELECT count(*) FROM files").await, 1);
     env.drop_database().await;
 }
@@ -115,7 +115,7 @@ async fn access_revoked_between_staging_and_publishing_stops_the_save() {
             .await
             .unwrap();
     }
-    assert_eq!(env.count("SELECT count(*) FROM revisions").await, 1);
+    assert_eq!(env.count("SELECT count(*) FROM file_revisions").await, 1);
     env.drop_database().await;
 }
 
@@ -204,6 +204,48 @@ async fn alerts_follow_the_same_policy_as_reads() {
         .unwrap();
     assert_eq!(env.files.alerts(&mira).await.unwrap(), []);
     denied(env.files.head(&mira, F).await);
+    env.drop_database().await;
+}
+
+/// What a job may still do for somebody, who has no session there.
+#[tokio::test]
+async fn a_member_reads_and_edits_only_while_everything_still_stands() {
+    let env = Env::new().await;
+    let mira = env.actor("mira").await;
+    create(&env.files, &mira, F).await;
+    let may = async |member: &str, file: &str| {
+        let host = env.files.host();
+        let mut db = env.pool.acquire().await.unwrap();
+        let reads = host.reads(&mut db, file, member).await.unwrap();
+        (reads, host.edits(&mut db, file, member).await.unwrap())
+    };
+    let grant = "UPDATE file_grants SET editor=false WHERE member='theo'";
+    sqlx::query(grant).execute(&env.pool).await.unwrap();
+    assert_eq!(may("mira", F).await, (true, true));
+    assert_eq!(may("theo", F).await, (true, false));
+    for (member, file) in [("observer", F), ("outsider", F), ("mira", MISSING)] {
+        assert_eq!(may(member, file).await, (false, false), "{member} {file}");
+    }
+    for (change, back) in [
+        (
+            "UPDATE members SET workspace='elsewhere' WHERE name='mira'",
+            "UPDATE members SET workspace='w' WHERE name='mira'",
+        ),
+        (
+            "UPDATE members SET revoked_at=now() WHERE name='mira'",
+            "UPDATE members SET revoked_at=NULL WHERE name='mira'",
+        ),
+        (
+            "UPDATE file_grants SET revoked_at=now() WHERE member='mira'",
+            "UPDATE file_grants SET revoked_at=NULL WHERE member='mira'",
+        ),
+    ] {
+        sqlx::query(change).execute(&env.pool).await.unwrap();
+        assert_eq!(may("mira", F).await, (false, false), "{change}");
+        assert_eq!(may("theo", F).await, (true, false), "{change}");
+        sqlx::query(back).execute(&env.pool).await.unwrap();
+        assert_eq!(may("mira", F).await, (true, true), "{back}");
+    }
     env.drop_database().await;
 }
 
@@ -324,7 +366,7 @@ async fn a_closed_gate_stops_every_change() {
     let files = &env.files;
     let stage = files.stage(&mira, &command, &pdf("next")).await.unwrap();
     let backup = files.begin_backup().await.unwrap();
-    sqlx::query("UPDATE gate SET writes_open=false")
+    sqlx::query("UPDATE file_gate SET writes_open=false")
         .execute(&env.pool)
         .await
         .unwrap();

@@ -3,8 +3,8 @@
 
 mod common;
 
+use aulora_drive_sync::{Grantee, LinkState, Planted, Role};
 use aulora_files::{Choice, Fork, Member, Side as Keep};
-use aulora_sync::{Grantee, LinkState, Planted, Role};
 use common::*;
 
 const A: &str = "synthetic-A";
