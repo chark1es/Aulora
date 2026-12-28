@@ -251,7 +251,7 @@ mod tests {
             vec!["body".into(), "body-markup".into(), "actions".into()]
         }
 
-        #[expect(clippy::too_many_arguments, reason = "the bus has them")]
+        #[allow(clippy::too_many_arguments)]
         fn notify(
             &self,
             _app: &str,
