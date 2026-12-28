@@ -859,6 +859,152 @@ test("the list of channels shows who is in a call, and who speaks in one's own",
   await expect(people).toHaveCount(0);
 });
 
+/** The devices of the computer, and what was chosen in this browser before. */
+async function equipped(page, kept = {}) {
+  await page.addInitScript((kept) => {
+    const device = (kind, deviceId, label) => ({ kind, deviceId, label });
+    const own = {
+      enumerateDevices: async () => [
+        device("audioinput", "desk", "Desk microphone"),
+        device("videoinput", "top", "Top camera"),
+      ],
+      getUserMedia: async () => {
+        throw new DOMException("The test says no.", "NotAllowedError");
+      },
+    };
+    // Playwright's WebKit has none on some systems.
+    if (navigator.mediaDevices) {
+      for (const [name, value] of Object.entries(own)) {
+        Object.defineProperty(navigator.mediaDevices, name, { value });
+      }
+    } else {
+      Object.defineProperty(navigator, "mediaDevices", { value: own });
+    }
+    const key = "aulora.voiceSettings.v1";
+    if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(kept));
+  }, kept);
+}
+const chosen = (page) =>
+  page.evaluate(() => JSON.parse(localStorage.getItem("aulora.voiceSettings.v1")));
+
+test("devices are chosen in the middle of a call, hold at once, and stay chosen", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page, { streamQuality: "saver" });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const last = async (what) => (await calls.heard())[0].filter(([name]) => name === what).at(-1);
+  await button(bar(page), "Devices").click();
+  const dialog = page.getByRole("dialog", { name: "Sound and camera" });
+  await dialog.getByRole("combobox", { name: "Microphone" }).selectOption("Desk microphone");
+  await expect.poll(() => last("from")).toEqual(["from", "desk"]);
+  await dialog.getByRole("slider", { name: "My level" }).fill("1.5");
+  await expect.poll(() => last("filter")).toEqual(["filter", 1.5, false]);
+  const opened = async () => (await calls.heard())[0].filter(([name]) => name === "microphone");
+  const before = (await opened()).length;
+  await dialog.getByRole("slider", { name: "My level" }).fill("0.5");
+  await dialog.getByRole("slider", { name: "Gate" }).fill("0.25");
+  await expect.poll(() => last("filter")).toEqual(["filter", 0.5, true]);
+  // Moving them doesn't open the microphone each time.
+  expect(await opened()).toHaveLength(before);
+  await dialog.getByRole("slider", { name: "Level of the others" }).fill("0.5");
+  await expect.poll(() => last("loudness")).toEqual(["loudness", 0.5]);
+  await calls.says(0, "unshaped");
+  await expect(dialog.getByText(/^This browser sends your microphone as it is/)).toBeVisible();
+  await dialog.getByRole("combobox", { name: /^Largest picture/ }).selectOption("1080p");
+  await dialog.getByRole("checkbox", { name: "Join muted" }).check();
+  expect(await chosen(page)).toEqual({
+    streamQuality: "saver",
+    inputDeviceId: "desk",
+    inputVolume: 0.5,
+    noiseGateThreshold: 0.25,
+    outputVolume: 0.5,
+    videoResolution: "1080p",
+    joinMuted: true,
+  });
+  // Whoever says no to the browser is told, and the test is over.
+  await button(dialog, "Test the microphone").click();
+  await expect(dialog.getByRole("alert")).toContainText("doesn't let Aulora use the microphone");
+  await expect(button(dialog, "Test the microphone")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await button(page, "Camera").click();
+  await expect.poll(() => calls.pictures()).toEqual([["camera", 1920, 1080]]);
+});
+
+test("what was chosen in 1.x holds for the next call", async ({ page, server, rust }) => {
+  await equipped(page, { inputDeviceId: "desk", outputVolume: 0.5, joinMuted: true });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await expect(button(page, "Mute")).toHaveAttribute("aria-pressed", "true");
+  const heard = (await calls.heard())[0];
+  expect(heard).toContainEqual(["loudness", 0.5]);
+  expect(heard).toContainEqual(["mute", "microphone", true]);
+  // Nobody's microphone is opened who comes in muted.
+  expect(heard.map(([what]) => what)).not.toContain("microphone");
+  await button(page, "Mute").click();
+  await expect.poll(async () => (await calls.heard())[0]).toContainEqual(["from", "desk"]);
+});
+
+test("with push-to-talk one is heard only while something is held", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page, { pushToTalk: true });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const quiet = async () =>
+    (await calls.heard())[0].filter(([what, which]) => what === "mute" && which === "microphone").at(-1)[2];
+  const hold = button(page, "Hold to talk");
+  // The button that was clicked is gone, and this is the one to go on with.
+  await expect(hold).toBeFocused();
+  expect(await quiet()).toBe(true);
+  await page.keyboard.down("Space");
+  await expect(hold).toHaveAttribute("aria-pressed", "true");
+  expect(await quiet()).toBe(false);
+  await page.keyboard.up("Space");
+  await expect(hold).toHaveAttribute("aria-pressed", "false");
+  expect(await quiet()).toBe(true);
+  // From anywhere on the page, but a space in a text is a space.
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.down("Space");
+  await expect.poll(quiet).toBe(false);
+  await page.keyboard.up("Space");
+  await expect.poll(quiet).toBe(true);
+  await page.getByRole("link", { name: /^Notes/ }).click();
+  await page.getByRole("link", { name: "Pad 1" }).click();
+  const text = page.getByRole("textbox", { name: "Text" });
+  await text.focus();
+  await page.keyboard.down("Space");
+  await expect(text).toHaveValue(" ");
+  expect(await quiet()).toBe(true);
+  await page.keyboard.up("Space");
+  // Whoever is muted isn't heard by holding it.
+  await button(page, "Mute").click();
+  await expect(hold).toHaveCount(0);
+  await text.fill("");
+});
+
+test("a video call begins with the camera, unless somebody chose otherwise", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page, { videoResolution: "360p" });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls, 0, { kind: "video" });
+  await expect.poll(() => calls.pictures()).toEqual([["camera", 640, 360]]);
+  await expect(button(page, "Camera")).toHaveAttribute("aria-pressed", "true");
+  // Another line in the same call is no new call: who turned it off keeps it off.
+  await button(page, "Camera").click();
+  await calls.change(calls.call(seated(), { kind: "video", room: 2 }));
+  await expect.poll(async () => (await calls.heard()).length).toBe(2);
+  await calls.says(1, "connected");
+  expect(await calls.pictures(1)).toEqual([]);
+});
+
 test("signing out ends the call", async ({ page, server, rust }) => {
   const calls = await arrive(page, server, rust);
   await join(page, calls);

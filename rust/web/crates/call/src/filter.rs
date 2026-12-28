@@ -95,7 +95,11 @@ async fn build(
     let source = context.create_media_stream_source(&stream)?;
     let options = AudioWorkletNodeOptions::new();
     js::set(&options, "processorOptions", &values(filter));
-    js::set(&options, "outputChannelCount", &Array::of1(&JsValue::from(1)));
+    js::set(
+        &options,
+        "outputChannelCount",
+        &Array::of1(&JsValue::from(1)),
+    );
     let node = AudioWorkletNode::new_with_options(context, "filter", &options)?;
     let end = context.create_media_stream_destination()?;
     source.connect_with_audio_node(&node)?;

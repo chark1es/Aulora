@@ -294,6 +294,34 @@ const scenarios = {
     }
   },
 
+  async "a voice with a level of its own, and a gate"(room) {
+    await room.enter(["a", "b"]);
+    const level = async () => (await room.do("b", "hears"))[0]?.level ?? null;
+    /** The same tone, this many decibels below the first. */
+    const quieter = (what, first, by) =>
+      until(what, async () => {
+        const now = await level();
+        return (now !== null && Math.abs(first - by - now) <= 3) || { first, now };
+      });
+    equal("the microphone", await room.do("a", "speaks", TONES.a, 1, 0), true);
+    await room.hears("b", ["a"]);
+    await pause(500);
+    const first = await level();
+    await room.call("a", "filter", 0.25, 0);
+    await quieter("a is quieter", first, 12);
+    // The tone is lower than this gate, so nothing of it is sent.
+    await room.call("a", "filter", 1, 0.9);
+    await room.hears("b", []);
+    await room.call("a", "filter", 1, 0.1);
+    await room.hears("b", ["a"]);
+    await quieter("a is as loud as at first", first, 0);
+    await room.call("a", "mute", "microphone", true);
+    await room.hears("b", []);
+    await room.call("a", "leave");
+    await room.state("a", "left");
+    equal("devices still on", await room.seats.get("a").run("open_devices"), []);
+  },
+
   async "four people, each heard and seen as themselves"(room) {
     const all = ["a", "b", "c", "d"];
     await room.enter(all);

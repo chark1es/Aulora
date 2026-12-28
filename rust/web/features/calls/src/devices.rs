@@ -7,6 +7,7 @@ use aulora_web_ui::{Choice, Show, Toggle, fresh_id};
 use js_sys::Reflect;
 use leptos::{prelude::*, task::spawn_local};
 use std::time::Duration;
+use web_sys::HtmlInputElement;
 
 /// How often the level is drawn.
 const LOOK: Duration = Duration::from_millis(100);
@@ -84,9 +85,8 @@ fn slider(
                 aria-valuetext=percent
                 aria-describedby=described.clone()
                 on:input=move |event| {
-                    if let Ok(value) = event_target_value(&event).parse::<f32>() {
-                        desk.arrange(|devices| devices.set_level(level, f64::from(value)));
-                    }
+                    let value = event_target::<HtmlInputElement>(&event).value_as_number();
+                    desk.arrange(|devices| devices.set_level(level, value));
                 }
             />
             <p class="hint" id=described>
@@ -153,9 +153,10 @@ fn test(desk: Desk, listed: RwSignal<u32>) -> AnyView {
             }
         },
         LOOK,
-    );
+    )
+    .ok();
     on_cleanup(move || {
-        if let Ok(looks) = looks {
+        if let Some(looks) = looks {
             looks.clear();
         }
     });

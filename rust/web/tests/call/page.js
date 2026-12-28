@@ -11,6 +11,8 @@ const devices = [];
 let audio;
 /** How often a microphone or camera was asked for. */
 let opened = 0;
+/** What the next microphone gives, if not what the computer has. */
+let speaks = null;
 /** How many of the next cameras give no pictures. */
 let blind = 0;
 const nevers = [];
@@ -39,6 +41,12 @@ if (media) {
     media[name] = async (options) => {
       if (name === "getUserMedia") {
         opened += 1;
+        if (options.audio && speaks) {
+          const { track } = tone(speaks);
+          speaks = null;
+          devices.push(track);
+          return new MediaStream([track]);
+        }
         // Live, and without a single picture, as a real camera can be too.
         if (options.video && blind > 0) {
           blind -= 1;
@@ -364,6 +372,12 @@ const trial = {
     made.set(source, sound);
     call.send(source, sound.track, 0, 0, 0);
     if (old) setTimeout(old.end, 1000);
+  },
+
+  /** Speaks this tone into a microphone, with this level and a gate that opens there. */
+  async speaks(name, hertz, gain, open) {
+    speaks = hertz;
+    return find(name).call.filtered(true, gain, open);
   },
 
   /** Sends what another call already sends. */

@@ -24,8 +24,8 @@ use aulora_api::{
     meetings::JoinMeeting,
 };
 use aulora_client_calls::{
-    Effect as Step, Line as Number, Off, Service, Session, Target, entry, granted, meeting_entry,
-    devices::Devices, moderate::Powers, scribe::Scribing,
+    Effect as Step, Line as Number, Off, Service, Session, Target, devices::Devices, entry,
+    granted, meeting_entry, moderate::Powers, scribe::Scribing,
 };
 use aulora_web_call::{
     Mine, Over, Page, Sound, Source, State, Status, Track as Heard, Trouble, Writer,
@@ -43,7 +43,6 @@ use std::{
     rc::Rc,
     time::Duration,
 };
-use wasm_bindgen::JsValue;
 use web_sys::MediaStream;
 
 const STREAM: &str = "calls";

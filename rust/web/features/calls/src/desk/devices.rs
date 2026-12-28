@@ -162,10 +162,7 @@ impl Desk {
     /// The space bar, wherever it means nothing else.
     pub(super) fn follow_keys(self) {
         let _ = window_event_listener(leptos::ev::keydown, move |event: KeyboardEvent| {
-            if event.code() != "Space"
-                || !untrack(|| self.can_hold())
-                || is_taken(event.target())
-            {
+            if event.code() != "Space" || !untrack(|| self.can_hold()) || is_taken(event.target()) {
                 return;
             }
             // It would scroll the page.

@@ -7,7 +7,10 @@ use crate::{
     text,
 };
 use aulora_api::{Id, calls::Participant};
-use aulora_client_calls::stage::{Kind, Stage, Tile};
+use aulora_client_calls::{
+    devices::Switch,
+    stage::{Kind, Stage, Tile},
+};
 use aulora_web_ui::{For, Show, fresh_id};
 use leptos::{ev::PointerEvent, html, prelude::*};
 use web_sys::Element;

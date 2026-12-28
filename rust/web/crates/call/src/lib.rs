@@ -37,6 +37,7 @@ mod voice;
 
 #[cfg(target_family = "wasm")]
 pub use {
+    aulora_client_calls::devices::Filter,
     call::{Call, Mine, Page, Status, Track, cameras, devices_of, relays},
     filter::Meter,
     trouble::Trouble,

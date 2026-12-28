@@ -1,9 +1,9 @@
 //! Calls over the fake server, with an engine that a test plays. The functions
 //! here are what the test calls in the page.
 use aulora_web_call::{Clerk, Mine, Over, Page, Sound, Source, State, Status, Voice, Writer};
-use aulora_web_calls::{Engine, Facts, Kit, Line, Opening, Powers, Room, everywhere};
+use aulora_web_calls::{Engine, Facts, Filter, Kit, Line, Opening, Powers, Room, everywhere};
 use aulora_web_shell::{Draw, Part, Shell};
-use js_sys::Array;
+use js_sys::{Array, Reflect};
 use leptos::prelude::*;
 use serde_json::{Value, json};
 use std::{
@@ -69,8 +69,19 @@ impl Line for Fake {
     fn allow(&self, identities: Vec<String>) {
         self.note(json!(["allow", identities]));
     }
-    fn microphone(&self, _: JsValue) -> Opening {
+    fn microphone(&self, wanted: JsValue, filter: Option<Filter>) -> Opening {
         self.note(json!(["microphone"]));
+        // Only what isn't usual, so that a test that says nothing about it reads the same.
+        let id = Reflect::get(&wanted, &"deviceId".into())
+            .and_then(|id| Reflect::get(&id, &"ideal".into()))
+            .ok()
+            .and_then(|id| id.as_string());
+        if let Some(id) = id {
+            self.note(json!(["from", id]));
+        }
+        if let Some(filter) = filter {
+            self.filter(filter);
+        }
         answer(MICROPHONE.with_borrow(Clone::clone))
     }
     fn camera(&self, _: JsValue, width: u32, height: u32, _: u32) -> Opening {
@@ -95,6 +106,15 @@ impl Line for Fake {
     }
     fn deafen(&self, deaf: bool) {
         self.note(json!(["deafen", deaf]));
+    }
+    fn filter(&self, filter: Filter) {
+        self.note(json!(["filter", filter.gain, filter.open > 0.0]));
+    }
+    fn speaker(&self, id: String) {
+        self.note(json!(["speaker", id]));
+    }
+    fn loudness(&self, loudness: f64) {
+        self.note(json!(["loudness", loudness]));
     }
     fn listen(&self) {
         self.note(json!(["listen"]));
@@ -138,7 +158,14 @@ fn tone() -> Result<MediaStream, JsValue> {
 const ENGINE: Engine = || Box::pin(async { (!MISSING.get()).then_some(KIT) });
 const EVERYWHERE: Part = || {
     Box::pin(async {
-        let draw: Draw = |shell, _| everywhere(shell);
+        let draw: Draw = |shell, _| everywhere(shell, DEVICES);
+        Some(draw)
+    })
+};
+
+const DEVICES: Part = || {
+    Box::pin(async {
+        let draw: Draw = |_, _| aulora_web_calls::devices();
         Some(draw)
     })
 };
@@ -245,6 +272,7 @@ pub fn engine_says(line: usize, what: &str, who: &str) {
         "blocked" => page.sound(Sound::Blocked),
         "nothing" => page.sound(Sound::Nothing),
         "plays" => page.sound(Sound::Plays),
+        "unshaped" => page.shaped(false),
         "unplugged" => page.mine(Source::Microphone, Mine::Lost),
         "camera still" => page.mine(Source::Camera, Mine::Still),
         "camera on" => page.mine(Source::Camera, Mine::On),

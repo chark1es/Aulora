@@ -181,6 +181,7 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: settings | 43 kB (now 38 kB) |
 | Later: administration | 65 kB (now 50 kB) |
 | Later: calls | 40 kB (now 36 kB) |
+| Later: choosing devices | 20 kB (not measured yet) |
 | With the first call: its engine | 38 kB (now 35 kB) |
 | With the first call: its stage | 18 kB (now 15 kB) |
 | Later: meetings | 45 kB (not measured yet) |

@@ -8,7 +8,7 @@ use aulora_client_calls::{Link, Notice, Session, Target, scribe::Scribing};
 use aulora_web_call::Trouble;
 use aulora_web_shell::Route;
 use aulora_web_ui::Show;
-use leptos::{html::Button, prelude::*};
+use leptos::{ev::KeyboardEvent, html::Button, prelude::*};
 
 pub fn bar(desk: Desk) -> AnyView {
     let here = move || desk.read(|session| session.link().is_some()) == Some(true);
@@ -57,6 +57,7 @@ fn state(desk: Desk) -> String {
 fn present(desk: Desk) -> AnyView {
     let shell = desk.shell;
     let mute = NodeRef::<Button>::new();
+    let hold = NodeRef::<Button>::new();
     // The button that was clicked is gone, and the focus would start over.
     on_change(move || {
         if mute.get().is_none() {
@@ -66,7 +67,8 @@ fn present(desk: Desk) -> AnyView {
             let page = document();
             let lost = page.active_element().is_none_or(|e| e.tag_name() == "BODY");
             // The call can be over by now.
-            let button = mute.try_get_untracked().flatten();
+            let held = hold.try_get_untracked().flatten();
+            let button = held.or_else(|| mute.try_get_untracked().flatten());
             if let Some(button) = button.filter(|_| lost) {
                 let _ = button.focus();
             }
@@ -125,6 +127,7 @@ fn present(desk: Desk) -> AnyView {
                     }
                 }
             >
+                <Show when=move || desk.can_hold()>{holding(desk, hold)}</Show>
                 <button
                     class="button"
                     type="button"
@@ -198,6 +201,9 @@ fn present(desk: Desk) -> AnyView {
                     "Guests"
                 </button>
             </Show>
+            <button class="button" type="button" on:click=move |_| desk.arranging.set(true)>
+                "Devices"
+            </button>
             <button
                 class="button danger"
                 type="button"
@@ -254,6 +260,53 @@ fn present(desk: Desk) -> AnyView {
                 </p>
             </Show>
         </div>
+    }
+    .into_any()
+}
+
+/// Talks for as long as it is held, with a finger, the mouse or a key. The space bar does
+/// the same wherever it means nothing else.
+fn holding(desk: Desk, node: NodeRef<Button>) -> AnyView {
+    let is_key = |event: &KeyboardEvent| matches!(event.key().as_str(), " " | "Enter");
+    view! {
+        <button
+            class="button hold"
+            type="button"
+            node_ref=node
+            aria-pressed=move || desk.held.get().to_string()
+            title="Or hold the space bar"
+            on:pointerdown=move |event| {
+                if event.button() == 0 {
+                    desk.talk(true);
+                }
+            }
+            on:pointerup=move |_| desk.talk(false)
+            on:pointercancel=move |_| desk.talk(false)
+            on:pointerleave=move |_| desk.talk(false)
+            on:contextmenu=move |event| event.prevent_default()
+            on:keydown=move |event| {
+                if is_key(&event) {
+                    // Or it would be a click as well.
+                    event.prevent_default();
+                    desk.talk(true);
+                }
+            }
+            on:keyup=move |event| {
+                if is_key(&event) {
+                    event.prevent_default();
+                    desk.talk(false);
+                }
+            }
+            on:blur=move |_| desk.talk(false)
+            on:click=move |event| {
+                // Some help programs can only click. For them it goes on and off.
+                if event.detail() == 0 {
+                    desk.talk(!desk.held.get_untracked());
+                }
+            }
+        >
+            "Hold to talk"
+        </button>
     }
     .into_any()
 }

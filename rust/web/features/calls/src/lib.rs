@@ -20,6 +20,7 @@ mod text;
 mod tone;
 
 pub use aulora_client_calls::moderate::Powers;
+pub use aulora_web_call::Filter;
 pub use desk::{Facts, Place as Room, begin};
 pub use devices::devices;
 pub use line::{Engine, Kit, Line, Opening, engine};
