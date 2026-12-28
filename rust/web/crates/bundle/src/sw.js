@@ -46,8 +46,9 @@ self.addEventListener("fetch", (event) => {
     );
     return;
   }
-  // The guest page isn't this client. Neither is anything with a file name.
-  const ours = request.mode === "navigate" && !/^\/(call\/guest|v2|\.well-known|api)(\/|$)/.test(url.pathname);
+  // The guest page isn't this client. Neither is anything with a file name, nor where other
+  // services send people back to: the server answers there, or nobody.
+  const ours = request.mode === "navigate" && !/^\/(call\/guest|v2|\.well-known|api|oauth)(\/|$)/.test(url.pathname);
   if (!ours || url.pathname.split("/").pop().includes(".")) return;
   // The network first, so that a new release shows up at once.
   event.respondWith(

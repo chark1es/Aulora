@@ -399,7 +399,7 @@ test.describe("service worker", () => {
       await navigator.serviceWorker.ready;
     });
 
-  test("starts the client without a network, but not the guest page", async ({
+  test("starts the client without a network, but nothing that isn't the client", async ({
     page,
     context,
     browserName,
@@ -411,11 +411,13 @@ test.describe("service worker", () => {
     await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
     await context.setOffline(true);
     await start(page, `${plain}chat/c1`);
-    const guest = await page.goto(`${plain}call/guest`).then(
-      () => "loaded",
-      () => "failed",
-    );
-    expect(guest).toBe("failed");
+    for (const other of ["call/guest", "oauth/github?code=once&state=mine"]) {
+      const found = await page.goto(`${plain}${other}`).then(
+        () => "loaded",
+        () => "failed",
+      );
+      expect(found, other).toBe("failed");
+    }
   });
 
   // Runs in both of Chromium's builds. Full Chromium is the browser that people
