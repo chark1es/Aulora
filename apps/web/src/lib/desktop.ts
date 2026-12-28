@@ -372,6 +372,8 @@ export interface DesktopUpdateStatus {
   readonly pubDate?: number | null;
   readonly source?: "menu" | "auto";
   readonly downloaded?: boolean;
+  /** What the next major version needs, if this computer is too old for it. */
+  readonly needs?: string;
 }
 
 export interface DesktopUpdateProgress {
@@ -410,6 +412,7 @@ export async function checkDesktopUpdate(nextMajor = false): Promise<DesktopUpda
       error: typeof value.error === "string" ? value.error : null,
       pubDate: typeof value.pubDate === "number" ? value.pubDate : null,
       ...(typeof value.downloaded === "boolean" ? { downloaded: value.downloaded } : {}),
+      ...(typeof value.needs === "string" ? { needs: value.needs } : {}),
     };
   } catch (error) {
     return {
