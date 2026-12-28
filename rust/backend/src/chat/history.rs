@@ -57,11 +57,14 @@ impl Answer for Locate {
         let found = Stored::one(view.db(), &self.message).await?;
         let found = found.ok_or_else(Error::not_found)?;
         let mut rows = vec![found];
-        if let Some(root) = rows[0].thread.clone() {
-            rows.extend(Stored::many(view.db(), &[root]).await?);
+        let root = rows[0].thread.clone();
+        if let Some(root) = &root {
+            rows.extend(Stored::many(view.db(), std::slice::from_ref(root)).await?);
         }
-        // A reply without its first message leads nowhere either.
-        if rows.iter().any(|row| row.deleted_at.is_some()) {
+        // The thread of a reply can be read after its first message was deleted. That one is
+        // only a marker then.
+        let leads = rows[0].deleted_at.is_none() && rows.len() == 1 + usize::from(root.is_some());
+        if !leads {
             return Err(Error::not_found());
         }
         let from = Anchor::Around(rows.last().map_or(0, |row| row.seq));

@@ -68,7 +68,8 @@ pub struct Job {
 #[derive(Debug, PartialEq)]
 pub enum Back {
     Opened(Kept),
-    Unsent(u64, bool),
+    /// Nothing if nobody can tell now.
+    Unsent(u64, Option<bool>),
     Rested,
 }
 
@@ -97,7 +98,7 @@ impl Job {
             }
             Todo::Unsent(number, channels) => {
                 let has = has_unsent_words(store, &stream, &channels);
-                Some(Back::Unsent(number, has))
+                Some(Back::Unsent(number, has.ok()))
             }
             Todo::Rest => Some(Back::Rested),
         }
@@ -415,7 +416,7 @@ impl Desks {
             }
             Back::Unsent(number, has) => {
                 if number == desk.asks && desk.asked.is_some() {
-                    desk.unsent = Some(has);
+                    desk.unsent = has;
                 }
                 return Outcome::default();
             }

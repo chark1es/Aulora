@@ -466,6 +466,90 @@ async fn others_who_write_at_the_same_time_lose_nothing() {
     rig.world.server.close().await;
 }
 
+/// Google would put a deletion together with what others have just written there, and delete
+/// that too. So nothing is removed but from the very revision that the person saw, or from one
+/// where it is still the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_that_somebody_has_just_written_is_removed_unseen() {
+    let Some(rig) = Rig::new(&["one", "two", "three", ""]).await else {
+        return;
+    };
+    let at = |tab: &str, index: u32| json!({"index": index, "tabId": tab});
+    let moved = |answer: Result<EditedGoogle, Failure>| {
+        let answer = answer.unwrap();
+        assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+    };
+    let saved = |answer: Result<EditedGoogle, Failure>| {
+        let answer = answer.unwrap();
+        assert!(matches!(answer, EditedGoogle::Saved { .. }), "{answer:?}");
+    };
+    let remove = |paragraph: usize, seen: &str| {
+        let seen = seen.into();
+        vec![WordEdit::RemoveParagraph { paragraph, seen }]
+    };
+    // Something written into the paragraph, and only a look that somebody gave it.
+    let seen = rig.revision().await;
+    rig.theirs(json!([{"insertText": {"location": at("t.0", 6), "text": "!"}}]));
+    moved(rig.send(&rig.steps("a", &seen, remove(1, "two"))).await);
+    let seen = rig.revision().await;
+    let range = json!({"startIndex": 5, "endIndex": 8, "tabId": "t.0"});
+    rig.theirs(json!([{"updateTextStyle":
+        {"range": range, "textStyle": {"bold": true}, "fields": "bold"}}]));
+    moved(rig.send(&rig.steps("b", &seen, remove(1, "t!wo"))).await);
+    assert_eq!(rig.text(), "one\nt!wo\nthree\n\n");
+    // Elsewhere: it goes, and what the other person wrote stays.
+    let seen = rig.revision().await;
+    rig.theirs(json!([{"insertText": {"location": at("t.0", 1), "text": "x"}}]));
+    saved(rig.send(&rig.steps("c", &seen, remove(1, "t!wo"))).await);
+    assert_eq!(rig.text(), "xone\nthree\n\n");
+
+    // A row whose cell somebody makes bold meanwhile, which no text of the table shows.
+    let seen = rig.revision().await;
+    let table = WordEdit::InsertTable {
+        paragraph: 1,
+        seen: "three".into(),
+        rows: 2,
+        columns: 1,
+    };
+    let steps = vec![table, typed(3, "", 0, 0, "cell")];
+    alone(&rig.send(&rig.steps("d", &seen, steps)).await.unwrap());
+    let seen = rig.revision().await;
+    let place = rig.google.in_doc("plan", |doc| {
+        let letter = |unit: &google::docs::Unit| matches!(unit.what, What::Letter(99, _));
+        doc.tabs[0].units.iter().position(letter).unwrap()
+    });
+    let range = json!({"startIndex": place, "endIndex": place + 4, "tabId": "t.0"});
+    rig.theirs(json!([{"updateTextStyle":
+        {"range": range, "textStyle": {"bold": true}, "fields": "bold"}}]));
+    let row = |row: usize| {
+        vec![WordEdit::RemoveRow {
+            table: 0,
+            seen: 2,
+            row,
+        }]
+    };
+    let before = rig.text();
+    moved(rig.send(&rig.steps("e", &seen, row(1))).await);
+    assert_eq!(rig.text(), before);
+    // The other row is as it was.
+    saved(rig.send(&rig.steps("f", &seen, row(0))).await);
+    assert!(rig.text().contains("cell"), "{}", rig.text());
+
+    // A tab with something new in it.
+    let gone = || GoogleChange::RemoveTab {
+        tab: "t.1".into(),
+        seen: "Two".into(),
+    };
+    let seen = rig.revision().await;
+    rig.theirs(json!([{"insertText": {"location": at("t.1", 1), "text": "new "}}]));
+    moved(rig.send(&rig.edit("g", &seen, gone())).await);
+    let seen = rig.revision().await;
+    rig.theirs(json!([{"insertText": {"location": at("t.0", 1), "text": "y"}}]));
+    saved(rig.send(&rig.edit("h", &seen, gone())).await);
+    assert_eq!(rig.google.in_doc("plan", |doc| doc.tabs.len()), 1);
+    rig.world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edit_is_made_once_also_when_google_s_answer_is_lost() {
     let Some(rig) = Rig::new(&["one"]).await else {

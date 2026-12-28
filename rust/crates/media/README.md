@@ -39,7 +39,7 @@ let picture = engine.picture(&tile); // the newest BGRA frame, or None
 | `participants` | Sharers first, then cameras, then by when they came, with `speaking` |
 | `media`, `transmitting` | What we have on, and whether the microphone is really sent |
 | `problems` | What doesn't work while the call goes on. The engine clears them once they are solved |
-| `quality`, `reduction` | Our own connection, and whether the camera was reduced for it. `UndoReduction` restores it |
+| `quality`, `reduction` | Our own connection, and whether the camera was reduced for it. `UndoReduction` restores it, and `ReduceVideo(false)` keeps the engine from doing it |
 | `alone_seconds` | The last minute of a call that we are alone in. `Stay` restarts it |
 
 `Problem::NotPermitted(source)` also comes in the middle of a call, when a moderator

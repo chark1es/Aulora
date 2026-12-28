@@ -1,7 +1,9 @@
 //! Starting, ringing, answering, moving and leaving.
 use crate::{
     support::call,
-    world::{MINUTE, SECOND, World, code, enter, id, joined, media, settings, users, voice},
+    world::{
+        MINUTE, Person, SECOND, World, code, enter, id, joined, media, settings, users, voice,
+    },
 };
 use aulora_api::{Code, Config, calls::*};
 use aulora_backend::execute;
@@ -492,6 +494,53 @@ async fn one_person_shares_at_a_time() {
     assert_eq!(world.see(&mira, &call.id).await.sharer, None);
     let nothing = serde_json::from_value::<SetMedia>(json!({"call": call.id, "generation": 1}));
     assert_eq!(nothing.unwrap(), media(&call.id, 1));
+    world.close().await;
+}
+
+/// Whoever calls again and again would wake everyone else's phones each time.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_can_make_phones_ring_without_an_end() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let (mira, theo) = (world.person("mira").await, world.person("theo").await);
+    let ring = async |person: &Person| {
+        let entry = world.run(person, &voice(person, "dm")).await?;
+        let (call, generation) = joined(entry);
+        assert_eq!(call.status, CallStatus::Ringing);
+        let call = call.id;
+        world.run(person, &LeaveCall { call, generation }).await
+    };
+    for _ in 0..10 {
+        ring(&mira).await.unwrap();
+    }
+    // The call begins, she hears why nobody comes, and Theo can still join her.
+    let (call, generation) = world.start(&mira, "dm").await;
+    assert_eq!((call.status, call.unrung), (CallStatus::Active, true));
+    assert!(call.ringing.is_empty());
+    assert!(
+        !world.see(&theo, &call.id).await.unrung,
+        "it is her business"
+    );
+    let (joined, theirs) = world.join(&theo, &call.id).await;
+    assert_eq!(users(&joined), ["mira", "theo"]);
+    assert!(!world.see(&mira, &call.id).await.unrung);
+    for (person, generation) in [(&theo, theirs), (&mira, generation)] {
+        let call = call.id.clone();
+        world
+            .run(person, &LeaveCall { call, generation })
+            .await
+            .unwrap();
+    }
+    // It counts for each person by themselves.
+    ring(&theo).await.unwrap();
+    // A voice channel rings nobody.
+    let (call, generation) = world.start(&mira, "voice").await;
+    let call = call.id;
+    let leave = LeaveCall { call, generation };
+    world.run(&mira, &leave).await.unwrap();
+    world.server.advance(MINUTE);
+    ring(&mira).await.unwrap();
     world.close().await;
 }
 

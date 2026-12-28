@@ -262,6 +262,28 @@ fn a_push_is_shown_once_and_leads_to_its_message() {
 }
 
 #[test]
+fn whoever_opens_an_entry_has_seen_it() {
+    let mut phone = Phone::noticing(true, None);
+    let entry = json!({"id": "e1", "kind": "missedCall", "subject": "c1", "channel": "general",
+        "deed": "missed", "by": "theo", "at": NOW.unix, "seen": false, "count": 3});
+    phone.hear(snapshot("for_you:mira", json!({"entries": [entry]})));
+    phone.pass(1_000);
+    phone.serve(true);
+    phone.act(&Action::OpenForYou(phone.account));
+    let shown = view(&mut phone.client);
+    assert_eq!(shown.rows[0].title, "3 missed calls from Theo Park");
+    assert!(shown.rows[0].badge.is_some());
+    let (open, _) = shown.rows[0].tap.clone().expect("a way to it");
+    phone.act(&open);
+    assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
+    let sent = phone.left("notifications.see_for_you");
+    assert_eq!(
+        sent[0]["args"],
+        json!({"entries": ["e1"], "until": NOW.unix})
+    );
+}
+
+#[test]
 fn a_touch_that_starts_the_app_leads_to_the_message() {
     let start = |id: &str| {
         let device = Device {

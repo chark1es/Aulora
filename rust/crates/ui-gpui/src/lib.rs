@@ -32,6 +32,7 @@ mod overlay;
 mod schedule;
 pub mod settings;
 pub use commands::{CloseRequested, QuitRequested, Which, Work};
+pub use overlay::{ContextMenu, MenuEntry, asks_for_menu};
 use overlay::{Menu, Opener, Popup};
 mod preview;
 pub mod profile;

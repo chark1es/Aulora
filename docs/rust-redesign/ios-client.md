@@ -131,7 +131,7 @@ picture-in-picture, but the owner wants every feature. Each part is a pull reque
 2. **Seeing others:** their cameras and shared screens, on the stage of `client-calls`. A shared screen can be made
    larger, and each picture is only loaded as large as its tile.
 3. **The own camera,** front and back. It is off while the app is in the background, and the others see that.
-4. **Picture-in-picture** while another app is in front.
+4. **Picture-in-picture** while another app is in front, unless `Workspace::pip_video_enabled` is off.
 5. **Sharing the phone's screen.** iOS runs this in a process of its own, a broadcast extension, which may use about
    50 MB of memory and reaches the app only through a shared folder. A proposal comes before the work. If it can't be
    done well for 2.0, the owner decides on this one point.

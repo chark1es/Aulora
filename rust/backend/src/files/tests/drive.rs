@@ -13,6 +13,7 @@ use aulora_api::files::{
     Decide, DriveLink, FilePlace, GetLink, GetNotices, GetTerms, Link, LinkState, LinkStep,
     PreviewDisconnect, Share,
 };
+use aulora_api::notifications::{Deed, GetForYou, NoticeKind};
 use google::Google;
 use std::time::Duration;
 
@@ -336,6 +337,21 @@ async fn drive_s_jobs_run_among_the_server_s() {
             .iter()
             .any(|n| n.kind == "conflict" && n.file == file(1))
     );
+    // The same entry is on the list "For you", until they can't read the file any more.
+    let conflict = notices.iter().find(|n| n.kind == "conflict").unwrap();
+    let listed = async || {
+        let all = world.question("mira", GetForYou {}).await.unwrap().entries;
+        let mut all = all.into_iter().filter(|one| one.kind == NoticeKind::File);
+        all.find(|one| Some(&one.subject) == conflict.entry.as_ref())
+    };
+    let entry = listed().await.expect("it waits for them");
+    assert_eq!((entry.deed, entry.seen), (Deed::Told, false));
+    let deleted = "UPDATE file_details SET deleted_at = 1";
+    let back = "UPDATE file_details SET deleted_at = NULL";
+    world.sql(deleted).await;
+    assert_eq!(listed().await, None);
+    world.sql(back).await;
+    assert!(listed().await.is_some());
     let news =
         "SELECT count(*) FROM stream_events WHERE stream = 'user:mira' AND kind = 'file_notice'";
     assert!(world.count(news).await > 0);

@@ -137,6 +137,15 @@ fn rows(text: &str) -> Vec<Row> {
     rows
 }
 
+/// Texts without any Markdown, each under its name.
+fn plain_rows<'a>(texts: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<Row> {
+    let rows = texts.into_iter().flat_map(|(name, text)| {
+        let name = Row::Heading(4, vec![Span::Text(name.into())]);
+        std::iter::once(name).chain(code(text))
+    });
+    rows.collect()
+}
+
 /// One document in one place on screen. Keep it for as long as that is there.
 pub struct Prose {
     id: SharedString,
@@ -162,11 +171,20 @@ impl Prose {
 
     /// Shows this text. What is in view stays there as well as it can.
     pub fn set(&mut self, text: &str) {
-        if self.text == text {
+        if self.text == text && !text.is_empty() {
             return;
         }
         self.text = SharedString::from(text.to_owned());
-        let rows = rows(text);
+        self.take(rows(text));
+    }
+
+    /// Shows these texts as they are, each under its name. Nothing in them is Markdown.
+    pub fn set_texts<'a>(&mut self, texts: impl IntoIterator<Item = (&'a str, &'a str)>) {
+        self.text = SharedString::default();
+        self.take(plain_rows(texts));
+    }
+
+    fn take(&mut self, rows: Vec<Row>) {
         let same = |(a, b): &(&Row, &Row)| a == b;
         let head = self.rows.iter().zip(&rows).take_while(same).count();
         let left = self.rows[head..]
@@ -415,6 +433,20 @@ mod tests {
 
     fn text(text: &str) -> Vec<Span> {
         vec![Span::Text(text.into())]
+    }
+
+    #[test]
+    fn a_plain_text_keeps_what_looks_like_markdown() {
+        let own = "# One\n```\n  * two\n```\n\nthree";
+        assert_eq!(
+            plain_rows([("LICENSE", own), ("NOTICE", "four")]),
+            [
+                Row::Heading(4, text("LICENSE")),
+                Row::Code("# One\n```\n  * two\n```\n \nthree".into(), true, true),
+                Row::Heading(4, text("NOTICE")),
+                Row::Code("four".into(), true, true),
+            ]
+        );
     }
 
     #[test]

@@ -132,6 +132,8 @@ fn label(key: &str) -> String {
         "voiceEnabled" => "Calls",
         "videoEnabled" => "Cameras",
         "screenShareEnabled" => "Sharing the screen",
+        "pipVideoEnabled" => "Pictures in the small call window",
+        "videoReductionEnabled" => "Lower video on a poor connection",
         "addon" => "Feature",
         "addons" => "Features",
         "enabled" => "Switched on",

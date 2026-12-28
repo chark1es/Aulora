@@ -128,6 +128,21 @@ impl Page {
                         |now| now.screen_share_enabled,
                         |on| UpdateSettings { screen_share_enabled: Some(on), ..UNCHANGED },
                     )}
+                <p class="hint">
+                    "Turn these two off only if they have a fault. The apps follow at once."
+                </p>
+                {self
+                    .switch(
+                        "Pictures in the small call window",
+                        |now| now.pip_video_enabled,
+                        |on| UpdateSettings { pip_video_enabled: Some(on), ..UNCHANGED },
+                    )}
+                {self
+                    .switch(
+                        "Lower video on a poor connection",
+                        |now| now.video_reduction_enabled,
+                        |on| UpdateSettings { video_reduction_enabled: Some(on), ..UNCHANGED },
+                    )}
                 <form on:submit=save>
                     {most.field("Most people in one call", "From 2 to 50.")}
                     <p class="problem" role="alert">

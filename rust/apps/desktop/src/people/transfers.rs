@@ -142,6 +142,11 @@ impl People {
         self.talking.get(&number)?.talks.question(channel, slot)
     }
 
+    /// Why what someone writes isn't saved on this computer now.
+    pub fn trouble(&self, number: u64) -> Option<&'static str> {
+        self.talking.get(&number)?.talks.trouble()
+    }
+
     /// Whether what is written there leaves by itself after the last answer.
     pub fn is_wanted(&self, number: u64, channel: &Id, slot: &Slot) -> bool {
         let talking = self.talking.get(&number);

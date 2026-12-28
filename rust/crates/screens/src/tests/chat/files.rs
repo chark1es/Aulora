@@ -150,6 +150,9 @@ fn a_file_goes_with_a_message_that_was_sent_before_it_was_there() {
         owner,
         source: "copy1".into(),
     };
+    // Until the server has the message, it can still need the file once more.
+    assert!(!phone.client.chores().contains(&free));
+    phone.done(&call, json!({"id": "m9", "seq": 9, "at": 0}));
     assert!(phone.client.chores().contains(&free));
 }
 

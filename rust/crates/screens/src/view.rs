@@ -155,8 +155,10 @@ pub enum Action {
     Drive(u64, drive::Act),
     /// Everything that waits for someone in a workspace.
     OpenForYou(u64),
-    /// Where an entry of that leads.
-    GoTo(u64, Place),
+    /// Where an entry of that leads, with its own ID. It is seen then.
+    GoTo(u64, Place, String),
+    /// Loads older threads there.
+    OlderThreads(u64),
     /// Marks everything there as seen.
     SeeAll(u64),
     /// Brings the system's question about notices, or its settings if it can't ask again.

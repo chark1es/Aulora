@@ -989,6 +989,35 @@ fn the_window_on_top_goes_with_the_call_and_never_ends_it(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_workspace_can_turn_the_pictures_on_top_off(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let mut entered = stage.join(None, cx);
+    stage.choose("Keep on top", cx);
+    stage.wait("the window", cx, |stage, cx| {
+        cx.update(|cx| stage.calling.read(cx).above.is_some())
+    });
+    let asks = |stage: &Stage, cx: &mut TestAppContext| {
+        let window = cx.update(|cx| stage.calling.read(cx).above).unwrap();
+        let asked = window.update(cx, |above, _, _| above.asked.is_some());
+        asked.unwrap()
+    };
+    entered["version"] = json!(3);
+    entered["participants"][0]["media"]["camera"] = json!(true);
+    stage.event(2, &entered, cx);
+    stage.wait("Theo’s camera", cx, asks);
+    let voice = fixtures::channel("voice", "voice", 0);
+    let mut workspace = fixtures::workspace(&[], &[voice]);
+    workspace["workspace"]["pipVideoEnabled"] = json!(false);
+    stage.snapshot("workspace", workspace.clone(), cx);
+    stage.wait("no picture", cx, move |stage, cx| !asks(stage, cx));
+    // The window stays, with their name.
+    assert!(cx.update(|cx| stage.calling.read(cx).above.is_some()));
+    workspace["workspace"]["pipVideoEnabled"] = json!(true);
+    stage.snapshot("workspace", workspace, cx);
+    stage.wait("the picture again", cx, asks);
+}
+
+#[gpui::test]
 fn the_app_leaves_the_call_before_it_ends(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     let left = cx.update(|cx| {

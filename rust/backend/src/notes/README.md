@@ -25,6 +25,8 @@ as in 1.x.
   stay. Saving without a change adds none. Deleting a tag takes it off all notes without a revision.
 - **Folders and tags** change one at a time, under a lock that every note edit shares. So no circle, no
   note in a deleted folder, and no more than the limits: 2,000 notes, 500 folders and 200 tags.
+  Renaming or moving a folder and changing a tag name the revision that someone saw, as saving
+  a note does.
 - **Deleting** a note closes its history at once. A job removes the revisions.
 - **What can't be opened** is shown as `damaged` and can't be edited, so that it isn't overwritten.
 
