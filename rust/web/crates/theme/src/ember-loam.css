@@ -776,6 +776,17 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 .call-place { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
 .call-place, .call-strip > p, .ringing > p { flex: 1; min-width: 10rem; }
 .call-bar .button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+/* The call at the end of the rail. The bar then leaves out what stands there. */
+.rail-call {
+  display: grid; justify-items: center; gap: 0.25rem; padding: 0.25rem 0;
+  border-radius: 0.5rem; background: var(--accent-soft); color: var(--accent-text);
+}
+.rail-call a { width: 100%; color: inherit; }
+.rail-call .icon-button { color: inherit; }
+.rail-time { font-size: 0.6875rem; font-variant-numeric: tabular-nums; }
+@media (min-width: 44.01rem) {
+  .shell:has(.rail-call) .in-rail { display: none; }
+}
 .stage { display: grid; gap: 0.5rem; }
 .stage-line { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-height: 2.75rem; }
 .seats { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(18rem, 100%), 1fr)); gap: 0.5rem; }

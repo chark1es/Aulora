@@ -3,8 +3,8 @@
 //! pictures in `aulora-web-call`.
 //!
 //! All of it is a part of the client that comes after the first screen. Only
-//! [`begin`], [`above`], [`occupants`] and what other features ask belong to the first
-//! screen, so nothing else here may be reached from there.
+//! [`begin`], [`above`], [`rail_end`], [`occupants`] and what other features ask belong to
+//! the first screen, so nothing else here may be reached from there.
 #![cfg(target_family = "wasm")]
 mod bar;
 mod desk;
@@ -14,6 +14,7 @@ mod line;
 mod moderate;
 mod page;
 mod person;
+mod rail;
 mod ring;
 mod rooms;
 mod small;
@@ -26,12 +27,13 @@ pub use desk::{Facts, INSIDE, Inside, Place as Room, begin};
 pub use devices::devices;
 pub use line::{Covers, Engine, Kit, Line, MakeWriter, Opening, Voices, engine, voice};
 pub use moderate::moderate;
+pub use rail::rail;
 pub use rooms::occupants;
 pub use small::small;
 pub use stage::stage;
 
 use aulora_api::Id;
-use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, overhead_when, piece};
+use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, overhead, overhead_when, piece};
 use aulora_web_ui::Dialog;
 use leptos::{prelude::*, task::spawn_local};
 
@@ -79,6 +81,13 @@ pub fn above(shell: Shell, part: Part) -> AnyView {
         }
     });
     overhead_when(shell, part, wanted.into(), |place| {
+        matches!(place, Route::Channel(_) | Route::Call(_))
+    })
+}
+
+/// At the end of the rail. `part` draws [`rail`](rail()), and comes when [`above`] does.
+pub fn rail_end(shell: Shell, part: Part) -> AnyView {
+    overhead(shell, part, |place| {
         matches!(place, Route::Channel(_) | Route::Call(_))
     })
 }

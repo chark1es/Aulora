@@ -52,6 +52,8 @@ pub(crate) struct Own {
     pub joining: RwSignal<bool>,
     /// Why nobody can join a call, once that is certain.
     pub off: RwSignal<Option<&'static str>>,
+    /// The part has begun, so what is only drawn beside it can be drawn.
+    pub begun: RwSignal<bool>,
     /// The planned meeting that they want to join, and its call. The part takes it.
     pub wish: RwSignal<Option<(Id, Option<Id>)>>,
 }
@@ -69,6 +71,7 @@ pub(crate) fn begin(facts: Facts) {
             present: RwSignal::new(None),
             joining: RwSignal::new(false),
             off: RwSignal::new(None),
+            begun: RwSignal::new(false),
             wish: RwSignal::new(None),
         },
     }));

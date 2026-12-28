@@ -147,3 +147,18 @@ test("a planned meeting is joined from its page, whether the part for calls is t
   await view.getByRole("button", { name: "Join: Trail review" }).click();
   await expect.poll(() => hall.sent("meetings.join")).toHaveLength(2);
 });
+
+test("sound and camera have a place in the settings, also before any call", async ({ page, server }) => {
+  const hall = new Hall(server);
+  await hall.opens({ channels: [channel("porch", "Porch")], voiceEnabled: true });
+  await has(hall);
+  // Opened at once, so the part for calls is still on its way.
+  await start(page, "/settings/sound");
+  await expect(page.getByRole("heading", { level: 1, name: "Sound and camera" })).toBeVisible();
+  const microphone = page.getByRole("combobox", { name: "Microphone" });
+  await expect(microphone).toBeVisible();
+  const muted = page.getByRole("checkbox", { name: "Join muted" });
+  await muted.check();
+  await page.reload();
+  await expect(muted).toBeChecked();
+});
