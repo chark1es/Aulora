@@ -79,14 +79,17 @@ enum Found {
     Drawn(Number, Option<Drawn>),
 }
 
+/// What a file is: its kind, its shape, and the size of its small picture.
+type Known = (String, Option<(u32, u32)>, Option<u64>);
+
 struct Pick {
     name: String,
     /// Only a photo has one, while the library gets it ready.
     progress: Option<Retained<NSProgress>>,
     /// What was last said of that, in hundredths.
     said: Option<u8>,
-    /// Once it is in the app: its kind, its shape, and the size of its small picture.
-    about: Option<(String, Option<(u32, u32)>, Option<u64>)>,
+    /// Once it is in the app.
+    about: Option<Known>,
 }
 
 /// A film keeps its form. Where it was taken goes when `Helper` makes the copy that stays.

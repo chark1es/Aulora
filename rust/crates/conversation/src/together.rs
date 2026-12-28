@@ -784,6 +784,28 @@ fn a_change_of_another_feature_survives_a_restart_too() {
     assert!(app.talks.posted().is_empty());
 }
 
+#[test]
+fn the_last_emojis_stay_on_this_device() {
+    let mut app = App::online();
+    let tone = aulora_client_emoji::Tone::ALL[0];
+    app.call(|talks, _, now| talks.used("🎉", "party popper", now));
+    app.call(|talks, _, now| talks.set_tone(Some(tone), now));
+    assert!(app.says.contains(&Say::Recent));
+    // The next start is slow, and someone chooses one before the store has answered.
+    app.slow = true;
+    app.restart();
+    assert!(app.talks.recent().emojis().is_empty());
+    app.call(|talks, _, now| talks.used("👀", "eyes", now));
+    assert_eq!(app.talks.recent().emojis(), ["👀"], "it counts at once");
+    app.slow = false;
+    app.settle();
+    assert_eq!(app.talks.recent().emojis(), ["👀", "🎉"]);
+    assert_eq!(app.talks.recent().tone, Some(tone));
+    assert_eq!(app.talks.recent().quick(2)[1], ("🎉", "party popper"));
+    app.restart();
+    assert_eq!(app.talks.recent().emojis(), ["👀", "🎉"]);
+}
+
 // Files.
 
 /// One full part and a small one.

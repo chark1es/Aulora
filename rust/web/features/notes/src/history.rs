@@ -1,0 +1,232 @@
+//! What happened to a note, and its earlier versions.
+use crate::{actions::note_title, note::Page, write::Changes};
+use aulora_api::{
+    Id,
+    notes::{
+        GetRevision, NoteHistory, NoteText, Revision, RevisionAction, RevisionEntry, UpdateNote,
+    },
+};
+use aulora_web_identity::{act, moment};
+use aulora_web_shell::{Place, Route, Shell};
+use aulora_web_ui::{Confirm, For, Show};
+use aulora_web_workspace::workspace;
+use leptos::{prelude::*, task::spawn_local};
+
+fn action(action: RevisionAction) -> &'static str {
+    match action {
+        RevisionAction::Created => "Created",
+        RevisionAction::Updated => "Changed",
+        RevisionAction::Renamed => "Renamed",
+        RevisionAction::Moved => "Moved",
+        RevisionAction::Tagged => "Tags changed",
+        RevisionAction::Archived => "Archived",
+        RevisionAction::Restored => "Restored",
+        RevisionAction::Deleted => "Deleted",
+    }
+}
+
+pub fn history(shell: Shell, place: Place, id: Id) -> AnyView {
+    let page = Page::new(shell, id.clone());
+    let entries = RwSignal::new(None::<Vec<RevisionEntry>>);
+    let problem = RwSignal::new(None::<String>);
+    let title = Memo::new(move |_| {
+        page.note
+            .with(|note| note.as_ref().map(|note| note_title(&note.summary)))
+    });
+    Effect::new(move |_| {
+        title.track();
+        page.gone.track();
+        if place.visible.get() {
+            shell.retitle();
+        }
+    });
+    let newest = Memo::new(move |_| {
+        page.note
+            .with(|note| note.as_ref().map(|note| note.summary.revision))
+    });
+    Effect::new(move |_| {
+        if newest.get().is_none() {
+            return;
+        }
+        let question = NoteHistory {
+            note: page.id.get_value(),
+        };
+        spawn_local(async move {
+            match shell.http().ask(&question).await {
+                Ok(found) => {
+                    entries.try_set(Some(found));
+                    problem.try_set(None);
+                }
+                Err(failure) => {
+                    problem.try_set(Some(failure.message));
+                }
+            }
+        });
+    });
+    let edits = Memo::new(move |_| page.shelf.may(|rights| rights.edit().is_ok()));
+    let row = move |entry: RevisionEntry| {
+        view! { <Entry page entry newest edits /> }
+    };
+    let back = Route::Note(id).to_string();
+    let shown = move || {
+        if page.gone.get() {
+            return view! {
+                <div class="page">
+                    <h1>"Not available"</h1>
+                    <p>"This note doesn't exist, or you can't open it any more."</p>
+                </div>
+            }
+            .into_any();
+        }
+        view! {
+            <div class="page">
+                <p>
+                    <a href=back.clone()>"Back to the note"</a>
+                </p>
+                <h1>
+                    {move || {
+                        title.get().map_or_else(|| "History".into(), |t| format!("History of {t}"))
+                    }}
+                </h1>
+                <p class="hint">"The last 100 changes are kept."</p>
+                <p class="problem" role="alert">
+                    {move || problem.get()}
+                </p>
+                <Show when=move || entries.with(Option::is_none)>
+                    <p class="hint" role="status">
+                        "Loading…"
+                    </p>
+                </Show>
+                <ol role="list" class="rows" aria-label="Changes of this note">
+                    <For
+                        each=move || entries.get().unwrap_or_default()
+                        key=|entry| entry.number
+                        children=row
+                    />
+                </ol>
+            </div>
+        }
+        .into_any()
+    };
+    shown.into_any()
+}
+
+#[component]
+fn Entry(
+    page: Page,
+    entry: RevisionEntry,
+    newest: Memo<Option<i64>>,
+    edits: Memo<bool>,
+) -> impl IntoView {
+    let shell = page.shelf.shell;
+    let number = entry.number;
+    let open = RwSignal::new(false);
+    let found = RwSignal::new(None::<Revision>);
+    let problem = RwSignal::new(None::<String>);
+    let asking = RwSignal::new(false);
+    let toggle = move |_| {
+        open.update(|open| *open = !*open);
+        if !open.get_untracked() || found.with_untracked(Option::is_some) {
+            return;
+        }
+        let question = GetRevision {
+            note: page.id.get_value(),
+            number,
+        };
+        spawn_local(async move {
+            match shell.http().ask(&question).await {
+                Ok(revision) => {
+                    found.try_set(Some(revision));
+                }
+                Err(failure) => {
+                    problem.try_set(Some(failure.message));
+                }
+            }
+        });
+    };
+    let changes = move || {
+        let revision = found.get()?;
+        let Some(after) = revision.after else {
+            return Some(view! { <p class="hint">"This version can't be read."</p> }.into_any());
+        };
+        let before = revision.before.unwrap_or(NoteText {
+            title: String::new(),
+            body: String::new(),
+            folder_id: None,
+            tag_ids: vec![],
+        });
+        let renamed = (before.title != after.title).then(|| {
+            let from = before.title.clone();
+            view! {
+                <p>
+                    {(!from.is_empty()).then(|| view! { <del>{from}</del> " " })}
+                    <strong>{after.title.clone()}</strong>
+                </p>
+            }
+        });
+        let text = (before.body != after.body)
+            .then(|| view! { <Changes before=before.body after=after.body /> });
+        Some(view! { {renamed} {text} }.into_any())
+    };
+    // The version after this change, over the note as it is now.
+    let restore = Callback::new(move |()| {
+        let after = found.with_untracked(|found| found.as_ref()?.after.clone());
+        let Some(after) = after else { return };
+        spawn_local(async move {
+            let now = match page.ask().await {
+                Ok(now) => now,
+                Err(failure) => {
+                    shell.tell(failure.message);
+                    return;
+                }
+            };
+            let mut command = UpdateNote::new(now.summary.id.clone(), now.summary.revision);
+            command.title = Some(after.title);
+            command.body = Some(after.body);
+            if act(shell, &command).await.is_some() {
+                shell.say("This version is the note's text again");
+                let from = Route::NoteHistory(now.summary.id.clone());
+                shell.follow(Some(&from), &Route::Note(now.summary.id));
+            }
+        });
+    });
+    let actor = entry.actor;
+    let can = move || {
+        let there = found.with(|found| found.as_ref().is_some_and(|f| f.after.is_some()));
+        edits.get() && there && newest.get() != Some(number)
+    };
+    view! {
+        <li>
+            <button
+                class="link"
+                type="button"
+                aria-expanded=move || open.get().to_string()
+                on:click=toggle
+            >
+                {action(entry.action)}
+                " by "
+                {move || workspace().name(&actor)}
+                ", "
+                {moment(entry.at)}
+            </button>
+            <p class="problem" role="alert">
+                {move || problem.get()}
+            </p>
+            <Show when=move || open.get()>
+                {changes}
+                <Show when=can>
+                    <button class="button" type="button" on:click=move |_| asking.set(true)>
+                        "Bring this version back"
+                    </button>
+                </Show>
+            </Show>
+            <Confirm
+                open=asking
+                title="Bring this version back?"
+                text="The note gets this title and text again. What it has now stays in the history."
+                action="Bring it back"
+                on_yes=restore
+            />
+        </li>
+    }
+}
