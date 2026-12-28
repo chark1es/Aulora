@@ -38,6 +38,17 @@ pub enum CallMoment {
     },
 }
 
+/// What a watch says about someone who wants to be in a call. An error refuses
+/// them, whatever other watches say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    /// The watch doesn't decide about this call or this person.
+    NoOpinion,
+    /// They may be in it. A call without a channel needs this from at least one
+    /// watch. In a channel it adds nothing, because the channel decides.
+    Admitted,
+}
+
 /// Register it with [`Module::watch_calls`](crate::Module::watch_calls).
 pub trait CallWatch: Send + Sync + 'static {
     /// Runs in the transaction of the change, so queue a job for anything slow.
@@ -51,20 +62,22 @@ pub trait CallWatch: Send + Sync + 'static {
         async { Ok(()) }
     }
 
-    /// Refuses someone who may otherwise be in this call. Asked when they enter,
-    /// for every grant, and again whenever access changes. A refusal then puts
-    /// them out. A call without a channel is only for whom every watch admits.
+    /// Whether someone may be in this call. Asked when they enter, for every
+    /// grant, and again whenever access changes. Whoever is refused then, or no
+    /// longer admitted to a call without a channel, is put out. Admit only for
+    /// calls that are yours.
     fn admit(
         db: &mut PgConnection,
         call: &CallInfo,
         user: &Id,
         now: i64,
-    ) -> impl Future<Output = Result<()>> + Send {
+    ) -> impl Future<Output = Result<Admission>> + Send {
         let _ = (db, call, user, now);
-        async { Ok(()) }
+        async { Ok(Admission::NoOpinion) }
     }
 
-    /// Whether the call goes on although only one person is in it.
+    /// Whether the call goes on although only one person is in it. One watch that
+    /// says so is enough, and by default none does.
     fn holds_open(
         db: &mut PgConnection,
         call: &CallInfo,
@@ -77,7 +90,7 @@ pub trait CallWatch: Send + Sync + 'static {
 
 type Boxed<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 type MomentFn = for<'a> fn(&'a mut Ctx, &'a CallInfo, &'a CallMoment) -> Boxed<'a, ()>;
-type AdmitFn = for<'a> fn(&'a mut PgConnection, &'a CallInfo, &'a Id, i64) -> Boxed<'a, ()>;
+type AdmitFn = for<'a> fn(&'a mut PgConnection, &'a CallInfo, &'a Id, i64) -> Boxed<'a, Admission>;
 type HoldsFn = for<'a> fn(&'a mut PgConnection, &'a CallInfo, i64) -> Boxed<'a, bool>;
 
 fn moment<'a, W: CallWatch>(
@@ -92,7 +105,7 @@ fn admit<'a, W: CallWatch>(
     call: &'a CallInfo,
     user: &'a Id,
     now: i64,
-) -> Boxed<'a, ()> {
+) -> Boxed<'a, Admission> {
     Box::pin(W::admit(db, call, user, now))
 }
 fn holds_open<'a, W: CallWatch>(
@@ -128,6 +141,7 @@ pub(super) async fn tell(ctx: &mut Ctx, call: &Row, moment: CallMoment) -> Resul
     Ok(())
 }
 
+/// An error unless this person may be in the call, as far as watches decide it.
 pub(super) async fn admitted(
     state: &State,
     db: &mut PgConnection,
@@ -135,15 +149,17 @@ pub(super) async fn admitted(
     user: &Id,
     now: i64,
 ) -> Result<()> {
-    let (info, watches) = (call.info(), &state.registry().call_watches);
-    if call.channel.is_none() && watches.is_empty() {
-        // Nobody is there to say who may be in it.
-        return Err(Error::not_found());
+    let info = call.info();
+    // A channel has already said who may be in its call. Without one, somebody
+    // has to say it, and silence isn't a yes.
+    let mut admitted = call.channel.is_some();
+    for watch in &state.registry().call_watches {
+        admitted |= (watch.admit)(db, &info, user, now).await? == Admission::Admitted;
     }
-    for watch in watches {
-        (watch.admit)(db, &info, user, now).await?;
+    match admitted {
+        true => Ok(()),
+        false => Err(Error::not_found()),
     }
-    Ok(())
 }
 
 pub(super) async fn held_open(
