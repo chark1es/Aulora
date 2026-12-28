@@ -742,6 +742,14 @@ fn probe() {
 /// can't make calls.
 #[cfg(feature = "calls")]
 fn engine() -> Option<aulora_calls::MakeHosts> {
+    // LiveKit's own way looks for certificate authorities in files, which iOS doesn't have. iOS
+    // judges its certificate instead, like the server's. A refusal there isn't one of the
+    // server, so it has a judge of its own.
+    let provider = rustls::crypto::ring::default_provider();
+    let judge = std::sync::Arc::new(AppleTrust::new(&provider));
+    if !aulora_media::livekit::trust::trust(judge) {
+        return None;
+    }
     Some(Box::new(aulora_media::phone::hosts))
 }
 #[cfg(not(feature = "calls"))]

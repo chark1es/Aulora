@@ -6,13 +6,15 @@
 //! for a new grant, so the token that LiveKit refreshed is never used to get
 //! back in.
 
+pub mod trust;
+
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use futures_util::{FutureExt, StreamExt, future::BoxFuture};
+use futures_util::{FutureExt, Stream, StreamExt, future::BoxFuture};
 use libwebrtc::{
     audio_frame::AudioFrame,
     audio_source::{AudioSourceOptions, RtcAudioSource, native::NativeAudioSource},
@@ -56,6 +58,17 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 1.x's voice bitrate for calls through LiveKit.
 const VOICE_BITRATE: u64 = 32_000;
 const SHARE_AUDIO_BITRATE: u64 = 128_000;
+
+/// Hands on what a stream of the SDK brings. On a slow computer the next picture is there before
+/// the last one is done, and then the stream never waits. So this lets the others on its thread
+/// have their turn each time: among them is the engine, with a "mute" or "leave", and this task
+/// itself can only be stopped then.
+async fn carry<T>(mut frames: impl Stream<Item = T> + Unpin, mut to: impl FnMut(T)) {
+    while let Some(frame) = frames.next().await {
+        to(frame);
+        tokio::task::yield_now().await;
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct LiveKitTransport {
@@ -347,21 +360,17 @@ impl Joined {
         let track_key = key.clone();
         let pump = match track {
             RemoteTrack::Audio(track) => {
-                let mut frames = NativeAudioStream::new(track.rtc_track(), RATE as i32, 2);
-                tokio::spawn(async move {
-                    while let Some(frame) = frames.next().await {
-                        media.audio(&track_key, &frame.data);
-                    }
-                })
+                let frames = NativeAudioStream::new(track.rtc_track(), RATE as i32, 2);
+                tokio::spawn(carry(frames, move |frame| {
+                    media.audio(&track_key, &frame.data);
+                }))
             }
             RemoteTrack::Video(track) => {
                 // Holds one frame: a newer one replaces it.
-                let mut frames = NativeVideoStream::new(track.rtc_track());
-                tokio::spawn(async move {
-                    while let Some(frame) = frames.next().await {
-                        media.video(&track_key, &Decoded(frame));
-                    }
-                })
+                let frames = NativeVideoStream::new(track.rtc_track());
+                tokio::spawn(carry(frames, move |frame| {
+                    media.video(&track_key, &Decoded(frame));
+                }))
             }
         };
         state.remote.insert(
@@ -1007,6 +1016,18 @@ impl VoiceProcessor for WebRtcProcessor {
 mod tests {
     use super::*;
     use crate::audio::FRAME;
+
+    #[tokio::test]
+    async fn pictures_that_never_stop_coming_leave_the_others_their_turn() {
+        let mut shown = 0;
+        let pump = tokio::spawn(carry(futures_util::stream::repeat(()), move |()| {
+            shown += 1;
+            assert!(shown < 10_000, "nobody else gets a turn");
+        }));
+        tokio::task::yield_now().await;
+        pump.abort();
+        assert!(pump.await.unwrap_err().is_cancelled());
+    }
 
     #[test]
     fn the_build_says_what_it_can_show() {

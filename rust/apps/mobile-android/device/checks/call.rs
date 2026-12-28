@@ -1,0 +1,191 @@
+//! Real calls, with the real server and LiveKit. The other person is Mira, whom
+//! `device/server/mira.mjs` plays in a browser. She does what she is told over a line, and says
+//! what the server tells her about this phone and what arrives from it.
+
+use std::{
+    io::{self, Read, Write},
+    net::TcpStream,
+    thread::sleep,
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+
+use super::{
+    accessibility::{BUTTON, audit},
+    audio::{answer, in_foreground},
+    ensure,
+    server::{MESSAGE, field, open, press_button, signed_in},
+};
+use crate::{
+    android::since,
+    phone::{MAIN, Outcome, Phone},
+};
+
+const LINE: &str = "127.0.0.1:38445";
+const HER: &str = "Mira Solen";
+
+/// Has Mira do something.
+fn mira(wish: &str) -> Outcome<Value> {
+    let talk = || -> io::Result<String> {
+        let mut line = TcpStream::connect(LINE)?;
+        line.set_read_timeout(Some(Duration::from_secs(60)))?;
+        writeln!(line, "{wish}")?;
+        let mut answer = String::new();
+        line.read_to_string(&mut answer)?;
+        Ok(answer)
+    };
+    let answer = talk().map_err(|error| format!("Mira doesn’t answer to “{wish}”: {error}"))?;
+    let answer: Value =
+        serde_json::from_str(&answer).map_err(|error| format!("“{answer}”: {error}"))?;
+    match answer["error"].as_str() {
+        Some(error) => Err(format!("Mira, “{wish}”: {error}")),
+        None => Ok(answer),
+    }
+}
+
+/// Waits until it is for Mira as `wanted` says.
+fn until_she(phone: &Phone, what: &str, wanted: impl Fn(&Value) -> bool) -> Outcome<Value> {
+    let mut last = Value::Null;
+    let seen = phone.until(what, 40, || {
+        last = mira("look")?;
+        Ok(wanted(&last).then(|| last.clone()))
+    });
+    seen.map_err(|error| format!("Mira has {last}: {error}"))
+}
+
+/// The phone is in the call, for the server and for LiveKit, and its sound arrives.
+fn is_heard(now: &Value) -> bool {
+    now["people"] == 1
+        && now["muted"] == false
+        && now["mutedThere"] == false
+        && now["packets"].as_i64() > Some(0)
+}
+
+/// Whether Android plays the sound of a call for any app.
+fn plays(phone: &Phone) -> Outcome<bool> {
+    let audio = phone.shell("dumpsys audio")?;
+    Ok(audio
+        .lines()
+        .any(|line| line.contains("USAGE_VOICE_COMMUNICATION") && line.contains("state:started")))
+}
+
+fn until_plays(phone: &Phone, wanted: bool) -> Outcome {
+    let what = if wanted {
+        "sound of the call"
+    } else {
+        "end of the call’s sound"
+    };
+    phone.until(what, 20, || Ok((plays(phone)? == wanted).then_some(())))
+}
+
+/// Her row on the screen of the call. The title has her name too.
+fn sees_her(phone: &Phone, label: &str) -> Outcome {
+    phone.until(&format!("row “{label}”"), 30, || {
+        let mut nodes = phone.app()?.into_iter();
+        Ok(nodes
+            .find(|node| !node.heading && node.label() == label)
+            .map(drop))
+    })
+}
+
+fn allow(phone: &Phone) -> Outcome {
+    answer(phone, "microphone", true)?;
+    if since(33) {
+        answer(phone, "notifications", true)?;
+    }
+    Ok(())
+}
+
+/// What decides nothing. An emulator's microphone has never heard anything here, and nobody has
+/// looked yet whether its speaker can be heard.
+fn note_tones(phone: &Phone, heard: &Value) -> Outcome {
+    let speaker = mira("speaker").unwrap_or_else(|error| json!({ "samples": error }));
+    phone.note(&format!(
+        "from the phone Mira hears {} Hz at {} dB, and of the emulator’s speaker {} thousandths \
+         are her tone, in {} samples",
+        heard["hertz"], heard["decibels"], speaker["tone"], speaker["samples"]
+    ))
+}
+
+fn leaves(phone: &Phone) -> Outcome {
+    press_button(phone, "Leave call")?;
+    until_she(phone, "the end for Mira", |now| {
+        now["people"] == 0 && now["packets"] == 0
+    })?;
+    until_plays(phone, false)?;
+    phone.until("the end of the service", 20, || {
+        let is_over = phone.counters_of(MAIN)?["call"] == 0 && !in_foreground(phone)?;
+        Ok(is_over.then_some(()))
+    })?;
+    mira("leave").map(drop)
+}
+
+/// Theo calls from the phone, and Mira comes.
+pub fn calls(phone: &Phone) -> Outcome {
+    mira("leave")?;
+    signed_in(phone)?;
+    ensure!(!plays(phone)?, "something plays before there is a call");
+    let row = phone.find_start(HER)?;
+    phone.press(row.label())?;
+    field(phone, MESSAGE)?;
+    press_button(phone, "Call")?;
+    allow(phone)?;
+    phone.find("Leave call")?;
+
+    let came = mira("enter")?;
+    ensure!(
+        came["created"] == false,
+        "Mira found no call, so the server doesn’t know of the phone’s"
+    );
+    sees_her(phone, HER)?;
+    let heard = until_she(phone, "the phone’s sound", is_heard)?;
+    until_plays(phone, true)?;
+    // LiveKit has a certificate that only Android could judge.
+    let counters = phone.counters_of(MAIN)?;
+    ensure!(
+        counters["cert_calls"] > 0,
+        "nobody looked at LiveKit’s certificate"
+    );
+    ensure!(counters["call"] == 1, "the app doesn’t hold the sound");
+    ensure!(in_foreground(phone)?, "the service isn’t in the foreground");
+    let controls = [("Back", BUTTON), ("Mute", BUTTON), ("Leave call", BUTTON)];
+    audit(phone, "a call", &controls)?;
+    phone.picture("call")?;
+    note_tones(phone, &heard)?;
+
+    press_button(phone, "Mute")?;
+    until_she(phone, "the phone muted", |now| {
+        now["people"] == 1 && now["muted"] == true && now["mutedThere"] == true
+    })?;
+    press_button(phone, "Unmute")?;
+    until_she(phone, "the phone’s sound again", is_heard)?;
+
+    // Android takes the microphone from an app in the background, unless its service has it.
+    phone.shell("input keyevent KEYCODE_HOME")?;
+    sleep(Duration::from_secs(10));
+    until_she(phone, "the phone’s sound from the background", is_heard)?;
+    until_plays(phone, true)?;
+    open(phone)?;
+    phone.find("Leave call")?;
+    leaves(phone)
+}
+
+/// Mira calls, and Theo answers on the card that lies over the lists.
+pub fn answers(phone: &Phone) -> Outcome {
+    mira("leave")?;
+    signed_in(phone)?;
+    let came = mira("enter")?;
+    ensure!(
+        came["created"] == true,
+        "an earlier call is still there, so nothing rings"
+    );
+    phone.find("Decline")?;
+    phone.picture("call-rings")?;
+    press_button(phone, "Answer")?;
+    allow(phone)?;
+    sees_her(phone, HER)?;
+    until_she(phone, "the phone’s sound", is_heard)?;
+    until_plays(phone, true)?;
+    leaves(phone)
+}

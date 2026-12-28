@@ -1082,6 +1082,7 @@ dependencies = [
 name = "aulora-media"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "block2 0.6.2",
  "cpal",
  "dispatch2",
@@ -1091,6 +1092,7 @@ dependencies = [
  "libpulse-simple-binding",
  "libwebrtc",
  "livekit",
+ "livekit-net",
  "livekit-signaling",
  "log",
  "nnnoiseless",
@@ -1103,6 +1105,7 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-screen-capture-kit",
+ "reqwest",
  "rtrb",
  "rustls",
  "serde",
@@ -1123,6 +1126,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-bridge-generator",
+ "aulora-calls",
  "aulora-chat",
  "aulora-client-notices",
  "aulora-media",
@@ -1134,6 +1138,7 @@ dependencies = [
  "jni 0.22.5",
  "rustls",
  "serde_json",
+ "webrtc-sys",
  "zeroize",
 ]
 
