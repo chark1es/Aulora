@@ -330,7 +330,7 @@ pub(crate) struct Calling {
     /// The system's answer, once it was asked.
     pub microphone: Option<bool>,
     /// They want to be heard, and have to be asked first.
-    wants: bool,
+    pub wants: bool,
     /// The app has drawn the sentences about the transcript. They can only be read while the app
     /// is in front.
     notice_drawn: bool,

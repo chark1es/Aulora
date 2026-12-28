@@ -394,7 +394,7 @@ impl Client {
         self.rooms.owner(account)
     }
 
-    fn files(
+    pub(crate) fn files(
         &mut self,
         account: u64,
         now: Now,

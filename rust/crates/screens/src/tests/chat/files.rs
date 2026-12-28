@@ -623,7 +623,6 @@ fn the_part_that_the_player_waits_for_comes_next() {
     phone.client.chores();
     let load = phone.play("a1");
     assert_eq!(phone.part_comes(), 0..PART);
-    let account = phone.account;
     let chores = phone.client.chores();
     assert!(matches!(&chores[..], [Chore::Part { part, .. }] if part.load == load));
     // What describes this film stands at its end.

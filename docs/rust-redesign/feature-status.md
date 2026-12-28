@@ -1,7 +1,7 @@
 # What 2.0 has of every feature
 
 Written 28 December 2026. It goes through the 178 items of [the feature audit](feature-audit.md) and says for each
-client whether a person can reach it. [What's left](whats-left.md#what-1x-has-and-20-doesnt) sorts what is missing.
+client whether a person can reach it. [What's left](whats-left.md#what-is-still-missing) sorts what is missing.
 
 **What it describes:** `main` at 8e560196d with the open bundles for the server (#389), the phones (#390), the web
 (#391), the desktop (#385) and the documents (`rust/engine-gaps`), as they were then, and with this branch.
@@ -9,7 +9,7 @@ client whether a person can reach it. [What's left](whats-left.md#what-1x-has-an
 **How it was found:** by reading. Every command and query of the server was looked for in each client, then the words
 and buttons on its screens, and those were compared with the controls that 1.x has. **Nobody pressed anything for
 this.** So "yes" says that the way there is in the code, and not that it works on a real device. The gates for
-[the desktop](desktop-gate.md), [the web](web-gate.md) and [the documents](documents-gate.md) say what is proved. The
+[the desktop](desktop-gate.md), the web (`web-gate.md`) and the documents (`documents-gate.md`) say what is proved. The
 last two pages are still in the bundles.
 
 | Word | Meaning |

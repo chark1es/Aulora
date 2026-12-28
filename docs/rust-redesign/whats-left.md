@@ -53,7 +53,7 @@ or with real accounts at Google, GitHub or Apple yet.**
 `rust/phones-google`, `rust/web-end-link`, `rust/web-drive-history`, `rust/web-calendar-limited`, and two fixes in
 `rust/documents-gate`.
 
-## What 1.x has and 2.0 doesn't
+## What is still missing
 
 Sorted by how much people of 1.x would miss it. Small is a rule or a control, medium goes through several parts, and
 large needs a program or a decision of its own.
@@ -69,7 +69,7 @@ large needs a program or a decision of its own.
 | 7 | One's own messages on the right (D03) | Desktop | Medium | Waits for Q8. The web has it. Most parts of a message are as wide as the window there. The choice from 1.x doesn't come along either: `choices.json` hasn't got it |
 | 8 | Sorting notes by title, or by when they were made (M09) | Both phones | Small | Open |
 | 9 | Guides, settings and downloads on the website (P01, P03, P04) | Website | Large | Open. All 19 guides are about 1.x. Whoever moves a server has only [the README](../../rust/deploy/README.md) |
-| 10 | Phones without Apple or Google are woken (N06) | Server | Small | Needs [another image of the relay](../../rust/BACKLOG.md#the-bundled-push-relay-serves-no-unifiedpush) |
+| 10 | Phones without Apple or Google are woken (N06) | Server | Small | Built, without the relay, and Android registers. [What it leaves open](../../rust/BACKLOG.md#what-unifiedpush-leaves-open) |
 | 11 | Voice isolation (V12) | Desktop, web | Large | Waits for Q8. The desktop doesn't say that it takes something else |
 | 12 | Sharing an iPhone's screen (V08) | iPhone | Large | Waits for the owner. By its code, [it probably never worked in 1.x](ios-client.md#sharing-the-screen) |
 | 13 | A swipe from a conversation to its members, and more ticks under the finger (M01) | Both phones | Small | Open. The members are in the menu |
@@ -90,7 +90,7 @@ found missing. Not asked for, and there on the desktop and the web: the pages of
 | M3 · Chat and meetings | The reviews' findings. Two real devices in a call, and a forced relay on a real network |
 | M4 · Work screens | The reviews' findings. Google Drive and Microsoft Office for real |
 | M5 · Administration and rehearsal | The reviews' findings. Desktop packages with the owner's keys. The rehearsal with every client |
-| M6 · iOS, M8 · Android | [What they lack](#what-1x-has-and-20-doesnt), and Google Drive. Signed packages for the stores |
+| M6 · iOS, M8 · Android | [What they lack](#what-is-still-missing), and Google Drive. Signed packages for the stores |
 | M7 · Android spike | Passed on emulators. [Two real phones](../../rust/apps/mobile-android/README.md) are still to come |
 | M9 · Web and guests | Pictures of people (#325). Real browsers, phones and screen readers. [Its plan](web-work.md) |
 | M10 · Release 2.0 | 1.9.2 first, then [what a release needs](releasing-2.md#what-only-the-owner-can-provide). `desktop`, `android` and `ios` aren't ready in [`parts.json`](../../rust/deploy/release/parts.json), so nothing can go out yet |

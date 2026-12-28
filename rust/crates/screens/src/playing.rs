@@ -400,7 +400,7 @@ impl Client {
         let Some(playing) = &self.playing else {
             return;
         };
-        let mut open = self.panes.open(playing.account).iter();
+        let mut open = self.panes.open(&playing.account).iter();
         let is_open = open.any(|pane| playing.is_on(pane));
         if !is_open || self.size_of(playing.account, &playing.file).is_none() {
             self.stop_playing();
