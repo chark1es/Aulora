@@ -12,11 +12,13 @@ use aulora_api_client::News;
 use aulora_feature::Access;
 use aulora_people::{People, Say, Step};
 use aulora_storage::Store;
+use aulora_tokens::Palette;
 use gpui::{
-    App, AppContext as _, Context, Entity, EntityId, EventEmitter, SharedString, Subscription, Task,
+    App, AppContext as _, Context, Entity, EntityId, EventEmitter, Rgba, SharedString,
+    Subscription, Task,
 };
 
-use crate::faces::Faces;
+use crate::{faces::Faces, parts::color_of};
 
 /// Where the store has the notes that nobody saved.
 const SLOT: &str = "people.notes";
@@ -166,6 +168,13 @@ impl Model {
     /// Nothing once the account is gone, and then nothing of it may be shown.
     pub fn people(&self) -> Option<&People> {
         self.people.as_ref()
+    }
+
+    /// The colour for someone's name, from their roles.
+    pub fn color(&self, user: &Id, page: &Palette, cx: &App) -> Option<Rgba> {
+        let person = self.people()?.person(user)?;
+        let roles = self.access.workspace(cx)?.lists.roles();
+        color_of(person, roles, page)
     }
 
     /// What was said last, until somebody does something else.

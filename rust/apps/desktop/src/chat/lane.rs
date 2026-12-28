@@ -1282,6 +1282,8 @@ impl Lane {
             SharedString::from(format!("{author}: {words}"))
         });
         let machine = authors::kind(&message.author).map(authors::Kind::label);
+        let known = self.faces.as_ref().map(|(known, _)| known.read(cx));
+        let color = known.and_then(|known| known.color(&message.author, colors, cx));
         let mut spoken = match machine {
             Some(machine) => format!("{name}, {machine}, {time}. {plain}"),
             None => format!("{name}, {time}. {plain}"),
@@ -1315,6 +1317,7 @@ impl Lane {
                         .child(
                             div()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .when_some(color, |x, color| x.text_color(color))
                                 .child(name.clone()),
                         )
                         .children(machine.map(|machine| {

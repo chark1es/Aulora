@@ -90,14 +90,51 @@ pub fn line(model: &Model, account: &Account, person: &Person, page: &'static Pa
     }
 }
 
-/// The colour of someone's highest role that has one, unless it is hard to read here.
+/// The colour of someone's highest role that has one, in the nearest shade that can be read
+/// here, also in a row that the pointer is over.
 pub fn color_of(person: &Person, roles: &[Role], page: &Palette) -> Option<Rgba> {
     let held = &person.member.as_ref()?.roles;
     let held = roles.iter().filter(|role| held.contains(&role.id));
     let colored =
         held.filter_map(|role| Some((role.position, colors::parse(role.color.as_ref()?)?)));
     let (_, color) = colored.max_by_key(|(position, _)| *position)?;
-    let [_, red, green, blue] = page.surface_1.0.to_be_bytes();
-    let [r, g, b] = color.map(u32::from);
-    colors::is_readable(color, [red, green, blue]).then(|| rgb(r << 16 | g << 8 | b))
+    let pages = [page.chat, page.surface_2].map(|page| {
+        let [_, red, green, blue] = page.0.to_be_bytes();
+        [red, green, blue]
+    });
+    let [red, green, blue] = colors::shade(color, &pages)?.map(u32::from);
+    Some(rgb(red << 16 | green << 8 | blue))
+}
+
+#[cfg(test)]
+mod tests {
+    use aulora_feature::fixtures::person;
+    use aulora_tokens::Scheme;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_name_has_the_colour_of_the_highest_role_that_has_one() {
+        let role = |id: &str, position: i32, color: Option<&str>| -> Role {
+            let role = json!({"id": id, "name": id, "color": color, "position": position,
+                "permissions": "0", "hoisted": false, "mentionable": false});
+            serde_json::from_value(role).unwrap()
+        };
+        let roles = [
+            role("lead", 3, None),
+            role("roof", 2, Some("#ffff00")),
+            role("crew", 1, Some("#d70015")),
+        ];
+        let mut theo = person("theo", "Theo", None);
+        theo["member"]["roles"] = json!(["lead", "roof", "crew"]);
+        let theo: Person = serde_json::from_value(theo).unwrap();
+        // Yellow can be read on a dark page as it is, and is darker on a light one.
+        let dark = color_of(&theo, &roles, Scheme::Dark.palette()).unwrap();
+        assert_eq!(dark, rgb(0x00ff_ff00));
+        let light = color_of(&theo, &roles, Scheme::Light.palette()).unwrap();
+        assert!(light.r < 0.9 && light.b < 0.1);
+        let nobody = serde_json::from_value(person("ana", "Ana", None)).unwrap();
+        assert_eq!(color_of(&nobody, &roles, Scheme::Dark.palette()), None);
+    }
 }
