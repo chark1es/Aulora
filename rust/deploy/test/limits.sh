@@ -17,18 +17,22 @@ for service in postgres minio server proxy backup livekit; do
 done
 
 step 'a bad moment'
-python3 -I "$here/measure.py" "$work/table" > "$work/watching" &
+echo "the start" > "$work/moment"
+python3 -I "$here/measure.py" "$work/table" "$work/moment" > "$work/watching" &
 watcher=$!
 wait_for 20 'the watcher' grep -q watching "$work/watching"
 ctl backup > "$work/backup.log" 2>&1 &
 saving=$!
-python3 "$here/load.py" $api || { aulora doctor || true; fail 'the server gave up'; }
+python3 "$here/load.py" $api "$work/moment" || { aulora doctor || true; fail 'the server gave up'; }
 wait "$saving" || { cat "$work/backup.log"; fail 'the backup gave up'; }
+echo 'a backup by itself' > "$work/moment"
 ctl backup
 lost=0
 kill "$watcher"
 wait "$watcher" || lost=1
 cat "$work/table"
+# In a container of its own, which begins and ends while the others are watched.
+grep -q '^| operator |' "$work/table" || fail 'nobody saw the backup'
 { echo '## Memory and processor against the limits'; cat "$work/table"; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 step 'what the operator hears'

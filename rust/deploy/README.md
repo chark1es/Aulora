@@ -286,12 +286,12 @@ a setting for each.
 
 | Service | Memory | Why |
 | --- | --- | --- |
-| `server` | 2 GB | Half is for the processes that read documents, which look at this limit. The other half holds four large files that are saved at once (4 × 100 MB, plain and sealed), four password checks (4 × 51 MB) and 150 MB for the rest, which is just enough. Sixteen slow downloads of 100 MB at the same time need more: set 4 GB |
+| `server` | 2 GB | Half is for the processes that read documents, which look at this limit. The other half holds four large files that are saved at once (4 × 100 MB, plain and sealed), four password checks (4 × 51 MB) and 150 MB for the rest, which is just enough. More saves wait in line. A download takes about 2 MB, however large its file is |
 | `postgres` | 1 GB | 128 MB of shared buffers, 36 connections with some megabytes each, 256 MB of shared memory. What is left is its cache |
 | `minio` | 1 GB | It takes its own share from this limit |
 | `livekit` | 1 GB | It forwards and doesn't encode. Large calls need a processor before they need memory |
-| `backup` | 512 MB | It copies in pieces of 1 MB, beside one `pg_dump` |
-| `operator`, `setup` | 2 GB | A restore reads files of 100 MB, and the import whole tables |
+| `backup` | 512 MB | The nightly ones. It copies in pieces of 1 MB, beside one `pg_dump` |
+| `operator`, `setup` | 2 GB | A restore reads files of 100 MB, and the import whole tables. `auloractl backup` runs here too |
 | `proxy`, `coturn` | 256 MB | They pass everything on as it comes |
 | `vault` | 512 MB | |
 | `transcriber` | 2 GB | Its model takes up to 1.5 GB |
@@ -303,7 +303,8 @@ Docker refuses more than a machine has.
 
 **These numbers are calculated.** `test/limits.sh` measures them under load when
 [the workflow](../../.github/workflows/rust-deploy.yml) is started by hand. Compare its table with the limits
-before 2.0.
+before 2.0. It counts what the kernel can't give back by itself, names the step in which each service needed the
+most, and has what is only kept of files beside it.
 
 `aulora doctor` and the owners' overview say when the server came close to its limit, lost a process to it, or
 waited for a processor. `auloractl check` says the same of every other service, and names those that ended and

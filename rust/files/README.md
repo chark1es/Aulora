@@ -135,6 +135,8 @@ Each line claims what its test exercises and no more.
 | Eleven state-changing operations return `Closed` behind a closed gate | `authorization::a_closed_gate_stops_every_change` |
 | Two readers get each event once in order; a denied observer gets none; a revoked reader stops; a fork announces both files | `streams::*` |
 | Bytes are bound to key, file and digest, and an altered envelope fails | `crypto::tests::*` |
+| An object is sealed in segments of 1 MB. None opens in another place, a missing one is noticed, and an object from before the segments still opens | `crypto::tests::no_segment_…`, `…every_length_…`, `…in_one_piece_…` |
+| `parts` gives any range with one segment in memory, and stops at its next one when access ends or the store holds something else | `parts::*` |
 | Version 1 of the payload encoding is pinned | `payload::tests::version_one_never_changes` |
 | Listed keys are exact, foreign keys are reported and kept, and a repeated cursor ends the listing | `listing::*` |
 | Each format's synthetic package is accepted and mismatched, hostile or oversized ones are refused | `input::*` |

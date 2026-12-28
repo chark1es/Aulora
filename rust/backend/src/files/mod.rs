@@ -52,9 +52,10 @@ use zeroize::Zeroizing;
 /// The largest file with a history. All of it is in memory while it is checked, sealed
 /// or edited.
 const MAX_FILE: usize = 100 * 1024 * 1024;
-/// How many changes may hold a whole file in memory at once.
+/// How many changes may hold a whole file in memory at once, sealed and plain.
 const AT_ONCE: usize = 4;
-/// And how many downloads. A slow reader keeps its place, so changes don't wait here.
+/// And how many downloads run at once. Each has a part of about a megabyte in memory. A slow
+/// reader keeps its place, so changes don't wait here.
 const DOWNLOADS: usize = 16;
 /// How much of what files hold is kept in memory, for the parts of a view that a client
 /// asks for next, and how long.
@@ -303,6 +304,15 @@ impl ObjectStore for Bucket {
     }
     async fn get(&self, key: &str, max: usize) -> Result<Option<Vec<u8>>, StoreError> {
         self.there()?.get(key, max).await.map_err(fault)
+    }
+    async fn get_part(
+        &self,
+        key: &str,
+        from: usize,
+        length: usize,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        let part = self.there()?.get_part(key, from, length).await;
+        part.map_err(fault)
     }
     async fn delete(&self, key: &str) -> Result<(), StoreError> {
         self.there()?.delete(key).await.map_err(fault)
