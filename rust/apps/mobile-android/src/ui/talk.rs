@@ -558,6 +558,8 @@ impl Talk {
                 | Hint::Save { .. }
                 | Hint::Shared(_)
                 | Hint::Microphone
+                | Hint::Cue(..)
+                | Hint::Tick
                 | Hint::Rested => {}
             }
         }

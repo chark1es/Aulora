@@ -42,7 +42,7 @@ use crate::{
     call,
     files::{Chosen, Done, Files, Held, Saving},
     net::{self, PhoneKeys},
-    ui,
+    sounds, ui,
 };
 
 /// The version that a server's minimum is compared with.
@@ -160,6 +160,8 @@ struct Window {
     host: Rc<Host>,
     /// What its screen was built for.
     shape: RefCell<Option<Shape>>,
+    /// A call that rings, over all of it.
+    card: ui::Card,
 }
 
 fn random<const N: usize>() -> Option<[u8; N]> {
@@ -355,6 +357,7 @@ impl App {
         self.draw(env)?;
         // Also without an activity, because a call goes on without one.
         call::follow(env, self)?;
+        self.follow_ring(env)?;
         self.load_pictures(env)
     }
 
@@ -459,9 +462,14 @@ impl App {
             // A call goes on without a screen. What was meant for this moment would all be said
             // at once when someone comes back, and only where a list goes still matters then.
             let hints = self.client.borrow_mut().hints();
-            self.moves
-                .borrow_mut()
-                .extend(hints.into_iter().filter(is_move));
+            for hint in hints {
+                match hint {
+                    // Whoever listens hears who comes and goes.
+                    Hint::Cue(cue, volume) => sounds::cue(cue, volume),
+                    hint if is_move(&hint) => self.moves.borrow_mut().push(hint),
+                    _ => {}
+                }
+            }
             return Ok(());
         };
         // Until the sign-ins are here, Android's launch window stays.
@@ -481,9 +489,11 @@ impl App {
                 | Hint::Open(_)
                 | Hint::Save { .. }
                 | Hint::Shared(_)
+                | Hint::Tick
                 | Hint::Microphone => {
                     after.push(hint);
                 }
+                Hint::Cue(cue, volume) => sounds::cue(cue, volume),
                 Hint::Rested => {}
                 to => self.moves.borrow_mut().push(to),
             }
@@ -493,12 +503,19 @@ impl App {
             window.host.refresh(env)?;
         } else {
             ui::show(env, &window.host, self, &view)?;
+            window.card.is_gone();
         }
         // The call has all of that on its own screen.
         let call = self.call().filter(|_| !view.shape.call);
         let line = call.map(|call| call.line());
         window.host.show_line(env, line.as_deref())?;
         let activity = &window.host.activity;
+        let ringing = self.client.borrow().ringing();
+        let spoken = ringing.as_ref().map(ui::ringing_spoken);
+        let is_new = window.card.show(env, &window.host, self, ringing)?;
+        if let Some(spoken) = spoken.filter(|_| is_new) {
+            after.push(Hint::Say(spoken));
+        }
         for hint in after {
             let text = match hint {
                 Hint::Copy(text) => copied(env, activity.as_ref(), &text, false).to_owned(),
@@ -531,6 +548,13 @@ impl App {
                     NO_BROWSER.to_owned()
                 }
                 Hint::Say(text) => text,
+                Hint::Tick => {
+                    // A value of `HapticFeedbackConstants`. Android asks the person's settings.
+                    const CONTEXT_CLICK: jint = 6;
+                    let view = activity.get_window(env)?.get_decor_view(env)?;
+                    view.perform_haptic_feedback(env, CONTEXT_CLICK)?;
+                    continue;
+                }
                 Hint::Microphone => {
                     call::ask_for_microphone(env, self, activity)?;
                     continue;
@@ -851,6 +875,15 @@ impl App {
         self.newest().map(|window| window.host.clone())
     }
 
+    /// Rings exactly while the client says so.
+    fn follow_ring(&self, env: &mut Env) -> Result<()> {
+        let ringing = self.client.borrow().ringing();
+        let host = self.front();
+        let context: Option<&Context> = host.as_ref().map(|host| host.activity.as_ref());
+        let is_loud = ringing.is_some_and(|ringing| ringing.makes_sound);
+        sounds::ring(env, context, is_loud)
+    }
+
     /// The engine has something to do or to show.
     pub fn calls_work(self: &Rc<Self>, env: &mut Env) -> Result<()> {
         self.run(env, |client, now| client.calls_work(now))
@@ -1099,8 +1132,10 @@ impl App {
         self.windows.borrow_mut().push(Rc::new(Window {
             host,
             shape: RefCell::new(None),
+            card: ui::Card::default(),
         }));
         self.draw(env)?;
+        self.follow_ring(env)?;
         self.load_pictures(env)
     }
 

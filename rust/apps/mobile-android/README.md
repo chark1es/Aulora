@@ -118,6 +118,11 @@ its own. What Android needs around it is here already, and no call has gone thro
   of the trial.
 - Android is asked for the microphone when someone wants to be heard, and for notifications after that. Whoever
   refuses the microphone can listen, and the service is then only for playback.
+- **A call that rings** is a card over every screen ([`ring`](src/ui/ring.rs)), and what is below it stays usable.
+  It rings only while the app is in front. Behind another app the notice does that. Android's silent mode and "Do not
+  disturb" apply, and during a phone call it doesn't ring at all.
+- [`sounds`](src/sounds.rs) plays the ringtone and the short sounds of a call. They are computed in
+  [`aulora-media`](../../crates/media/README.md), so there are no files.
 - A phone call interrupts the call. Another app that keeps the sound ends it.
 - Every other screen has a line under its title that leads back to the call. It gives way to a keyboard together with
   the title.
