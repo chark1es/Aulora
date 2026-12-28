@@ -2,7 +2,9 @@
 printf '%s\n' "$*" >> "$CALLS"
 # Which image tag Compose would resolve for each call (unset means the release default).
 printf '%s | %s\n' "$*" "${AULORA_IMAGE_TAG:-unset}" >> "$CALLS.tags"
-if [[ "$*" == 'compose pull web '* && "$FAIL_PULL" == true ]]; then exit 1; fi
+if [[ "$*" == 'compose pull web '* && "$(grep -c '^compose pull web ' "$CALLS")" -le "$FAILED_PULLS" ]]; then
+  exit "${PULL_STATUS:-1}"
+fi
 # The answer is the same with the backup profile.
 command="$*"
 case "${command//--profile backups /}" in
@@ -17,6 +19,8 @@ case "${command//--profile backups /}" in
   'compose ps -q backup') if [ "$BACKUPS" = true ]; then echo backup-container; fi ;;
   'compose --profile push-relay ps -q push-relay' | 'compose --profile turn ps -q coturn')
     if [ "$RELAYS" = true ]; then echo relay-container; fi ;;
+  'compose logs '*)
+    printf '%s\n' 'postgres-init-1 | Postgres at postgres:5432 did not answer' 'the setting synthetic-short' ;;
   'inspect --format {{.Image}} engine-container') echo "$RUNNING_IMAGE" ;;
 esac
 if [[ "$*" == 'compose run --rm setup' && "$FAIL_HEALTH" == setup ]]; then exit 1; fi

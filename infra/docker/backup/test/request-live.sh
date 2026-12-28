@@ -26,10 +26,13 @@ cd "$WORK/docker"
 
 compose() { docker compose --profile backups "$@"; }
 
+# Hides values on lines that may hold a secret, but keeps the line.
+mask() { sed -E '/token|secret|password/I s#[A-Za-z0-9_+/=-]{20,}#***#g'; }
+
 cleanup() {
   status=$?
   if [ "$status" != 0 ]; then
-    compose logs --no-color --tail=60 backup convex-backend || true
+    compose logs --no-color --tail=60 postgres-init minio-init backup convex-backend | mask || true
   fi
   compose down --volumes --timeout 5 > /dev/null 2>&1 || true
   cd / && rm -rf "$WORK"
@@ -63,13 +66,27 @@ convex_run() {
 
 as_owner() { convex_run "$1" "$2" --identity "{\"subject\":\"$OWNER\"}"; }
 
-step "deploying to a new stack"
+step "deploying to a new stack, with a Postgres that starts slowly"
 cp .env.example .env
+# Postgres runs this on an empty volume while it only listens on its own socket,
+# so the health check passes long before the database can be created.
+printf 'echo "holding back the first start"\nsleep 15\n' > slow-postgres.sh
+cat > slow-postgres.yml <<'EOT'
+services:
+  postgres:
+    volumes:
+      - ./slow-postgres.sh:/docker-entrypoint-initdb.d/slow-postgres.sh:ro
+EOT
+export COMPOSE_FILE=docker-compose.yml:slow-postgres.yml
 printf 'OWNER_EMAIL=owner@example.test\nOWNER_PASSWORD=synthetic-%s\n' \
   "$(openssl rand -hex 16)" >> .env
 # Starts the engine, Postgres and MinIO, and waits for them.
 compose run --rm -T setup > "$WORK/setup.log" 2>&1 ||
-  { grep -vi 'token\|secret\|password' "$WORK/setup.log" | tail -n 60 >&2; bad "setup failed"; }
+  { tail -n 60 "$WORK/setup.log" | mask >&2; bad "setup failed"; }
+compose logs --no-color postgres-init > "$WORK/postgres-init.log" 2>&1
+cat "$WORK/postgres-init.log"
+grep -q 'waiting for Postgres' "$WORK/postgres-init.log" ||
+  bad "Postgres answered at once; this test no longer shows the early health check"
 # Not `config --images convex-backend`: many Compose versions also list the images
 # of the services it depends on.
 engine="$(compose config --format json 2> /dev/null | jq -er '.services["convex-backend"].image')"
@@ -88,7 +105,8 @@ fi
 grep -q 'No backup runner takes requests' "$WORK/refusal" || { cat "$WORK/refusal"; bad "wrong reason"; }
 
 step "starting the runner"
-compose up -d --no-deps backup > /dev/null 2>&1
+compose up -d --no-deps backup > "$WORK/up.log" 2>&1 ||
+  { mask < "$WORK/up.log" >&2; bad "the runner did not start"; }
 checked_in() { as_owner backups:status '{}' | jq -e '.runner.seenAt != null' > /dev/null; }
 wait_for 90 "the runner's first check-in" checked_in
 

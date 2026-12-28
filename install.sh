@@ -32,6 +32,12 @@ DOCKER_DIR="$ROOT/infra/docker"
 ENV_FILE="${AULORA_ENV_FILE:-$DOCKER_DIR/.env}"
 ENV_EXAMPLE="$DOCKER_DIR/.env.example"
 
+# shellcheck source=infra/docker/helpers.sh
+. "$DOCKER_DIR/helpers.sh"
+
+# Without this, Bash would go on after Ctrl+C whenever Compose ends by itself.
+trap 'exit 130' INT
+
 log() { printf '[install] %s\n' "$*"; }
 die() { printf '[install] ERROR: %s\n' "$*" >&2; exit 1; }
 
@@ -237,6 +243,14 @@ write_env() {
 
 compose() { ( cd "$DOCKER_DIR" && docker compose --env-file "$ENV_FILE" "$@" ); }
 
+# `web` waits for `setup`, so Compose itself fails when one of the first steps
+# does, and it only names the step. Its log has the reason.
+start_failed() {
+  printf '[install] The end of the log of the first steps, without secrets:\n' >&2
+  compose logs --no-color --tail=60 postgres-init minio-init setup 2>&1 | mask_secrets "$ENV_FILE" >&2 || true
+  die "$1 Correct the reason above and run the installer again; it keeps your settings and data."
+}
+
 if [ "$DRY_RUN" = "1" ]; then
   if [ -f "$ENV_FILE" ]; then
     log "DRY RUN: would reuse $ENV_FILE"
@@ -284,8 +298,10 @@ fi
 BUILD_FLAG=(--no-build)
 if at_release_tag; then
   log "pulling the release images (this can take a few minutes)…"
-  if ! compose pull web setup smtp-gateway bot-runner transcriber; then
-    log "WARNING: could not pull the published images; building locally instead"
+  if ! try_download compose pull web setup smtp-gateway bot-runner transcriber; then
+    log "WARNING: could not pull the published images in three attempts; see Docker's message above."
+    log "WARNING: building them from source now instead. This takes much longer and needs more memory."
+    log "         To wait for the download instead, press Ctrl+C and run the installer again later."
     export AULORA_IMAGE_TAG=local
     BUILD_FLAG=(--build)
   fi
@@ -294,12 +310,13 @@ else
   BUILD_FLAG=(--build)
 fi
 log "starting the stack…"
-compose up -d "${BUILD_FLAG[@]}"
+if ! compose up -d "${BUILD_FLAG[@]}"; then
+  start_failed "the stack did not start."
+fi
 
 log "waiting for first-run setup (idempotent)…"
 if ! compose wait setup; then
-  compose logs --tail=100 setup
-  die "setup failed; inspect the setup logs above"
+  start_failed "setup failed."
 fi
 
 # A fresh install already has BOT_RUNNER_TOKEN in the env file. An older env file
@@ -316,7 +333,7 @@ compose up -d --no-deps --force-recreate transcriber
 if [ "$WITH_BACKUPS" = "1" ]; then
   log "starting the nightly backup runner…"
   if [ "${BUILD_FLAG[0]}" = "--no-build" ]; then
-    compose --profile backups pull backup
+    try_download compose --profile backups pull backup
   fi
   compose --profile backups up -d "${BUILD_FLAG[@]}"
 fi

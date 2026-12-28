@@ -1,15 +1,17 @@
 // Prepare images in a separate checkout. Running containers change only on restart.
 //
 // A staged release tag pulls its published ghcr.io images; any other commit (or
-// a failed pull) builds locally tagged `local`. The choice is recorded in the
+// a pull that failed three times) builds locally tagged `local`. The choice is recorded in the
 // ready marker (`imageTag`) so the later restart resolves the same image names.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isReleaseTag, readDeclaredVersion } from "../../../packages/core/src/updates.ts";
 import { checkWorkspace } from "./cli.mjs";
+import { maskSecrets } from "./mask.mjs";
 import { pinCurrentWebImage } from "./rollback.mjs";
 import { serviceImage } from "./service-image.mjs";
 
@@ -25,11 +27,17 @@ export function run(command, args, cwd, env = {}) {
       output += chunk;
     });
     child.on("error", reject);
-    child.on("close", (code) =>
-      code === 0
-        ? resolveResult(output.trim())
-        : reject(new Error(`${command} failed (${code}). Check the host updater logs.`)),
-    );
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolveResult(output.trim());
+        return;
+      }
+      const error = new Error(`${command} failed (${code}). Check the host updater logs.`);
+      // Not enumerable, so printing the error doesn't print a command's output:
+      // some commands print a key.
+      Object.defineProperties(error, { code: { value: code }, output: { value: output } });
+      reject(error);
+    });
   });
 }
 const defaultDockerDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -39,6 +47,8 @@ export function createStagedUpdater({
   repoRoot = resolve(dockerDir, "../.."),
   execute = run,
   check = checkWorkspace,
+  report = (text) => process.stderr.write(`${text}\n`),
+  pause = delay,
 } = {}) {
   const stage = resolve(dockerDir, ".update-stage");
   const readyFile = resolve(dockerDir, ".update-ready.json");
@@ -85,6 +95,34 @@ export function createStagedUpdater({
     if ((await compose(dockerDir, ...optional, "ps", "-q", service)).trim() === "") return;
     if (build) await compose(dockerDir, ...optional, "build", service);
     await compose(dockerDir, ...optional, "up", "-d", "--no-deps", service);
+  }
+  // Like try_download in ../helpers.sh. Ctrl+C ends this program by itself; 130
+  // is what Compose returns if only Compose was interrupted.
+  async function tryDownload(cwd, ...args) {
+    for (const seconds of [5, 15]) {
+      try {
+        return await compose(cwd, ...args);
+      } catch (cause) {
+        if (cause?.code === 130) throw cause;
+        report(`The download failed. Trying again in ${seconds} seconds.`);
+        await pause(seconds * 1000);
+      }
+    }
+    return compose(cwd, ...args);
+  }
+  // `run` keeps what a command prints, and setup prints there why it failed.
+  async function runSetup() {
+    try {
+      await compose(dockerDir, "run", "--rm", "setup");
+    } catch (cause) {
+      if (cause?.output) {
+        const tail = cause.output.trim().split("\n").slice(-60).join("\n");
+        report(
+          `The end of setup's log, without secrets:\n${maskSecrets(tail, readFileSync(envFile, "utf8"))}`,
+        );
+      }
+      throw cause;
+    }
   }
   const fingerprint = () => createHash("sha256").update(readFileSync(envFile)).digest("hex");
   const read = (path) => JSON.parse(readFileSync(path, "utf8"));
@@ -186,16 +224,23 @@ export function createStagedUpdater({
       ).catch(() => "");
       if (tag === `v${version}`) {
         imageEnv = {};
-        pulled = await compose(stageDocker, ...profile, "pull", ...services).then(
+        pulled = await tryDownload(stageDocker, ...profile, "pull", ...services).then(
           () => true,
-          () => false,
+          (cause) => {
+            if (cause?.code === 130) throw cause;
+            report(
+              "Could not pull the published images in three attempts; see Docker's message above.\n" +
+                "Building them from source now instead. This takes much longer and needs more memory.",
+            );
+            return false;
+          },
         );
       }
       if (!pulled) {
         imageEnv = { AULORA_IMAGE_TAG: "local" };
         await compose(stageDocker, ...profile, "build", ...services);
       }
-      await compose(stageDocker, "pull", "convex-backend");
+      await tryDownload(stageDocker, "pull", "convex-backend");
       const images = JSON.parse(
         await compose(stageDocker, ...profile, "config", "--format", "json"),
       );
@@ -283,7 +328,7 @@ export function createStagedUpdater({
       // deploy. The one of releases 1.1.0 to 1.9.1 starts again and again.
       stoppedBackups = await runsBackups();
       if (stoppedBackups) await compose(dockerDir, ...backups, "stop", "backup");
-      await compose(dockerDir, "run", "--rm", "setup");
+      await runSetup();
       await recreate("web");
       await recreate("smtp-gateway");
       // The runner starts with the stack. Recreate it so it picks up a token
@@ -295,7 +340,9 @@ export function createStagedUpdater({
       if (stoppedBackups) {
         // The updater of release 1.9.1 or older prepared no image for the runner.
         if (!prepared.imageIds.backup)
-          await compose(dockerDir, ...backups, prepared.imageTag ? "build" : "pull", "backup");
+          await (prepared.imageTag
+            ? compose(dockerDir, ...backups, "build", "backup")
+            : tryDownload(dockerDir, ...backups, "pull", "backup"));
         await recreate("backup", backups);
         stoppedBackups = false;
       }

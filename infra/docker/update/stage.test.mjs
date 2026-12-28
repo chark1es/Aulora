@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { createStagedUpdater } from "./stage.mjs";
+import { createStagedUpdater, run } from "./stage.mjs";
 
 const directories = [];
 const IMAGES = new Map([
@@ -28,6 +28,7 @@ function fixture(options = {}) {
   const calls = [];
   let imageId = "sha256:prepared";
   let failSetup = false;
+  let failedPulls = options.failedPulls ?? 0;
   const plan = {
     currentVersion: "0.1.0",
     sourceVersion: "0.1.0",
@@ -86,15 +87,31 @@ function fixture(options = {}) {
         const services = Object.fromEntries([...IMAGES].map(([name, image]) => [name, { image }]));
         return JSON.stringify({ name: "aulora", services });
       }
-      if (args[1] === "pull" && args.includes("web") && options.failPull)
-        throw new Error("Pull failed.");
-      if (args[1] === "run" && failSetup) throw new Error("Setup failed.");
+      if (args[1] === "pull" && args.includes("web") && failedPulls > 0) {
+        failedPulls -= 1;
+        throw Object.assign(new Error("Pull failed."), { code: options.pullStatus ?? 1 });
+      }
+      if (args[1] === "run" && failSetup)
+        throw Object.assign(new Error("Setup failed."), { output: options.setupLog });
     }
     return "";
   };
-  const updater = createStagedUpdater({ repoRoot, dockerDir, execute, check: async () => plan });
+  const reported = [];
+  const pauses = [];
+  const updater = createStagedUpdater({
+    repoRoot,
+    dockerDir,
+    execute,
+    check: async () => plan,
+    report: (text) => reported.push(text),
+    pause: async (ms) => {
+      pauses.push(ms);
+    },
+  });
   return {
     updater,
+    reported,
+    pauses,
     dockerDir,
     calls,
     setImage: (id) => {
@@ -339,6 +356,28 @@ describe("published images", () => {
     expect(f.updater.ready()).not.toBeNull();
   });
 
+  it("shows why setup failed, without secrets", async () => {
+    const token = "0123456789abcdef".repeat(3);
+    const f = fixture({
+      releaseTag: true,
+      setupLog: `[setup] ERROR: could not deploy the functions\nsetup token: ${token}\n`,
+    });
+    await f.updater.download();
+    f.failSetup();
+    await expect(f.updater.restart()).rejects.toThrow("Setup failed.");
+    const shown = f.reported.join("\n");
+    expect(shown).toContain("ERROR: could not deploy the functions\nsetup token: ***");
+    expect(shown).not.toContain(token);
+  });
+
+  it("keeps a failed command's output out of the printed error", async () => {
+    const failed = run("bash", ["-c", "echo synthetic-output; exit 3"], tmpdir());
+    const error = await failed.catch((cause) => cause);
+    expect(error.code).toBe(3);
+    expect(error.output).toContain("synthetic-output");
+    expect(Object.keys(error)).not.toContain("output");
+  });
+
   it("updates the backup runner after a download by an older updater", async () => {
     for (const releaseTag of [true, false]) {
       const f = fixture({ releaseTag, backups: true });
@@ -361,9 +400,28 @@ describe("published images", () => {
     }
   });
 
-  it("falls back to a local build when the pull fails", async () => {
-    const f = fixture({ releaseTag: true, failPull: true });
+  it("repeats a pull that fails twice and does not build", async () => {
+    const f = fixture({ releaseTag: true, failedPulls: 2 });
     await f.updater.download();
+    expect(f.pauses).toEqual([5_000, 15_000]);
+    expect(compose(f, "pull").filter(([, args]) => args.includes("web"))).toHaveLength(3);
+    expect(compose(f, "build")).toHaveLength(0);
+    expect(f.updater.ready()?.imageTag).toBeNull();
+  });
+
+  it("neither repeats nor builds after an interrupted pull", async () => {
+    const f = fixture({ releaseTag: true, failedPulls: 3, pullStatus: 130 });
+    await expect(f.updater.download()).rejects.toThrow("Pull failed.");
+    expect(f.pauses).toEqual([]);
+    expect(compose(f, "build")).toHaveLength(0);
+    expect(f.updater.ready()).toBeNull();
+  });
+
+  it("falls back to a local build and says why when the pull fails three times", async () => {
+    const f = fixture({ releaseTag: true, failedPulls: 3 });
+    await f.updater.download();
+    expect(f.reported.at(-1)).toContain("in three attempts");
+    expect(f.reported.at(-1)).toContain("Building them from source now");
     expect(compose(f, "build")[0][3]).toEqual({ AULORA_IMAGE_TAG: "local" });
     expect(f.updater.ready()?.imageTag).toBe("local");
   });

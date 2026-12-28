@@ -13,7 +13,7 @@
 # Where the images come from:
 #   - HEAD is exactly the tag v<AULORA_VERSION> (a release checkout), or
 #     --pull-images: pull ghcr.io/chark1es/aulora-*:<AULORA_VERSION>. If the
-#     pull fails, warn and build locally instead.
+#     pull fails three times, warn and build locally instead.
 #   - Anything else (a development checkout, or --build): build from source and
 #     tag the images `local` (AULORA_IMAGE_TAG=local), so a checkout of `main`
 #     never silently runs an older published release.
@@ -30,6 +30,10 @@ set -euo pipefail
 
 self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 cd "$(dirname "$self")"
+# shellcheck source=helpers.sh
+. ./helpers.sh
+# Without this, Bash would go on after Ctrl+C whenever Compose ends by itself.
+trap 'exit 130' INT
 
 compose=(docker compose)
 pull=0
@@ -97,7 +101,7 @@ fi
 
 if [ "${pull}" = 1 ]; then
   echo "==> Pulling pinned upstream images"
-  "${compose[@]}" pull --ignore-buildable
+  try_download "${compose[@]}" pull --ignore-buildable
 fi
 
 version="$(sed -n 's/^export const AULORA_VERSION = "\([^"]*\)";.*/\1/p' ../../packages/convex/convex/lib/env.ts)"
@@ -140,8 +144,10 @@ fi
 
 if [ "${use_registry}" = 1 ]; then
   echo "==> Pulling Aulora images for release ${version}"
-  if ! "${compose[@]}" pull "${services[@]}"; then
-    echo "warning: could not pull the published images; building locally instead" >&2
+  if ! try_download "${compose[@]}" pull "${services[@]}"; then
+    echo "warning: could not pull the published images in three attempts; see Docker's message above." >&2
+    echo "warning: building them from source now instead. This takes much longer and needs more memory." >&2
+    echo "         Nothing has changed yet. To wait for the download, press Ctrl+C and run this again later." >&2
     use_registry=0
     export AULORA_IMAGE_TAG=local
   fi
@@ -155,9 +161,15 @@ fi
 echo "==> Checking the Convex engine image"
 engine_image="$(./update/service-image.sh convex-backend)"
 if ! engine_target="$(docker image inspect --format '{{.Id}}' "$engine_image")"; then
-  "${compose[@]}" pull convex-backend
+  try_download "${compose[@]}" pull convex-backend
   engine_target="$(docker image inspect --format '{{.Id}}' "$engine_image")"
 fi
+# Compose only names the step that failed. `setup` below prints its own log.
+engine_failed() {
+  echo "deploy.sh: the Convex engine did not start. The end of its log and of the steps before it, without secrets:" >&2
+  "${compose[@]}" logs --no-color --tail=60 postgres-init minio-init convex-backend 2>&1 | mask_secrets ./.env >&2 || true
+  exit 1
+}
 engine_container="$("${compose[@]}" ps -a -q convex-backend)"
 engine_running=""
 if [ -n "$engine_container" ]; then
@@ -166,12 +178,12 @@ fi
 if [ -z "$engine_container" ]; then
   # A fresh deployment also needs Postgres/object-storage dependencies started.
   # `--wait` already gates on the engine healthcheck, so no second wait is needed.
-  "${compose[@]}" up -d --no-build --wait --wait-timeout 120 convex-backend
+  "${compose[@]}" up -d --no-build --wait --wait-timeout 120 convex-backend || engine_failed
 else
   if [ "$engine_running" != "$engine_target" ]; then
     "${compose[@]}" up -d --no-deps --no-build --force-recreate convex-backend
   fi
-  "${compose[@]}" up -d --no-deps --no-build --no-recreate --wait --wait-timeout 120 convex-backend
+  "${compose[@]}" up -d --no-deps --no-build --no-recreate --wait --wait-timeout 120 convex-backend || engine_failed
 fi
 
 # Backend first. The release's schema and functions must accept both the old
