@@ -256,6 +256,7 @@ struct Inner {
     files: files::Cache,
     connections: people::Connections,
     usage: usage::Usage,
+    room: notifications::Room,
     call_address: calls::MediaAddress,
     held: Option<String>,
 }
@@ -301,6 +302,10 @@ impl State {
     /// What each account is doing at this moment, for its limits.
     pub(crate) fn usage(&self) -> &usage::Usage {
         &self.0.usage
+    }
+    /// The places of the wakes that are under way.
+    pub(crate) fn room(&self) -> &notifications::Room {
+        &self.0.room
     }
     /// The sockets of this process, for presence.
     pub(crate) fn connections(&self) -> &people::Connections {
@@ -471,6 +476,7 @@ async fn build(
         files: files::Cache::default(),
         connections: people::Connections::default(),
         usage: usage::Usage::default(),
+        room: notifications::Room::default(),
         call_address: calls::MediaAddress::default(),
         held,
     }));
