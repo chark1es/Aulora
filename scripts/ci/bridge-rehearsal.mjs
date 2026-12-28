@@ -356,6 +356,17 @@ async function exported(directory) {
   const tables = await readTables(join(directory, "convex.zip"));
   const problems = checkLoad(attempts, tables, freeze.frozenAt);
   must(problems.length === 0, problems.join("\n"));
+  // A refused message has no ID to look for. So nobody may have stored one that isn't known.
+  const known = new Set(load("state.json").messages.map(({ id }) => id));
+  for (const { kind, key, outcome } of attempts) {
+    if (kind === "message" && outcome === "ok") known.add(key);
+  }
+  const begun = Math.min(...attempts.map(({ sentAt }) => sentAt));
+  const strange = tables
+    .get("messages")
+    .map((line) => JSON.parse(line))
+    .filter(({ _id, _creationTime }) => _creationTime >= begun && !known.has(_id));
+  must(strange.length === 0, `${strange.length} messages are there that nobody was told of`);
   const crossed = attempts.filter(
     ({ sentAt, doneAt }) => sentAt < freeze.frozenAt && doneAt > freeze.frozenAt,
   );

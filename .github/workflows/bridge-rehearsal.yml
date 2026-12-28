@@ -84,7 +84,8 @@ jobs:
           free -h
           docker compose version
           # Keeps this job's Node.js under sudo, and one log for each step. It ends with
-          # the most memory and disk that the step needed, also if the step failed.
+          # the most memory and disk that the step needed, also if the step failed. Each line
+          # has its time, because how long people can't write is in there.
           cat > "$RUNNER_TEMP/rehearse" <<'SCRIPT'
           #!/usr/bin/env bash
           set -euo pipefail
@@ -93,7 +94,9 @@ jobs:
           watcher=$!
           sudo env "PATH=$PATH" "REHEARSAL_DIR=$REHEARSAL_DIR" \
             "REHEARSAL_REPOSITORY=$REHEARSAL_REPOSITORY" "REHEARSAL_NEXT_REF=$REHEARSAL_NEXT_REF" \
-            "REHEARSAL_LARGE=$REHEARSAL_LARGE" "$scripts/bridge-rehearsal.sh" "$1" 2>&1 | tee "$RUNNER_TEMP/$1.log" || code=$?
+            "REHEARSAL_LARGE=$REHEARSAL_LARGE" "$scripts/bridge-rehearsal.sh" "$1" 2>&1 |
+            while IFS= read -r line; do printf '%(%H:%M:%S)T %s\n' -1 "$line"; done |
+            tee "$RUNNER_TEMP/$1.log" || code=$?
           kill "$watcher" 2> /dev/null || true
           wait "$watcher" 2> /dev/null || true
           "$scripts/bridge-rehearsal-usage.sh" peaks "$RUNNER_TEMP/$1.usage" | tee -a "$RUNNER_TEMP/$1.log"
