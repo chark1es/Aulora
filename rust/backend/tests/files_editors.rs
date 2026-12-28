@@ -1,6 +1,9 @@
 //! Editing files on the server, from a client's request through a worker process of the
 //! real program to the history. The bucket is in memory.
 mod bucket;
+#[cfg(unix)]
+#[path = "files_editors/pages.rs"]
+mod pages;
 mod support;
 
 use aulora_api::{
@@ -702,10 +705,10 @@ mod scripted {
     }
 
     /// The real worker behind a gate, to do something while it works.
-    struct Gate(PathBuf);
+    pub(super) struct Gate(pub(super) PathBuf);
 
     impl Gate {
-        fn new() -> (Self, String) {
+        pub(crate) fn new() -> (Self, String) {
             let place = place();
             let (started, go) = (place.join("started"), place.join("go"));
             let text = format!(
@@ -718,15 +721,15 @@ mod scripted {
             gate.open();
             (gate, program)
         }
-        fn open(&self) {
+        pub(crate) fn open(&self) {
             std::fs::write(self.0.join("go"), "").unwrap();
         }
-        fn shut(&self) {
+        pub(crate) fn shut(&self) {
             std::fs::remove_file(self.0.join("go")).unwrap();
             let _ = std::fs::remove_file(self.0.join("started"));
         }
         /// Until a worker waits.
-        async fn reached(&self) {
+        pub(crate) async fn reached(&self) {
             let until = Instant::now() + Duration::from_secs(20);
             while !self.0.join("started").exists() {
                 assert!(Instant::now() < until, "no worker was started");

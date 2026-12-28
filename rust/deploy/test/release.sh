@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Pushes the images to the run's registry and signs three releases of them:
-# `first`, `next`, and `broken`, whose server never answers. Only the build job
-# runs this. The private key is made here and ends with this script.
+# Pushes the images to the run's registry and signs five releases of them:
+# `previous`, which was written before the others, `first`, `next`, `broken`, whose server never answers, and `unwell`, whose
+# server is ready for a moment only. Only the build job runs this. The private
+# key is made here and ends with this script.
 set -Eeuo pipefail
 # The command is printed as it is written, so without the key.
 trap 'echo "FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
@@ -38,9 +39,11 @@ private=$(sed -n 's/^AULORA_RELEASE_PRIVATE_KEY=//p' <<<"$keys")
 echo "::add-mask::$private"
 sed -n 's/^AULORA_RELEASE_PUBLIC_KEY=//p' <<<"$keys" > "$share/public-key"
 
+release previous "${PREVIOUS:?}" previous previous
 release first "${FROM:?}" first first
 release next "${TO:?}" next next
 release broken "$TO" broken next
+release unwell "$TO" unwell next
 
 # Nobody can sign a release that names an image without its digest.
 loose=$(mktemp)

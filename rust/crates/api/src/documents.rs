@@ -41,6 +41,8 @@ pub enum Align {
 pub enum ListKind {
     Bullet,
     Number,
+    /// Boxes to tick. Only in Google Docs, which doesn't say which are ticked.
+    Check,
 }
 
 /// Part of a text that looks one way.

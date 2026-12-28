@@ -6,7 +6,7 @@ use super::{
     edit::{self, Author, Change, Changed, Refusal},
     engines, format_of, from_log,
     host::{access, actor, open_name},
-    log,
+    log, pages,
     rights::{self, Hold},
     to_format,
 };
@@ -71,15 +71,30 @@ pub(super) fn routes() -> Router<State> {
     router = route::<api::Restore>(router);
     router = route::<api::Resolve>(router);
     router = route::<api::Link>(router);
+    router = route::<api::GetPicked>(router);
+    router = route::<api::Import>(router);
+    router = route::<api::AddGoogle>(router);
+    router = route::<api::OpenGoogle>(router);
+    router = route::<api::ViewGoogle>(router);
+    router = route::<api::CopyGoogle>(router);
+    router = route::<api::ReadGoogle>(router);
+    router = route::<api::EditGoogle>(router);
+    router = route::<api::RefreshCopy>(router);
     router = route::<api::Decide>(router);
     router = route::<api::GetLink>(router);
+    router = route::<api::GetPages>(router);
+    router = route::<api::GetPageText>(router);
     router
         .layer(DefaultBodyLimit::max(MOST_JSON))
         .route(&format!("{}/{{token}}", api::CONTENT), get(download))
+        .route(
+            &format!("{}/{{token}}/{{page}}/{{width}}", api::CONTENT),
+            get(pages::picture),
+        )
 }
 
 /// The caller, for something new. An old epoch still gets the answer to what was done.
-fn author(state: &State, caller: &Caller, once: &Once) -> Result<Actor> {
+pub(super) fn author(state: &State, caller: &Caller, once: &Once) -> Result<Actor> {
     let epoch = match in_epoch(once.epoch, state.now()) {
         Ok(()) => once.epoch,
         // With another epoch than the command's, the log only answers for the past.
@@ -89,7 +104,7 @@ fn author(state: &State, caller: &Caller, once: &Once) -> Result<Actor> {
     Ok(actor(caller, epoch))
 }
 
-fn saved(receipt: Receipt) -> Result<Saved> {
+pub(super) fn saved(receipt: Receipt) -> Result<Saved> {
     let fork = receipt.fork.map(|(file, _)| crate::stored_id(file));
     Ok(Saved {
         revision: receipt.revision,
@@ -169,7 +184,12 @@ impl Act for api::Save {
 }
 
 /// All bytes of one version that the actor may read.
-async fn version(state: &State, actor: &Actor, file: &Id, revision: i64) -> Result<Vec<u8>> {
+pub(super) async fn version(
+    state: &State,
+    actor: &Actor,
+    file: &Id,
+    revision: i64,
+) -> Result<Vec<u8>> {
     let bytes = log(state)
         .await?
         .bytes(actor, file.as_str(), revision)
@@ -211,7 +231,7 @@ async fn editor(state: &State, file: &Id) -> Result<Edits> {
     })
 }
 
-fn refused(why: Refusal) -> Error {
+pub(super) fn refused(why: Refusal) -> Error {
     match why {
         Refusal::No(why) | Refusal::Moved(why) => {
             Error::invalid(format!("That doesn't work: {why}."))
@@ -222,7 +242,7 @@ fn refused(why: Refusal) -> Error {
 
 /// Runs an editor away from the requests, since it reads bytes from strangers and may
 /// take a while.
-async fn work<T: Send + 'static>(
+pub(super) async fn work<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Refusal> + Send + 'static,
 ) -> Result<Result<T, Refusal>> {
     let done = tokio::task::spawn_blocking(work).await;

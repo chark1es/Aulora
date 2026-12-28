@@ -3,7 +3,7 @@
 use super::{
     content,
     places::{self, Want},
-    room,
+    reseal, room,
     storage::{Fault, Storage},
     store::{self, BLURHASH, DIMENSIONS, MIME, NAME, Row, lock, seal},
 };
@@ -91,7 +91,7 @@ impl Handle for Start {
             return Err(Error::invalid("The preview picture is too large."));
         }
         // Without storage it is better to say so now than after the first part.
-        Storage::of(&state)?;
+        Storage::of(&state)?.writable()?;
         let whole = self
             .size
             .saturating_add(self.thumbnail_size.unwrap_or_default());
@@ -212,6 +212,7 @@ pub(super) async fn receive(
         .map_err(anyhow::Error::from)?
         .map_err(anyhow::Error::from)?;
     let (sha256, bytes) = (Sha256::digest(&sealed).to_vec(), sealed.len() as i64);
+    let version = reseal::version(&sealed);
     Storage::of(&state)?.put(&key, sealed).await?;
     let stored = Stored {
         id,
@@ -220,6 +221,7 @@ pub(super) async fn receive(
         key,
         sha256,
         bytes,
+        version,
         detected,
     };
     record_part(&state, &caller, stored).await?;
@@ -233,6 +235,8 @@ struct Stored {
     key: String,
     sha256: Vec<u8>,
     bytes: i64,
+    /// Of the server's key.
+    version: Option<String>,
     detected: Option<&'static str>,
 }
 
@@ -248,13 +252,14 @@ async fn record_part(state: &State, caller: &Caller, new: Stored) -> Result<()> 
     places::check(ctx.db(), user, user, &row.place, Want::Add, now).await?;
     // It may have waited so long that the sweep gave it up.
     let kept = sqlx::query(
-        "UPDATE attachment_objects SET state = 'stored', sha256 = $2, bytes = $3, changed_at = $4
-         WHERE key = $1 AND state = 'staged'",
+        "UPDATE attachment_objects SET state = 'stored', sha256 = $2, bytes = $3, changed_at = $4,
+            key_version = $5 WHERE key = $1 AND state = 'staged'",
     )
     .bind(&new.key)
     .bind(&new.sha256)
     .bind(new.bytes)
     .bind(now)
+    .bind(&new.version)
     .execute(ctx.db())
     .await?;
     if kept.rows_affected() == 0 {
@@ -434,15 +439,27 @@ impl Answer for GetLimits {
 /// Reads one stored part and opens it. The seal covers all of it, so nothing is
 /// given out before all of it has been checked.
 pub(super) async fn load(state: &State, part: &store::Part) -> Result<Vec<u8>> {
+    let (_, opened) = load_with_version(state, part).await?;
+    Ok(opened)
+}
+
+/// The same with the version of the key that sealed it.
+pub(super) async fn load_with_version(
+    state: &State,
+    part: &store::Part,
+) -> Result<(Option<String>, Vec<u8>)> {
     let lost = |why: &str| Error::Internal(anyhow::anyhow!("a stored file part is {why}"));
     let max = usize::try_from(part.bytes).map_err(|_| lost("too large"))?;
     let storage = Storage::of(state)?;
     let sealed = match storage.get(&part.key, max).await {
         // One more time: a connection that was kept open may just have ended.
         Err(Fault::Failed) => storage.get(&part.key, max).await?,
+        // Asking again wouldn't help.
+        Err(Fault::TooLarge) => return Err(lost("of another length")),
         found => found?,
     };
     let sealed = sealed.ok_or_else(|| lost("missing"))?;
+    let version = reseal::version(&sealed);
     let (state, record) = (state.clone(), part.record.clone());
     let opened = tokio::task::spawn_blocking(move || {
         state.keys().open_bytes(&Context::file(record), &sealed)
@@ -452,5 +469,5 @@ pub(super) async fn load(state: &State, part: &store::Part) -> Result<Vec<u8>> {
     if opened.len() as i64 != part.size {
         return Err(lost("of another length"));
     }
-    Ok(opened)
+    Ok((version, opened))
 }

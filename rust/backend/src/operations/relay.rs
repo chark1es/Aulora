@@ -438,7 +438,7 @@ fn accept(offer: &str, name: &str, password: &str, fingerprint: &str) -> String 
     answer
 }
 
-fn letters(count: usize) -> String {
+pub(super) fn letters(count: usize) -> String {
     (0..count)
         .map(|_| char::from(rand::random_range(b'a'..=b'z')))
         .collect()
@@ -511,8 +511,9 @@ pub(super) async fn try_out(
     let result = match turn.permit(peer).await {
         Ok(()) if turn.carry(peer, &question, &id).await => Ok(peer.into()),
         Ok(()) => Err(format!(
-            "it takes packets for LiveKit at {peer}, and none come back. Check that this machine \
-             can reach that address itself"
+            "it takes packets for LiveKit at {peer}, and none come back. In a private network, set \
+             NODE_IP to this machine's own address there. Otherwise check that this machine can \
+             reach that address itself"
         )),
         Err(e) => Err(e),
     };

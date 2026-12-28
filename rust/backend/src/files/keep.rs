@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 const BATCH: i64 = 100;
+const EDITS_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// The latest notices of a person that are kept.
 const NOTICES_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 
@@ -30,6 +31,11 @@ impl Job for Keep {
         log.expire().await.map_err(from_log)?;
         sqlx::query("DELETE FROM file_notices WHERE at < $1")
             .bind(state.now() - NOTICES_MS)
+            .execute(state.pool())
+            .await?;
+        // Twice as long as an edit could be sent again under its name.
+        sqlx::query("DELETE FROM google_edits WHERE sent_at < $1")
+            .bind(state.now() - EDITS_MS)
             .execute(state.pool())
             .await?;
         // Objects go only while no backup copies the bucket.
@@ -83,10 +89,12 @@ async fn purge(run: &Run) -> Result<()> {
                 .bind(file)
                 .execute(ctx.db())
                 .await?;
-            sqlx::query("DELETE FROM file_edits WHERE file_id = $1")
-                .bind(file)
-                .execute(ctx.db())
-                .await?;
+            for table in ["file_edits", "google_copies"] {
+                sqlx::query(&format!("DELETE FROM {table} WHERE file_id = $1"))
+                    .bind(file)
+                    .execute(ctx.db())
+                    .await?;
+            }
             ctx.commit().await?;
         }
         if (due.len() as i64) < BATCH {
@@ -102,6 +110,7 @@ pub(super) struct Personal;
 impl Cleanup for Personal {
     async fn account(ctx: &mut Ctx, user: &Id) -> Result<()> {
         super::grants::ended(ctx, user).await?;
+        super::native::ended(ctx, user).await?;
         let user = user.as_str();
         sqlx::query("DELETE FROM file_people WHERE user_id = $1")
             .bind(user)

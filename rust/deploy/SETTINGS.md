@@ -2,7 +2,7 @@
 
 <!-- Written by `aulora settings` from rust/crates/operator/src/settings.rs. -->
 
-They live in the `.env` file next to `compose.yaml`. After a change run `docker compose up -d` there.
+They live in the `.env` file next to `compose.yaml`. After a change run `docker compose up -d` there. It starts again exactly what needs the change, and `docker compose restart` doesn't. `auloractl check` names what still runs without it.
 
 🔒 marks a secret. Aulora never shows or logs one.
 
@@ -30,7 +30,7 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `AULORA_FRONT_SUBNET` | 172.31.238.0/28 | The network between proxy and server. Change it together with the two settings around it if it collides with yours. |
 | `AULORA_FRONT_RANGE` | 172.31.238.8/29 | Where the other containers in that network get their addresses. It must not contain the proxy's. |
 | `AULORA_MAX_UPLOAD` | 100m | The largest request that the proxy lets through. It doesn't limit files, because they arrive in parts of 4 MiB. Keep it above 8m. |
-| `AULORA_LEGACY_HOSTS` |  | Host names that 1.x had for its API, with spaces between them. They only tell old apps to update. Keep their DNS and certificates through 2.x. |
+| `AULORA_LEGACY_HOSTS` |  | Host names that 1.x had for its API, with spaces between them, but never the one of `AULORA_SITE_URL`. They only tell old apps to update. Keep their DNS and certificates through 2.x. |
 | `AULORA_LEGACY_ORIGIN` |  | The address of the old Convex API, such as `https://convex.example.com`, as 1.x advertised it. Leave it empty on a new installation. |
 
 ## Mail
@@ -109,7 +109,7 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `POSTGRES_PASSWORD` 🔒 | generated | The bundled Postgres's administrator. Only the setup and operator containers get it. |
+| `POSTGRES_PASSWORD` 🔒 | generated | The bundled Postgres's administrator. Only the setup and operator containers get it. After a change run `auloractl install`, because Postgres itself reads it only once. |
 | `AULORA_DB_OWNER_PASSWORD` 🔒 | generated | The role that owns the tables and migrates them. The server never gets it. |
 | `AULORA_DB_SERVER_PASSWORD` 🔒 | generated | The role that serves. It can't change tables or the guard of second factors. |
 | `AULORA_DB_BACKUP_PASSWORD` 🔒 | generated | The role that reads everything for backups. |
@@ -134,6 +134,8 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `DOCUMENT_MEMORY_MB` | half of the machine's | Memory for reading documents, all together, from 128 to 2048. |
 | `DOCUMENT_SECONDS` | 30 | How long reading or changing one document may take. |
 | `DOCUMENT_WORKER` | the server itself | The program that reads documents. Only for tests and special builds. |
+| `PDF_PREVIEWS` | true | `false` draws no pages of a PDF for the web and phones. They then offer to save the file. |
+| `PDFIUM_LIBRARY` | the one in the image | PDFium, which draws pages for the web and phones. Without the file no pages are drawn. |
 
 ## Calls
 
@@ -144,20 +146,34 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `LIVEKIT_API_KEY` |  | The name of the key that both share. |
 | `LIVEKIT_API_SECRET` 🔒 | generated with calls | The key that both share. |
 | `AULORA_CALL_ALONE_TIMEOUT_SECONDS` | 300 | How long someone may be alone in a call before it ends for them, from 60 to 86400. |
+| `LIVEKIT_VIDEO_CODECS` | mime: video/vp8, mime: video/vp9, mime: video/av1 | The codecs for cameras and shares, as LiveKit's configuration names them. Every camera uses VP8, so it comes first. Not every app can show H.264, so it isn't there. `auloractl install --set LIVEKIT_VIDEO_CODECS=vp8,vp9` writes this form itself. |
 | `NODE_IP` | found by LiveKit | The one IPv4 address that apps send media to. Set it if LiveKit can't find it by itself, or if the server is in a private network. The relay then lets packets through to a private one, and to no other private address. |
 | `TURN_URLS` |  | Relays for networks that block direct media, with commas between them, such as `turn:team.example.com:3478`. The installer adds `turns:` on port 5349, over TLS, if the server has its own certificate. |
 | `TURN_SECRET` 🔒 | generated with a relay | The secret that server and relay share. |
 | `TURN_TTL_SECONDS` | 3600 | How long the relay accepts one sign-in. |
 | `TURN_REALM` | aulora | The relay's realm. |
 
+## Meetings
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `TRANSCRIBER_TOKEN` 🔒 |  | The secret that the server shares with the transcriber. Without it there are no transcripts. `auloractl transcriber on` makes one. On Coolify, setting it is what turns the transcriber on. |
+| `TRANSCRIBER_URL` | http://transcriber:8787 | Where the server reaches the transcriber. Set it only for one of your own. |
+| `TRANSCRIBER_MEMORY_LIMIT` | 2g | How much memory the transcriber may use. Its model takes up to 1.5 GB. |
+| `TRANSCRIBER_CPUS` | 2 | How many processors it may use. Docker refuses more than the machine has. |
+| `TRANSCRIBER_THREADS` | chosen by itself | How many threads work on one piece of sound. |
+| `TRANSCRIBER_MAX_STREAMS` | 32 | How many voices it takes at the same time. |
+| `SUMMARY_ALLOWED_HOSTS` |  | Hosts in the own network that may write summaries of meetings, as `host` or `host:port` with commas between them. Without a port only 80 and 443. A model on this machine is `host.docker.internal:11434`, for example, and has to listen for more than this machine. |
+
 ## Push notifications
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `VAPID_PUBLIC_KEY` |  | By this key browsers know the server. Keep the pair from 1.x, and never change it: everyone's browser notifications would end. |
-| `VAPID_PRIVATE_KEY` 🔒 |  | Its private half. |
+| `VAPID_PUBLIC_KEY` | generated | By this key browsers know the server. Keep the pair from 1.x, and never change it: everyone's browser notifications would end. |
+| `VAPID_PRIVATE_KEY` 🔒 | generated | Its private half. |
 | `VAPID_SUBJECT` | the public address | Whom push services can ask about this server, as `https://` or `mailto:`. |
 | `DEVICE_RETENTION_DAYS` | 180 | After how many days without use a device gets no more notifications. 0 keeps every device. |
+| `UNIFIEDPUSH_ALLOWED_HOSTS` |  | UnifiedPush servers in the own network that phones may use, as `host` or `host:port` with commas between them. Give the push relay the same value. |
 | `PUSH_RELAY_URL` |  | The relay that wakes phones. It never sees content. |
 | `PUSH_RELAY_TOKEN` 🔒 |  | The token for it. |
 | `PUSH_RELAY_ENABLED` | true | `false` wakes no phones, although a relay is set up. |
@@ -207,8 +223,9 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `AULORA_SERVER_IMAGE` | set by the installer | The server's image, by digest. |
 | `AULORA_TOOLS_IMAGE` | set by the installer | The image for setup, backups and restores, by digest. |
 | `AULORA_PROXY_IMAGE` | set by the installer | The proxy's image, by digest. |
+| `AULORA_TRANSCRIBER_IMAGE` | the one of 1.x | Another image for the transcriber, by digest. It has to speak the same protocol. |
 | `COMPOSE_PROJECT_NAME` | aulora | The name of the containers and volumes. Another name is another installation. |
-| `COMPOSE_PROFILES` |  | Optional services: `calls`, `turn` and `vault`, with commas between them. |
+| `COMPOSE_PROFILES` |  | Optional services: `calls`, `turn`, `transcriber` and `vault`, with commas between them. |
 | `AULORA_AUTO_UPDATE` | false | `true` downloads new versions by itself. Installing one always waits for an owner. |
 | `AULORA_UPDATE_INTERVAL_SECONDS` | 21600 | How often `auloractl watch` looks for a new version. |
 | `AULORA_UPDATE_MANIFEST_URL` | the newest release | Where signed releases are announced. The signature is at the same address with `.sig`. |
@@ -219,6 +236,29 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `AULORA_COOLIFY_URL` |  | Coolify's address. |
 | `AULORA_COOLIFY_APPLICATION_UUID` |  | This server's application there. |
 | `AULORA_COOLIFY_API_TOKEN` 🔒 |  | A token that may change and deploy it. |
+
+## Memory and processor
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `POSTGRES_MEMORY_LIMIT` | 1g | Memory for this service, such as `512m` or `2g`. `0` sets no limit. Postgres. Its buffers take 128 MB, and each connection some. |
+| `POSTGRES_CPUS` | 0 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
+| `MINIO_MEMORY_LIMIT` | 1g | Memory for this service, such as `512m` or `2g`. `0` sets no limit. The file storage. |
+| `MINIO_CPUS` | 0 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
+| `AULORA_SERVER_MEMORY_LIMIT` | 2g | Memory for this service, such as `512m` or `2g`. `0` sets no limit. The server. Reading documents gets half of its memory. Give it `4g` if people often work on files of 100 MB at the same time. |
+| `AULORA_SERVER_CPUS` | 0 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
+| `AULORA_PROXY_MEMORY_LIMIT` | 256m | Memory for this service, such as `512m` or `2g`. `0` sets no limit. The proxy, and the service that copies its certificate. |
+| `AULORA_PROXY_CPUS` | 1 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
+| `BACKUP_MEMORY_LIMIT` | 512m | Memory for this service, such as `512m` or `2g`. `0` sets no limit. The backups. |
+| `BACKUP_CPUS` | 1 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
+| `AULORA_OPERATOR_MEMORY_LIMIT` | 2g | Memory for this service, such as `512m` or `2g`. `0` sets no limit. `setup`, and single commands such as a restore or the import from 1.x. |
+| `AULORA_OPERATOR_CPUS` | 0 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
+| `LIVEKIT_MEMORY_LIMIT` | 1g | Memory for this service, such as `512m` or `2g`. `0` sets no limit. LiveKit. |
+| `LIVEKIT_CPUS` | 0 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
+| `TURN_MEMORY_LIMIT` | 256m | Memory for this service, such as `512m` or `2g`. `0` sets no limit. The call relay. |
+| `TURN_CPUS` | 1 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
+| `VAULT_MEMORY_LIMIT` | 512m | Memory for this service, such as `512m` or `2g`. `0` sets no limit. The bundled Vault. |
+| `VAULT_CPUS` | 1 | Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has. |
 
 ## Commercial license
 

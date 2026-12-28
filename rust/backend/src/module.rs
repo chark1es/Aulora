@@ -1,10 +1,11 @@
 //! How a feature plugs in. Each feature exports one [`Module`] and lists it in
 //! [`crate::modules`]. Two features never share a file.
 use crate::{
-    CallWatch, Ctx, Env, Error, MessageHook, Result, Run, State, View,
+    CallWatch, Ctx, Env, Error, MeetingWatch, MessageHook, Result, Run, State, View,
     calls::WatchEntry,
     chat::HookEntry,
     import::{self, Check, Import},
+    meetings,
 };
 use aulora_api::Id;
 use axum::Router;
@@ -22,9 +23,6 @@ pub trait Handle: aulora_api::Command {
     /// For a command that takes access away. Its answer waits until nothing
     /// that was allowed before the change can still be written to a socket.
     const REVOKES: bool = false;
-    /// For a command that carries a whole document. Its frame may have
-    /// `MAX_LARGE_FRAME` bytes instead of `MAX_CLIENT_FRAME`.
-    const LARGE: bool = false;
 
     fn run(self, ctx: &mut Ctx) -> impl Future<Output = Result<Self::Output>> + Send;
 }
@@ -220,6 +218,30 @@ pub(crate) struct Capability {
     ready: fn(&Env) -> bool,
 }
 
+/// Where a feature keeps what the server's key has sealed or marked.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sealed {
+    pub table: &'static str,
+    pub column: &'static str,
+    pub holds: Holds,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Holds {
+    /// One sealed text, or one in this field of a JSON object.
+    Text {
+        field: Option<&'static str>,
+        scope: &'static str,
+        /// SQL for the ID that the seal is bound to.
+        record: &'static str,
+    },
+    /// A keyed digest that is compared under the key that made it. The rows end by
+    /// themselves, and until then they need that key.
+    Mark,
+    /// A keyed digest that nobody compares under an older key. A new one is made.
+    Passing,
+}
+
 /// One feature: its tables, commands, queries, streams, jobs and extra routes.
 #[derive(Default)]
 pub struct Module {
@@ -232,8 +254,10 @@ pub struct Module {
     pub(crate) message_hooks: Vec<HookEntry>,
     pub(crate) append_only: Vec<&'static str>,
     pub(crate) kept: Vec<&'static str>,
+    pub(crate) sealed: Vec<Sealed>,
     pub(crate) capabilities: Vec<Capability>,
     pub(crate) call_watches: Vec<WatchEntry>,
+    pub(crate) meeting_watches: Vec<meetings::WatchEntry>,
     pub(crate) routes: Option<Router<State>>,
     pub(crate) imports: Vec<import::Entry>,
     pub(crate) import_checks: Vec<import::CheckEntry>,
@@ -258,6 +282,71 @@ impl Module {
     /// The server may change rows of this table, and never delete one.
     pub fn kept(mut self, table: &'static str) -> Self {
         self.kept.push(table);
+        self
+    }
+    /// This column holds texts that are sealed under `scope` for the record that the
+    /// SQL gives, `''` for none. Every sealed column has to be named, so that a new key
+    /// reaches it. A test that leaves something sealed elsewhere fails when it closes
+    /// its server.
+    pub fn sealed(
+        mut self,
+        table: &'static str,
+        column: &'static str,
+        scope: &'static str,
+        record: &'static str,
+    ) -> Self {
+        let field = None;
+        let holds = Holds::Text {
+            field,
+            scope,
+            record,
+        };
+        self.sealed.push(Sealed {
+            table,
+            column,
+            holds,
+        });
+        self
+    }
+    /// The same for one field of a JSON column. Rows without the field are fine.
+    pub fn sealed_field(
+        mut self,
+        (table, column, field): (&'static str, &'static str, &'static str),
+        scope: &'static str,
+        record: &'static str,
+    ) -> Self {
+        let field = Some(field);
+        let holds = Holds::Text {
+            field,
+            scope,
+            record,
+        };
+        self.sealed.push(Sealed {
+            table,
+            column,
+            holds,
+        });
+        self
+    }
+    /// This column holds fingerprints that are compared later. Rows must end by
+    /// themselves, because they keep an older key in use for as long.
+    pub fn marked(mut self, table: &'static str, column: &'static str) -> Self {
+        let holds = Holds::Mark;
+        self.sealed.push(Sealed {
+            table,
+            column,
+            holds,
+        });
+        self
+    }
+    /// This column holds fingerprints that nothing depends on once the key is another.
+    pub fn marked_for_now(mut self, table: &'static str, column: &'static str) -> Self {
+        let holds = Holds::Passing;
+        self.sealed.push(Sealed {
+            table,
+            column,
+            holds,
+        });
         self
     }
     pub fn command<C: Handle>(mut self) -> Self {
@@ -337,6 +426,11 @@ impl Module {
         self.call_watches.push(WatchEntry::new::<W>());
         self
     }
+    /// Follows meetings, and keeps their copies in people's calendars.
+    pub fn watch_meetings<W: MeetingWatch>(mut self) -> Self {
+        self.meeting_watches.push(meetings::WatchEntry::new::<W>());
+        self
+    }
     /// Plain HTTP, for what can't be a command: sign-in, uploads, callbacks.
     /// Each route checks access itself.
     pub fn routes(mut self, routes: Router<State>) -> Self {
@@ -357,6 +451,8 @@ pub(crate) struct Registry {
     pub message_hooks: Vec<HookEntry>,
     pub capabilities: Vec<String>,
     pub call_watches: Vec<WatchEntry>,
+    pub meeting_watches: Vec<meetings::WatchEntry>,
+    pub sealed: Vec<Sealed>,
 }
 
 fn index<T>(
@@ -410,6 +506,14 @@ impl Registry {
             call_watches: modules
                 .iter_mut()
                 .flat_map(|m| m.call_watches.drain(..))
+                .collect(),
+            meeting_watches: modules
+                .iter_mut()
+                .flat_map(|m| m.meeting_watches.drain(..))
+                .collect(),
+            sealed: modules
+                .iter_mut()
+                .flat_map(|m| m.sealed.drain(..))
                 .collect(),
         }
     }

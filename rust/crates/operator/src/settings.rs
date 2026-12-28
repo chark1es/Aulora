@@ -13,6 +13,7 @@ pub enum To {
     Owner,
     LiveKit,
     Turn,
+    Transcriber,
     Postgres,
     Storage,
     /// Compose itself, or `auloractl`.
@@ -66,28 +67,32 @@ const fn secret(
 const SERVER: &[To] = &[To::Server];
 const KEYS: &[To] = &[To::Server, To::Owner];
 const FILES: &[To] = &[To::Server, To::Owner, To::Backup];
+const EVERYWHERE: &[To] = &[To::Server, To::Owner, To::Backup, To::Proxy];
 const SAVES: &[To] = &[To::Backup, To::Owner];
 const NIGHTS: &[To] = &[To::Server, To::Backup, To::Owner];
-/// The import from 1.x compares how people signed in there and will here.
+/// The import from 1.x compares how people signed in there and will here, the key
+/// that browsers know, and whether summaries can still be written.
 const PEOPLE: &[To] = &[To::Server, To::Owner];
 const HOST: &[To] = &[To::Host];
 
-const WORKSPACE: &str = "Workspace and first owner";
-const NETWORK: &str = "Addresses and TLS";
-const MAIL: &str = "Mail";
-const SIGN_IN: &str = "Sign-in";
+pub(crate) const WORKSPACE: &str = "Workspace and first owner";
+pub(crate) const NETWORK: &str = "Addresses and TLS";
+pub(crate) const MAIL: &str = "Mail";
+pub(crate) const SIGN_IN: &str = "Sign-in";
 const CHAT: &str = "Chat";
-const MOVE: &str = "Moving from 1.x";
-const ENCRYPTION: &str = "Encryption keys";
+pub(crate) const MOVE: &str = "Moving from 1.x";
+pub(crate) const ENCRYPTION: &str = "Encryption keys";
 const DATABASE: &str = "Database";
-const OBJECTS: &str = "File storage";
-const CALLS: &str = "Calls";
-const PUSH: &str = "Push notifications";
-const CONNECTED: &str = "Connected accounts";
+pub(crate) const OBJECTS: &str = "File storage";
+pub(crate) const CALLS: &str = "Calls";
+const MEETINGS: &str = "Meetings";
+pub(crate) const PUSH: &str = "Push notifications";
+pub(crate) const CONNECTED: &str = "Connected accounts";
 const BOTS: &str = "Bots";
 const BACKUPS: &str = "Backups";
 const UPDATES: &str = "Versions and updates";
-const LICENSE: &str = "Commercial license";
+const LIMITS: &str = "Memory and processor";
+pub(crate) const LICENSE: &str = "Commercial license";
 
 /// What the installer makes up if it isn't set.
 const MADE: &str = "generated";
@@ -97,7 +102,7 @@ pub const SETTINGS: &[Setting] = &[
         WORKSPACE,
         "AULORA_SITE_URL",
         "required",
-        FILES,
+        EVERYWHERE,
         "The public address, such as `https://team.example.com`, without a path. It must be https, except for localhost.",
     ),
     set(
@@ -203,7 +208,7 @@ pub const SETTINGS: &[Setting] = &[
         "AULORA_LEGACY_HOSTS",
         "",
         &[To::Proxy],
-        "Host names that 1.x had for its API, with spaces between them. They only tell old apps to update. Keep their DNS and certificates through 2.x.",
+        "Host names that 1.x had for its API, with spaces between them, but never the one of `AULORA_SITE_URL`. They only tell old apps to update. Keep their DNS and certificates through 2.x.",
     ),
     set(
         NETWORK,
@@ -557,7 +562,7 @@ pub const SETTINGS: &[Setting] = &[
         "POSTGRES_PASSWORD",
         MADE,
         &[To::Postgres, To::Owner],
-        "The bundled Postgres's administrator. Only the setup and operator containers get it.",
+        "The bundled Postgres's administrator. Only the setup and operator containers get it. After a change run `auloractl install`, because Postgres itself reads it only once.",
     ),
     secret(
         DATABASE,
@@ -693,10 +698,24 @@ pub const SETTINGS: &[Setting] = &[
         "The program that reads documents. Only for tests and special builds.",
     ),
     set(
+        OBJECTS,
+        "PDF_PREVIEWS",
+        "true",
+        SERVER,
+        "`false` draws no pages of a PDF for the web and phones. They then offer to save the file.",
+    ),
+    set(
+        OBJECTS,
+        "PDFIUM_LIBRARY",
+        "the one in the image",
+        SERVER,
+        "PDFium, which draws pages for the web and phones. Without the file no pages are drawn.",
+    ),
+    set(
         CALLS,
         "LIVEKIT_URL",
         "the site's `/livekit`",
-        SERVER,
+        &[To::Server, To::Proxy],
         "Where apps reach LiveKit, as `wss://`.",
     ),
     set(
@@ -726,6 +745,13 @@ pub const SETTINGS: &[Setting] = &[
         "300",
         SERVER,
         "How long someone may be alone in a call before it ends for them, from 60 to 86400.",
+    ),
+    set(
+        CALLS,
+        "LIVEKIT_VIDEO_CODECS",
+        "mime: video/vp8, mime: video/vp9, mime: video/av1",
+        &[To::Server, To::LiveKit],
+        "The codecs for cameras and shares, as LiveKit's configuration names them. Every camera uses VP8, so it comes first. Not every app can show H.264, so it isn't there. `auloractl install --set LIVEKIT_VIDEO_CODECS=vp8,vp9` writes this form itself.",
     ),
     set(
         CALLS,
@@ -762,14 +788,69 @@ pub const SETTINGS: &[Setting] = &[
         &[To::Turn],
         "The relay's realm.",
     ),
+    secret(
+        MEETINGS,
+        "TRANSCRIBER_TOKEN",
+        "",
+        &[To::Server, To::Transcriber],
+        "The secret that the server shares with the transcriber. Without it there are no transcripts. `auloractl transcriber on` makes one. On Coolify, setting it is what turns the transcriber on.",
+    ),
+    set(
+        MEETINGS,
+        "TRANSCRIBER_URL",
+        "http://transcriber:8787",
+        SERVER,
+        "Where the server reaches the transcriber. Set it only for one of your own.",
+    ),
+    set(
+        MEETINGS,
+        "TRANSCRIBER_MEMORY_LIMIT",
+        "2g",
+        &[To::Transcriber],
+        "How much memory the transcriber may use. Its model takes up to 1.5 GB.",
+    ),
+    set(
+        MEETINGS,
+        "TRANSCRIBER_CPUS",
+        "2",
+        &[To::Transcriber],
+        "How many processors it may use. Docker refuses more than the machine has.",
+    ),
+    set(
+        MEETINGS,
+        "TRANSCRIBER_THREADS",
+        "chosen by itself",
+        &[To::Transcriber],
+        "How many threads work on one piece of sound.",
+    ),
+    set(
+        MEETINGS,
+        "TRANSCRIBER_MAX_STREAMS",
+        "32",
+        &[To::Transcriber],
+        "How many voices it takes at the same time.",
+    ),
+    set(
+        MEETINGS,
+        "SUMMARY_ALLOWED_HOSTS",
+        "",
+        PEOPLE,
+        "Hosts in the own network that may write summaries of meetings, as `host` or `host:port` with commas between them. Without a port only 80 and 443. A model on this machine is `host.docker.internal:11434`, for example, and has to listen for more than this machine.",
+    ),
     set(
         PUSH,
         "VAPID_PUBLIC_KEY",
-        "",
-        SERVER,
+        "generated",
+        PEOPLE,
         "By this key browsers know the server. Keep the pair from 1.x, and never change it: everyone's browser notifications would end.",
     ),
-    secret(PUSH, "VAPID_PRIVATE_KEY", "", SERVER, "Its private half."),
+    secret(
+        PUSH,
+        "VAPID_PRIVATE_KEY",
+        "generated",
+        SERVER,
+        "Its private half.",
+    ),
     set(
         PUSH,
         "VAPID_SUBJECT",
@@ -783,6 +864,13 @@ pub const SETTINGS: &[Setting] = &[
         "180",
         SERVER,
         "After how many days without use a device gets no more notifications. 0 keeps every device.",
+    ),
+    set(
+        PUSH,
+        "UNIFIEDPUSH_ALLOWED_HOSTS",
+        "",
+        SERVER,
+        "UnifiedPush servers in the own network that phones may use, as `host` or `host:port` with commas between them. Give the push relay the same value.",
     ),
     set(
         PUSH,
@@ -977,6 +1065,13 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         UPDATES,
+        "AULORA_TRANSCRIBER_IMAGE",
+        "the one of 1.x",
+        HOST,
+        "Another image for the transcriber, by digest. It has to speak the same protocol.",
+    ),
+    set(
+        UPDATES,
         "COMPOSE_PROJECT_NAME",
         "aulora",
         HOST,
@@ -987,7 +1082,7 @@ pub const SETTINGS: &[Setting] = &[
         "COMPOSE_PROFILES",
         "",
         HOST,
-        "Optional services: `calls`, `turn` and `vault`, with commas between them.",
+        "Optional services: `calls`, `turn`, `transcriber` and `vault`, with commas between them.",
     ),
     set(
         UPDATES,
@@ -1060,6 +1155,132 @@ pub const SETTINGS: &[Setting] = &[
         "A token that may change and deploy it.",
     ),
     set(
+        LIMITS,
+        "POSTGRES_MEMORY_LIMIT",
+        "1g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. Postgres. Its buffers take 128 MB, and each connection some.",
+    ),
+    set(
+        LIMITS,
+        "POSTGRES_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "MINIO_MEMORY_LIMIT",
+        "1g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The file storage.",
+    ),
+    set(
+        LIMITS,
+        "MINIO_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_SERVER_MEMORY_LIMIT",
+        "2g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The server. Reading documents gets half of its memory. Give it `4g` if people often work on files of 100 MB at the same time.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_SERVER_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_PROXY_MEMORY_LIMIT",
+        "256m",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The proxy, and the service that copies its certificate.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_PROXY_CPUS",
+        "1",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "BACKUP_MEMORY_LIMIT",
+        "512m",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The backups.",
+    ),
+    set(
+        LIMITS,
+        "BACKUP_CPUS",
+        "1",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_OPERATOR_MEMORY_LIMIT",
+        "2g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. `setup`, and single commands such as a restore or the import from 1.x.",
+    ),
+    set(
+        LIMITS,
+        "AULORA_OPERATOR_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "LIVEKIT_MEMORY_LIMIT",
+        "1g",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. LiveKit.",
+    ),
+    set(
+        LIMITS,
+        "LIVEKIT_CPUS",
+        "0",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "TURN_MEMORY_LIMIT",
+        "256m",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The call relay.",
+    ),
+    set(
+        LIMITS,
+        "TURN_CPUS",
+        "1",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
+        LIMITS,
+        "VAULT_MEMORY_LIMIT",
+        "512m",
+        HOST,
+        "Memory for this service, such as `512m` or `2g`. `0` sets no limit. The bundled Vault.",
+    ),
+    set(
+        LIMITS,
+        "VAULT_CPUS",
+        "1",
+        HOST,
+        "Processors for it, such as `1.5`. `0` lets it use what is free. Docker refuses more than the machine has.",
+    ),
+    set(
         LICENSE,
         "AULORA_LICENSE_SERVER_URL",
         "the Aulora licensing server",
@@ -1106,7 +1327,8 @@ pub fn markdown() -> String {
         "# Settings\n\n\
          <!-- Written by `aulora settings` from rust/crates/operator/src/settings.rs. -->\n\n\
          They live in the `.env` file next to `compose.yaml`. After a change run \
-         `docker compose up -d` there.\n\n\
+         `docker compose up -d` there. It starts again exactly what needs the change, and \
+         `docker compose restart` doesn't. `auloractl check` names what still runs without it.\n\n\
          🔒 marks a secret. Aulora never shows or logs one.\n",
     );
     let mut group = "";
@@ -1241,6 +1463,7 @@ mod tests {
             ("backup", To::Backup),
             ("operator", To::Owner),
             ("coturn", To::Turn),
+            ("transcriber", To::Transcriber),
             ("postgres", To::Postgres),
             ("minio", To::Storage),
         ];
@@ -1273,13 +1496,17 @@ mod tests {
     fn livekit_revokes_tokens_and_offers_no_h264() {
         for file in [COMPOSE, COOLIFY] {
             let livekit = &services(file)["livekit"];
-            let codecs: Vec<&str> = livekit
-                .lines()
-                .filter_map(|line| line.trim().strip_prefix("- mime: "))
-                .collect();
-            let first = codecs.iter().find(|codec| codec.starts_with("video/"));
-            assert_eq!(first, Some(&"video/vp8"));
-            assert!(codecs.contains(&"video/rtx"));
+            // What `auloractl` writes there, and what stays around it.
+            let default = find("LIVEKIT_VIDEO_CODECS").unwrap().default;
+            assert_eq!(crate::check::video_codecs(default).as_deref(), Ok(default));
+            let list = format!(
+                "enabled_codecs: [mime: audio/opus, mime: audio/red, \
+                 ${{LIVEKIT_VIDEO_CODECS:-{default}}}, mime: video/rtx]\n"
+            );
+            assert!(livekit.contains(&list), "{list}");
+            // The server tells the apps what LiveKit lets through.
+            let server = &services(file)["server"];
+            assert!(server.contains("LIVEKIT_VIDEO_CODECS: ${LIVEKIT_VIDEO_CODECS:-}\n"));
             assert!(!livekit.to_lowercase().contains("mime: video/h26"));
             let revocation = livekit.split("token_revocation:").nth(1).unwrap();
             let next: Vec<&str> = revocation.lines().skip(1).take(2).map(str::trim).collect();
@@ -1301,21 +1528,115 @@ mod tests {
         }
     }
 
+    /// Another program is exchanged in this service and nowhere else.
+    #[test]
+    fn the_transcriber_is_off_by_default_and_the_same_in_both_files() {
+        let block = |file: &str| -> (Vec<String>, Vec<String>) {
+            let services = services(file);
+            let lines = services["transcriber"].lines().map(str::trim);
+            let lines = lines.filter(|line| !line.is_empty() && !line.starts_with('#'));
+            let switch = |line: &str| {
+                ["profiles:", "deploy:", "replicas:"]
+                    .iter()
+                    .any(|start| line.starts_with(start))
+            };
+            lines.map(str::to_owned).partition(|line| switch(line))
+        };
+        let (bundled, coolify) = (block(COMPOSE), block(COOLIFY));
+        assert_eq!(bundled.1, coolify.1);
+        assert_eq!(bundled.0, ["profiles: [transcriber]"]);
+        // Coolify starts no profiles, so the token says it there.
+        assert_eq!(coolify.0, ["deploy:", "replicas: 0${TRANSCRIBER_TOKEN:+1}"]);
+        let text = bundled.1.join("\n");
+        for path in ["ingest", "model", "hello"] {
+            assert!(text.contains(&format!("http://server:38200/transcription/{path}")));
+        }
+        assert!(text.contains("mem_limit:") && !text.contains("ports:"));
+    }
+
+    #[test]
+    fn every_service_has_limits_with_a_setting_each() {
+        for file in [COMPOSE, COOLIFY] {
+            for (service, block) in services(file) {
+                let setting = crate::limits::setting(service).unwrap();
+                for (key, end) in [("mem_limit", "MEMORY_LIMIT"), ("cpus", "CPUS")] {
+                    let name = format!("{setting}_{end}");
+                    let default = find(&name).unwrap().default;
+                    let line = format!("    {key}: ${{{name}:-{default}}}\n");
+                    assert!(block.contains(&line), "{service} lacks {line}");
+                }
+                assert!(block.contains("    cpu_shares: "), "{service}");
+            }
+        }
+    }
+
     #[test]
     fn every_foreign_image_is_pinned() {
         for file in [COMPOSE, COOLIFY] {
             for line in file.lines() {
                 if let Some(image) = line.trim().strip_prefix("image: ") {
                     let pinned = image
+                        .trim_end_matches('}')
                         .split_once("@sha256:")
                         .is_some_and(|(_, digest)| digest.len() == 64);
-                    assert!(pinned || image.starts_with("${AULORA_"), "{image}");
+                    // Ours come from the release, and nothing starts without it.
+                    let released = image.starts_with("${AULORA_") && image.contains("_IMAGE:?");
+                    assert!(pinned || released, "{image}");
                 }
             }
         }
     }
 
-    /// The relay's image expands each argument with `eval "echo …"`.
+    /// Its image makes one argument of each with `eval "echo …"`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_value_becomes_an_option_or_a_command_of_the_relay() {
+        for file in [COMPOSE, COOLIFY] {
+            let relay = &services(file)["coturn"];
+            let list = relay.split("    command:\n").nth(1).unwrap();
+            let lines = list.lines().take_while(|line| line.starts_with("      "));
+            let given: Vec<String> = lines
+                .filter_map(|line| line.trim().strip_prefix("- "))
+                .map(|line| line.trim_matches('\'').replace("$$", "$"))
+                .collect();
+            assert!(given.len() > 25, "{given:?}");
+            for text in &given {
+                assert!(!text.contains("${"), "Compose fills in {text}");
+            }
+            for value in [
+                "--synthetic",
+                "a --no-auth",
+                "$(echo b)",
+                "`echo c`",
+                "d; echo e",
+                "\"f",
+            ] {
+                let script = r#"for i in "$@"; do printf '%s\0' "$(eval "echo $i")"; done"#;
+                let run = std::process::Command::new("bash")
+                    .args(["-c", script, "bash"])
+                    .args(&given)
+                    .env("TURN_SECRET", value)
+                    .env("TURN_REALM", value)
+                    .env("NODE_IP", value)
+                    .env("AULORA_TLS", value)
+                    .output()
+                    .unwrap();
+                assert!(run.stderr.is_empty(), "{run:?}");
+                let made = String::from_utf8(run.stdout).unwrap();
+                let made: Vec<&str> = made.trim_end_matches('\0').split('\0').collect();
+                assert_eq!(made.len(), given.len(), "{value}");
+                for name in ["static-auth-secret", "realm", "server-name"] {
+                    assert!(
+                        made.contains(&format!("--{name}={value}").as_str()),
+                        "{made:?}"
+                    );
+                }
+                let own = made.iter().filter(|text| text.contains(value)).count();
+                assert_eq!(own, 3, "{value} is somewhere else too: {made:?}");
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn the_relay_reaches_one_private_address_and_never_a_range() {
@@ -1384,12 +1705,33 @@ mod tests {
         }
     }
 
-    /// Reads the server's source, so that nobody adds a setting and forgets it.
+    /// Reads every address in the server's source and in its interface, so that no
+    /// feature waits behind the proxy for requests that go to the client's page.
     #[test]
-    fn the_server_reads_only_listed_settings() {
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../backend/src");
-        let mut folders = vec![std::path::PathBuf::from(root)];
-        let mut found = 0;
+    fn the_proxy_knows_every_address_of_the_server() {
+        let site = include_str!("../../../deploy/proxy/site.conf");
+        let legacy = include_str!("../../../deploy/proxy/legacy.conf");
+        let served = |path: &str| {
+            let places = [site, legacy].into_iter().flat_map(str::lines);
+            places
+                .filter_map(|line| line.strip_prefix("location "))
+                .any(|line| {
+                    let words: Vec<&str> = line.split(' ').collect();
+                    match words[..] {
+                        ["=", exact, ..] => exact == path,
+                        ["~", "^/call/guest(/|$)", ..] => path == "/call/guest",
+                        ["~", ..] => panic!("this test can't read {line}"),
+                        // Everything else is the client's.
+                        [prefix, ..] => prefix != "/" && path.starts_with(prefix),
+                        [] => false,
+                    }
+                })
+        };
+        let crates = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+        let mut folders = ["../backend/src", "api/src", "legacy/src"]
+            .map(|folder| std::path::Path::new(crates).join(folder))
+            .to_vec();
+        let mut found = BTreeSet::new();
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
@@ -1397,40 +1739,122 @@ mod tests {
                     folders.push(path);
                     continue;
                 }
-                if path.ends_with("tests.rs") {
-                    continue;
-                }
                 let text = std::fs::read_to_string(&path).unwrap();
-                let text = text.split("#[cfg(test)]").next().unwrap();
-                for start in [
-                    "env().get(\"",
-                    "env.get(\"",
-                    "env::var(\"",
-                    "maybe(\"",
-                    "set(\"",
-                ] {
-                    for rest in text.split(start).skip(1) {
-                        let name = rest.split('"').next().unwrap();
-                        let shouted = name.contains('_')
-                            && name
-                                .bytes()
-                                .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit());
-                        // Set in the Compose file itself.
-                        let fixed = [
-                            "AULORA_LISTEN",
-                            "AULORA_SEPARATE_ROLES",
-                            "AULORA_TRUSTED_PROXIES",
-                            "BACKUP_DIR",
-                        ];
-                        let fixed = fixed.contains(&name);
-                        if shouted && !fixed {
-                            found += 1;
-                            assert!(find(name).is_some(), "{name} in {}", path.display());
-                        }
+                // A constant, a route and an action of the files, over one line or two.
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                for (at, _) in text.match_indices("\"/") {
+                    let before = text[..at].trim_end();
+                    let starts = before.ends_with("str =")
+                        || before.ends_with(".route(")
+                        || before
+                            .rsplit_once("action!(")
+                            .is_some_and(|(_, name)| name.len() < 20 && name.ends_with(','));
+                    let address = text[at + 1..].split('"').next().unwrap();
+                    let file = address.contains('.') && !address.starts_with("/.well-known");
+                    if starts && !file {
+                        found.insert(address.to_owned());
                     }
                 }
             }
         }
-        assert!(found > 30, "the search found only {found} settings");
+        let missing: Vec<_> = found.iter().filter(|path| !served(path)).collect();
+        assert!(
+            missing.is_empty(),
+            "site.conf sends these to the client: {missing:?}"
+        );
+        assert!(found.len() > 90, "only {} addresses", found.len());
+        for one in ["/oauth/github", "/call/guest", "/api/webhooks/{id}/{token}"] {
+            assert!(found.contains(one), "{one}");
+        }
+    }
+
+    /// Reads the server's source, so that nobody adds a setting and forgets it.
+    /// Any text that looks like a variable's name counts, however it is read.
+    #[test]
+    fn the_server_reads_only_listed_settings() {
+        // Set in the Compose file itself.
+        const FIXED: [&str; 4] = [
+            "AULORA_LISTEN",
+            "AULORA_SEPARATE_ROLES",
+            "AULORA_TRUSTED_PROXIES",
+            "BACKUP_DIR",
+        ];
+        // The ends of names such as `GITHUB_CLIENT_ID`.
+        const ENDS: [&str; 7] = [
+            "CLIENT_ID",
+            "CLIENT_SECRET",
+            "DISCOVERY_URL",
+            "DISPLAY_NAME",
+            "GROUP_CLAIM",
+            "TENANT_ID",
+            "TRUST_EMAIL",
+        ];
+        // Of the build, its rehearsal and its tests.
+        const BUILD: [&str; 5] = [
+            // Works only for an address on this machine.
+            "AULORA_DRIVE_ENDPOINT",
+            // Only 1.x had it. The import says that it stays behind.
+            "AULORA_ICE_SERVERS",
+            "AULORA_REHEARSE_UNWELL",
+            "AULORA_VERSION",
+            "CARGO_PKG_VERSION",
+        ];
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../backend/src");
+        let mut folders = vec![std::path::PathBuf::from(root)];
+        let mut found = BTreeSet::new();
+        let mut wrong = BTreeSet::new();
+        while let Some(folder) = folders.pop() {
+            // These also run in the containers of `setup`, `backup` and the import.
+            let operations = folder.ends_with("operations") || folder.ends_with("import");
+            // Full of words of Google's that look like names. So nothing there may read a setting.
+            let google = folder.ends_with("files/live");
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    if !path.ends_with("tests") {
+                        folders.push(path);
+                    }
+                    continue;
+                }
+                if path.ends_with("tests.rs") || path.ends_with("main.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let text = text.replace("\r\n", "\n");
+                let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
+                if google {
+                    if text.to_lowercase().contains("env") {
+                        wrong.insert(format!("{} reads a setting", path.display()));
+                    }
+                    continue;
+                }
+                for name in text.split('"') {
+                    // One that ends in `_` is only the beginning of a name.
+                    let shouted = name.contains('_')
+                        && !name.ends_with('_')
+                        && name.starts_with(|c: char| c.is_ascii_uppercase())
+                        && name
+                            .bytes()
+                            .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit());
+                    let known = FIXED.contains(&name) || ENDS.contains(&name);
+                    if !shouted || known || BUILD.contains(&name) {
+                        continue;
+                    }
+                    found.insert(name.to_owned());
+                    match find(name) {
+                        None => {
+                            wrong.insert(format!("{name} isn't in the list: {}", path.display()));
+                        }
+                        Some(setting) if !operations && !setting.to.contains(&To::Server) => {
+                            wrong.insert(format!("{name} doesn't reach the server"));
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!(found.len() > 60, "only {} settings", found.len());
+        assert!(found.contains("S3_ENDPOINT_URL"));
     }
 }

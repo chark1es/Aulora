@@ -7,6 +7,7 @@
 mod backups;
 mod checkup;
 mod counts;
+mod import;
 mod jobs;
 mod overview;
 mod settings;
@@ -20,12 +21,19 @@ use crate::{Ctx, Error, Module, Result, Stream, View, access};
 use aulora_api::administration::{
     CheckNow, GetDeadJobs, GetEnvironment, GetOverview, RetryJobs, STREAM, SetStorage, path,
 };
+use aulora_crypto::scope;
 use axum::{Router, routing::post};
 use serde_json::{Value, json};
 
 /// Tells owners who are looking that something is different now.
 pub(crate) fn changed(ctx: &mut Ctx, what: &'static str) {
     ctx.emit(STREAM, what, json!({}));
+}
+
+/// Counts everything again, after a restore. What the backup had counted is old.
+pub(crate) async fn recount(pool: &sqlx::PgPool, now: i64) -> Result<()> {
+    let mut db = pool.acquire().await?;
+    counts::measure(&mut db, now).await
 }
 
 /// For owners only. It says that something changed, and queries say what.
@@ -47,17 +55,24 @@ impl Stream for Feed {
 }
 
 pub fn module() -> Module {
-    Module::new()
+    let module = Module::new()
         .migration(
             1500,
             "administration",
             include_str!("../../migrations/1500_administration.sql"),
         )
         .migration(
+            1501,
+            "old database",
+            include_str!("../../migrations/1501_old_database.sql"),
+        )
+        .migration(
             1502,
             "storage reservations",
             include_str!("../../migrations/1502_storage_reservations.sql"),
         )
+        .sealed("instance_overrides", "sealed", scope::ENV_OVERRIDE, "key")
+        .sealed("checkup", "mail_sealed", checkup::MAIL, "''")
         .kept("storage_limits")
         .kept("checkup")
         .stream::<Feed>()
@@ -69,5 +84,6 @@ pub fn module() -> Module {
         .command::<SetStorage>()
         .job::<checkup::Checkup>()
         .job::<checkup::Now>()
-        .routes(Router::new().route(path::SETTINGS, post(settings::change)))
+        .routes(Router::new().route(path::SETTINGS, post(settings::change)));
+    import::importers(module)
 }

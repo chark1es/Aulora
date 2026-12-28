@@ -44,6 +44,34 @@ for two minutes. Only the client that knows the verifier can collect it with `/v
 Nothing is created or linked before that. The callback addresses are those of 1.x, so operators
 don't have to register new ones.
 
+## Sessions
+
+A session ends 30 days after its last use. A native client keeps its token, and a browser gets a cookie
+that its scripts can't read.
+
+**How long the cookie lives.** 400 days, the most that browsers accept, counted from each sign-in. This
+says nothing about the session: only the server knows when that ends. No answer renews the cookie, so
+somebody who uses Aulora daily has to sign in again after 400 days. A renewal could meet the cookie of
+the next person, as the following part explains.
+
+**Answers and the cookie.** An answer can arrive after somebody else has signed in in the same browser.
+So no answer deletes the cookie, and only a new session sets it. The cookie of an ended session is
+treated like an unknown one and like none at all. The next sign-in replaces it.
+
+If a sign-in also ends older sessions, its cookie goes out at once and the body follows three seconds
+later. A proxy that holds back the headers brings the old delay back. nginx is told not to. Two
+sign-ins in one browser at the same moment can still arrive in the other order, and the later answer
+wins. The server can't prevent that with one cookie.
+
+**When the answer comes.** Whatever ends the access of somebody or something else answers after three
+seconds, and then nothing more reaches the ended sessions: another device, all others, a new password,
+a removed account. Signing oneself out answers right after the commit. That promises less:
+
+- No request that starts after the answer works with this session.
+- Its open sockets, also in other tabs and at other servers, can still get what was allowed before,
+  for less than two seconds. After that nothing more comes, and they close.
+- The answer to a command that the socket had sent before can come later than that.
+
 ## Second factors
 
 Authenticator codes (SHA-1, six digits, 30 seconds, one step of drift) and ten backup codes. A step
@@ -65,6 +93,10 @@ A password reset makes no grant and signs nobody in.
 `aulora setup-token` prints a token that works for a day, and `--rotate` replaces it. `SETUP_TOKEN`
 sets a fixed one of at least 16 characters. `OWNER_EMAIL` and `OWNER_PASSWORD` claim the server
 without anyone at a screen. Nobody else can join until an owner's test mail was accepted by a relay.
+
+A rejected claim is in the audit log as `setup.claim.rejected`, with the reason and the network address,
+and never with what was tried. An hour gets 20 entries, and the newest one counts the others as `more`.
+Tries on a server that has an owner aren't logged, as in 1.x.
 
 ## Mail
 

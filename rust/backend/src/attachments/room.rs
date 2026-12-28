@@ -1,7 +1,7 @@
 //! The quota that an owner sets, for uploads and for versions of files together. The
 //! views `storage_used` and `storage_deleted` say what counts.
 use super::sweep::GRACE_MS;
-use crate::{Result, administration};
+use crate::{Result, administration, operations};
 use sqlx::PgConnection;
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
@@ -36,6 +36,11 @@ pub(crate) async fn stored(db: &mut PgConnection) -> Result<Stored> {
     })
 }
 
+/// For everybody, so without the operator's commands.
+const STAYS: &str = "There is no room for new files right now. Deleted files still take more space \
+                     than the limit that an owner set, and they stay until the server's operator \
+                     finishes a restore. An owner can raise the limit.";
+
 /// When the first deleted bytes leave the bucket.
 fn free_in(since: i64, now: i64) -> String {
     let left = (since + GRACE_MS - now).max(0).unsigned_abs();
@@ -62,33 +67,44 @@ pub(crate) async fn refusal(db: &mut PgConnection, bytes: i64, now: i64) -> Resu
     if stored.used.saturating_add(bytes) > quota {
         return Ok(Some(FULL.into()));
     }
-    Ok((stored.deleted > quota).then(|| {
-        format!(
-            "There is no room for new files right now. Deleted files still take more space than \
-             the limit that an owner set. They are removed for good after {} days, and the first \
-             of that space becomes free {}.",
-            GRACE_MS / (24 * HOUR_MS),
-            free_in(stored.since, now)
-        )
-    }))
+    if stored.deleted <= quota {
+        return Ok(None);
+    }
+    if operations::objects_stay(db).await? {
+        return Ok(Some(STAYS.into()));
+    }
+    Ok(Some(format!(
+        "There is no room for new files right now. Deleted files still take more space than \
+         the limit that an owner set. They are removed for good after {} days, and the first \
+         of that space becomes free {}.",
+        GRACE_MS / (24 * HOUR_MS),
+        free_in(stored.since, now)
+    )))
 }
 
-/// What an operator should know about deleted files, if anything.
-pub(crate) fn warning(stored: &Stored, quota: i64, now: i64) -> Option<String> {
+/// What an operator should know about deleted files, if anything. `stay` is what
+/// [`operations::objects_stay`] says.
+pub(crate) fn warning(stored: &Stored, quota: i64, now: i64, stay: bool) -> Option<String> {
     let gigabytes = |bytes: i64| format!("{:.1} GiB", bytes as f64 / (1_i64 << 30) as f64);
-    let first = free_in(stored.since, now);
+    let first = if stay {
+        "None of it goes before `auloractl go-live` and `auloractl restore --forget`".to_owned()
+    } else {
+        format!(
+            "The first of it becomes free {}",
+            free_in(stored.since, now)
+        )
+    };
     if quota > 0 && stored.deleted > quota {
         return Some(format!(
-            "deleted files still take {}, more than the storage limit, so nobody can upload. The \
-             first of it becomes free {first}",
+            "deleted files still take {}, more than the storage limit, so nobody can upload. \
+             {first}",
             gigabytes(stored.deleted)
         ));
     }
     let much = stored.deleted > stored.used && stored.deleted > WORTH_SAYING;
     (quota == 0 && much).then(|| {
         format!(
-            "deleted files still take {}, more than the {} in use. The first of it becomes free \
-             {first}. An owner can set a storage limit, which bounds both",
+            "deleted files still take {}, more than the {} in use. {first}. An owner can set a storage limit, which bounds both",
             gigabytes(stored.deleted),
             gigabytes(stored.used)
         )
@@ -110,7 +126,7 @@ mod tests {
                 deleted,
                 since,
             };
-            warning(&stored, quota, now)
+            warning(&stored, quota, now, false)
         };
         let said = of(GIB, 3 * GIB, 0).unwrap();
         assert!(
@@ -118,6 +134,16 @@ mod tests {
             "{said}"
         );
         assert!(said.contains("in about 5 days"), "{said}");
+        let stored = Stored {
+            used: 0,
+            deleted: 3 * GIB,
+            since: 0,
+        };
+        let said = warning(&stored, 2 * GIB, now, true).unwrap();
+        assert!(
+            said.contains("--forget") && !said.contains("hours"),
+            "{said}"
+        );
         // Little, or less than what is in use.
         assert_eq!(of(0, GIB, 0), None);
         assert_eq!(of(4 * GIB, 3 * GIB, 0), None);

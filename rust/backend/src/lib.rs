@@ -31,12 +31,14 @@ mod legacy;
 mod licensing;
 pub mod limit;
 mod mail;
+mod meetings;
 mod module;
 mod notes;
 mod notifications;
 pub mod operations;
 mod outbound;
 mod people;
+mod reseal;
 mod roles;
 mod session;
 mod socket;
@@ -55,14 +57,21 @@ pub use chat::{Happening, MessageHook, Posted};
 pub use command::{Ctx, check, execute};
 pub use env::Env;
 pub use error::{Error, Result};
-pub use files::{WORKER, WorkerHealth, document_worker, examine_workers};
+pub use files::{
+    PAGE_WORKER, WORKER, WorkerHealth, document_worker, examine_pages, examine_workers, page_worker,
+};
 pub use http::COOKIE;
 pub use identity::{issue_setup_token, recover_factor, seed_owner};
 pub use jobs::{Run, run_next, spawn_workers};
+pub use meetings::{
+    MeetingCopy, MeetingInfo, MeetingMoment, MeetingWatch, TranscriberHealth, transcriber_health,
+};
 pub use module::{Answer, Cleanup, Event, Handle, Job, Module, Stream};
 pub use outbound::{
     Delivering, Exchanging, HttpClient, Outbound, Reply, Request, Sending, Undelivered, Unreachable,
 };
+#[doc(hidden)]
+pub use reseal::unnamed_seals;
 pub use session::{Caller, new_id, stored_id, token_hash};
 pub use view::{View, query};
 pub use waiting::start_serving;
@@ -77,10 +86,10 @@ use sqlx::{
 };
 use std::{
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicI64, Ordering},
     },
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// How long a revoking command waits before it answers. It is a second longer
@@ -105,8 +114,10 @@ pub fn modules() -> Vec<Module> {
         identity::module(),
         import::module(),
         mail::module(),
+        meetings::module(),
         notifications::module(),
         people::module(),
+        reseal::module(),
         board::module(),
         notes::module(),
         connections::module(),
@@ -126,6 +137,17 @@ pub fn modules() -> Vec<Module> {
 fn rehearsal() -> Option<Module> {
     const SQL: &str = "CREATE TABLE rehearsal (id text PRIMARY KEY)";
     cfg!(feature = "rehearsal").then(|| Module::new().migration(90_000, "rehearsal", SQL))
+}
+
+/// Also only there, in an image that CI calls unwell: it is ready for five
+/// seconds, and then never again.
+pub(crate) fn unwell() -> bool {
+    static SINCE: OnceLock<Option<Instant>> = OnceLock::new();
+    let since = || std::env::var_os("AULORA_REHEARSE_UNWELL").map(|_| Instant::now());
+    cfg!(feature = "rehearsal")
+        && SINCE
+            .get_or_init(since)
+            .is_some_and(|since| since.elapsed() > Duration::from_secs(5))
 }
 
 #[derive(Clone, Debug)]
@@ -417,7 +439,7 @@ async fn build(
     let for_keys = (!settings.without_keys).then(|| settings.clone());
     if let Some(reason) = &held {
         eprintln!("nothing is sent to the outside: {reason}");
-        settings.outbound = Outbound::held();
+        settings.outbound = settings.outbound.held();
     }
     let registry = Registry::new(&mut modules, &settings.env);
     let hub = Hub::start(&pool)
@@ -445,6 +467,8 @@ async fn build(
         None => router,
     };
     if let Some(settings) = for_keys {
+        let server = Arc::downgrade(&state.0);
+        tokio::spawn(keys::follow(server, settings.clone()));
         tokio::spawn(keys::open_missing(state.clone(), settings));
     }
     Ok((router, state))
@@ -461,8 +485,11 @@ pub async fn start(
     let modules = prepare(&pool, &settings, features).await?;
     import::may_start(&pool, &settings).await?;
     let (router, state) = build(pool, settings, modules).await?;
-    jobs::schedule(&state)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    // A version on trial does this once it is accepted.
+    if installation::trial_since(state.pool()).await?.is_none() {
+        jobs::schedule(&state)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    }
     Ok((router, state))
 }

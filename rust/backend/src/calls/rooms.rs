@@ -10,10 +10,7 @@ use super::{
     store::{self, Leaving, Row},
 };
 use crate::{Ctx, Error, Job, Result, Run, State, stored_id};
-use aulora_api::{
-    Id,
-    calls::{EndedBecause, identity, parse_identity},
-};
+use aulora_api::{Id, calls::EndedBecause};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, time::Duration};
 
@@ -179,11 +176,9 @@ async fn check(state: &State, room: &str) -> Result<()> {
     };
     let seats = store::seats(ctx.db(), &[&call]).await?;
     for someone in &present {
-        let seat = parse_identity(&someone.identity).and_then(|(user, generation)| {
-            seats
-                .iter()
-                .find(|seat| seat.user == user && seat.generation == generation)
-        });
+        let seat = seats
+            .iter()
+            .find(|seat| seat.identity() == someone.identity);
         match seat {
             Some(seat)
                 if someone.has(seat.rights) && seat.renew_at.is_none_or(|renew| renew > at) => {}
@@ -193,7 +188,7 @@ async fn check(state: &State, room: &str) -> Result<()> {
     }
     let mut changed = false;
     for seat in &seats {
-        let name = identity(&seat.user, seat.generation);
+        let name = seat.identity();
         let here = present.iter().any(|someone| someone.identity == name);
         let missing_since = match seat.missing_since {
             _ if here => None,
@@ -234,7 +229,7 @@ async fn check(state: &State, room: &str) -> Result<()> {
     }
     ctx.commit().await?;
     for seat in found.wrong {
-        let name = identity(&seat.user, seat.generation);
+        let name = seat.identity();
         livekit
             .permit(room, &name, seat.rights, state.now())
             .await?;

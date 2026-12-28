@@ -30,6 +30,7 @@ pub(crate) use visit::{
 
 use crate::{Address, Error, Job, Module, Result, Run, State, administration, limit};
 use aulora_api::identity::path;
+use aulora_crypto::scope;
 use axum::{
     Router,
     extract::FromRequestParts,
@@ -187,6 +188,15 @@ pub fn module() -> Module {
             "accounts",
             include_str!("../../migrations/0111_accounts.sql"),
         )
+        .migration(
+            112,
+            "one name of the workspace",
+            include_str!("../../migrations/0112_workspace_name.sql"),
+        )
+        .sealed("factors", "totp_secret", "factor.totp", "account")
+        .sealed("factors", "backup_codes", "factor.backup", "account")
+        .sealed("setting_overrides", "sealed", scope::ENV_OVERRIDE, "key")
+        .marked("email_proofs", "code_hash")
         .append_only("factor_removals")
         .append_only("factor_verifications")
         .query::<aulora_api::identity::GetMe>()
