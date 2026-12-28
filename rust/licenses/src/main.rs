@@ -104,6 +104,35 @@ fn verify_assets(root: &Path, inventory: &Value) -> usize {
     files.len()
 }
 
+/// Every component needs an entry here, in `PLANNED` or in the Python
+/// requirements, so that no record can disappear unnoticed.
+const REVIEWED: &[&str] = &[
+    "DM Sans",
+    "ring native crypto",
+    "PostgreSQL",
+    "libfaketime",
+    "Convex backend",
+    "Convex CLI",
+    "Convex Better Auth component",
+    "Better Auth",
+    "jose",
+    "Space Grotesk",
+    "Ember Loam",
+    "GPUI input example",
+    "FreeType",
+    "libFuzzer",
+    "alloca shim",
+    "Wayland logging shim",
+    "Visual Studio discovery",
+    "rav1e SIMD",
+    "av-scenechange SIMD",
+    "Windows import libraries",
+    "winapi GNU import libraries",
+    "SQLite",
+];
+const PLANNED: &[&str] = &["PDFium", "LibreOffice", "LiveKit"];
+const REQUIREMENTS: &str = include_str!("../../m0b/requirements.txt");
+
 fn verify_components(inventory: &Value) -> usize {
     let mut components = BTreeMap::new();
     for c in inventory["component"].as_array().unwrap() {
@@ -121,12 +150,12 @@ fn verify_components(inventory: &Value) -> usize {
         let _ = text(c, "license");
     }
     require_reviewed(&components);
-    for requirement in include_str!("../../m0b/requirements.txt").lines() {
+    for requirement in REQUIREMENTS.lines() {
         let (name, version) = requirement.split_once("==").unwrap();
         assert_eq!(text(components[name], "review"), "reviewed");
         assert_eq!(text(components[name], "version"), version);
     }
-    for name in ["PDFium", "LibreOffice", "LiveKit"] {
+    for name in PLANNED {
         let record = components
             .get(name)
             .unwrap_or_else(|| panic!("missing {name}"));
@@ -137,29 +166,7 @@ fn verify_components(inventory: &Value) -> usize {
 }
 
 fn require_reviewed(components: &BTreeMap<&str, &Value>) {
-    for name in [
-        "DM Sans",
-        "ring native crypto",
-        "PostgreSQL",
-        "libfaketime",
-        "Convex backend",
-        "Convex CLI",
-        "Convex Better Auth component",
-        "Better Auth",
-        "jose",
-        "Space Grotesk",
-        "Ember Loam",
-        "GPUI input example",
-        "FreeType",
-        "libFuzzer",
-        "alloca shim",
-        "Wayland logging shim",
-        "Visual Studio discovery",
-        "rav1e SIMD",
-        "av-scenechange SIMD",
-        "Windows import libraries",
-        "winapi GNU import libraries",
-    ] {
+    for name in REVIEWED {
         assert_eq!(text(components[name], "review"), "reviewed");
     }
 }
@@ -202,8 +209,9 @@ mod tests {
     #[test]
     fn required_components() {
         let mut inventory: Value = toml::from_str(include_str!("../inventory.toml")).unwrap();
-        assert_eq!(verify_components(&inventory), 34);
-        for i in 0..34 {
+        let count = REVIEWED.len() + PLANNED.len() + REQUIREMENTS.lines().count();
+        assert_eq!(verify_components(&inventory), count);
+        for i in 0..count {
             let record = inventory["component"].as_array_mut().unwrap().remove(i);
             assert!(std::panic::catch_unwind(|| verify_components(&inventory)).is_err());
             inventory["component"]
