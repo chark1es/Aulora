@@ -66,10 +66,10 @@ async fn the_serving_role_can_not_get_around_the_guard() {
     };
     let serving = &database.serving;
     let settings = database.settings(true);
-    start(serving.clone(), settings, modules()).await.unwrap();
+    drop(start(serving.clone(), settings, modules()).await.unwrap());
     // Everyday work is allowed, and a second start changes nothing.
     let settings = database.settings(true);
-    start(serving.clone(), settings, modules()).await.unwrap();
+    drop(start(serving.clone(), settings, modules()).await.unwrap());
     for sql in [
         "INSERT INTO users (id, created_at) VALUES ('mira', 1)",
         "INSERT INTO factors (account, state, totp_secret, backup_codes, created_at)

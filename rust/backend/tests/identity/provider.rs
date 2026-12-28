@@ -140,19 +140,19 @@ async fn a_stolen_handoff_is_worth_nothing() {
         return;
     };
     let back = world.browse("oidc", &idp, mira()).await;
-    let code = &result(&back)["code"];
+    let code = result(&back)["code"].clone();
     // Whoever caught the address has no verifier, and can't use it up either.
     for guess in ["", "guess", &challenge()] {
-        world.exchange(code, guess).await.refused("invalid");
+        world.exchange(&code, guess).await.refused("invalid");
     }
     let (one, two) = tokio::join!(
-        world.exchange(code, VERIFIER),
-        world.exchange(code, VERIFIER)
+        world.exchange(&code, VERIFIER),
+        world.exchange(&code, VERIFIER)
     );
     let mut statuses = [one.status, two.status];
     statuses.sort_unstable();
     assert_eq!(statuses, [200, 400]);
-    world.exchange(code, VERIFIER).await.refused("invalid");
+    world.exchange(&code, VERIFIER).await.refused("invalid");
 
     let back = world.browse("oidc", &idp, mira()).await;
     world.server.advance(120_000);

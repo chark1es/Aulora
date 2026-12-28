@@ -96,7 +96,10 @@ pub(super) async fn register(
         mail::configured(&state, &mut db).await?;
     }
     limited(&state, &format!("register:{}", address.as_str()), 10, 2).await?;
-    proof::limit_mail(&mut state.pool().acquire().await?, now, &email).await?;
+    {
+        let mut db = state.pool().acquire().await?;
+        proof::limit_mail(&mut db, now, &email).await?;
+    }
     let hash = passwords::hash(wire.password).await?;
     let mut ctx = Ctx::begin(&state, None).await?;
     let purpose = Purpose::Register {

@@ -72,7 +72,10 @@ pub(super) async fn forgot(
         mail::configured(&state, &mut db).await?;
     }
     limited(&state, &format!("reset:{}", address.as_str()), 10, 2).await?;
-    limit_mail(&mut state.pool().acquire().await?, state.now(), &email).await?;
+    {
+        let mut db = state.pool().acquire().await?;
+        limit_mail(&mut db, state.now(), &email).await?;
+    }
     let mut ctx = Ctx::begin(&state, None).await?;
     let now = ctx.now;
     ctx.enqueue(&Forgotten { email }, None, now).await?;

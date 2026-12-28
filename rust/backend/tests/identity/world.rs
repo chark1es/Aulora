@@ -286,7 +286,7 @@ fn base32(text: &str) -> Vec<u8> {
             b'2'..=b'7' => b - b'2' + 26,
             _ => panic!("not Base32"),
         };
-        bits = bits << 5 | u32::from(value);
+        bits = (bits << 5) | u32::from(value);
         held += 5;
         if held >= 8 {
             held -= 8;
