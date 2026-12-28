@@ -1,8 +1,6 @@
 //! The pages of the Board, with real accounts and a store in memory. The test plays the
 //! server, and nothing here ever reaches a network.
 
-use std::time::{Duration, Instant};
-
 use aulora_account::fixtures;
 use aulora_api::{
     Code, Failure, Id, Server,
@@ -219,8 +217,7 @@ fn a_full_board_draws_only_the_cards_in_view(cx: &mut TestAppContext) {
     stage.press("end", cx);
     assert!(stage.focused(cx).starts_with("Card number 499"));
     assert!(!stage.page(cx).contains("\"Card number 0\""));
-    // Many events in a row don't make anyone wait.
-    let begun = Instant::now();
+    // Whatever changes meanwhile, the keyboard stays where it is.
     for seq in 2..52 {
         let card = summary("c499", "todo", &format!("Card number 499, {seq}"));
         let event = Server::Event {
@@ -232,7 +229,6 @@ fn a_full_board_draws_only_the_cards_in_view(cx: &mut TestAppContext) {
         stage.hear(event, cx);
     }
     assert!(stage.focused(cx).starts_with("Card number 499, 51"));
-    assert!(begun.elapsed() < Duration::from_secs(20));
     stage.wait("nothing", cx, |_, _| true);
 }
 

@@ -24,7 +24,7 @@ use crate::{
 
 /// To choose from for a label, with their names. All can be told apart, also by most who see
 /// fewer colors.
-const COLORS: [(&str, &str); 8] = [
+static COLORS: [(&str, &str); 8] = [
     ("Orange", "#c2410c"),
     ("Blue", "#1d4ed8"),
     ("Green", "#15803d"),

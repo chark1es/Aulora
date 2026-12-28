@@ -9,7 +9,7 @@ use aulora_api::{
 };
 use aulora_client_board::{Filter, Live, tracked_ms};
 
-use crate::{Act, BoardSpot, Form, Fresh, Setting, forms::Forms};
+use crate::{BoardSpot, Form, Fresh, Setting, forms::Forms};
 
 /// A card that isn't on the server yet. Show it at the end of its column.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,7 +53,7 @@ pub(crate) enum Sent {
     #[default]
     Nothing,
     /// An answer is still to come.
-    Away(Box<Act>),
+    Away,
     /// Somebody else was faster. It goes on with the next revision, and until then this is
     /// what the server said about it. It isn't about that if nothing comes by this time.
     Beaten {

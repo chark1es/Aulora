@@ -1359,11 +1359,11 @@ impl Rig {
     }
 
     fn put(&mut self) -> u64 {
-        let puts = self.wants.iter().filter_map(|want| match want {
+        let mut puts = self.wants.iter().filter_map(|want| match want {
             Want::Put { put, .. } => Some(*put),
             _ => None,
         });
-        puts.last().unwrap()
+        puts.next_back().unwrap()
     }
 
     fn going(&self) -> Going {

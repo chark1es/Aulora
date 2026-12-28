@@ -789,7 +789,7 @@ impl Boards {
                 return;
             };
             match &open.sent {
-                Sent::Away(_) => return,
+                Sent::Away => return,
                 // What it waits for hasn't come yet.
                 Sent::Beaten { revision, .. } if live.board().revision <= *revision => return,
                 _ => {}
@@ -798,8 +798,7 @@ impl Boards {
             open.sent = Sent::Nothing;
             match next {
                 settings::Next::Send(act) => {
-                    let act = Box::new(act);
-                    open.sent = Sent::Away(act.clone());
+                    open.sent = Sent::Away;
                     self.send(Doing::Setting(board.clone()), act);
                     return;
                 }

@@ -79,7 +79,8 @@ pub struct Model {
     /// Nothing without the account.
     carrier: Option<Carrier>,
     cabinet: Arc<Mutex<Cabinet>>,
-    wake: Option<Task<()>>,
+    /// Until something has to be done again.
+    _wake: Option<Task<()>>,
     disk: Arc<dyn Disk>,
     /// Files on their way to this computer, or there.
     saving: BTreeMap<Id, Saving>,
@@ -105,7 +106,7 @@ impl Model {
             access,
             carrier: None,
             cabinet: Arc::default(),
-            wake: None,
+            _wake: None,
             disk,
             saving: BTreeMap::new(),
             rescued: vec![],
@@ -182,7 +183,7 @@ impl Model {
     ) {
         if self.access.workspace(cx).is_none() {
             // Nobody is signed in there any more, so nothing of it may stay.
-            (self.carrier, self.wake) = (None, None);
+            (self.carrier, self._wake) = (None, None);
             self.rescued.clear();
             self.saving.clear();
             return cx.notify();
@@ -214,7 +215,7 @@ impl Model {
             }
             cx.emit(Said(say));
         }
-        self.wake = step.wake.map(|after| {
+        self._wake = step.wake.map(|after| {
             cx.spawn(async move |this, cx| {
                 let after = Duration::from_millis(after);
                 cx.background_executor().timer(after).await;
@@ -323,7 +324,7 @@ async fn saved(
 ) -> Result<(), &'static str> {
     let begun = cx.background_spawn(async move { disk.save(target) });
     let mut save = begun.await.map_err(|_| NOT_SAVED)?;
-    let mut address = None;
+    let mut address: Option<String> = None;
     let (mut from, mut tries) = (0, 0);
     while from < all {
         let to = (from + PART).min(all);

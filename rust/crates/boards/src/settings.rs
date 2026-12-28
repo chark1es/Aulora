@@ -73,7 +73,7 @@ pub enum Setting {
 /// What to do about a [`Setting`] now.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Next {
-    Send(Act),
+    Send(Box<Act>),
     /// It is that way already.
     Nothing,
     /// Somebody else changed the same text, or it is gone.
@@ -208,12 +208,12 @@ impl Setting {
                 if *private == board.private && members == board.members {
                     return Next::Nothing;
                 }
-                return Next::Send(Act::ShareBoard(ShareBoard {
+                return Next::Send(Box::new(Act::ShareBoard(ShareBoard {
                     board: board.id.clone(),
                     revision: board.revision,
                     private: *private,
                     members,
-                }));
+                })));
             }
         };
         if done.is_err() {
@@ -231,7 +231,7 @@ impl Setting {
         if nothing {
             Next::Nothing
         } else {
-            Next::Send(Act::UpdateBoard(next))
+            Next::Send(Box::new(Act::UpdateBoard(next)))
         }
     }
 }
@@ -243,7 +243,10 @@ mod tests {
 
     fn sent(setting: &Setting, over: &Board) -> UpdateBoard {
         match setting.over(over) {
-            Next::Send(Act::UpdateBoard(change)) => change,
+            Next::Send(act) => match *act {
+                Act::UpdateBoard(change) => change,
+                other => panic!("{other:?}"),
+            },
             other => panic!("{other:?}"),
         }
     }
@@ -302,7 +305,10 @@ mod tests {
             private: true,
             people,
         };
-        let Next::Send(Act::ShareBoard(change)) = share.over(&now) else {
+        let Next::Send(act) = share.over(&now) else {
+            panic!();
+        };
+        let Act::ShareBoard(change) = *act else {
             panic!();
         };
         assert_eq!(change.members, [id("mira"), id("tam"), id("jun")]);

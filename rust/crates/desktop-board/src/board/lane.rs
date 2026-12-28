@@ -53,9 +53,9 @@ impl BoardView {
         let open = self.open(cx);
         let rows = open.map_or(vec![], |open| open.rows(&column, &self.filter));
         for row in &rows {
-            if !self.focus.contains_key(&row.key) {
-                self.focus.insert(row.key.clone(), cx.focus_handle());
-            }
+            self.focus
+                .entry(row.key.clone())
+                .or_insert_with(|| cx.focus_handle());
             let next = self.numbers.len() as u64;
             self.numbers.entry(row.key.clone()).or_insert(next);
         }
@@ -116,7 +116,7 @@ impl BoardView {
             .p_2()
             .overflow_x_scroll()
             .track_scroll(&self.across)
-            .children(lanes)
+            .children(lanes.into_iter().flatten())
             .into_any_element()
     }
 
