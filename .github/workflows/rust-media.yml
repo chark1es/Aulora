@@ -111,7 +111,9 @@ jobs:
           workspaces: rust/crates/media
           key: desktop-v1
       - name: Fetch libwebrtc and check its digest
-        run: echo "LK_CUSTOM_WEBRTC=$(python webrtc.py ${{ matrix.webrtc }} "$RUNNER_TEMP/webrtc")" >> "$GITHUB_ENV"
+        run: |
+          directory=$(python webrtc.py ${{ matrix.webrtc }} "$RUNNER_TEMP/webrtc")
+          echo "LK_CUSTOM_WEBRTC=$directory" >> "$GITHUB_ENV"
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - name: Capture a real X11 screen and window
@@ -157,7 +159,9 @@ jobs:
             echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android28-clang"
           } >> "$GITHUB_ENV"
       - name: Fetch libwebrtc and check its digest
-        run: echo "LK_CUSTOM_WEBRTC=$(python webrtc.py ${{ matrix.webrtc }} "$RUNNER_TEMP/webrtc")" >> "$GITHUB_ENV"
+        run: |
+          directory=$(python webrtc.py ${{ matrix.webrtc }} "$RUNNER_TEMP/webrtc")
+          echo "LK_CUSTOM_WEBRTC=$directory" >> "$GITHUB_ENV"
       - run: cargo clippy --locked -p aulora-media --no-default-features --features livekit --target ${{ matrix.target }} -- -D warnings
 
   live:
@@ -184,7 +188,9 @@ jobs:
           workspaces: rust/crates/media
           key: live-v1
       - name: Fetch libwebrtc and check its digest
-        run: echo "LK_CUSTOM_WEBRTC=$(python webrtc.py linux-x64 "$RUNNER_TEMP/webrtc")" >> "$GITHUB_ENV"
+        run: |
+          directory=$(python webrtc.py linux-x64 "$RUNNER_TEMP/webrtc")
+          echo "LK_CUSTOM_WEBRTC=$directory" >> "$GITHUB_ENV"
       - run: cargo build --locked -p aulora-m0e
       - name: Start LiveKit
         run: |
