@@ -261,7 +261,8 @@ uploads and shared copies. `disconnect` is refused if that list has changed sinc
 From then on the credential is not used, whatever was queued. `reconnect` takes the
 same Drive account only, and brings back no file by itself: `repick` takes each one
 that waits, checks it, takes a new Changes token and compares both sides. `resume`
-does the same for a file that was in the trash, unshared, read-only or moved. An editor
+does the same for a file that was in the trash, unshared, read-only or moved, and for one
+whose content was refused or whose head went back: the next pull judges that again. An editor
 may do that, but only the holder can let a link follow a file that was moved to or from a
 shared drive: others may see it there, and what is saved goes there in the holder's name.
 Who saw it before isn't recorded, so nobody can tell that they are the same people.
@@ -291,7 +292,8 @@ by then, nothing happens and they look again.
   that shows up under a new one is an ordinary change from Drive there.
 - What the old link held for a push, a conflict or an inspection is never released, so
   retention keeps those few versions.
-- If somebody else ended it, the holder and whoever linked the file get a notice.
+- If somebody else ended it, the holder and whoever linked the file get a notice. It names
+  the conflicted copy if there is one, since only its holder can still end who sees it.
 
 ## Whose turn it is
 

@@ -10,6 +10,9 @@ use aulora_api::{
     people::Choice,
 };
 
+/// In the list of bans, for somebody who has deleted their account since.
+pub const DELETED_ACCOUNT: &str = "A deleted account";
+
 /// Every right that can be given, in groups and in the order in which people look for them.
 /// The retired ones aren't here.
 pub const RIGHTS: [(&str, &[(Permission, &str)]); 7] = {

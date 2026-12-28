@@ -29,8 +29,17 @@ const GONE: &str = "the Drive file is gone or no longer shared";
 const LOST: &str = "access to the Drive file was lost";
 /// The bytes to send or compare are gone from Aulora. A new save has some again.
 pub(crate) const LOST_VERSION: &str = "a version of this file was lost: save the file again";
-/// What a person can put right in Drive or in Aulora, and then ask to go on.
-pub(crate) const RESUMABLE: [&str; 10] = [
+pub(crate) const GOOGLE_NOW: &str = "the Drive file is a Google document";
+pub(crate) const WENT_BACK: &str = "the Drive head went back to an older revision";
+pub(crate) const OTHER_BYTES: &str = "G7: the pair's own revision returned other bytes";
+/// What the log said about the bytes comes after it.
+pub(crate) const REFUSED: &str = "the Drive content was refused: ";
+/// What a person can put right in Drive or in Aulora, and then ask to go on. The next
+/// pull judges all of it again, and [`REFUSED`] too.
+pub(crate) const RESUMABLE: [&str; 13] = [
+    GOOGLE_NOW,
+    WENT_BACK,
+    OTHER_BYTES,
     LOST_VERSION,
     NOT_EDITOR,
     TRASHED,
@@ -103,7 +112,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok(match found {
             Ok(file) if file.trashed => Some(TRASHED),
             Ok(file) if file.drive_id != link.drive_id => Some(MOVED),
-            Ok(file) if file.google_native => Some("the Drive file is a Google document"),
+            Ok(file) if file.google_native => Some(GOOGLE_NOW),
             Ok(file) if writing && !file.can_modify => Some(READ_ONLY),
             Ok(_) => None,
             Err(Error::Drive(error)) => Some(lost(error).ok_or(error)?),

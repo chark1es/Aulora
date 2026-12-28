@@ -1,6 +1,6 @@
 use super::{
+    accounts::ways_in,
     factor::{self, Removal},
-    password::end_unfinished,
     sessions::{self, Which},
 };
 use crate::{Ctx, Handle, Result, access};
@@ -16,8 +16,10 @@ impl Handle for DeleteAccount {
         let user = ctx.user()?;
         // First, because it refuses for the last owner.
         access::account_deleted(ctx, &user).await?;
-        sessions::end(ctx, &user, Which::All).await?;
-        end_unfinished(ctx, &user).await?;
+        // A ban must not end with the account.
+        let ways = ways_in(ctx.db(), &user).await?;
+        access::keep_out(ctx, &user, &ways).await?;
+        sessions::end_replaced(ctx, &user, Which::All).await?;
         ctx.account_ended(&user).await?;
         factor::delete(ctx, &user, user.as_str(), Removal::Session).await?;
         sqlx::query(

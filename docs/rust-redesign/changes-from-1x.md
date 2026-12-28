@@ -29,6 +29,7 @@ difference in permissions that isn't listed here. Each package adds its own sect
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
 | Invite codes were stored as a plain SHA-256. Anyone with a copy of the database could check guesses of a typed code, such as `welcome-team`. | They are stored under a secret of the server, so a copy confirms nothing. Imported codes keep working. | Nobody. **Backups of 1.x still hold the plain hashes** of codes that work in 2.0. | After the move, revoke typed codes that are still open and make new ones, or let the old backups expire. Generated links and codes are too long to guess. |
+| Somebody who was banned could delete their account and register again with the same address. | The ban goes on. It keeps a keyed digest of the address and of each account at a provider, and refuses whoever proves one of them. It goes with the ban: at once when somebody lifts it, and within an hour of its end. Nothing is kept of anybody who isn't banned. | Moderators see "A deleted account" in the list of bans, without a name or an address, and can lift the ban. | Nothing. [What the server keeps, and why](../../rust/deploy/README.md#what-stays-of-somebody-who-was-banned). |
 | Any signed-in owner session could promote or demote owners. | The session must have been confirmed in the last ten minutes. | Owners, who are asked for their password or second factor. | Nothing. |
 | Moving a channel needed `ManageChannels` in the channel only. | It is also needed in the target category, or in the workspace when moving out of all categories. So deleting a category with channels in it needs it in the workspace too. | Managers of single categories. | Grant `ManageChannels` in both. |
 | A role that an identity provider's group created started at the top. | It starts at the bottom. Neither has permissions. | New roles only. Existing ones keep their place. | Move the role up. |
@@ -289,6 +290,8 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 | The type was what the uploader said. | Pictures, sound and video count as that only if their bytes agree. Otherwise the file is offered to save. | People who send a file with the wrong ending. It still downloads. | Nothing. |
 | An unfinished or unused upload could stay in the storage. | It is deleted after a day. | Nobody, unless a script uploads today and posts days later. | Attach the file on the same day. |
 | A download address worked for five minutes, whatever happened to the session. | It also ends when the person signs out or loses access, also in the middle of a file. | People who sign out during a download. | Nothing. |
+| Any number of downloads ran at once. | Six for each person, and 32 in all. The others wait up to 30 seconds, and then hear `unavailable` with a pause. A connection that takes nothing for 30 seconds ends. | Scripts that load many files at once. The apps come back by themselves. | Load a few at a time, and try again after the pause. |
+| Any number of uploads ran at once. | Six parts for each person, and 24 in all, with the same waiting as for downloads. | Scripts that upload many files at once. The apps come back by themselves. | Send a few at a time, and the same part again after the pause. |
 | The files of a deleted message could still be downloaded by whoever had their ID. | Only the uploader still can, for a day. Then they are deleted. | Scripts that kept IDs. | Send the file again. |
 | Profile pictures and the logo were stored as they were. | They are sealed like every other file. | Nobody. | Nothing. |
 | A logo could be any file that said it was a picture. | It is a PNG, JPEG, GIF, WebP or AVIF by its bytes, up to 4 MB as before. | Owners with an SVG as the logo, when they upload it again. | Export it as PNG. |
@@ -428,6 +431,12 @@ every script. The same goes for one that saves the files of a bot. All others ke
 | Open connections, one for each device and tab | 64 | The next one is refused until another closes |
 | Channels, boards and other things that all its devices follow together | 5,000 | The next one is followed later |
 | Wrong passwords for one account | 10 from one network and 2 more each minute. 200 from everywhere, and 20 more each minute | People wait. **A stranger can't lock somebody out**, unless they have many networks |
+
+A limit for one network means one IPv4 address. With IPv6 it means a /64, which is what one place gets. All of
+a /56 together may do twice as much, and all of a /48 four times as much. So somebody who has a whole /48 from their
+provider can use up at most 40 of the 200 tries for one account, and four times what one place may do of everything else.
+The same goes for large requests from people who haven't signed in: 4 at once from one place, 8 from a /56, and 12 from
+a /48, of 16 in all.
 
 ## Bots and webhooks
 

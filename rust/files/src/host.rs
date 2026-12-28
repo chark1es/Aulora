@@ -88,6 +88,16 @@ pub trait Host: Send + Sync + 'static {
         member: &'a str,
     ) -> Step<'a, bool>;
 
+    /// Whether a member may have this file go to Drive from where it is, for everybody who
+    /// has it there. The place may not change until the transaction ends. Ask before
+    /// taking any lock of sync's.
+    fn agrees<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        file: &'a str,
+        member: &'a str,
+    ) -> Step<'a, bool>;
+
     /// Whether a member may say what becomes of a file as a whole, such as ending its
     /// link to Drive. Whoever doesn't know who that is lets nobody.
     fn manages<'a>(

@@ -186,12 +186,14 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     /// Whoever linked the file and whoever's account it uses hear that somebody else
-    /// has ended the link.
+    /// has ended the link. If a conflicted copy stays behind, nobody but them can still do
+    /// something about who sees it: Aulora doesn't look after it any more.
     pub(crate) async fn tell_of_end(
         &self,
         db: &mut PgConnection,
         link: &Link,
         by: &str,
+        copy: bool,
     ) -> Result<(), Error> {
         let mut intended = store::fallbacks(db, &link.id).await?.to_vec();
         intended.retain(|(_, member)| member != by);
@@ -199,9 +201,20 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             return Ok(());
         }
         let notice = store::notice(db, &link.id, "access", "ended", self.now()).await?;
-        let line = "Somebody ended the link between this file and Google Drive. Both files stay \
-                    as they are, and nothing goes between them any more";
-        store::say(db, notice, &[line.into()]).await?;
+        let mut lines = vec![
+            "Somebody ended the link between this file and Google Drive. Both files stay as \
+             they are, and nothing goes between them any more"
+                .to_owned(),
+        ];
+        if copy {
+            lines.push(
+                "There is also a copy in your Google Drive, with “Aulora conflict” in its name. \
+                 It stays shared with everybody who can see it now, also if they lose access to \
+                 the original. You can delete it there, or change who sees it"
+                    .to_owned(),
+            );
+        }
+        store::say(db, notice, &lines).await?;
         self.route_all(db, &link.id, notice, intended).await
     }
 

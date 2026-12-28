@@ -7,7 +7,7 @@ use aulora_api::{
 };
 use aulora_crypto::{Context, scope};
 use sha2::{Digest, Sha256};
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 
 /// Never printed: it holds the relay's password.
 pub(crate) struct Config {
@@ -77,7 +77,7 @@ async fn saved(db: &mut PgConnection, lock: bool) -> Result<Option<Row>> {
             resend_key_sealed, revision, tested_at FROM mail_settings{}",
         if lock { " FOR UPDATE" } else { "" }
     );
-    let row = sqlx::query_as::<_, Columns>(&sql)
+    let row = sqlx::query_as::<_, Columns>(AssertSqlSafe(sql))
         .fetch_optional(db)
         .await?;
     Ok(row.map(|row| Row {

@@ -16,7 +16,7 @@ use aulora_api::{
 };
 use aulora_crypto::{Context, scope};
 use sha2::{Digest, Sha256};
-use sqlx::{PgConnection, Row as _, postgres::PgRow};
+use sqlx::{AssertSqlSafe, PgConnection, Row as _, postgres::PgRow};
 
 pub(super) fn add(module: Module) -> Module {
     module
@@ -87,7 +87,7 @@ impl Guest {
 }
 
 async fn find(db: &mut PgConnection, id: &Id) -> Result<Option<Guest>> {
-    let found = sqlx::query(&format!("{GUEST} WHERE g.id = $1"))
+    let found = sqlx::query(AssertSqlSafe(format!("{GUEST} WHERE g.id = $1")))
         .bind(id.as_str())
         .fetch_optional(db)
         .await?;
@@ -95,7 +95,7 @@ async fn find(db: &mut PgConnection, id: &Id) -> Result<Option<Guest>> {
 }
 
 async fn lock(db: &mut PgConnection, id: &Id) -> Result<Option<Guest>> {
-    let found = sqlx::query(&format!("{GUEST} WHERE g.id = $1 FOR UPDATE"))
+    let found = sqlx::query(AssertSqlSafe(format!("{GUEST} WHERE g.id = $1 FOR UPDATE")))
         .bind(id.as_str())
         .fetch_optional(db)
         .await?;

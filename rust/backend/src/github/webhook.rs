@@ -3,13 +3,14 @@
 //! do no more than make the server ask GitHub.
 use super::queue::{ask, repository_key};
 use crate::{
-    Ctx, Error, Result, State, access,
+    Address, Ctx, Error, Result, State, access,
     connections::{Check, configured},
+    http::taken,
     stored_id,
 };
 use aulora_api::{access::Addon, connections::Service};
 use axum::{
-    body::Bytes,
+    body::Body,
     extract::State as Shared,
     http::{HeaderMap, StatusCode},
 };
@@ -18,7 +19,7 @@ use serde_json::Value;
 
 /// GitHub sends up to 25 MB. The events that matter here are far smaller, and
 /// polling finds what a larger one would have said.
-pub(super) const MAX_BODY: usize = 5 * 1024 * 1024;
+const MAX_BODY: usize = 5 * 1024 * 1024;
 /// Hints that come together cost one read.
 const SOON_MS: i64 = 2000;
 
@@ -68,15 +69,18 @@ fn people(event: &Value) -> Vec<String> {
 
 pub(super) async fn receive(
     Shared(state): Shared<State>,
+    address: Address,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<StatusCode> {
     let app = configured(&state, Service::Github).await?;
     let secret = app.and_then(|app| app.webhook_secret);
     let secret = secret.ok_or_else(Error::not_found)?;
     let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
-    let signature = header("x-hub-signature-256").unwrap_or_default();
-    if !signed(&secret, &body, signature) {
+    // Whoever has no signature at all isn't read.
+    let signature = header("x-hub-signature-256").ok_or_else(Error::denied)?;
+    let sent = taken(&state, &address, body, MAX_BODY).await?;
+    if !signed(&secret, &sent.bytes, signature) {
         return Err(Error::denied());
     }
     let delivery = header("x-github-delivery")
@@ -95,8 +99,8 @@ pub(super) async fn receive(
     if !matters {
         return Ok(StatusCode::NO_CONTENT);
     }
-    let payload: Value =
-        serde_json::from_slice(&body).map_err(|_| Error::invalid("The delivery isn't JSON."))?;
+    let payload: Value = serde_json::from_slice(&sent.bytes)
+        .map_err(|_| Error::invalid("The delivery isn't JSON."))?;
     let mut ctx = Ctx::begin(&state, None).await?;
     let now = ctx.now;
     // GitHub needn't know. Every queue is read again once the addon is on.

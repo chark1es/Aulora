@@ -75,6 +75,22 @@ test("someone is banned for a week with a reason, and the log says so", async ({
   await expect(view(page).getByText("“Keeps moving the signs”")).toHaveCount(0);
 });
 
+test("a ban stays when the account is deleted, and can still be lifted", async ({
+  owner,
+  member,
+}) => {
+  const theo = await member(unique("Theo"));
+  const reason = unique("Sells tents");
+  await owner.run("access.ban", { user: theo.user, reason });
+  await theo.run("identity.delete_account");
+  const page = await owner.open("/admin/bans");
+  const row = line(page, reason);
+  await expect(row).toContainText("A deleted account");
+  await expect(row).not.toContainText("Theo");
+  await row.getByRole("button", { name: "Lift the ban: A deleted account" }).click();
+  await expect(row).toHaveCount(0);
+});
+
 test("the log is searched by group, person and day", async ({ owner }) => {
   const role = unique("mapmaker");
   await owner.run("access.create_role", { name: role, permissions: "0" });

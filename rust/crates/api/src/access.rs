@@ -508,6 +508,10 @@ pub struct Ban {
     pub at: i64,
     /// `None` is permanent.
     pub expires_at: Option<i64>,
+    /// They have deleted their account since. The ban still keeps them out, and nothing
+    /// says who it was.
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

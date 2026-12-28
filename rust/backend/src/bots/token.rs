@@ -10,6 +10,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
+use sqlx::AssertSqlSafe;
 
 /// Whoever changes or revokes the token waits for the `FOR SHARE`, or the
 /// exchange doesn't find it any more.
@@ -54,7 +55,7 @@ pub(super) async fn exchange(Shared(state): Shared<State>, headers: HeaderMap) -
         super::changed(&mut ctx, &stored_id(bot)?);
     }
     let sql = format!("{FIND} FOR SHARE");
-    let found: Option<Found> = sqlx::query_as(&sql)
+    let found: Option<Found> = sqlx::query_as(AssertSqlSafe(sql))
         .bind(&hash)
         .fetch_optional(ctx.db())
         .await?;

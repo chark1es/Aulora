@@ -1,13 +1,15 @@
-//! What it costs when everybody's access may have changed, with many devices that follow as
-//! much as a desktop does in a large workspace. `rust-devices.yml` runs this by hand.
+//! What it costs when many devices open everything at once, as after an update of the server,
+//! and when everybody's access may have changed. Each follows as much as a desktop does in a
+//! large workspace. `rust-devices.yml` runs this by hand.
 mod support;
 
 use aulora_api::{
     Client, Query, Server,
     access::{GetSettings, UpdateSettings},
 };
-use aulora_backend::{execute, modules, query};
+use aulora_backend::{Caller, execute, modules, query};
 use serde_json::json;
+use sqlx::AssertSqlSafe;
 use std::time::{Duration, Instant};
 use support::{Fixture, Socket, call, server_with};
 use tokio::task::JoinSet;
@@ -33,6 +35,37 @@ fn percentile(sorted: &[Duration], percent: usize) -> u128 {
     sorted[last * percent / 100].as_millis()
 }
 
+/// Waits for all of this work, and asks something as `owner` all the while. Returns what came
+/// of the work, and how long each of these questions took, sorted.
+async fn meanwhile<T: 'static>(
+    server: &Fixture,
+    owner: &Caller,
+    mut work: JoinSet<T>,
+) -> (Vec<T>, Vec<Duration>) {
+    let (mut done, mut others) = (Vec::new(), Vec::new());
+    while !work.is_empty() {
+        let asked = Instant::now();
+        let settings = query(&server.state, owner, GetSettings::NAME, json!({})).await;
+        settings.expect("the server was too busy to answer");
+        others.push(asked.elapsed());
+        while let Some(one) = work.try_join_next() {
+            done.push(one.unwrap());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    others.sort();
+    (done, others)
+}
+
+fn told(what: &str, times: &[Duration]) {
+    println!(
+        "devices: {what} {} ms (half), {} ms (95%), {} ms (all)",
+        percentile(times, 50),
+        percentile(times, 95),
+        percentile(times, 100)
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "it measures, and takes minutes"]
 async fn every_device_checks_all_its_streams_after_a_change_for_everybody() {
@@ -47,7 +80,7 @@ async fn every_device_checks_all_its_streams_after_a_change_for_everybody() {
         tokens.push(server.sign_in(name).await.1);
     }
     let (owner, _) = server.sign_in("owner").await;
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(AssertSqlSafe(format!(
         "UPDATE workspace SET id = 'w', claimed_at = 1;
          INSERT INTO roles (id, name, position, permissions)
             VALUES ('everyone', 'everyone', 0, {all});
@@ -57,7 +90,7 @@ async fn every_device_checks_all_its_streams_after_a_change_for_everybody() {
             SELECT 'c' || n, 'text', n, 1 FROM generate_series(1, {STREAMS}) n;
          INSERT INTO channel_members SELECT c.id, u.id, 1 FROM channels c CROSS JOIN users u;",
         all = aulora_api::access::Permissions::ALL.bits(),
-    ))
+    )))
     .execute(server.state.pool())
     .await
     .unwrap();
@@ -68,22 +101,49 @@ async fn every_device_checks_all_its_streams_after_a_change_for_everybody() {
         let address = server.address.clone();
         opening.spawn(async move {
             let mut socket = Fixture::connect_to(&address, &token).await;
+            // As clients do it: by name, so the channel on the screen comes last.
             for n in 1..=STREAMS {
                 socket.subscribe(&format!("activity:c{n}"), None).await;
             }
-            let mut ready = 0;
-            while ready < STREAMS {
+            socket.subscribe("chat:c1", None).await;
+            let (mut ready, mut shown) = (0, Duration::ZERO);
+            while ready <= STREAMS {
                 match socket.next().await.expect("the server closed the socket") {
-                    Server::Ready { .. } => ready += 1,
+                    Server::Ready { stream, .. } => {
+                        ready += 1;
+                        if stream == "chat:c1" {
+                            shown = started.elapsed();
+                        }
+                    }
                     Server::Snapshot { .. } => {}
                     other => panic!("{other:?}"),
                 }
             }
-            socket
+            (started.elapsed(), shown, socket)
         });
     }
-    let sockets: Vec<Socket> = opening.join_all().await;
-    let opened = started.elapsed();
+    let (devices_open, others) = meanwhile(&server, &owner, opening).await;
+    println!(
+        "devices: {devices} with {STREAMS} streams each, {} connections to the database",
+        server.state.pool().options().get_max_connections()
+    );
+    let (mut opened, mut shown) = (Vec::new(), Vec::new());
+    let mut sockets: Vec<Socket> = Vec::new();
+    for (all, screen, socket) in devices_open {
+        opened.push(all);
+        shown.push(screen);
+        sockets.push(socket);
+    }
+    opened.sort();
+    shown.sort();
+    // Good enough are 10 seconds for 200 devices and 50 for 1,000, and 500 ms (95%) for
+    // somebody else.
+    println!(
+        "devices: all were ready after {} ms",
+        percentile(&opened, 100)
+    );
+    told("what is on the screen was there after", &shown);
+    told("meanwhile somebody else was answered after", &others);
 
     let before = transactions(&server).await;
     let change: UpdateSettings = serde_json::from_value(json!({"voiceEnabled": false})).unwrap();
@@ -100,42 +160,13 @@ async fn every_device_checks_all_its_streams_after_a_change_for_everybody() {
             (changed.elapsed(), socket)
         });
     }
-    // Somebody else goes on working meanwhile.
-    let mut others = Vec::new();
-    let (mut times, mut quiet) = (Vec::new(), Vec::new());
-    while times.len() < devices {
-        let asked = Instant::now();
-        let settings = query(&server.state, &owner, GetSettings::NAME, json!({})).await;
-        settings.expect("the server was too busy to answer");
-        others.push(asked.elapsed());
-        while let Some(done) = waiting.try_join_next() {
-            let (time, socket) = done.unwrap();
-            times.push(time);
-            quiet.push(socket);
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let (checked, others) = meanwhile(&server, &owner, waiting).await;
+    let (mut times, quiet): (Vec<Duration>, Vec<Socket>) = checked.into_iter().unzip();
     times.sort();
-    others.sort();
     let after = transactions(&server).await;
-    println!(
-        "devices: {devices} with {STREAMS} streams each, {} connections to the database",
-        server.state.pool().options().get_max_connections()
-    );
-    println!("devices: all were ready after {} ms", opened.as_millis());
-    println!(
-        "devices: a change for everybody was checked after {} ms (half), {} ms (95%), {} ms (all)",
-        percentile(&times, 50),
-        percentile(&times, 95),
-        percentile(&times, 100)
-    );
+    told("a change for everybody was checked after", &times);
     println!("devices: it took {} transactions", after - before);
-    println!(
-        "devices: somebody else was answered after {} ms (half), {} ms (95%), {} ms (all) meanwhile",
-        percentile(&others, 50),
-        percentile(&others, 95),
-        percentile(&others, 100)
-    );
+    told("meanwhile somebody else was answered after", &others);
     // Every quiet socket checks its access each 30 seconds, also if nothing happens.
     let before = transactions(&server).await;
     let started = Instant::now();

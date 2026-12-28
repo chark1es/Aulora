@@ -16,7 +16,7 @@ use aulora_api::{
     },
 };
 use serde_json::json;
-use sqlx::{PgConnection, Row as _, postgres::PgRow};
+use sqlx::{AssertSqlSafe, PgConnection, Row as _, postgres::PgRow};
 
 /// Links that work at the same time, for one call and for one member there.
 const MAX_LINKS: i64 = 20;
@@ -102,17 +102,19 @@ pub(super) async fn by_code(
         return Err(unusable());
     }
     let suffix = if lock { " FOR UPDATE" } else { "" };
-    let found = sqlx::query(&format!("{LINK} WHERE l.code_hash = $1{suffix}"))
-        .bind(hash(code))
-        .fetch_optional(db)
-        .await?;
+    let found = sqlx::query(AssertSqlSafe(format!(
+        "{LINK} WHERE l.code_hash = $1{suffix}"
+    )))
+    .bind(hash(code))
+    .fetch_optional(db)
+    .await?;
     let found = found.map(link).transpose()?;
     found.filter(|link| link.works(now)).ok_or_else(unusable)
 }
 
 /// The link that a guest came with, locked.
 pub(super) async fn of_guest(db: &mut PgConnection, guest: &Guest) -> Result<Link> {
-    let found = sqlx::query(&format!("{LINK} WHERE l.id = $1 FOR UPDATE"))
+    let found = sqlx::query(AssertSqlSafe(format!("{LINK} WHERE l.id = $1 FOR UPDATE")))
         .bind(guest.link.as_str())
         .fetch_optional(db)
         .await?;
@@ -295,10 +297,10 @@ impl Answer for GuestLinks {
             }
             _ => return Err(Error::invalid("Choose a call or a meeting.")),
         };
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(AssertSqlSafe(format!(
             "{LINK} WHERE (l.channel_id = $1 OR l.meeting_id = $2) AND ($3 OR l.created_by = $4)
              ORDER BY l.created_at DESC, l.id DESC LIMIT $5"
-        ))
+        )))
         .bind(channel.as_ref().map(Id::as_str))
         .bind(meeting.as_ref().map(Id::as_str))
         .bind(everyone)

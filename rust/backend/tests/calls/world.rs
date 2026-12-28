@@ -13,6 +13,7 @@ use aulora_backend::{
     run_next, start,
 };
 use serde_json::{Value, json};
+use sqlx::AssertSqlSafe;
 use std::sync::Arc;
 
 pub const SECOND: i64 = 1000;
@@ -99,7 +100,7 @@ async fn fill(server: &Fixture) {
             ('dm', 'mira', 1), ('dm', 'theo', 1),
             ('group', 'mira', 1), ('group', 'theo', 1), ('group', 'sam', 1);"
     );
-    sqlx::raw_sql(&sql)
+    sqlx::raw_sql(AssertSqlSafe(sql))
         .execute(server.state.pool())
         .await
         .unwrap();
@@ -204,14 +205,14 @@ impl World {
     }
 
     pub async fn sql(&self, text: &str) {
-        sqlx::raw_sql(text)
+        sqlx::raw_sql(AssertSqlSafe(text))
             .execute(self.state().pool())
             .await
             .unwrap();
     }
 
     pub async fn count(&self, text: &str) -> i64 {
-        sqlx::query_scalar(text)
+        sqlx::query_scalar(AssertSqlSafe(text))
             .fetch_one(self.state().pool())
             .await
             .unwrap()

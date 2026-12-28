@@ -10,7 +10,7 @@ use crate::{
     },
     store,
 };
-use sqlx::{PgConnection, Row, postgres::PgRow};
+use sqlx::{AssertSqlSafe, PgConnection, Row, postgres::PgRow};
 
 /// A revision step 4 has to do with, whose bytes are not in the log.
 #[derive(Clone, Debug)]
@@ -96,7 +96,7 @@ fn wanted_of(row: &PgRow) -> Result<Wanted, sqlx::Error> {
 
 /// Everything step 4 could still fetch, oldest sighting first.
 async fn all_wanted(db: &mut PgConnection, link: &str) -> Result<Vec<Wanted>, Error> {
-    let rows = sqlx::query(&format!("{WANTED} ORDER BY r.first_seq"))
+    let rows = sqlx::query(AssertSqlSafe(format!("{WANTED} ORDER BY r.first_seq")))
         .bind(link)
         .fetch_all(&mut *db)
         .await?;
@@ -135,7 +135,7 @@ pub(crate) async fn wanted(
     link: &str,
     revision: &str,
 ) -> Result<Option<Wanted>, Error> {
-    let row = sqlx::query(&format!("{WANTED} AND r.revision_id=$2"))
+    let row = sqlx::query(AssertSqlSafe(format!("{WANTED} AND r.revision_id=$2")))
         .bind(link)
         .bind(revision)
         .fetch_optional(&mut *db)
@@ -246,9 +246,9 @@ pub(crate) async fn to_inspect(db: &mut PgConnection) -> Result<Vec<(String, i64
 pub(crate) async fn put_off_all(db: &mut PgConnection, link: &str, at: i64) -> Result<(), Error> {
     for table in ["drive_revisions", "drive_owed"] {
         // One of the two literals above.
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "UPDATE {table} SET look_at=greatest(look_at,$2) WHERE link_id=$1"
-        ))
+        )))
         .bind(link)
         .bind(at)
         .execute(&mut *db)
@@ -261,9 +261,9 @@ pub(crate) async fn put_off_all(db: &mut PgConnection, link: &str, at: i64) -> R
 pub(crate) async fn look_now(db: &mut PgConnection, link: &str, now: i64) -> Result<(), Error> {
     for table in ["drive_revisions", "drive_owed"] {
         // One of the two literals above.
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "UPDATE {table} SET look_at=least(look_at,$2) WHERE link_id=$1"
-        ))
+        )))
         .bind(link)
         .bind(now)
         .execute(&mut *db)

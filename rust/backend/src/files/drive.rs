@@ -355,6 +355,9 @@ pub(super) async fn throttle(state: &State, caller: &Caller) -> Result<()> {
     limit::take(&mut db, state.now(), &key, 30, 30).await
 }
 
+/// Says no in words. What counts is [`aulora_files::Host::agrees`], which the engine asks in the
+/// transaction that lets the file go to Drive: until then it can be moved.
+///
 /// A file goes into a channel together with Drive only if somebody agrees who manages
 /// the workspace: whoever is in the channel then writes to that Drive file, in the name
 /// of the account's holder.

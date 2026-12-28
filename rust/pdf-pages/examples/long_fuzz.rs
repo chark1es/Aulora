@@ -75,7 +75,9 @@ fn name(end: &std::result::Result<(), Fault>) -> (&'static str, bool) {
         Err(Fault::TooMuchMemory) => ("too much memory", true),
         Err(Fault::Forbidden) => ("a forbidden call", false),
         Err(Fault::Nonsense) => ("an answer without sense", false),
-        Err(Fault::Broken(_) | Fault::Io(_)) => ("the process didn't work", false),
+        Err(Fault::Unguarded | Fault::Broken(_) | Fault::Io(_)) => {
+            ("the process didn't work", false)
+        }
     }
 }
 
@@ -142,7 +144,7 @@ fn main() -> Result<()> {
                     let end = once(&setup, &file);
                     let took = started.elapsed();
                     slowest.fetch_max(took.as_millis() as u64, Relaxed);
-                    if let Err(why @ (Fault::Broken(_) | Fault::Io(_))) = &end {
+                    if let Err(why @ (Fault::Unguarded | Fault::Broken(_) | Fault::Io(_))) = &end {
                         // That is this machine's fault, and goes on with every file.
                         eprintln!("the process doesn't start any more: {why}");
                         broken.store(true, Relaxed);
