@@ -457,33 +457,53 @@ test("a server without calls says so, and they can come at any time", async ({
   const calls = new Calls(server, rust);
   await server("play", { stream: "calls", snapshot: none, kind: "calls", data: none });
   await start(page, "/chat/porch");
-  await expect(strip(page)).toContainText(notSetUp);
-  await expect(strip(page).getByRole("button")).toHaveCount(0);
-  // Whoever owns the server finds the reason there.
+  // Many servers have none on purpose, so the button stays and is quiet.
+  const quiet = strip(page).getByRole("button", { name: "Join" });
+  await expect(quiet).toHaveAttribute("aria-disabled", "true");
+  await expect(quiet).toHaveAccessibleDescription(notSetUp);
+  const said = strip(page).getByRole("status");
+  await expect(said).toHaveText("");
   const more = strip(page).getByRole("link", { name: "Open the administration" });
+  await expect(more).toHaveCount(0);
+  await quiet.focus();
+  await page.keyboard.press("Enter");
+  await expect(said).toHaveText(notSetUp);
+  await expect(quiet).toBeFocused();
+  expect(await calls.sent("calls.start")).toEqual([]);
+  // Whoever owns the server finds the reason there.
   await expect(more).toHaveAttribute("href", "/admin");
   // LiveKit has a right address now, and the server tells everyone.
   await calls.list(calls.call([person("mira", 1)]));
   await expect(strip(page)).toContainText("Mira Solen is in the call.");
-  await expect(strip(page).getByRole("button", { name: "Join" })).toBeVisible();
+  await expect(quiet).toHaveAttribute("aria-disabled", "false");
+  await expect(quiet).toHaveAccessibleDescription("");
+  await expect(quiet).toBeFocused();
   await expect(more).toHaveCount(0);
   // Switched off by somebody, which is no riddle for its owner.
   await rust("calls_switched", false);
   await server("play", { stream: "calls", snapshot: none, kind: "calls", data: none });
-  await expect(strip(page)).toContainText("Calls are switched off in this workspace.");
+  await quiet.click();
+  await expect(said).toHaveText("Calls are switched off in this workspace.");
   await expect(more).toHaveCount(0);
+});
+
+test("a link to a call on a server without calls says so at once", async ({ page, server }) => {
+  await server("play", { stream: "calls", snapshot: none, kind: "calls", data: none });
+  await start(page, "/calls/call");
+  await expect(page.locator("[data-view]:not([inert])").getByText(notSetUp)).toBeVisible();
 });
 
 test("calls that come with a restart of the server are noticed", async ({ page, server, rust }) => {
   const calls = new Calls(server, rust);
   await server("play", { stream: "calls", snapshot: none, kind: "calls", data: none });
   await start(page, "/chat/porch");
-  await expect(strip(page)).toContainText(notSetUp);
+  const button = strip(page).getByRole("button", { name: "Join" });
+  await expect(button).toHaveAttribute("aria-disabled", "true");
   // An operator has set them up. No event says so, only the server's new list.
   const all = { available: true, calls: [calls.call([person("mira", 1)])] };
   await server("play", { stream: "calls", snapshot: all });
   await server("drop");
-  await expect(strip(page).getByRole("button", { name: "Join" })).toBeVisible({ timeout: 30_000 });
+  await expect(button).toHaveAttribute("aria-disabled", "false", { timeout: 30_000 });
 });
 
 test("a call that the server stops says why, there and on its page", async ({

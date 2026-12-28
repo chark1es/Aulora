@@ -7,6 +7,10 @@ pub enum Service {
     /// work, and not that there are no calls.
     Unknown,
     On,
+    /// Keep the button, but quiet: it looks as if it can't be used, still takes the
+    /// focus, and says [`Off::sentence`] once somebody presses it, and at once to
+    /// whoever hears the page. Many servers have no calls on purpose, so a sentence
+    /// that always stands there would be in the way.
     Off(Off),
 }
 
@@ -20,8 +24,8 @@ impl Service {
     }
 }
 
-/// Why there are no calls. Say it where the button would be, instead of leaving
-/// the button out without a word.
+/// Why there are no calls. Say it without being asked only where somebody followed a
+/// link to a call, or where the server has stopped one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Off {
     /// The server has no LiveKit that apps can reach.

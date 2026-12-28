@@ -13,13 +13,20 @@ test("a server without LiveKit says that it has no calls", async ({ owner, membe
     [theo, 0],
   ]) {
     const page = await person.open(`/chat/${channel}`);
-    await expect(strip(page)).toContainText("Calls aren't set up on this server.");
-    await expect(strip(page).getByRole("button")).toHaveCount(0);
+    const button = strip(page).getByRole("button", { name: "Join" });
+    await expect(button).toHaveAttribute("aria-disabled", "true");
+    await expect(strip(page).getByRole("link", more)).toHaveCount(0);
+    await button.click();
+    await expect(strip(page).getByRole("status")).toHaveText("Calls aren't set up on this server.");
     await expect(strip(page).getByRole("link", more)).toHaveCount(owns);
   }
   // Someone switches them off for the workspace, while Theo looks.
   await owner.run("access.update_settings", { voiceEnabled: false });
-  await expect(strip(theo.page)).toContainText("Calls are switched off in this workspace.");
+  await expect(strip(theo.page).getByRole("status")).toHaveText(
+    "Calls are switched off in this workspace.",
+  );
   await owner.run("access.update_settings", { voiceEnabled: true });
-  await expect(strip(theo.page)).toContainText("Calls aren't set up on this server.");
+  await expect(strip(theo.page).getByRole("status")).toHaveText(
+    "Calls aren't set up on this server.",
+  );
 });

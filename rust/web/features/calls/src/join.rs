@@ -7,7 +7,7 @@ use crate::{
 use aulora_api::{Id, calls::Call};
 use aulora_client_calls::{Off, Question, Session};
 use aulora_web_shell::Route;
-use aulora_web_ui::{Dialog, Show};
+use aulora_web_ui::{Dialog, Show, fresh_id};
 use leptos::prelude::*;
 
 /// The names of everyone in a call, as one text.
@@ -23,9 +23,9 @@ fn who(desk: Desk, call: &Call) -> String {
 struct Offer {
     channel: Id,
     text: String,
-    button: Option<&'static str>,
-    /// Show the way to the administration.
-    admin: bool,
+    button: &'static str,
+    /// Then the button is quiet, and says this.
+    off: Option<Off>,
 }
 
 /// Where owners read why there are no calls.
@@ -57,15 +57,8 @@ fn offer(desk: Desk) -> Option<Offer> {
     if inside || !(place.voice || place.direct || call.is_some()) {
         return None;
     }
-    if let Some(off) = desk.off() {
-        return Some(Offer {
-            channel,
-            text: off.sentence().to_owned(),
-            button: None,
-            admin: leads_to_administration(desk, off),
-        });
-    }
-    if !desk.is_on() {
+    let off = desk.off();
+    if off.is_none() && !desk.is_on() {
         return None;
     }
     let (text, button) = match call {
@@ -77,14 +70,15 @@ fn offer(desk: Desk) -> Option<Offer> {
             };
             (format!("{} {verb} in the call.", who(desk, &call)), "Join")
         }
+        _ if off.is_some() => (String::new(), if place.voice { "Join" } else { "Call" }),
         _ if place.voice => ("Nobody is in the call.".to_owned(), "Join"),
         _ => (String::new(), "Call"),
     };
     Some(Offer {
         channel,
         text,
-        button: Some(button),
-        admin: false,
+        button,
+        off,
     })
 }
 
@@ -96,30 +90,45 @@ pub fn strip(desk: Desk) -> AnyView {
 }
 
 fn of_open_channel(desk: Desk) -> AnyView {
-    let button = move || offer(desk).and_then(|offer| offer.button);
+    let off = move || offer(desk).and_then(|offer| offer.off);
+    let sentence = move || off().map_or(String::new(), |off| off.sentence().to_owned());
+    // Somebody pressed the quiet button.
+    let asked = RwSignal::new(false);
+    let told = move || asked.get() && off().is_some();
+    let why = fresh_id("no-calls");
+    let described = why.clone();
     view! {
         <section class="call-strip" aria-label="Call of this channel">
             <p>{move || offer(desk).map_or(String::new(), |offer| offer.text)}</p>
-            <Show when=move || button().is_some()>
-                <button
-                    class="button"
-                    type="button"
-                    disabled=move || is_busy(desk)
-                    on:click=move |_| {
-                        if let Some(offer) = offer(desk) {
-                            desk.join(of_channel(offer.channel));
-                        }
-                    }
-                >
-                    {move || {
-                        let text = if is_busy(desk) { Some("Joining…") } else { button() };
-                        text.unwrap_or_default().to_owned()
-                    }}
-                </button>
-            </Show>
+            <div role="status">
+                <Show when=told>{move || sentence()}</Show>
+            </div>
             <Show when=move || {
-                offer(desk).is_some_and(|offer| offer.admin)
+                told() && off().is_some_and(|off| leads_to_administration(desk, off))
             }>{administration()}</Show>
+            <button
+                class="button"
+                type="button"
+                disabled=move || is_busy(desk)
+                aria-disabled=move || off().is_some().to_string()
+                aria-describedby=described
+                on:click=move |_| {
+                    if off().is_some() {
+                        asked.set(true);
+                    } else if let Some(offer) = offer(desk) {
+                        desk.join(of_channel(offer.channel));
+                    }
+                }
+            >
+                {move || {
+                    let button = offer(desk).map_or("", |offer| offer.button);
+                    String::from(if is_busy(desk) { "Joining…" } else { button })
+                }}
+            </button>
+            // For whoever hears the page and only comes past the button.
+            <span id=why hidden>
+                {move || sentence()}
+            </span>
         </section>
     }
     .into_any()
