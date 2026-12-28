@@ -338,24 +338,20 @@ async fn require_tells_hidden_from_forbidden() {
     server.close().await;
 }
 
+/// One slow command, a ban that has to wait for it, and new commands behind.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_answer_stays_true_until_the_command_commits() {
+async fn a_waiting_change_keeps_answers_true_and_lets_commands_pass() {
     let Some(server) = claimed(&[]).await else {
         return;
     };
     join(&server, "mira").await;
-    let mut sending = begin(&server).await;
-    let now = sending.now;
     let scope = Scope::Workspace;
-    require(
-        sending.db(),
-        &id("mira"),
-        Permission::SendMessages,
-        &scope,
-        now,
-    )
-    .await
-    .unwrap();
+    let mut slow = begin(&server).await;
+    let now = slow.now;
+    let send = Permission::SendMessages;
+    require(slow.db(), &id("mira"), send, &scope, now)
+        .await
+        .unwrap();
     let ban = BanUser {
         user: id("mira"),
         reason: None,
@@ -365,29 +361,41 @@ async fn an_answer_stays_true_until_the_command_commits() {
     let state = server.state.clone();
     let banning =
         tokio::spawn(async move { execute(&state, &caller, &call("ban", now, &ban)).await });
-    tokio::time::sleep(Duration::from_millis(500)).await;
     let mut db = server.state.pool().acquire().await.unwrap();
-    let bans = async |db: &mut sqlx::PgConnection| -> i64 {
-        sqlx::query_scalar("SELECT count(*) FROM bans")
-            .fetch_one(db)
-            .await
-            .unwrap()
+    // Until the ban has really queued for the lock.
+    let queued = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+    let wait = async |db: &mut sqlx::PgConnection| {
+        for _ in 0..500 {
+            if sqlx::query_scalar(queued)
+                .fetch_one(&mut *db)
+                .await
+                .unwrap()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the ban never waited");
     };
-    assert_eq!(bans(&mut db).await, 0);
-    // A new sender waits behind the ban instead of passing it.
-    let state = server.state.clone();
-    let late = tokio::spawn(async move {
-        let mut ctx = Ctx::begin(&state, None).await?;
-        let scope = Scope::Workspace;
-        require(ctx.db(), &id("mira"), Permission::SendMessages, &scope, now).await?;
-        Ok::<_, Error>(())
-    });
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(!late.is_finished());
-    sending.commit().await.unwrap();
-    assert_eq!(code(late.await.unwrap()), Code::Denied);
+    for _ in 0..5 {
+        wait(&mut db).await;
+        // Each turn of the ban is short. The limit leaves room for a slow
+        // machine. Without turns this would wait for the slow command.
+        let passing = may(&server, "mira", send, &scope);
+        tokio::time::timeout(Duration::from_secs(5), passing)
+            .await
+            .expect("a waiting change held up a command")
+            .unwrap();
+    }
+    // Nothing changed under the slow command, which could still rely on it.
+    assert!(!banning.is_finished());
+    let bans = "SELECT count(*) FROM bans";
+    let count: i64 = sqlx::query_scalar(bans).fetch_one(&mut *db).await.unwrap();
+    assert_eq!(count, 0);
+    slow.commit().await.unwrap();
     banning.await.unwrap().unwrap();
-    assert_eq!(bans(&mut db).await, 1);
+    assert_eq!(code(may(&server, "mira", send, &scope).await), Code::Denied);
     drop(db);
     server.close().await;
 }
