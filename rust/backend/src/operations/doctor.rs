@@ -274,7 +274,7 @@ async fn calls(state: &State, outbound: &Outbound) -> Finding {
         &json!({"roomList": true}),
     );
     let request = Request::post(url, "application/json", "{}")
-        .header("authorization", format!("Bearer {}", token));
+        .header("authorization", format!("Bearer {token}"));
     match outbound.send(request).await {
         Ok(reply) if reply.ok() => finding("calls", Level::Ok, "LiveKit answers and knows the key"),
         Ok(reply) if reply.status == 401 => finding(

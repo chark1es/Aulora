@@ -6,10 +6,10 @@
 //! LiveKit answers only within a call, so this joins an empty room of its own
 //! and introduces itself with a made-up session description.
 use super::doctor::livekit_token;
-use ::ring::hmac;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use md5::{Digest, Md5};
+use ring::hmac;
 use serde_json::json;
 use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
@@ -23,7 +23,7 @@ use tokio::{
 use tokio_rustls::{
     TlsConnector,
     client::TlsStream,
-    rustls::{ClientConfig, RootCertStore, crypto::ring, pki_types::ServerName},
+    rustls::{ClientConfig, RootCertStore, pki_types::ServerName},
 };
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
@@ -95,9 +95,8 @@ impl Link {
         // The same authorities as for every other request of the server.
         let mut roots = RootCertStore::empty();
         roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-        let config = ClientConfig::builder_with_provider(ring::default_provider().into())
-            .with_safe_default_protocol_versions()
-            .map_err(|_| "this server speaks no TLS")?
+        // And the same cryptography: the one provider that this build has.
+        let config = ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();
         let name = ServerName::try_from(to.host.clone()).map_err(|_| "its name is invalid")?;
