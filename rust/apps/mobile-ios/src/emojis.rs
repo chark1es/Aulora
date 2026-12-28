@@ -16,9 +16,9 @@ use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_cl
 use objc2_foundation::{NSArray, NSIndexPath, NSInteger, NSRect, NSString, ns_string};
 use objc2_ui_kit::{
     NSIndexPathUIKitAdditions, NSLayoutConstraint, NSObjectUIAccessibility, UIBarButtonItem,
-    UIBarPositioningDelegate, UIButton, UIButtonType, UIContentSizeCategoryAccessibilityMedium,
-    UIContentSizeCategoryAdjusting, UIControlState, UIDeferredMenuElement, UIFontTextStyleBody,
-    UIFontTextStyleTitle1, UILayoutConstraintAxis, UIMenu, UIMenuElement, UIScrollViewDelegate,
+    UIBarPositioningDelegate, UIButton, UIButtonType, UIContentSizeCategoryAdjusting,
+    UIControlState, UIDeferredMenuElement, UIFontTextStyleBody, UIFontTextStyleTitle1,
+    UILayoutConstraintAxis, UIMenu, UIMenuElement, UIScrollViewDelegate,
     UIScrollViewKeyboardDismissMode, UISearchBar, UISearchBarDelegate, UISearchBarStyle,
     UIStackView, UIStackViewDistribution, UITableView, UITableViewCell,
     UITableViewCellSelectionStyle, UITableViewCellSeparatorStyle, UITableViewCellStyle,
@@ -354,12 +354,12 @@ impl Emojis {
         let root = self.view().expect("viewDidLoad has a view");
         root.setBackgroundColor(Some(&color(|p| p.surface_1)));
         let search = UISearchBar::new(mtm);
-        search.setPlaceholder(Some(&string(SEARCH)));
+        // Short enough for the largest letters. The title says what it is for, and VoiceOver
+        // says it too.
+        search.setPlaceholder(Some(ns_string!("Search")));
+        let field = search.searchTextField();
+        field.setAccessibilityLabel(Some(&string(SEARCH)), mtm);
         search.setSearchBarStyle(UISearchBarStyle::Minimal);
-        // Apple's field stays as high as it is, and larger letters would be cut off in it.
-        // SAFETY: a constant on every iOS.
-        let largest = unsafe { UIContentSizeCategoryAccessibilityMedium };
-        search.setMaximumContentSizeCategory(Some(largest));
         search.setDelegate(Some(ProtocolObject::from_ref(self)));
         let table =
             UITableView::initWithFrame_style(mtm.alloc(), NSRect::ZERO, UITableViewStyle::Plain);
