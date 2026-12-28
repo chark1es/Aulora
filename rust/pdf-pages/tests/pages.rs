@@ -8,6 +8,8 @@ use std::{
 mod common;
 #[path = "../src/damage.rs"]
 mod damage;
+#[path = "../src/verdict.rs"]
+mod verdict;
 use common::{all, page_with, setup, synthetic};
 use synthetic::{Dice, damaged, hostile, report, simple};
 
@@ -273,6 +275,50 @@ fn a_relative_path_leads_to_the_process() {
 }
 
 /// Damage reaches what is compressed, in every stream, and never a picture.
+#[test]
+fn a_long_run_that_did_too_little_has_not_passed() {
+    use verdict::{REAL, Run, faults};
+    let good = Run {
+        seconds: 7_200,
+        real: REAL,
+        all: 600_000,
+        drawn: 480_000,
+        wrong: 0,
+        broken: false,
+    };
+    assert!(faults(&good).is_empty());
+    let bad = [
+        Run { wrong: 1, ..good },
+        Run {
+            broken: true,
+            ..good
+        },
+        Run {
+            real: REAL - 1,
+            ..good
+        },
+        Run {
+            all: 500,
+            drawn: 400,
+            ..good
+        },
+        Run {
+            drawn: 1_000,
+            ..good
+        },
+    ];
+    for run in bad {
+        assert_eq!(faults(&run).len(), 1, "{run:?}");
+    }
+    assert!(
+        !faults(&Run {
+            seconds: 60,
+            ..Run::default()
+        })
+        .is_empty()
+    );
+}
+
 #[test]
 fn damage_gets_inside_of_every_stream_but_a_picture() {
     use damage::{Kind, damaged as deep, parts};
