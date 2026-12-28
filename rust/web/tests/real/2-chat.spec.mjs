@@ -213,6 +213,49 @@ test("a name can be chosen by keyboard, and calls that person", async ({
   await expect(rail.getByRole("link", { name: /^Chat(, new activity)?$/ })).toBeVisible();
 });
 
+test("somebody who is let in later can be named too", async ({ owner, member, newChannel }) => {
+  const [theo, thea] = [await member("Theo Park"), await member("Thea Holm")];
+  const id = await newChannel("let-in", [theo]);
+  const page = await owner.open(`/chat/${id}`);
+  const path = "/v2/query/access.readers";
+  let count = 0;
+  page.on("request", (request) => (count += request.url().endsWith(path) ? 1 : 0));
+  const names = view(page).getByRole("listbox", { name: "Suggestions" });
+  const option = (name) => names.getByRole("option", { name });
+  await composer(page).click();
+  await composer(page).pressSequentially("Ask @the");
+  await expect(option(/Theo Park/)).toHaveAttribute("aria-selected", "true");
+  await expect(names.getByRole("option")).toHaveCount(1);
+  expect(count).toBe(1);
+
+  // Nobody tells this page of it.
+  await owner.run("access.add_channel_member", { channel: id, user: thea.user });
+  await page.evaluate(() => {
+    const now = Date.now.bind(Date);
+    Date.now = () => now() + 20_000;
+  });
+  await stage(owner.context, "hold", { path });
+  await composer(page).fill("");
+  await composer(page).pressSequentially("Ask @the");
+  // Whoever was known can be chosen until the answer is here.
+  await expect(option(/Theo Park/)).toHaveAttribute("aria-selected", "true");
+  await stage(owner.context, "hold");
+  await expect(option(/Thea Holm/)).toBeVisible();
+  // She stands above him, and the choice stays where it was.
+  await expect(names.getByRole("option").first()).toContainText("Thea Holm");
+  await expect(option(/Theo Park/)).toHaveAttribute("aria-selected", "true");
+  await composer(page).press("ArrowUp");
+  await composer(page).press("Enter");
+  await expect(composer(page)).toHaveValue("Ask @Thea Holm ");
+  await composer(page).pressSequentially("or @theo");
+  await composer(page).press("Escape");
+  expect(count).toBe(2);
+  await write(page, "Ask @Thea Holm first");
+  await expect(row(page, "Ask").locator(".name")).toHaveText("@Thea Holm");
+  const { messages: held } = await owner.ask("chat.history", { channel: id, from: { type: "newest" } });
+  expect(held.map((message) => message.mentions.users)).toEqual([[thea.user]]);
+});
+
 test("an emoji is found by its code, by its name and by keys", async ({ owner, newChannel }) => {
   const id = await newChannel("emojis");
   const page = await owner.open(`/chat/${id}`);
