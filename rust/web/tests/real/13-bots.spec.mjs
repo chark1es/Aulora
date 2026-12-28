@@ -252,6 +252,27 @@ test("a bot that stands still since the move says so and what to do", async ({ o
   await owner.run("bots.delete", { bot });
 });
 
+test("letters that hide what code does are shown to whoever lets it run", async ({ owner }) => {
+  await runner(owner, "desired");
+  const bot = await newBot(owner, "Hidden");
+  const content = "// an owner \u202e} \u2066if (owner)\u2069 {\nlet na\u200bme = 1;\n";
+  await owner.run("bots.save_files", { bot, files: [{ path: "main.ts", content }] });
+  const page = await owner.open(`/admin/bots/${bot}`);
+  const running = part(page, "Running it here");
+  const dialog = page.getByRole("dialog");
+  await running.getByRole("button", { name: "Look at it: Revision 2" }).click();
+  await expect(dialog.getByRole("alert").filter({ hasText: "letters in here that nobody sees" })).toBeVisible();
+  const code = dialog.getByRole("list", { name: "Changes" });
+  await expect(code).toContainText("// an owner [U+202E]} [U+2066]if (owner)[U+2069] {");
+  await expect(code).toContainText("let na[U+200B]me = 1;");
+  await close(page);
+  // Nothing is said about code that has none.
+  await running.getByRole("button", { name: "Look at it: Revision 1" }).click();
+  await expect(code).toBeVisible();
+  await expect(dialog.getByText("letters in here that nobody sees")).toHaveCount(0);
+  await owner.run("bots.delete", { bot });
+});
+
 test("two people write the same file", async ({ owner }) => {
   const bot = await newBot(owner, "Pair");
   const page = await owner.open(`/admin/bots/${bot}`);
