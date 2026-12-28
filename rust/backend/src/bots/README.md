@@ -31,6 +31,9 @@ later events come. `missed` says that some are gone, after more than an hour or 
 Senders write events without a place, so they never wait for each other. The next question gives out the
 places. That way no event slips in behind a cursor, which a plain counter wouldn't guarantee.
 
+New programs in Rust use [`aulora-bot`](../../../crates/bot/README.md), which does all of this. It runs
+anywhere and doesn't need the bridge or a runner.
+
 ## Programs with the old SDKs
 
 The published SDKs go on working through a bridge at `/bots/v1`. Whoever runs a bot changes two settings:

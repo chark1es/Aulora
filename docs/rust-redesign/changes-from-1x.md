@@ -403,6 +403,7 @@ every script. The same goes for one that saves the files of a bot. All others ke
 ### The same as 1.x
 
 - API tokens, MCP tokens and webhook addresses go on working after the import.
+- The helpers of the SDKs. There is one for Rust too, [`aulora-bot`](../../rust/crates/bot/README.md).
 - A bot starts switched off and without any right. It can't start a conversation.
 - The payloads, limits and answers of webhooks, and that they name nobody.
 - The limits of files, variables and logs, and the runner's protocol.

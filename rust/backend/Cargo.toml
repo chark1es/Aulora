@@ -60,4 +60,5 @@ rustix = { version = "1", features = ["process", "thread"] }
 seccompiler = "0.5"
 
 [dev-dependencies]
+aulora-bot = { path = "../crates/bot" }
 http-body = "1"
