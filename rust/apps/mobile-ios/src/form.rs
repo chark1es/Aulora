@@ -4,8 +4,8 @@ use std::cell::{Cell, OnceCell, RefCell};
 use aulora_screens::view::{Action, Button, Kind, Typed, View};
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::{action, weakly};
-use aulora_ui_uikit::speech;
 use aulora_ui_uikit::theme::{color, font, label, letter, string};
+use aulora_ui_uikit::{input, speech};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -17,8 +17,8 @@ use objc2_ui_kit::{
     UIScrollViewKeyboardDismissMode, UIStackView, UITextAutocapitalizationType,
     UITextAutocorrectionType, UITextBorderStyle, UITextContentType, UITextContentTypeName,
     UITextContentTypeNewPassword, UITextContentTypeOneTimeCode, UITextContentTypePassword,
-    UITextContentTypeURL, UITextContentTypeUsername, UITextField, UITextFieldDelegate, UITextInput,
-    UITextInputTraits, UIView, UIViewController,
+    UITextContentTypeURL, UITextContentTypeUsername, UITextField, UITextFieldDelegate, UIView,
+    UIViewController,
 };
 
 use crate::app;
@@ -121,14 +121,15 @@ fn prepare(field: &UITextField, kind: Kind) {
             ),
         }
     };
-    field.setKeyboardType(keyboard);
-    field.setTextContentType(content);
-    field.setSecureTextEntry(matches!(kind, Kind::Password | Kind::NewPassword));
-    field.setAutocorrectionType(UITextAutocorrectionType::No);
-    field.setAutocapitalizationType(match kind {
+    input::set_keyboard(field, keyboard);
+    input::set_content(field, content);
+    input::set_secret(field, matches!(kind, Kind::Password | Kind::NewPassword));
+    input::set_correction(field, UITextAutocorrectionType::No);
+    let capitals = match kind {
         Kind::Name => UITextAutocapitalizationType::Words,
         _ => UITextAutocapitalizationType::None,
-    });
+    };
+    input::set_capitals(field, capitals);
 }
 
 impl Form {
@@ -190,7 +191,7 @@ impl Form {
     pub fn typed(&self) -> Typed {
         let mut typed = Typed::default();
         for (kind, field) in self.fields() {
-            field.unmarkText();
+            input::end_composition(field);
             typed.put(*kind, text_of(field));
         }
         typed
@@ -245,11 +246,12 @@ impl Form {
             field.setBackgroundColor(Some(&color(|p| p.surface_1)));
             field.setAccessibilityLabel(Some(&name), mtm);
             field.setText(Some(&string(&app::typed(*kind))));
-            field.setReturnKeyType(if at + 1 == kinds.len() {
+            let key = if at + 1 == kinds.len() {
                 UIReturnKeyType::Go
             } else {
                 UIReturnKeyType::Next
-            });
+            };
+            input::set_return_key(&field, key);
             // UIKit holds it weakly.
             field.setDelegate(Some(ProtocolObject::from_ref(self)));
             limits.push(

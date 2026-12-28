@@ -7,6 +7,7 @@ account. What the screens show comes from [`aulora-screens`](../screens/README.m
 
 | Module | What it does | Runs in host tests |
 | --- | --- | --- |
+| [`input`](src/input.rs) | What a text field tells the keyboard and the password manager | |
 | [`rows`](src/rows.rs) | What changed between two versions of a list, so that a table keeps the rest | Yes |
 | [`saved`](src/saved.rs) | One small file that survives the app, replaced whole | Yes |
 | [`turn`](src/turn.rs) | Wakes the main thread from another one | |
@@ -37,6 +38,8 @@ these rules hold for every screen, and the device test that opens the app 100 ti
 
 ## Rules for every view
 
+- **Keyboard type, secret text and the like only through `input`.** `UITextField` passes those messages on
+  instead of having the methods, and `objc2` ends the app over that.
 - **Leading and trailing, never left and right.** Text has its natural alignment. In Arabic and Hebrew the
   whole screen then turns around, and so does the swipe that goes back.
 - **Text has a text style, never a fixed size,** and wraps. A single line needs a reason, and then the whole

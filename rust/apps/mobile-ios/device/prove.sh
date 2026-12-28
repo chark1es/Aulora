@@ -161,6 +161,7 @@ step() {
   "$@" || { works="DOESN'T WORK"; worked=1; explain; }
   echo "::endgroup::"
   said+=("iOS $version: $name: $works")
+  [[ "$works" == works ]]
 }
 
 # <folder> <simulator> <app>. The check passes, and fails when it should.
@@ -203,14 +204,28 @@ opens() {
   return "$alive"
 }
 
+# <simulator> <log>. Starts the probe for a moment, and waits until it has said something. Its
+# words go to a file, because a terminal can lose them when the program ends at once.
+start_once() {
+  rm -f "$2"
+  # It can have ended before simctl has seen it, which simctl calls an error.
+  SIMCTL_CHILD_AULORA_ONCE=1 xcrun simctl launch --terminate-running-process \
+    --stdout="$2" --stderr="$2.err" "$1" "$probe_id" || true
+  for _ in {1..40}; do
+    if grep -q "wrote" "$2" 2>/dev/null; then break; fi
+    sleep 0.5
+  done
+  cat "$2" "$2.err" || true
+}
+
 # <simulator> <app>. A second start reads what the first one wrote.
 keeps() {
-  local first second
   xcrun simctl install "$1" "$2"
-  first=$(SIMCTL_CHILD_AULORA_ONCE=1 xcrun simctl launch --console-pty "$1" "$probe_id" 2>&1 || true)
-  second=$(SIMCTL_CHILD_AULORA_ONCE=1 xcrun simctl launch --console-pty "$1" "$probe_id" 2>&1 || true)
-  printf '%s\n' "$first" "$second"
-  [[ "$first" == *"wrote true"* && "$second" == *"was proof, wrote true"* ]]
+  start_once "$1" "$evidence/$version-keychain-1.out"
+  sleep 2
+  start_once "$1" "$evidence/$version-keychain-2.out"
+  grep -q "was nothing, wrote true" "$evidence/$version-keychain-1.out" &&
+    grep -q "was proof, wrote true" "$evidence/$version-keychain-2.out"
 }
 
 app=$("$here/../simulator.sh" --package | tail -n 1)
@@ -230,11 +245,19 @@ for version in "$@"; do
   runtime=com.apple.CoreSimulator.SimRuntime.iOS-${version//./-}
   phone=$(xcrun simctl create "Proof $version" "iPhone 16" "$runtime")
   xcrun simctl bootstatus "$phone" -b
-  step "the keychain keeps a sign-in" keeps "$phone" "$work/Probe.app"
-  step "the runner runs a Rust check, which can fail" can_fail "$work/checks" "$phone" "$work/Probe.app"
-  step "the app opens and goes on" opens "$phone" "$app"
-  step "the app passes every check" \
-    passes "$work/checks" "$phone" "$app" "Enter the address of your workspace’s server."
+  # Without these, no key can be found: a Mac's keyboard hides the phone's own, and iOS first
+  # explains how to swipe over it.
+  defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+  xcrun simctl spawn "$phone" defaults write com.apple.keyboard.preferences \
+    DidShowContinuousPathIntroduction -bool true
+  step "the keychain keeps a sign-in" keeps "$phone" "$work/Probe.app" || true
+  # Each of the others takes minutes, and none can pass without this.
+  if step "the app opens and goes on" opens "$phone" "$app"; then
+    step "the runner runs a Rust check, which can fail" \
+      can_fail "$work/checks" "$phone" "$work/Probe.app" || true
+    step "the app passes every check" passes "$work/checks" "$phone" "$app" \
+      "Enter the address of your workspace’s server." || true
+  fi
   xcrun simctl shutdown "$phone"
 done
 printf '%s\n' "${said[@]}"

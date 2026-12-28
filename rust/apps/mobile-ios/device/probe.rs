@@ -15,6 +15,7 @@ mod ios {
     use std::cell::OnceCell;
 
     use aulora_mobile_ios::{keychain::Keychain, vault::Item as _};
+    use aulora_ui_uikit::input;
     use objc2::rc::{Allocated, Retained};
     use objc2::runtime::{AnyObject, NSObjectProtocol};
     use objc2::{
@@ -22,8 +23,8 @@ mod ios {
     };
     use objc2_foundation::{NSString, ns_string};
     use objc2_ui_kit::{
-        UIApplication, UIApplicationDelegate, UIColor, UILabel, UIResponder, UIViewController,
-        UIWindow,
+        UIApplication, UIApplicationDelegate, UIColor, UIKeyboardType, UILabel, UIResponder,
+        UITextField, UIViewController, UIWindow,
     };
 
     /// What an earlier start wrote, and whether this one could write.
@@ -35,6 +36,20 @@ mod ios {
         };
         let wrote = Keychain.write(b"proof");
         format!("keychain: was {was}, wrote {wrote}")
+    }
+
+    /// Whether a field really takes what it is told. The checks look for “Ready”.
+    fn fields(mtm: MainThreadMarker) -> &'static NSString {
+        let field = UITextField::new(mtm);
+        input::set_keyboard(&field, UIKeyboardType::EmailAddress);
+        input::set_secret(&field, true);
+        input::end_composition(&field);
+        let keyboard = input::keyboard(&field) == Some(UIKeyboardType::EmailAddress);
+        if keyboard && input::is_secret(&field) == Some(true) {
+            ns_string!("Ready")
+        } else {
+            ns_string!("A text field forgets what it is told")
+        }
     }
 
     pub fn run() {
@@ -74,7 +89,7 @@ mod ios {
             fn launched(&self, _: &UIApplication, _: Option<&AnyObject>) -> bool {
                 let mtm = self.mtm();
                 let label = UILabel::new(mtm);
-                label.setText(Some(ns_string!("Ready")));
+                label.setText(Some(fields(mtm)));
                 // SAFETY: the property accepts any color.
                 unsafe { label.setBackgroundColor(Some(&UIColor::whiteColor())) };
                 let controller = UIViewController::new(mtm);

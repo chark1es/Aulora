@@ -12,8 +12,8 @@ use aulora_screens::{
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::{action, weakly};
 use aulora_ui_uikit::rows::changes;
-use aulora_ui_uikit::speech;
 use aulora_ui_uikit::theme::{Role, color, font, label, letter, string};
+use aulora_ui_uikit::{input, speech};
 use block2::StackBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
@@ -28,7 +28,7 @@ use objc2_ui_kit::{
     UIScrollViewDelegate, UIScrollViewKeyboardDismissMode, UIStackView, UIStackViewAlignment,
     UITableView, UITableViewCell, UITableViewCellSeparatorStyle, UITableViewDataSource,
     UITableViewDelegate, UITableViewRowAnimation, UITableViewScrollPosition, UITableViewStyle,
-    UITextInput, UITextView, UITextViewDelegate, UIView, UIViewController,
+    UITextView, UITextViewDelegate, UIView, UIViewController,
 };
 
 use crate::app;
@@ -507,7 +507,7 @@ impl Talk {
     fn send(&self) {
         let Some(parts) = self.parts() else { return };
         // A keyboard that is composing is done with that, which can change the text.
-        parts.field.unmarkText();
+        input::end_composition(&parts.field);
         let room = &self.ivars().room;
         app::write(room, parts.field.text().to_string());
         app::send(room);
@@ -527,7 +527,7 @@ impl Talk {
             let take = move |talk: &Self| {
                 if let Some(parts) = talk.parts() {
                     // The name takes the place of what a keyboard still composes.
-                    parts.field.unmarkText();
+                    input::end_composition(&parts.field);
                 }
                 app::complete(&talk.ivars().room, at);
             };
