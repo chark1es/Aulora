@@ -30,6 +30,8 @@ const AFTER: u64 = 150;
 pub struct Instead {
     pub tap: Option<Action>,
     pub more: Option<Action>,
+    /// What a row of emojis has, from its start.
+    pub emojis: Vec<String>,
 }
 
 /// A screen with such a table.
@@ -61,6 +63,11 @@ pub fn tap(now: Option<Action>) -> Option<Action> {
 /// The same for the button at the end of a row, and for a long press.
 pub fn more(now: Option<Action>) -> Option<Action> {
     chosen().map_or(now, |instead| instead.more)
+}
+
+/// The same for an emoji. The rows only move up or down, so it is at the same place in its row.
+pub fn emoji(at: usize, now: Option<String>) -> Option<String> {
+    chosen().map_or(now, |instead| instead.emojis.into_iter().nth(at))
 }
 
 /// The row that somebody meant, if it isn't simply the one that they hit.

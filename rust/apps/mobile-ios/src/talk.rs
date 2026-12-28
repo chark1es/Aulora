@@ -336,7 +336,7 @@ impl Aimed for Talk {
     fn instead(&self, id: i64) -> Instead {
         Instead {
             tap: self.choose(id),
-            more: None,
+            ..Instead::default()
         }
     }
 }

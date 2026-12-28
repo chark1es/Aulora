@@ -313,6 +313,7 @@ impl Aimed for Wall {
         card.map_or_else(Instead::default, |card| Instead {
             tap: card.tap,
             more: card.more,
+            ..Instead::default()
         })
     }
 }

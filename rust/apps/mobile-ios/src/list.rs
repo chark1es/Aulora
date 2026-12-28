@@ -608,6 +608,7 @@ impl Aimed for List {
         row.map_or_else(Instead::default, |row| Instead {
             tap: row.tap.map(|(action, _)| action),
             more: row.more,
+            ..Instead::default()
         })
     }
 }
