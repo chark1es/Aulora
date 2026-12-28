@@ -50,7 +50,10 @@ impl Wanted {
     }
 }
 
-const WANTED: &str = "SELECT r.revision_id, r.md5, r.size, r.first_seq, r.modified_time,
+/// Bytes are verified against what `revisions.get` said last: an earlier reply
+/// may have been wrong about the revision.
+const WANTED: &str = "SELECT r.revision_id, coalesce(m.md5, r.md5) AS md5,
+      coalesce(m.size, r.size) AS size, r.first_seq, r.modified_time,
       r.candidate_of, r.annotation IS NOT NULL AS matched, r.checked, r.look_at,
       r.seen_over, w.settled,
       ARRAY(SELECT DISTINCT o.version FROM drive_observations o WHERE o.link_id=$1
@@ -62,6 +65,8 @@ const WANTED: &str = "SELECT r.revision_id, r.md5, r.size, r.first_seq, r.modifi
       drive_state($1)='stopped' AS stopped
     FROM drive_revisions r LEFT JOIN drive_owed w ON w.link_id=$1 AND w.kind='revision'
       AND w.subject=r.revision_id AND w.closed_at IS NULL
+    LEFT JOIN LATERAL (SELECT o.md5, o.size FROM drive_observations o WHERE o.link_id=$1
+      AND o.revision_id=r.revision_id AND o.source='revision' ORDER BY o.seq DESC LIMIT 1) m ON true
     WHERE r.link_id=$1 AND r.imported IS NULL AND r.held IS NULL AND r.lost IS NULL
       AND r.attributed_to IS NULL AND NOT r.linked";
 

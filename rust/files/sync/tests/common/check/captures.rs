@@ -312,6 +312,11 @@ const OUT_OF_REACH: [&str; 7] = [
 /// is in the log, or a gap says why it is not. Only the head may wait, for a pull,
 /// and a late completion of Aulora's own, for its review.
 pub async fn recovered(world: &World) -> Check {
+    let judged = nothing_left(world).await;
+    super::shown(world, judged).await
+}
+
+async fn nothing_left(world: &World) -> Check {
     let status = world.status().await;
     let barred = |r: &String| OUT_OF_REACH.iter().any(|why| r.contains(why));
     if status.reasons.iter().any(barred) {
@@ -332,15 +337,9 @@ pub async fn recovered(world: &World) -> Check {
              AND version IS NOT NULL ORDER BY version DESC, seq LIMIT 1)",
     )
     .await;
-    if !left.is_empty() && std::env::var("SIM_SEED").is_ok() {
-        super::dump(world).await;
-    }
     ensure!(left.is_empty(), "never recovered nor given up: {left:?}");
     let blocked = state(world).await == "blocked";
     let doubt = |r: &String| r.starts_with("Drive lists a revision");
-    if blocked && !status.reasons.iter().all(doubt) && std::env::var("SIM_SEED").is_ok() {
-        super::dump(world).await;
-    }
     ensure!(
         !blocked || status.reasons.iter().all(doubt),
         "still blocked with nothing left to do: {:?}",

@@ -55,6 +55,7 @@ pub(crate) async fn take(
     for obs in seen {
         last = store::observe(db, entry, obs).await?;
         if last.contradicts {
+            store::uncheck_new_content(db, entry.link, &obs.revision, last.seq).await?;
             contradiction(db, entry, &obs.revision).await?;
         }
     }
@@ -296,15 +297,21 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let sessions = store::link_sessions(db, &link.id).await?;
         let mut blocked = false;
         for revision in new {
-            let new = New {
-                first_seq: revision.first_seq,
-                md5: revision.md5.as_deref(),
-                size: revision.size,
-                attributed_to: revision.attributed_to.as_deref(),
+            let contents = store::contents(db, &link.id, &revision.id).await?;
+            let matched = |s: &Session| {
+                contents.iter().find_map(|(md5, size)| {
+                    let new = New {
+                        first_seq: revision.first_seq,
+                        md5: md5.as_deref(),
+                        size: *size,
+                        attributed_to: revision.attributed_to.as_deref(),
+                    };
+                    watch::matches(&new, &s.watched())
+                })
             };
             let found: Vec<(&Session, Match)> = sessions
                 .iter()
-                .filter_map(|s| watch::matches(&new, &s.watched()).map(|m| (s, m)))
+                .filter_map(|s| matched(s).map(|m| (s, m)))
                 .collect();
             let own = found
                 .iter()

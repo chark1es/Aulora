@@ -105,6 +105,8 @@ async fn never_sent_and_late(shared: bool) -> (World, String, i64) {
     (world, edit, version)
 }
 
+const LEFT_OUT: [&str; 2] = ["G1 a listing left it out", "G7 ambiguous placement"];
+
 /// The common pair when the first session left `active` (R7).
 async fn boundary(world: &World) -> i64 {
     let stored = "SELECT boundary_revision::text FROM drive_sessions
@@ -125,9 +127,8 @@ both!(
         // Drive now shows X in a late entry, as head at a version below the pair's.
         world.fake.report(&world.drive_file, &edit, version);
         world.sync().await;
-        world
-            .recovered(&edit, base, &["G7 ambiguous placement"])
-            .await;
+        // No listing ever showed it.
+        world.recovered(&edit, base, &LEFT_OUT).await;
         assert_eq!(world.status().await.state, LinkState::Active);
         world.check().await;
     }
@@ -149,9 +150,7 @@ both!(a_late_completion_reopens_what_e2_had_explained, |shared| {
     world.fake.state().hidden.retain(|r| *r == edit);
     world.run().await;
     assert_eq!(world.status().await.state, LinkState::Stopped);
-    world
-        .recovered(&edit, base, &["G7 ambiguous placement"])
-        .await;
+    world.recovered(&edit, base, &LEFT_OUT).await;
     world.check().await;
 });
 

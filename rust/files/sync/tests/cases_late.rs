@@ -459,3 +459,26 @@ both!(
         world.check().await;
     }
 );
+
+// The completion body states other bytes than the session carried, so U is known
+// by a wrong digest first. The listing then shows whose it is (R20).
+both!(
+    r7_our_own_revision_is_known_by_any_content_drive_gave_it,
+    |shared| {
+        let world = World::single(shared).await;
+        world
+            .fake
+            .fault(Kind::Final, 0, Effect::Body(Lie::OtherBytes));
+        world.push(U).await;
+        world.clock.advance(61 * MINUTE);
+        world.run().await;
+        assert_eq!(world.fake.calls(Kind::Pin), 0, "never one of our own");
+        let gaps = world.gaps().await;
+        let g8 = gaps.iter().filter(|g| g.starts_with("G8")).count();
+        assert_eq!(g8, 1, "{gaps:?}");
+        let noted = "SELECT annotation FROM drive_revisions
+                     WHERE link_id=$1 AND annotation IS NOT NULL";
+        assert_eq!(world.texts(noted).await, ["suspected late completion"]);
+        world.check().await;
+    }
+);

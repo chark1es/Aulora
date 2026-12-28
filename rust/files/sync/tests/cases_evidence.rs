@@ -352,7 +352,9 @@ both!(
         world.fake.report(&world.drive_file, &edit, version);
         world.sync().await;
         // Its version proves its place, so there is nothing to doubt.
-        world.recovered(&edit, p, &[]).await;
+        world
+            .recovered(&edit, p, &["G1 a listing left it out"])
+            .await;
         assert_eq!(world.status().await.state, LinkState::Active);
         world.check().await;
     }

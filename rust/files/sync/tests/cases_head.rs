@@ -281,8 +281,10 @@ both!(
         world.fake.hide(&p);
         world.when(Kind::Final, Side::After, |fake| fake.state().hidden.clear());
         world.push(U).await;
-        let owed = "SELECT count(*) FROM drive_owed WHERE link_id=$1";
+        let owed = "SELECT count(*) FROM drive_owed WHERE link_id=$1 AND kind='interval'";
         assert_eq!(world.count(owed).await, 0);
+        assert!(world.gaps().await.is_empty());
+        assert_eq!(world.fake.calls(Kind::Pin), 0);
     }
 );
 

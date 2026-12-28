@@ -310,6 +310,46 @@ pub(crate) async fn known_revision(
     Ok(row.map(revision))
 }
 
+/// Every content that Drive has stated for a revision: mostly one. A reply may
+/// have been wrong about it, and any of them may be a session's digest (R20).
+pub(crate) async fn contents(
+    db: &mut PgConnection,
+    link: &str,
+    id: &str,
+) -> Result<Vec<(Option<String>, Option<u64>)>, Error> {
+    let rows = sqlx::query_as::<_, (Option<String>, Option<i64>)>(
+        "SELECT DISTINCT md5,size FROM drive_observations WHERE link_id=$1 AND revision_id=$2",
+    )
+    .bind(link)
+    .bind(id)
+    .fetch_all(db)
+    .await?;
+    let content = |(md5, size): (_, Option<i64>)| (md5, size.map(|s| s as u64));
+    Ok(rows.into_iter().map(content).collect())
+}
+
+/// A revision came back with bytes nobody had seen it with: match it again.
+pub(crate) async fn uncheck_new_content(
+    db: &mut PgConnection,
+    link: &str,
+    id: &str,
+    seq: i64,
+) -> Result<(), Error> {
+    sqlx::query(
+        "UPDATE drive_revisions r SET checked=false FROM drive_observations n
+         WHERE r.link_id=$1 AND r.revision_id=$2 AND n.seq=$3 AND NOT EXISTS
+           (SELECT FROM drive_observations o WHERE o.link_id=$1 AND o.revision_id=$2
+            AND o.seq<$3 AND o.md5 IS NOT DISTINCT FROM n.md5
+            AND o.size IS NOT DISTINCT FROM n.size)",
+    )
+    .bind(link)
+    .bind(id)
+    .bind(seq)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Revisions not yet matched against every digest.
 pub(crate) async fn unchecked(db: &mut PgConnection, link: &str) -> Result<Vec<Revision>, Error> {
     let rows =

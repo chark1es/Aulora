@@ -299,9 +299,6 @@ async fn nothing_lost(world: &World, records: &Records) -> Check {
                 continue;
             }
             let said = records.says(&other.revision);
-            if !said && std::env::var("SIM_SEED").is_ok() {
-                dump(world).await;
-            }
             ensure!(
                 said,
                 "{} was displaced by {} with no record, {}",
@@ -317,9 +314,6 @@ async fn nothing_lost(world: &World, records: &Records) -> Check {
             let excused = excused.is_some_and(|at| *at <= session.sent_at);
             if !excused && known.is_some_and(|(seq, _)| *seq <= session.floor_seq) {
                 let (p, x) = (time_of(world, &base), time_of(world, &other.revision));
-                if x >= p && std::env::var("SIM_SEED").is_ok() {
-                    dump(world).await;
-                }
                 ensure!(
                     x < p,
                     "{} was known to be no older than {base}, and {} went over it",
@@ -383,9 +377,6 @@ async fn proofs_and_echoes(world: &World, records: &Records) -> Check {
             ensure!(carried.insert(queued), "save {queued} was committed twice");
         } else if disclosed.contains(&write.revision) && records.state == "active" {
             let noted = records.noticed(&write.revision, session);
-            if !noted && std::env::var("SIM_SEED").is_ok() {
-                dump(world).await;
-            }
             ensure!(noted, "late completion {} went unnoticed", write.revision);
         }
     }
@@ -461,7 +452,20 @@ fn told_is_written(world: &World, records: &Records) -> Check {
     Ok(())
 }
 
+/// What a replayed seed prints of a failure.
+async fn shown(world: &World, judged: Check) -> Check {
+    if judged.is_err() && std::env::var("SIM_SEED").is_ok() {
+        dump(world).await;
+    }
+    judged
+}
+
 pub async fn invariants(world: &World) -> Check {
+    let judged = judged(world).await;
+    shown(world, judged).await
+}
+
+async fn judged(world: &World) -> Check {
     let records = records(world).await;
     told_is_written(world, &records)?;
     went_on_or_said_why(world, &records).await?;

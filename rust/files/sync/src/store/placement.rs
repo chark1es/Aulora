@@ -82,7 +82,8 @@ async fn listed_under(
 }
 
 /// The boundary of the latest late completion still being inspected that the
-/// revision is not proven to come after (R7).
+/// revision is not proven to come after (R7). Two sessions may have carried the
+/// same bytes: one whose own U is known is the less likely to have made another.
 async fn boundary(
     db: &mut PgConnection,
     link: &str,
@@ -93,7 +94,9 @@ async fn boundary(
            WHERE v.link_id=$1 AND v.revision_id=o.detail::json->>'to' AND v.version IS NOT NULL)
          FROM drive_owed o JOIN drive_sessions s ON s.id=split_part(o.subject,' ',1)
          WHERE o.link_id=$1 AND o.kind IN ('inspection','retired_inspection')
-         AND o.closed_at IS NULL AND s.boundary_revision IS NOT NULL ORDER BY o.id DESC",
+         AND o.closed_at IS NULL AND s.boundary_revision IS NOT NULL
+         ORDER BY EXISTS (SELECT FROM drive_revisions u WHERE u.link_id=$1
+           AND u.attributed_to=s.operation), o.id DESC",
     )
     .bind(link)
     .fetch_all(db)
