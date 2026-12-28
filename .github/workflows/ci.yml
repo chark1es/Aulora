@@ -225,7 +225,7 @@ jobs:
     name: Workflow validation
     needs: changes
     if: needs.changes.outputs.workflows == 'true'
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -234,6 +234,10 @@ jobs:
       # The image bundles shellcheck and pyflakes for `run:` scripts.
       - name: Check workflow syntax and shell scripts
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
+      # The apps of 1.x and 2.x trust the same update key, so this is about all workflows.
+      - name: Nothing from a cache runs beside a signing key
+        run: python3 -B -m unittest -v test_release.Keys
+        working-directory: rust/deploy/release
 
   docker:
     name: Image build (${{ matrix.image }})
