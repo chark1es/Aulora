@@ -138,6 +138,7 @@ export function described(report) {
   }
   lines.push("Left behind on purpose");
   for (const { table, rows, why } of report.behind) lines.push(`  ${table}: ${rows} rows, ${why}`);
+  for (const table of report.unknown) lines.push(`  ${table}: empty, and unknown to 2.0`);
   for (const { feature, table, rows } of report.missing) {
     lines.push(`NOT IMPORTED: ${table}, ${rows} rows (${feature})`);
   }

@@ -86,6 +86,7 @@ function report(changes = {}) {
       { feature: "notes", table: "noteTags", rows: 0, stored: 0, passed: 0, left: 0, rejected: 0 },
     ],
     behind: [{ table: "typing", rows: 4, why: "it lasts for seconds" }],
+    unknown: ["newTable"],
     missing: [],
     notes: [
       noted("bots", "bot1", '"Helper" ran on the old server and stands still in 2.0'),
@@ -129,6 +130,7 @@ test("the description has every table with rows, and every reason", () => {
   expect(text).toContain("messages (chat): 3, 2, 1, 0");
   expect(text).not.toContain("noteTags");
   expect(text).toContain("typing: 4 rows, it lasts for seconds");
+  expect(text).toContain("newTable: empty, and unknown to 2.0");
   expect(text).toContain("messages m3: it is empty");
 });
 

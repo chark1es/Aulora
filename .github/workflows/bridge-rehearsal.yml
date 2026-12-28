@@ -9,7 +9,7 @@ on:
     inputs:
       next:
         description: Branch, tag or commit of 2.0 to import into
-        default: rust/server-round2
+        default: main
         required: true
 
 permissions:

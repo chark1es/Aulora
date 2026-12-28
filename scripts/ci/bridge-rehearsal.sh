@@ -16,7 +16,7 @@ SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LIVE_PROJECT="aulora-rehearsal"
 RESTORED_PROJECT="aulora-rehearsal-restored"
 # 2.0. The version only has to look like one of 2.x, because old apps are told it.
-NEXT_REF="${REHEARSAL_NEXT_REF:-rust/server-round2}"
+NEXT_REF="${REHEARSAL_NEXT_REF:-main}"
 NEXT_VERSION="2.0.0-rehearsal.1"
 NEXT_PROJECT="aulora-rehearsal-next"
 SITE="$ROOT/site"
@@ -279,7 +279,7 @@ step_unpack() {
   cat "$REPORT/next-commit.txt"
 }
 
-# As docs/moving-to-2.md tells operators who use the machine of the old server.
+# As operators do it who use the machine of the old server. See import.md, "Procedure".
 step_import() {
   local old="$ROOT/old.env" name code=0
   (umask 077 && cat > "$ROOT/answers" <<ANSWERS

@@ -37,7 +37,7 @@ sudo scripts/ci/bridge-rehearsal.sh all       # or every step, stopping at the f
 sudo scripts/ci/bridge-rehearsal.sh clean     # delete the rehearsal's containers and files
 ```
 
-`REHEARSAL_NEXT_REF` chooses another 2.0 than `rust/server-round2`.
+`REHEARSAL_NEXT_REF` chooses another 2.0 than the one on `main`.
 
 It uses its own directory (`/srv/aulora-bridge-rehearsal`), project names and ports, so it
 doesn't touch another Aulora server on the machine. Everyone in it is synthetic. Never point it
@@ -237,7 +237,7 @@ A real move downloads signed images and `auloractl` instead.
 
 ## 11. `import` — into an empty 2.0 server
 
-On the machine of the old server, as [the guide for operators][moving] describes it. The new server
+On the machine of the old server, as [the guide to the import](import.md#procedure) describes it. The new server
 gets a name and a port of its own, and the public address of the old one.
 
 ```sh
@@ -255,7 +255,7 @@ The log lists each table with what was stored, and everything that stayed behind
 
 | If not | Do this |
 | --- | --- |
-| "doesn't know the table" | The bridge exports a table that 2.0 has no plan for. Add it to `import/tables.rs`. **This blocks the release** |
+| "doesn't know the table" | The bridge exports a table with rows that 2.0 has no plan for. Add it to `import/tables.rs`. **This blocks the release** |
 | A setting wasn't taken over | Compare the names in both `.env` files. Without the old key nothing opens |
 | Rows were rejected, or something differs | **This blocks the release.** Find the row by its ID in `convex.zip` |
 | "nobody learns that" | The import worked, but its report doesn't tell the operator |
@@ -351,5 +351,3 @@ unchanged, and the scheduled call has its job again.
 
 After a run, write the date, commit, result and link at the top, and correct whatever this page got
 wrong.
-
-[moving]: https://github.com/chark1es/Aulora/blob/main/docs/moving-to-2.md
