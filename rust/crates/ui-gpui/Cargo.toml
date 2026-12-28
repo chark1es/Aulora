@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 aulora-board = { path = "../board" }
+aulora-client-log = { path = "../client-log" }
 aulora-notes = { path = "../notes" }
 aulora-schedule = { path = "../schedule" }
 aulora-chat = { path = "../chat" }
