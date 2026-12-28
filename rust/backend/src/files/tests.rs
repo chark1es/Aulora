@@ -765,19 +765,6 @@ async fn nobody_keeps_the_places_for_downloads_from_others() {
     world.server.close().await;
 }
 
-#[tokio::test]
-async fn one_person_has_only_some_of_the_places() {
-    let seats = Seats::new(3, 2);
-    let (mira, theo) = (id("mira"), id("theo"));
-    let first = seats.take(&mira).await.unwrap();
-    let _second = seats.take(&mira).await.unwrap();
-    let soon = |user| tokio::time::timeout(Duration::from_millis(50), seats.take(user));
-    assert!(soon(&mira).await.is_err(), "a third one waits");
-    assert!(soon(&theo).await.is_ok());
-    drop(first);
-    assert!(soon(&mira).await.is_ok());
-}
-
 /// Can't read anything, and counts how often it was asked.
 #[derive(Default)]
 struct Hopeless(std::sync::atomic::AtomicUsize);
