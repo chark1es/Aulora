@@ -140,6 +140,42 @@ test("many pages one after the other leave nothing behind", async ({ owner, newC
   await owner.run("board.delete", { board });
 });
 
+test("a workspace with 300 channels opens, and one of them is found", async ({ owner }) => {
+  test.setTimeout(180_000);
+  const COUNT = 300;
+  const ids = [];
+  /** A few at a time, so that the server isn't what is measured. */
+  const each = async (work) => {
+    const left = Array.from({ length: COUNT }, (_, n) => n).values();
+    const some = async () => {
+      for (const n of left) await work(n);
+    };
+    await Promise.all(Array.from({ length: 12 }, some));
+  };
+  await each(async (n) => {
+    const name = `trail-${String(n).padStart(3, "0")}`;
+    ids[n] = await owner.run("access.create_channel", { kind: "text", name, private: false, members: [] });
+  });
+  const page = await owner.open("/chat");
+  const link = page.locator(`a[href="/chat/${ids[COUNT - 1]}"]`).first();
+  const begun = Date.now();
+  await page.reload();
+  await expect(link).toBeAttached({ timeout: 30_000 });
+  const took = Date.now() - begun;
+  measure("channels-300-open-ms", took);
+  expect(took).toBeLessThan(10_000);
+  await page.keyboard.press(
+    await page.getByRole("button", { name: /^Go to/ }).filter({ visible: true }).getAttribute("aria-keyshortcuts"),
+  );
+  const jump = page.getByRole("dialog", { name: "Go to" });
+  await jump.getByRole("combobox").fill("trail-299");
+  await expect(jump.getByRole("option", { selected: true })).toContainText("trail-299");
+  await page.keyboard.press("Enter");
+  await expect(heading(page)).toHaveText("trail-299");
+  // The other tests go on without them.
+  await each((n) => owner.run("access.archive_channel", { channel: ids[n], archived: true }));
+});
+
 test("a message whose file is gone gives its words back", async ({ owner, newChannel }) => {
   const id = await newChannel("words");
   const page = await owner.open(`/chat/${id}`);
