@@ -545,9 +545,11 @@ impl CalendarView {
         };
         let color = entry.color.as_deref().and_then(hex);
         let chosen = match &self.side {
-            Side::Entry(key) | Side::Delete(key) => *key == entry.key,
+            Side::Entry(key) | Side::Delete(key, _) => *key == entry.key,
             _ => false,
         };
+        // Also while someone answers it.
+        let chosen = chosen || matches!(&self.side, Side::Reply(reply) if reply.key == entry.key);
         let key = entry.key.clone();
         kit::frame(colors, look.id(name), words)
             .aria_selected(chosen)
