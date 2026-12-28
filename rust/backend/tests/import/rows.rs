@@ -364,3 +364,26 @@ async fn a_push_key_must_be_here_and_1x_never_took_one_from_the_app() {
     assert!(missing.message.contains("2 browsers"), "{report}");
     world.close().await;
 }
+
+/// 1.x keeps the key of Resend when an owner switches mail off.
+#[tokio::test(flavor = "multi_thread")]
+async fn mail_that_was_switched_off_stays_behind_with_its_key() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let mut export = workspace();
+    let key = Root::key(KEY).seal("2", "email-setting", "resend-api-key", "synthetic");
+    export.change("emailSettings", "mail1", |row| {
+        *row = json!({
+            "_id": row["_id"], "_creationTime": row["_creationTime"], "provider": "none",
+            "from": "Aulora <aulora@example.com>", "resendApiKeyCiphertext": key,
+        });
+    });
+    let digest = export.write(&world.directory);
+    let report = world.import(&real(&digest)).await.unwrap();
+    has(&report, "left", "emailSettings", "mail1", "switched off");
+    assert_eq!(world.count("mail_settings").await, 0);
+    let report = world.verify(0).await.unwrap();
+    assert!(report.verified, "{report}");
+    world.close().await;
+}
