@@ -9,6 +9,7 @@ mod lookup;
 mod math;
 mod ops;
 mod parse;
+mod rules;
 mod stats;
 mod text;
 mod value;
@@ -50,6 +51,9 @@ pub struct Calculated {
     pub sheet: String,
     pub cell: String,
     pub outcome: Outcome,
+    /// The rules of Excel's behind the outcome that LibreOffice doesn't follow,
+    /// so that it may show something else. Each is documented by Microsoft.
+    pub differs: Vec<&'static str>,
 }
 
 /// Dates that count from 1904 would all be four years out.
@@ -93,10 +97,13 @@ pub(crate) fn calculate(
             if cell.formula.is_none() || stored {
                 continue;
             }
+            let at = (sheet, cell.row, cell.col);
+            let outcome = outcome(engine.settle(at));
             found.push(Calculated {
                 sheet: book.sheets[sheet].name.clone(),
                 cell: address::name(cell.row, cell.col),
-                outcome: outcome(engine.settle((sheet, cell.row, cell.col))),
+                outcome,
+                differs: engine.differs(at),
             });
         }
     }

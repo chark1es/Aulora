@@ -3,6 +3,10 @@ their formatting, paragraphs with their alignment and list label, and tables.
 It runs inside the container `run.sh` starts."""
 
 
+# Writer gives a paragraph's `com.sun.star.style.ParagraphAdjust` as a number.
+ADJUST = ("LEFT", "RIGHT", "BLOCK", "CENTER", "STRETCH")
+
+
 def elements(text):
     found = text.createEnumeration()
     while found.hasMoreElements():
@@ -47,12 +51,24 @@ def written(found, wanted):
     return f"{wanted['text']!r} looks {holds[0]}, not {wanted}"
 
 
+def bullet(paragraph):
+    """The mark before a paragraph of a bulleted list."""
+    if paragraph.NumberingRules is None:
+        return None
+    level = paragraph.NumberingRules.getByIndex(paragraph.NumberingLevel)
+    # `com.sun.star.style.NumberingType` has 6 for a mark instead of a number.
+    level = {setting.Name: setting.Value for setting in level}
+    return level.get("BulletChar") if level.get("NumberingType") == 6 else None
+
+
 def stands(found, wanted):
     match = [p for p in found if p.String == wanted["paragraph"]]
     if not match:
         return f"no paragraph {wanted['paragraph']!r}"
     paragraph = match[0]
-    looks = {"align": paragraph.ParaAdjust.value, "label": paragraph.ListLabelString}
+    looks = {"align": ADJUST[paragraph.ParaAdjust], "label": paragraph.ListLabelString}
+    if "bullet" in wanted:
+        looks["bullet"] = bullet(paragraph)
     for key in wanted.keys() - {"paragraph"}:
         if looks[key] != wanted[key]:
             return f"{wanted['paragraph']!r} has {key} {looks[key]!r}, not {wanted[key]!r}"
@@ -111,9 +127,22 @@ def shown(page, wanted):
     return None
 
 
+def titled(pages, wanted):
+    """Which of the known titles each slide has, in the order of the slides."""
+    known = [title for title in wanted if title]
+    found = []
+    for index in range(pages.Count):
+        said = "".join(p.String for p in worded(pages.getByIndex(index)))
+        found.append(next((title for title in known if title in said), None))
+    return None if found == wanted else f"the slides are {found}, not {wanted}"
+
+
 def slides(document, asked):
     pages = document.DrawPages
     for wanted in asked:
+        if "titles" in wanted:
+            yield titled(pages, wanted["titles"])
+            continue
         if "slides" in wanted:
             if pages.Count != wanted["slides"]:
                 yield f"{pages.Count} slides, not {wanted['slides']}"

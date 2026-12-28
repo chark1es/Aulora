@@ -531,8 +531,8 @@ that isn't worked out, one that depends on the time or chance, an array formula,
 formulas that refer to each other in a circle, a range where one value is needed,
 or a place where programs differ. Such places are dates before March 1900, text
 that is a number only in some countries' settings, the order of text with marks
-in it, looking up a near value in a range that isn't sorted, and roundings that
-hang on a number's last bits.
+in it, TRUE or FALSE compared with a number or text, looking up a near value in a
+range that isn't sorted, and roundings that hang on a number's last bits.
 
 It knows the operators and some 130 functions: arithmetic, sums, counts and
 averages with and without conditions, `SUMPRODUCT` over arrays, choices, lookups,
@@ -540,11 +540,28 @@ text, dates and simple loans. Names, table columns and other sheets are followed
 Where a formula without a result needs others, those are worked out first,
 however long the chain. `Limits::steps` bounds the work.
 
-`oracle/values.py` has LibreOffice work out the same formulas, 170 chosen ones
-and 3,000 random ones, and compares: numbers to one part in 10^12. Of an error
-only that there is one is compared, since LibreOffice has some of its own. One
-formula is left out, since LibreOffice by its own default doesn't read a decimal
-written as text as a number and Excel does. Excel itself has not been used.
+**Where Microsoft documents what Excel does and LibreOffice does something else,
+the result is Excel's** and `Calculated::differs` names the rule. There are
+three, each with its source in
+[`calc/rules.rs`](documents/src/sheet/calc/rules.rs):
+
+| In Excel | Example | LibreOffice |
+| --- | --- | --- |
+| TRUE and FALSE are words where text is expected | `TRUE&"a"` is `TRUEa` | `1a` |
+| TRUE and FALSE in cells aren't numbers to `SUM`, `COUNT`, `ISNUMBER`, `SUMPRODUCT` and the like | `COUNT` passes over them | Counts them |
+| Text that is a number counts as one | `SUM(1,"3")` is 4, and `"12.5"*2` is 25 | An error |
+
+Microsoft's pages don't say what `TRUE=1` or `1<TRUE` gives, so such a result
+can't be told. Nor can `AVERAGE(3,TRUE)`: the function's own page says the TRUE
+isn't counted, and the reference for developers says it is.
+
+`oracle/values.py` has LibreOffice work out the same formulas, some 180 chosen
+ones and 3,000 random ones, and compares: numbers to one part in 10^12. Of an
+error only that there is one is compared, since LibreOffice has some of its own.
+For a chosen formula under one of the three rules, what LibreOffice gives instead
+is written down in `results.rs` and must be exactly what it shows. A random one
+is left out and counted, and the run fails if those are more than one in twenty
+of the results compared. Excel itself has not been used.
 
 ### Limits
 

@@ -2,6 +2,8 @@
 
 use super::engine::{Engine, Given, Out, unknown};
 use super::ops::power;
+use super::rules::{NO_NUMBER, UNTOLD};
+use super::stats::{Others, numbers_of};
 use super::value::{Fault, Operand, Value};
 
 /// Whether a number is a whole one but for its last bits. Programs differ on
@@ -78,7 +80,7 @@ fn divisor(mut a: u64, mut b: u64) -> u64 {
 fn shared(engine: &mut Engine, given: Given, least: bool) -> Out<f64> {
     let mut found: u64 = if least { 1 } else { 0 };
     for at in 0..given.len() {
-        for number in super::stats::numbers_of(engine, given, at)? {
+        for number in numbers_of(engine, given, at, Others::Untold)? {
             let next = whole(number)?;
             found = if !least {
                 divisor(found, next)
@@ -102,14 +104,18 @@ fn factorial(number: f64) -> Out<f64> {
     Ok((1..=last).map(|n| n as f64).product())
 }
 
-/// The sum of products of the arguments' cells, text counting as nought.
+/// The sum of products of the arguments' cells, what isn't a number counting as
+/// nought.
 fn products(engine: &mut Engine, given: Given) -> Out<Value> {
     let mut grids = Vec::new();
     for at in 0..given.len() {
         let node = given.node(at).ok_or(Fault::Value)?;
         let found = engine.arrayed(node)?;
-        if let Operand::One(Value::Fault(fault)) = found {
-            return Err(fault.into());
+        match found {
+            Operand::One(Value::Fault(fault)) => return Err(fault.into()),
+            // Only what an array holds is documented.
+            Operand::One(Value::Bool(_)) => return unknown(UNTOLD),
+            _ => {}
         }
         grids.push(engine.many(found)?);
     }
@@ -126,8 +132,9 @@ fn products(engine: &mut Engine, given: Given) -> Out<Value> {
             product *= match &grid.cells[at] {
                 Value::Number(number) => *number,
                 Value::Fault(fault) => return Err((*fault).into()),
-                Value::Bool(_) if grids.len() == 1 => {
-                    return unknown("programs differ on adding up TRUE and FALSE");
+                Value::Bool(_) => {
+                    engine.note(NO_NUMBER);
+                    0.0
                 }
                 _ => 0.0,
             };
@@ -306,7 +313,7 @@ pub(crate) fn call(engine: &mut Engine, name: &str, given: Given) -> Out<Option<
             }
             let mut flows = Vec::new();
             for at in 1..given.len() {
-                flows.extend(super::stats::numbers_of(engine, given, at)?);
+                flows.extend(numbers_of(engine, given, at, Others::InCells)?);
             }
             let now = (1..).zip(&flows);
             let now: Vec<f64> = now.map(|(n, f)| f / (1.0 + rate).powi(n)).collect();

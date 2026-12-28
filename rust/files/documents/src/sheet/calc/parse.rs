@@ -101,24 +101,22 @@ impl<'a> Parser<'a> {
 
     /// A sign binds before any operator: `-2^2` is 4.
     fn signed(&mut self) -> Option<Node> {
-        let mut negative = false;
-        let mut signs = 0;
+        // A plus does nothing at all: `+"a"` is still text.
+        let mut minuses = 0usize;
         loop {
             if self.take("-") {
-                negative = !negative;
+                minuses += 1;
             } else if !self.take("+") {
                 break;
             }
-            signs += 1;
         }
         let mut found = self.operand()?;
         while self.take("%") {
             found = Node::Percent(Box::new(found));
         }
-        if signs > 0 && !negative {
-            // `--A1` is a number where `A1` may be text.
-            found = Node::Negate(Box::new(Node::Negate(Box::new(found))));
-        } else if negative {
+        // `--A1` is a number where `A1` may be text, so two aren't none.
+        let kept = if minuses.is_multiple_of(2) { 2 } else { 1 };
+        for _ in 0..kept.min(minuses) {
             found = Node::Negate(Box::new(found));
         }
         Some(found)
@@ -275,6 +273,9 @@ mod tests {
             ("50%*Data!$B2", "(50% Multiply ref)"),
             ("sum(A1:B2,,'a b'!C:C)", "SUM[ref,,ref]"),
             ("--1", "--1"),
+            ("----1", "--1"),
+            ("-+-+-1", "-1"),
+            ("++\"a\"", "'a'"),
             ("{1,-2;3,4}", "2 rows"),
             ("PI()", "PI[]"),
             ("$1:$3", "ref"),

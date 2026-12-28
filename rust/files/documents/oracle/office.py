@@ -290,7 +290,7 @@ def read(desktop, folder, directory, case):
             document.close(True)
     if new := case["expect"].get("text"):
         text = text_of(desktop, directory / case["after"], case["kind"], folder)
-        found["found"] = new in text
+        found["missing"] = [] if new in text else [new]
     return found
 
 

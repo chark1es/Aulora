@@ -6,10 +6,13 @@ import os
 import sys
 import unittest
 import zipfile
+from types import SimpleNamespace as Made
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import judging  # noqa: E402
+import looks  # noqa: E402
 import stored  # noqa: E402
+import values  # noqa: E402
 import verdict  # noqa: E402
 
 RELATIONSHIPS = '<Relationships xmlns="urn:r">{}</Relationships>'
@@ -32,6 +35,64 @@ def workbook(rows):
         archive.writestr("s.xml", SHEET.format(rows))
     made.seek(0)
     return made
+
+
+class Listed(list):
+    """A list as an office program hands one out."""
+
+    Count = property(len)
+    getByIndex = list.__getitem__
+
+    def createEnumeration(self):
+        rest = iter(self)
+        left = [len(self)]
+
+        def take():
+            left[0] -= 1
+            return next(rest)
+
+        return Made(hasMoreElements=lambda: left[0] > 0, nextElement=take)
+
+
+class Shape(Listed):
+    String = ""
+
+    def supportsService(self, _name):
+        return False
+
+
+def slides(*titles):
+    """A presentation whose slides hold a title in two runs each."""
+
+    def page(title):
+        return Listed([Shape([Listed([Made(String=title[:4]), Made(String=title[4:])])])])
+
+    return Made(DrawPages=Listed([page(title) for title in titles]))
+
+
+def paragraph(text, adjust=0, label="", kind=None, mark=None):
+    level = [Made(Name="NumberingType", Value=kind), Made(Name="BulletChar", Value=mark)]
+    rules = None if kind is None else Listed([level])
+    return Made(
+        String=text,
+        ParaAdjust=adjust,
+        ListLabelString=label,
+        NumberingRules=rules,
+        NumberingLevel=0,
+    )
+
+
+def worked_out(value=0.0, text="", error=0, kind=1):
+    """A workbook in which every cell gives this."""
+    cell = Made(
+        getValue=lambda: value,
+        getString=lambda: text,
+        getError=lambda: error,
+        FormulaResultType2=kind,
+    )
+    sheet = Made(getCellRangeByName=lambda _: cell)
+    sheets = Made(getByName=lambda _: sheet)
+    return Made(calculateAll=lambda: None, Sheets=sheets)
 
 
 class Judgments(unittest.TestCase):
@@ -75,6 +136,77 @@ class Judgments(unittest.TestCase):
         ):
             self.assertIsNotNone(verdict.judge(case, excused), case)
         self.assertIsNone(verdict.judge({"kind": "docx"}, excused))
+
+    def test_a_paragraph_that_stands_otherwise_is_reported(self):
+        def said(wanted, **made):
+            return looks.stands([paragraph("a", **made)], {"paragraph": "a", **wanted})
+
+        self.assertIsNone(said({"align": "CENTER"}, adjust=3))
+        self.assertIsNone(said({"label": "2."}, label="2."))
+        self.assertIsNone(said({"bullet": "*"}, kind=6, mark="*"))
+        for wanted, made in (
+            ({"align": "CENTER"}, {"adjust": 0}),
+            ({"align": "CENTER"}, {"adjust": 1}),
+            ({"label": "2."}, {"label": "1."}),
+            ({"bullet": "*"}, {}),
+            ({"bullet": "*"}, {"kind": 4, "mark": "*"}),
+            ({"bullet": "*"}, {"kind": 6, "mark": "-"}),
+        ):
+            self.assertIsNotNone(said(wanted, **made), (wanted, made))
+        self.assertIsNotNone(looks.stands([], {"paragraph": "a", "align": "LEFT"}))
+
+    def test_slides_out_of_order_are_reported(self):
+        def said(wanted, *titles):
+            asked = [{"titles": wanted}]
+            return looks.problems(slides(*titles), "pptx", asked)
+
+        wanted = ["Third", None, "First one"]
+        self.assertEqual(said(wanted, "Third", "", "First one"), [])
+        for titles in (
+            ("First one", "", "Third"),
+            ("Third", "First one"),
+            ("Third", "", "First one", "Third"),
+            ("Third", "Third", "First one"),
+            ("Third", "", "First"),
+        ):
+            self.assertEqual(len(said(wanted, *titles)), 1, titles)
+
+    def test_a_result_that_differs_is_reported(self):
+        def wrong(entry, **cell):
+            case = {"sheet": "Data", "values": [["A1", "f", *entry]]}
+            return values.read(worked_out(**cell), case)["wrong_count"]
+
+        word = {"text": "TRUEa", "kind": 2}
+        one = {"text": "1a", "kind": 2}
+        self.assertEqual(wrong([{"s": "1a"}], **one), 0)
+        self.assertEqual(wrong([{"s": "1a"}], **word), 1)
+        self.assertEqual(wrong([{"n": 1.0}], value=1.0, text="1", kind=2), 1)
+        self.assertEqual(wrong([{"n": 1.0}], value=1.0, error=519), 1)
+        # A documented difference must be there, and be the one written down.
+        differs = [{"s": "TRUEa"}, {"s": "1a"}]
+        self.assertEqual(wrong(differs, **one), 0)
+        self.assertEqual(wrong(differs, **word), 1)
+        self.assertEqual(wrong(differs, text="2a", kind=2), 1)
+        self.assertEqual(wrong([{"n": 5.0}, {"n": 5.0}], value=5.0), 1)
+
+    def test_rules_that_excuse_too_much_fail_the_run(self):
+        line = {"compared": 1000, "wrong_count": 0, "wrong": []}
+        case = {"kind": "values", "apart": {"a": 30, "b": 20}}
+        self.assertIsNone(verdict.judge(case, line))
+        case["apart"]["b"] = 21
+        self.assertIsNotNone(verdict.judge(case, line))
+        self.assertIsNotNone(verdict.judge(case, dict(line, wrong_count=1)))
+
+    def test_what_a_case_asks_must_be_checked(self):
+        case = {"kind": "pptx", "expect": {"looks": [{}], "text": "North"}}
+        self.assertIsNone(verdict.judge(case, {"looks": [], "missing": []}))
+        for line in (
+            {"missing": []},
+            {"looks": []},
+            {"looks": ["it is red"], "missing": []},
+            {"looks": [], "missing": ["North"]},
+        ):
+            self.assertIsNotNone(verdict.judge(case, line), line)
 
 
 if __name__ == "__main__":

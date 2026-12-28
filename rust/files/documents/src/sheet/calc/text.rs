@@ -101,7 +101,7 @@ fn formatted(number: f64, format: &str) -> Out<String> {
     let (whole, part) = digits.split_once('.').unwrap_or((digits.as_str(), ""));
     let mut made = String::new();
     for (at, digit) in whole.chars().enumerate() {
-        if grouped && at > 0 && (whole.len() - at) % 3 == 0 {
+        if grouped && at > 0 && (whole.len() - at).is_multiple_of(3) {
             made.push(',');
         }
         made.push(digit);
@@ -118,7 +118,7 @@ fn joined(engine: &mut Engine, given: Given, from: usize) -> Out<Vec<(bool, Stri
     for at in from..given.len() {
         let operand = given.operand(engine, at)?;
         for value in engine.many(operand)?.cells {
-            found.push((value == Value::Blank, value.text()??));
+            found.push((value == Value::Blank, engine.text(&value)?));
         }
     }
     Ok(found)

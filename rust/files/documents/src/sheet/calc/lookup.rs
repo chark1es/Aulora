@@ -2,6 +2,7 @@
 
 use super::engine::{Engine, Given, Out, unknown};
 use super::ops::{compare, equal};
+use super::rules::UNTOLD;
 use super::stats::rising;
 use super::value::{Area, Fault, Operand, Value};
 use crate::sheet::address::Rect;
@@ -34,6 +35,12 @@ fn exactly(engine: &mut Engine, wanted: &Value, along: Area) -> Out<Option<u32>>
         return unknown("it looks for a pattern");
     }
     for ((row, col), value) in engine.placed(along)? {
+        if matches!(
+            (&value, wanted),
+            (Value::Bool(_), Value::Number(_)) | (Value::Number(_), Value::Bool(_))
+        ) {
+            return unknown(UNTOLD);
+        }
         // An error in the range isn't what is looked for.
         let same_kind = std::mem::discriminant(&value) == std::mem::discriminant(wanted);
         if same_kind && equal(wanted, &value)? {
@@ -172,6 +179,15 @@ fn indexed(engine: &mut Engine, given: Given) -> Out<Operand> {
     Ok(Operand::Area(found))
 }
 
+/// The rows and columns of a range, or of an array written out in the formula.
+fn sized(engine: &mut Engine, given: Given) -> Out<(f64, f64)> {
+    if let Operand::Grid(grid) = given.operand(engine, 0)? {
+        return Ok((grid.rows() as f64, grid.columns as f64));
+    }
+    let area = given.area(engine, 0)?;
+    Ok((f64::from(area.rows()), f64::from(area.columns())))
+}
+
 pub(crate) fn call(engine: &mut Engine, name: &str, given: Given) -> Out<Option<Operand>> {
     let number = match name {
         "VLOOKUP" | "HLOOKUP" => return table(engine, given, name == "VLOOKUP").map(Some),
@@ -195,8 +211,8 @@ pub(crate) fn call(engine: &mut Engine, name: &str, given: Given) -> Out<Option<
             };
             f64::from(if name == "ROW" { row } else { col })
         }
-        "ROWS" => f64::from(given.area(engine, 0)?.rows()),
-        "COLUMNS" => f64::from(given.area(engine, 0)?.columns()),
+        "ROWS" => sized(engine, given)?.0,
+        "COLUMNS" => sized(engine, given)?.1,
         _ => return Ok(None),
     };
     Ok(Some(Operand::One(Value::Number(number))))

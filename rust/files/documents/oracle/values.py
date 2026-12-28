@@ -22,16 +22,22 @@ def read(document, case):
     document.calculateAll()
     sheet = document.Sheets.getByName(case["sheet"])
     wrong = []
-    for address, formula, said in case["values"]:
+    for address, formula, said, *instead in case["values"]:
         cell = sheet.getCellRangeByName(address)
         found = cell.getValue(), cell.getString(), cell.getError()
         # A number shown as text would hide which of the two it is.
         kind = cell.FormulaResultType2
         # `com.sun.star.sheet.FormulaResult` has 2 for text.
         is_text = kind == 2
-        fits = same(said, *found) and ("e" in said or is_text == ("s" in said))
-        if not fits:
-            wrong.append([formula, said, found[1] or found[0], found[2]])
+
+        def fits(result):
+            return same(result, *found) and ("e" in result or is_text == ("s" in result))
+
+        # Where the programs differ by a documented rule, LibreOffice must show
+        # exactly what its own rule gives, and that is something else.
+        wanted = instead[0] if instead else said
+        if not fits(wanted) or (instead and fits(said)):
+            wrong.append([formula, wanted, found[1] or found[0], found[2]])
     return {
         "compared": len(case["values"]),
         "wrong_count": len(wrong),

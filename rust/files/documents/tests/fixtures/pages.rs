@@ -47,7 +47,7 @@ fn letters() -> Vec<Case> {
     let all = paragraphs(&before);
     let at = |text: &str| all.iter().position(|p| p.text == text).expect(text);
     let (first, last) = (at(letter::FIRST), at(letter::LAST));
-    let structure = |edit| Edit::WordStructure(edit);
+    let structure = Edit::WordStructure;
     let bold = TextFormat {
         bold: Some(true),
         color: Some("C00000".into()),
@@ -134,7 +134,7 @@ fn letters() -> Vec<Case> {
 fn shows() -> Vec<Case> {
     let before = show::show();
     let format = Format::Pptx;
-    let structure = |edit| Edit::SlideStructure(edit);
+    let structure = Edit::SlideStructure;
     let place = |x, y| Geometry {
         x,
         y,

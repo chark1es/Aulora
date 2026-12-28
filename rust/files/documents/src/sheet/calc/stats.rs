@@ -4,6 +4,7 @@
 use super::engine::{Engine, Given, Out, unknown};
 use super::ops::{alike, compare, same_text};
 use super::parse::Op;
+use super::rules::{NO_NUMBER, NUMERAL, UNTOLD};
 use super::value::{Area, Fault, Operand, Value, number_in, wordy};
 use std::cmp::Ordering;
 
@@ -26,29 +27,64 @@ pub(crate) fn sum(numbers: &[f64]) -> f64 {
     }
 }
 
-/// The numbers an argument gives. In a range only numbers count; a value
-/// written in the call counts if it can be read as one.
-pub(crate) fn numbers_of(engine: &mut Engine, given: Given, at: usize) -> Out<Vec<f64>> {
+/// What a function's page says of arguments that aren't numbers.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Others {
+    /// TRUE and numerals count where they are given by themselves, and are
+    /// passed over in cells and arrays.
+    Counted,
+    /// They are passed over in cells and arrays. Of the rest Microsoft's pages
+    /// say nothing, or not the same.
+    InCells,
+    /// Nothing is said.
+    Untold,
+}
+
+/// The numbers an argument gives.
+pub(crate) fn numbers_of(
+    engine: &mut Engine,
+    given: Given,
+    at: usize,
+    others: Others,
+) -> Out<Vec<f64>> {
     let each = match given.operand(engine, at)? {
-        Operand::One(value) => return Ok(vec![value.number()??]),
+        Operand::One(value) => {
+            let number = value.number()??;
+            match value {
+                Value::Bool(_) | Value::Text(_) if others != Others::Counted => {
+                    return unknown("programs differ on TRUE or text given as a number here");
+                }
+                Value::Text(_) => engine.note(NUMERAL),
+                _ => {}
+            }
+            return Ok(vec![number]);
+        }
         Operand::Area(area) => engine.listed(area)?,
         Operand::Grid(grid) => grid.cells,
     };
-    let mut found = Vec::new();
+    let (mut found, mut passed) = (Vec::new(), false);
     for value in each {
         match value {
             Value::Number(number) => found.push(number),
             Value::Fault(fault) => return Err(fault.into()),
+            Value::Bool(_) => passed = true,
             _ => {}
         }
+    }
+    if passed && others == Others::Untold {
+        return unknown(UNTOLD);
+    }
+    // An error among them is the result whatever the rule.
+    if passed {
+        engine.note(NO_NUMBER);
     }
     Ok(found)
 }
 
-fn numbers(engine: &mut Engine, given: Given) -> Out<Vec<f64>> {
+fn numbers(engine: &mut Engine, given: Given, others: Others) -> Out<Vec<f64>> {
     let mut found = Vec::new();
     for at in 0..given.len() {
-        found.extend(numbers_of(engine, given, at)?);
+        found.extend(numbers_of(engine, given, at, others)?);
     }
     Ok(found)
 }
@@ -70,6 +106,9 @@ fn counted(engine: &mut Engine, given: Given, any: bool) -> Out<f64> {
             Operand::Area(area) => engine.listed(area)?,
             Operand::Grid(grid) => grid.cells,
         };
+        if !any && each.iter().any(|v| matches!(v, Value::Bool(_))) {
+            engine.note(NO_NUMBER);
+        }
         let counts = |v: &&Value| any || matches!(v, Value::Number(_));
         count += each.iter().filter(counts).count();
     }
@@ -187,6 +226,9 @@ impl Test {
                 matches!(self, Self::Number(Op::Unequal, _))
             }
             (Self::Number(..), Value::Text(_)) => return unknown(DOUBTFUL),
+            (Self::Number(..), Value::Bool(_)) | (Self::Bool(_), Value::Number(_)) => {
+                return unknown(UNTOLD);
+            }
             (Self::Number(op, _), _) => *op == Op::Unequal,
             (Self::Text(pattern, wanted), Value::Text(text)) => {
                 let text: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
@@ -204,13 +246,17 @@ impl Test {
     }
 }
 
-/// The places in the ranges where every condition holds. Blank cells that pass
-/// are only counted.
-fn passing(
-    engine: &mut Engine,
-    given: Given,
-    pairs: &[(usize, usize)],
-) -> Out<(Area, Vec<(u32, u32)>, u64)> {
+/// Where every condition holds.
+struct Passing {
+    /// The first range, whose shape all the others have.
+    shape: Area,
+    /// The listed cells that pass, by their place in it.
+    places: Vec<(u32, u32)>,
+    /// How many blank cells pass, which have no place listed.
+    blank: u64,
+}
+
+fn passing(engine: &mut Engine, given: Given, pairs: &[(usize, usize)]) -> Out<Passing> {
     let mut shape: Option<Area> = None;
     let mut tests = Vec::new();
     for &(range, condition) in pairs {
@@ -241,23 +287,22 @@ fn passing(
         }
     }
     let size = u64::from(shape.rows()) * u64::from(shape.columns());
-    let unlisted = if blank.iter().all(|b| *b) {
+    let blank = if blank.iter().all(|b| *b) {
         size - held.len() as u64
     } else {
         0
     };
-    Ok((shape, found, unlisted))
+    Ok(Passing {
+        shape,
+        places: found,
+        blank,
+    })
 }
 
 /// The numbers in `from`, laid over the shape, at the places that pass.
-fn picked(
-    engine: &mut Engine,
-    from: Area,
-    shape: Area,
-    places: &[(u32, u32)],
-    unlisted: u64,
-) -> Out<Vec<f64>> {
-    if unlisted > 0 {
+fn picked(engine: &mut Engine, from: Area, passing: &Passing) -> Out<Vec<f64>> {
+    let shape = passing.shape;
+    if passing.blank > 0 {
         return unknown("a blank cell passes the condition");
     }
     let rect = crate::sheet::address::Rect {
@@ -266,13 +311,14 @@ fn picked(
         ..from.rect
     };
     let from = Area { rect, ..from };
-    let wanted: std::collections::HashSet<(u32, u32)> = places.iter().copied().collect();
+    let wanted: std::collections::HashSet<(u32, u32)> = passing.places.iter().copied().collect();
     let mut found = Vec::new();
     for (at, value) in engine.placed(from)? {
         match value {
             _ if !wanted.contains(&at) => {}
             Value::Number(number) => found.push(number),
             Value::Fault(fault) => return Err(fault.into()),
+            Value::Bool(_) => return unknown(UNTOLD),
             _ => {}
         }
     }
@@ -295,16 +341,17 @@ fn conditional(engine: &mut Engine, name: &str, given: Given) -> Out<Option<f64>
         "SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => (Some(0), pairs(1)),
         _ => return Ok(None),
     };
-    let (shape, places, unlisted) = passing(engine, given, &pairs)?;
+    let passing = passing(engine, given, &pairs)?;
+    let shape = passing.shape;
     let Some(from) = from else {
-        return Ok(Some((places.len() as u64 + unlisted) as f64));
+        return Ok(Some((passing.places.len() as u64 + passing.blank) as f64));
     };
     let source = given.area(engine, from)?;
     let sized = name.ends_with("IFS");
     if sized && (source.rows(), source.columns()) != (shape.rows(), shape.columns()) {
         return Err(Fault::Value.into());
     }
-    let found = picked(engine, source, shape, &places, unlisted)?;
+    let found = picked(engine, source, &passing)?;
     Ok(Some(match name {
         "SUMIF" | "SUMIFS" => sum(&found),
         "AVERAGEIF" | "AVERAGEIFS" => average(&found)?,
@@ -350,7 +397,7 @@ fn quantile(mut numbers: Vec<f64>, share: f64) -> Out<f64> {
 
 fn rank(engine: &mut Engine, given: Given) -> Out<f64> {
     let number = given.number(engine, 0)?;
-    let all = numbers_of(engine, given, 1)?;
+    let all = numbers_of(engine, given, 1, Others::Untold)?;
     let rising = given.number_or(engine, 2, 0.0)? != 0.0;
     if !all.contains(&number) {
         return Err(Fault::Missing.into());
@@ -379,23 +426,28 @@ pub(crate) fn call(engine: &mut Engine, name: &str, given: Given) -> Out<Option<
         return Ok(Some(Operand::One(Value::of(found))));
     }
     let number = match name {
-        "SUM" => sum(&numbers(engine, given)?),
+        "SUM" => sum(&numbers(engine, given, Others::Counted)?),
         "SUMSQ" => {
-            let squares = numbers(engine, given)?.into_iter().map(|n| n * n);
+            let squares = numbers(engine, given, Others::Counted)?
+                .into_iter()
+                .map(|n| n * n);
             sum(&squares.collect::<Vec<_>>())
         }
         "PRODUCT" => {
-            let found = numbers(engine, given)?;
+            let found = numbers(engine, given, Others::Counted)?;
             if found.is_empty() {
                 0.0
             } else {
                 found.iter().product()
             }
         }
-        "AVERAGE" => average(&numbers(engine, given)?)?,
-        "MAX" => most(&numbers(engine, given)?),
+        "AVERAGE" => average(&numbers(engine, given, Others::InCells)?)?,
+        "MAX" => most(&numbers(engine, given, Others::Counted)?),
         "MIN" => {
-            let found: Vec<f64> = numbers(engine, given)?.iter().map(|n| -n).collect();
+            let found: Vec<f64> = numbers(engine, given, Others::Counted)?
+                .iter()
+                .map(|n| -n)
+                .collect();
             -most(&found)
         }
         "COUNT" => counted(engine, given, false)?,
@@ -407,17 +459,17 @@ pub(crate) fn call(engine: &mut Engine, name: &str, given: Given) -> Out<Option<
             let held = listed.len() - listed.iter().filter(empty).count();
             (u64::from(area.rows()) * u64::from(area.columns()) - held as u64) as f64
         }
-        "MEDIAN" => quantile(numbers(engine, given)?, 0.5)?,
+        "MEDIAN" => quantile(numbers(engine, given, Others::Counted)?, 0.5)?,
         "PERCENTILE" | "PERCENTILE.INC" => {
             let share = given.number(engine, 1)?;
-            quantile(numbers_of(engine, given, 0)?, share)?
+            quantile(numbers_of(engine, given, 0, Others::Untold)?, share)?
         }
         "QUARTILE" | "QUARTILE.INC" => {
             let quarter = given.number(engine, 1)?.trunc();
-            quantile(numbers_of(engine, given, 0)?, quarter / 4.0)?
+            quantile(numbers_of(engine, given, 0, Others::Untold)?, quarter / 4.0)?
         }
         "LARGE" | "SMALL" => {
-            let mut found = numbers_of(engine, given, 0)?;
+            let mut found = numbers_of(engine, given, 0, Others::Untold)?;
             let place = given.number(engine, 1)?;
             if place.fract() != 0.0 {
                 return unknown("programs round that place differently");
@@ -434,10 +486,10 @@ pub(crate) fn call(engine: &mut Engine, name: &str, given: Given) -> Out<Option<
             }
         }
         "RANK" | "RANK.EQ" => rank(engine, given)?,
-        "VAR" | "VAR.S" => variance(&numbers(engine, given)?, true)?,
-        "VARP" | "VAR.P" => variance(&numbers(engine, given)?, false)?,
-        "STDEV" | "STDEV.S" => variance(&numbers(engine, given)?, true)?.sqrt(),
-        "STDEVP" | "STDEV.P" => variance(&numbers(engine, given)?, false)?.sqrt(),
+        "VAR" | "VAR.S" => variance(&numbers(engine, given, Others::Counted)?, true)?,
+        "VARP" | "VAR.P" => variance(&numbers(engine, given, Others::Counted)?, false)?,
+        "STDEV" | "STDEV.S" => variance(&numbers(engine, given, Others::Counted)?, true)?.sqrt(),
+        "STDEVP" | "STDEV.P" => variance(&numbers(engine, given, Others::Counted)?, false)?.sqrt(),
         _ => return Ok(None),
     };
     Ok(Some(Operand::One(Value::of(number))))

@@ -5,7 +5,7 @@ mod fixtures;
 
 use aulora_documents::{Calculated, CellContent, Document, Format, Limits, Outcome, Scope};
 use common::*;
-use fixtures::results::{RESULTS, book, wired};
+use fixtures::results::{DIFFERENT, RESULTS, book, wired};
 use fixtures::workbook;
 
 fn calculate(bytes: &[u8], scope: Scope) -> Vec<Calculated> {
@@ -45,6 +45,41 @@ fn each_formula_gives_what_it_should() {
         .map(|(found, (formula, wanted))| format!("{formula}: {:?}, not {wanted}", found.outcome))
         .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A rule noted where it plays no part would excuse a wrong result.
+#[test]
+fn a_rule_is_noted_only_where_it_decides_the_result() {
+    let found = calculate(&book(), Scope::Missing);
+    let mut met = 0;
+    for (cell, (formula, _)) in found.iter().zip(RESULTS) {
+        let known = DIFFERENT.iter().find(|d| d.0 == *formula);
+        let rules: Vec<&str> = known.map(|d| d.2).into_iter().collect();
+        assert_eq!(cell.differs, rules, "{formula}");
+        met += rules.len();
+    }
+    assert_eq!(met, DIFFERENT.len());
+}
+
+/// A result that rests on such a cell rests on its rules too.
+#[test]
+fn rules_follow_the_cells_that_are_read() {
+    let formulas = [
+        ("A1", "TRUE&amp;\"a\""),
+        ("B1", "A1&amp;\"b\""),
+        ("C1", "1+1"),
+    ];
+    let cells = formulas.map(|(at, f)| format!("<c r=\"{at}\"><f>{f}</f></c>"));
+    let row = format!("<row r=\"1\">{}</row>", cells.concat());
+    let bytes = workbook::Book::new(vec![("Data", workbook::sheet("", &row, ""))]).build();
+    let found = calculate(&bytes, Scope::Missing);
+    assert_eq!(
+        found[1].outcome,
+        Outcome::Value(CellContent::Text("TRUEab".into()))
+    );
+    assert_eq!(found[0].differs.len(), 1);
+    assert_eq!(found[1].differs, found[0].differs);
+    assert!(found[2].differs.is_empty());
 }
 
 #[test]
@@ -127,7 +162,7 @@ fn a_long_chain_is_followed_and_too_much_work_is_given_up() {
 fn deep_and_broken_formulas_do_not_panic() {
     let nested = format!("{}1{}", "IF(TRUE,".repeat(120), ")".repeat(120));
     let signs = "-".repeat(4_000) + "1";
-    let sums = vec!["A1"; 2_000].join("+");
+    let sums = ["A1"; 2_000].join("+");
     let open = "(".repeat(4_000);
     let made = [&nested, &signs, &sums, &open].map(String::as_str);
     let broken = ["SUM(", "{}", "#REF!+1", "A1:B2:C3", "IF()"];

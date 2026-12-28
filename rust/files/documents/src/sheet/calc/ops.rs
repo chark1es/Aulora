@@ -2,6 +2,7 @@
 
 use super::engine::{Engine, Given, Out, unknown};
 use super::parse::Op;
+use super::rules::{NO_NUMBER, UNTOLD};
 use super::value::{Fault, Operand, Value};
 use std::cmp::Ordering;
 
@@ -24,18 +25,13 @@ fn blank_as(other: &Value) -> Value {
     }
 }
 
-/// How two values compare. Numbers come before text, and text before booleans.
+/// How two values compare. Numbers come before text.
 pub(crate) fn compare(a: &Value, b: &Value) -> Out<Ordering> {
     let (a, b) = match (a, b) {
         (Value::Fault(fault), _) | (_, Value::Fault(fault)) => return Err((*fault).into()),
         (Value::Blank, other) => (blank_as(other), other.clone()),
         (other, Value::Blank) => (other.clone(), blank_as(other)),
         _ => (a.clone(), b.clone()),
-    };
-    let rank = |v: &Value| match v {
-        Value::Number(_) => 0,
-        Value::Text(_) => 1,
-        _ => 2,
     };
     match (&a, &b) {
         (Value::Number(x), Value::Number(y)) if alike(*x, *y) => Ok(Ordering::Equal),
@@ -51,7 +47,9 @@ pub(crate) fn compare(a: &Value, b: &Value) -> Out<Ordering> {
                 unknown("the order of text depends on the language")
             }
         }
-        _ => Ok(rank(&a).cmp(&rank(&b))),
+        (Value::Number(_), Value::Text(_)) => Ok(Ordering::Less),
+        (Value::Text(_), Value::Number(_)) => Ok(Ordering::Greater),
+        _ => unknown(UNTOLD),
     }
 }
 
@@ -200,6 +198,9 @@ pub(crate) fn logic(engine: &mut Engine, name: &str, given: Given) -> Out<Option
             let found = given.value(engine, 0)?;
             let missing = found == Value::Fault(Fault::Missing);
             let fault = matches!(found, Value::Fault(_));
+            if name == "ISNUMBER" && matches!(found, Value::Bool(_)) {
+                engine.note(NO_NUMBER);
+            }
             Value::Bool(match name {
                 "ISBLANK" => found == Value::Blank,
                 "ISNUMBER" => matches!(found, Value::Number(_)),

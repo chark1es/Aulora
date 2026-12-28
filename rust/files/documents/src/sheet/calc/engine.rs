@@ -2,6 +2,7 @@
 //! walk over its tree.
 
 use super::parse::{Node, Op, parse};
+use super::rules::{NUMERAL, WORD};
 use super::value::{Area, Fault, Grid as Many, Known, Operand, Unknown, Value};
 use super::{Scope, dates, lookup, math, ops, stats, text};
 use crate::{
@@ -18,7 +19,7 @@ use crate::{
     },
 };
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -72,6 +73,9 @@ pub(crate) struct Engine<'a> {
     /// Cells begun: one met again before it has a value is in a circle.
     open: HashSet<Point>,
     names: HashMap<usize, Option<Rc<Node>>>,
+    /// The rules met in the cell being worked out, and in each one done.
+    met: BTreeSet<&'static str>,
+    differs: HashMap<Point, BTreeSet<&'static str>>,
     depth: usize,
     /// The cell being worked out.
     pub home: Point,
@@ -101,9 +105,52 @@ impl<'a> Engine<'a> {
             values: HashMap::new(),
             open: HashSet::new(),
             names: HashMap::new(),
+            met: BTreeSet::new(),
+            differs: HashMap::new(),
             depth: 0,
             home: (0, 1, 1),
         })
+    }
+
+    /// Notes a rule that not every program follows: see `rules`.
+    pub fn note(&mut self, rule: &'static str) {
+        self.met.insert(rule);
+    }
+
+    /// The rules a cell's value rests on, those of the cells it reads included.
+    pub fn differs(&self, at: Point) -> Vec<&'static str> {
+        let met = self.differs.get(&at);
+        met.into_iter().flatten().copied().collect()
+    }
+
+    /// A value where a number is expected.
+    fn number(&mut self, value: &Value) -> Out<f64> {
+        let number = value.number()??;
+        if matches!(value, Value::Text(text) if text.contains('.')) {
+            self.note(NUMERAL);
+        }
+        Ok(number)
+    }
+
+    /// A value where text is expected.
+    pub fn text(&mut self, value: &Value) -> Out<String> {
+        if matches!(value, Value::Bool(_)) {
+            self.note(WORD);
+        }
+        Ok(value.text()??)
+    }
+
+    fn binary(&mut self, op: Op, a: &Value, b: &Value) -> Out<Value> {
+        for value in [a, b] {
+            match op {
+                Op::Join => drop(self.text(value)?),
+                Op::Add | Op::Subtract | Op::Multiply | Op::Divide | Op::Power => {
+                    self.number(value)?;
+                }
+                _ => {}
+            }
+        }
+        ops::binary(op, a, b)
     }
 
     pub fn spend(&mut self, steps: usize) -> Known<()> {
@@ -125,8 +172,13 @@ impl<'a> Engine<'a> {
                 continue;
             }
             if ready {
+                self.met.clear();
                 let value = self.work(at);
+                let told = value.is_ok();
                 self.values.insert(at, value);
+                if told && !self.met.is_empty() {
+                    self.differs.insert(at, std::mem::take(&mut self.met));
+                }
                 continue;
             }
             if !self.open.insert(at) {
@@ -383,6 +435,9 @@ impl<'a> Engine<'a> {
         if self.stored(cell) {
             return shown();
         }
+        if let Some(met) = self.differs.get(&at) {
+            self.met.extend(met);
+        }
         match self.values.get(&at) {
             Some(Ok(Value::Blank)) => Ok(Value::Number(0.0)),
             Some(Ok(value)) => Ok(value.clone()),
@@ -555,7 +610,7 @@ impl<'a> Engine<'a> {
         };
         if single(&a) && single(&b) || !many {
             let (a, b) = (self.one(a)?, self.one(b)?);
-            return ops::binary(op, &a, &b).map(Operand::One);
+            return self.binary(op, &a, &b).map(Operand::One);
         }
         let (a, b) = (self.many(a)?, self.many(b)?);
         let same = a.columns == b.columns && a.cells.len() == b.cells.len();
@@ -568,7 +623,7 @@ impl<'a> Engine<'a> {
         let mut cells = Vec::with_capacity(size);
         for at in 0..size {
             // An error is one cell's own; what isn't known spoils them all.
-            cells.push(match ops::binary(op, &pick(&a, at), &pick(&b, at)) {
+            cells.push(match self.binary(op, &pick(&a, at), &pick(&b, at)) {
                 Ok(value) => value,
                 Err(Stop::Fault(fault)) => Value::Fault(fault),
                 Err(why) => return Err(why),
@@ -653,7 +708,8 @@ impl<'n> Given<'n> {
     }
 
     pub fn number(&self, engine: &mut Engine, at: usize) -> Out<f64> {
-        Ok(self.value(engine, at)?.number()??)
+        let value = self.value(engine, at)?;
+        engine.number(&value)
     }
 
     /// The number, or this where the argument isn't given at all.
@@ -666,7 +722,8 @@ impl<'n> Given<'n> {
     }
 
     pub fn text(&self, engine: &mut Engine, at: usize) -> Out<String> {
-        Ok(self.value(engine, at)?.text()??)
+        let value = self.value(engine, at)?;
+        engine.text(&value)
     }
 
     pub fn truth(&self, engine: &mut Engine, at: usize) -> Out<bool> {

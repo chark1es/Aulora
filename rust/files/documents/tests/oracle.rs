@@ -206,7 +206,7 @@ fn structure(root: &std::path::Path) {
             "bullet",
             paragraph(1, "terly plan", None, list(ListKind::Bullet)),
             vec!["Ridgeline quar", "terly plan"],
-            json!([{"paragraph": "terly plan", "label": "\u{2022}"}]),
+            json!([{"paragraph": "terly plan", "bullet": "\u{2022}"}]),
         ),
         (
             "table",
@@ -309,7 +309,8 @@ fn slides(root: &std::path::Path) {
                 seen: Some(was),
                 geometry: to,
             },
-            json!([{"slides": 3},
+            json!([{"titles": ["Ridgeline review", "Second", "Third"]},
+                   {"slides": 3},
                    {"slide": 0, "shape": "Box", "box": [2500, 10000, 5000, 2000]}]),
         ),
         (
@@ -323,7 +324,8 @@ fn slides(root: &std::path::Path) {
                     width: Some(36_000),
                 }),
             },
-            json!([{"slide": 0, "shape": "Box", "fill": 0xCC0000, "line": [0xCC0000, 100]}]),
+            json!([{"titles": ["Ridgeline review", "Second", "Third"]},
+                   {"slide": 0, "shape": "Box", "fill": 0xCC0000, "line": [0xCC0000, 100]}]),
         ),
         (
             "format",
@@ -341,13 +343,15 @@ fn slides(root: &std::path::Path) {
                 },
                 clear: false,
             },
-            json!([{"slide": 0, "text": "Ridgeline", "italic": true, "size": 25},
+            json!([{"titles": ["Ridgeline review", "Second", "Third"]},
+                   {"slide": 0, "text": "Ridgeline", "italic": true, "size": 25},
                    {"slide": 0, "text": "review", "italic": false}]),
         ),
         (
             "copy",
             SlideEdit::DuplicateSlide { seen: 3, slide: 0 },
-            json!([{"slides": 4}, {"slide": 1, "text": "Ridgeline", "italic": true},
+            json!([{"titles": ["Ridgeline review", "Ridgeline review", "Second", "Third"]},
+                   {"slides": 4}, {"slide": 1, "text": "Ridgeline", "italic": true},
                    {"slide": 2, "text": "Second"},
                    {"slide": 1, "notes": "Say this."}]),
         ),
@@ -358,7 +362,8 @@ fn slides(root: &std::path::Path) {
                 from: 3,
                 to: 0,
             },
-            json!([{"slides": 4}, {"slide": 0, "text": "Third"},
+            json!([{"titles": ["Third", "Ridgeline review", "Ridgeline review", "Second"]},
+                   {"slides": 4}, {"slide": 0, "text": "Third"},
                    {"slide": 1, "text": "Ridgeline"}]),
         ),
         (
@@ -368,19 +373,23 @@ fn slides(root: &std::path::Path) {
                 at: 1,
                 layout: 1,
             },
-            json!([{"slides": 5}, {"slide": 2, "text": "Ridgeline"},
+            json!([{"titles": ["Third", null, "Ridgeline review", "Ridgeline review", "Second"]},
+                   {"slides": 5}, {"slide": 2, "text": "Ridgeline"},
                    {"slide": 0, "text": "Third"}]),
         ),
         (
             "remove",
             SlideEdit::RemoveSlide { seen: 5, slide: 2 },
-            json!([{"slides": 4}, {"slide": 2, "text": "Ridgeline"},
+            json!([{"titles": ["Third", null, "Ridgeline review", "Second"]},
+                   {"slides": 4}, {"slide": 2, "text": "Ridgeline"},
                    {"slide": 3, "text": "Second"}]),
         ),
     ];
     let mut bytes = show::show();
     for (name, edit, looks) in steps {
         let done = apply(Format::Pptx, &bytes, &[Edit::SlideStructure(edit)]).unwrap();
+        // Each step says what it changed in `looks`. The table's text is what
+        // none of them may lose.
         let expect = json!({"looks": looks, "text": "North"});
         let name = format!("deck-{name}");
         put(

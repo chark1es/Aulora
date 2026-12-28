@@ -36,7 +36,6 @@ def main(cases, out):
     for path in sorted(pathlib.Path(cases).glob("*/pages.json")):
         case = json.loads(path.read_text())
         folder = pathlib.Path(out) / path.parent.name
-        folder.mkdir()
         (folder / "pages.json").write_text(path.read_text())
         for name in ("before", "after"):
             source = path.parent / f"{name}.{case['kind']}"

@@ -13,7 +13,6 @@ use fixtures::workbook::{Book, budget, formula as computed, number, row, sheet, 
 use fixtures::{MAIN, differing, part};
 
 const ONE: &str = "xl/worksheets/sheet1.xml";
-const TWO: &str = "xl/worksheets/sheet2.xml";
 const BOOK: &str = "xl/workbook.xml";
 
 fn model(bytes: &[u8]) -> BookModel {

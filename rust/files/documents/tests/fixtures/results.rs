@@ -71,7 +71,12 @@ pub const RESULTS: &[(&str, &str)] = &[
     ("A2=\"NORTH\"", "TRUE"),
     ("A2<A3", "TRUE"),
     ("1<\"a\"", "TRUE"),
-    ("\"a\"<TRUE", "TRUE"),
+    ("\"a\"<TRUE", "~"),
+    ("TRUE=1", "~"),
+    ("TRUE=TRUE", "TRUE"),
+    ("Z9=FALSE", "TRUE"),
+    ("+A2", "\"North\""),
+    ("TRUE&A2", "\"TRUENorth\""),
     ("Z9=0", "TRUE"),
     ("Z9=\"\"", "TRUE"),
     ("Z9", "0"),
@@ -88,12 +93,18 @@ pub const RESULTS: &[(&str, &str)] = &[
     // Sums and counts.
     ("SUM(B2:B6)", "105"),
     ("SUM(B:B)", "105"),
+    ("SUM(B2:B6,C2,TRUE)", "106.5"),
     ("SUM(B2:B6,C2,\"3\",TRUE)", "109.5"),
+    ("SUM(B2:B6,\"x\")", "#VALUE!"),
+    ("SUM(F1:F2)", "0"),
     ("SUM(A2:A6)", "0"),
     ("SUM(F1:F3)", "#DIV/0!"),
     ("AVERAGE(B2:B6)", "21"),
     ("AVERAGE(A2:A6)", "#DIV/0!"),
+    ("AVERAGE(3,TRUE)", "~"),
+    ("COUNT(A1:D6)", "15"),
     ("COUNT(A1:F6)", "15"),
+    ("COUNT(1,TRUE)", "2"),
     ("COUNTA(F1:F6)", "5"),
     ("COUNTBLANK(F1:F6)", "1"),
     ("MIN(B2:C6)", "-1"),
@@ -128,11 +139,13 @@ pub const RESULTS: &[(&str, &str)] = &[
     ("AVERAGEIF(A2:A6,\"West\",B2:B6)", "#DIV/0!"),
     ("_xlfn.MAXIFS(B2:B6,A2:A6,\"North\")", "40"),
     ("COUNTIF(F1:F6,12.5)", "~"),
+    ("COUNTIF(F2:F2,1)", "~"),
     ("COUNTIF(A2:A6,\"\")", "~"),
     ("SUMPRODUCT(B2:B4,C2:C4)", "110"),
     ("SUMPRODUCT((A2:A6=\"North\")*B2:B6)", "50"),
     ("SUMPRODUCT(--(B2:B6>10),C2:C6)", "7.5"),
     ("SUMPRODUCT(B2:B4,C2:C3)", "#VALUE!"),
+    ("SUMPRODUCT(F2:F2,B2:B2)", "0"),
     // Arithmetic.
     ("ROUND(2.5,0)", "3"),
     ("ROUND(-2.5,0)", "-3"),
@@ -192,6 +205,8 @@ pub const RESULTS: &[(&str, &str)] = &[
     ("ISERROR(F3)", "TRUE"),
     ("ISNA(NA())", "TRUE"),
     ("ISNUMBER(F4)", "FALSE"),
+    ("ISNUMBER(F2)", "FALSE"),
+    ("ISLOGICAL(TRUE)", "TRUE"),
     ("ISTEXT(F4)", "TRUE"),
     ("N(TRUE)", "1"),
     // Looking up.
@@ -204,6 +219,7 @@ pub const RESULTS: &[(&str, &str)] = &[
     ("MATCH(30,B2:B6,0)", "3"),
     ("MATCH(3.5,G1:G5)", "3"),
     ("MATCH(0,G1:G5)", "#N/A"),
+    ("MATCH(1,F2:F3,0)", "~"),
     ("INDEX(A1:D6,3,2)", "20"),
     ("INDEX(B2:B6,MATCH(\"East\",A2:A6,0))", "30"),
     ("SUM(INDEX(A2:D6,0,2))", "105"),
@@ -211,6 +227,9 @@ pub const RESULTS: &[(&str, &str)] = &[
     ("_xlfn.XLOOKUP(\"East\",A2:A6,B2:B6)", "30"),
     ("_xlfn.XLOOKUP(\"West\",A2:A6,B2:B6,\"none\")", "\"none\""),
     ("ROWS(A2:C6)*COLUMNS(A2:C6)", "15"),
+    ("ROWS({1,2,3;4,5,6})", "2"),
+    ("COLUMNS({1,2,3;4,5,6})", "3"),
+    ("ROWS(B2)", "1"),
     ("ROW(B5)", "5"),
     // Text.
     ("LEFT(A2,2)&RIGHT(A2)&MID(A2,2,3)", "\"Nohort\""),
@@ -226,6 +245,7 @@ pub const RESULTS: &[(&str, &str)] = &[
     ("SEARCH(\"T\",A2)", "4"),
     ("EXACT(A2,\"north\")", "FALSE"),
     ("REPT(\"ab\",3)", "\"ababab\""),
+    ("CONCATENATE(A2,1)", "\"North1\""),
     ("CONCATENATE(A2,1,TRUE)", "\"North1TRUE\""),
     ("_xlfn.CONCAT(A2:A3,\"!\")", "\"NorthSouth!\""),
     (
@@ -256,6 +276,22 @@ pub const RESULTS: &[(&str, &str)] = &[
     ("BESSELJ(1,2)", "~"),
     ("{1,2;3,4}", "1"),
 ];
+
+/// The formulas above that LibreOffice works out by another rule than the one
+/// Microsoft documents: what it gives, and the rule. See `calc/rules.rs`.
+pub const DIFFERENT: &[(&str, &str, &str)] = &[
+    ("F4*2", "#VALUE!", NUMERAL),
+    ("SUM(B2:B6,C2,\"3\",TRUE)", "#VALUE!", NUMERAL),
+    ("SUM(F1:F2)", "1", NO_NUMBER),
+    ("COUNT(A1:F6)", "16", NO_NUMBER),
+    ("SUMPRODUCT(F2:F2,B2:B2)", "10", NO_NUMBER),
+    ("ISNUMBER(F2)", "TRUE", NO_NUMBER),
+    ("TRUE&A2", "\"1North\"", WORD),
+    ("CONCATENATE(A2,1,TRUE)", "\"North11\"", WORD),
+];
+const NUMERAL: &str = "text that is a number counts as one";
+const NO_NUMBER: &str = "TRUE and FALSE in cells aren't numbers";
+const WORD: &str = "TRUE and FALSE are words where text is expected";
 
 /// The table on `Data` and each formula in column A of `Results`, unstored.
 pub fn book() -> Vec<u8> {

@@ -67,7 +67,7 @@ fn table() -> String {
     format!(
         "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"30\" name=\"Table\"/><p:cNvGraphicFramePr/>\
          <p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x=\"500000\" y=\"4500000\"/>\
-         <a:ext cx=\"4000000\" cy=\"370840\"/></p:xfrm><a:graphic><a:graphicData uri=\"{A}/table\">\
+         <a:ext cx=\"4000000\" cy=\"370840\"/></p:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/table\">\
          <a:tbl><a:tblPr/><a:tblGrid><a:gridCol w=\"2000000\"/><a:gridCol w=\"2000000\"/></a:tblGrid>\
          <a:tr h=\"370840\">{}{}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>",
         cell("North"),

@@ -29,7 +29,7 @@ fn sound(format: &CellFormat) -> Result<(), Refusal> {
     }
     let coded = |n: &String| {
         // Marks and brackets must close, or Excel would repair the file.
-        let quotes = n.matches('"').count() % 2 == 0;
+        let quotes = n.matches('"').count().is_multiple_of(2);
         let brackets = n.matches('[').count() == n.matches(']').count();
         let ends = !n.ends_with(['\\', '_', '*']) && n.matches(';').count() <= 3;
         !n.is_empty() && n.encode_utf16().count() <= 255 && plain(n) && quotes && brackets && ends
