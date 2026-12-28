@@ -208,6 +208,14 @@ test("an emoji is found by its code, by its name and by keys", async ({ owner, n
   await expect(field).toBeFocused();
   await page.keyboard.type("!");
   await expect(field).toHaveValue("Up 🚀! now");
+  // Without a choice, one goes on writing in the same place too.
+  await open.click();
+  await expect(picker).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(picker).toHaveCount(0);
+  await expect(field).toBeFocused();
+  const caret = () => field.evaluate((area) => [area.selectionStart, area.selectionEnd]);
+  await expect.poll(caret).toEqual(["Up 🚀!".length, "Up 🚀!".length]);
 
   await open.click();
   await search.press("ArrowDown");
