@@ -19,7 +19,7 @@ use aulora_api::{
 use aulora_client_chat::{Names, Unsent, authors, rights::Rights, text::Unsendable, typing};
 use aulora_client_emoji::spoken;
 use aulora_conversation::{
-    Change, Conversation, Key, Line, Place, Row, Say, Slot, codes, nameable, named,
+    Change, Conversation, Key, Line, Place, Pressed, Row, Say, Slot, codes, nameable, named,
 };
 use aulora_feature::HostAccount as _;
 use aulora_ui_gpui::{
@@ -144,6 +144,9 @@ pub struct Lane {
     pointed: Option<Id>,
     /// The message to choose an emoji for.
     choosing: Option<Id>,
+    /// The file whose question has the keyboard, after someone has pressed Send.
+    asked: Option<u64>,
+    question: FocusHandle,
     palette: Option<Choosing>,
     reacted: Option<Reacted>,
     /// The next reply goes to the channel, too.
@@ -274,6 +277,8 @@ impl Lane {
             stop: Cell::new(None),
             pointed: None,
             choosing: None,
+            asked: None,
+            question: cx.focus_handle(),
             palette: None,
             reacted: None,
             also: false,
@@ -382,6 +387,10 @@ impl Lane {
                 self.spoken = format!("{name}: {text}").into();
             }
             Say::Files(files) => self.files_known(files, cx),
+            // Another tab with the same conversation can be faster. Then nothing is left here.
+            Say::Send { channel, slot } if *channel == self.channel && *slot == self.slot() => {
+                self.send(cx);
+            }
             // It says which conversation only by who is in front.
             Say::Tell(problem) if self.looked.get().is_some() => {
                 self.problem = Some(problem.clone().into());
@@ -993,6 +1002,19 @@ impl Lane {
         })
     }
 
+    /// Someone presses Send. A question about a file comes first.
+    fn press_send(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let (number, channel, slot) = (self.number, self.channel.clone(), self.slot());
+        let pressed = self.people.update(cx, |people, cx| {
+            people.press_send(number, &channel, &slot, cx)
+        });
+        match pressed {
+            Pressed::Send => self.send(cx),
+            Pressed::Asks(file) => self.ask(file, w, cx),
+            Pressed::TakenBack => cx.notify(),
+        }
+    }
+
     fn send(&mut self, cx: &mut Context<Self>) {
         let (names, channel, number) = (self.names(None, cx), self.channel.clone(), self.number);
         let (slot, also) = (self.slot(), self.also);
@@ -1024,7 +1046,7 @@ impl Lane {
             && stroke.modifiers == Modifiers::default()
             && !event.is_held
         {
-            self.send(cx);
+            self.press_send(w, cx);
             cx.stop_propagation();
         }
     }
