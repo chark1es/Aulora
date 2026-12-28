@@ -1,13 +1,14 @@
 //! What someone does with a channel or a conversation for themselves: start one, come and go,
 //! and put it where they want it. Changing the channel itself belongs to `aulora-settings`.
 
-use aulora_account::{Account, Accounts, Now, Standing};
+use aulora_account::{Account, Accounts, Now, Standing, read};
 use aulora_api::{
-    Id,
+    Failure, Id,
     access::{
         BlockUsers, Channel, ChannelKind, HideChannel, JoinChannel, LeaveChannel, OpenDirect,
         Override, Permission, PinDirect, Target,
     },
+    chat::{Anchor, History, MarkRead},
 };
 
 use crate::{Choosing, People, Say, Step, people::OFFLINE};
@@ -25,6 +26,8 @@ pub(crate) enum Doing {
 /// What a menu offers for a channel or a conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Offer {
+    /// Everything in it counts as read.
+    Read,
     Pin,
     Unpin,
     Hide,
@@ -45,6 +48,7 @@ pub struct Question {
 impl Offer {
     pub fn label(self, kind: ChannelKind) -> &'static str {
         match self {
+            Self::Read => "Mark as read",
             Self::Pin => "Pin conversation",
             Self::Unpin => "Unpin conversation",
             Self::Hide => "Hide from list",
@@ -85,6 +89,9 @@ pub fn offers(account: &Account, channel: &Id, now: i64) -> Vec<Offer> {
         return vec![];
     };
     let mut offers = vec![];
+    if account.unread(channel).is_some_and(|one| one.unread > 0) {
+        offers.push(Offer::Read);
+    }
     if own.kind.is_direct() {
         let is_pinned = lists.is_pinned(channel);
         offers.push(if is_pinned { Offer::Unpin } else { Offer::Pin });
@@ -179,6 +186,7 @@ impl People {
         let doing = Doing::Do(channel.clone(), offer);
         let channel = channel.clone();
         match offer {
+            Offer::Read => self.read_all(accounts, channel, step),
             Offer::Pin | Offer::Unpin => {
                 let pinned = offer == Offer::Pin;
                 let command = PinDirect { channel, pinned };
@@ -192,6 +200,51 @@ impl People {
             Offer::Join => self.send(accounts, &JoinChannel { channel }, doing, now, step),
             Offer::Leave => self.send(accounts, &LeaveChannel { channel }, doing, now, step),
         }
+    }
+
+    /// The mark needs the number of the newest message, which only a conversation that is open
+    /// has. So this asks for that message first.
+    fn read_all(&mut self, accounts: &mut Accounts, channel: Id, step: &mut Step) {
+        if self.reading.iter().any(|(_, own)| *own == channel) {
+            return;
+        }
+        let question = History {
+            channel: channel.clone(),
+            from: Anchor::Newest,
+            limit: Some(1),
+        };
+        if let Some((ticket, dos)) = accounts.ask(self.number, &question) {
+            self.reading.push((ticket, channel));
+            step.dos.extend(dos);
+        }
+    }
+
+    /// The newest message is here, if this was the answer about it.
+    pub(crate) fn newest(
+        &mut self,
+        accounts: &mut Accounts,
+        ticket: u64,
+        answer: &Result<String, Failure>,
+        now: Now,
+        step: &mut Step,
+    ) -> bool {
+        let Some(at) = self.reading.iter().position(|(own, _)| *own == ticket) else {
+            return false;
+        };
+        let (_, channel) = self.reading.remove(at);
+        let window = match answer {
+            Ok(text) => read::<History>(text),
+            Err(failure) => {
+                step.says.push(Say::Tell(failure.message.clone()));
+                return true;
+            }
+        };
+        let newest = window.and_then(|window| Some(window.messages.last()?.seq));
+        if let Some(seq) = newest {
+            let doing = Doing::Do(channel.clone(), Offer::Read);
+            self.send(accounts, &MarkRead { channel, seq }, doing, now, step);
+        }
+        true
     }
 
     /// Whether something about this channel is on its way.

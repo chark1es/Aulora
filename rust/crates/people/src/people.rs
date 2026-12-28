@@ -65,7 +65,7 @@ pub enum Say {
 
 /// One for each account.
 pub struct People {
-    number: u64,
+    pub(crate) number: u64,
     online: bool,
     known: Known,
     lists: BTreeMap<Of, List>,
@@ -78,6 +78,8 @@ pub struct People {
     going: Vec<(Id, Doing)>,
     /// Conversations that the server has started and that aren't in the lists yet.
     opening: Vec<Id>,
+    /// The channels whose newest message is asked for, to mark all of them as read.
+    pub(crate) reading: Vec<(u64, Id)>,
 }
 
 /// The server's time, or this device's until that is known.
@@ -99,6 +101,7 @@ impl People {
             notes: BTreeMap::new(),
             going: vec![],
             opening: vec![],
+            reading: vec![],
         }
     }
 
@@ -198,7 +201,11 @@ impl People {
                 number,
                 ticket,
                 answer,
-            } if *number == self.number => self.answered(*ticket, answer, now),
+            } if *number == self.number => {
+                if !self.newest(accounts, *ticket, answer, now, &mut step) {
+                    self.answered(*ticket, answer, now);
+                }
+            }
             _ => {}
         }
         self.finish(accounts, step, now)
@@ -484,6 +491,7 @@ impl People {
         self.look_again = None;
         self.going.clear();
         self.opening.clear();
+        self.reading.clear();
         let words = self.rescue();
         self.notes.values_mut().for_each(Note::clear);
         self.notes.retain(|_, note| note.is_of_use());
