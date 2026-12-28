@@ -165,6 +165,16 @@ draft in the same transaction that saves the operation, unless another view
 changed it. A window stores its layout and tab descriptors. Descriptors accept
 IDs only, not URLs, paths or text with spaces. Check access before opening one.
 
+A draft can have 1 MiB. Messages need far less, but the unsaved changes of an
+open document are a draft too: with no connection, a day's work on a long
+spreadsheet or text has to survive a crash. 256 KiB, the first limit, would cut
+that off. A larger one would cost too much, because each save writes the whole
+draft and a browser keeps all of them in memory.
+
+An operation in the outbox stays at 256 KiB, because the server takes no larger
+request, neither on the socket nor over HTTP. Changes to a document that need
+more are sent as an upload, and the operation names it.
+
 ## Search
 
 Encrypted segments of up to 1,024 messages each hold a small inverted index.
