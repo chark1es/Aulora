@@ -315,6 +315,9 @@ impl Shell {
     /// Per-frame work before the views render. Returns the live diagnostic
     /// marker, if any.
     fn begin_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        if std::mem::take(&mut self.refocus) {
+            w.focus(&self.target(self.workspace.current().active(), cx), cx);
+        }
         self.dismiss_abandoned_menu(w, cx);
         self.refresh_lookup(w, cx);
         self.expect_message_button();

@@ -30,6 +30,11 @@ pub(super) fn modified(m: Modifiers, shift: bool) -> bool {
 }
 impl Shell {
     pub(super) fn allocate(&mut self, route: Tab, cx: &mut Context<Self>) -> Tab {
+        let route = if self.server_info(cx).live {
+            features::current(route)
+        } else {
+            route
+        };
         let tab = Tab(self.views.next_id);
         self.views.next_id += 1;
         self.views
@@ -97,7 +102,7 @@ impl Shell {
             self.memory.insert(p, h);
         }
     }
-    fn forget_tab(&mut self, tab: Tab) {
+    pub(super) fn forget_tab(&mut self, tab: Tab) {
         self.mru.retain(|x| *x != tab);
         self.views.hidden.remove(&tab);
         self.views.finds.remove(&tab);
@@ -420,6 +425,8 @@ impl Shell {
             return;
         }
         self.remember(w, cx);
+        // First, because a new tab belongs to the server that is shown.
+        let from = std::mem::replace(&mut self.server, index);
         let next = self.sessions.remove(&index).unwrap_or_else(|| {
             let inbox = self.allocate(INBOX, cx);
             Session {
@@ -430,7 +437,7 @@ impl Shell {
             }
         });
         self.sessions.insert(
-            self.server,
+            from,
             Session {
                 workspace: std::mem::replace(&mut self.workspace, next.workspace),
                 ratio: self.saved_ratio,
@@ -439,7 +446,6 @@ impl Shell {
             },
         );
         self.lookup = lookup::Search::default();
-        self.server = index;
         self.saved_ratio = next.ratio;
         self.detached = next.empty;
         self.update_conversation(w);

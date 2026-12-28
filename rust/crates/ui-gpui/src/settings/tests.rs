@@ -156,19 +156,20 @@ fn the_screen_is_reached_and_changed_from_the_keyboard() {
     let (mut v, s) = shell();
     let tab = open_settings(&mut v, &s);
     v.run_until_parked();
-    assert_eq!(crate::tests::focused(&mut v), "settings");
+    let id = |name: &str| format!("{name}.view.{}", tab.0);
+    assert_eq!(crate::tests::focused(&mut v), id("settings"));
     // Nine sizes, then the switches.
     for _ in 0..5 {
         press(&mut v, "tab");
     }
-    assert_eq!(crate::tests::focused(&mut v), "settings.text.125");
+    assert_eq!(crate::tests::focused(&mut v), id("settings.text.125"));
     press(&mut v, "space");
     v.update(|_, cx| assert_eq!(Settings::get(cx).text_size, 125));
     let page = tree(&mut v);
     let nodes = crate::tests::manifest::controls(&page);
-    assert_eq!(nodes["settings.text.125"]["toggled"], "True");
-    assert_eq!(nodes["settings.text.100"]["toggled"], "False");
-    assert_eq!(nodes["settings.motion"]["role"], "Switch");
+    assert_eq!(nodes[id("settings.text.125").as_str()]["toggled"], "True");
+    assert_eq!(nodes[id("settings.text.100").as_str()]["toggled"], "False");
+    assert_eq!(nodes[id("settings.motion").as_str()]["role"], "Switch");
     assert_eq!(
         nodes[format!("screen.{}", tab.0).as_str()]["label"],
         "Settings"

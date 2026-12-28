@@ -409,7 +409,8 @@ fn a_burst_of_messages_is_drawn_in_one_frame() {
     rig.push(Update::Online(true));
     rig.push(Update::Reset(history()));
     rig.paint();
-    let burst = BATCH as i64 * 2 + 10;
+    // The most that the queue can hold for one turn, less a little.
+    let burst = BATCH as i64 + 50;
     for seq in 0..burst {
         rig.script
             .push(Update::Insert(row(100 + seq, "theo", "Trail note")));
@@ -427,7 +428,7 @@ fn a_burst_of_messages_is_drawn_in_one_frame() {
     let batch = BATCH;
     assert_eq!(
         turns.iter().map(|turn| turn.1).collect::<Vec<_>>(),
-        [batch, batch * 2, batch * 2 + 10, batch * 2 + 10]
+        [batch, batch + 50, batch + 50, batch + 50]
     );
     for (turn, (frames, _)) in turns.iter().enumerate() {
         assert!(*frames <= turn + 1, "{turns:?}");

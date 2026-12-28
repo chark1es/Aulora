@@ -168,6 +168,61 @@ impl Shell {
         Ok(())
     }
 
+    fn workspace_of(&mut self, server: usize) -> Option<&mut Workspace> {
+        if server == self.server {
+            Some(&mut self.workspace)
+        } else {
+            self.sessions.get_mut(&server).map(|it| &mut it.workspace)
+        }
+    }
+
+    /// Closes the sample tabs of servers that have gone live. What they show
+    /// doesn't exist there.
+    pub(super) fn leave_samples(&mut self, cx: &mut Context<Self>) {
+        let servers = &self.profile.read(cx).servers;
+        let live: Vec<_> = (0..servers.len()).filter(|i| servers[*i].live).collect();
+        let shown = self.server;
+        for server in live {
+            let open: Vec<_> = self.views.routes.keys().copied().collect();
+            let Some(workspace) = self.workspace_of(server) else {
+                continue;
+            };
+            let root = workspace.root();
+            let tabs = open.into_iter().filter(|tab| root.owner(*tab).is_some());
+            let tabs: Vec<_> = tabs.collect();
+            let screens = &self.views.screens;
+            let samples: Vec<_> = tabs
+                .iter()
+                .copied()
+                .filter(|tab| !screens.contains_key(tab))
+                .collect();
+            if samples.is_empty() {
+                continue;
+            }
+            if samples.len() == tabs.len() {
+                self.server = server;
+                let inbox = self.allocate(INBOX, cx);
+                *self.workspace_of(server).unwrap() = Workspace::new(CHAT, inbox);
+                self.server = shown;
+            } else if let Some(workspace) = self.workspace_of(server) {
+                for tab in &samples {
+                    workspace.close(*tab);
+                }
+            }
+            for tab in samples {
+                self.views.history.remove(&tab);
+                self.forget_tab(tab);
+            }
+            // Focus may have been in one of them.
+            if server == shown {
+                self.memory.clear();
+                self.refocus = true;
+            } else if let Some(session) = self.sessions.get_mut(&server) {
+                session.memory.clear();
+            }
+        }
+    }
+
     /// Makes room for sample data and closed tabs on every server.
     pub(super) fn fit_servers(&mut self, count: usize, cx: &mut Context<Self>) {
         fn fit<T: Default + 'static>(all: &Entity<Vec<T>>, count: usize, cx: &mut App) {

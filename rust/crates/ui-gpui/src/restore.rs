@@ -287,8 +287,10 @@ impl Shell {
             }
             if let Some(anchor) = tab.anchor
                 && let Some(item_ix) = self.messages.iter().position(|m| m.id == anchor)
+                // A live server has no sample timeline.
+                && let Some(timeline) = self.views.timelines.get(&id)
             {
-                self.views.timelines[&id].list.scroll_to(ListOffset {
+                timeline.list.scroll_to(ListOffset {
                     item_ix,
                     offset_in_item: px(0.),
                 });
@@ -301,6 +303,7 @@ impl Shell {
         self.workspace = selected.workspace;
         self.saved_ratio = selected.ratio;
         self.detached = selected.empty;
+        self.leave_samples(cx);
         self.mru.push(self.workspace.current().active());
         self.focus_server(w, cx);
         true

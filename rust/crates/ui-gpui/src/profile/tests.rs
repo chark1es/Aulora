@@ -115,3 +115,43 @@ fn a_profile_that_would_mix_up_servers_is_refused() {
     assert_eq!(set(&mut v, &|all| drop(all.pop())), Err(BadProfile::Order));
     assert_eq!(set(&mut v, &|all| all.push(live("x", "X"))), Ok(()));
 }
+
+#[test]
+fn a_server_that_goes_live_loses_its_sample_tabs() {
+    let (mut v, s) = shell();
+    let go_live = |v: &mut VisualTestContext, s: &Entity<Shell>| {
+        v.update(|_, cx| {
+            s.update(cx, |s, cx| {
+                let mut profile = Profile::default();
+                profile.servers[0].live = true;
+                s.set_profile(profile, cx).unwrap();
+            })
+        });
+        v.run_until_parked();
+    };
+    let check = |v: &mut VisualTestContext, s: &Entity<Shell>| {
+        // Focus moves while a frame is built, and shows in the next.
+        v.update(|w, cx| w.draw(cx).clear(cx));
+        v.update(|_, cx| {
+            let s = s.read(cx);
+            let tabs = s.workspace.current().tabs();
+            assert_eq!(tabs.len(), 1);
+            assert_eq!(s.columns(1400.).count, 1);
+            assert!(s.views.screens.contains_key(&tabs[0]));
+        });
+        assert!(crate::tests::focused(v).starts_with("unavailable.view."));
+        let page = tree(v).to_string();
+        for sample in ["Theo Park", "Q3 roadmap", "Launch board"] {
+            assert!(!page.contains(sample), "{sample}");
+        }
+    };
+    let saved = v.update(|_, cx| s.read(cx).snapshot(cx).unwrap());
+    go_live(&mut v, &s);
+    check(&mut v, &s);
+    // Neither does a layout from before bring them back.
+    let (mut v, s) = shell();
+    go_live(&mut v, &s);
+    v.update(|w, cx| s.update(cx, |s, cx| assert!(s.restore_layout(&saved, w, cx))));
+    v.run_until_parked();
+    check(&mut v, &s);
+}

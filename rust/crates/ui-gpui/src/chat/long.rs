@@ -106,9 +106,20 @@ fn the_keyboard_reaches_both_ends_of_a_long_conversation() {
     assert_eq!(at(&mut v), Some(1));
     press(&mut v, "end");
     assert_eq!(at(&mut v), Some(LONG - 1));
+    // The rows above have no height yet, so focus waits for the frames that
+    // measure them, and then moves once.
     press(&mut v, "pageup");
-    let up = at(&mut v).unwrap();
-    assert!(up < LONG - 1 && up > LONG - 40, "{up}");
+    let mut frames = 0;
+    let up = loop {
+        match at(&mut v).unwrap() {
+            up if up < LONG - 1 => break up,
+            _ => frames += 1,
+        }
+        assert!(frames < 10, "focus never moved");
+        v.update(|w, cx| w.simulate_next_frame(cx));
+        frame(&mut v, &s);
+    };
+    assert!(up > LONG - 40, "{up}");
 }
 
 #[test]

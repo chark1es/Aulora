@@ -66,9 +66,9 @@ struct DiagnosticsView {
     version: u64,
 }
 
-fn tool(colors: Colors, id: &'static str, name: &'static str) -> Control {
+fn tool(host: &Host, colors: Colors, id: &'static str, name: &'static str) -> Control {
     control(colors, id, name)
-        .stable(format!("diagnostics.{id}"))
+        .stable(host.control_id(&format!("diagnostics.{id}")))
         .h(s(8))
         .px_3()
         .bg(c(colors.surface_2))
@@ -126,15 +126,15 @@ impl DiagnosticsView {
             .border_b_1()
             .border_color(c(colors.border))
             .child(
-                tool(colors, "copy", "Copy report")
+                tool(&self.host, colors, "copy", "Copy report")
                     .on_click(cx.listener(|this, _, w, cx| this.copy(w, cx))),
             )
             .child(
-                tool(colors, "export", "Export report…")
+                tool(&self.host, colors, "export", "Export report…")
                     .on_click(cx.listener(|this, _, w, cx| this.export(w, cx))),
             )
             .child(
-                tool(colors, "clear", "Clear log")
+                tool(&self.host, colors, "clear", "Clear log")
                     .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
             )
             .child(
@@ -169,7 +169,7 @@ impl Render for DiagnosticsView {
             .child(
                 col()
                     .id("diagnostics")
-                    .stable("diagnostics")
+                    .stable(self.host.control_id("diagnostics"))
                     .track_focus(&self.focus)
                     .role(Role::Log)
                     .aria_label("Diagnostics log")
@@ -193,7 +193,7 @@ impl Render for DiagnosticsView {
                         let line = entry.line();
                         div()
                             .id(("entry", i))
-                            .stable(format!("diagnostics.entry.{i}"))
+                            .stable(self.host.control_id(&format!("diagnostics.entry.{i}")))
                             .role(Role::ListItem)
                             .aria_label(line.clone())
                             .when(entry.level == Level::Error, |x| {

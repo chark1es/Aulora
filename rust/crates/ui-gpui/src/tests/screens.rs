@@ -92,3 +92,24 @@ fn ids_stay_the_same_when_the_theme_changes() {
         v.run_until_parked();
     }
 }
+
+/// Two views of one destination have IDs of their own. `controls` fails for an
+/// ID that is on screen twice.
+#[test]
+fn a_screen_can_stand_beside_itself() {
+    for screen in SCREENS {
+        let (mut v, s) = shell();
+        open(&mut v, &s, screen);
+        v.update(|w, cx| {
+            s.update(cx, |s, cx| {
+                let pane = s.workspace.focused();
+                let route = s.views.routes[&s.workspace.current().active()];
+                s.show_other(pane, w, cx);
+                assert_eq!(s.views.routes[&s.workspace.current().active()], route);
+                assert_ne!(s.workspace.focused(), pane, "{screen}");
+            })
+        });
+        v.run_until_parked();
+        controls(&tree(&mut v));
+    }
+}

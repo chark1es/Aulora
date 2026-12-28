@@ -45,10 +45,10 @@ struct SettingsView {
     scroll: ScrollHandle,
 }
 
-fn section(name: &'static str) -> Control {
+fn section(host: &Host, name: &'static str) -> Control {
     heading(name)
         .id(name)
-        .stable(format!("settings.{name}"))
+        .stable(host.control_id(&format!("settings.{name}")))
         .role(Role::Heading)
         .aria_level(2)
         .aria_label(name)
@@ -57,6 +57,7 @@ fn section(name: &'static str) -> Control {
 
 /// A switch with its label, and a line on why it can't be changed if it can't.
 fn switch(
+    host: &Host,
     colors: Colors,
     id: &'static str,
     name: &'static str,
@@ -64,7 +65,7 @@ fn switch(
     on: bool,
 ) -> Control {
     control(colors, id, name)
-        .stable(format!("settings.{id}"))
+        .stable(host.control_id(&format!("settings.{id}")))
         .role(Role::Switch)
         .aria_toggled(on.into())
         .when_some(note, |x, note| x.aria_description(note))
@@ -100,7 +101,7 @@ impl SettingsView {
         let sizes = TEXT_SIZES.into_iter().zip(IDS).map(|(percent, name)| {
             let chosen = percent == size;
             control(colors, name, format!("Text size {name}"))
-                .stable(format!("settings.text.{percent}"))
+                .stable(self.host.control_id(&format!("settings.text.{percent}")))
                 .role(Role::RadioButton)
                 .aria_toggled(chosen.into())
                 .min_w(s(12))
@@ -124,6 +125,7 @@ impl SettingsView {
     fn motion(&self, colors: Colors, settings: &Settings) -> Control {
         let system = settings.system.reduce_motion;
         switch(
+            &self.host,
             colors,
             "motion",
             "Reduce motion",
@@ -146,6 +148,7 @@ impl SettingsView {
         let tray = settings.system.tray;
         Some(
             switch(
+                &self.host,
                 colors,
                 "closing",
                 "Quit Aulora when its window closes",
@@ -171,7 +174,10 @@ impl SettingsView {
             Some(
                 row()
                     .id(("shortcut", i))
-                    .stable(format!("settings.key.{}", command.id))
+                    .stable(
+                        self.host
+                            .control_id(&format!("settings.key.{}", command.id)),
+                    )
                     .role(Role::ListItem)
                     .aria_label(format!("{}, {keys}", command.label))
                     .min_h(s(8))
@@ -184,7 +190,7 @@ impl SettingsView {
         });
         col()
             .id("shortcuts")
-            .stable("settings.shortcuts")
+            .stable(self.host.control_id("settings.shortcuts"))
             .role(Role::List)
             .aria_label("Keyboard shortcuts")
             .children(rows)
@@ -197,7 +203,7 @@ impl Render for SettingsView {
         let settings = Settings::get(cx);
         col()
             .id("settings")
-            .stable("settings")
+            .stable(self.host.control_id("settings"))
             .track_focus(&self.focus)
             .role(Role::Group)
             .aria_label("Settings")
@@ -213,15 +219,17 @@ impl Render for SettingsView {
                     .max_w(s(160))
                     .flex_none()
                     .gap_3()
-                    .child(section("Text size"))
+                    .child(section(&self.host, "Text size"))
                     .child(self.text_size(colors, settings.text_size))
-                    .child(section("Motion"))
+                    .child(section(&self.host, "Motion"))
                     .child(self.motion(colors, settings))
-                    .children(
-                        self.closing(colors, settings)
-                            .map(|closing| col().gap_3().child(section("Window")).child(closing)),
-                    )
-                    .child(section("Keyboard shortcuts"))
+                    .children(self.closing(colors, settings).map(|closing| {
+                        col()
+                            .gap_3()
+                            .child(section(&self.host, "Window"))
+                            .child(closing)
+                    }))
+                    .child(section(&self.host, "Keyboard shortcuts"))
                     .child(self.shortcuts(colors, settings)),
             )
     }

@@ -111,6 +111,12 @@ impl Host {
             .unwrap_or(Scheme::Dark.palette())
     }
 
+    /// The accessibility ID of a control in this tab. Two tabs can show the
+    /// same screen side by side, so a screen's own names aren't enough.
+    pub fn control_id(&self, name: &str) -> SharedString {
+        format!("{name}.view.{}", self.tab.0).into()
+    }
+
     /// Reads the shell, for the screens that belong to it.
     pub(super) fn read<R>(&self, cx: &App, f: impl FnOnce(&Shell) -> R) -> Option<R> {
         self.shell.read_with(cx, |shell, _| f(shell)).ok()
@@ -422,7 +428,7 @@ impl Render for UnavailableView {
         let colors = self.host.colors(cx);
         col()
             .id("unavailable")
-            .stable(format!("unavailable.{}", self.host.tab.0))
+            .stable(self.host.control_id("unavailable"))
             .track_focus(&self.focus)
             .role(Role::Group)
             .aria_label(MESSAGE)

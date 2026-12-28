@@ -88,13 +88,15 @@ fn the_screen_copies_what_it_shows_and_clears_it() {
     record(Level::Error, "test", "a distinct failure");
     v.update(|w, cx| s.update(cx, |s, cx| s.run_command("diagnostics", w, cx)));
     v.run_until_parked();
+    let tab = v.update(|_, cx| s.read(cx).workspace.current().active());
+    let id = |name: &str| format!("{name}.view.{}", tab.0);
     let page = tree(&mut v).to_string();
     assert!(page.contains("a distinct failure"));
-    assert_eq!(crate::tests::focused(&mut v), "diagnostics");
+    assert_eq!(crate::tests::focused(&mut v), id("diagnostics"));
     for _ in 0..3 {
         press(&mut v, "shift-tab");
     }
-    assert_eq!(crate::tests::focused(&mut v), "diagnostics.copy");
+    assert_eq!(crate::tests::focused(&mut v), id("diagnostics.copy"));
     press(&mut v, "enter");
     v.update(|_, cx| {
         let copied = cx.read_from_clipboard().and_then(|it| it.text()).unwrap();

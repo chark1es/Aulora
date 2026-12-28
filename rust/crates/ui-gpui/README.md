@@ -58,9 +58,10 @@ register(Board { /* … */ });
 - **Theme and text size.** Take colors from `Host::colors` and lengths from the
   crate's `s`, `fs` and `d`, or from GPUI's rem-based helpers such as `gap_2`.
   Plain `px` doesn't follow the reader's text size.
-- **Accessibility.** Give every control an ID that stays the same between frames
-  with `.stable(…)`, a role and a name. The tests fail for a control without an
-  ID.
+- **Accessibility.** Give every control a role, a name and an ID that stays the same
+  between frames: `.stable(host.control_id("send"))`. The ID includes the tab,
+  because one screen can be open twice side by side. The tests fail for a control
+  without an ID and for an ID that is on screen twice.
 
 [The tests](src/features/tests.rs) contain a complete feature.
 

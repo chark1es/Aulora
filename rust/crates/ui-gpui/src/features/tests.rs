@@ -62,7 +62,7 @@ impl Render for BoardView {
         let host = self.host.clone();
         div()
             .id("live-board")
-            .stable("live-board")
+            .stable(host.control_id("live-board"))
             .track_focus(&self.focus)
             .role(Role::Button)
             .aria_label(self.name.clone())
@@ -134,6 +134,13 @@ impl Rig {
         self.v
             .update(|_, cx| s.read(cx).workspace.current().active())
     }
+    /// The name the active tab's screen gives itself.
+    fn screen(&mut self) -> String {
+        let id = format!("live-board.view.{}", self.active().0);
+        let page = tree(&mut self.v);
+        let nodes = crate::tests::manifest::controls(&page);
+        nodes[id.as_str()]["label"].as_str().unwrap().to_owned()
+    }
     fn title(&mut self) -> String {
         let tab = self.active();
         let page = tree(&mut self.v);
@@ -164,7 +171,8 @@ fn a_registered_feature_takes_over_its_rail_tile() {
         })
     });
     rig.v.run_until_parked();
-    assert_eq!(focused(&mut rig.v), "live-board");
+    let id = format!("live-board.view.{}", rig.active().0);
+    assert_eq!(focused(&mut rig.v), id);
     assert_eq!(rig.title(), "Live boards");
     let page = tree(&mut rig.v);
     let nodes = crate::tests::manifest::controls(&page);
@@ -339,18 +347,13 @@ fn a_registered_chat_moves_between_conversations_in_one_tab() {
         closable: rig.closable.clone(),
     });
     let s = rig.s.clone();
-    let name = |rig: &mut Rig| {
-        let page = tree(&mut rig.v);
-        let nodes = crate::tests::manifest::controls(&page);
-        nodes["live-board"]["label"].as_str().unwrap().to_owned()
-    };
     // The first live conversation takes the sample's place in the tab.
     rig.follow("aulora://open/RS/chat/channel/one").unwrap();
     let tab = rig.active();
-    assert_eq!(name(&mut rig), "chat/channel/one");
+    assert_eq!(rig.screen(), "chat/channel/one");
     rig.follow("aulora://open/RS/chat/channel/two").unwrap();
     assert_eq!(
-        (rig.active(), name(&mut rig)),
+        (rig.active(), rig.screen()),
         (tab, "chat/channel/two".into())
     );
     let back = if cfg!(target_os = "macos") {
@@ -360,7 +363,7 @@ fn a_registered_chat_moves_between_conversations_in_one_tab() {
     };
     press(&mut rig.v, back);
     assert_eq!(
-        (rig.active(), name(&mut rig)),
+        (rig.active(), rig.screen()),
         (tab, "chat/channel/one".into())
     );
     // Unsaved work stays where it is, and the next one gets its own tab.

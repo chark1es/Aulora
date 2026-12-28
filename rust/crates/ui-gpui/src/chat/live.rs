@@ -21,8 +21,9 @@ pub(crate) use mark::CANNOT_MARK;
 
 /// How many updates one turn applies. Each turn leads to at most one frame, so
 /// messages that arrive together are drawn together, and a long backlog can't
-/// keep the window from drawing.
-pub(super) const BATCH: usize = 256;
+/// keep the window from drawing. The queue holds 128, and the worker waits for
+/// room in it, so what doesn't fit into a turn is late and never lost.
+pub(super) const BATCH: usize = 64;
 
 pub(crate) struct Connection {
     client: Live,

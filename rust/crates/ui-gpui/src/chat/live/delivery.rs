@@ -154,6 +154,8 @@ impl Shell {
         };
         let tail = live.entries.len() - 1;
         live.ours_from_this_device.insert(id.clone());
+        // Its echo must find this entry, or the message shows twice.
+        live.known.insert(id.clone());
         live.entries[index].id = id;
         live.entries[index].state = Some(State::Queued);
         self.move_live(index, tail);

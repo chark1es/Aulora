@@ -9,7 +9,11 @@ fn tall(id: u64) -> f32 {
     [20., 38., 64., 38., 20., 412., 86., 38., 1210., 20., 64.][(id % 11) as usize] + (id % 7) as f32
 }
 
+/// Where each row was drawn, by ID, as its top and bottom.
+type Drawn = Rc<RefCell<std::collections::BTreeMap<u64, (f32, f32)>>>;
+
 struct Feed {
+    drawn: Drawn,
     list: ListState,
     ids: Rc<RefCell<Vec<u64>>>,
     focus: Vec<FocusHandle>,
@@ -18,13 +22,25 @@ struct Feed {
 impl Render for Feed {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (ids, focus) = (self.ids.clone(), self.focus.clone());
+        let drawn = self.drawn.clone();
+        drawn.borrow_mut().clear();
         let row = move |index: usize, _: &mut Window, _: &mut App| {
             let id = ids.borrow()[index];
+            let drawn = drawn.clone();
+            // Runs only for rows that are placed, and not for measured ones.
+            let place = canvas(
+                move |bounds, _, _| {
+                    let place = (bounds.top().as_f32(), bounds.bottom().as_f32());
+                    drawn.borrow_mut().insert(id, place);
+                },
+                |_, (), _, _| (),
+            );
             div()
                 .id(("row", index))
                 .w_full()
                 .h(px(tall(id)))
                 .when_some(focus.get(id as usize), |x, focus| x.track_focus(focus))
+                .child(place.size_full())
                 .into_any_element()
         };
         div()
@@ -43,6 +59,7 @@ impl Rig {
     fn new(count: u64, focusable: u64) -> Self {
         let mut cx = TestAppContext::single();
         let window = cx.open_window(size(px(900.), px(800.)), |_, cx| Feed {
+            drawn: Drawn::default(),
             list: ListState::new(0, px(120.)),
             ids: Rc::new(RefCell::new((0..count).collect())),
             focus: (0..focusable).map(|_| cx.focus_handle()).collect(),
@@ -90,20 +107,20 @@ impl Rig {
             .splice_rows(at..at, ids.map(|id| (id.into(), None)));
     }
 
-    fn id(&self, index: usize) -> u64 {
-        self.feed
-            .read_with(&self.v, |feed, _| feed.ids.borrow()[index])
-    }
-
     /// Which row is where on screen, from the top of the view down.
     fn shown(&self) -> Vec<(u64, f32)> {
         let view = self.list.viewport_bounds();
-        (self.list.logical_scroll_top().item_ix..self.list.item_count())
-            .map_while(|index| {
-                let row = self.list.bounds_for_item(index)?;
-                (row.top() < view.bottom()).then(|| (self.id(index), row.top().as_f32()))
-            })
-            .collect()
+        let (top, bottom) = (view.top().as_f32(), view.bottom().as_f32());
+        self.feed.read_with(&self.v, |feed, _| {
+            let drawn = feed.drawn.borrow();
+            let mut shown: Vec<_> = drawn
+                .iter()
+                .filter(|(_, place)| place.1 > top && place.0 < bottom)
+                .map(|(id, place)| (*id, place.0))
+                .collect();
+            shown.sort_by(|a, b| a.1.total_cmp(&b.1));
+            shown
+        })
     }
 }
 
@@ -190,8 +207,9 @@ fn a_change_of_focus_searches_once_and_not_on_every_frame() {
 #[test]
 fn history_loaded_above_does_not_move_what_is_being_read() {
     let mut rig = Rig::new(5_000, 0);
+    // Short rows from here on, so that several are in view.
     rig.list.scroll_to(ListOffset {
-        item_ix: 40,
+        item_ix: 44,
         offset_in_item: px(13.),
     });
     rig.frame();

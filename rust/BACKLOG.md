@@ -9,7 +9,7 @@ on reference hardware with and without background load. Evaluate coalescing
 message inserts per frame, raising render priority and using GPU rendering
 on real hardware in place of the software renderer.
 
-Built since: messages that arrive together are applied in batches of at most 256
+Built since: messages that arrive together are applied in batches of at most 64
 and drawn in one frame, the task that applies them runs at high priority, and a
 frame's work no longer grows with the conversation. None of this has been timed.
 The measurements above still decide whether it is enough.

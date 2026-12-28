@@ -248,6 +248,8 @@ pub struct Shell {
     move_pending: bool,
     /// The pane command came from an arrow key, which stops at the edge.
     arrow_pane: bool,
+    /// The next frame moves focus to the active tab, whose place was taken.
+    refocus: bool,
     /// The key is being held down, so this is a repeat of it.
     held: bool,
     /// The system draws the window's buttons, as macOS does.
@@ -370,6 +372,7 @@ impl Shell {
             schedules: cx.new(|_| Default::default()),
             move_pending: false,
             arrow_pane: false,
+            refocus: false,
             held: false,
             system_buttons: false,
             openers: Self::menu_handles(cx),
@@ -419,6 +422,7 @@ impl Shell {
         cx.observe(&self.profile, |shell, profile, cx| {
             let count = profile.read(cx).servers.len();
             shell.fit_servers(count, cx);
+            shell.leave_samples(cx);
             cx.notify();
         })
         .detach();
