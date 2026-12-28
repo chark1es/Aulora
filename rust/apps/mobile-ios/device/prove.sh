@@ -196,10 +196,11 @@ explain() {
 step() {
   local name=$1 works="works"
   shift
+  noticed=
   echo "::group::iOS $version: $name"
   "$@" || { works="DOESN'T WORK"; worked=1; explain; }
   echo "::endgroup::"
-  said+=("iOS $version: $name: $works")
+  said+=("iOS $version: $name: $works${noticed:+, by “${noticed}”}")
   [[ "$works" == works ]]
 }
 
@@ -221,9 +222,12 @@ passes() {
 
 # <folder> <simulator> <app> <check> <passed/failed> [<step>]. One check with the server. It
 # leaves out that step, such as what somebody else does meanwhile, and has to notice. One that
-# failed before it got there has shown nothing.
+# failed before it got there has shown nothing. Why it failed stands in the summary, because only
+# a person can tell whether that is what the step is about.
 with_server() {
   run_checks "$1" "$2" "$3" "${6:-}" "AuloraServerChecks/$4"
+  noticed=$(plutil -extract testFailures.0.failureText raw -o - "$1/summary.json" 2>/dev/null |
+    tr '\n' ' ' | cut -c 1-200) || noticed=
   if [[ -n "${6:-}" ]] && ! grep -qF "checks: this run leaves out $6" "$log"; then
     echo "$4 never got to the step that it leaves out: $6"
     return 1

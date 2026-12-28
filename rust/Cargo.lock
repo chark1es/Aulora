@@ -796,6 +796,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-client-edit"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+]
+
+[[package]]
 name = "aulora-client-emoji"
 version = "0.1.0"
 
@@ -913,12 +920,14 @@ dependencies = [
  "aulora-conversation",
  "aulora-desktop-board",
  "aulora-desktop-notes",
+ "aulora-desktop-people",
  "aulora-drive-gpui",
  "aulora-feature",
  "aulora-for-you",
  "aulora-from-1x",
  "aulora-local-files",
  "aulora-media",
+ "aulora-people",
  "aulora-player",
  "aulora-preferences",
  "aulora-prose",
@@ -987,6 +996,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-desktop-people"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-avatars",
+ "aulora-feature",
+ "aulora-local-files",
+ "aulora-people",
+ "aulora-storage",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "image",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-documents"
 version = "0.1.0"
 dependencies = [
@@ -1004,6 +1033,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-clean",
+ "aulora-client-edit",
  "aulora-client-files",
  "aulora-conversation",
  "aulora-storage",
@@ -1017,6 +1047,7 @@ version = "0.1.0"
 dependencies = [
  "aulora-account",
  "aulora-api",
+ "aulora-client-edit",
  "aulora-client-files",
  "aulora-conversation",
  "aulora-drive",
@@ -1334,6 +1365,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-people"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-avatars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-plain"
 version = "0.1.0"
 dependencies = [
@@ -1398,6 +1441,7 @@ dependencies = [
  "aulora-api-client",
  "aulora-boards",
  "aulora-calls",
+ "aulora-client-avatars",
  "aulora-client-board",
  "aulora-client-calls",
  "aulora-client-chat",
@@ -1408,7 +1452,10 @@ dependencies = [
  "aulora-conversation",
  "aulora-media",
  "aulora-notices",
+ "aulora-people",
+ "aulora-settings",
  "aulora-storage",
+ "aulora-tokens",
  "serde",
  "serde_json",
 ]

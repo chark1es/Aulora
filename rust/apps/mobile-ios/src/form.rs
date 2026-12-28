@@ -105,14 +105,18 @@ fn prepare(field: &UITextField, kind: Kind) {
             Kind::Address => (UIKeyboardType::URL, Some(UITextContentTypeURL)),
             Kind::Invite => (UIKeyboardType::URL, None),
             // It stands above a list instead.
-            Kind::Search | Kind::SearchCards => (UIKeyboardType::Default, None),
+            Kind::Search | Kind::SearchCards | Kind::Find => (UIKeyboardType::Default, None),
             // The name by which a password is saved.
             Kind::Email => (
                 UIKeyboardType::EmailAddress,
                 Some(UITextContentTypeUsername),
             ),
-            Kind::Password => (UIKeyboardType::Default, Some(UITextContentTypePassword)),
-            Kind::NewPassword => (UIKeyboardType::Default, Some(UITextContentTypeNewPassword)),
+            Kind::Password | Kind::CurrentPassword => {
+                (UIKeyboardType::Default, Some(UITextContentTypePassword))
+            }
+            Kind::NewPassword | Kind::ChangedPassword => {
+                (UIKeyboardType::Default, Some(UITextContentTypeNewPassword))
+            }
             Kind::Name => (UIKeyboardType::Default, Some(UITextContentTypeName)),
             // A backup code has letters too.
             Kind::Code => (
@@ -123,7 +127,7 @@ fn prepare(field: &UITextField, kind: Kind) {
     };
     input::set_keyboard(field, keyboard);
     input::set_content(field, content);
-    input::set_secret(field, matches!(kind, Kind::Password | Kind::NewPassword));
+    input::set_secret(field, kind.is_secret());
     input::set_correction(field, UITextAutocorrectionType::No);
     let capitals = match kind {
         Kind::Name => UITextAutocapitalizationType::Words,

@@ -27,7 +27,7 @@ use objc2_ui_kit::{
     UINavigationItemSearchBarPlacement, UIScrollViewDelegate, UISearchController,
     UISearchResultsUpdating, UIStackView, UIStackViewAlignment, UISwitch, UITableView,
     UITableViewCell, UITableViewCellSelectionStyle, UITableViewController, UITableViewDataSource,
-    UITableViewDelegate, UITableViewStyle, UIView,
+    UITableViewDelegate, UITableViewStyle, UITraitCollection, UIView,
 };
 
 use crate::app;
@@ -80,11 +80,22 @@ define_class!(
         fn view_did_appear(&self, animated: bool) {
             // SAFETY: matches UIViewController's declaration.
             let _: () = unsafe { msg_send![super(self), viewDidAppear: animated] };
-            if self.ivars().was_seen.replace(true) || !app::searched().is_empty() {
+            let opens = self.search().is_some_and(Kind::opens_keyboard);
+            if self.ivars().was_seen.replace(true) || !opens || !app::searched().is_empty() {
                 return;
             }
             if let Some(search) = self.navigationItem().searchController() {
                 search.searchBar().searchTextField().becomeFirstResponder();
+            }
+        }
+
+        /// Light or dark, among others. The pictures of people are drawn for one of them.
+        #[unsafe(method(traitCollectionDidChange:))]
+        fn looks_changed(&self, old: Option<&UITraitCollection>) {
+            // SAFETY: matches UITraitEnvironment's declaration, with the argument that came.
+            let _: () = unsafe { msg_send![super(self), traitCollectionDidChange: old] };
+            if let Some(table) = self.tableView() {
+                repaint(&table);
             }
         }
     }
@@ -477,14 +488,24 @@ pub fn offer(cell: &UITableViewCell, more: Option<&Action>, mtm: MainThreadMarke
     cell.setAccessibilityCustomActions(more.as_deref(), mtm);
 }
 
+/// Has all rows in view drawn again.
+pub fn repaint(table: &UITableView) {
+    // The one with the fields of a page has no name, and stays as it is.
+    again(table, |cell| cell.reuseIdentifier().is_some());
+}
+
 /// Has the rows drawn again that still waited for a picture.
 pub fn paint(table: &UITableView) {
+    again(table, |cell| cell.tag() == 1);
+}
+
+fn again(table: &UITableView, which: impl Fn(&UITableViewCell) -> bool) {
     let Some(seen) = table.indexPathsForVisibleRows() else {
         return;
     };
     let waits = |path: &Retained<NSIndexPath>| {
         let cell = table.cellForRowAtIndexPath(path);
-        cell.is_some_and(|cell| cell.tag() == 1)
+        cell.is_some_and(|cell| which(&cell))
     };
     let paths: Vec<_> = seen.to_vec().into_iter().filter(waits).collect();
     if !paths.is_empty() {

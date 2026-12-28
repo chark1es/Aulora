@@ -13,11 +13,13 @@ use aulora_boards::Post;
 
 use crate::{
     Errand, Numbers, Pane,
-    board::{self, Act, Desks},
+    board::{self, Act},
     chat::Hint,
     files::Chore,
     input::Held,
     paper::{At, Page, Paper, Typing},
+    people,
+    setting::Desks,
     view::{Action, Row},
 };
 
@@ -123,28 +125,34 @@ pub(crate) trait Part {
 /// The state of all of them.
 #[derive(Default)]
 pub(crate) struct Sections {
-    pub board: Desks,
+    pub board: board::Desks,
+    pub setting: Desks,
+    pub people: people::Desks,
 }
 
 impl Sections {
-    fn all(&self) -> [&dyn Part; 1] {
-        [&self.board]
+    fn all(&self) -> [&dyn Part; 3] {
+        [&self.board, &self.setting, &self.people]
     }
 
-    fn all_mut(&mut self) -> [&mut dyn Part; 1] {
-        [&mut self.board]
+    fn all_mut(&mut self) -> [&mut dyn Part; 3] {
+        [&mut self.board, &mut self.setting, &mut self.people]
     }
 
     /// The section that this text belongs to.
     pub fn on(&self, paper: &Paper) -> &dyn Part {
         match paper {
             Paper::Board(_) => &self.board,
+            Paper::Setting(..) => &self.setting,
+            Paper::People(_) => &self.people,
         }
     }
 
     pub fn on_mut(&mut self, paper: &Paper) -> &mut dyn Part {
         match paper {
             Paper::Board(_) => &mut self.board,
+            Paper::Setting(..) => &mut self.setting,
+            Paper::People(_) => &mut self.people,
         }
     }
 

@@ -123,7 +123,7 @@ fn value(of: impl Serialize) -> Value {
 
 impl Phone {
     /// The server says what the workspace has, and what Mira may do on its boards.
-    fn may(&mut self, state: &str, permissions: &[Permission]) {
+    fn may_on_boards(&mut self, state: &str, permissions: &[Permission]) {
         let mut data = workspace(&[], &[channel("general", "text", 0)]);
         let me = &mut data["access"]["me"];
         me["sections"] = json!([["board", state]]);
@@ -159,7 +159,7 @@ impl Phone {
     /// With the board on the screen: two cards to do, and one that fills its column.
     fn at_board() -> Self {
         let mut phone = Self::new();
-        phone.may("available", &EVERYTHING);
+        phone.may_on_boards("available", &EVERYTHING);
         phone.opens(Pane::List);
         phone.arrive("boards", value([listed(false)]));
         phone.opens(Pane::Board(id("b")));
@@ -215,7 +215,7 @@ impl Phone {
         titles.collect()
     }
 
-    fn refuse(&mut self, call: &Value, code: Code, why: &str) {
+    fn refuses(&mut self, call: &Value, code: Code, why: &str) {
         let error = Failure {
             code,
             message: why.into(),
@@ -223,12 +223,6 @@ impl Phone {
         };
         let op = id(call["op"].as_str().unwrap());
         self.hear(Server::Failed { op, error });
-    }
-
-    fn row(&mut self, title: &str) -> Row {
-        let rows = view(&mut self.client).rows;
-        let found = rows.iter().find(|row| row.title == title).cloned();
-        found.unwrap_or_else(|| panic!("no {title} in {rows:#?}"))
     }
 
     fn tap(&mut self, title: &str) {
@@ -247,13 +241,13 @@ impl Phone {
         self.call(|client, now| client.wrote_page((account, &paper, 0), typing, now));
     }
 
-    fn page(&self, text: &Text) -> Page {
+    fn page_of(&self, text: &Text) -> Page {
         let paper = Paper::Board(text.clone());
         self.client.page(self.account, &paper, self.now()).unwrap()
     }
 
     fn field_of(&self, text: &Text) -> Field {
-        self.page(text).fields.remove(0)
+        self.page_of(text).fields.remove(0)
     }
 }
 
@@ -261,9 +255,9 @@ impl Phone {
 fn a_workspace_shows_its_boards_only_to_whoever_may_see_them() {
     let mut phone = Phone::new();
     assert_eq!(titles(&mut phone.client), ["Channels", "general"]);
-    phone.may("noAccess", &[]);
+    phone.may_on_boards("noAccess", &[]);
     assert_eq!(titles(&mut phone.client), ["Channels", "general"]);
-    phone.may("available", &[Permission::ViewKanban]);
+    phone.may_on_boards("available", &[Permission::ViewKanban]);
     assert_eq!(titles(&mut phone.client), ["Boards", "Channels", "general"]);
 
     phone.tap("Boards");
@@ -276,7 +270,7 @@ fn a_workspace_shows_its_boards_only_to_whoever_may_see_them() {
         buttons.into_iter().map(|button| button.label).collect()
     };
     assert_eq!(labels(&mut phone), ["Search"]);
-    phone.may("available", &EVERYTHING);
+    phone.may_on_boards("available", &EVERYTHING);
     assert_eq!(labels(&mut phone), ["Search", "New board"]);
 }
 
@@ -322,7 +316,7 @@ fn a_card_moves_with_its_menu_and_by_dragging_and_goes_back_if_refused() {
     assert_eq!(phone.column(0), ["Card c2", "Card c1"]);
     let moved = phone.left("board.move_card");
     assert_eq!(moved.len(), 1);
-    phone.refuse(&moved[0], Code::Denied, "Not now.");
+    phone.refuses(&moved[0], Code::Denied, "Not now.");
     assert_eq!(phone.column(0), ["Card c1", "Card c2"]);
     assert_eq!(status(&mut phone.client), "Not now.");
 
@@ -344,7 +338,7 @@ fn a_card_moves_with_its_menu_and_by_dragging_and_goes_back_if_refused() {
 #[test]
 fn whoever_may_only_look_is_offered_nothing_else() {
     let mut phone = Phone::at_card();
-    phone.may("available", &[Permission::ViewKanban]);
+    phone.may_on_boards("available", &[Permission::ViewKanban]);
     for row in view(&mut phone.client).rows {
         assert!(row.tap.is_none() && row.more.is_none(), "{row:?}");
     }
@@ -369,11 +363,11 @@ fn a_notice_about_a_card_leads_to_it_on_its_board() {
     };
     let touch = Action::GoTo(phone.account, place);
     // Whoever can't see boards finds it in the list at least.
-    phone.may("noAccess", &[]);
+    phone.may_on_boards("noAccess", &[]);
     phone.act(&touch);
     assert_eq!(stack(&mut phone.client)[1..], ["For you"]);
     phone.act(&Action::Back);
-    phone.may("available", &[Permission::ViewKanban]);
+    phone.may_on_boards("available", &[Permission::ViewKanban]);
     phone.act(&touch);
     assert_eq!(stack(&mut phone.client)[1..], ["Board", "Card"]);
 }
@@ -460,7 +454,7 @@ fn two_people_write_the_same_title() {
     assert_eq!(field.theirs.as_deref(), Some("The ladder"));
     // It needs this person.
     assert!(field.state.unwrap().1);
-    let paper = phone.page(&text);
+    let paper = phone.page_of(&text);
     let labels: Vec<&str> = paper.buttons.iter().map(|one| one.label.as_str()).collect();
     assert_eq!(labels, ["Use mine", "Use theirs"]);
     assert!(phone.left("board.update_card").is_empty());
@@ -478,7 +472,7 @@ fn only_a_long_text_keeps_the_breaks_in_what_someone_pastes() {
     let mut phone = Phone::at_card();
     let title = Text::Card(id("c1"), Spot::Title);
     phone.opens(Pane::Write(title.clone()));
-    assert_eq!(phone.page(&title).starts_in, Some(0));
+    assert_eq!(phone.page_of(&title).starts_in, Some(0));
     phone.writes_in(&title, "The\nladder", false);
     assert_eq!(phone.field_of(&title).fill.unwrap().text, "The ladder");
     phone.does_board(Act::Save(title));
@@ -490,8 +484,8 @@ fn only_a_long_text_keeps_the_breaks_in_what_someone_pastes() {
     phone.writes_in(&notes, "Bring:\n- maps", false);
     assert_eq!(phone.field_of(&notes).fill, None);
     // Whoever may only look gets no keyboard.
-    phone.may("available", &[Permission::ViewKanban]);
-    assert_eq!(phone.page(&notes).starts_in, None);
+    phone.may_on_boards("available", &[Permission::ViewKanban]);
+    assert_eq!(phone.page_of(&notes).starts_in, None);
 }
 
 #[test]
@@ -556,7 +550,7 @@ fn a_comment_stands_there_until_the_server_has_it_or_someone_gives_it_up() {
     };
     assert!(own(&mut phone).unwrap().ends_with(", not saved yet"));
     let sent = phone.left("board.add_comment").remove(0);
-    phone.refuse(&sent, Code::Invalid, "Too many comments.");
+    phone.refuses(&sent, Code::Invalid, "Too many comments.");
     let title = own(&mut phone).unwrap();
     assert!(
         title.ends_with(", not saved: Too many comments."),
@@ -568,7 +562,7 @@ fn a_comment_stands_there_until_the_server_has_it_or_someone_gives_it_up() {
     let again = phone.left("board.add_comment").remove(0);
     assert_eq!(again["args"], sent["args"]);
     assert_ne!(again["op"], sent["op"]);
-    phone.refuse(&again, Code::Invalid, "Too many comments.");
+    phone.refuses(&again, Code::Invalid, "Too many comments.");
     phone.out.clear();
     phone.tap("Throw it away");
     assert_eq!(own(&mut phone), None);
@@ -587,7 +581,7 @@ fn a_new_card_stands_there_at_once_and_is_kept_if_the_server_refuses() {
     phone.client.back();
     assert_eq!(phone.column(0), ["Card c1", "Card c2", "Paint"]);
     let made = phone.left("board.create_card").remove(0);
-    phone.refuse(&made, Code::Invalid, "Too many cards.");
+    phone.refuses(&made, Code::Invalid, "Too many cards.");
     let card = phone
         .client
         .walled(phone.account, &id("b"), "todo", 2)
@@ -601,7 +595,7 @@ fn a_new_card_stands_there_at_once_and_is_kept_if_the_server_refuses() {
 #[test]
 fn a_board_that_someone_makes_opens_in_place_of_the_form() {
     let mut phone = Phone::new();
-    phone.may("available", &EVERYTHING);
+    phone.may_on_boards("available", &EVERYTHING);
     phone.opens(Pane::List);
     phone.arrive("boards", json!([]));
     phone.opens(Pane::New);
@@ -762,16 +756,8 @@ fn what_someone_wrote_is_there_after_a_restart() {
         visit: None,
     };
     let out = client.handle(Event::Recalled(Ok(kept)), NOW);
-    let account = client.accounts.all()[0].number;
-    let mut next = Phone {
-        client,
-        stores: BTreeMap::new(),
-        account,
-        socket: socket(&out),
-        ticks: 0,
-        out: vec![],
-        errands: vec![],
-    };
+    let mut next = Phone::before(client, &out, BTreeMap::new());
+    let account = next.account;
     // The same phone has the same store.
     let errands = next.client.errands();
     next.stores = stores.into_values().map(|own| (account, own)).collect();
@@ -794,6 +780,92 @@ fn what_someone_wrote_is_there_after_a_restart() {
     let comment = &comment.expect("a comment that waits").title;
     assert!(comment.ends_with(", not saved yet"), "{comment}");
     next.row("Not saved yet");
+}
+
+/// What someone reads before they sign out. Then they are where they were.
+fn leaving(phone: &mut Phone) -> String {
+    phone.act(&Action::OpenAccount(phone.account));
+    let text = own::asks(phone, "Sign out");
+    phone.act(&Action::Back);
+    text
+}
+
+/// Writes there, and leaves it like that.
+fn half_written(phone: &mut Phone, text: &Text) {
+    phone.opens(Pane::Write(text.clone()));
+    phone.writes_in(text, "Bring screws", false);
+}
+
+const LOST: &str = "Changes to boards that aren’t saved yet will be lost.";
+
+#[test]
+fn whoever_leaves_reads_about_a_text_on_a_card() {
+    let mut phone = Phone::at_card();
+    assert!(!leaving(&mut phone).contains("lost"));
+    half_written(&mut phone, &Text::Card(id("c1"), Spot::Notes));
+    assert!(leaving(&mut phone).starts_with(LOST));
+
+    // Back to the channels, so that nobody has the card or its board open.
+    for _ in 0..4 {
+        phone.act(&Action::Back);
+    }
+    let desk = phone.client.sections.board.get(phone.account).unwrap();
+    assert!(desk.boards().card(&id("c1")).is_none());
+    assert!(leaving(&mut phone).starts_with(LOST));
+
+    let mut phone = phone.again();
+    assert!(leaving(&mut phone).starts_with(LOST));
+
+    // With something in a conversation too, it names neither.
+    phone.act(&Action::OpenChannel(phone.account, id("general")));
+    phone.write("Half a thought");
+    let text = leaving(&mut phone);
+    assert!(text.starts_with("Whatever you haven’t sent"), "{text}");
+}
+
+#[test]
+fn whoever_leaves_reads_about_a_comment_that_the_server_lacks() {
+    let comments = |phone: &mut Phone| {
+        let text = Text::Card(id("c1"), Spot::Comment);
+        half_written(phone, &text);
+        phone.does_board(Act::Save(text));
+        // The field is empty again, and the store knows it.
+        phone.pass(1_000);
+    };
+    let mut phone = Phone::at_card();
+    comments(&mut phone);
+    assert!(leaving(&mut phone).starts_with(LOST));
+    let sent = phone.left("board.add_comment").remove(0);
+    phone.done(&sent, json!("k2"));
+    phone.pass(1_000);
+    assert!(!leaving(&mut phone).contains("lost"));
+
+    let mut phone = Phone::at_card();
+    comments(&mut phone);
+    let mut phone = phone.again();
+    assert!(leaving(&mut phone).starts_with(LOST));
+}
+
+#[test]
+fn whoever_leaves_reads_about_what_only_the_phone_knows_of_a_board() {
+    // The name of a new one.
+    let mut phone = Phone::at_board();
+    phone.opens(Pane::New);
+    phone.writes_in(&Text::NewBoard, "Huts", false);
+    assert!(leaving(&mut phone).starts_with(LOST));
+
+    // A file on its way to a card.
+    let mut phone = Phone::at_card();
+    let (account, name) = (phone.account, "ladder.jpg".to_owned());
+    let file = phone.client.attach_to_card(account, &id("c1"), name);
+    assert!(file.is_some());
+    assert!(leaving(&mut phone).starts_with(LOST));
+
+    // A filter is only for looking.
+    let mut phone = Phone::at_board();
+    phone.opens(Pane::Filter(id("b")));
+    half_written(&mut phone, &Text::Filter(id("b")));
+    assert!(!leaving(&mut phone).contains("lost"));
 }
 
 #[test]

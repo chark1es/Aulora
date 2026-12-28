@@ -844,6 +844,10 @@ impl Talk {
                 }
                 Hint::Say(_)
                 | Hint::Copy(_)
+                | Hint::CopySecret(_)
+                | Hint::Share(_)
+                | Hint::Authenticator(_)
+                | Hint::Picture(_)
                 | Hint::Open(_)
                 | Hint::Save { .. }
                 | Hint::Shared(_)

@@ -158,7 +158,6 @@ features = [
     "NSLayoutAnchor",
     "NSLayoutConstraint",
     "NSParagraphStyle",
-    "NSStringDrawing",
     "UIAccessibility",
     "UIAccessibilityConstants",
     "UIAccessibilityCustomAction",

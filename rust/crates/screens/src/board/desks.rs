@@ -268,6 +268,21 @@ impl Desks {
         carried(account, desk, step, now)
     }
 
+    /// Whether something on the boards of this account would go with it. Nothing while nobody
+    /// knows.
+    pub fn has_unsaved(&self, account: u64) -> Option<bool> {
+        let desk = self.desks.get(&account)?;
+        let mut own = desk.own.iter();
+        // A filter is for looking, and an empty text is nothing yet.
+        let writes =
+            own.any(|(text, words)| !matches!(text, Text::Filter(_)) && !words.trim().is_empty());
+        let is_coming = desk.coming.iter().any(|coming| coming.problem.is_none());
+        if writes || is_coming {
+            return Some(true);
+        }
+        desk.boards().has_unsaved()
+    }
+
     /// The store has done everything that it was given before [`Part::pause`].
     pub fn rested(&mut self, account: u64) {
         if let Some(desk) = self.desks.get_mut(&account) {
@@ -427,8 +442,10 @@ impl Part for Desks {
 
 /// The text of boards that a screen is for. Every other one belongs to another section.
 fn written(paper: &Paper) -> Option<&Text> {
-    let Paper::Board(text) = paper;
-    Some(text)
+    match paper {
+        Paper::Board(text) => Some(text),
+        Paper::Setting(..) | Paper::People(_) => None,
+    }
 }
 
 /// The part of the text of a field that says something.

@@ -53,6 +53,10 @@ impl Client {
         if let Some(words) = self.searched_cards() {
             return words;
         }
+        if let Some((account, of)) = self.found_people() {
+            let desk = self.sections.people.of(account);
+            return desk.map_or("", |desk| desk.people.searched(of));
+        }
         let here = self.panes.here();
         let finding = here.and_then(|here| self.finding.get(here));
         finding.map_or("", |finding| &finding.words)
@@ -62,6 +66,13 @@ impl Client {
     pub fn search(&mut self, words: &str, now: Now) -> Vec<Do> {
         if self.searched_cards().is_some() {
             return self.search_cards(words, now);
+        }
+        if let Some((account, of)) = self.found_people() {
+            let mut out = self.with_people(account, now, |people, accounts, now| {
+                people.search(accounts, of, words, now)
+            });
+            self.settled(&mut out, now);
+            return out;
         }
         let Some(here) = self.panes.here().copied() else {
             return vec![];
