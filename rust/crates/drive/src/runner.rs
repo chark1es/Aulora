@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use aulora_account::{Accounts, Bytes, Do, Now as Clock, Told};
+use aulora_account::{Account, Accounts, Bytes, Do, Now as Clock, Told};
 use aulora_api::{Command, Id, Query};
 use aulora_api_client::{News, Reader};
 use aulora_client_files::viewer::Can;
@@ -25,6 +25,16 @@ pub struct Step {
     /// Call [`Drive::tick`] after so many milliseconds. It replaces the last one, also with
     /// nothing.
     pub wake: Option<u64>,
+}
+
+impl Step {
+    fn join(&mut self, next: Self) {
+        self.dos.extend(next.dos);
+        self.jobs.extend(next.jobs);
+        self.says.extend(next.says);
+        self.disk.extend(next.disk);
+        self.wake = next.wake;
+    }
 }
 
 /// Something to do with files of the device.
@@ -83,7 +93,14 @@ impl Runner {
             asks: BTreeMap::new(),
             acts: BTreeMap::new(),
         };
-        let step = this.carry(accounts, first, now);
+        let mut step = this.carry(accounts, first, now);
+        // Mostly the connection is there long before somebody opens the files.
+        if let Some(epoch) = accounts.account(number).and_then(Account::epoch) {
+            let user = this.drive.me().clone();
+            let welcome = News::Welcome { epoch, user };
+            let next = this.call(accounts, now, |drive, now| drive.hear(&welcome, now));
+            step.join(next);
+        }
         (this, step)
     }
 

@@ -166,6 +166,18 @@ fn a_view_gets_its_list_and_changes_a_file() {
 }
 
 #[test]
+fn files_that_are_opened_later_know_that_there_is_a_connection() {
+    let mut app = App::new();
+    let number = app.accounts.all()[0].number;
+    let can = Can {
+        edit: true,
+        pdf: Pdf::Server,
+    };
+    let (later, _) = Runner::new(&mut app.accounts, number, id("mira"), can, NOW);
+    assert!(later.drive().is_online());
+}
+
+#[test]
 fn a_request_beside_the_connection_finds_its_way_back() {
     let mut app = App::new();
     let step = app.runner.call(&mut app.accounts, NOW, Drive::ask_picks);
