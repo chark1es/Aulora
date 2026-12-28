@@ -215,15 +215,15 @@ impl Shell {
             .unwrap_or_default();
         // Only Design has stable message IDs across offline launches. A
         // missing ID (including the end anchor) follows the newest message.
-        let anchor = if route == DESIGN {
-            let top = self.views.timelines[&tab].list.logical_scroll_top();
-            self.messages
-                .get(top.item_ix)
-                .map(|m| m.id.to_string())
-                .unwrap_or_default()
-        } else {
-            self.screen_anchor(tab, cx).unwrap_or_default()
-        };
+        // A live server has a screen in its place, and no timeline.
+        let anchor = match self.views.timelines.get(&tab) {
+            Some(timeline) if route == DESIGN && !self.views.screens.contains_key(&tab) => {
+                let top = timeline.list.logical_scroll_top();
+                self.messages.get(top.item_ix).map(|m| m.id.to_string())
+            }
+            _ => self.screen_anchor(tab, cx),
+        }
+        .unwrap_or_default();
         format!("{}:{hidden}:{back}:{forward}:{anchor}", token(route))
     }
 

@@ -86,9 +86,21 @@ fn a_live_server_never_shows_sample_screens() {
             assert!(!page.contains(sample), "{sample} with feature {key}");
         }
     }
+    // A link can name the sample conversation, which has no timeline here.
+    let link = "aulora://open/srv-5/chat/channel/design-review";
+    v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            s.follow_link(&link.parse().unwrap(), w, cx).unwrap();
+            let tab = s.workspace.current().active();
+            assert_eq!(s.views.routes[&tab], DESIGN);
+            assert!(s.views.screens.contains_key(&tab));
+        })
+    });
+    v.run_until_parked();
     // Its tabs return after a restart, under the server's own ID.
     let saved = v.update(|_, cx| s.read(cx).snapshot(cx).unwrap());
     assert!(saved.starts_with("v1 srv-5 "), "{saved}");
+    assert!(saved.contains(" 0:false:::"), "{saved}");
 }
 
 #[test]
