@@ -1,0 +1,686 @@
+//! A workspace as one account sees it: whether it belongs there, and which channels and
+//! conversations it has. Three streams keep it current. Whatever the server says about
+//! rights replaces what was held before, so a channel that someone lost is gone at once.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use aulora_api::{
+    Id,
+    access::{
+        Access, Category, Channel, ChannelKind, Cursor, Me, MemberChange, Page, Permission,
+        Preference, Role, UserSnapshot, Workspace, WorkspaceSnapshot,
+    },
+    people::{MAX_LOOKUP, Person},
+};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+/// The stream with what every member shares.
+pub const WORKSPACE: &str = "workspace";
+/// The stream with names.
+pub const PEOPLE: &str = "people";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Standing {
+    #[default]
+    Unknown,
+    Member,
+    /// Signed in, and not in the workspace.
+    Outside,
+}
+
+/// What the lists can't find out by themselves.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Need {
+    /// Follow [`WORKSPACE`] and [`PEOPLE`], or stop following them.
+    Follow(bool),
+    /// More channels, after this one. The number is the round that it belongs to.
+    Channels(u32, Option<Id>),
+    /// More conversations.
+    Directs(u32, Option<Cursor>),
+    Names(Vec<Id>),
+    /// How someone who is outside can get in.
+    Joining,
+    /// How much is unread in these.
+    Counts(Vec<Id>),
+}
+
+/// What a group of the list is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupKind {
+    /// Those without a category.
+    Channels,
+    Category(Id),
+    Conversations,
+    Hidden,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub kind: GroupKind,
+    pub title: String,
+    pub channels: Vec<Entry>,
+}
+
+/// A channel or conversation, as this person sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub id: Id,
+    pub title: String,
+    /// What kind of channel it is, and what it is about. Often empty.
+    pub detail: String,
+}
+
+#[derive(Default)]
+pub struct Lists {
+    user: Option<Id>,
+    standing: Standing,
+    about: Option<Workspace>,
+    /// Their own rights in the workspace.
+    me: Option<Me>,
+    categories: Vec<Category>,
+    roles: Vec<Role>,
+    channels: BTreeMap<Id, Channel>,
+    /// The conversations, newest first.
+    recent: Vec<Id>,
+    preferences: BTreeMap<Id, Preference>,
+    /// `None` for someone who has no name any more.
+    names: BTreeMap<Id, Option<String>>,
+    /// Names that were asked for.
+    asked: BTreeSet<Id>,
+    /// Grows whenever someone's name is another one.
+    renamed: u64,
+    channel_pages: Pages,
+    direct_pages: Pages,
+}
+
+/// The pages of a list that arrived so far. A newer list starts another round, and pages
+/// of an earlier one no longer count.
+#[derive(Default)]
+struct Pages {
+    round: u32,
+    found: Vec<Channel>,
+}
+
+impl Pages {
+    fn restart(&mut self, found: Vec<Channel>) -> u32 {
+        self.round += 1;
+        self.found = found;
+        self.round
+    }
+}
+
+fn read<T: DeserializeOwned>(data: &Value) -> Option<T> {
+    T::deserialize(data).ok()
+}
+
+impl Lists {
+    pub fn new(user: Id) -> Self {
+        Self {
+            user: Some(user),
+            ..Self::default()
+        }
+    }
+
+    pub fn standing(&self) -> Standing {
+        self.standing
+    }
+
+    /// The workspace's name, once it is known.
+    pub fn name(&self) -> Option<&str> {
+        self.about.as_ref().map(|about| about.name.as_str())
+    }
+
+    /// Everything that is held for `stream` is replaced.
+    pub fn snapshot(&mut self, stream: &str, data: &Value) -> Vec<Need> {
+        match stream {
+            WORKSPACE => {
+                let Some(found) = read::<WorkspaceSnapshot>(data) else {
+                    return vec![];
+                };
+                self.about = Some(found.workspace);
+                self.categories = found.categories;
+                self.roles = found.roles;
+                self.set_access(found.access)
+            }
+            // Who changed before it is unknown, so ask for everyone again.
+            PEOPLE => {
+                self.asked.clear();
+                let known = self.names.keys().cloned().collect();
+                self.ask(known)
+            }
+            _ => {
+                let Some(found) = read::<UserSnapshot>(data) else {
+                    return vec![];
+                };
+                let preferences = found.preferences.into_iter();
+                self.preferences = preferences.map(|p| (p.channel.clone(), p)).collect();
+                if !found.member {
+                    return self.outside();
+                }
+                let mut needs = self.member();
+                if found.more {
+                    // These are only the newest.
+                    needs.push(Need::Directs(self.direct_pages.restart(vec![]), None));
+                } else {
+                    self.direct_pages.restart(vec![]);
+                    needs.extend(self.settle(found.directs, true));
+                }
+                needs
+            }
+        }
+    }
+
+    pub fn event(&mut self, kind: &str, data: &Value) -> Vec<Need> {
+        // Whatever was on its way when access ended.
+        if self.standing != Standing::Member && kind != "access" {
+            return vec![];
+        }
+        match kind {
+            "access" => read(data).map_or(vec![], |access| self.set_access(access)),
+            "workspace" => {
+                self.about = read(data).or(self.about.take());
+                vec![]
+            }
+            "roles" => {
+                self.roles = read(data).unwrap_or_default();
+                vec![]
+            }
+            "categories" => {
+                self.categories = read(data).unwrap_or_default();
+                vec![]
+            }
+            "channel" | "direct" => read(data).map_or(vec![], |channel| self.set_channel(channel)),
+            "preference" => {
+                if let Some(found) = read::<Preference>(data) {
+                    self.preferences.insert(found.channel.clone(), found);
+                }
+                vec![]
+            }
+            "member" => match read::<MemberChange>(data) {
+                // A nickname may have changed. Only names on this screen matter.
+                Some(change) if self.names.contains_key(&change.user) => {
+                    self.asked.remove(&change.user);
+                    self.ask(vec![change.user])
+                }
+                _ => vec![],
+            },
+            "profile" => {
+                if let Some(person) = read::<Person>(data)
+                    && self.names.contains_key(&person.user)
+                {
+                    self.meet(person);
+                }
+                vec![]
+            }
+            _ => vec![],
+        }
+    }
+
+    /// The server took [`WORKSPACE`] away.
+    pub fn lost(&mut self) -> Vec<Need> {
+        self.outside()
+    }
+
+    pub fn more_channels(&mut self, round: u32, page: Access) -> Vec<Need> {
+        if round != self.channel_pages.round {
+            return vec![];
+        }
+        let more = page.more && !page.channels.is_empty();
+        let found = &mut self.channel_pages.found;
+        found.extend(page.channels);
+        if more {
+            let after = found.last().map(|channel| channel.id.clone());
+            return vec![Need::Channels(round, after)];
+        }
+        let all = std::mem::take(found);
+        self.settle(all, false)
+    }
+
+    pub fn more_directs(&mut self, round: u32, page: Page<Channel>) -> Vec<Need> {
+        if round != self.direct_pages.round {
+            return vec![];
+        }
+        self.direct_pages.found.extend(page.items);
+        if page.next.is_some() {
+            return vec![Need::Directs(round, page.next)];
+        }
+        let all = std::mem::take(&mut self.direct_pages.found);
+        self.settle(all, true)
+    }
+
+    pub fn found(&mut self, wanted: &[Id], people: Vec<Person>) {
+        // Whoever isn't in the answer has no name here.
+        for user in wanted {
+            if !people.iter().any(|person| person.user == *user) {
+                self.call(user.clone(), None);
+            }
+        }
+        for person in people {
+            self.meet(person);
+        }
+    }
+
+    fn meet(&mut self, person: Person) {
+        let nickname = person.member.and_then(|member| member.nickname);
+        self.call(person.user, nickname.or(person.name));
+    }
+
+    fn call(&mut self, user: Id, name: Option<String>) {
+        if self.names.get(&user) != Some(&name) {
+            self.names.insert(user, name);
+            self.renamed += 1;
+        }
+    }
+
+    fn member(&mut self) -> Vec<Need> {
+        if self.standing == Standing::Member {
+            return vec![];
+        }
+        self.standing = Standing::Member;
+        vec![Need::Follow(true)]
+    }
+
+    fn outside(&mut self) -> Vec<Need> {
+        let before = self.standing;
+        // An answer that is on its way must not bring anything back.
+        self.channel_pages.restart(vec![]);
+        self.direct_pages.restart(vec![]);
+        *self = Self {
+            user: self.user.take(),
+            standing: Standing::Outside,
+            channel_pages: std::mem::take(&mut self.channel_pages),
+            direct_pages: std::mem::take(&mut self.direct_pages),
+            renamed: self.renamed + 1,
+            ..Self::default()
+        };
+        match before {
+            Standing::Member => vec![Need::Follow(false), Need::Joining],
+            Standing::Unknown => vec![Need::Joining],
+            Standing::Outside => vec![],
+        }
+    }
+
+    fn set_access(&mut self, access: Access) -> Vec<Need> {
+        if access.me.is_none() {
+            return self.outside();
+        }
+        self.me = access.me;
+        let mut needs = self.member();
+        if access.more && !access.channels.is_empty() {
+            let after = access.channels.last().map(|channel| channel.id.clone());
+            let round = self.channel_pages.restart(access.channels);
+            needs.push(Need::Channels(round, after));
+        } else {
+            // Pages of an older list that are on their way would bring it back.
+            self.channel_pages.restart(vec![]);
+            needs.extend(self.settle(access.channels, false));
+        }
+        needs
+    }
+
+    /// Takes a complete list, of conversations or of the other channels. What isn't in
+    /// it is gone for this person.
+    fn settle(&mut self, list: Vec<Channel>, direct: bool) -> Vec<Need> {
+        self.channels
+            .retain(|_, channel| channel.kind.is_direct() != direct);
+        if direct {
+            self.recent = list.iter().map(|channel| channel.id.clone()).collect();
+        }
+        let people = list.iter().flat_map(|channel| channel.people.clone());
+        let people = people.collect();
+        for channel in list {
+            self.channels.insert(channel.id.clone(), channel);
+        }
+        self.ask(people)
+    }
+
+    fn set_channel(&mut self, channel: Channel) -> Vec<Need> {
+        if channel.kind.is_direct() && !self.recent.contains(&channel.id) {
+            self.recent.insert(0, channel.id.clone());
+        }
+        let people = channel.people.clone();
+        self.channels.insert(channel.id.clone(), channel);
+        self.ask(people)
+    }
+
+    /// Asks for the names that nobody asked for yet.
+    fn ask(&mut self, mut people: Vec<Id>) -> Vec<Need> {
+        // The lists never show one's own.
+        people.retain(|person| self.user.as_ref() != Some(person));
+        self.ask_all(people)
+    }
+
+    /// The same, also for one's own, which others write in messages.
+    pub(crate) fn ask_all(&mut self, mut people: Vec<Id>) -> Vec<Need> {
+        people.retain(|person| self.asked.insert(person.clone()));
+        people
+            .chunks(MAX_LOOKUP)
+            .map(|some| Need::Names(some.to_vec()))
+            .collect()
+    }
+
+    /// What to call someone. Dots stand in until the name is here, which
+    /// [`Accounts::ask_names`](crate::Accounts::ask_names) asks for.
+    pub fn called(&self, person: &Id) -> &str {
+        if self.user.as_ref() == Some(person) {
+            return "You";
+        }
+        match self.names.get(person) {
+            Some(Some(name)) => name,
+            Some(None) => "Former member",
+            None => "…",
+        }
+    }
+
+    /// What others write to name someone, also this person. Nothing until it is here, and
+    /// for whoever has left.
+    pub fn name_of(&self, person: &Id) -> Option<&str> {
+        self.names.get(person)?.as_deref()
+    }
+
+    /// Another number once anyone is called something else.
+    pub fn renamed(&self) -> u64 {
+        self.renamed
+    }
+
+    /// Everyone whose name is here.
+    pub fn people(&self) -> impl Iterator<Item = (&Id, &str)> {
+        let all = self.names.iter();
+        all.filter_map(|(id, name)| Some((id, name.as_deref()?)))
+    }
+
+    pub fn channel(&self, id: &Id) -> Option<&Channel> {
+        self.channels.get(id)
+    }
+
+    pub fn channels(&self) -> impl Iterator<Item = &Channel> {
+        self.channels.values()
+    }
+
+    pub fn categories(&self) -> &[Category] {
+        &self.categories
+    }
+
+    pub fn roles(&self) -> &[Role] {
+        &self.roles
+    }
+
+    /// Nothing until the workspace has said so.
+    pub fn me(&self) -> Option<&Me> {
+        self.me.as_ref()
+    }
+
+    /// What this person calls a channel: its name, or the others in it.
+    pub fn title(&self, channel: &Channel) -> String {
+        if let Some(name) = &channel.name {
+            return name.clone();
+        }
+        let others = channel.people.iter();
+        let others = others.filter(|person| Some(*person) != self.user.as_ref());
+        let names: Vec<&str> = others.map(|person| self.called(person)).collect();
+        if names.is_empty() {
+            "Just you".into()
+        } else {
+            names.join(", ")
+        }
+    }
+
+    /// Those whose messages this person can read, also from before they came.
+    pub(crate) fn readable(&self) -> impl Iterator<Item = &Channel> {
+        let needed = [Permission::ViewChannel, Permission::ReadHistory];
+        let all = self.channels.values();
+        all.filter(move |channel| needed.iter().all(|one| channel.permissions.has(*one)))
+    }
+
+    /// The channels whose messages count as unread for this person.
+    pub(crate) fn counted(&self) -> BTreeSet<Id> {
+        let counted = self.readable().filter(|channel| !channel.archived);
+        counted.map(|channel| channel.id.clone()).collect()
+    }
+
+    /// Whether this person put the channel away.
+    pub fn is_hidden(&self, channel: &Id) -> bool {
+        let preference = self.preferences.get(channel);
+        preference.is_some_and(|preference| preference.hidden)
+    }
+
+    /// The list in its order: channels without a category, each category, conversations,
+    /// and what is hidden or archived at the end. Without the groups that are empty.
+    pub fn groups(&self) -> Vec<Group> {
+        let hidden = |channel: &&Channel| channel.archived || self.is_hidden(&channel.id);
+        let known: BTreeSet<&Id> = self.categories.iter().map(|c| &c.id).collect();
+        let mut shared: Vec<&Channel> = self
+            .channels
+            .values()
+            .filter(|channel| !channel.kind.is_direct() && !hidden(channel))
+            .collect();
+        shared.sort_by_key(|channel| (channel.position, &channel.id));
+        let within = |category: Option<&Id>| -> Vec<&Channel> {
+            let own = shared.iter().filter(|channel| {
+                // One whose category isn't here stands with those that have none.
+                let place = channel.category.as_ref().filter(|id| known.contains(id));
+                place == category
+            });
+            own.copied().collect()
+        };
+        let mut groups = vec![(GroupKind::Channels, "Channels", within(None))];
+        let mut categories: Vec<&Category> = self.categories.iter().collect();
+        categories.sort_by_key(|category| (category.position, &category.id));
+        for category in categories {
+            let kind = GroupKind::Category(category.id.clone());
+            groups.push((kind, category.name.as_str(), within(Some(&category.id))));
+        }
+        let mut directs: Vec<&Channel> = self
+            .recent
+            .iter()
+            .filter_map(|id| self.channels.get(id))
+            .filter(|channel| !hidden(channel))
+            .collect();
+        // Pinned ones first, in the order of pinning. The others keep theirs.
+        directs.sort_by_key(|channel| {
+            let preference = self.preferences.get(&channel.id);
+            let pinned = preference.and_then(|preference| preference.pinned_at);
+            (pinned.is_none(), pinned)
+        });
+        groups.push((GroupKind::Conversations, "Conversations", directs));
+        let rest = self.channels.values().filter(hidden).collect();
+        groups.push((GroupKind::Hidden, "Hidden and archived", rest));
+
+        groups.retain(|(_, _, channels)| !channels.is_empty());
+        let entry = |channel: &Channel| Entry {
+            id: channel.id.clone(),
+            title: self.title(channel),
+            detail: describe(channel),
+        };
+        groups
+            .into_iter()
+            .map(|(kind, title, channels)| Group {
+                kind,
+                title: title.to_owned(),
+                channels: channels.into_iter().map(entry).collect(),
+            })
+            .collect()
+    }
+}
+
+/// What kind of channel it is, and what it is about.
+fn describe(channel: &Channel) -> String {
+    let kind = match channel.kind {
+        ChannelKind::Voice => Some("Voice"),
+        ChannelKind::Announcement => Some("Announcements"),
+        ChannelKind::GroupDm => Some("Group"),
+        ChannelKind::Text if channel.private => Some("Private"),
+        ChannelKind::Text | ChannelKind::Dm => None,
+    };
+    let topic = channel.topic.as_deref().map(str::trim);
+    let topic = topic.filter(|topic| !topic.is_empty());
+    let parts: Vec<&str> = kind.into_iter().chain(topic).collect();
+    parts.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::fixtures::{access, channel, direct, id, person, user, workspace};
+
+    fn shown(lists: &Lists) -> Vec<String> {
+        let mut shown = vec![];
+        for group in lists.groups() {
+            shown.push(format!("# {}", group.title));
+            shown.extend(group.channels.into_iter().map(|entry| {
+                let parts = [entry.title, entry.detail];
+                parts.join(", ").trim_end_matches(", ").to_owned()
+            }));
+        }
+        shown
+    }
+
+    fn joined() -> Lists {
+        let mut lists = Lists::new(id("mira"));
+        let needs = lists.snapshot("user:mira", &user(true, &[], false));
+        assert_eq!(needs, [Need::Follow(true)]);
+        lists
+    }
+
+    #[test]
+    fn channels_stand_in_their_categories_and_in_order() {
+        let mut lists = joined();
+        let category =
+            |id: &str, position: i32| json!({"id": id, "name": id, "position": position});
+        let mut trail = channel("trail", "text", 1);
+        trail["category"] = json!("Work");
+        trail["topic"] = json!("  Maps and huts ");
+        trail["private"] = json!(true);
+        let mut lost = channel("lost", "voice", 3);
+        lost["category"] = json!("Gone");
+        let mut old = channel("old", "text", 0);
+        old["archived"] = json!(true);
+        let channels = [
+            channel("news", "announcement", 2),
+            trail,
+            lost,
+            channel("general", "text", 1),
+            old,
+        ];
+        lists.snapshot(
+            WORKSPACE,
+            &workspace(&[category("Work", 1), category("Empty", 0)], &channels),
+        );
+        assert_eq!(lists.name(), Some("Ridgeline"));
+        assert_eq!(
+            shown(&lists),
+            [
+                "# Channels",
+                "general",
+                "news, Announcements",
+                "lost, Voice",
+                "# Work",
+                "trail, Private · Maps and huts",
+                "# Hidden and archived",
+                "old",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_channel_that_someone_lost_is_gone_at_once() {
+        let mut lists = joined();
+        let both = [channel("general", "text", 1), channel("secret", "text", 2)];
+        lists.snapshot(WORKSPACE, &workspace(&[], &both));
+        lists.event("direct", &direct("d1", &["mira", "theo"]));
+        lists.event("access", &access(&both[..1], false));
+        assert_eq!(
+            shown(&lists),
+            ["# Channels", "general", "# Conversations", "…"]
+        );
+
+        // Out of the workspace, and nothing is left to read.
+        let mut nobody = access(&[], false);
+        nobody["me"] = Value::Null;
+        let needs = lists.event("access", &nobody);
+        assert_eq!(needs, [Need::Follow(false), Need::Joining]);
+        assert_eq!(lists.standing(), Standing::Outside);
+        assert!(lists.groups().is_empty() && lists.name().is_none());
+        // Back in.
+        let again = lists.event("access", &access(&both, false));
+        assert_eq!(again, [Need::Follow(true)]);
+        assert_eq!(shown(&lists), ["# Channels", "general", "secret"]);
+    }
+
+    #[test]
+    fn a_long_list_is_read_in_pages_and_a_newer_one_wins() {
+        let mut lists = joined();
+        let page = |name: &str, more| access(&[channel(name, "text", 0)], more);
+        let needs = lists.event("access", &page("a", true));
+        let [Need::Channels(first, after)] = &needs[..] else {
+            panic!("{needs:?}")
+        };
+        assert_eq!(*after, Some(id("a")));
+        // Nothing half-read is shown.
+        assert!(lists.groups().is_empty());
+        let needs = lists.event("access", &page("b", true));
+        let [Need::Channels(second, _)] = &needs[..] else {
+            panic!("{needs:?}")
+        };
+        let answer = |value| read::<Access>(&value).unwrap();
+        assert!(
+            lists
+                .more_channels(*first, answer(page("old", false)))
+                .is_empty()
+        );
+        assert!(lists.groups().is_empty());
+        let more = lists.more_channels(*second, answer(page("c", true)));
+        assert_eq!(more, [Need::Channels(*second, Some(id("c")))]);
+        lists.more_channels(*second, answer(page("d", false)));
+        assert_eq!(shown(&lists), ["# Channels", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn conversations_are_named_after_the_others_in_them() {
+        let mut lists = Lists::new(id("mira"));
+        let directs = [
+            direct("d1", &["mira", "theo", "ana"]),
+            direct("d2", &["mira"]),
+        ];
+        let needs = lists.snapshot("user:mira", &user(true, &directs, false));
+        let wanted = vec![id("theo"), id("ana")];
+        assert_eq!(needs, [Need::Follow(true), Need::Names(wanted.clone())]);
+        assert_eq!(shown(&lists)[1..], ["…, …", "Just you"]);
+        let theo = read(&person("theo", "Theo Park", Some("Theo"))).unwrap();
+        lists.found(&wanted, vec![theo]);
+        assert_eq!(shown(&lists)[1], "Theo, Former member");
+        lists.event("profile", &person("ana", "Ana", None));
+        assert_eq!(shown(&lists)[1], "Theo, Ana");
+        // Someone who isn't on this screen isn't remembered.
+        lists.event("profile", &person("sam", "Sam", None));
+        assert!(!lists.names.contains_key(&id("sam")));
+
+        // A pinned one goes first, and a hidden one last.
+        let preference = |channel: &str, pinned: Option<i64>, hidden: bool| json!({"channel": channel, "pinnedAt": pinned, "hidden": hidden});
+        lists.event("preference", &preference("d2", Some(5), false));
+        assert_eq!(shown(&lists)[1..], ["Just you", "Theo, Ana"]);
+        lists.event("preference", &preference("d2", None, true));
+        assert_eq!(
+            shown(&lists)[1..],
+            ["Theo, Ana", "# Hidden and archived", "Just you"]
+        );
+    }
+
+    #[test]
+    fn every_name_is_asked_for_once_until_the_connection_starts_over() {
+        let mut lists = joined();
+        let first = lists.event("direct", &direct("d1", &["mira", "theo"]));
+        assert_eq!(first, [Need::Names(vec![id("theo")])]);
+        assert!(
+            lists
+                .event("direct", &direct("d2", &["mira", "theo"]))
+                .is_empty()
+        );
+        lists.found(&[id("theo")], vec![]);
+        let again = lists.snapshot(PEOPLE, &json!({}));
+        assert_eq!(again, [Need::Names(vec![id("theo")])]);
+    }
+}

@@ -9,7 +9,7 @@
 //! no commands, queries or streams. What they get never names an account.
 use crate::{
     Command, Id, Query,
-    calls::{CallStatus, Media, Rights},
+    calls::{CallStatus, Media, Rights, VideoCodec},
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -100,6 +100,9 @@ pub struct Knock {
     pub affiliation: Option<String>,
     /// This browser. Someone who was removed can't use the same link again.
     pub client: Id,
+    /// See [`StartCall::decodes`](crate::calls::StartCall::decodes).
+    #[serde(default)]
+    pub decodes: Vec<VideoCodec>,
 }
 
 impl fmt::Debug for Knock {
@@ -331,6 +334,7 @@ mod tests {
             name: "hidden".into(),
             affiliation: None,
             client: Id::new("c").unwrap(),
+            decodes: vec![],
         };
         assert!(!format!("{knock:?}").contains("hidden"));
         let code = LinkCode {

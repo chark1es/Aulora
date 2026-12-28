@@ -1,7 +1,7 @@
 //! The end of the app when the system asks for it: Quit in the Dock, logging out
 //! or shutting down. GPUI agrees to all of that by itself, so ask first here as
-//! well when something would be lost. On Linux the session manager would have to
-//! be told, which this doesn't do yet.
+//! well when something would be lost. On Linux the desktop portal asks, where there is
+//! one.
 use crate::Event;
 use async_channel::Sender;
 use std::cell::{Cell, RefCell};
@@ -11,6 +11,9 @@ use std::cell::{Cell, RefCell};
 mod system;
 #[cfg(target_os = "windows")]
 #[path = "session/windows.rs"]
+mod system;
+#[cfg(target_os = "linux")]
+#[path = "session/linux.rs"]
 mod system;
 #[cfg(target_os = "macos")]
 pub use system::install;
@@ -37,6 +40,8 @@ thread_local! {
 
 /// Call once the app can answer. `loses` must work at any time.
 pub fn watch(loses: impl Fn() -> bool + 'static, events: Sender<Event>) {
+    #[cfg(target_os = "linux")]
+    system::install(events.clone());
     SESSION.with(|session| {
         session.watch.replace(Some(Watch {
             loses: Box::new(loses),
@@ -47,8 +52,13 @@ pub fn watch(loses: impl Fn() -> bool + 'static, events: Sender<Event>) {
     system::install();
 }
 
+/// Answers the desktop portal, which asked from another thread.
+#[cfg(target_os = "linux")]
+pub fn answer() {
+    system::answer(may_end());
+}
+
 /// The answer to the system. If it is no, the question is on its way.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub fn may_end() -> bool {
     SESSION.with(|session| {
         if session.agreed.get() {
@@ -73,7 +83,7 @@ pub fn agree() {
 /// The reader has answered, either way.
 pub fn settle() {
     if SESSION.with(|session| session.waiting.replace(false)) {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         system::settle();
     }
 }

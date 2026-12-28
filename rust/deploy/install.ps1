@@ -30,7 +30,7 @@ $Folder = if ($env:AULORA_BIN) { $env:AULORA_BIN } else { Join-Path $env:LOCALAP
 New-Item -ItemType Directory -Force -Path $Folder | Out-Null
 $New = Join-Path $Folder ("auloractl-" + [guid]::NewGuid().ToString("N") + ".tmp")
 $Program = Join-Path $Folder "auloractl.exe"
-$Url = "https://github.com/chark1es/Aulora/releases/download/v$Version/$Name"
+$Url = "https://github.com/chark1es/Aulora/releases/download/aulora-$Version/$Name"
 try {
   for ($Try = 1; ; $Try++) {
     try {

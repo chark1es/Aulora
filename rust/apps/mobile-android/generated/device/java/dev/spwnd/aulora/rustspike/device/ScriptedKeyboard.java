@@ -3,7 +3,7 @@ package dev.spwnd.aulora.rustspike.device;
 
 public final class ScriptedKeyboard extends android.inputmethodservice.InputMethodService {
     static { System.loadLibrary("device_tests"); }
-    private static long sessions;
+    private static long sessions = 2L << 32;
     private final long session = ++sessions;
     @Override public boolean onEvaluateFullscreenMode() { return false; }
 

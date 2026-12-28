@@ -158,7 +158,9 @@ pub fn setup(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<()> {
     )?;
     machine.say(&format!(
         "New data gets the new key. Move {} to another machine: together with .env it opens \
-         everything. After each restart of Vault run auloractl vault unseal",
+         everything. After each restart of Vault run auloractl vault unseal.\n\
+         The server seals everything again with the new key. auloractl key status says when the \
+         old one isn't needed any more",
         unseal_file(folder).display()
     ));
     Ok(())

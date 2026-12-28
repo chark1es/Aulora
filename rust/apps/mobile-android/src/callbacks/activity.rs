@@ -6,6 +6,7 @@
 use std::{cell::RefCell, path::Path, rc::Rc};
 
 use aulora_chat::SessionFile;
+use aulora_ui_android::Host;
 use jni::{
     Env,
     errors::Result,
@@ -15,22 +16,21 @@ use jni::{
 };
 
 use crate::{
-    android::{Activity, Bundle, Context, PrintWriter, SpikeActivity},
-    diagnostics,
+    android::{Activity, Bundle, Context, Intent, PrintWriter, SpikeActivity},
     model::{
         Model,
-        chat::ChatModel,
+        chat::{ChatModel, Typing},
         edit::Edit,
         saved::{Saved, Store, Thread},
     },
     screens,
-    session::{self, Session},
+    state::{self, Session, State},
     voice,
-    widgets::Style,
 };
 
-/// An `am start --ei` extra: how many synthetic older messages to load. Launchers
-/// never send it.
+/// An `am start --ei` extra: how many synthetic older messages to load. Only a build for
+/// the device tests knows it.
+#[cfg(feature = "archive")]
 const ARCHIVE: &str = "archive";
 
 thread_local! {
@@ -46,10 +46,11 @@ pub fn on_create<'local>(
     activity: SpikeActivity<'local>,
     state: Bundle<'local>,
 ) -> Result<()> {
-    diagnostics::count(|counts| &counts.sessions);
     let activity = env.cast_local::<Activity>(activity)?;
     let file = session_file(env, &activity);
-    let (store, model) = match RETAINED.take() {
+    // Without saved state this is a new start, and what a rotation left behind is old.
+    let retained = RETAINED.take().filter(|_| !state.is_null());
+    let (store, model) = match retained {
         Some((model, unread)) => (Store::resume(file, unread), model),
         None => {
             let (store, chat, edit, audio) = if state.is_null() {
@@ -59,20 +60,50 @@ pub fn on_create<'local>(
                 restore(env, &state, file)?
             };
             let mut chat = ChatModel::new(chat, edit);
+            if !state.is_null() {
+                chat.typing = restore_typing(env, &state)?;
+            }
             chat.load_archive(archive(env, &activity)?);
+            let intent = activity.get_intent(env)?;
+            let opens = state.is_null() && !intent.is_null() && voice::is_open(env, &intent)?;
+            let audio = audio || opens;
             (store, Model { chat, audio })
         }
     };
-    // Before Android 15 the window would make room for the bars by itself.
-    let window = activity.get_window(env)?;
-    window.set_decor_fits_system_windows(env, false)?;
-    let style = Style::load(env, &activity)?;
-    let activity = env.new_global_ref(&activity)?;
-    let session = Rc::new(Session::new(id, activity, style, model, store));
-    session::insert(session.clone());
-    screens::show(env, &session)
+    let host = Host::open(env, id, &activity)?;
+    let state = Rc::new(State::new(model, store));
+    state::insert(Session {
+        host: host.clone(),
+        state: state.clone(),
+    });
+    screens::show(env, &host, &state)
 }
 
+/// The notification leads back to the audio screen, whatever is open.
+pub fn on_new_intent<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: SpikeActivity<'local>,
+    intent: Intent<'local>,
+) -> Result<()> {
+    let Some(session) = state::get(id) else {
+        return Ok(());
+    };
+    if intent.is_null() || !voice::is_open(env, &intent)? {
+        return Ok(());
+    }
+    session.host.collect(env)?;
+    session.state.model.borrow_mut().audio = true;
+    screens::show(env, &session.host, &session.state)
+}
+
+#[cfg(not(feature = "archive"))]
+fn archive(_: &mut Env, _: &Activity) -> Result<usize> {
+    Ok(0)
+}
+
+#[cfg(feature = "archive")]
 fn archive(env: &mut Env, activity: &Activity) -> Result<usize> {
     let intent = activity.get_intent(env)?;
     if intent.is_null() {
@@ -106,6 +137,10 @@ pub fn on_pause<'local>(
     id: jlong,
     _: SpikeActivity<'local>,
 ) -> Result<()> {
+    if let Some(session) = state::get(id) {
+        // Whoever comes back finds the keyboard as they left it.
+        session.host.open_keyboard_at_start(env, false)?;
+    }
     store(env, id)
 }
 
@@ -120,11 +155,11 @@ pub fn on_stop<'local>(
 }
 
 fn store(env: &mut Env, id: jlong) -> Result<()> {
-    match session::get(id) {
+    match state::get(id) {
         // A finished activity can stop after its replacement has saved.
-        Some(session) if session::is_newest(id) => {
-            session.collect(env)?;
-            session.keep();
+        Some(session) if session.host.is_newest() => {
+            session.host.collect(env)?;
+            session.state.keep();
             Ok(())
         }
         _ => Ok(()),
@@ -138,22 +173,27 @@ pub fn on_save_instance_state<'local>(
     _: SpikeActivity<'local>,
     state: Bundle<'local>,
 ) -> Result<()> {
-    let Some(session) = session::get(id) else {
+    let Some(session) = state::get(id) else {
         return Ok(());
     };
-    session.collect(env)?;
-    let (saved, edit, audio) = {
-        let model = session.model.borrow();
+    session.host.collect(env)?;
+    let (saved, edit, audio, typing) = {
+        let model = session.state.model.borrow();
         let chat = &model.chat.chat;
         let edit = model.chat.edit.as_ref().map(|edit| edit.to_saved(chat));
-        (Saved::capture(chat), edit, model.audio)
+        (Saved::capture(chat), edit, model.audio, model.chat.typing)
     };
     write(env, &state, &saved)?;
     if let Some(edit) = edit {
         put_strings(env, &state, EDIT, &edit.each_ref().map(String::as_str))?;
     }
+    if let Some(typing) = typing {
+        put_int(env, &state, CURSOR_START, typing.cursor.0)?;
+        put_int(env, &state, CURSOR_END, typing.cursor.1)?;
+        put_int(env, &state, KEYBOARD, typing.keyboard.into())?;
+    }
     put_int(env, &state, AUDIO, audio.into())?;
-    put_int(env, &state, UNREAD, session.store.unread().into())
+    put_int(env, &state, UNREAD, session.state.unread().into())
 }
 
 pub fn on_destroy<'local>(
@@ -162,18 +202,18 @@ pub fn on_destroy<'local>(
     id: jlong,
     _: SpikeActivity<'local>,
 ) -> Result<()> {
-    let Some(session) = session::get(id) else {
+    let Some(session) = state::get(id) else {
         return Ok(());
     };
-    let retained = session.activity.is_changing_configurations(env)?;
-    let closed = session.close(env);
+    let retained = session.host.activity.is_changing_configurations(env)?;
+    let ended = session.host.end(env);
     // Even if that failed. Dropping it releases every reference to the activity.
-    session::remove(id);
+    state::remove(id);
     if retained {
-        let model = session.model.take();
-        RETAINED.set(Some((model, session.store.unread())));
+        let model = session.state.model.take();
+        RETAINED.set(Some((model, session.state.unread())));
     }
-    closed
+    ended
 }
 
 pub fn on_request_permissions_result<'local>(
@@ -186,7 +226,7 @@ pub fn on_request_permissions_result<'local>(
     results: JIntArray<'local>,
 ) -> Result<()> {
     const GRANTED: jint = 0;
-    let Some(session) = session::get(id) else {
+    let Some(session) = state::get(id) else {
         return Ok(());
     };
     let mut granted = vec![-1; results.len(env)?];
@@ -196,7 +236,20 @@ pub fn on_request_permissions_result<'local>(
         let name = permissions.get_element(env, index)?.try_to_string(env)?;
         answers.push((name, result == GRANTED));
     }
-    voice::answered(env, &session.activity, &answers)
+    voice::answered(env, &session.host.activity, &answers)
+}
+
+/// Only before Android 13. Newer versions ask whoever has registered.
+pub fn on_back_pressed<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: SpikeActivity<'local>,
+) -> Result<()> {
+    match state::get(id).map(|session| session.host) {
+        Some(host) => host.go_back(env),
+        None => Ok(()),
+    }
 }
 
 /// `adb shell dumpsys activity`, which only the shell and the system can ask for.
@@ -207,14 +260,10 @@ pub fn dump<'local>(
     _: SpikeActivity<'local>,
     writer: PrintWriter<'local>,
 ) -> Result<()> {
-    let rows = match session::get(id) {
-        Some(session) => session.shown().map_or(0, |shown| shown.rows(&session)),
-        None => 0,
+    let Some(session) = state::get(id) else {
+        return Ok(());
     };
-    let (live, late) = session::counts();
-    let mut more = vec![("live", live as u64), ("late", late), ("rows", rows as u64)];
-    more.extend(voice::report());
-    let line = env.new_string(diagnostics::report(&more))?;
+    let line = env.new_string(session.host.report(voice::report()))?;
     writer.println(env, &line)
 }
 
@@ -223,13 +272,16 @@ const DRAFTS: &str = "drafts";
 const UNREAD: &str = "unread";
 const EDIT: &str = "edit";
 const AUDIO: &str = "audio";
+const CURSOR_START: &str = "cursor-start";
+const CURSOR_END: &str = "cursor-end";
+const KEYBOARD: &str = "keyboard";
 
 type Restored = (Store, aulora_chat::Chat, Option<Edit>, bool);
 
 fn restore(env: &mut Env, state: &Bundle, file: Option<SessionFile>) -> Result<Restored> {
     let unread = get_int(env, state, UNREAD, 0)? != 0;
     let saved = read(env, state)?;
-    let (store, chat) = if unread {
+    let (store, mut chat) = if unread {
         (Store::resume(file, true), saved.restore())
     } else {
         let (store, cached) = Store::load(file);
@@ -239,9 +291,19 @@ fn restore(env: &mut Env, state: &Bundle, file: Option<SessionFile>) -> Result<R
     let edit = get_strings(env, state, EDIT)?
         .try_into()
         .ok()
-        .and_then(|saved| Edit::from_saved(&chat, saved));
+        .and_then(|saved| Edit::restore(&mut chat, saved));
     let audio = get_int(env, state, AUDIO, 0)? != 0;
     Ok((store, chat, edit, audio))
+}
+
+fn restore_typing(env: &mut Env, state: &Bundle) -> Result<Option<Typing>> {
+    let start = get_int(env, state, CURSOR_START, -1)?;
+    let end = get_int(env, state, CURSOR_END, -1)?;
+    let keyboard = get_int(env, state, KEYBOARD, 0)? != 0;
+    Ok((start >= 0 && end >= 0).then_some(Typing {
+        cursor: (start, end),
+        keyboard,
+    }))
 }
 
 fn write(env: &mut Env, bundle: &Bundle, saved: &Saved) -> Result<()> {

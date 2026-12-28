@@ -145,7 +145,13 @@ fn tab_goes_once_round_every_screen_and_shift_tab_comes_back() {
             // The arrows mean something else in these, or open a menu.
             let node = nodes.get(id.as_str());
             let is = |name: &str, value: &str| node.is_some_and(|it| it[name] == value);
-            let other = ["TextInput", "EditableComboBox", "Splitter", "Grid"];
+            let other = [
+                "TextInput",
+                "MultilineTextInput",
+                "EditableComboBox",
+                "Splitter",
+                "Grid",
+            ];
             let opener = node.is_some_and(|it| !it["expanded"].is_null());
             if !opener && !other.into_iter().any(|role| is("role", role)) {
                 walk(&mut v, handle, &page, &mut walked, &mut reached);

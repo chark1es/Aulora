@@ -5,16 +5,21 @@
 //!   engine's, which journals them. The one exception is an expired access token,
 //!   refreshed once.
 //! - Nothing logs a token, a session URI, an address or a name. See [`Trace`].
+//! - Google Docs, Sheets and Slides are only looked at and exported, see [`Native`].
 //! - There is no `drives.list`, no delete of a file or a revision, and no way to
 //!   take a pin back.
 
+mod editors;
 mod error;
 mod http;
+mod native;
 mod quota;
 mod trace;
 mod upload;
 mod wire;
 
+pub use editors::undone;
+pub use native::{MOST_EXPORT, Native};
 pub use quota::Quota;
 pub use trace::{Event, NoTrace, Trace};
 
@@ -76,10 +81,24 @@ pub struct Endpoint {
     pub origin: String,
 }
 
+const GOOGLE: &str = "https://www.googleapis.com";
+
 impl Default for Endpoint {
     fn default() -> Self {
         Self {
-            origin: "https://www.googleapis.com".into(),
+            origin: GOOGLE.into(),
+        }
+    }
+}
+
+impl Endpoint {
+    /// A stand-in is all of Google in one place.
+    fn of(&self, service: http::Service) -> &str {
+        match service {
+            http::Service::Docs if self.origin == GOOGLE => "https://docs.googleapis.com",
+            http::Service::Sheets if self.origin == GOOGLE => "https://sheets.googleapis.com",
+            http::Service::Slides if self.origin == GOOGLE => "https://slides.googleapis.com",
+            _ => &self.origin,
         }
     }
 }

@@ -21,6 +21,7 @@ use crate::{Ctx, Error, Module, Result, Stream, View, access};
 use aulora_api::administration::{
     CheckNow, GetDeadJobs, GetEnvironment, GetOverview, RetryJobs, STREAM, SetStorage, path,
 };
+use aulora_crypto::scope;
 use axum::{Router, routing::post};
 use serde_json::{Value, json};
 
@@ -70,6 +71,8 @@ pub fn module() -> Module {
             "storage reservations",
             include_str!("../../migrations/1502_storage_reservations.sql"),
         )
+        .sealed("instance_overrides", "sealed", scope::ENV_OVERRIDE, "key")
+        .sealed("checkup", "mail_sealed", checkup::MAIL, "''")
         .kept("storage_limits")
         .kept("checkup")
         .stream::<Feed>()

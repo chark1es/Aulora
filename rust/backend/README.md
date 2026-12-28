@@ -82,6 +82,12 @@ happened, see [its guide](src/notifications/README.md#send-a-notice).
 check the address with `outbound::public_url` when it is saved. It then can't reach the server's own
 network. `Outbound::deliver` also says after a failure whether the request may have arrived.
 
+**Sealed columns.** Name each one with `Module::sealed("table", "column", scope, record)`, where `record` is
+SQL for the ID that the seal is bound to. After a change of the root key,
+[`reseal.rs`](src/reseal.rs) seals it again. The table needs a primary key. A column with fingerprints is
+`marked`, or `marked_for_now` if nothing compares them under an older key. The tests fail when they close
+their server if something is sealed in a column without a name. So write a test that stores one.
+
 **Append-only tables.** List them with `Module::append_only`, and the serving role can't change
 their rows.
 

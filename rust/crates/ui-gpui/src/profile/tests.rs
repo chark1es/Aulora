@@ -10,6 +10,7 @@ fn live(id: &'static str, name: &'static str) -> Server {
         for_you: 0,
         unread: false,
         live: true,
+        account: None,
     }
 }
 fn label(v: &mut VisualTestContext, id: &str) -> String {
@@ -165,12 +166,134 @@ fn a_profile_that_would_mix_up_servers_is_refused() {
         })
     };
     let refused = Err(BadProfile::ServerId);
-    assert_eq!(set(&mut v, &|all| all.clear()), Err(BadProfile::NoServer));
     assert_eq!(set(&mut v, &|all| all[1].id = "a b".into()), refused);
     assert_eq!(set(&mut v, &|all| all[1].id = "RS".into()), refused);
-    assert_eq!(set(&mut v, &|all| all.swap(0, 1)), Err(BadProfile::Order));
-    assert_eq!(set(&mut v, &|all| drop(all.pop())), Err(BadProfile::Order));
     assert_eq!(set(&mut v, &|all| all.push(live("x", "X"))), Ok(()));
+}
+
+/// The order of the column, and what this window has on each server.
+fn servers(v: &mut VisualTestContext, s: &Entity<Shell>) -> (String, Vec<(String, usize)>) {
+    v.run_until_parked();
+    v.update(|_, cx| {
+        let s = s.read(cx);
+        check_trees(s);
+        let profile = s.profile.read(cx);
+        let id = |slot| profile.at(slot).unwrap().id.to_string();
+        let trees = s.trees().into_iter();
+        let mut tabs: Vec<_> = trees
+            .map(|(slot, it, ..)| (id(slot), it.root().leaves()[0].tabs().len()))
+            .collect();
+        tabs.sort();
+        (id(s.server), tabs)
+    })
+}
+
+#[test]
+fn a_server_keeps_its_tabs_wherever_it_stands() {
+    let (mut v, s) = shell();
+    v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            s.switch_server(1, w, cx);
+            s.visit(GENERAL, false, true, false, w, cx);
+        })
+    });
+    let before = servers(&mut v, &s);
+    assert_eq!(before.0, "NB");
+    v.update(|_, cx| {
+        s.update(cx, |s, cx| {
+            let mut profile = Profile::default();
+            profile.servers.reverse();
+            profile.servers.insert(0, live("srv-5", "Harbor Works"));
+            s.set_profile(profile, cx).unwrap();
+        })
+    });
+    assert_eq!(servers(&mut v, &s), before);
+    let column = v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            // Mod+4 is the fourth one in the column now.
+            assert_eq!(s.server_place(cx), 3);
+            s.run_command("server-1", w, cx);
+            assert_eq!(s.server_info(cx).id, "srv-5");
+            let shown = s.profile.read(cx).shown();
+            shown.map(|(_, it)| it.id.to_string()).collect::<Vec<_>>()
+        })
+    });
+    assert_eq!(column, ["srv-5", "FW", "OT", "NB", "RS"]);
+}
+
+#[test]
+fn signing_out_of_a_server_leaves_nothing_of_it_and_the_rest_alone() {
+    let (mut v, s) = shell();
+    v.update(|_, cx| s.update(cx, |s, cx| s.join_desktop(None, cx)));
+    v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            s.switch_server(1, w, cx);
+            s.visit(GENERAL, false, true, false, w, cx);
+        })
+    });
+    v.run_until_parked();
+    v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            let tab = s.workspace.current().active();
+            let field = s.editor(tab).clone();
+            field.update(cx, |f, cx| f.restore("Not sent".into(), cx));
+            let inbox = s.workspace.current().tabs()[0];
+            assert_ne!(inbox, tab);
+            s.command(Command::Close(inbox), w, cx);
+            // What Find remembers about its conversations.
+            s.message_changed((1, GENERAL));
+            assert!(s.copies.holds(1));
+        })
+    });
+    v.run_until_parked();
+    let peer = v.cx.open_window(size(px(1440.), px(900.)), Shell::new);
+    peer.update(&mut v.cx, |peer, _, cx| peer.join_desktop(Some(&s), cx))
+        .unwrap();
+    let without = |v: &mut VisualTestContext, id: &'static str| {
+        v.update(|_, cx| {
+            s.update(cx, |s, cx| {
+                let mut profile = s.profile.read(cx).clone();
+                profile.servers.retain(|server| server.id != id);
+                s.set_profile(profile, cx).unwrap();
+            })
+        });
+    };
+    let rest = servers(&mut v, &s).1.into_iter().filter(|it| it.0 != "NB");
+    let rest: Vec<_> = rest.collect();
+    v.update(|_, cx| {
+        let s = s.read(cx);
+        assert!(s.unsaved_on("NB", cx) && !s.unsaved_on("RS", cx));
+    });
+    without(&mut v, "NB");
+    // The window goes on with the first of the others.
+    assert_eq!(servers(&mut v, &s), ("RS".into(), rest));
+    v.update(|w, cx| w.draw(cx).clear(cx));
+    let gone = |s: &Shell| {
+        assert!(s.views.drafts.keys().all(|(slot, _)| *slot != 1));
+        assert!(s.views.closed[1].is_empty() && !s.unsent());
+        assert!(!s.copies.holds(1));
+    };
+    v.update(|w, cx| {
+        gone(s.read(cx));
+        assert!(!s.read(cx).snapshot(cx).unwrap().contains("NB"));
+        // It is the search field of the server that is shown.
+        assert!(s.read(cx).search.read(cx).placeholder.contains("Ridgeline"));
+        assert!(w.focused(cx).is_some());
+        // A menu from before can't lead there any more.
+        s.update(cx, |s, cx| s.switch_server(1, w, cx));
+        assert_eq!(s.read(cx).server, 0);
+    });
+    peer.update(&mut v.cx, |peer, _, _| gone(peer)).unwrap();
+
+    // Whoever signs in again begins anew.
+    v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            s.set_profile(Profile::default(), cx).unwrap();
+            s.switch_server(1, w, cx);
+            assert_eq!(s.workspace.root().leaves()[0].tabs().len(), 1);
+        })
+    });
+    assert_eq!(servers(&mut v, &s).0, "NB");
 }
 
 /// A window that opens later starts with the sample's four servers.

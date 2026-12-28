@@ -173,6 +173,11 @@ impl Handle for JoinMeeting {
         if !standing.allowed {
             return Ok(MeetingEntry::MustAsk);
         }
+        let with = calls::Entering {
+            client: &self.client,
+            takeover: self.takeover,
+            decodes: &self.decodes,
+        };
         let before = meeting.call.clone();
         let mut entered = None;
         for _ in 0..TRIES {
@@ -197,8 +202,7 @@ impl Handle for JoinMeeting {
                     let call = ctx.new_id();
                     claim(ctx, &mut meeting, &call).await?;
                     let channel = meeting.channel.as_ref();
-                    let entry =
-                        calls::open_call(ctx, &call, channel, &self.client, self.takeover).await?;
+                    let entry = calls::open_call(ctx, &call, channel, &with).await?;
                     match entry {
                         Some(entry) => entered = Some((entry, Vec::new())),
                         None => {
@@ -210,8 +214,7 @@ impl Handle for JoinMeeting {
                     break;
                 }
             };
-            let (client, takeover) = (&self.client, self.takeover);
-            let entry = calls::enter_call(ctx, &call, client, takeover, &displaced).await?;
+            let entry = calls::enter_call(ctx, &call, &with, &displaced).await?;
             if let Some(entry) = entry {
                 entered = Some((entry, displaced));
                 break;

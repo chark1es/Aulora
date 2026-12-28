@@ -29,6 +29,7 @@ const OPEN_FUNCTIONS = [
   "bridge:freeze",
   "bridge:holdJobs",
   "bridge:pauseJobs",
+  "bridge:scanJobs",
   "bridge:unfreeze",
   // Reads that Convex only allows in an action.
   "encryptionKeys:prime",

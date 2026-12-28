@@ -5,7 +5,9 @@
 //! the order the platform shaper chose back from those positions. It never
 //! reorders text itself.
 mod heights;
+mod lines;
 pub use heights::{HeightCache, RowKey, RowLayout};
+pub use lines::{Line, Lines};
 use std::ops::Range;
 use unicode_bidi::{BidiClass, bidi_class};
 use unicode_segmentation::UnicodeSegmentation;
@@ -216,6 +218,35 @@ impl VisualLine {
             graphemes[i].rank = rank;
         }
         Self { graphemes, order }
+    }
+
+    /// A line that shows one dot for each grapheme of `text`, whatever it says.
+    /// So it doesn't tell which way a hidden text reads.
+    pub fn dots(text: &str, width: f32) -> Self {
+        let graphemes = text.grapheme_indices(true);
+        let graphemes: Vec<_> = graphemes.map(|(at, it)| at..at + it.len()).collect();
+        let part = width / graphemes.len().max(1) as f32;
+        let place = |(rank, bytes)| Grapheme {
+            bytes,
+            left: part * rank as f32,
+            right: part * (rank + 1) as f32,
+            rtl: false,
+            rank,
+        };
+        let graphemes: Vec<_> = graphemes.into_iter().enumerate().map(place).collect();
+        Self {
+            order: (0..graphemes.len()).collect(),
+            graphemes,
+        }
+    }
+
+    /// Whether the line begins at its right end.
+    pub fn is_rtl(&self) -> bool {
+        match &self.graphemes[..] {
+            [] => false,
+            [one] => one.rtl,
+            [first, .., last] => first.rank > last.rank,
+        }
     }
 
     /// The caret on the left or right side of a grapheme.
@@ -462,6 +493,20 @@ mod tests {
 
     fn at(offset: usize) -> Caret {
         offset.into()
+    }
+
+    #[test]
+    fn hidden_text_moves_from_left_to_right_whatever_it_is() {
+        let line = VisualLine::dots("אé1", 30.);
+        assert!(!line.is_rtl());
+        let mut caret = at(0);
+        for (offset, x) in [(2, 10.), (4, 20.), (5, 30.)] {
+            caret = line.step(caret, true);
+            assert_eq!((caret.offset, line.x(caret)), (offset, x));
+        }
+        assert_eq!(line.hit(14.).offset, 2);
+        assert_eq!(line.spans(&(2..5)), [10.0..30.]);
+        assert_eq!(VisualLine::dots("", 0.).x(at(0)), 0.);
     }
 
     fn walk(line: &VisualLine, from: Caret, right: bool) -> Vec<(usize, f32)> {

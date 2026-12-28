@@ -39,5 +39,10 @@ Backups, restores, updates and what an operator asks at the machine. The
 - **A new version is on trial** until `auloractl` accepts it (`installation.trial_since`). The server
   itself refuses people and starts no workers, so it doesn't matter if the proxy forgets to. Coolify
   can't accept anything, so it has no trial.
+- **An older root key goes only after a search.** [`reseal.rs`](../reseal.rs) knows the sealed columns from
+  the modules. Whether a key is still needed doesn't come from that list, but from a look at every text,
+  JSON and binary column of the database, and at the version of each uploaded file. So a column that nobody
+  has named keeps its key. `aulora remove-key` looks once more. The row in `encryption_keys` stays, so that
+  a version never means two keys, and the serving role can't delete one.
 - **The server never migrates in a deployment.** It checks the list of migrations and refuses a
   database that is behind or ahead.

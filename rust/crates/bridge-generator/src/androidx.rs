@@ -62,11 +62,19 @@ pub const LIBRARIES: &[Library] = &[
         ty: ADAPTER,
         methods: &[
             event("setHasStableIds", &[pass(BOOLEAN, "stable")]),
-            event("notifyDataSetChanged", &[]),
+            event(
+                "notifyItemRangeChanged",
+                &[pass(INT, "start"), pass(INT, "count")],
+            ),
             event(
                 "notifyItemRangeInserted",
                 &[pass(INT, "start"), pass(INT, "count")],
             ),
+            event(
+                "notifyItemRangeRemoved",
+                &[pass(INT, "start"), pass(INT, "count")],
+            ),
+            event("notifyDataSetChanged", &[]),
         ],
         ..NAMED
     },
@@ -85,12 +93,14 @@ pub const LIBRARIES: &[Library] = &[
         constructors: &[&[pass(CONTEXT, "context")]],
         methods: &[
             event("setStackFromEnd", &[pass(BOOLEAN, "stack")]),
+            event("scrollToPosition", &[pass(INT, "position")]),
             event(
                 "scrollToPositionWithOffset",
                 &[pass(INT, "position"), pass(INT, "offset")],
             ),
             question(INT, "findFirstVisibleItemPosition", &[]),
             question(INT, "findLastVisibleItemPosition", &[]),
+            question(VIEW, "findViewByPosition", &[pass(INT, "position")]),
         ],
         ..NAMED
     },

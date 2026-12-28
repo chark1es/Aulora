@@ -47,6 +47,9 @@ impl Grants for OneConnection {
 /// The row of Mira's connection, for what was picked with it.
 pub(super) async fn connected(world: &World) {
     world
+        .sql(r#"UPDATE workspace SET settings = '{"addons": ["drive"]}'"#)
+        .await;
+    world
         .sql(
             "INSERT INTO connections (id, user_id, service, account_id, tokens, client_id,
                 created_at, updated_at)
