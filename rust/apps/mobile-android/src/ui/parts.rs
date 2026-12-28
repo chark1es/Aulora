@@ -4,9 +4,10 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    hash::{DefaultHasher, Hash as _, Hasher as _},
 };
 
-use aulora_screens::{naming::Offer, pictures::Key, text, view};
+use aulora_screens::{aim::Place, naming::Offer, pictures::Key, text, view};
 use aulora_tokens::{Palette, space};
 use aulora_ui_android::{Host, widgets::*};
 use jni::{
@@ -16,6 +17,7 @@ use jni::{
     sys::{jint, jlong},
 };
 
+use super::page::place_in;
 use crate::{android::*, app::App};
 
 /// A line that takes no room while it has nothing to say. Setting the same text again would
@@ -61,7 +63,17 @@ impl Line {
 /// A row that has scrolled away can come back as it was, without being filled again. So it
 /// goes on waiting until its picture has come, or until its view shows another row.
 #[derive(Default)]
-pub struct Waiting(RefCell<HashMap<jlong, (Key, Global<ImageView<'static>>)>>);
+pub struct Waiting(RefCell<HashMap<jlong, Wait>>);
+
+struct Wait {
+    key: Key,
+    view: Global<ImageView<'static>>,
+    /// Behind a page, for what is to be said if it doesn't come.
+    words: Option<Global<TextView<'static>>>,
+}
+
+/// What stands where a page would be.
+pub const NO_PAGE: &str = "This page didn’t load.";
 
 impl Waiting {
     pub fn forget(&self, row: jlong) {
@@ -74,8 +86,8 @@ impl Waiting {
         // Not while it is borrowed, because these call Android.
         let mut waiting = self.0.take();
         let mut gone = Vec::new();
-        for (row, (_, own)) in &waiting {
-            if env.is_same_object(&**own, view)? {
+        for (row, own) in &waiting {
+            if env.is_same_object(&*own.view, view)? {
                 gone.push(*row);
             }
         }
@@ -85,8 +97,23 @@ impl Waiting {
     }
 
     pub fn wait(&self, env: &mut Env, row: jlong, key: Key, view: &ImageView) -> Result<()> {
+        self.wait_with(env, row, key, (view, None))
+    }
+
+    /// The same with a text that says so if the picture doesn't come.
+    pub fn wait_with(
+        &self,
+        env: &mut Env,
+        row: jlong,
+        key: Key,
+        (view, words): (&ImageView, Option<&TextView>),
+    ) -> Result<()> {
         let view = env.new_global_ref(view)?;
-        let old = self.0.borrow_mut().insert(row, (key, view));
+        let words = match words {
+            Some(words) => Some(env.new_global_ref(words)?),
+            None => None,
+        };
+        let old = self.0.borrow_mut().insert(row, Wait { key, view, words });
         drop(old);
         Ok(())
     }
@@ -95,10 +122,13 @@ impl Waiting {
     pub fn arrive(&self, env: &mut Env, app: &App) -> Result<()> {
         let mut waiting = self.0.take();
         let mut shown = Vec::new();
-        for (row, (key, view)) in &waiting {
+        for (row, Wait { key, view, words }) in &waiting {
             if let Some(picture) = app.picture(key) {
                 view.set_image_bitmap(env, &**picture)?;
                 show_if(env, view.as_ref(), true)?;
+                shown.push(*row);
+            } else if let Some(words) = words.as_ref().filter(|_| app.has_no_picture(key)) {
+                set_text(env, words, NO_PAGE)?;
                 shown.push(*row);
             }
         }
@@ -118,6 +148,8 @@ pub struct Buttons {
     shown: RefCell<Vec<view::Button>>,
     views: RefCell<Vec<Global<Button<'static>>>>,
     title: Option<Title>,
+    /// All but the way out.
+    wait: Cell<bool>,
 }
 
 /// The title that the buttons stand beside, or below if they would leave it no room.
@@ -174,6 +206,7 @@ impl Buttons {
             shown: RefCell::default(),
             views: RefCell::default(),
             title: None,
+            wait: Cell::new(false),
         })
     }
 
@@ -301,14 +334,50 @@ impl Buttons {
         shown.get(at).map(|button| button.action.clone())
     }
 
+    /// Where they begin on the screen, and where each of them is, by its name. Only for a column.
+    pub fn stand(&self, env: &mut Env) -> Result<(jint, Vec<Place>)> {
+        let (_, top) = place_of(env, self.bar.as_ref())?;
+        let mut places = Vec::new();
+        for (button, view) in self.shown.borrow().iter().zip(self.views.borrow().iter()) {
+            places.push(place_in(env, top, named(button), view.as_ref())?);
+        }
+        Ok((top, places))
+    }
+
+    /// What the button with this name does, wherever it is now, for a finger that is so far from
+    /// the left of the window. Nobody aimed at a button beside it.
+    pub fn named(&self, env: &mut Env, name: i64, across: jint) -> Result<Option<view::Action>> {
+        let shown = self.shown.borrow();
+        let views = self.views.borrow();
+        let mut all = shown.iter().zip(views.iter());
+        let Some((button, view)) = all.find(|(button, _)| named(button) == name) else {
+            return Ok(None);
+        };
+        if self.wait.get() && button.action != view::Action::Back {
+            return Ok(None);
+        }
+        let view: &View = view.as_ref();
+        let (left, _) = place_of(env, view)?;
+        let is_on_it = (left..left + view.get_width(env)?).contains(&across);
+        Ok(is_on_it.then(|| button.action.clone()))
+    }
+
     /// Whether they wait for something. Nobody should have to wait for a way out.
     pub fn wait(&self, env: &mut Env, waits: bool) -> Result<()> {
+        self.wait.set(waits);
         for (button, view) in self.shown.borrow().iter().zip(self.views.borrow().iter()) {
             let view: &View = view.as_ref();
             view.set_enabled(env, !waits || button.action == view::Action::Back)?;
         }
         Ok(())
     }
+}
+
+/// A button has no name of its own but its words.
+fn named(button: &view::Button) -> i64 {
+    let mut hash = DefaultHasher::new();
+    button.label.hash(&mut hash);
+    hash.finish().cast_signed()
 }
 
 /// How wide a text is in one line, as this view writes it.

@@ -6,14 +6,17 @@ mod call;
 mod day;
 mod emoji;
 mod form;
+mod guard;
 mod list;
 mod message;
+mod page;
 mod paper;
 mod parts;
 mod ring;
 mod row;
 mod stage;
 mod talk;
+mod touches;
 mod wall;
 
 use std::rc::Rc;
@@ -30,6 +33,7 @@ const FIRST_BUTTON: jint = 100;
 
 const CLIPBOARD_SERVICE: &str = "clipboard";
 
+pub use guard::Guard;
 pub use paper::At;
 pub use ring::{Card, spoken as ringing_spoken};
 pub use stage::Drawn;

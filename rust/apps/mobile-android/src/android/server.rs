@@ -107,5 +107,8 @@ bind! { DateUtils => "android.text.format.DateUtils",
     },
 }
 bind! { SystemClock => "android.os.SystemClock",
-    methods { static fn elapsed_realtime() -> jlong },
+    methods {
+        static fn elapsed_realtime() -> jlong,
+        static fn uptime_millis() -> jlong,
+    },
 }

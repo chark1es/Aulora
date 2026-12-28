@@ -46,7 +46,7 @@ fn decode(text: &str) -> Option<String> {
 
 /// Whose it is: the server, the person, and the conversation of a draft. A key that makes no
 /// sense belongs to nobody, and what is under it is still there for the person.
-fn owner(key: &str, prefix: &str) -> (Option<String>, Option<String>, Option<String>) {
+pub fn owner(key: &str, prefix: &str) -> (Option<String>, Option<String>, Option<String>) {
     let mut parts = key[prefix.len()..].split('/').map(decode);
     let (server, user) = (parts.next().flatten(), parts.next().flatten());
     let rest = parts.next().flatten();

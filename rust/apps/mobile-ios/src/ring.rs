@@ -13,7 +13,7 @@ use objc2_ui_kit::{
     UIStackViewAlignment, UIStackViewDistribution, UIView, UIWindow,
 };
 
-use crate::{app, form};
+use crate::{app, form, gate};
 
 /// How large the picture of whoever calls is.
 const FACE: f64 = 48.;
@@ -50,7 +50,10 @@ impl Card {
         bar.setDistribution(UIStackViewDistribution::FillEqually);
         for own in &ringing.buttons {
             let means = own.action.clone();
-            let tap = move || app::act(&means, &Typed::default());
+            let tap = move || {
+                gate::answers();
+                app::act(&means, &Typed::default());
+            };
             bar.addArrangedSubview(&form::button(own, tap, mtm));
         }
         let column = UIStackView::new(mtm);
@@ -98,6 +101,8 @@ impl Card {
             frame,
             image,
         };
+        // It has its place then.
+        window.layoutIfNeeded();
         card.paint();
         speech::screen_changed(&card.frame);
         card
@@ -120,6 +125,8 @@ impl Card {
         if let Some(window) = self.frame.superview() {
             window.bringSubviewToFront(&self.frame);
         }
+        // Another one if the phone was turned.
+        gate::lies(self.frame.frame());
     }
 
     pub fn close(&self) {

@@ -44,7 +44,7 @@ pub use self::{
     account::{Account, Kept, Status},
     client::Accounts,
     enter::{Act, Enter, Problem, explain},
-    lists::{Entry, Group, GroupKind, Lists, Need, Standing},
+    lists::{Entry, Group, GroupKind, Lists, Need, Remembered, Standing},
     refusal::Refusal,
 };
 

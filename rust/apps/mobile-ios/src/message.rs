@@ -5,6 +5,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use aulora_api::Id;
 use aulora_screens::chat::{Quote, Reaction, Room, Said, State, Text};
 use aulora_screens::files::File;
+use aulora_screens::services::Card;
 use aulora_screens::text::{Look, Mark};
 use aulora_screens::view::{Action, Face, Typed};
 use aulora_tokens as tokens;
@@ -23,15 +24,16 @@ use objc2_ui_kit::{
     NSBackgroundColorAttributeName, NSFontAttributeName, NSForegroundColorAttributeName,
     NSLayoutConstraint, NSLineBreakMode, NSObjectUIAccessibility, NSUnderlineStyle,
     NSUnderlineStyleAttributeName, UIAccessibilityTraitButton, UIButton, UIButtonConfiguration,
-    UIControl, UIControlEvents, UIFontTextStyle, UIFontTextStyleBody, UIFontTextStyleFootnote,
-    UIFontTextStyleHeadline, UIImageView, UILabel, UILayoutConstraintAxis, UIScrollView,
-    UIStackView, UIStackViewAlignment, UITableViewCell, UITableViewCellSelectionStyle,
-    UITableViewCellStyle, UITraitCollection, UIView,
+    UIButtonConfigurationTitleAlignment, UIControl, UIControlEvents, UIFontTextStyle,
+    UIFontTextStyleBody, UIFontTextStyleFootnote, UIFontTextStyleHeadline, UIImageView, UILabel,
+    UILayoutConstraintAxis, UIScrollView, UIStackView, UIStackViewAlignment, UITableViewCell,
+    UITableViewCellSelectionStyle, UITableViewCellStyle, UITraitCollection, UIView,
 };
 
 use crate::app;
 use crate::talk::names;
 use crate::tile::{Tile, pin};
+use crate::touches;
 
 /// The least that a finger hits, in points.
 const TARGET: f64 = 44.;
@@ -55,11 +57,18 @@ struct Parts {
     reactions: Retained<UIScrollView>,
     reactions_row: Retained<UIStackView>,
     replies: Retained<UIStackView>,
+    /// What links to GitHub lead to.
+    cards: Retained<UIStackView>,
     state: Retained<UILabel>,
 }
 
 /// The parts that are buttons.
-type Taps = (Option<Quote>, Vec<Reaction>, Option<(String, Action)>);
+type Taps = (
+    Option<Quote>,
+    Vec<Reaction>,
+    Option<(String, Action)>,
+    Vec<Card>,
+);
 
 #[derive(Default)]
 pub struct MessageIvars {
@@ -260,6 +269,7 @@ impl Message {
             reactions,
             reactions_row,
             replies: UIStackView::new(mtm),
+            cards: UIStackView::new(mtm),
             state: label(empty, small, 0, |p| p.text_muted, mtm),
         };
         parts.top.setAlignment(UIStackViewAlignment::Center);
@@ -269,7 +279,7 @@ impl Message {
         for side in [parts.face.widthAnchor(), parts.face.heightAnchor()] {
             side.constraintEqualToConstant(FACE).setActive(true);
         }
-        for own in [&parts.quote, &parts.replies] {
+        for own in [&parts.quote, &parts.replies, &parts.cards] {
             own.setAxis(UILayoutConstraintAxis::Vertical);
             own.setAlignment(UIStackViewAlignment::Leading);
             own.setHidden(true);
@@ -281,7 +291,7 @@ impl Message {
         let column = UIStackView::new(mtm);
         column.setAxis(UILayoutConstraintAxis::Vertical);
         column.setSpacing(2.);
-        let rows: [&UIView; 11] = [
+        let rows: [&UIView; 12] = [
             &parts.day,
             &parts.new,
             &parts.top,
@@ -289,6 +299,7 @@ impl Message {
             &parts.body,
             &parts.files,
             &parts.going,
+            &parts.cards,
             &parts.notes,
             &parts.reactions,
             &parts.replies,
@@ -363,18 +374,25 @@ impl Message {
     fn show_taps(&self, parts: &Parts, said: Option<&Said>) {
         let new: Taps = said.map_or_else(Default::default, |said| {
             let reactions = said.reactions.clone();
-            (said.quote.clone(), reactions, said.replies.clone())
+            let cards = said.cards.clone();
+            (said.quote.clone(), reactions, said.replies.clone(), cards)
         });
         if *self.ivars().taps.borrow() == new {
             return;
         }
-        for line in [&parts.quote, &parts.reactions_row, &parts.replies] {
+        let lines = [
+            &parts.quote,
+            &parts.reactions_row,
+            &parts.replies,
+            &parts.cards,
+        ];
+        for line in lines {
             for old in line.arrangedSubviews().to_vec() {
                 old.removeFromSuperview();
             }
         }
         let mtm = self.mtm();
-        let (quote, reactions, replies) = &new;
+        let (quote, reactions, replies, cards) = &new;
         if let Some(quote) = quote {
             // SAFETY: a constant on every iOS.
             let small = unsafe { UIFontTextStyleFootnote };
@@ -386,7 +404,11 @@ impl Message {
             // Without anywhere to go, a tap does what it does on the message.
             frame.setUserInteractionEnabled(quote.tap.is_some());
             if let Some(go) = quote.tap.clone() {
-                let tap = move || app::act(&go, &Typed::default());
+                let tap = move || {
+                    if let Some(go) = touches::tap(Some(go.clone())) {
+                        app::act(&go, &Typed::default());
+                    }
+                };
                 let tap = action("", None, tap, mtm);
                 frame.addAction_forControlEvents(&tap, UIControlEvents::TouchUpInside);
             }
@@ -412,6 +434,15 @@ impl Message {
             let button = self.tap(words, Some(open), &look);
             parts.replies.addArrangedSubview(&button);
         }
+        for card in cards {
+            let look = UIButtonConfiguration::grayButtonConfiguration(mtm);
+            look.setBaseForegroundColor(Some(&color(|p| p.text)));
+            look.setSubtitle(Some(&string(&card.about)));
+            look.setTitleAlignment(UIButtonConfigurationTitleAlignment::Leading);
+            let button = self.tap(&card.title, Some(&card.tap), &look);
+            parts.cards.addArrangedSubview(&button);
+        }
+        parts.cards.setHidden(cards.is_empty());
         parts.quote.setHidden(quote.is_none());
         parts.reactions.setHidden(reactions.is_empty());
         parts.replies.setHidden(replies.is_none());
@@ -427,8 +458,8 @@ impl Message {
         letter(look);
         let own = does.cloned();
         let run = move || {
-            if let Some(own) = &own {
-                app::act(own, &Typed::default());
+            if let Some(own) = touches::tap(own.clone()) {
+                app::act(&own, &Typed::default());
             }
         };
         let run = action(title, None, run, self.mtm());
