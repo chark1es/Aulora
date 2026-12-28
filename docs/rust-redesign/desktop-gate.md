@@ -11,8 +11,8 @@ Written 28 December 2026 from [the architecture](architecture.md#milestones-thro
 
 **How to read it.** "Proved" names the test that fails without it. "By code" means that somebody read it and no test
 would notice a mistake. "Nothing" means that. "Owner" means that only real computers can show it. Tests are named by
-their function. Those of the shell are in [`ui-gpui`](../../rust/crates/ui-gpui/src) and use its samples. Those of the
-app are in [`apps/desktop`](../../rust/apps/desktop/src) and use the real screens with a made-up server.
+their function. Those of the shell are in [`ui-gpui`](../../rust/crates/ui-gpui/README.md) and use its samples. Those of
+the app are in [`apps/desktop`](../../rust/apps/desktop/src/main.rs) and use the real screens with a made-up server.
 
 **Where they run.** [`rust-shell.yml`](../../.github/workflows/rust-shell.yml) runs all of them on Ubuntu 24.04, macOS
 and Windows, without a real display. No test here has seen a graphics card, a screen reader or an input method.
