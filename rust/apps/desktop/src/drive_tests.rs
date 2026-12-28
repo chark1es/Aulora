@@ -229,8 +229,8 @@ fn lines_of(lines: &[&str]) -> Content {
     })
 }
 
-#[gpui::test]
-fn all_of_a_google_document_is_shown_and_nothing_changed_in_it(cx: &mut TestAppContext) {
+/// A Google Doc with one line.
+fn open_document(cx: &mut TestAppContext) -> Stage {
     let mut stage = Stage::new(cx);
     stage.go("drive/google/plan", cx);
     let opened = json!({
@@ -244,6 +244,12 @@ fn all_of_a_google_document_is_shown_and_nothing_changed_in_it(cx: &mut TestAppC
         "content": lines_of(&["Tiles"])});
     stage.answer("google/read", &read, cx);
     says(&mut stage, "Change: Tiles", cx);
+    stage
+}
+
+#[gpui::test]
+fn all_of_a_google_document_is_shown_and_nothing_changed_in_it(cx: &mut TestAppContext) {
+    let mut stage = open_document(cx);
     press_on(&stage, "Show all of it", cx);
     says(&mut stage, "Google is writing it…", cx);
     let all = json!({"modifiedAt": 1, "parts": 1, "content": lines_of(&["Tiles", "Harbour"])});
@@ -257,6 +263,101 @@ fn all_of_a_google_document_is_shown_and_nothing_changed_in_it(cx: &mut TestAppC
     stage.press("enter", cx);
     says(&mut stage, "Change: Tiles", cx);
     assert!(!stage.page(cx).contains("Harbour"));
+}
+
+/// The rows that Jump or the window's search offers, and whether each is chosen.
+fn offers(stage: &Stage, cx: &mut TestAppContext) -> Vec<(String, bool)> {
+    let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();
+    let nodes = page["nodes"].as_object().unwrap().values();
+    let offers = nodes.map(|node| &node["aria"]);
+    let offers = offers.filter(|aria| aria["role"] == "ListBoxOption");
+    let of = |aria: &Value| {
+        let label = aria["label"].as_str().unwrap_or_default();
+        (label.to_owned(), aria["selected"] == true)
+    };
+    offers.map(of).collect()
+}
+
+#[gpui::test]
+fn jump_opens_a_recent_file_before_anybody_has_opened_drive(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let mac = cfg!(target_os = "macos");
+    stage.press(if mac { "cmd-k" } else { "ctrl-k" }, cx);
+    type_in(stage.window, "lake", cx);
+    stage.page(cx);
+    let page = json!({"files": [file(1)], "next": null});
+    stage.answer("files.list", &page, cx);
+    stage.wait("the file in Jump", cx, |this, cx| {
+        offers(this, cx).iter().any(|(name, _)| name == "lake.txt")
+    });
+    stage.press("enter", cx);
+    stage.wait("the open file", cx, |this, _| {
+        this.is_asked("files.open", &Value::Null)
+    });
+}
+
+#[gpui::test]
+fn files_are_found_with_the_window_s_own_search(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let mac = cfg!(target_os = "macos");
+    let find = if mac { "cmd-shift-f" } else { "ctrl-shift-f" };
+    stage.press(find, cx);
+    type_in(stage.window, "lake shore", cx);
+    let chosen = |stage: &Stage, cx: &mut TestAppContext| {
+        let mut offers = offers(stage, cx).into_iter();
+        offers.any(|(name, chosen)| chosen && name.starts_with("Search files"))
+    };
+    for _ in 0..10 {
+        if chosen(&stage, cx) {
+            break;
+        }
+        stage.press("down", cx);
+    }
+    assert!(chosen(&stage, cx), "{:?}", offers(&stage, cx));
+    stage.press("enter", cx);
+    let mut found = file(1);
+    found["name"] = json!("lake shore.txt");
+    let page = json!({"files": [found], "next": null});
+    stage.answer("files.search", &page, cx);
+    says(&mut stage, "1 found", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("lake shore.txt"), "{page}");
+    // What was looked for stands in the field, and can be typed over.
+    assert_eq!(stage.focused(cx), "Search files by name");
+    tab_until(&stage, "lake shore.txt", cx);
+    stage.press(if mac { "cmd-f" } else { "ctrl-f" }, cx);
+    assert_eq!(stage.focused(cx), "Search files by name");
+    type_in(stage.window, "boat", cx);
+    stage.press("enter", cx);
+    let nothing = json!({"files": [], "next": null});
+    stage.answer("files.search", &nothing, cx);
+    says(&mut stage, "Files with “boat”", cx);
+}
+
+#[gpui::test]
+fn what_this_computer_cannot_keep_can_still_be_copied(cx: &mut TestAppContext) {
+    let mut stage = open_document(cx);
+    // Nothing can be written down from here on.
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let ends = |store: &mut aulora_storage::Store| drop(store.deny());
+    cx.update(|cx| access.store(ends, cx)).detach();
+    press_on(&stage, "Change: Tiles", cx);
+    type_in(stage.window, " and slate", cx);
+    stage.press("enter", cx);
+    says(&mut stage, "This isn’t saved yet:", cx);
+    assert!(
+        stage
+            .page(cx)
+            .contains("This computer can’t keep your changes")
+    );
+    press_on(&stage, "Copy what I typed", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert!(copied.is_some_and(|text| text.contains("slate")));
+    std::thread::sleep(Duration::from_millis(1_600));
+    cx.executor().advance_clock(Duration::from_millis(1_600));
+    cx.run_until_parked();
+    assert!(!stage.is_asked("google/edit", &Value::Null));
 }
 
 /// The server says how this version of the picture is, and sends its bytes.

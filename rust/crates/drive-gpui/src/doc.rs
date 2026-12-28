@@ -30,7 +30,7 @@ use jiff::tz::TimeZone;
 use crate::{
     browser::places,
     model::{Files, Heard},
-    open::{RESCUED, UNKEPT, state_words},
+    open::{RESCUED, UNKEPT, held_back, state_words},
     paper::{Held, Paper, Part, Shows, Works},
     route_to,
     section::{age, moment},
@@ -762,7 +762,15 @@ impl Render for DocView {
             let status = kit::status(colors, self.id("gone"), why.clone(), true);
             return page.children(said).child(div().p_6().child(status));
         }
-        let stop = doc.stop().and_then(|stop| self.stopped(stop, doc, cx));
+        let unkept = files.drive(cx).is_some_and(Drive::is_unkept);
+        let stop = match doc.stop() {
+            Some(stop) => self.stopped(stop, doc, cx),
+            None => doc.unsaved().filter(|_| unkept).map(|edits| {
+                held_back(self, &edits, cx, |this| {
+                    this.said = Some(("Copied.".into(), false));
+                })
+            }),
+        };
         page.child(self.head(doc, account, cx))
             .children(said)
             .children(stop)
