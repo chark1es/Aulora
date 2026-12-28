@@ -6,7 +6,11 @@ use aulora_api::{
     Id,
     chat::{Message, System},
 };
-use aulora_client_chat::{Rights, Unsent, text::Unsendable, typing};
+use aulora_client_chat::{
+    Rights, Unsent,
+    text::{Unsendable, check},
+    typing,
+};
 use aulora_conversation::{
     About, Change, Conversation, Line, Now as Clock, Out, Place, Say, Slot, Talks, nameable,
 };
@@ -129,6 +133,8 @@ pub struct Field {
     pub refusal: Option<String>,
     /// What is wrong with the text.
     pub problem: Option<String>,
+    /// Whether the button beside the field does anything now. Show it as disabled otherwise.
+    pub can_send: bool,
     /// Where the caret goes with `fill`, in UTF-16 units. Otherwise it goes to the end.
     pub caret: Option<usize>,
     /// Names for what someone is typing. [`Client::complete`] takes one.
@@ -673,6 +679,21 @@ impl Client {
         let added = self.rooms.talks(room.account)?;
         let added = added.added(&room.channel, &slot);
         let may_attach = self.rights(room, now, |rights| rights.attach().is_ok());
+        // With files, a message needs no words.
+        let has_files = match &slot {
+            Slot::Edit(message) => {
+                let lines = [line(talk, room), Some(talk.messages())];
+                lines.into_iter().flatten().any(|line| {
+                    let row = line.position(message).and_then(|at| line.row(at));
+                    row.is_some_and(|row| !row.message.attachments.is_empty())
+                })
+            }
+            _ => !added.is_empty(),
+        };
+        let can_send = match check(text) {
+            Err(Unsendable::Empty) => has_files,
+            checked => checked.is_ok(),
+        };
         Some(Field {
             files: files::going(&self.fetching, room.account, &added),
             may_attach: !is_edit && refusal.is_none() && may_attach == Some(true),
@@ -681,6 +702,7 @@ impl Client {
             is_edit,
             refusal,
             problem: self.problems.get(room).cloned(),
+            can_send,
             caret: self.carets.get(room).copied().filter(|_| !is_there),
             offers: self.offers(room, now),
         })
@@ -703,7 +725,7 @@ impl Client {
         let slot = self.slot(room);
         self.written
             .insert(room.clone(), (slot.clone(), text.clone()));
-        let long = aulora_client_chat::text::check(&text).err();
+        let long = check(&text).err();
         match long.and_then(problem) {
             Some(problem) => self.problems.insert(room.clone(), problem),
             None => self.problems.remove(room),

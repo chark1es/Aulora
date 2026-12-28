@@ -50,7 +50,7 @@ what only UIKit shows.
 | **4. Reading** | Messages, older ones on the way up, threads, typing, where the unread begin. Cached content at once and offline | 3, `aulora-conversation` |
 | **5. Writing** | Send, answer, edit, delete, react, mention. Drafts and unsent messages survive everything | 4 |
 | **6. Finding** | Search over people, conversations and messages, links to a message | 4 |
-| **7. Files** | Camera, photos, documents and the clipboard, previews, saving and sharing | 5 |
+| **7. Files** | Camera, photos, videos, documents and the clipboard, previews, PDFs, saving and sharing | 5 |
 | **8. Notices** | Push, badges over all workspaces, do not disturb, and the way from a notice to its message | 3, the relay, the owner's key |
 | **9. Voice** | Joining a call, mute, speaker, headset and Bluetooth, interruptions, taking over a seat. Only while the app is in front | 3, `crates/media` |
 | **10. Board, Notes, GitHub, Calendar** | Each as a section of its own | 3, one after the other |

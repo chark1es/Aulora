@@ -2,7 +2,7 @@
 
 The app for 2.0, by the plan in [ios-client.md](../../../docs/rust-redesign/ios-client.md). It adds a workspace
 by its address, signs in, and shows workspaces, channels, conversations, threads and signed-in devices. It
-searches messages, and names what others made that is in it.
+searches messages, sends and shows files, and names what others made that is in it.
 
 [`aulora-screens`](../../crates/screens/README.md) decides what is shown and what a tap means, for Android too.
 What is here draws that and carries it out, on the foundation of
@@ -15,6 +15,8 @@ What is here draws that and carries it out, on the foundation of
 | [`screen.rs`](src/screen.rs) | When a screen is still the same one, and the buttons in the bar |
 | [`form.rs`](src/form.rs), [`list.rs`](src/list.rs) | The two kinds of screen |
 | [`talk.rs`](src/talk.rs), [`message.rs`](src/message.rs) | A conversation or a thread: its list, the field, and one message |
+| [`going.rs`](src/going.rs), [`tile.rs`](src/tile.rs), [`look.rs`](src/look.rs) | Files above the field, a file in a message, and one picture on a screen of its own |
+| [`pick.rs`](src/pick.rs), [`files.rs`](src/files.rs), [`image.rs`](src/image.rs) | The system's sheets for photos and documents, what becomes of a picked file, and reading and making pictures |
 | [`visit.rs`](src/visit.rs) | The system's sheet for signing in with a provider |
 | [`network.rs`](src/network.rs) | Hears at once when the network comes, goes or changes, whether it costs something, and about Low Power Mode |
 | [`vault.rs`](src/vault.rs) | The sign-ins, and why nobody is signed in who installs the app again |
@@ -34,6 +36,24 @@ screens again.
 
 The checks in [`device`](device/lib.rs) look at an app from outside, in Apple's test runner.
 [`prove.sh`](device/prove.sh) runs them on simulators, with the iOS versions that it is given.
+
+## Files in messages
+
+- **Choosing.** Photos and documents come from the system's own sheets, which run outside of the app. It needs no
+  permission, and sees only what someone picks. A photo that is only in iCloud shows how far it is.
+- **Photos become JPEG**, because not every browser can show HEIC. That also drops the place where a photo was taken,
+  and everything else that the camera wrote into it. PNG, GIF and WebP go as they are, and so does every document. Pick
+  a photo through Files to send the original.
+- **Copies** lie beside the accounts' stores in folders that backups leave out. `Helper` of `aulora-screens` says when
+  they go.
+- **Pictures can come from anyone.** ImageIO reads the head first, and nothing with more than 100 million pixels is
+  drawn. A picture is only ever drawn in the size that is needed, away from the main thread.
+- **Leaving the app.** What is on its way goes on for as long as iOS allows. Then the client writes everything down,
+  and goes on when someone comes back.
+- **Saving** opens the system's sheet, which offers Photos, Files and other apps.
+
+Not there yet: videos from the photo library, the camera, the clipboard, PDFs in the app, and a stand-in for a picture
+that is still loading.
 
 # The demo
 

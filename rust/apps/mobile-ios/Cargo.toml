@@ -55,7 +55,29 @@ features = [
     "CFError",
     "CFNumber",
     "CFString",
+    "CFURL",
 ]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-core-graphics]
+version = "0.3.2"
+default-features = false
+features = ["std", "CGImage"]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-image-io]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "CGImageDestination",
+    "CGImageProperties",
+    "CGImageSource",
+    "objc2-core-graphics",
+]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-uniform-type-identifiers]
+version = "0.3.2"
+default-features = false
+features = ["std", "UTCoreTypes", "UTType"]
 
 [target.'cfg(target_os = "ios")'.dependencies.objc2-security]
 version = "0.3.2"
@@ -77,11 +99,13 @@ features = [
     "NSFormatter",
     "NSGeometry",
     "NSIndexPath",
+    "NSItemProvider",
     "NSNotification",
     "NSObject",
     "NSOperation",
     "NSPathUtilities",
     "NSProcessInfo",
+    "NSProgress",
     "NSRange",
     "NSString",
     "NSURL",
@@ -96,6 +120,8 @@ features = [
     "std",
     "block2",
     "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-uniform-type-identifiers",
     "NSAttributedString",
     "NSIndexPath_UIKitAdditions",
     "NSLayoutAnchor",
@@ -105,6 +131,8 @@ features = [
     "UIAccessibilityConstants",
     "UIAccessibilityCustomAction",
     "UIAction",
+    "UIActivity",
+    "UIActivityViewController",
     "UIApplication",
     "UIBackgroundConfiguration",
     "UIBarAppearance",
@@ -119,10 +147,13 @@ features = [
     "UIContextMenuConfiguration",
     "UIControl",
     "UIDevice",
+    "UIDocumentPickerViewController",
     "UIFont",
     "UIFontDescriptor",
     "UIGeometry",
+    "UIGestureRecognizer",
     "UIImage",
+    "UIImageView",
     "UIInteraction",
     "UIInterface",
     "UIKeyboardLayoutGuide",
@@ -151,6 +182,7 @@ features = [
     "UITableViewCell",
     "UITableViewController",
     "UITableViewHeaderFooterView",
+    "UITapGestureRecognizer",
     "UITextField",
     "UITextInput",
     "UITextInputTraits",

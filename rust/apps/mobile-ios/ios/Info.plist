@@ -47,6 +47,9 @@
 			</array>
 		</dict>
 	</dict>
+	<!-- The sheet for saving a file offers the photo library, and iOS ends the app without this. -->
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Aulora adds a picture to your photos only when you choose to save it there.</string>
 	<!-- simulator.sh copies them beside the program. -->
 	<key>UIAppFonts</key>
 	<array>

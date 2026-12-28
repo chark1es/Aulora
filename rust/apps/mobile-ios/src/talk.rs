@@ -24,15 +24,17 @@ use objc2_foundation::{
 use objc2_ui_kit::{
     NSDirectionalEdgeInsets, NSIndexPathUIKitAdditions, NSLayoutConstraint,
     NSObjectUIAccessibility, UIButton, UIButtonConfiguration, UIContentSizeCategoryAdjusting,
-    UIFontTextStyleBody, UIFontTextStyleFootnote, UILabel, UILayoutConstraintAxis, UIScrollView,
-    UIScrollViewDelegate, UIScrollViewKeyboardDismissMode, UIStackView, UIStackViewAlignment,
-    UITableView, UITableViewCell, UITableViewCellSeparatorStyle, UITableViewDataSource,
-    UITableViewDelegate, UITableViewRowAnimation, UITableViewScrollPosition, UITableViewStyle,
-    UITextView, UITextViewDelegate, UIView, UIViewController,
+    UIFontTextStyleBody, UIFontTextStyleFootnote, UIImage, UILabel, UILayoutConstraintAxis, UIMenu,
+    UIMenuElement, UIScrollView, UIScrollViewDelegate, UIScrollViewKeyboardDismissMode,
+    UIStackView, UIStackViewAlignment, UITableView, UITableViewCell, UITableViewCellSeparatorStyle,
+    UITableViewDataSource, UITableViewDelegate, UITableViewRowAnimation, UITableViewScrollPosition,
+    UITableViewStyle, UITextView, UITextViewDelegate, UIView, UIViewController,
 };
 
 use crate::app;
+use crate::going::List;
 use crate::message::Message;
+use crate::pick::Origin;
 use crate::screen::{self, Place};
 
 /// The least that a finger hits, and the field's height with one line, in points.
@@ -93,7 +95,11 @@ struct Parts {
     /// Names for what someone is typing, in one line that scrolls sideways.
     names: Retained<UIScrollView>,
     names_row: Retained<UIStackView>,
-    /// The field and its button.
+    /// What goes with the message.
+    files: List,
+    /// Adds files. It isn't there while nobody can.
+    add: Retained<UIButton>,
+    /// The field and its buttons.
     bar: Retained<UIStackView>,
     field: Retained<UITextView>,
     hint: Retained<UILabel>,
@@ -223,7 +229,7 @@ define_class!(
             if let Some(message) = cell.downcast_ref::<Message>() {
                 let place = self.key(path).and_then(|id| self.now_at(id));
                 let said = place.and_then(|at| app::said(&self.ivars().room, at));
-                message.show(said.as_ref());
+                message.show(&self.ivars().room, said.as_ref());
             }
             cell
         }
@@ -404,6 +410,10 @@ impl Talk {
             bottom: gap,
             trailing: edge,
         });
+        let add = self.adder();
+        add.setContentHuggingPriority_forAxis(1000., across);
+        add.setContentCompressionResistancePriority_forAxis(1000., across);
+        bar.addArrangedSubview(&add);
         bar.addArrangedSubview(&field);
         bar.addArrangedSubview(&send);
 
@@ -424,6 +434,8 @@ impl Talk {
             cue,
             names,
             names_row,
+            files: List::new(mtm),
+            add,
             bar,
             field,
             hint,
@@ -441,13 +453,14 @@ impl Talk {
         root.setBackgroundColor(Some(&color(|p| p.surface_1)));
         let column = UIStackView::new(mtm);
         column.setAxis(UILayoutConstraintAxis::Vertical);
-        let rows: [&UIView; 8] = [
+        let rows: [&UIView; 9] = [
             &parts.status.frame,
             &parts.table,
             &parts.typing.frame,
             &parts.refusal.frame,
             &parts.problem.frame,
             &parts.cue.frame,
+            &parts.files.frame,
             &parts.names,
             &parts.bar,
         ];
@@ -483,7 +496,47 @@ impl Talk {
         NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&limits), mtm);
     }
 
-    fn button(&self, title: &str, main: bool, run: impl Fn(&Self) + 'static) -> Retained<UIButton> {
+    /// A button that asks where the files come from.
+    fn adder(&self) -> Retained<UIButton> {
+        let mtm = self.mtm();
+        let choose = |from| {
+            weakly(self, move |talk: &Self| {
+                let has = talk.parts().map_or(0, |parts| parts.files.count());
+                app::choose(&talk.ivars().room, from, has);
+            })
+        };
+        let photos = action("Photos", Some("photo"), choose(Origin::Photos), mtm);
+        let documents = action("Files", Some("folder"), choose(Origin::Documents), mtm);
+        let all: [Retained<UIMenuElement>; 2] = [
+            Retained::into_super(photos),
+            Retained::into_super(documents),
+        ];
+        let menu = UIMenu::menuWithChildren(&NSArray::from_retained_slice(&all), mtm);
+        let look = UIButtonConfiguration::plainButtonConfiguration(mtm);
+        look.setBaseForegroundColor(Some(&color(|p| p.accent_text)));
+        look.setImage(UIImage::systemImageNamed(ns_string!("plus")).as_deref());
+        let button = UIButton::buttonWithConfiguration_primaryAction(&look, None);
+        button.setMenu(Some(&menu));
+        button.setShowsMenuAsPrimaryAction(true);
+        button.setAccessibilityLabel(Some(ns_string!("Add files")), mtm);
+        let limits = [
+            button
+                .heightAnchor()
+                .constraintGreaterThanOrEqualToConstant(TARGET),
+            button
+                .widthAnchor()
+                .constraintGreaterThanOrEqualToConstant(TARGET),
+        ];
+        NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&limits), mtm);
+        button
+    }
+
+    pub fn button(
+        &self,
+        title: &str,
+        main: bool,
+        run: impl Fn(&Self) + 'static,
+    ) -> Retained<UIButton> {
         let mtm = self.mtm();
         let look = if main {
             let look = UIButtonConfiguration::filledButtonConfiguration(mtm);
@@ -600,8 +653,11 @@ impl Talk {
             is_edit,
             refusal,
             problem,
+            can_send,
             caret,
             offers,
+            files,
+            may_attach,
         } = board.field;
         let is_new = parts.problem.say(problem.as_deref());
         say(problem.as_ref(), is_new);
@@ -614,9 +670,23 @@ impl Talk {
             look.setTitle(Some(&string(title)));
             parts.send.setConfiguration(Some(&look));
         }
+        if parts.send.isEnabled() != can_send {
+            // UIKit also shows it, and has VoiceOver say so.
+            parts.send.setEnabled(can_send);
+        }
         let is_new = parts.refusal.say(refusal.as_deref());
         say(refusal.as_ref(), is_new);
         parts.bar.setHidden(refusal.is_some());
+        parts.add.setHidden(!may_attach);
+        parts
+            .files
+            .show(self, ivars.room.account, files, self.mtm());
+        // Pictures can have come for rows that stay as they are.
+        for cell in parts.table.visibleCells().to_vec() {
+            if let Some(message) = cell.downcast_ref::<Message>() {
+                message.paint();
+            }
+        }
         self.offer(offers);
         if let Some(text) = fill {
             let words = NSString::from_str(&text);
@@ -763,7 +833,8 @@ impl Talk {
                     self.ivars().writes.set(true);
                     app::soon();
                 }
-                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) => {}
+                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) | Hint::Save { .. } | Hint::Rested => {
+                }
             }
         }
     }
