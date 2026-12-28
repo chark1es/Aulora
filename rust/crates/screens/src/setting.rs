@@ -20,7 +20,7 @@ use crate::{
     paper::{self, At, Paper, Typing},
     sections::{Outcome, Part},
     stores::Work,
-    view::{Action, Button},
+    view::{Action, Button, Typed},
 };
 
 /// How long after a change it is written down. Nobody waits for it.
@@ -213,7 +213,8 @@ impl Desk {
             }
         }
         if secured {
-            out.closes.extend(self.closes.take().map(|goes| (account, goes)));
+            out.closes
+                .extend(self.closes.take().map(|goes| (account, goes)));
         }
         let mut deleted = false;
         if self.deletes && !self.settings.is_doing(security, DeleteAccount::NAME) {
@@ -271,7 +272,8 @@ impl Desks {
         if deleted {
             let name = accounts.account(account).map(Account::name);
             let name = name.unwrap_or_default();
-            let words = format!("Your account in {name} is deleted, and nothing of it is left here.");
+            let words =
+                format!("Your account in {name} is deleted, and nothing of it is left here.");
             self.farewells.insert(account, words);
             // The session is over at the server. This takes everything off the phone too.
             out.dos.extend(accounts.sign_out(account, now));
@@ -329,13 +331,7 @@ impl Desks {
     }
 
     /// The store of an account has something to say.
-    pub fn back(
-        &mut self,
-        accounts: &mut Accounts,
-        account: u64,
-        back: Back,
-        now: Now,
-    ) -> Outcome {
+    pub fn back(&mut self, accounts: &mut Accounts, account: u64, back: Back, now: Now) -> Outcome {
         let Some(desk) = self.desks.get_mut(&account) else {
             return Outcome::default();
         };
@@ -388,14 +384,18 @@ impl Desks {
         let old = std::mem::replace(&mut desk.pages, wanted.clone());
         // The new ones first, so that an answer that both need stays.
         for page in wanted.difference(&old) {
-            out.join(self.call(accounts, account, now, |settings, accounts, now| {
-                settings.open(accounts, page, now)
-            }));
+            out.join(
+                self.call(accounts, account, now, |settings, accounts, now| {
+                    settings.open(accounts, page, now)
+                }),
+            );
         }
         for page in old.difference(&wanted) {
-            out.join(self.call(accounts, account, now, |settings, accounts, now| {
-                settings.close(accounts, page, now)
-            }));
+            out.join(
+                self.call(accounts, account, now, |settings, accounts, now| {
+                    settings.close(accounts, page, now)
+                }),
+            );
         }
         out
     }
@@ -672,6 +672,23 @@ impl Client {
         let desks = &mut self.sections.setting;
         let outcome = desks.call(&mut self.accounts, account, now, act);
         self.take(outcome)
+    }
+
+    /// Someone closed the page of a provider that the app had opened over itself, as an iPhone
+    /// does. If they were signing in, that goes one step back.
+    pub fn visit_closed(&mut self, now: Now) -> Vec<Do> {
+        if self.accounts.enter().is_some() {
+            return self.act(&Action::Back, &Typed::default(), now);
+        }
+        let mut out = vec![];
+        for account in self.sections.setting.accounts() {
+            out.extend(self.with_settings(account, now, |settings, accounts, now| {
+                settings.forget_visit(false);
+                settings.tick(accounts, now)
+            }));
+        }
+        self.settled(&mut out, now);
+        out
     }
 
     pub(crate) fn setting_act(&mut self, account: u64, act: &Act, now: Now) -> Vec<Do> {

@@ -42,6 +42,8 @@ impl Entry {
 
 #[derive(Default)]
 pub(crate) struct Log {
+    /// Which app this is, and on what.
+    pub app: String,
     entries: VecDeque<Entry>,
     last: i64,
     /// How many there was no room for.
@@ -203,7 +205,12 @@ impl Log {
                     self.add(why(error.code), about, None, now);
                 }
                 Server::Invalid => {
-                    self.add("The server couldn’t read a message", String::new(), None, now);
+                    self.add(
+                        "The server couldn’t read a message",
+                        String::new(),
+                        None,
+                        now,
+                    );
                 }
                 _ => {}
             },
@@ -233,16 +240,21 @@ impl Log {
                 self.add("A sign-in couldn’t be saved", String::new(), None, now);
             }
             Event::Recalled(Err(_)) => {
-                self.add("The saved sign-ins can’t be opened", String::new(), None, now);
+                self.add(
+                    "The saved sign-ins can’t be opened",
+                    String::new(),
+                    None,
+                    now,
+                );
             }
             Event::Saved { .. } | Event::Recalled(Ok(_)) | Event::Woke(_) => {}
         }
     }
 
-    /// All of it as a text to send to someone. `app` names the app and its version.
-    pub fn report(&self, app: &str, now: i64) -> String {
+    /// All of it as a text to send to someone.
+    pub fn report(&self, now: i64) -> String {
         let mut lines = vec![
-            format!("Aulora error log, {app}"),
+            format!("Error log of {}", self.app),
             format!("Copied {}", utc(now)),
             "What I did, and what happened: ".to_owned(),
             String::new(),
@@ -322,7 +334,10 @@ mod tests {
 
     #[test]
     fn a_failure_says_what_it_was_about_and_nothing_private() {
-        let mut log = Log::default();
+        let mut log = Log {
+            app: "Aulora 2.0.0 on Android".into(),
+            ..Log::default()
+        };
         log.sent(&[
             send(1, "/v2/query/people.profile"),
             send(2, "/v2/attachments/mira/original/0"),
@@ -344,7 +359,7 @@ mod tests {
             error,
         };
         log.heard(&Event::Received { socket: 1, frame }, NOW);
-        let report = log.report("Aulora 2.0.0 on Android", NOW.unix);
+        let report = log.report(NOW.unix);
         for there in [
             "Aulora 2.0.0 on Android",
             "2027-01-15 08:00:00 UTC Not allowed (people.profile, code 403)",
@@ -354,7 +369,15 @@ mod tests {
             assert!(report.contains(there), "{there} isn’t in {report}");
         }
         let lower = report.to_lowercase();
-        for secret in ["mira", "theo", "plans", "hello", "t0ken", "hunter2", "example.org"] {
+        for secret in [
+            "mira",
+            "theo",
+            "plans",
+            "hello",
+            "t0ken",
+            "hunter2",
+            "example.org",
+        ] {
             assert!(!lower.contains(secret), "{secret}");
         }
     }
@@ -368,10 +391,10 @@ mod tests {
         assert_eq!(log.len(), MOST);
         // The newest is what someone looks for.
         assert_eq!(log.entries().next().unwrap().id, MOST as i64 + 3);
-        assert!(log.report("", 0).contains("3 older entries are gone."));
+        assert!(log.report(0).contains("3 older entries are gone."));
         log.clear();
         assert_eq!(log.len(), 0);
-        assert!(!log.report("", 0).contains("gone"));
+        assert!(!log.report(0).contains("gone"));
     }
 
     #[test]

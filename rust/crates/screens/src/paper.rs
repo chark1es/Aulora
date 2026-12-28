@@ -19,7 +19,10 @@ use crate::{
 
 /// What is written on a screen. Every section has its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Paper {}
+pub enum Paper {
+    /// Fields of a page of settings.
+    Setting(aulora_settings::Page, Vec<aulora_settings::Field>),
+}
 
 /// One field of a screen: the account, what is written there, and which of its fields.
 pub type At<'a> = (u64, &'a Paper, usize);

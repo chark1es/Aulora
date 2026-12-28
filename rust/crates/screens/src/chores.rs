@@ -17,6 +17,7 @@ use std::{
 use aulora_account::Bytes;
 use aulora_api::attachments::Variant;
 use aulora_conversation::{Part, Read};
+use aulora_settings::Picture;
 
 use crate::{
     copies::{Copies, Kept},
@@ -31,6 +32,7 @@ const LARGEST_STREAM: u64 = 4 * 1024 * 1024 * 1024;
 const LARGEST: usize = 16 * 1024 * 1024;
 const TOO_LARGE: &str = "This picture is too large.";
 const NO_ROOM: &str = "This phone has no room for it.";
+const UNREADABLE: &str = "This picture can’t be read. Choose another one.";
 const CUT: &str = "It didn’t arrive in one piece. Try again.";
 
 /// What someone picked, for [`Helper::take`].
@@ -75,6 +77,11 @@ pub enum Done {
         account: u64,
         file: u64,
         copy: Result<Kept, Lost>,
+    },
+    /// Hand it to [`Client::portrait`](crate::Client::portrait).
+    Portrait {
+        account: u64,
+        picture: Result<Picture, String>,
     },
     /// Call [`Client::wrote`](crate::Client::wrote).
     Wrote { account: u64, load: u64 },
@@ -206,6 +213,23 @@ impl Helper {
         }
     }
 
+    /// Makes a picture for someone's profile, without the place where it was taken.
+    /// `redrawn` is the same picture as a smaller JPEG that the app has drawn itself. It takes
+    /// the place of one that is too large, that browsers don't know, or that can't be cleaned.
+    pub fn portrait(&self, account: u64, name: String, source: Source, redrawn: Option<Vec<u8>>) {
+        let desk = self.desk.clone();
+        let started = thread::Builder::new()
+            .name("portrait".into())
+            .spawn(move || {
+                let picture = portrait(name, source, redrawn);
+                desk.tell(Done::Portrait { account, picture });
+            });
+        if started.is_err() {
+            let picture = Err(UNREADABLE.to_owned());
+            self.desk.tell(Done::Portrait { account, picture });
+        }
+    }
+
     /// Something is being loaded under the number of [`Client::load`](crate::Client::load).
     /// Say so before the next chores, which can bring its first part.
     pub fn collect(&self, (account, load): (u64, u64), owner: String, goal: Goal) {
@@ -225,6 +249,29 @@ impl Helper {
     /// Deletes a file that was loaded.
     pub fn forget(&self, path: PathBuf) {
         self.order(Order::Forget(path));
+    }
+}
+
+fn portrait(name: String, source: Source, redrawn: Option<Vec<u8>>) -> Result<Picture, String> {
+    let read = |stream: &mut dyn Stream| {
+        let mut bytes = vec![];
+        // One more tells that it is too large.
+        let read = stream.take(Picture::LARGEST + 1).read_to_end(&mut bytes);
+        read.map(|_| bytes).map_err(|_| UNREADABLE.to_owned())
+    };
+    let bytes = match source {
+        Source::Stream(mut stream) => read(&mut stream),
+        Source::File(path) | Source::Picture(path, _) => {
+            let bytes = File::open(&path).map_err(|_| UNREADABLE.to_owned());
+            let bytes = bytes.and_then(|mut file| read(&mut file));
+            let _ = fs::remove_file(path);
+            bytes
+        }
+    };
+    let made = bytes.and_then(|bytes| Picture::new(&name, bytes).map_err(str::to_owned));
+    match (made, redrawn) {
+        (Err(_), Some(redrawn)) => Picture::new(name, redrawn).map_err(str::to_owned),
+        (made, _) => made,
     }
 }
 

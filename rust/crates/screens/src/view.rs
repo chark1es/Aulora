@@ -5,6 +5,7 @@ use aulora_api::{Id, attachments::Variant, people::Status};
 use aulora_api_client::Secret;
 
 use crate::{
+    account,
     asking::{Ask, Pick},
     calling::Act,
     chat::{Does, Room},
@@ -12,6 +13,7 @@ use crate::{
     pictures::Key,
     prose::Prose,
     reacting::in_words,
+    setting,
 };
 
 /// What a field is for. It decides the keyboard and what a password manager offers.
@@ -20,7 +22,12 @@ pub enum Kind {
     Address,
     Email,
     Password,
+    /// For an account that someone makes.
     NewPassword,
+    /// The one that someone has, beside the next one.
+    CurrentPassword,
+    /// The one that takes its place.
+    ChangedPassword,
     Name,
     Code,
     Invite,
@@ -34,6 +41,8 @@ impl Kind {
             Self::Address => "Server address",
             Self::Email => "Email",
             Self::Password | Self::NewPassword => "Password",
+            Self::CurrentPassword => "Current password",
+            Self::ChangedPassword => "New password",
             Self::Name => "Your name",
             Self::Code => "Code",
             Self::Invite => "Invite link or code",
@@ -44,6 +53,14 @@ impl Kind {
     /// Whether it stands above a list, which then shows what is found.
     pub fn is_search(self) -> bool {
         self == Self::Search
+    }
+
+    /// Whether nobody may read it over someone's shoulder.
+    pub fn is_secret(self) -> bool {
+        matches!(
+            self,
+            Self::Password | Self::NewPassword | Self::CurrentPassword | Self::ChangedPassword
+        )
     }
 
     /// Whether the app may put it back into its field after a rotation.
@@ -71,8 +88,6 @@ pub enum Action {
     SignOut(u64),
     /// The workspace takes this account without an invite.
     Join,
-    /// Asks first.
-    EndSession(u64, String),
     OpenChannel(u64, Id),
     OpenSearch(u64),
     /// Puts what another app shares into the field of this conversation.
@@ -91,6 +106,10 @@ pub enum Action {
     OpenLicences(u64),
     /// One of those, by its place in the list.
     OpenLicence(u64, usize),
+    /// Something of one's own account, or of this phone.
+    Own(u64, account::Act),
+    /// A button below the fields of a page of settings.
+    Setting(u64, setting::Act),
     /// What someone wrote for a conversation that is gone.
     CopyRescued,
     /// Asks before something happens, in the workspace of this account.
@@ -141,6 +160,7 @@ impl Button {
 pub enum Spot {
     Workspaces,
     Channels(u64),
+    Account(u64),
     Devices(u64),
     Licences(u64),
     Search(u64),
@@ -154,6 +174,7 @@ impl Spot {
         match self {
             Self::Workspaces | Self::Sharing => None,
             Self::Channels(number)
+            | Self::Account(number)
             | Self::Devices(number)
             | Self::Licences(number)
             | Self::Search(number) => Some(number),
