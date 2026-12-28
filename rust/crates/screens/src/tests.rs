@@ -183,8 +183,19 @@ fn rows(client: &mut Client) -> Vec<Row> {
     rows
 }
 
+/// Every account asks by itself for its meetings and its connections, whatever a test is about.
+fn is_aside(one: &Do) -> bool {
+    match one {
+        Do::Send { ask, .. } => ask.path == "/v2/query/connections.list",
+        Do::Frame { text, .. } => text.contains(r#""stream":"meetings""#),
+        _ => false,
+    }
+}
+
 fn frame(client: &mut Client, socket: u64, frame: Server) -> Vec<Do> {
-    client.handle(Event::Received { socket, frame }, NOW)
+    let mut out = client.handle(Event::Received { socket, frame }, NOW);
+    out.retain(|one| !is_aside(one));
+    out
 }
 
 fn snapshot(stream: &str, data: Value) -> Server {

@@ -444,7 +444,11 @@ impl Part for Desks {
 fn written(paper: &Paper) -> Option<&Text> {
     match paper {
         Paper::Board(text) => Some(text),
-        Paper::Note(_) | Paper::NoteName(_) | Paper::Setting(..) | Paper::People(_) => None,
+        Paper::Note(_)
+        | Paper::NoteName(_)
+        | Paper::Setting(..)
+        | Paper::People(_)
+        | Paper::Services(_) => None,
     }
 }
 

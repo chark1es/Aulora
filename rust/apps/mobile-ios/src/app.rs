@@ -285,6 +285,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     let notices = Notices::new(folder.join("notices"));
     without_backup(notices.folder());
     client.use_notices(notices.kept().as_deref(), shared::zone());
+    client.use_zone(shared::zone_name(), shared::offset);
     let file = File::new(folder.join("open"));
     if let Some(place) = file.read() {
         client.resume(place);
@@ -1568,6 +1569,7 @@ impl App {
             // All of these can be others since someone last looked.
             self.notices.comes();
             self.run(|client, now| {
+                client.use_zone(shared::zone_name(), shared::offset);
                 let mut todo = client.zone(shared::zone(), now);
                 todo.extend(self.notices.take_over(client, now));
                 todo

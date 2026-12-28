@@ -28,8 +28,10 @@ aulora-tokens = { path = "../../crates/tokens" }
 aulora-ui-android = { path = "../../crates/ui-android" }
 getrandom = "0.3"
 jni = "=0.22.5"
+libc = "0.2"
 # It brings no certificates of its own. Android decides whom to trust.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zeroize = "1"
 

@@ -383,6 +383,16 @@ such as `io.netty` and `io.grpc`, belong to Android's Gradle plugin and only bui
 The Android plugin would add a list of these libraries that only Google can read. That is switched off, and
 the checks refuse a package that has it.
 
+**Reminders of someone's own events** need no Google. The app gives them to Android as alarms, in
+[`reminders.rs`](src/reminders.rs), and all of them again at each start.
+
+- From Android 12 on they come in the ten minutes before their moment, because an exact alarm needs a permission that
+  new installs don't have.
+- While the phone sleeps deeply, they wait until it wakes up. One whose event has begun by then isn't shown.
+- After a restart of the phone, the same receiver sets them again as soon as someone has unlocked it. It needs neither
+  the rest of the app nor a network. They are in a file for that, sealed with a key from Android's key store.
+- After a "Force stop" there are none until someone opens Aulora. That is what Android means by it.
+
 **Phones without Google's services** run the app like any other. Only notices while it is closed need them. The
 checks with the real server switch those services off first.
 
@@ -404,6 +414,9 @@ CI also starts the app itself, on the same versions of Android, with the server 
 builds. [start.sh](device/server/start.sh) puts it on the stage of the web client's tests, with HTTPS and a
 certificate authority made for that run, and [people.mjs](device/server/people.mjs) fills it with a made-up
 workspace. [act.mjs](../mobile-ios/device/act.mjs) lets a check have somebody else do something while the app is open.
+The suite `faults` runs some of them once more, each without one step that it has to miss. Start the workflow by hand with
+`faults` for that, once for each new check and its entry in [`checks`](device/checks/mod.rs).
+
 The [checks](device/checks/server.rs) then do what a person does, also [on boards](device/checks/boards.rs):
 
 - An authority that the phone doesn't know, and a certificate for another address, are refused and explained.
