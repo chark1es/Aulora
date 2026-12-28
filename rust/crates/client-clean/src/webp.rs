@@ -66,6 +66,10 @@ async fn frame(source: &mut Source, outer: &Chunk) -> Result<Vec<Piece>, Why> {
         let inner = chunk(source, at, outer.body.end).await?;
         if IN_A_FRAME.contains(&&inner.name) {
             push(&mut inside, Piece::Keep(inner.start..inner.end));
+        } else if &inner.name == b"EXIF" {
+            source.tells.unsure();
+        } else {
+            source.listen(inner.body.clone()).await?;
         }
         at = inner.end;
     }
@@ -94,8 +98,17 @@ pub async fn pieces(source: &mut Source) -> Result<Vec<Piece>, Why> {
         at = next.end;
         if &next.name == b"EXIF" {
             let length = next.body.end - next.body.start;
-            if flags.is_some() && way.is_none() && length <= MOST_NOTES {
-                way = exif::turned(source.read(next.body.start, length).await?);
+            if length > MOST_NOTES {
+                source.tells.unsure();
+                continue;
+            }
+            let mut tells = source.tells;
+            let notes = source.read(next.body.start, length).await?;
+            tells.exif(notes);
+            let turned = exif::turned(notes);
+            source.tells = tells;
+            if flags.is_some() && way.is_none() {
+                way = turned;
                 if let Some(way) = way {
                     let notes = exif::fresh(way);
                     push(&mut inside, head(b"EXIF", notes.len() as u64)?);
@@ -105,6 +118,7 @@ pub async fn pieces(source: &mut Source) -> Result<Vec<Piece>, Why> {
             continue;
         }
         if !DRAWN.contains(&&next.name) {
+            source.listen(next.body).await?;
             continue;
         }
         drawn |= matches!(&next.name, b"VP8 " | b"VP8L" | b"ANMF");

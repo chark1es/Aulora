@@ -184,7 +184,8 @@ impl Render for Viewer {
         let count = self.files.len();
         let place = (count > 1).then(|| format!("{} of {count}", self.at + 1));
         let place = place.map(|words| kit::status(colors, self.id("place"), words, false));
-        let detail = about.map(|about| kit::muted(colors, size(about.size)).flex_none());
+        let detail =
+            about.map(|about| kit::note(colors, self.id("size"), size(about.size)).flex_none());
         let button = |id: &str, words: &'static str, enabled: bool| {
             kit::button(colors, self.id(id), words, Kind::Other, enabled)
         };
