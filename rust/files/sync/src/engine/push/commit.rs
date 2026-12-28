@@ -143,7 +143,15 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 size: push.queued_size,
             },
         };
-        move_pair(&mut db, &link, &pair, proven.version).await?;
+        match push.delivers {
+            None => move_pair(&mut db, &link, &pair, proven.version).await?,
+            // The pair stays until the copy is dealt with too.
+            Some(divergence) => {
+                let holder = format!("delivery:{divergence}");
+                aulora_files::hold_in(&mut db, &link.file, pair.revision, pending, &holder).await?;
+                store::set_delivered(&mut db, divergence, &pair, proven.version).await?;
+            }
+        }
         let (file, aulora) = (&link.drive_file, push.queued_revision);
         let by = Some(operation);
         store::set_imported(&mut db, &link.id, file, &proven.head, aulora, by).await?;
@@ -224,7 +232,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             ..claim.budget(Phase::After)
         };
         let current = match self.read_head(&link, budget, Source::HeadRead, None).await {
-            Ok((head, _)) => head.revision == link.pair.drive_revision,
+            Ok((head, _)) => head.revision == link.against().0.drive_revision,
             Err(Error::Drive(_)) => false,
             Err(error) => return Err(error),
         };

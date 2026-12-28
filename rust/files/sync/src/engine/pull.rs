@@ -13,12 +13,13 @@ use crate::{
     Drive, Error, Head,
     engine::call::point,
     rules::{
+        PUSH_DEADLINE_MS,
         budget::Phase,
         pull::{self, Action, Content, Order, Pair},
     },
-    store::{self, Link, LinkState, Source},
+    store::{self, JobKind, Link, LinkState, NewJob, Source},
 };
-use aulora_files::{Attach, Hold, Holder, Import, ObjectStore, Receipt, Step};
+use aulora_files::{Attach, Capture, Hold, Holder, Import, ObjectStore, Receipt, Step};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
@@ -43,6 +44,9 @@ struct Imported<'a> {
     generation: i64,
     remote: &'a Remote,
     at: i64,
+    /// Beside the head whatever the log's head is: the sides differ already, or
+    /// this is a copy, whose edits are never taken over by themselves.
+    beside: bool,
     /// True only for a planted bug.
     by_seq: bool,
 }
@@ -53,23 +57,21 @@ impl Imported<'_> {
         let drive = &self.remote.head.revision;
         let revision = receipt.revision;
         store::set_imported(db, &link.id, &link.drive_file, drive, revision, None).await?;
-        if receipt.is_sibling() {
-            // Both sides changed: the pair stays frozen (slice 4 delivers).
-            let why = "diverged: the Drive edit is kept beside the Aulora head";
-            store::halt(db, &link.id, LinkState::Stopped, why, self.at).await?;
-            let detail = serde_json::json!({
-                "aulora_base": link.pair.revision, "aulora_head": receipt.head,
-                "drive_branch": revision, "drive_revision": drive,
-            })
-            .to_string();
-            store::owe(db, &link.id, "delivery", drive, &detail, self.at).await?;
+        let side = Pair {
+            revision,
+            drive_revision: drive.clone(),
+            content: self.remote.content.clone(),
+        };
+        if self.beside || receipt.is_sibling() {
+            // Both sides changed: the pair stays as it is until a person decides.
+            let missing = Error::Invalid("an edit kept beside the head opens a branch");
+            let conflict = receipt.conflict.ok_or(missing)?;
+            store::diverge(db, link, conflict, &side, self.remote.head.version, self.at).await?;
+            if link.copy_of.is_none() {
+                queue_copy(db, &link.id, self.at).await?;
+            }
         } else {
-            let pair = Pair {
-                revision,
-                drive_revision: drive.clone(),
-                content: self.remote.content.clone(),
-            };
-            move_pair(db, link, &pair, self.remote.head.version).await?;
+            move_pair(db, link, &side, self.remote.head.version).await?;
         }
         if !self.by_seq {
             store::settle(db, &link.id, self.at).await?;
@@ -88,7 +90,9 @@ impl Attach for Imported<'_> {
             // change while the bytes come. The next attempt says what did.
             let refused = barred(db, &now).await.map_err(log_error)?;
             let halted = now.state == LinkState::Stopped;
-            if halted || refused.is_some() || now.pair.revision != self.link.pair.revision {
+            let side = |link: &Link| link.against().0.drive_revision.clone();
+            let moved = side(&now) != side(self.link);
+            if halted || refused.is_some() || moved {
                 return Err(aulora_files::Error::Moved);
             }
             Ok(())
@@ -107,6 +111,19 @@ pub(crate) fn log_error(error: Error) -> aulora_files::Error {
         Error::Stale => aulora_files::Error::Moved,
         _ => aulora_files::Error::Invalid("the link's rows could not be written"),
     }
+}
+
+/// Have a copy made, or an earlier one taken up again.
+pub(crate) async fn queue_copy(db: &mut PgConnection, link: &str, at: i64) -> Result<(), Error> {
+    let job = NewJob {
+        kind: JobKind::Copy,
+        link,
+        session: None,
+        not_before: at,
+        deadline: at + PUSH_DEADLINE_MS,
+        queued: None,
+    };
+    store::enqueue(db, job).await
 }
 
 /// Move the common pair and the hold that keeps its base's bytes. The caller
@@ -187,7 +204,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             Order::Contradiction => return Ok(Pulled::Again("one version with two heads")),
             Order::Current => {}
         }
-        let pair = &link.pair;
+        let (pair, _) = link.against();
         if first.revision == pair.drive_revision
             && first.md5 == pair.content.md5
             && first.size == pair.content.size
@@ -260,7 +277,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let known = store::known_revision(&mut db, &link.id, revision).await?;
         Ok(known.is_some_and(|k| {
             (k.imported.is_some() || k.attributed_to.is_some())
-                && revision != link.pair.drive_revision
+                && revision != link.against().0.drive_revision
         }))
     }
 
@@ -307,7 +324,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     /// The Aulora head's content, as classification compares it.
-    async fn local(&self, holder: &Holder, link: &Link) -> Result<(i64, Content), Error> {
+    pub(crate) async fn local(
+        &self,
+        holder: &Holder,
+        link: &Link,
+    ) -> Result<(i64, Content), Error> {
         let head = self.files.head_for(holder, &link.file).await?;
         if head.id == link.pair.revision {
             return Ok((head.id, link.pair.content.clone()));
@@ -324,6 +345,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     async fn apply(&self, claim: &Claim, remote: Remote) -> Result<Pulled, Error> {
         let link = &claim.link;
         let holder = Holder::new(&link.holder);
+        if link.divergence.is_some() || link.copy_of.is_some() {
+            return self.apply_beside(claim, &holder, &remote).await;
+        }
         let (local_head, local) = self.local(&holder, link).await?;
         let drive = &remote.head.revision;
         let action = pull::classify(&link.pair, local_head, &local, drive, &remote.content);
@@ -413,6 +437,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             generation: claim.generation,
             remote,
             at: self.now(),
+            beside: false,
             by_seq: self.by_seq(),
         };
         self.probe("import").await;
@@ -420,6 +445,104 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             .files
             .import(holder, command, &remote.bytes, &attach)
             .await;
+        self.imported(claim, done).await
+    }
+
+    /// Drive's side moved while the sides differ, or somebody edited a copy. The
+    /// edit goes on Drive's branch, and a person decides.
+    async fn apply_beside(
+        &self,
+        claim: &Claim,
+        holder: &Holder,
+        remote: &Remote,
+    ) -> Result<Pulled, Error> {
+        let link = &claim.link;
+        let (side, _) = link.against();
+        if link
+            .divergence
+            .as_ref()
+            .is_some_and(|d| d.delivered.is_some())
+        {
+            return Ok(Pulled::Again("a resolution is on its way to Drive"));
+        }
+        if remote.content == side.content {
+            return self.same_side(claim, remote).await;
+        }
+        let identity = format!("{}\0{}\0{}", link.id, link.drive_file, remote.head.revision);
+        let hash: String = Sha256::digest(identity)[..20]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let attach = Imported {
+            link,
+            generation: claim.generation,
+            remote,
+            at: self.now(),
+            beside: true,
+            by_seq: self.by_seq(),
+        };
+        self.probe("import").await;
+        let done = if link.copy_of.is_some() {
+            // Never on the way to the head, even if nobody has saved since.
+            let command = Capture {
+                file: link.file.clone(),
+                save: format!("capture:copy:{hash}"),
+                link: link.id.clone(),
+                drive_file: link.drive_file.clone(),
+                remote_revision: remote.head.revision.clone(),
+                branch: format!("copy:{}", link.id),
+                base: link.pair.revision,
+                after: link.divergence.as_ref().map(|d| d.side.revision),
+            };
+            let files = &self.files;
+            files.capture(holder, command, &remote.bytes, &attach).await
+        } else {
+            let command = Import {
+                file: link.file.clone(),
+                save: format!("sync:{hash}"),
+                link: link.id.clone(),
+                drive_file: link.drive_file.clone(),
+                remote_revision: remote.head.revision.clone(),
+                base: side.revision,
+            };
+            let files = &self.files;
+            files.import(holder, command, &remote.bytes, &attach).await
+        };
+        self.imported(claim, done).await
+    }
+
+    /// Drive wrote the bytes that its side had already.
+    async fn same_side(&self, claim: &Claim, remote: &Remote) -> Result<Pulled, Error> {
+        let Some(divergence) = &claim.link.divergence else {
+            let aulora = claim.link.pair.revision;
+            return Ok(match self.converge(claim, remote, aulora).await? {
+                true => Pulled::Finished,
+                false => Pulled::Again("the link changed during the pull"),
+            });
+        };
+        let (mut db, link) = self.fenced(claim).await?;
+        let (drive, version) = (&remote.head.revision, remote.head.version);
+        let same = link.divergence.as_ref().is_some_and(|d| {
+            d.delivered.is_none() && d.side.drive_revision == divergence.side.drive_revision
+        });
+        if !same || link.state == LinkState::Stopped {
+            db.rollback().await?;
+            return Ok(Pulled::Again("the link changed during the pull"));
+        }
+        let aulora = divergence.side.revision;
+        store::set_imported(&mut db, &link.id, &link.drive_file, drive, aulora, None).await?;
+        store::rename_side(&mut db, divergence.id, drive, version).await?;
+        store::settle(&mut db, &link.id, self.now()).await?;
+        self.commit(db, "move Drive's side").await?;
+        Ok(Pulled::Finished)
+    }
+
+    /// What came of a commit in the log.
+    async fn imported(
+        &self,
+        claim: &Claim,
+        done: Result<Receipt, aulora_files::Error>,
+    ) -> Result<Pulled, Error> {
         self.probe("imported").await;
         match done {
             Ok(_) => Ok(Pulled::Finished),

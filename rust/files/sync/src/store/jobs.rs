@@ -12,6 +12,14 @@ pub enum JobKind {
     Inspect,
     /// Fetch one pinned revision into the log.
     Capture,
+    /// Make the conflicted copy of a link whose sides differ.
+    Copy,
+    /// Give and take access to a conflicted copy, as the original has it.
+    Share,
+    /// Take an explicit resolution to Drive.
+    Deliver,
+    /// Put notices into inboxes.
+    Notify,
 }
 
 impl JobKind {
@@ -24,6 +32,10 @@ impl JobKind {
             Self::Retire => "retire",
             Self::Inspect => "inspect",
             Self::Capture => "capture",
+            Self::Copy => "copy",
+            Self::Share => "share",
+            Self::Deliver => "deliver",
+            Self::Notify => "notify",
         }
     }
 
@@ -35,6 +47,10 @@ impl JobKind {
             "full_bytes" => Self::FullBytes,
             "inspect" => Self::Inspect,
             "capture" => Self::Capture,
+            "copy" => Self::Copy,
+            "share" => Self::Share,
+            "deliver" => Self::Deliver,
+            "notify" => Self::Notify,
             _ => Self::Retire,
         }
     }

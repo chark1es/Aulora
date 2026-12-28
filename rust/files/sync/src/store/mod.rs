@@ -3,6 +3,7 @@
 
 mod account;
 mod captures;
+mod divergence;
 mod jobs;
 mod ledger;
 mod links;
@@ -14,6 +15,7 @@ mod sessions;
 
 pub(crate) use account::*;
 pub(crate) use captures::*;
+pub(crate) use divergence::*;
 pub use jobs::JobKind;
 pub(crate) use jobs::*;
 pub(crate) use ledger::*;

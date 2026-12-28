@@ -109,6 +109,21 @@ pub(crate) async fn lock_ledger(db: &mut PgConnection, link: &str) -> Result<(),
     Ok(())
 }
 
+/// Lock a link's row and its copy's, in the order of their IDs.
+pub(crate) async fn lock_links(
+    db: &mut PgConnection,
+    link: &str,
+    copy: Option<&str>,
+) -> Result<(), Error> {
+    let mut ids = vec![link];
+    ids.extend(copy);
+    ids.sort_unstable();
+    for id in ids {
+        lock_ledger(db, id).await?;
+    }
+    Ok(())
+}
+
 /// Note that this transaction adds observations. The log's own commits judge by a
 /// snapshot older than their lock on the link; changing the row makes one that
 /// missed this start again, so that it never judges by less than there is.

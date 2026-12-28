@@ -33,33 +33,36 @@ pub struct Pick {
 }
 
 /// A stable read of a Drive file before it is linked.
-struct Original {
-    name: String,
-    head: Head,
-    listing: Vec<RevisionMeta>,
-    bytes: Vec<u8>,
+pub(crate) struct Original {
+    pub name: String,
+    pub head: Head,
+    pub listing: Vec<RevisionMeta>,
+    pub bytes: Vec<u8>,
     /// Every other answer, those of abandoned attempts first.
     seen: Vec<Obs>,
 }
 
 /// The link's rows, written with the first revision.
-struct NewLink<'a> {
-    id: &'a str,
-    pick: &'a Pick,
-    drive_id: Option<&'a str>,
-    original: &'a Original,
-    content: Content,
-    at: i64,
+pub(crate) struct NewLink<'a> {
+    pub id: &'a str,
+    pub pick: &'a Pick,
+    pub drive_id: Option<&'a str>,
+    /// For a conflicted copy: the link of its original.
+    pub copy_of: Option<&'a str>,
+    pub owner: &'a str,
+    pub original: &'a Original,
+    pub content: Content,
+    pub at: i64,
 }
 
 impl NewLink<'_> {
-    async fn insert(&self, db: &mut PgConnection, revision: i64) -> Result<(), Error> {
+    pub(crate) async fn insert(&self, db: &mut PgConnection, revision: i64) -> Result<(), Error> {
         let audience = audience(db, &self.pick.file).await?;
         sqlx::query(
             "INSERT INTO drive_links(id,workspace,file_id,drive_file_id,grant_id,drive_id,
              audience,pair_revision,pair_drive_revision,pair_md5,pair_size,pair_sha,pulled_at,
-             pair_version) SELECT $1,f.workspace,f.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13
-             FROM files f WHERE f.id=$2",
+             pair_version,copy_of,owner) SELECT $1,f.workspace,f.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,
+             $12,$13,$14,$15 FROM files f WHERE f.id=$2",
         )
         .bind(self.id)
         .bind(&self.pick.file)
@@ -74,6 +77,8 @@ impl NewLink<'_> {
         .bind(&self.content.sha)
         .bind(self.at)
         .bind(self.original.head.version)
+        .bind(self.copy_of)
+        .bind(self.owner)
         .execute(&mut *db)
         .await?;
         self.observe(db, revision).await
@@ -156,19 +161,38 @@ fn format_of(name: &str) -> Result<Format, Error> {
 }
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
-    /// Register a grant by its opaque reference.
+    /// Register a grant by its opaque reference. Drive itself says whose it is, and
+    /// an account that another member has connected is theirs.
     pub async fn add_grant(&self, actor: &Actor, reference: &str) -> Result<String, Error> {
         actor.verify(&self.pool).await?;
+        let account = self.account_of(reference).await?;
         let id = self.id();
+        let mut db = self.begin().await?;
+        let mine = sqlx::query_scalar::<_, String>(
+            "INSERT INTO drive_accounts AS a VALUES ($1,$2,$3) ON CONFLICT (account)
+             DO UPDATE SET at=a.at RETURNING member",
+        )
+        .bind(&account.id)
+        .bind(&actor.member)
+        .bind(self.now())
+        .fetch_one(&mut *db)
+        .await?;
+        if mine != actor.member {
+            db.rollback().await?;
+            return Err(Error::Invalid("another member uses this Drive account"));
+        }
         let added = sqlx::query(
-            "INSERT INTO drive_grants(id,workspace,member,reference)
-             SELECT $1,workspace,name,$3 FROM members WHERE name=$2 AND revoked_at IS NULL",
+            "INSERT INTO drive_grants(id,workspace,member,reference,account,address)
+             SELECT $1,workspace,name,$3,$4,$5 FROM members WHERE name=$2 AND revoked_at IS NULL",
         )
         .bind(&id)
         .bind(&actor.member)
         .bind(reference)
-        .execute(&self.pool)
+        .bind(&account.id)
+        .bind(&account.address)
+        .execute(&mut *db)
         .await?;
+        self.commit(db, "add the grant").await?;
         if added.rows_affected() == 1 {
             Ok(id)
         } else {
@@ -253,6 +277,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             id: &id,
             pick,
             drive_id: drive_id.as_deref(),
+            copy_of: None,
+            owner: &actor.member,
             original: &original,
             content,
             at: self.now(),
@@ -274,7 +300,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
 
     /// Read the file to link: a log token first, then a head, its bytes and
     /// its history, then the same head again.
-    async fn original(
+    pub(crate) async fn original(
         &self,
         pick: &Pick,
         reference: &str,

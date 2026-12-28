@@ -39,6 +39,8 @@ pub(crate) struct Push {
     pub first_sent_seq: i64,
     pub last_sent_seq: i64,
     pub reply: Option<CompletedFile>,
+    /// The divergence whose resolution it carries.
+    pub delivers: Option<i64>,
 }
 
 pub(crate) struct NewPush<'a> {
@@ -53,14 +55,16 @@ pub(crate) struct NewPush<'a> {
     /// P on the Aulora side.
     pub base: i64,
     pub deadline: i64,
+    /// The divergence whose resolution it carries.
+    pub delivers: Option<i64>,
 }
 
 /// Journal the intent, before anything is sent.
 pub(crate) async fn insert_push(db: &mut PgConnection, push: NewPush<'_>) -> Result<(), Error> {
     sqlx::query(
         "INSERT INTO drive_pushes(operation,link_id,phase,queued_revision,queued_md5,queued_size,
-         base_drive_revision,base_md5,base_version,base_revision,deadline)
-         VALUES ($1,$2,'preparing',$3,$4,$5,$6,$7,$8,$9,$10)",
+         base_drive_revision,base_md5,base_version,base_revision,deadline,delivers)
+         VALUES ($1,$2,'preparing',$3,$4,$5,$6,$7,$8,$9,$10,$11)",
     )
     .bind(push.operation)
     .bind(push.link)
@@ -72,6 +76,7 @@ pub(crate) async fn insert_push(db: &mut PgConnection, push: NewPush<'_>) -> Res
     .bind(push.base_version)
     .bind(push.base)
     .bind(push.deadline)
+    .bind(push.delivers)
     .execute(db)
     .await?;
     Ok(())
@@ -99,6 +104,7 @@ pub(crate) async fn load_push(db: &mut PgConnection, operation: &str) -> Result<
             .unwrap_or(0),
         last_sent_seq: row.try_get::<Option<i64>, _>("last_sent_seq")?.unwrap_or(0),
         reply: reply.and_then(|r| serde_json::from_str(&r).ok()),
+        delivers: row.try_get("delivers")?,
     })
 }
 

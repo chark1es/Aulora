@@ -85,8 +85,10 @@ fn unheld_of(row: &PgRow) -> Result<Unheld, sqlx::Error> {
 async fn facts(db: &mut PgConnection, link: &str) -> Result<Facts, Error> {
     let unheld = sqlx::query(UNHELD).bind(link).fetch_all(&mut *db).await?;
     let base = sqlx::query_as::<_, (i64, Option<String>)>(
-        "SELECT l.pair_version, r.modified_time FROM drive_links l LEFT JOIN drive_revisions r
-         ON r.link_id=l.id AND r.revision_id=l.pair_drive_revision WHERE l.id=$1",
+        "SELECT coalesce(d.delivered_version, d.version, l.pair_version), r.modified_time
+         FROM drive_links l LEFT JOIN drive_divergences d ON d.link_id=l.id AND d.closed_at IS NULL
+         LEFT JOIN drive_revisions r ON r.link_id=l.id AND r.revision_id=
+           coalesce(d.delivered_drive, d.drive_revision, l.pair_drive_revision) WHERE l.id=$1",
     )
     .bind(link)
     .fetch_one(&mut *db)

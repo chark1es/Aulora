@@ -310,11 +310,7 @@ pub(crate) async fn withhold(
 }
 
 /// Something changed on a file: whoever may see its copy is looked at again.
-pub(crate) async fn look_at_copy(
-    db: &mut PgConnection,
-    link: &str,
-    now: i64,
-) -> Result<(), Error> {
+pub(crate) async fn look_at_copy(db: &mut PgConnection, link: &str, now: i64) -> Result<(), Error> {
     sqlx::query(
         "UPDATE drive_copies SET look_at=least(look_at,$2) WHERE link_id=$1 OR copy_link=$1",
     )

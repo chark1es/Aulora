@@ -50,6 +50,14 @@ pub struct Metadata {
     pub can_share: bool,
 }
 
+/// Whose a grant is: `about.get` of `user(permissionId,emailAddress)`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    /// Permanent, and the same as in a revision's `lastModifyingUser`.
+    pub id: String,
+    pub address: String,
+}
+
 /// Whom a permission is for, by address or domain.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Grantee {
@@ -233,6 +241,8 @@ pub type Reply<T> = Result<T, DriveError>;
 pub trait Drive: Send + Sync + 'static {
     /// Every chunk before the last must be a multiple of this many bytes.
     fn chunk_multiple(&self) -> u64;
+
+    fn about(&self, call: &Call) -> impl Future<Output = Reply<Account>> + Send;
 
     fn metadata(
         &self,

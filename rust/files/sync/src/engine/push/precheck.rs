@@ -84,8 +84,21 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if let Some(why) = barred(db, &now).await? {
             return Ok(Err(Stop::Halt(why)));
         }
-        if now.state != LinkState::Active {
-            return Ok(Err(Stop::Pause("the link was halted during the push")));
+        match push.delivers {
+            None if now.state == LinkState::Active => {}
+            Some(_) if store::only_diverged(db, link).await? => {
+                // What was reviewed, or nothing: a newer edit is a new decision.
+                let same = now.divergence.as_ref().is_some_and(|d| {
+                    Some(d.id) == push.delivers
+                        && d.delivered.is_none()
+                        && d.resolved_by.is_some()
+                        && d.side.drive_revision == push.base_revision
+                });
+                if !same {
+                    return Ok(Err(Stop::Changed));
+                }
+            }
+            _ => return Ok(Err(Stop::Pause("the link was halted during the push"))),
         }
         if self.now() >= push.deadline {
             return Ok(Err(Stop::Pause(PAST_DEADLINE)));
