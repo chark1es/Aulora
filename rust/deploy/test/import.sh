@@ -103,11 +103,11 @@ ctl import "$old" --verify
 step 'a rehearsal opens only on purpose'
 refuses 'AULORA_OPEN_REHEARSAL'
 echo AULORA_OPEN_REHEARSAL=1 >> "$site/.env"
-code=0
-ctl install --yes > "$work/output" 2> "$work/errors" || code=$?
-cat "$work/output" "$work/errors"
-# It runs, and its setup can't be complete without mail.
-[ "$code" = 3 ] || fail "expected exit code 3, got $code"
+# It sends nothing on purpose, so that is no failure, and it can never go live.
+ctl install --yes > "$work/output" 2> "$work/errors" || { cat "$work/output" "$work/errors"; fail 'a rehearsal counts as a failure'; }
+grep -q 'because it is a rehearsal of the move from 1.x' "$work/output"
+grep -q 'down --volumes$' "$work/output"
+if has 'go-live\|test-mail\|Sending a test mail' "$work/output"; then fail 'it gives advice that leads nowhere'; fi
 proxy_ready
 [ "$(status $api/health/ready)" = 200 ]
 [ "$(sql 'SELECT name FROM workspace')" = Ridgeline ]
@@ -148,6 +148,8 @@ sleep 5
 [ "$(sql "SELECT state || attempts FROM jobs WHERE id = 'due'")" = queued0 ] || fail 'a job ran'
 if aulora test-mail owner@example.com; then fail 'it sent a letter'; fi
 [ "$(mail_count)" = 0 ]
+if aulora go-live 2> "$work/errors"; then fail 'a rehearsal went live'; fi
+grep -q 'can never become the real server' "$work/errors"
 aulora doctor > "$work/doctor" || true
 has 'it is a rehearsal of the move from 1.x' < "$work/doctor"
 

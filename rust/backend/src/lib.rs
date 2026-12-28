@@ -286,6 +286,10 @@ impl State {
     pub fn held(&self) -> Option<&str> {
         self.0.held.as_deref()
     }
+    /// Such a server is held for good.
+    pub(crate) fn is_rehearsal(&self) -> bool {
+        self.held() == Some(import::REHEARSAL)
+    }
     pub(crate) fn providers(&self) -> &identity::Cache {
         &self.0.providers
     }
@@ -437,8 +441,9 @@ async fn build(
 ) -> anyhow::Result<(Router, State)> {
     let keys = keys::load(&pool, &settings).await?;
     let mut held = installation::held(&pool, &settings).await?;
-    if held.is_none() && import::is_rehearsal(&pool).await? {
-        held = Some("it is a rehearsal of the move from 1.x".into());
+    // Also a restored copy of one, because that can't go live either.
+    if import::is_rehearsal(&pool).await? {
+        held = Some(import::REHEARSAL.into());
     }
     // Keys are fetched with the real client, also by a server that is held.
     let for_keys = (!settings.without_keys).then(|| settings.clone());

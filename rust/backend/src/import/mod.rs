@@ -121,6 +121,9 @@ async fn origin(pool: &PgPool) -> anyhow::Result<Option<Progress>> {
     }
 }
 
+/// Why a server on a rehearsal is held.
+pub(crate) const REHEARSAL: &str = "it is a rehearsal of the move from 1.x";
+
 /// Such a database has the real server's people and secrets, so whoever builds
 /// a server on it, also to verify it, must reach nobody.
 pub(crate) async fn is_rehearsal(pool: &PgPool) -> anyhow::Result<bool> {
