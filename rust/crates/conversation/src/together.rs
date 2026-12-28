@@ -544,7 +544,24 @@ fn the_search_finds_what_nobody_has_opened() {
     app.answer("chat.messages", &json!([old]));
     let search = app.talks.search();
     assert_eq!(search.messages, [old]);
-    assert!(search.is_done && !search.is_busy);
+    assert!(search.is_done && !search.is_busy && !search.has_more());
+
+    // Someone who isn't in the workspace any more keeps none of it.
+    let member = json!({"member": true, "directs": [], "more": false, "preferences": []});
+    app.hear(Server::Snapshot {
+        stream: "user:mira".into(),
+        head: 1,
+        data: member,
+    });
+    let error = Failure {
+        code: Code::Denied,
+        message: "No.".into(),
+        retry_after_ms: None,
+    };
+    let stream = "workspace".into();
+    app.hear(Server::Closed { stream, error });
+    let search = app.talks.search();
+    assert!(search.messages.is_empty() && !search.is_done);
 }
 
 #[test]

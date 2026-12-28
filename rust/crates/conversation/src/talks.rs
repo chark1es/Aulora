@@ -276,6 +276,9 @@ impl Talks {
             if stream == WORKSPACE {
                 step.jobs
                     .push(Job(Work::Leave(format!("user:{}", self.me))));
+                // An answer that is on its way is for nobody any more either.
+                self.search.find("", vec![]);
+                step.says.push(Say::Found);
             } else if channel.as_ref().is_none_or(|id| self.get(id).is_none()) {
                 step.jobs.push(Job(Work::Purge(stream.clone())));
             }

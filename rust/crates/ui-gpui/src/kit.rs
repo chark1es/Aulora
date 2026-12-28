@@ -164,6 +164,23 @@ pub fn choice(
         .child(tiny(about).text_color(c(colors.text_muted)))
 }
 
+/// Something to open that takes more than one line. `spoken` is all that is in it.
+pub fn entry(
+    colors: Colors,
+    id: impl Into<SharedString>,
+    spoken: impl Into<SharedString>,
+) -> Stateful<Div> {
+    control(colors, id, spoken)
+        .w_full()
+        .flex_col()
+        .items_start()
+        .justify_start()
+        .gap_1()
+        .px_2()
+        .py_2()
+        .hover(|x| x.bg(c(colors.surface_2)))
+}
+
 /// A heading that screen readers can jump to.
 pub fn title(id: impl Into<SharedString>, words: impl Into<SharedString>) -> Stateful<Div> {
     let (id, words) = (id.into(), words.into());

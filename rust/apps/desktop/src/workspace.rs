@@ -2,7 +2,7 @@
 //! in them, and the way in for someone who isn't a member yet. A tab shows the list beside
 //! one conversation.
 use crate::{
-    chat::ChatView,
+    chat::{ChatView, FindView},
     people::{People, trouble},
 };
 use aulora_account::{Account, Entry, Group, GroupKind, Standing};
@@ -20,6 +20,7 @@ use gpui::{
 use std::{collections::HashSet, rc::Rc};
 
 const GONE: &str = "This conversation isn’t here. It may be gone, or you may not see it any more.";
+const SEARCH: &str = "Search messages";
 const EMPTY: &str = "There is nothing here yet that you can see.";
 
 pub struct WorkspaceFeature(pub Entity<People>);
@@ -36,13 +37,40 @@ impl Feature for WorkspaceFeature {
         match route.kind() {
             None => Some("Chat".into()),
             Some("channel") => Some("Conversation".into()),
+            Some("search") => Some(SEARCH.into()),
             Some(_) => None,
         }
     }
+    fn destinations(&self, server: &str, cx: &App) -> Vec<(SharedString, Route)> {
+        let account = self.0.read(cx).account(server);
+        let groups = account.map(|account| account.lists.groups());
+        let entries = groups
+            .into_iter()
+            .flatten()
+            .flat_map(|group| group.channels);
+        let entries = entries.filter_map(|one| Some((one.title.into(), route_to(&one.id)?)));
+        let search = self.results().map(|route| (SEARCH.into(), route));
+        search.into_iter().chain(entries).collect()
+    }
+    fn results(&self) -> Option<Route> {
+        Route::object("chat", "search", "messages").ok()
+    }
+    fn search(&self, server: &str, phrase: &str, cx: &mut App) {
+        self.0.update(cx, |people, cx| {
+            if let Some(number) = people.account(server).map(|account| account.number) {
+                people.look_for(number, phrase, cx);
+            }
+        });
+    }
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
-        let channel = route.id().and_then(Id::new);
+        let object = |kind: &str| route.id().filter(|_| route.kind() == Some(kind));
+        let channel = object("channel").and_then(Id::new);
         let people = self.0.clone();
-        let view = cx.new(|cx| WorkspaceView::new(people, host, channel, cx));
+        let find = object("search").map(|_| {
+            let (people, host) = (people.clone(), host.clone());
+            cx.new(|cx| FindView::new(people, host, cx))
+        });
+        let view = cx.new(|cx| WorkspaceView::new(people, host, channel, find, cx));
         Rc::new(WorkspaceScreen(view))
     }
 }
@@ -60,7 +88,14 @@ impl Screen for WorkspaceScreen {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         let view = self.0.read(cx);
         let chat = view.chat.as_ref().map(|chat| chat.focus_handle(cx));
-        chat.unwrap_or_else(|| view.focus.clone())
+        let find = || view.find.as_ref().map(|find| find.focus_handle(cx));
+        chat.or_else(find).unwrap_or_else(|| view.focus.clone())
+    }
+    /// The place in a conversation is one of its messages.
+    fn show(&self, anchor: &str, cx: &mut App) {
+        if let Some(message) = Id::new(anchor) {
+            self.0.update(cx, |view, cx| view.go_to(message, cx));
+        }
     }
     fn revision(&self, _: &App) -> u64 {
         0
@@ -74,6 +109,10 @@ struct WorkspaceView {
     channel: Option<Id>,
     /// Its messages, as long as this person may see it.
     chat: Option<Entity<ChatView>>,
+    /// The message to show there, once it is open.
+    wanted: Option<Id>,
+    /// The page for searching, instead of a conversation.
+    find: Option<Entity<FindView>>,
     /// The title that the tab has.
     named: SharedString,
     focus: FocusHandle,
@@ -82,6 +121,18 @@ struct WorkspaceView {
     /// Groups that someone closed, by their key.
     closed: HashSet<String>,
     _follows: [Subscription; 2],
+}
+
+/// Where a click opens something.
+pub fn place_of(event: &ClickEvent, cx: &App) -> Place {
+    let modifiers = event.modifiers();
+    if modifiers.secondary(cx) {
+        Place::NewTab
+    } else if modifiers.shift {
+        Place::OtherPane
+    } else {
+        Place::Here
+    }
 }
 
 /// How a row is read out, with what waits there.
@@ -159,6 +210,7 @@ impl WorkspaceView {
         people: Entity<People>,
         host: Host,
         channel: Option<Id>,
+        find: Option<Entity<FindView>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let filter = Field::line(
@@ -185,6 +237,8 @@ impl WorkspaceView {
             host,
             channel,
             chat: None,
+            wanted: None,
+            find,
             named: SharedString::default(),
             focus: cx.focus_handle().tab_stop(true),
             filter,
@@ -227,6 +281,19 @@ impl WorkspaceView {
             let (people, host) = (self.people.clone(), self.host.clone());
             cx.new(|cx| ChatView::new(people, host, number, channel, cx))
         });
+        if self.chat.is_some()
+            && let Some(message) = self.wanted.take()
+        {
+            self.go_to(message, cx);
+        }
+    }
+
+    /// For a link to a message, or a result of the search.
+    fn go_to(&mut self, message: Id, cx: &mut Context<Self>) {
+        match &self.chat {
+            Some(chat) => chat.update(cx, |chat, cx| chat.go_to(message, cx)),
+            None => self.wanted = Some(message),
+        }
     }
 
     /// The tab has the name of what it shows, also after that changed.
@@ -235,6 +302,7 @@ impl WorkspaceView {
             (Some(_), Some(entry)) => entry.title.into(),
             // Its name is no longer this person's to see.
             (Some(_), None) => "Conversation".into(),
+            (None, _) if self.find.is_some() => SEARCH.into(),
             (None, _) => "Chat".into(),
         };
         if title != self.named {
@@ -246,14 +314,7 @@ impl WorkspaceView {
     }
 
     fn go(&self, channel: &Id, event: &ClickEvent, w: &mut Window, cx: &mut App) {
-        let modifiers = event.modifiers();
-        let place = if modifiers.secondary(cx) {
-            Place::NewTab
-        } else if modifiers.shift {
-            Place::OtherPane
-        } else {
-            Place::Here
-        };
+        let place = place_of(event, cx);
         if let Some(route) = route_to(channel) {
             self.host.open(&route, place, w, cx);
         }
@@ -388,6 +449,9 @@ impl WorkspaceView {
     fn conversation(&self, account: &Account, cx: &Context<Self>) -> AnyElement {
         if let Some(chat) = &self.chat {
             return chat.clone().into_any_element();
+        }
+        if let Some(find) = &self.find {
+            return find.clone().into_any_element();
         }
         let colors = self.host.colors(cx);
         let id = |name: &str| self.host.control_id(&format!("workspace.{name}"));

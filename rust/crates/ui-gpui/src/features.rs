@@ -32,10 +32,20 @@ pub trait Feature: 'static {
         Restore::Reopen
     }
 
-    /// More destinations for Jump. The feature's home is always there.
-    fn destinations(&self, _cx: &App) -> Vec<(SharedString, Route)> {
+    /// More destinations for Jump on the server with this ID. The feature's home is always
+    /// there.
+    fn destinations(&self, _server: &str, _cx: &App) -> Vec<(SharedString, Route)> {
         Vec::new()
     }
+
+    /// The page with what [`Self::search`] finds. Its title says what is searched. `None` if
+    /// there is nothing to look through.
+    fn results(&self) -> Option<Route> {
+        None
+    }
+
+    /// Someone looks for a phrase with the window's own field. [`Self::results`] opens next.
+    fn search(&self, _server: &str, _phrase: &str, _cx: &mut App) {}
 
     /// Opens a view of its own for one tab. Two tabs on one route call this
     /// twice and should share a model. The shell is being updated, so use
@@ -194,6 +204,15 @@ impl Host {
 
     /// Follows a link inside the app. A route no feature takes does nothing.
     pub fn open(&self, route: &Route, place: Place, w: &mut Window, cx: &mut App) {
+        self.go(route, None, place, w, cx);
+    }
+
+    /// The same, and then shows a place in it, as a link does. See [`Screen::show`].
+    pub fn open_at(&self, route: &Route, at: &str, place: Place, w: &mut Window, cx: &mut App) {
+        self.go(route, Some(at.to_owned()), place, w, cx);
+    }
+
+    fn go(&self, route: &Route, at: Option<String>, place: Place, w: &mut Window, cx: &mut App) {
         let Some(route) = resolve(route) else { return };
         let (host, w) = (self.clone(), w.window_handle());
         cx.defer(move |cx| {
@@ -203,6 +222,9 @@ impl Host {
                     if shell.server == host.server && host.has_tab(shell) {
                         let (new, across) = (place == Place::NewTab, place == Place::OtherPane);
                         shell.visit(route, false, new, across, w, cx);
+                        if let Some(at) = at {
+                            shell.show_place(shell.workspace.current().active(), &at, cx);
+                        }
                     }
                 })
             });
@@ -408,15 +430,29 @@ pub(super) fn restart(tab: Tab) -> Restore {
         .unwrap_or_default()
 }
 
-/// The homes of registered features, and the destinations they add to Jump.
-pub(super) fn destinations(cx: &App) -> Vec<(SharedString, Tab)> {
+/// The pages with what the features find.
+pub(super) fn results() -> Vec<Tab> {
+    let features = with(|registry| registry.features.clone());
+    let pages = features.iter().filter_map(|feature| feature.results());
+    pages.filter_map(|page| resolve(&page)).collect()
+}
+
+/// Lets the feature that has this page look for a phrase.
+pub(super) fn search(page: Tab, server: &str, phrase: &str, cx: &mut App) {
+    if let Some(feature) = typed(page).and_then(|route| feature_for(&route)) {
+        feature.search(server, phrase, cx);
+    }
+}
+
+/// The homes of registered features, and the destinations they add to Jump on this server.
+pub(super) fn destinations(server: &str, cx: &App) -> Vec<(SharedString, Tab)> {
     let features = with(|registry| registry.features.clone());
     let mut all = Vec::new();
     for feature in features {
         let manifest = feature.manifest();
         let home = Route::home(manifest.id).ok();
         let entries = home.map(|route| (manifest.name.into(), route));
-        for (label, route) in entries.into_iter().chain(feature.destinations(cx)) {
+        for (label, route) in entries.into_iter().chain(feature.destinations(server, cx)) {
             all.extend(resolve(&route).map(|tab| (label, tab)));
         }
     }

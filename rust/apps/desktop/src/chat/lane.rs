@@ -5,6 +5,7 @@ use super::naming::Naming;
 use crate::{
     body::{self, Shown},
     people::{Heard, People},
+    workspace::route_to,
 };
 use aulora_api::{Id, chat::Message};
 use aulora_client_chat::{Names, Unsent, rights::Rights, text::Unsendable, typing};
@@ -16,9 +17,9 @@ use aulora_ui_gpui::{
     rows::{ListState, RowKey, list},
 };
 use gpui::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    ListOffset, Modifiers, PromptButton, PromptLevel, SharedString, Stateful, Subscription, Window,
-    div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    KeyDownEvent, ListOffset, Modifiers, PromptButton, PromptLevel, SharedString, Stateful,
+    Subscription, Window, div, prelude::*, px,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use std::{
@@ -58,6 +59,8 @@ enum Action {
     React(&'static str),
     Quote,
     Thread,
+    /// Copies the link to it.
+    Link,
     Edit,
     Pin(bool),
     Delete,
@@ -123,6 +126,13 @@ fn row_key(key: &Key) -> RowKey {
         id: key.seq.unsigned_abs(),
         revision: key.revision as u32,
     }
+}
+
+/// The day and the time of day in this place.
+pub(super) fn local(at: i64, zone: &TimeZone) -> (Date, SharedString) {
+    let time = Timestamp::from_millisecond(at).unwrap_or_default();
+    let time = time.to_zoned(zone.clone());
+    (time.date(), time.strftime("%H:%M").to_string().into())
 }
 
 /// How a day is called over its first message.
@@ -625,6 +635,7 @@ impl Lane {
         // Whoever can't reply can still read the replies.
         let thread = message.replies.is_some() || plain && rights.reply(message).is_ok();
         add(in_channel && thread, Action::Thread, "Thread");
+        add(plain, Action::Link, "Copy link");
         add(rights.edit(message).is_ok(), Action::Edit, "Edit");
         let pinned = message.pinned_at.is_some();
         let words = if pinned { "Unpin" } else { "Pin" };
@@ -650,6 +661,16 @@ impl Lane {
                 w.focus(&self.composer.focus_handle(cx), cx);
             }
             Action::Thread => cx.emit(OpenThread(message)),
+            Action::Link => {
+                let route = route_to(&self.channel);
+                let link = route.and_then(|to| self.host.link(&to, Some(message.as_str()), cx));
+                if let Some(link) = link {
+                    cx.write_to_clipboard(ClipboardItem::new_string(link.to_string()));
+                    let host = self.host.clone();
+                    host.announce("Link copied", cx);
+                }
+                self.target = Some(message);
+            }
             Action::Edit => {
                 self.with(cx, |talk, now| talk.start_edit(&message, now));
                 self.follow_edits(cx);
@@ -942,9 +963,7 @@ impl Lane {
     }
 
     fn local(&self, at: i64) -> (Date, SharedString) {
-        let time = Timestamp::from_millisecond(at).unwrap_or_default();
-        let time = time.to_zoned(self.zone.clone());
-        (time.date(), time.strftime("%H:%M").to_string().into())
+        local(at, &self.zone)
     }
 
     fn row(&self, at: usize, w: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1089,6 +1108,7 @@ impl Lane {
                 Action::Choose => "React with an emoji".into(),
                 Action::Quote => "Quote in a reply".into(),
                 Action::Thread => "Open the thread".into(),
+                Action::Link => "Copy the link to this message".into(),
                 _ => format!("{words} message").into(),
             };
             kit::button(colors, id, words, Kind::Other, true)

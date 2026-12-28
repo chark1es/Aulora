@@ -7,11 +7,14 @@ use aulora_account::{
 };
 use aulora_api::{
     Id,
+    access::Permission,
     identity::{Device, GetMe, Me},
 };
 use aulora_api_client::News;
 use aulora_client_chat::{Names, text::Unsendable};
-use aulora_conversation::{Back, Conversation, Drawer, Now as Clock, Out, Say, Slot, Talks};
+use aulora_conversation::{
+    Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Slot, Talks,
+};
 use aulora_storage::{
     Account as Owner, CLEAR_FAILED, KeyError, SecretVault, SystemVault, VaultKeys,
 };
@@ -21,6 +24,7 @@ use aulora_ui_gpui::{
 };
 use gpui::{App, AppContext, Context, Entity, EventEmitter, SharedString, Task, WindowId};
 use std::{
+    cmp::Reverse,
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
@@ -66,6 +70,10 @@ impl SecretVault for KeyStore {
 const UNOPENED: &str = "What Aulora has kept of one of your servers on this computer can’t be \
     opened. It stays there, and until it can be opened again nothing new is kept.";
 
+/// How often the index of the search looks for what is new. The first time is late enough
+/// that the app has settled.
+const READ_AHEAD: Duration = Duration::from_secs(30);
+
 pub struct People {
     desk: Desk<VaultKeys<KeyStore>>,
     /// Who the accounts are, once their servers said so.
@@ -95,6 +103,10 @@ struct Talking {
     /// The same for threads, by channel and first message.
     threads: BTreeMap<(Id, Id), usize>,
     wake: Option<Task<()>>,
+    /// What someone looks for. Every tab with the results shows the same ones.
+    phrase: SharedString,
+    /// Fills the index of the search now and then.
+    _reads: Task<()>,
 }
 
 /// Something for the tabs that show a conversation of this account.
@@ -361,12 +373,23 @@ impl People {
                 continue;
             }
             let (talks, first) = Talks::new(number, me);
+            let reads = cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(READ_AHEAD).await;
+                    let there = this.update(cx, |this, cx| this.read_ahead(number, cx));
+                    if there.is_err() {
+                        return;
+                    }
+                }
+            });
             let talking = Talking {
                 talks,
                 drawer: Arc::default(),
                 views: BTreeMap::new(),
                 threads: BTreeMap::new(),
                 wake: None,
+                phrase: SharedString::default(),
+                _reads: reads,
             };
             self.talking.insert(number, talking);
             self.talk(number, cx, |_, _, _| first);
@@ -495,6 +518,60 @@ impl People {
     /// Gives up a message that the server refused.
     pub fn discard(&mut self, number: u64, failed: Id, cx: &mut Context<Self>) {
         self.talk(number, cx, |talks, _, now| talks.discard(failed, now));
+    }
+
+    /// What this person may read, with the last message of each, the busiest first.
+    fn readable(&self, number: u64) -> Vec<(Id, Option<i64>)> {
+        let Some(account) = self.accounts().account(number) else {
+            return vec![];
+        };
+        let needed = [Permission::ViewChannel, Permission::ReadHistory];
+        let channels = account.lists.channels();
+        let channels = channels.filter(|it| needed.iter().all(|one| it.permissions.has(*one)));
+        let last = |id: &Id| account.unread(id).and_then(|unread| unread.last_at);
+        let mut all: Vec<_> = channels
+            .map(|channel| (channel.id.clone(), last(&channel.id)))
+            .collect();
+        all.sort_by_key(|(_, last)| Reverse(*last));
+        all
+    }
+
+    /// Takes in what the search doesn't know yet, in the background. Nothing happens offline.
+    fn read_ahead(&mut self, number: u64, cx: &mut Context<Self>) {
+        let channels = self.readable(number);
+        self.talk(number, cx, |talks, accounts, now| {
+            talks.read_ahead(accounts, channels, now)
+        });
+    }
+
+    /// Looks for messages with all of these words, in everything that this person may read.
+    pub fn look_for(&mut self, number: u64, words: &str, cx: &mut Context<Self>) {
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
+        };
+        talking.phrase = words.trim().to_owned().into();
+        let channels = self.readable(number).into_iter();
+        let channels = channels.map(|(id, _)| id).collect();
+        self.talk(number, cx, |talks, _, now| {
+            talks.look_for(words, channels, now)
+        });
+        self.read_ahead(number, cx);
+    }
+
+    pub fn more_results(&mut self, number: u64, cx: &mut Context<Self>) {
+        self.talk(number, cx, |talks, _, now| talks.more_results(now));
+    }
+
+    /// What someone looks for in this account, and what came of it.
+    pub fn found(&self, number: u64) -> Option<(&SharedString, &Search)> {
+        let talking = self.talking.get(&number)?;
+        Some((&talking.phrase, talking.talks.search()))
+    }
+
+    /// How many conversations the search knows in full, and how many there are.
+    pub fn searched(&self, number: u64) -> (usize, usize) {
+        let talking = self.talking.get(&number);
+        talking.map_or((0, 0), |talking| talking.talks.searched())
     }
 
     /// Finds out what these people are called.

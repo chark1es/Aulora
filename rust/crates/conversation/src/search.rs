@@ -435,6 +435,11 @@ impl Search {
         Some(self.look(true))
     }
 
+    /// Whether [`Self::more`] finds something.
+    pub fn has_more(&self) -> bool {
+        self.end.is_some()
+    }
+
     /// The next page of the results, once someone is near their end.
     pub fn more(&mut self) -> Option<Find> {
         (self.end.is_some() && !self.is_busy).then(|| self.look(false))
