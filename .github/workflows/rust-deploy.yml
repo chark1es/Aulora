@@ -103,6 +103,8 @@ jobs:
           key: deploy-host-v1
       - run: cargo clippy -p aulora-operator --all-targets --locked -- -D warnings
       - run: cargo test -p aulora-operator --locked --no-fail-fast
+      # The tests don't leave the program itself behind.
+      - run: cargo build -p aulora-operator --locked
       - name: Start it through the entry script
         if: runner.os == 'macOS'
         run: |

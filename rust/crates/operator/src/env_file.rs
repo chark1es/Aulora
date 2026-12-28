@@ -250,6 +250,9 @@ mod tests {
         file.set("C", "4");
         assert_eq!(file.text(), "# Mine\nA=3\n\nOTHER='x y'\nB=2\nC=4\n");
         assert!(!format!("{file:?}").contains("x y"));
+        // From an editor on Windows. Compose would keep the return in the value.
+        let windows = EnvFile::parse("A=1\r\n# Mine\r\nB='x y'\r\n");
+        assert_eq!(windows.text(), "A=1\n# Mine\nB='x y'\n");
     }
 
     #[cfg(unix)]
