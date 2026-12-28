@@ -431,16 +431,28 @@ impl Phone {
 
     /// As a finger does.
     pub fn touch(&self, label: &str) -> Outcome {
-        let (x, y) = self.find(label)?.bounds.center();
-        self.shell(&format!("input tap {x} {y}"))?;
-        Ok(())
+        self.until(&format!("“{label}” that stands still"), 15, || {
+            let node = self.find(label)?;
+            Ok(self.tap(&node)?.then_some(()))
+        })
     }
 
-    /// The same in any app, for what does nothing for a screen reader.
-    pub fn tap(&self, node: &Node) -> Outcome {
-        let (x, y) = node.bounds.center();
-        self.shell(&format!("input tap {x} {y}"))?;
-        Ok(())
+    /// The same in any app, for what does nothing for a screen reader. Whatever slides in is
+    /// somewhere else by the time that a finger arrives, and beside a sheet the tap closes it. So
+    /// this waits a moment, and does nothing and says false if it moved or went meanwhile.
+    pub fn tap(&self, node: &Node) -> Outcome<bool> {
+        sleep(Duration::from_millis(500));
+        let is_still_there = self.nodes(None)?.iter().any(|now| {
+            now.package == node.package
+                && now.id == node.id
+                && now.label() == node.label()
+                && now.bounds == node.bounds
+        });
+        if is_still_there {
+            let (x, y) = node.bounds.center();
+            self.shell(&format!("input tap {x} {y}"))?;
+        }
+        Ok(is_still_there)
     }
 
     pub fn open_conversation(&self, title: &str) -> Outcome {
