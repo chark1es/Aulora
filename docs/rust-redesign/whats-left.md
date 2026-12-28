@@ -63,11 +63,9 @@ goes, and waits with the rest of `rust/files`.
 ### Picking it up again
 
 1. **Drive sync, slice 3b:** bring back Drive versions that an Aulora save
-   replaced. It was stopped partway and is **not ready to merge**. The code is on
-   the branch `chark1es/files-drive-captures`, so don't delete that branch. It
-   compiles, but some tests fail, and most of its own tests aren't written.
-   [Its handover note][slice-3b] has the state, the decisions and the next steps in
-   order.
+   replaced. Built and tested against the fake Drive in
+   [#164](https://github.com/chark1es/Aulora/pull/164). It continues the paused
+   branch, whose [handover note][slice-3b] records where it stood.
 2. **Drive sync, slice 4:** the conflicted copy, resolving conflicts, notices,
    access changes, disconnecting, and reviewing a stopped link.
 3. **Integration:** move `rust/files` into the server with routes, licences and
@@ -77,10 +75,8 @@ goes, and waits with the rest of `rust/files`.
    Office files opened in Microsoft Office. These need the accounts and the
    computer listed below.
 
-Until 3b exists, a link where two people save at the same moment stops pushing and
-says why. The replaced Drive version is recorded by name, but its contents aren't
-fetched, and Drive usually deletes old versions after 30 days. So **don't connect
-sync to anyone's real files before 3b is done.** Other known gaps are in
+**Don't connect sync to anyone's real files before slice 4 and a live test.** Known
+gaps are in
 [the backlog](../../rust/BACKLOG.md#drive-sync-m0d-slices-3a-and-3b) and in
 [the sync README](../../rust/files/sync/README.md).
 
@@ -113,7 +109,7 @@ This work can proceed without Drive or Microsoft:
 | Mac, Windows and Linux desktops, and a server on the same wired network | Checkpoint B. Follow [the session runner](../../rust/checkpoint_b/README.md) | Yes, the sooner the better |
 | Screen-reader and text-input checks on those computers | Evidence still owed from the first desktop tests (M0a) | Same day as Checkpoint B |
 | Answers to the [open product questions](feature-audit.md#open-questions-for-the-product-owner) | Each one before the feature it affects | As they come up |
-| A choice about Drive's 200 protected versions per file. Keeping replaced versions uses them up for good, and a busy file could run out | Drive sync, slice 3b | No, paused |
+| A choice about Drive's 200 protected versions per file. Keeping replaced versions uses them up for good: [6 a day on a busy test file](../../rust/files/sync/README.md#what-a-busy-file-costs-in-pins), so it runs out in 16 to 30 such days | Drive sync, slice 3b | Before real files are linked |
 | A Google test project with two test accounts | Live Drive sync and the picker | No, paused |
 | A Windows computer with Microsoft Office | Checking edited Office files | No, paused |
 
