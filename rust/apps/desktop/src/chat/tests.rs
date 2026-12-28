@@ -786,3 +786,60 @@ fn files_are_chosen_sent_shown_and_saved(cx: &mut TestAppContext) {
     assert!(stage.page(cx).contains("Saved"));
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+#[gpui::test]
+fn a_picture_opens_in_place_of_the_conversation_and_leads_back(cx: &mut TestAppContext) {
+    let mut png = vec![];
+    let picture = image::RgbaImage::from_pixel(3, 2, image::Rgba([9, 8, 7, 255]));
+    let to = &mut std::io::Cursor::new(&mut png);
+    picture.write_to(to, image::ImageFormat::Png).unwrap();
+    let mut stage = Stage::new(cx);
+    let both = Message {
+        attachments: vec![id("f1"), id("f2")],
+        ..message(1, "theo", "The lake")
+    };
+    stage.has(vec![both], 1, cx);
+    stage.name_everyone(cx);
+    let about = |id: &str, name: &str| {
+        json!({"id": id, "uploader": "theo", "size": png.len(), "name": name,
+            "mime": "image/png", "dimensions": "3x2", "blurhash": null, "createdAt": 0,
+            "url": format!("/v2/attachments/content/{id}"), "thumbnailUrl": null})
+    };
+    let all = json!([about("f1", "lake.png"), about("f2", "boat.png")]);
+    stage.answer("attachments.get", &all, cx);
+    // Rows load their pictures once they are in view.
+    stage.page(cx);
+    let load = |stage: &mut Stage, count: usize, cx: &mut TestAppContext| {
+        stage.wait("the pictures", cx, |this, _| this.fetches.len() == count);
+        for ticket in std::mem::take(&mut stage.fetches) {
+            let bytes = Some(Bytes(png.clone()));
+            let event = Event::Fetched {
+                ticket,
+                status: 206,
+                bytes,
+            };
+            stage.happens(event, cx);
+        }
+    };
+    load(&mut stage, 2, cx);
+    stage.press("shift-tab", cx);
+    stage.tab_to("Show lake.png", cx);
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Picture lake.png");
+    let page = stage.page(cx);
+    assert!(page.contains("1 of 2") && page.contains("Loading…"));
+    assert!(
+        !page.contains("The lake"),
+        "nothing behind it can be reached"
+    );
+    load(&mut stage, 1, cx);
+    assert!(stage.page(cx).contains("Actual size"));
+    stage.press("right", cx);
+    assert_eq!(stage.focused(cx), "Picture boat.png");
+    // Somebody goes on before it is there, and its rest is for nobody.
+    stage.press("left", cx);
+    assert!(stage.page(cx).contains("1 of 2"));
+    stage.press("escape", cx);
+    let there = stage.focused(cx);
+    assert!(there.contains("The lake"), "{there}");
+}

@@ -2,7 +2,7 @@
 //! and does the work. This turns it into what the shell shows.
 mod transfers;
 
-pub use self::transfers::{Picture, Saving, downloads};
+pub use self::transfers::{NO_DIALOG, Picture, Saving};
 use crate::{spare, trust::SystemTrust};
 use aulora_account::{
     Account, Accounts, Act, Desk, Do, Happened, Now, Setup, Status, Step, Told, Trouble, explain,
@@ -116,6 +116,8 @@ struct Talking {
     ahead: Option<Ahead>,
     /// Those of messages that are open.
     pictures: BTreeMap<Id, Picture>,
+    /// Those in full size, and how many tabs show each.
+    large: BTreeMap<Id, (usize, Picture)>,
     /// Where each download goes.
     loads: BTreeMap<u64, transfers::Sink>,
     /// What someone saves, or has saved, by its file.
@@ -438,6 +440,7 @@ impl People {
                 searches: 0,
                 ahead: None,
                 pictures: BTreeMap::new(),
+                large: BTreeMap::new(),
                 loads: BTreeMap::new(),
                 saving: BTreeMap::new(),
             };

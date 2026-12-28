@@ -1,7 +1,7 @@
 //! Files in a list of messages: those that someone adds, and those that are there.
-use super::Lane;
+use super::{Lane, OpenPicture};
 use crate::{
-    people::{Picture, Saving, downloads},
+    people::{NO_DIALOG, Picture, Saving},
     picture::is_picture,
 };
 use aulora_api::{Id, attachments::Attachment, chat::Message};
@@ -9,12 +9,11 @@ use aulora_client_files::words::{clean, fit, shape, size};
 use aulora_conversation::{About, Added, Going};
 use aulora_ui_gpui::kit::{self, Kind};
 use gpui::{
-    App, Context, Div, ExternalPaths, KeyDownEvent, ObjectFit, PathPromptOptions, Role,
-    SharedString, div, img, prelude::*, px,
+    App, Context, Div, ExternalPaths, KeyDownEvent, ObjectFit, PathPromptOptions, Stateful, div,
+    img, prelude::*, px,
 };
 use std::path::PathBuf;
 
-const NO_DIALOG: &str = "The dialog for files couldn’t be opened.";
 const NOT_ALLOWED: &str = "You can’t send files here.";
 /// The most room for a picture in a row, and the least side of it.
 const ROOM: (f32, f32, f32) = (360., 240., 48.);
@@ -34,7 +33,8 @@ fn state(one: &Added) -> (String, bool) {
     }
 }
 
-fn saving(how: &Saving) -> (String, bool) {
+/// The same for one that is being saved.
+pub(in crate::chat) fn saving(how: &Saving) -> (String, bool) {
     match how {
         Saving::Going { done, all } => {
             let words = format!("Saving, {} of {}", size(*done), size(*all));
@@ -241,11 +241,20 @@ impl Lane {
         }
         let colors = self.host.colors(cx);
         let people = self.people.read(cx);
+        let pictures = message.attachments.iter().filter(|id| {
+            let about = people.file(self.number, id);
+            matches!(about, About::Here(about) if is_picture(about.mime.as_deref()))
+        });
+        let pictures: Vec<Id> = pictures.cloned().collect();
         let files = message.attachments.iter();
         let files = files.map(|id| match people.file(self.number, id) {
             About::Unknown => kit::muted(colors, "Loading a file…"),
             About::Gone => kit::muted(colors, "This file isn’t there any more."),
-            About::Here(about) => self.file(about, here, cx),
+            About::Here(about) => {
+                let open = pictures.iter().position(|picture| picture == id);
+                let open = open.map(|at| (message.id.clone(), pictures.clone(), at));
+                self.file(about, open, here, cx)
+            }
         });
         files.collect()
     }
@@ -264,7 +273,14 @@ impl Lane {
         files.collect()
     }
 
-    fn file(&self, about: &Attachment, here: bool, cx: &Context<Self>) -> Div {
+    /// `open` is what a press on the picture shows: its message, all of its pictures, and which.
+    fn file(
+        &self,
+        about: &Attachment,
+        open: Option<(Id, Vec<Id>, usize)>,
+        here: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let colors = self.host.colors(cx);
         let people = self.people.read(cx);
         let name = clean(about.name.as_deref().unwrap_or_default());
@@ -273,13 +289,17 @@ impl Lane {
             people.saving(self.number, &about.id),
             Some(Saving::Going { .. })
         );
-        let (file, suggested) = (about.id.clone(), name.clone());
+        let file = about.id.clone();
         let save = self.id(&format!("save.{}", about.id));
         let save = kit::button(colors, save, "Save", Kind::Quiet, !busy)
             .aria_label(format!("Save {name}"))
             .tab_stop(here)
             .when(!busy, |x| {
-                x.on_click(cx.listener(move |this, _, _, cx| this.save_file(&file, &suggested, cx)))
+                x.on_click(cx.listener(move |this, _, _, cx| {
+                    let number = this.number;
+                    this.people
+                        .update(cx, |people, cx| people.save_as(number, &file, cx));
+                }))
             });
         div()
             .flex()
@@ -287,7 +307,7 @@ impl Lane {
             .items_start()
             .gap_1()
             .pt_1()
-            .children(self.preview(about, &name, cx))
+            .children(open.map(|open| self.preview(about, &name, open, here, cx)))
             .child(
                 div()
                     .flex()
@@ -305,64 +325,44 @@ impl Lane {
     }
 
     /// A picture, or the room for it, so that the row is as high before it is there.
-    fn preview(&self, about: &Attachment, name: &str, cx: &Context<Self>) -> Option<Div> {
-        if !is_picture(about.mime.as_deref()) {
-            return None;
-        }
+    /// A press on it shows it in full size.
+    fn preview(
+        &self,
+        about: &Attachment,
+        name: &str,
+        (message, files, at): (Id, Vec<Id>, usize),
+        here: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let colors = self.host.colors(cx);
         let shape = about.dimensions.as_deref().and_then(shape);
         let (wide, high) = shape.map_or(UNKNOWN, |shape| fit(shape, ROOM.0, ROOM.1, ROOM.2));
         let shown = match self.people.read(cx).picture(self.number, &about.id) {
-            Some(Picture::Here(picture)) => {
-                let label: SharedString = format!("Picture {name}").into();
-                let picture = img(picture.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Contain);
-                div()
-                    .id(self.id(&format!("picture.{}", about.id)))
-                    .role(Role::Image)
-                    .aria_label(label)
-                    .size_full()
-                    .child(picture)
-                    .into_any_element()
-            }
+            Some(Picture::Here(picture)) => img(picture.clone())
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
             Some(Picture::Failed) => {
                 kit::muted(colors, "This picture can’t be shown.").into_any_element()
             }
             Some(Picture::Loading) | None => div().into_any_element(),
         };
-        Some(
-            div()
-                .w(px(wide))
-                .h(px(high))
-                .max_w_full()
-                .overflow_hidden()
-                .rounded(kit::space(1))
-                .bg(kit::color(colors.surface_2))
-                .child(shown),
-        )
-    }
-
-    fn save_file(&mut self, file: &Id, name: &str, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_new_path(&downloads(), Some(name));
-        let file = file.clone();
-        cx.spawn(async move |this, cx| {
-            let chosen = chosen.await;
-            let _ = this.update(cx, |this, cx| match chosen {
-                Ok(Ok(Some(target))) => {
-                    let number = this.number;
-                    this.people.update(cx, |people, cx| {
-                        people.save_file(number, &file, target, cx);
-                    });
-                }
-                Ok(Err(_)) => {
-                    this.problem = Some(NO_DIALOG.into());
-                    cx.notify();
-                }
-                Ok(Ok(None)) | Err(_) => {}
-            });
-        })
-        .detach();
+        let id = self.id(&format!("picture.{}", about.id));
+        kit::frame(colors, id, format!("Show {name}"))
+            .tab_stop(here)
+            .w(px(wide))
+            .h(px(high))
+            .max_w_full()
+            .overflow_hidden()
+            .bg(kit::color(colors.surface_2))
+            .child(shown)
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(OpenPicture {
+                    message: message.clone(),
+                    files: files.clone(),
+                    at,
+                });
+            }))
     }
 }
 

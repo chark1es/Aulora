@@ -1,7 +1,7 @@
 //! One list of messages with a field to write in: a channel, or one of its threads. What to do
 //! with a message is on its row, for whoever points at it or has it in focus. All tabs share the
 //! conversation, and each has its own place in the list.
-mod files;
+pub(super) mod files;
 
 use super::naming::Naming;
 use crate::{
@@ -54,6 +54,14 @@ const EMOJI: [(&str, &str); 6] = [
 /// Someone wants to see the replies to this message.
 pub struct OpenThread(pub Id);
 impl EventEmitter<OpenThread> for Lane {}
+
+/// Someone wants to see a picture of this message, out of all that it has.
+pub struct OpenPicture {
+    pub message: Id,
+    pub files: Vec<Id>,
+    pub at: usize,
+}
+impl EventEmitter<OpenPicture> for Lane {}
 
 /// What someone can do with a message.
 #[derive(Clone, Copy, PartialEq)]
@@ -727,6 +735,13 @@ impl Lane {
         cx.notify();
     }
 
+    /// Gives the keyboard back to a message that someone was at.
+    pub(super) fn come_back(&mut self, message: Id, cx: &mut Context<Self>) {
+        self.current = Some(message.clone());
+        self.target = Some(message);
+        cx.notify();
+    }
+
     /// Goes to a message, wherever it is in the conversation.
     pub(super) fn go_to(&mut self, message: Id, cx: &mut Context<Self>) {
         self.moves = true;
@@ -877,7 +892,7 @@ impl Lane {
 
     /// The tab is behind another one now, and isn't drawn. What arrives meanwhile is new to
     /// whoever comes back.
-    fn look_away(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn look_away(&mut self, cx: &mut Context<Self>) {
         if self.looked.take().is_none() {
             return;
         }
