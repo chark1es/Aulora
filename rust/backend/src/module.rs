@@ -1,6 +1,9 @@
 //! How a feature plugs in. Each feature exports one [`Module`] and lists it in
 //! [`crate::modules`]. Two features never share a file.
-use crate::{Ctx, Error, Result, Run, State, View};
+use crate::{
+    Ctx, Error, Result, Run, State, View,
+    import::{self, Check, Import},
+};
 use aulora_api::Id;
 use axum::Router;
 use serde::{Serialize, de::DeserializeOwned};
@@ -204,6 +207,8 @@ pub struct Module {
     pub(crate) append_only: Vec<&'static str>,
     pub(crate) capabilities: Vec<&'static str>,
     pub(crate) routes: Option<Router<State>>,
+    pub(crate) imports: Vec<import::Entry>,
+    pub(crate) import_checks: Vec<import::CheckEntry>,
 }
 
 impl Module {
@@ -265,6 +270,16 @@ impl Module {
             sessions: end_sessions::<C>,
             account: end_account::<C>,
         });
+        self
+    }
+    /// Moves this feature's part of one 1.x table. See [`crate::import`].
+    pub fn import<I: Import>(mut self) -> Self {
+        self.imports.push(import::Entry::new::<I>());
+        self
+    }
+    /// Compares what the whole feature does after an import with 1.x.
+    pub fn import_check<C: Check>(mut self) -> Self {
+        self.import_checks.push(import::CheckEntry::new::<C>());
         self
     }
     /// Announced in the public configuration, so that clients can show the feature.

@@ -73,3 +73,20 @@ These were checked because they may look like changes.
 | `X-Real-IP` was believed. | Only listed proxies are, through `X-Forwarded-For`. | Operators behind a proxy | Set `AULORA_TRUSTED_PROXIES` |
 | Sensitive changes needed a session. | They need a password or code from the last ten minutes. | Everyone, now and then | Nothing |
 | `SETUP_TOKEN` could be short. | It needs 16 characters. | Automated installs | Use a longer one |
+
+## Import
+
+[The guide](import.md) has the procedure. Everyone signs in once more after the move. The report names
+each person for whom one of the first four rows applies. Any other change of someone's access or
+sign-in stops the move.
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| Signing in with a provider never asked for the second factor. | It does. | People with a confirmed second factor and a linked provider. | Tell them to have their authenticator or a backup code ready. |
+| A second factor could be switched off on the account and still be stored as confirmed. Then nobody asked for it. | It counts, and is asked for. | Accounts where switching it off was cut short. | `aulora recover-factor <email>`, or an owner does it. |
+| An account could ask for a second factor that was missing or never confirmed. A backup code sometimes got past that. | Nobody gets in before the factor is recovered. | Accounts where enrolling was cut short. | The same. |
+| A damaged second factor failed each time someone entered a code. | The account needs a recovery. | Its owner, who couldn't get in with a code before either. | The same. |
+| Mail went through an SMTP gateway, with encryption if the relay offered it. | Aulora talks to the relay itself and needs STARTTLS or TLS. | Operators whose relay has neither. | Send a test mail before traffic switches. |
+| New accounts worked at once. | They work once an owner's test mail was accepted. | People who join right after the move. | The same test mail. |
+| `AULORA_EMAIL_PROVIDER` could be overruled with "no mail" in the settings. | There is no such setting, and the environment counts. | Operators who had switched mail off there. | Take the relay out of the environment. |
+| Several bans of one person could exist, and any of them counted. | One remains, the one that lasts longest. | Nobody. | Nothing. |
