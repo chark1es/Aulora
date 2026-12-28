@@ -2,6 +2,15 @@
 // weeks without the server, with an older client in an open page, and after many pages.
 import { composer, expect, heading, measure, row, stage, test, view, write } from "./people.mjs";
 
+test("a page that loses its server while it starts says so, and goes on by itself", async ({ owner }) => {
+  // The server says which version it is, and then no connection comes about.
+  await stage(owner.context, "outage", { on: true, only: "sync" });
+  const page = await owner.open("/people");
+  await expect(page.getByText("Can't reach the server. Aulora keeps trying.")).toBeVisible();
+  await stage(owner.context, "outage", { on: false });
+  await expect(heading(page)).toHaveText("People", { timeout: 60_000 });
+});
+
 /** The kinds of "no" that browsers have for a page's storage. */
 const REFUSALS = {
   "a database that can't be opened": () => {

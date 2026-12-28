@@ -161,6 +161,8 @@ test("a reply waits for its files after its thread was closed", async ({ owner, 
   const root = await owner.say(id, "Where is the map?");
   const page = await owner.open(`/chat/${id}/thread/${root.id}`);
   const thread = view(page).getByRole("region", { name: "Thread" });
+  await expect(thread.getByText("Where is the map?")).toBeVisible();
+  await expect(thread.getByLabel("Attach files")).toBeAttached();
   await stage(owner.context, "outage", { on: true });
   await pick(thread, [film("map.bin", 1)]);
   const reply = thread.getByRole("textbox", { name: /^Reply in the thread/ });

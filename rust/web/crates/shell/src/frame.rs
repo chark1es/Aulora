@@ -90,14 +90,7 @@ fn frame(
     let announcement = shell.announcement();
     view! {
         {move || match phase.get() {
-            Phase::Starting => {
-                view! {
-                    <main class="starting">
-                        <p role="status">"Connecting…"</p>
-                    </main>
-                }
-                    .into_any()
-            }
+            Phase::Starting => starting(shell),
             Phase::Blocked(gate) => blocked(shell, &gate, log),
             Phase::SignedOut => sign_in(shell),
             Phase::Leaving => leaving(shell),
@@ -108,6 +101,48 @@ fn frame(
         <p class="quiet" role="status">{move || announcement.get()}</p>
         {tips()}
     }
+}
+
+/// Until the server has said who is here. It can be lost again right after it said which
+/// version it is.
+fn starting(shell: Shell) -> AnyView {
+    let link = shell.link();
+    let lost = RwSignal::new(false);
+    Effect::new(move |before: Option<Link>| {
+        let now = link.get();
+        match (before, now) {
+            // It has tried.
+            (Some(Link::Connecting), Link::Offline) => lost.set(true),
+            (_, Link::Online) => lost.set(false),
+            _ => {}
+        }
+        now
+    });
+    view! {
+        <main class="starting">
+            <p role="status">
+                {move || {
+                    if lost.get() {
+                        "Can't reach the server. Aulora keeps trying."
+                    } else {
+                        "Connecting…"
+                    }
+                }}
+            </p>
+            <Show when=move || lost.get()>
+                <p>
+                    <button
+                        class="button primary"
+                        type="button"
+                        on:click=move |_| shell.live().retry()
+                    >
+                        "Try again"
+                    </button>
+                </p>
+            </Show>
+        </main>
+    }
+    .into_any()
 }
 
 /// Says it before anything of the other account is shown.

@@ -54,8 +54,10 @@ pub fn boards(shell: Shell) -> AnyView {
                         });
                     }
                 }
+                // Nobody sees their names any more either.
                 StreamUpdate::Closed(_) => {
                     shell.retain("board:", &BTreeSet::new());
+                    list.set(None);
                     closed.set(true);
                 }
                 _ => {}
