@@ -150,11 +150,15 @@ bridge prepare
 bridge status
 ```
 
-**True afterwards:** every backfill says `finished`.
+**True afterwards:** every backfill says `finished`. If `attachmentScopes` wasn't before, the step also checks that
+each message was read exactly once.
+
+The server itself reads 500 messages a minute, so that nobody notices it. `prepare` runs the same pages one after the
+other, and the cron may go on beside it.
 
 | If not | Do this |
 | --- | --- |
-| It times out on `memberRoles` or `attachmentScopes` | They advance once a minute. Large servers need longer: set `BRIDGE_DRAIN_TIMEOUT` in seconds. If the count stands still, read the engine's log for the cron |
+| "nothing has moved" with `memberRoles` or `attachmentScopes` | Read the engine's log, then run it again. It goes on where it was |
 | `setupMigrations` or `encryptionKey` is unfinished | Run `docker compose run --rm setup` and repeat |
 
 ## 6. `freeze` — drain and freeze under load
