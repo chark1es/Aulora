@@ -1,6 +1,6 @@
 //! What each field is at the server, and how it is saved.
 
-use aulora_account::{Accounts, Now};
+use aulora_account::{Account, Accounts, Now};
 use aulora_api::{
     Id,
     access::{
@@ -21,7 +21,6 @@ use crate::{
     Field, Grants, Page, Settings, Step, Why,
     acts::Act,
     form::{merge, parse_rights},
-    settings::account,
     words,
 };
 
@@ -69,13 +68,7 @@ fn places(bot: &Bot) -> String {
 
 impl Settings {
     /// What the server has. Nothing until it is known.
-    pub(crate) fn current(
-        &self,
-        accounts: &Accounts,
-        page: &Page,
-        field: &Field,
-    ) -> Option<String> {
-        let account = account(accounts, self.number)?;
+    pub(crate) fn current(&self, account: &Account, page: &Page, field: &Field) -> Option<String> {
         let lists = &account.lists;
         match (page, field) {
             (Page::Profile, Field::Name) => Some(self.me()?.name.clone()),
@@ -198,8 +191,11 @@ impl Settings {
     /// Sends everything that isn't saved on this page. What is wrong with it is in
     /// [`Settings::problem`], and then nothing was sent.
     pub fn save(&mut self, accounts: &mut Accounts, page: &Page, now: Now) -> Step {
+        let Some(account) = accounts.account(self.number) else {
+            return Step::default();
+        };
         let changed = self.changed(page);
-        let written = |field: &Field| self.field(accounts, page, field);
+        let written = |field: &Field| self.field(account, page, field);
         if changed
             .iter()
             .any(|field| written(field).meanwhile.is_some())
@@ -216,19 +212,14 @@ impl Settings {
         if changes.is_empty() {
             return self.finish(accounts, Step::default(), now);
         }
-        match self.acts(accounts, page, &changes) {
+        match self.acts(account, page, &changes) {
             Ok(acts) => self.start(accounts, acts, now),
             Err(why) => self.refuse(accounts, page, why, now),
         }
     }
 
     /// The commands that save these texts, or what is wrong with one of them.
-    fn acts(
-        &self,
-        accounts: &Accounts,
-        page: &Page,
-        changes: &[Change],
-    ) -> Result<Vec<Act>, String> {
+    fn acts(&self, account: &Account, page: &Page, changes: &[Change]) -> Result<Vec<Act>, String> {
         let loading = || Why::Unknown.message();
         let text = |field: &Field| {
             let mut own = changes.iter().filter(|(changed, _)| changed == field);
@@ -236,7 +227,7 @@ impl Settings {
         };
         // Also if it isn't changed.
         let whole = |field: &Field| {
-            let now = || self.current(accounts, page, field);
+            let now = || self.current(account, page, field);
             text(field).or_else(now).ok_or_else(loading)
         };
         let some = |fields: &[Field]| -> Vec<Change> {
@@ -324,7 +315,7 @@ impl Settings {
                 if !saves.is_empty() {
                     let command = SetRolePermissions {
                         role: role.clone(),
-                        permissions: self.merged_rights(accounts, page).ok_or_else(loading)?,
+                        permissions: self.merged_rights(account, page).ok_or_else(loading)?,
                     };
                     add(Act::command(page, command), saves);
                 }
@@ -356,7 +347,7 @@ impl Settings {
                 let request = Request::post(identity::path::SETTINGS, &change);
                 add(Act::request(page, request), changes.to_vec());
             }
-            Page::Mail => add(self.mail(accounts, None, None)?, changes.to_vec()),
+            Page::Mail => add(self.mail(account, None, None)?, changes.to_vec()),
             Page::Bot(bot) => {
                 let command = UpdateBot {
                     bot: bot.clone(),
@@ -371,7 +362,7 @@ impl Settings {
                     let ids = || list(&places).into_iter().filter_map(Id::new).collect();
                     let command = SetGrants {
                         bot: bot.clone(),
-                        grants: self.merged_rights(accounts, page).ok_or_else(loading)?,
+                        grants: self.merged_rights(account, page).ok_or_else(loading)?,
                         channels: (places != EVERYWHERE).then(ids),
                     };
                     add(Act::command(page, command), saves);
@@ -409,14 +400,14 @@ impl Settings {
 
     /// The rights on this page with what this person changed, also if somebody else has just
     /// changed other ones.
-    fn merged_rights(&self, accounts: &Accounts, page: &Page) -> Option<Permissions> {
+    fn merged_rights(&self, account: &Account, page: &Page) -> Option<Permissions> {
         let allow = |text: &str| {
             Some(Grants {
                 allow: parse_rights(text)?,
                 deny: Permissions::NONE,
             })
         };
-        let now = self.current(accounts, page, &Field::Rights)?;
+        let now = self.current(account, page, &Field::Rights)?;
         let now = allow(&now)?;
         let Some(draft) = self.drafts.get(page, &Field::Rights) else {
             return Some(now.allow);
@@ -455,13 +446,16 @@ impl Settings {
         now: Now,
     ) -> Step {
         let page = Page::Mail;
+        let Some(account) = accounts.account(self.number) else {
+            return Step::default();
+        };
         let fields = self.changed(&page).into_iter();
         let saves = fields.map(|field| {
-            let text = self.field(accounts, &page, &field).text;
+            let text = self.field(account, &page, &field).text;
             (field, text)
         });
         let saves: Vec<Change> = saves.collect();
-        match self.mail(accounts, password, resend_key) {
+        match self.mail(account, password, resend_key) {
             Ok(act) => self.start(accounts, vec![act.saving(saves)], now),
             Err(why) => self.refuse(accounts, &page, why, now),
         }
@@ -469,12 +463,12 @@ impl Settings {
 
     fn mail(
         &self,
-        accounts: &Accounts,
+        account: &Account,
         password: Option<&Secret>,
         resend_key: Option<&Secret>,
     ) -> Result<Act, String> {
         let page = Page::Mail;
-        let text = |field: Field| self.field(accounts, &page, &field).text.trim().to_owned();
+        let text = |field: Field| self.field(account, &page, &field).text.trim().to_owned();
         let secret = |secret: Option<&Secret>| secret.map(|secret| secret.expose().to_owned());
         let change = ChangeMail {
             provider: match text(Field::Provider).as_str() {

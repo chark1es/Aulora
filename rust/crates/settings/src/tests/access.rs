@@ -104,7 +104,7 @@ fn a_page_that_someone_may_not_see_asks_for_nothing() {
     for page in [Page::Workspace, Page::Overview, Page::Bots] {
         app.open(&page);
         let now = app.now();
-        assert!(app.settings.sees(&app.accounts, &page, now).is_err());
+        assert!(app.settings.sees(app.account(), &page, now).is_err());
     }
     assert_eq!(app.count("access.settings"), 0);
     assert_eq!(app.count("administration.overview"), 0);
@@ -213,7 +213,8 @@ fn somebody_elses_words_are_never_overwritten_unseen() {
     assert_eq!(app.count("access.update_workspace"), 0);
     assert!(app.settings.problem(&page).unwrap().contains("Somebody"));
 
-    app.settings.insist(&app.accounts, &page, &Field::Name);
+    let account = app.accounts.account(app.number).unwrap();
+    app.settings.insist(account, &page, &Field::Name);
     assert_eq!(app.field(&page, &Field::Name).meanwhile, None);
     app.save(&page);
     assert_eq!(app.count("access.update_workspace"), 1);
@@ -364,11 +365,11 @@ fn without_the_workspace_nothing_of_it_stays() {
     assert_eq!(words[0].text, "Guests");
     let now = app.now();
     assert_eq!(
-        app.settings.sees(&app.accounts, &Page::People, now),
+        app.settings.sees(app.account(), &Page::People, now),
         Err(Why::NotMember)
     );
     assert_eq!(
-        app.settings.sees(&app.accounts, &Page::Profile, now),
+        app.settings.sees(app.account(), &Page::Profile, now),
         Ok(())
     );
 }

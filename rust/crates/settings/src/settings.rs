@@ -108,10 +108,6 @@ pub struct Settings {
     pub(crate) visit: Option<PendingVisit>,
 }
 
-pub(crate) fn account(accounts: &Accounts, number: u64) -> Option<&Account> {
-    accounts.account(number)
-}
-
 /// The server's time, or this device's until that is known.
 pub(crate) fn time(account: &Account, now: Now) -> i64 {
     account.server_time(now.ticks).unwrap_or(now.unix)
@@ -140,7 +136,7 @@ impl Settings {
         }
     }
 
-    // Reading.
+    // Reading. The account is the one with this number in [`Accounts`].
 
     /// The answer to a question of an open page.
     pub fn answer<Q: Query>(&self, question: &Q) -> Seen<'_, Q::Output>
@@ -180,8 +176,7 @@ impl Settings {
     }
 
     /// Whether this person may see the page.
-    pub fn sees(&self, accounts: &Accounts, page: &Page, now: Now) -> May {
-        let account = account(accounts, self.number).ok_or(Why::Unknown)?;
+    pub fn sees(&self, account: &Account, page: &Page, now: Now) -> May {
         page.seen_by(account, time(account, now))?;
         let shut = page
             .stream()
@@ -190,8 +185,7 @@ impl Settings {
     }
 
     /// What this person may do in the workspace.
-    pub fn rights<'a>(&self, accounts: &'a Accounts, now: Now) -> Result<Rights<'a>, Why> {
-        let account = account(accounts, self.number).ok_or(Why::Unknown)?;
+    pub fn rights<'a>(&self, account: &'a Account, now: Now) -> Result<Rights<'a>, Why> {
         rights(account, time(account, now))
     }
 
@@ -300,8 +294,8 @@ impl Settings {
     // Words that aren't saved.
 
     /// What is in this field, for every view.
-    pub fn field(&self, accounts: &Accounts, page: &Page, field: &Field) -> Written {
-        let now = self.current(accounts, page, field);
+    pub fn field(&self, account: &Account, page: &Page, field: &Field) -> Written {
+        let now = self.current(account, page, field);
         let Some(draft) = self.drafts.get(page, field) else {
             return Written {
                 text: now.unwrap_or_default(),
@@ -325,15 +319,15 @@ impl Settings {
 
     /// Somebody else changed this field meanwhile, and this person would rather have their
     /// own words. [`Settings::undo`] takes the other ones.
-    pub fn insist(&mut self, accounts: &Accounts, page: &Page, field: &Field) {
-        let now = self.current(accounts, page, field);
+    pub fn insist(&mut self, account: &Account, page: &Page, field: &Field) {
+        let now = self.current(account, page, field);
         self.drafts.rebase(page, field, now);
         self.problems.remove(page);
     }
 
     /// Someone typed or chose something. Nothing is sent before [`Settings::save`].
-    pub fn write(&mut self, accounts: &Accounts, page: &Page, field: Field, text: String) {
-        let now = self.current(accounts, page, &field);
+    pub fn write(&mut self, account: &Account, page: &Page, field: Field, text: String) {
+        let now = self.current(account, page, &field);
         self.problems.remove(page);
         self.drafts.write(page, field, now, text);
     }
@@ -461,7 +455,7 @@ impl Settings {
     }
 
     fn needs(&self, accounts: &Accounts, page: &Page) -> Vec<Need> {
-        let account = account(accounts, self.number);
+        let account = accounts.account(self.number);
         account.map_or(vec![], |account| page.needs(account, &self.filter(page)))
     }
 
@@ -571,8 +565,11 @@ impl Settings {
     fn settle(&mut self, accounts: &Accounts, page: &Page, by_stream: bool) {
         self.drafts
             .renew(page, |field| page.is_named(field) == by_stream);
+        let Some(account) = accounts.account(self.number) else {
+            return;
+        };
         for field in self.changed(page) {
-            let now = self.current(accounts, page, &field);
+            let now = self.current(account, page, &field);
             let draft = self.drafts.get(page, &field);
             if draft.is_some_and(|draft| Some(&draft.text) == now.as_ref()) {
                 self.drafts.forget(page, &field);

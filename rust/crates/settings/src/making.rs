@@ -28,7 +28,6 @@ use serde_json::json;
 use crate::{
     Page, Say, Settings, Step,
     acts::{Act, Came, Sent},
-    settings::account,
 };
 
 const NO_CHANCE: &str = "This device can’t make a secret right now. Try again.";
@@ -278,7 +277,9 @@ impl Settings {
     pub fn connect(&mut self, accounts: &mut Accounts, provider: &str, now: Now) -> Step {
         let page = Page::Security;
         let random = accounts.random();
-        let origin = account(accounts, self.number).map(|account| account.kept.origin.clone());
+        let origin = accounts
+            .account(self.number)
+            .map(|account| account.kept.origin.clone());
         let begun = origin.zip(random).and_then(|(origin, random)| {
             PendingVisit::to_connect(&origin, Return::App, provider, now.unix, random)
         });
@@ -396,7 +397,9 @@ impl Settings {
                 .map(|byte| format!("{byte:02x}"))
                 .collect()
         };
-        let origin = account(accounts, self.number).map(|account| account.kept.origin.clone());
+        let origin = accounts
+            .account(self.number)
+            .map(|account| account.kept.origin.clone());
         let shown = match origin {
             Some(origin) if new.kind != InviteKind::Code => format!("{origin}/invite/{code}"),
             _ => code.clone(),
@@ -727,7 +730,7 @@ impl Settings {
             Then::Show(what, text) => self.reveal(page, what, vec![text], step),
             Then::Webhook(token, webhook) => {
                 let webhook = webhook.or_else(|| came.read());
-                let origin = account(accounts, self.number).map(|one| &one.kept.origin);
+                let origin = accounts.account(self.number).map(|one| &one.kept.origin);
                 let address = origin.zip(webhook).map(|(origin, webhook)| {
                     webhooks::address(origin.as_str(), &webhook, token.expose())
                 });

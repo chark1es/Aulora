@@ -1,6 +1,6 @@
 //! Changes: sending one, asking for a proof first if the server wants one, and what came of it.
 
-use aulora_account::{Accounts, Do, Now};
+use aulora_account::{Account, Accounts, Do, Now};
 use aulora_api::{
     Code, Command, Failure, Id,
     identity::{Confirm, path},
@@ -9,7 +9,7 @@ use aulora_api_client::{Secret, sign_in::Request};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use crate::{Field, Page, Say, Settings, Step, making::Then, settings::account};
+use crate::{Field, Page, Say, Settings, Step, making::Then};
 
 const OFFLINE: &str = "You’re offline, so nothing was changed. Try again once you’re connected.";
 const NOT_SENT: &str = "This device couldn’t send that. Nothing was changed.";
@@ -250,7 +250,8 @@ impl Settings {
     }
 
     pub(crate) fn is_connected(&self, accounts: &Accounts) -> bool {
-        account(accounts, self.number).is_some_and(aulora_account::Account::is_online)
+        let account = accounts.account(self.number);
+        account.is_some_and(Account::is_online)
     }
 
     /// Whether anything on this page is on its way, or waits for a proof.
@@ -399,7 +400,8 @@ impl Settings {
     fn has_saved(&mut self, accounts: &Accounts, page: &Page, field: &Field, text: &str) {
         let base = self.drafts.get(page, field).map(|draft| draft.base.clone());
         self.drafts.saved(page, field, text);
-        let now = self.current(accounts, page, field);
+        let account = accounts.account(self.number);
+        let now = account.and_then(|account| self.current(account, page, field));
         let saved = self
             .drafts
             .get(page, field)

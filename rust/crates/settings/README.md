@@ -30,7 +30,7 @@ each step.
 
 **A page.** Call `Settings::open` when a view shows it, and `Settings::close` when that view is gone. Two views of
 one page share everything. While it is open, everything that it needs is asked for, followed and asked again.
-`Settings::sees` says whether this person may see it, and if not, why. Before that is certain it says `Why::Unknown`.
+`Settings::sees` takes the `Account` from `Accounts` and says whether this person may see it, and if not, why. Before that is certain it says `Why::Unknown`.
 
 **Reading.** `Settings::answer` takes the same question that the server got, such as `GetSettings {}`, and
 `Settings::list` one with pages, such as `Filter::directory()`. Both return a `Seen`:

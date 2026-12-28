@@ -11,7 +11,7 @@ use std::{
 };
 
 use aulora_account::{
-    Accounts, Chance, Do, Event, Kept, Now, Saved, Timer,
+    Account, Accounts, Chance, Do, Event, Kept, Now, Saved, Timer,
     fixtures::{self, id},
 };
 use aulora_api::{
@@ -255,16 +255,20 @@ impl App {
     }
 
     fn write(&mut self, page: &Page, field: Field, text: &str) {
-        let accounts = &self.accounts;
-        self.settings.write(accounts, page, field, text.to_owned());
+        let account = self.accounts.account(self.number).unwrap();
+        self.settings.write(account, page, field, text.to_owned());
     }
 
     fn save(&mut self, page: &Page) {
         self.call(|settings, accounts, now| settings.save(accounts, page, now));
     }
 
+    fn account(&self) -> &Account {
+        self.accounts.account(self.number).unwrap()
+    }
+
     fn field(&self, page: &Page, field: &Field) -> Written {
-        self.settings.field(&self.accounts, page, field)
+        self.settings.field(self.account(), page, field)
     }
 
     fn hear(&mut self, frame: Server) {
