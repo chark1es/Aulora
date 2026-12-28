@@ -2,10 +2,12 @@
 //!
 //! Each feature adds a module with its own commands, queries and event data.
 //! Nothing here needs a central list, so features can grow side by side.
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+#[macro_use]
 pub mod access;
+pub mod board;
 mod frame;
 mod id;
 pub mod identity;
@@ -19,8 +21,9 @@ pub const SYNC: &str = "/v2/sync";
 /// `POST /v2/command` with a [`Call`] and `POST /v2/query/<name>` with its arguments.
 pub const COMMAND: &str = "/v2/command";
 pub const QUERY: &str = "/v2/query";
-/// The largest frame that a client may send.
-pub const MAX_CLIENT_FRAME: usize = 256 * 1024;
+/// The largest frame that a client may send. A note of 100,000 characters fits,
+/// in any script.
+pub const MAX_CLIENT_FRAME: usize = 1024 * 1024;
 /// The largest frame that the server sends.
 pub const MAX_SERVER_FRAME: usize = 4 * 1024 * 1024;
 /// How long an epoch accepts new operations. Receipts outlive it.
@@ -37,6 +40,15 @@ pub trait Command: Serialize + DeserializeOwned + Send + 'static {
 pub trait Query: Serialize + DeserializeOwned + Send + 'static {
     const NAME: &'static str;
     type Output: Serialize + DeserializeOwned + Send;
+}
+
+/// For a field where leaving it out means something else than `null`.
+pub(crate) fn given<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::deserialize(deserializer).map(Some)
 }
 
 /// One command as sent. A retry repeats every field except `epoch`.

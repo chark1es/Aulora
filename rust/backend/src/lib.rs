@@ -6,7 +6,9 @@ extern crate self as aulora_backend;
 mod access;
 mod address;
 mod base;
+mod board;
 mod command;
+mod content;
 mod env;
 mod error;
 mod http;
@@ -58,7 +60,12 @@ const _: () = assert!(SETTLE.as_millis() >= socket::WRITE.as_millis() + 1000);
 
 /// Every feature of the product, one line each.
 pub fn modules() -> Vec<Module> {
-    vec![access::module(), identity::module(), mail::module()]
+    vec![
+        access::module(),
+        identity::module(),
+        mail::module(),
+        board::module(),
+    ]
 }
 
 #[derive(Clone, Debug)]
