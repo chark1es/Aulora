@@ -26,6 +26,9 @@ use jiff::civil::date;
 use serde_json::{Value, json};
 use std::{rc::Rc, time::Duration};
 
+/// GitHub, the calendar and the other pages on the same stage.
+mod services;
+
 fn id(text: &str) -> Id {
     fixtures::id(text)
 }

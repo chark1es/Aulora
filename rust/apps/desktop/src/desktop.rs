@@ -5,7 +5,7 @@ use crate::{
     account::AccountFeature,
     instance::Handed,
     motion, open,
-    people::{Heard, People},
+    people::{Heard, People, id_of},
     session,
     sign_in::SignIn,
     tray,
@@ -443,8 +443,13 @@ impl Desktop {
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
         features::register(AccountFeature(people.clone()));
         features::register(WorkspaceFeature(people.clone()));
+        aulora_ui_connections::install();
         let desktop = Rc::downgrade(self);
-        cx.observe(&people, move |_, cx| {
+        cx.observe(&people, move |people, cx| {
+            let all = people.read(cx).accounts().all().iter();
+            for server in all.filter_map(id_of).collect::<Vec<_>>() {
+                aulora_ui_connections::keep(&server, cx);
+            }
             if let Some(desktop) = desktop.upgrade() {
                 desktop.follow_people(cx);
             }

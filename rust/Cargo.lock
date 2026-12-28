@@ -765,6 +765,7 @@ dependencies = [
  "aulora-preferences",
  "aulora-storage",
  "aulora-tokens",
+ "aulora-ui-connections",
  "aulora-ui-gpui",
  "aulora-workspace",
  "gpui",
