@@ -41,8 +41,8 @@ impl Page {
     /// Not a command, because a value can be a secret.
     fn change(self, change: ChangeOverrides) {
         self.problem.set(None);
-        let about = change.set.iter().map(|(key, _)| key).chain(&change.clear);
-        let about = about.cloned().next();
+        let mut keys = change.set.iter().map(|(key, _)| key).chain(&change.clear);
+        let about = keys.next().cloned();
         spawn_local(async move {
             let http = self.shell.http();
             let done = with_proof(|| http.call::<()>(path::SETTINGS, &change)).await;
