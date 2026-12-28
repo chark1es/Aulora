@@ -30,16 +30,17 @@ rings and the call bar.
 
 | Part | When | Limit, Brotli |
 | --- | --- | --- |
-| Ringing, Join, the call bar | With the client | As small as it gets. It needs the client's own split first |
-| **The call engine,** a Wasm file of its own that both pages use | The first Join. For a guest, while they wait in the lobby | 60 kB |
+| Ringing, Join, the call bar | Right after the first screen, if the server has calls | 60 kB |
+| **The call engine** | The first Join. For a guest, while they wait in the lobby | 60 kB |
 | Stage, device settings | With the engine | 60 kB |
 | Meetings and transcripts | When first opened | 60 kB |
 | Guest page with the lobby | At once | 60 kB, as today |
 
-- The engine is a separate program and not a part that a splitter cuts out, because two different pages load
-  it. It gets a grant and sends back states, levels and tracks. The price is a second copy of the allocator.
-- `boot.js` gets one function that loads such a part. The page's policy stays as it is.
-- The service worker doesn't fetch these parts ahead. It keeps them after their first use.
+- Both are parts of the client, cut out in `apps/web/src/parts.rs` like the settings, so they share its allocator
+  and decoders. The engine only knows an interface, so a page in JavaScript can use it too, as the trial does.
+- The guest page is another program and gets the engine as a part of its own.
+- The service worker keeps every part of the client, so a page that was open before finds the engine without
+  asking the server.
 - If a part can't be loaded, the page says so and offers to try again. Nobody has a seat before the engine runs.
 - The guest page has 16.6 kB left. If the lobby doesn't fit, it stops using the client's address parser: in
   the signed-in client, `url` and `idna` weigh 16 kB.
