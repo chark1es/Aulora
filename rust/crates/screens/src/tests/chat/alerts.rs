@@ -107,7 +107,7 @@ impl Phone {
 
     /// The rows before the first group of channels.
     fn above(&mut self) -> Vec<String> {
-        let rows = view(&mut self.client).rows.into_iter();
+        let rows = rows(&mut self.client).into_iter();
         let rows = rows.take_while(|row| !row.is_heading);
         rows.map(|row| row.title).collect()
     }
@@ -293,6 +293,64 @@ fn a_call_can_be_declined_while_the_app_is_closed() {
     let other = "chat.example.org/theo/ring:c1";
     phone.call(|client, now| client.declined(other, Some(place), now));
     assert!(phone.left("calls.decline").is_empty());
+}
+
+/// Mira has allowed notices, is at the list of channels, and Theo calls.
+fn called() -> Phone {
+    let mut phone = Phone::noticing(true, None);
+    phone.allow();
+    phone.client.with_calls(id("phone-1"), None, || {});
+    phone.call(Client::calls_work);
+    phone.hear(snapshot("calls", json!({"available": true, "calls": []})));
+    phone.client.alerts();
+    let call = json!({
+        "id": "c1", "channel": "general", "kind": "voice", "status": "ringing",
+        "initiator": "theo", "version": 1, "room": 1, "startedAt": 0, "ringing": ["mira"],
+        "sharer": null, "participants": [], "aloneDeadline": null,
+        "aloneTimeoutSeconds": null, "endedBecause": null, "transcript": null,
+        "putOut": null, "codecs": ["vp8"], "report": false, "serverNow": 0,
+    });
+    phone.tell("calls", "call", json!({"id": "c1", "call": call}));
+    phone.serve(true);
+    phone
+}
+
+/// The sound of each notice that the system gets now.
+fn cues(phone: &mut Phone) -> Vec<Option<Cue>> {
+    let alerts = phone.client.alerts();
+    shown(&alerts).iter().map(|notice| notice.cue).collect()
+}
+
+#[test]
+fn a_call_rings_in_the_app_or_in_its_notice() {
+    let mut phone = called();
+    assert!(phone.client.ringing().is_some());
+    assert_eq!(cues(&mut phone), [None]);
+    // Someone goes to another app while it rings, and comes back.
+    phone.call(|client, now| client.shown(false, now));
+    assert!(!phone.client.ringing().unwrap().makes_sound);
+    assert_eq!(cues(&mut phone), [Some(Cue::Ring)]);
+    phone.pass(1_000);
+    assert!(cues(&mut phone).is_empty());
+    phone.call(|client, now| client.shown(true, now));
+    assert_eq!(cues(&mut phone), [None]);
+    // Once it is over, nothing begins again.
+    phone.call(|client, now| client.shown(false, now));
+    phone.client.alerts();
+    phone.pass(60_000);
+    assert!(cues(&mut phone).is_empty());
+}
+
+#[test]
+fn whoever_wants_no_ringtone_has_none_in_the_app_either() {
+    let mut phone = called();
+    // By then the app doesn't wait any more for what the server says about that.
+    phone.pass(4_000);
+    assert!(phone.client.ringing().unwrap().makes_sound);
+    let mut settings = phone.client.notice_settings().unwrap().clone();
+    settings.sounds.ring = false;
+    phone.call(|client, now| client.set_notices(settings, now));
+    assert!(!phone.client.ringing().unwrap().makes_sound);
 }
 
 #[test]

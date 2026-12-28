@@ -267,6 +267,10 @@ anything else, and hands in what `Alert::Keep` had last. After every call it doe
 system's question, the other ends the offer. Without a relay on any server nobody is asked for anything, and Google
 or Apple hear nothing of this phone.
 
+**A call rings once.** While `ringing()` returns a call and the app is in front, its card makes the sound, and the notice
+for it has no `cue`. If someone leaves the app or comes back while it rings, the same notice is shown again, with its
+sound or without.
+
 **Where this phone is registered** follows by itself: with every server that has a relay, at each start and after each
 sign-in. It ends there when someone switches notices off here or in the system. Signing out ends the session, and with
 it the registration. When nobody is left, `Alert::DropAddress` says so to Apple or Google.

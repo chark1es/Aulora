@@ -78,8 +78,18 @@ enum Touch {
     Decline(String, Option<Place>),
 }
 
+/// The notice for a call that rings.
+struct Rang {
+    call: Id,
+    /// As the rules want it, with its sound if it has one.
+    notice: Notice,
+    /// The system has it without the sound, because the app itself rings.
+    is_silent: bool,
+}
+
 pub(crate) struct Alerts {
     notices: Notices,
+    rings: Vec<Rang>,
     reach: Reach,
     later: bool,
     kept: Memory,
@@ -109,6 +119,7 @@ impl Alerts {
         // What was never shown needs no flash.
         self.out
             .retain(|own| !matches!(own, Alert::Show(notice) if notice.id == id));
+        self.rings.retain(|rang| rang.notice.id != id);
         self.out.push(Alert::Hide(id));
     }
 }
@@ -123,6 +134,7 @@ impl Client {
             .unwrap_or_default();
         self.alerts = Some(Alerts {
             notices: Notices::new(kept.settings.clone(), zone),
+            rings: vec![],
             reach: Reach::new(kept.known.clone()),
             later: kept.later,
             kept,
@@ -377,10 +389,17 @@ impl Client {
         for id in step.hides {
             alerts.hide(id);
         }
-        let shows = step.shows.into_iter();
-        alerts
-            .out
-            .extend(shows.map(|notice| Alert::Show(Box::new(notice))));
+        for notice in step.shows {
+            if let (Kind::Ring, Place::Call { call, .. }) = (notice.kind, &notice.place) {
+                alerts.rings.retain(|rang| rang.notice.id != notice.id);
+                alerts.rings.push(Rang {
+                    call: call.clone(),
+                    notice: notice.clone(),
+                    is_silent: false,
+                });
+            }
+            alerts.out.push(Alert::Show(Box::new(notice)));
+        }
         let mut arrived = None;
         for (wake, outcome) in step.woken {
             match outcome {
@@ -487,7 +506,38 @@ impl Client {
         out.extend(self.keep_in_reach(now));
         out.extend(self.enter_answered(now));
         out.extend(self.stop_lingering(now));
+        self.share_rings();
         out
+    }
+
+    /// A call rings once: in the app if that can, and otherwise in its notice. Someone can leave
+    /// the app or come back while it rings, and then the notice is shown again, with its sound
+    /// or without.
+    fn share_rings(&mut self) {
+        let rings = self.alerts.iter().flat_map(|alerts| &alerts.rings);
+        let in_app: Vec<_> = rings.map(|rang| self.rings_in_app(&rang.call)).collect();
+        let Some(alerts) = &mut self.alerts else {
+            return;
+        };
+        for (rang, in_app) in alerts.rings.iter_mut().zip(in_app) {
+            // One that nobody knows any more is over in a moment, and must not begin again.
+            let Some(in_app) = in_app else { continue };
+            if rang.notice.cue.is_none() || rang.is_silent == in_app {
+                continue;
+            }
+            rang.is_silent = in_app;
+            let mut notice = rang.notice.clone();
+            notice.cue = notice.cue.filter(|_| !in_app);
+            let waiting = alerts.out.iter_mut().find_map(|alert| match alert {
+                Alert::Show(waiting) if waiting.id == notice.id => Some(waiting),
+                _ => None,
+            });
+            // The system may not have it yet.
+            match waiting {
+                Some(waiting) => **waiting = notice,
+                None => alerts.out.push(Alert::Show(Box::new(notice))),
+            }
+        }
     }
 
     /// Joins the call that someone answered, once this phone knows it.

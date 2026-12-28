@@ -12,6 +12,7 @@ use aulora_api::{
 };
 use aulora_calls::{Calls, MakeHosts, Service, words};
 use aulora_client_calls::stage::{Kind, Stage, Tile};
+use aulora_client_notices::Cue as Bell;
 /// A short sound in a call, which the app computes and plays.
 pub use aulora_media::audio::Cue;
 use aulora_media::{
@@ -271,13 +272,31 @@ impl Client {
             title: caller.to_owned(),
             text,
             face: face.unwrap_or_else(|| Face::new(&call.initiator, caller)),
-            makes_sound: is_loud && self.is_shown && !is_in_call,
+            makes_sound: is_loud && self.is_shown && !is_in_call && self.may_ring(),
             buttons: vec![
                 Button::main(answer, "Answer"),
                 Button::danger(decline, "Decline"),
             ],
             call: call.id,
         })
+    }
+
+    /// Whether the app itself rings for this call, or would if the person's choices let it.
+    /// Nothing if it doesn't ring, as far as is known.
+    pub(crate) fn rings_in_app(&self, call: &Id) -> Option<bool> {
+        let calls = self.calling.calls.as_ref()?;
+        let mut all = calls.ringing(&self.accounts, self.now).into_iter();
+        all.find(|(_, own)| own.id == *call)?;
+        // Whoever is in a call or comes into one stays there undisturbed.
+        Some(self.is_shown && !self.call().is_some_and(|own| own.is_on()))
+    }
+
+    /// Whether a call may be heard on this phone at all. Notices follow the same choices.
+    fn may_ring(&self) -> bool {
+        let Some(settings) = self.notice_settings() else {
+            return true;
+        };
+        settings.sounds.has(Bell::Ring) && (settings.calls_ring || self.quiet_until().is_none())
     }
 
     /// Nobody says when the time of a call that rings is over.
@@ -320,8 +339,16 @@ impl Client {
         };
         self.calling.heard = Some(there);
         if let Some(cue) = cue {
-            // The switches and the volume come with the settings for sounds.
-            self.hints.push(Hint::Cue(cue, 100));
+            let sounds = self.notice_settings().map(|settings| settings.sounds);
+            let sounds = sounds.unwrap_or_default();
+            let is_on = match cue {
+                Cue::Joined => sounds.joined,
+                Cue::Left => sounds.left,
+                Cue::Connected => sounds.connected,
+            };
+            if is_on && sounds.volume > 0 {
+                self.hints.push(Hint::Cue(cue, sounds.volume));
+            }
         }
     }
 
