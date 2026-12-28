@@ -205,7 +205,9 @@ number for `take_out` and, if `can_retry`, for `try_again`.
 **Showing.** `Said::files` has the files of a message. `Does::OpenFile` opens one on a screen, whose `Shape::picture`
 names the picture to draw. `File::preview` says what to load for a picture among the messages, and `pictures::Pictures`
 keeps those that are shown. `load` brings the bytes of a file or of its small picture as `Chore::Part`, and `wrote` asks
-for the next ones. `Hint::Save` asks to load a file and to save it where someone finds it.
+for the next ones. `Hint::Save` asks to load a file and to save it where someone finds it: `collect` it with
+`Goal::Hand`. `Done::Holds` then says that a picture of Drive tells where it was taken. Pass it to `ask_before_handing`,
+and nothing leaves the app before the answer.
 
 **Stopping.** `is_busy` says whether something is still on its way. Before the system stops the app, call `pause`, and
 wait for `Hint::Rested`. `go_on` is for when it doesn't stop after all.

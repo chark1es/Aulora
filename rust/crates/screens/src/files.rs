@@ -19,6 +19,7 @@ pub use aulora_client_files::words::{clean, fit, size};
 use aulora_client_files::{pages::Column, words::shape};
 use aulora_conversation::{About, Added, Going as Way, Slot, Step, Talks, too_large};
 pub use aulora_conversation::{Part, Picked};
+use aulora_drive::Take;
 
 use crate::{
     Client,
@@ -351,6 +352,8 @@ pub enum Chore {
     },
     /// The same for the copies of files that go to Drive.
     Copy { owner: String, what: drive::Copying },
+    /// What someone has said about a loaded file that waits for them.
+    Hand { account: u64, load: u64, take: Take },
     /// Someone signed out. Delete all copies of this account. It doesn't come if the server
     /// ended the session: the store stays then, with what still waits for its files.
     Clear { owner: String },

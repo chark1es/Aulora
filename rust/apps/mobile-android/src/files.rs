@@ -86,6 +86,9 @@ pub enum Done {
     Lost(u64, u64, Lost),
     Read(u64, Read, Option<Bytes>),
     Wrote(u64, u64),
+    /// Someone has to be asked before this one leaves the app, and whether its place can be
+    /// taken out.
+    Holds(u64, u64, bool),
     /// Something about a copy for Drive.
     Copied(u64, Copied),
     /// For the profile of this account, or why there is none.
@@ -227,6 +230,11 @@ impl Files {
                 }
             }
             Helped::Wrote { account, load } => Done::Wrote(account, load),
+            Helped::Holds {
+                account,
+                load,
+                can_clean,
+            } => Done::Holds(account, load, can_clean),
             Helped::Copied { account, what } => Done::Copied(account, what),
             Helped::Loaded {
                 account,
@@ -262,7 +270,7 @@ impl Files {
                 .tell(Done::Unsaved(key.0, key.1, UNSAVED.to_owned()));
             return;
         };
-        helper.collect(key, saving.owner.clone(), Goal::File);
+        helper.collect(key, saving.owner.clone(), Goal::Hand);
         self.saves.borrow_mut().insert(key, saving);
     }
 

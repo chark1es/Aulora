@@ -6,7 +6,7 @@ use aulora_api::{
     files::FilePlace,
 };
 use aulora_client_clean::{Kind as Sort, Tells};
-use aulora_drive::Finding;
+use aulora_drive::{Finding, Take};
 
 use super::*;
 use crate::{
@@ -304,6 +304,50 @@ fn a_long_text_shows_more_when_someone_asks() {
     assert!(has(&mut phone, "line 0") && has(&mut phone, "line 799"));
     phone.press("Show more");
     assert!(has(&mut phone, "line 899") && !has(&mut phone, "Show more"));
+}
+
+#[test]
+fn someone_is_asked_before_a_picture_takes_its_place_along() {
+    const LOAD: u64 = (1 << 62) + 9;
+    let mut phone = Phone::new();
+    let account = phone.account;
+    phone.open_file(&file("lake.jpg", "jpeg", "mira"));
+    phone.client.chores();
+    let asks = |phone: &mut Phone, can_clean: bool| {
+        phone.call(|client, now| client.ask_before_handing(account, LOAD, can_clean, now));
+        let shape = view(&mut phone.client).shape;
+        let buttons = shape.buttons.into_iter().map(|button| button.label);
+        let labels: Vec<String> = buttons.collect();
+        // The words differ between an iPhone and Android, and both say the same.
+        assert!(shape.title == "Before you share it" || shape.title == "Before you save it");
+        labels
+    };
+    let handed = |phone: &mut Phone, take: Take| {
+        let hand = Chore::Hand {
+            account,
+            load: LOAD,
+            take,
+        };
+        assert_eq!(phone.client.chores(), [hand]);
+        assert_eq!(phone.title(), "lake.jpg");
+    };
+    let labels = asks(&mut phone, true);
+    assert!(labels[0].ends_with(" without the place") && labels[1].ends_with(" as it is"));
+    assert_eq!((labels.len(), labels[2].as_str()), (3, "Cancel"));
+    assert!(phone.client.chores().is_empty());
+    phone.press(&labels[0]);
+    handed(&mut phone, Take::Clean);
+
+    // It didn't work after all, so that isn't offered again.
+    let labels = asks(&mut phone, false);
+    assert!(labels.len() == 2 && labels[0].ends_with(" as it is"));
+    phone.press(&labels[0]);
+    handed(&mut phone, Take::AsItIs);
+
+    // Going away means no.
+    asks(&mut phone, true);
+    phone.act(&Action::Back);
+    handed(&mut phone, Take::Leave);
 }
 
 #[test]

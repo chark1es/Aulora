@@ -1578,6 +1578,9 @@ fn tell(client: &mut Client, done: Done, now: Now) -> Vec<Do> {
         Done::Lost(account, file, lost) => return client.lost(account, file, lost, now),
         Done::Read(account, read, bytes) => return client.read(account, &read, bytes, now),
         Done::Wrote(account, load) => return client.wrote(account, load, now),
+        Done::Holds(account, load, can_clean) => {
+            return client.ask_before_handing(account, load, can_clean, now);
+        }
         Done::Copied(account, what) => return client.copied(account, what, now),
         Done::Portrait(account, picture) => return client.portrait(account, picture, now),
         Done::Saved => client.inform(SAVED),

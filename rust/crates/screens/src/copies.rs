@@ -88,6 +88,27 @@ fn clean(path: &Path) -> io::Result<(u64, bool)> {
     Ok((plan.size(), !matches!(again, Outcome::Clean(_))))
 }
 
+/// What a file says about where it was taken. It changes nothing.
+pub(crate) fn look(path: &Path) -> Finding {
+    match File::open(path).and_then(|mut file| aulora_client_clean::plan(&mut file)) {
+        Ok(Outcome::Other | Outcome::Clean(_)) => Finding::Nothing,
+        Ok(Outcome::Cleaned(plan)) => Finding::Tells(plan.kind(), plan.tells()),
+        Ok(Outcome::Uncleanable(..)) | Err(_) => Finding::Unsure,
+    }
+}
+
+/// Takes the place and the camera out of a file. If that didn't work for certain, it is false, and
+/// the file is what it was.
+pub(crate) fn take_out(path: &Path) -> bool {
+    let copy = path.with_extension("copy");
+    let cleaned = fs::copy(path, &copy).and_then(|_| clean(&copy));
+    let is_clean = matches!(cleaned, Ok((_, false))) && fs::rename(&copy, path).is_ok();
+    if !is_clean {
+        let _ = fs::remove_file(&copy);
+    }
+    is_clean
+}
+
 /// Whether everything that is kept is where it was.
 fn stays_in_place(plan: &Plan) -> bool {
     let mut at = 0;
@@ -161,13 +182,8 @@ impl Copies {
 
     /// What a copy says about where it was taken. It changes nothing.
     pub fn look(&self, owner: &str, source: &str) -> Finding {
-        let path = self.path(owner, source).ok_or_else(wrong);
-        let found = path.and_then(|path| aulora_client_clean::plan(&mut File::open(path)?));
-        match found {
-            Ok(Outcome::Other | Outcome::Clean(_)) => Finding::Nothing,
-            Ok(Outcome::Cleaned(plan)) => Finding::Tells(plan.kind(), plan.tells()),
-            Ok(Outcome::Uncleanable(..)) | Err(_) => Finding::Unsure,
-        }
+        let path = self.path(owner, source);
+        path.map_or(Finding::Unsure, |path| look(&path))
     }
 
     /// Takes the place and the camera out of a copy, and says how large it is then. Nothing if

@@ -146,6 +146,8 @@ pub(super) struct Wanted {
     pub questions: Vec<u64>,
     /// The same about files that someone adds.
     pub tellings: Vec<u64>,
+    /// The same about loaded pictures that leave Aulora.
+    pub handing: Vec<u64>,
     /// The first screen, with its search.
     pub is_searched: bool,
     /// Anything about Google Drive, and whether its page is on top.
@@ -164,6 +166,7 @@ pub(super) enum Gone {
     Question(u64),
     Telling(u64),
     Doc(Id),
+    Handing(u64),
 }
 
 impl Gone {
@@ -174,6 +177,7 @@ impl Gone {
             Self::Question(act) => *pane == Pane::Question(*act),
             Self::Telling(group) => *pane == Pane::Telling(*group),
             Self::Doc(doc) => matches!(pane, Pane::Doc(own) | Pane::DocRow(own, ..) if own == doc),
+            Self::Handing(load) => *pane == Pane::Handing(*load),
         }
     }
 }
@@ -237,6 +241,9 @@ pub(crate) struct Desk {
     shared: BTreeMap<Id, Shared>,
     /// Changes that wait for an answer of this person.
     asking: Vec<u64>,
+    /// Loaded pictures that wait for one before they leave Aulora, and whether their place can be
+    /// taken out.
+    pub(super) handing: BTreeMap<u64, bool>,
     gone: Vec<Gone>,
     names: BTreeMap<Id, String>,
     held: BTreeMap<Id, Held>,
@@ -284,6 +291,7 @@ impl Desk {
             sharing: BTreeMap::new(),
             shared: BTreeMap::new(),
             asking: vec![],
+            handing: BTreeMap::new(),
             gone: vec![],
             names: BTreeMap::new(),
             held: BTreeMap::new(),
@@ -1030,6 +1038,14 @@ impl Desk {
         let shown = self.wanted.tellings.iter().copied();
         let over = shown.filter(|group| !groups.contains(group));
         self.gone.extend(over.map(Gone::Telling));
+        let left = self.handing.keys().copied();
+        let left = left.filter(|load| !self.wanted.handing.contains(load));
+        for load in left.collect::<Vec<_>>() {
+            out.chores.extend(self.hand(load, Take::Leave));
+        }
+        let shown = self.wanted.handing.iter().copied();
+        let over = shown.filter(|load| !self.handing.contains_key(load));
+        self.gone.extend(over.map(Gone::Handing));
         let new_lists = self.wanted.lists.clone();
         for shelf in new_lists.iter().filter(|own| !old.lists.contains(own)) {
             out.join(self.call(accounts, now, |drive, now| drive.open_list(shelf, now)));
@@ -1436,6 +1452,7 @@ impl Pane {
                     wanted.docs.push(doc.clone());
                 }
             }
+            Self::Handing(load) => wanted.handing.push(*load),
             Self::Moving | Self::Transfer(_) => {}
             Self::File(_) | Self::About(_) | Self::Row(..) | Self::Page(..) | Self::Sharing(_) => {}
         }
