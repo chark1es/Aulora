@@ -698,6 +698,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-chat",
+ "aulora-client-emoji",
  "aulora-client-files",
  "aulora-storage",
  "serde",

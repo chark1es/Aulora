@@ -491,6 +491,8 @@ impl Client {
             Say::Added | Say::Files(_) | Say::Sources | Say::Rested => {}
             // Nothing on the phones posts anything but messages yet.
             Say::Written { .. } | Say::Posted => {}
+            // Nor is there a picker for emojis.
+            Say::Recent => {}
             Say::Show {
                 channel,
                 place,
