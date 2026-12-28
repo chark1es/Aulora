@@ -86,6 +86,7 @@ bind! { TimeZone => "java.util.TimeZone",
 bind! { Locale => "java.util.Locale",
     methods {
         static fn get_default() -> Locale,
+        fn get_language_of_three { sig = () -> JString, name = "getISO3Language" },
         fn to_language_tag() -> JString,
     },
 }
