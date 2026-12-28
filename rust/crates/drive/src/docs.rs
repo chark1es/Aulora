@@ -264,7 +264,7 @@ impl Doc {
 }
 
 /// It is no stream of the server's. The device keeps what was typed under this name.
-fn stream(doc: &Id) -> String {
+pub(crate) fn stream(doc: &Id) -> String {
     format!("google:{doc}")
 }
 

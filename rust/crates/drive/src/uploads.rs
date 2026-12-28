@@ -119,6 +119,12 @@ pub(crate) struct Kept {
     pub save: Option<u64>,
 }
 
+impl Kept {
+    pub fn has_failed(&self) -> bool {
+        self.failed.is_some()
+    }
+}
+
 struct Item {
     kept: Kept,
     live: Option<Upload>,
@@ -243,6 +249,12 @@ impl Uploads {
     pub fn numbers(&self) -> impl Iterator<Item = u64> {
         let of = |item: &Item| [item.kept.number, item.kept.batch];
         self.all.values().flat_map(of)
+    }
+
+    /// Those that the server doesn't have yet and may still get.
+    pub fn unfinished(&self) -> impl Iterator<Item = u64> {
+        let going = self.all.values().filter(|item| !item.is_over());
+        going.map(|item| item.kept.number)
     }
 
     /// From before a restart. `is_there` says that its record is as it is now.
