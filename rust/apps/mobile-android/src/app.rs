@@ -1018,7 +1018,7 @@ impl App {
                 todo.extend(client.stored(event, now));
             }
             if let Some(past) = past {
-                todo.extend(client.found_past(past, now));
+                todo.extend(client.found_past(past.past, now));
             }
             for done in files {
                 if let Done::Shown(account, load, picture) = done {

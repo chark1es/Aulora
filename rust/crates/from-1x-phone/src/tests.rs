@@ -350,7 +350,7 @@ fn an_update_from_1_9_1_offers_everything_and_ends_without_a_token() {
     let (store, running) = phone.android(&borrowed(&all));
     drop(running);
     let (theirs, ours) = (phone.0.join("theirs"), phone.ours());
-    let past = find(&store, &theirs, &ours).unwrap();
+    let past = find(&store, &theirs, &ours).unwrap().past;
     let names: Vec<_> = past.workspaces().iter().map(|one| &*one.name).collect();
     assert_eq!(names, ["Boats", "Acme"]);
     assert!(!past.is_unlisted() && !past.is_unreadable());
@@ -358,14 +358,14 @@ fn an_update_from_1_9_1_offers_everything_and_ends_without_a_token() {
     assert_eq!(keys.len(), 7);
 
     // The store is read only once, and what is done with stays done with.
-    let mut past = find(&store, &theirs, &ours).unwrap();
+    let mut past = find(&store, &theirs, &ours).unwrap().past;
     past.done(&keys[0]).unwrap();
-    assert_eq!(find(&store, &theirs, &ours).unwrap().work().count(), 6);
+    assert_eq!(find(&store, &theirs, &ours).unwrap().past.work().count(), 6);
     assert!(phone.has(TOKEN));
     // They have seen them all.
     leave(&store, &ours, false).unwrap();
     assert!(!phone.has(TOKEN));
-    let mut past = find(&store, &theirs, &ours).unwrap();
+    let mut past = find(&store, &theirs, &ours).unwrap().past;
     assert_eq!(past.work().count(), 6);
     for key in &keys {
         past.done(key).unwrap();
@@ -373,7 +373,7 @@ fn an_update_from_1_9_1_offers_everything_and_ends_without_a_token() {
     leave(&store, &ours, true).unwrap();
     leave(&store, &ours, true).unwrap();
     assert!(!ours.join("migration").exists());
-    let past = find(&store, &theirs, &ours).unwrap();
+    let past = find(&store, &theirs, &ours).unwrap().past;
     assert_eq!((past.work().count(), past.workspaces().len()), (0, 2));
 }
 
@@ -382,7 +382,7 @@ fn someone_new_hears_nothing_of_1x_and_a_damaged_store_says_so() {
     let phone = Phone::new("new");
     let (theirs, ours) = (phone.0.join("theirs"), phone.ours());
     let store = Store::of_iphone(&phone.0);
-    let past = find(&store, &theirs, &ours).unwrap();
+    let past = find(&store, &theirs, &ours).unwrap().past;
     assert!(!past.is_unlisted() && !past.is_unreadable());
     assert_eq!((past.work().count(), past.workspaces().len()), (0, 0));
 
@@ -394,13 +394,13 @@ fn someone_new_hears_nothing_of_1x_and_a_damaged_store_says_so() {
         .join("support/RCTAsyncLocalStorage_V1/manifest.json");
     fs::write(&manifest, "{\"half").unwrap();
     for _ in 0..2 {
-        let past = find(&store, &theirs, &ours).unwrap();
+        let past = find(&store, &theirs, &ours).unwrap().past;
         assert!(past.is_unlisted() && past.is_unreadable());
     }
     leave(&store, &ours, false).unwrap();
-    assert!(find(&store, &theirs, &ours).unwrap().is_unreadable());
+    assert!(find(&store, &theirs, &ours).unwrap().past.is_unreadable());
     leave(&store, &ours, true).unwrap();
-    assert!(!find(&store, &theirs, &ours).unwrap().is_unreadable());
+    assert!(!find(&store, &theirs, &ours).unwrap().past.is_unreadable());
     assert!(manifest.exists());
 }
 
@@ -418,5 +418,84 @@ fn a_locked_phone_is_asked_again() {
     fs::remove_dir(&manifest).unwrap();
     let outbox = "[{\"id\":\"q1\",\"text\":\"Slate\"}]";
     let store = phone.iphone(&[("aulora/outbox/https%3A%2F%2Fa.example.com/mira", outbox)]);
-    assert_eq!(find(&store, &theirs, &ours).unwrap().work().count(), 1);
+    assert_eq!(find(&store, &theirs, &ours).unwrap().past.work().count(), 1);
+}
+
+#[test]
+fn whoever_hid_their_room_keeps_it_hidden() {
+    let chosen = |voice: Option<Value>| {
+        let mut entries = vec![(
+            SOUNDS.to_owned(),
+            json!({"volume": 0.5, "other": 1,
+            "events": {"mention": false, "later": true}})
+            .to_string(),
+        )];
+        entries.extend(voice.map(|voice| (VOICE.to_owned(), voice.to_string())));
+        let text = choices::file(&entries).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let effect = |voice: Option<Value>| chosen(voice)["voice"]["backgroundEffect"].clone();
+    let own = json!({"backgroundEffect": "image", "backgroundImage": "custom",
+        "inputDeviceId": "made-up", "joinMuted": true});
+    let file = chosen(Some(own));
+    assert_eq!(
+        (&file["format"], &file["version"]),
+        (&json!("aulora-choices-handoff"), &json!(1))
+    );
+    // No ID of a device, and not the picture that stays behind.
+    assert_eq!(
+        file["voice"],
+        json!({"backgroundEffect": "blur", "joinMuted": true})
+    );
+    assert_eq!(
+        file["sounds"],
+        json!({"volume": 0.5, "events": {"mention": false}})
+    );
+    let theirs = json!({"backgroundEffect": "image", "backgroundImage": "forest"});
+    assert_eq!(chosen(Some(theirs.clone()))["voice"], theirs);
+    // Whoever never touched it isn't asked for anything.
+    assert_eq!(effect(None), "none");
+    assert_eq!(effect(Some(json!({"joinMuted": true}))), "none");
+    for odd in ["{\"backgroundEffect\":\"bl", "7"] {
+        assert_eq!(choices::file(&vec![(VOICE.into(), odd.into())]), None);
+    }
+}
+
+#[test]
+fn the_choices_come_at_every_start_until_somebody_has_them() {
+    let phone = Phone::new("choices");
+    let (theirs, ours) = (phone.0.join("theirs"), phone.ours());
+    let choices = |store: &Store| find(store, &theirs, &ours).unwrap().choices;
+    let store = phone.iphone(&[(VOICE, "{\"backgroundEffect\":\"blur\"}")]);
+    let first = choices(&store).unwrap();
+    assert!(first.contains("blur"));
+    // The messages of 1.x are over long before that.
+    leave(&store, &ours, true).unwrap();
+    assert_eq!(choices(&store), Some(first));
+    took_choices(&ours).unwrap();
+    took_choices(&ours).unwrap();
+    assert_eq!(choices(&store), None);
+}
+
+#[test]
+fn choices_that_nobody_can_read_are_told_from_none() {
+    let choices = |phone: &Phone, store: &Store| {
+        let left = find(store, &phone.0.join("theirs"), &phone.ours());
+        left.unwrap().choices
+    };
+    let phone = Phone::new("no-choices");
+    assert_eq!(choices(&phone, &Store::of_iphone(&phone.0)), None);
+    // Only 1.x's own file is there.
+    let phone = Phone::new("their-choices");
+    phone.leave("choices.json", "{\"kept\":true}");
+    let found = choices(&phone, &Store::of_iphone(&phone.0));
+    assert_eq!(found.as_deref(), Some("{\"kept\":true}"));
+    // The store is damaged, or what is in it.
+    let phone = Phone::new("odd-choices");
+    let store = phone.iphone(&[(VOICE, "{\"backgr")]);
+    assert_eq!(choices(&phone, &store).as_deref(), Some(""));
+    let phone = Phone::new("lost-choices");
+    let store = Store::of_android(&phone.0);
+    fs::write(phone.0.join("RKStorage"), "no database".repeat(100)).unwrap();
+    assert_eq!(choices(&phone, &store).as_deref(), Some(""));
 }

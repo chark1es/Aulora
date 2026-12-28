@@ -2,15 +2,10 @@
 //! `packages/core/src/profile-handoff.ts` and `apps/mobile/src/lib/recovery.ts`.
 use serde_json::{Value, json};
 
-use crate::{ACTIVE, DRAFT, Entries, OUTBOX, PROFILES};
+use crate::{ACTIVE, DRAFT, Entries, OUTBOX, PROFILES, value};
 
 /// After so many tries without an answer, 1.x gave up. The server may still have the message.
 const UNANSWERED: f64 = 5.;
-
-fn value<'a>(entries: &'a Entries, key: &str) -> Option<&'a str> {
-    let found = entries.iter().find(|(own, _)| own == key);
-    found.map(|(_, value)| value.as_str())
-}
 
 /// Nothing if the store has no list, or a damaged one. Then a file of 1.9.2 is better.
 pub fn profiles(entries: &Entries) -> Option<String> {

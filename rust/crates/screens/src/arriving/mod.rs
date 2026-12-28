@@ -243,6 +243,11 @@ fn count_of(count: usize) -> String {
 }
 
 impl Arriving {
+    /// Someone begins to add a workspace, so whatever a link had filled in before is gone.
+    pub fn begin(&mut self) {
+        self.linked = None;
+    }
+
     fn works<'a>(&'a self, account: Option<&'a Account>) -> Vec<&'a Work> {
         let Some(past) = &self.past else {
             return vec![];

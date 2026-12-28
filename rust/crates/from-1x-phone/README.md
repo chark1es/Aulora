@@ -10,7 +10,8 @@ counts first for everybody.
 | Call | What it does |
 | --- | --- |
 | `Store::of_android(databases)`, `Store::of_iphone(support)` | Names the store. It reads nothing yet |
-| `find(store, theirs, ours)` | Reads the store once, puts both files into `ours`, and opens them as a `Past` |
+| `find(store, theirs, ours)` | Reads the store once, puts both files into `ours`, and opens them as a `Past`. It also has what somebody chose for calls and sounds, as the text of `choices.json` |
+| `took_choices(ours)` | Removes our copy of those choices. Until then `find` hands them over at every start |
 | `leave(store, ours, messages)` | Removes the sign-ins of 1.x, and with `messages` also our copy of its messages |
 
 Both wait for the disk, so call them away from the main thread. `aulora-screens` takes the `Past`, and says with
@@ -39,4 +40,5 @@ React Native's AsyncStorage 2.2.0, as in 1.x's `bun.lock`:
 | `aulora.profiles.v1`, `aulora.activeProfile.v1` | The workspaces, and the one that was open |
 | `aulora/outbox/<server>/<user>` | Messages that wait to be sent |
 | `aulora/draft/<server>/<user>/<conversation>` | Drafts, from 1.9.2 on |
+| `aulora.voiceSettings.v1`, `aulora.soundSettings.v1` | What somebody chose for calls and sounds |
 | `aulora.auth.cookie`, `aulora.auth.token:<origin>`, `aulora.auth.pendingHandoff` | Sign-ins, as plain text |
