@@ -182,7 +182,9 @@ impl Net {
         let fours = self.end.of(&map);
         let mut sure = vec![0.0; WIDTH * HEIGHT];
         let rows = fours.values.chunks_exact(fours.width);
-        for (rows, out) in rows.zip(sure.chunks_exact_mut(WIDTH * 2)) {
+        // Two rows of the mask from each of these.
+        let pairs = sure.as_chunks_mut::<{ WIDTH * 2 }>().0;
+        for (rows, out) in rows.zip(pairs) {
             let (upper, lower) = out.split_at_mut(WIDTH);
             for (at, four) in rows.iter().enumerate() {
                 let four = four.map(share);
