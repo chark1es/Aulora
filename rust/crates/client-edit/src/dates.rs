@@ -190,6 +190,11 @@ fn date(days: i64) -> (i64, usize, i64) {
     (year, (month as usize + 2) % 12 + 1, day)
 }
 
+/// Whether a format shows a day or a time.
+pub fn is_moment(format: &str) -> bool {
+    pieces(format).is_some()
+}
+
 /// What a number is shown as, if its format says that it is a date or a time. `from_1904` is
 /// that of the [`Workbook`](aulora_api::documents::Workbook).
 pub fn moment(number: f64, format: &str, from_1904: bool) -> Option<Moment> {

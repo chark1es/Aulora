@@ -13,9 +13,9 @@ use super::{
 use crate::{
     Drive, DriveError, Error, RevisionMeta,
     rules::{
-        PIN_HEADROOM, PUSH_DEADLINE_MS,
+        PIN_HEADROOM, PIN_ORDINARY, PUSH_DEADLINE_MS,
         budget::Phase,
-        capture::{self, Answer, Loss},
+        capture::{self, Answer, Loss, RESERVE},
     },
     store::{self, Intent, Link, Obs, Pin, Source, Wanted},
 };
@@ -98,7 +98,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         drop(db);
         // Only a deletion frees a slot. Before own pins that the listing leaves
         // out decide against a capture, make sure that they are still there.
-        if !pinned && !capture::has_headroom(counted) {
+        if !pinned && !capture::has_headroom(counted, false) {
             self.recount(claim, snapshot).await?;
         }
         let (mut db, link) = self.fenced(claim).await?;
@@ -106,11 +106,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let head = newest.is_some_and(|seen| seen.revision == id);
         let still = store::wanted(&mut db, &link.id, id).await?;
         let head = head && !self.planted(Planted::PinWithoutLooking);
-        let unfit = still.is_none_or(|w| !w.checked) || head;
-        if unfit || barred(self.files.host(), &mut db, &link).await?.is_some() {
+        let refused = barred(self.files.host(), &mut db, &link).await?;
+        let fit = |w: &Wanted| w.checked && !head && refused.is_none();
+        let Some(still) = still.filter(fit) else {
             db.rollback().await?;
             return Ok(Step::Over);
-        }
+        };
         let known = store::find_pin(&mut db, file, id).await?;
         if entry.keep_forever || known.as_ref().is_some_and(|p| !p.intended()) {
             self.found_pinned(&mut db, &link, id, known).await?;
@@ -124,9 +125,18 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             return Err(DriveError::Unreadable.into());
         }
         let counted = self.count_pins(&mut db, file, snapshot).await?;
-        if !capture::has_headroom(counted) {
-            let seen = json!({ "pinned_at_least": counted, "headroom": PIN_HEADROOM });
-            self.lose(&mut db, &link.id, id, Loss::Headroom, "pin-headroom", seen)
+        let reserved = store::is_reserved(&mut db, &link, &still).await?;
+        if !capture::has_headroom(counted, reserved) {
+            let (why, most) = match capture::has_headroom(counted, true) {
+                true => (RESERVE, PIN_ORDINARY),
+                false => ("pin-headroom", PIN_HEADROOM),
+            };
+            // From now on this is how it goes with every one like it. Once is enough to say so.
+            if why == RESERVE && !store::has_gap(&mut db, &link.id, RESERVE).await? {
+                self.tell_of_reserve(&mut db, &link).await?;
+            }
+            let seen = json!({ "pinned_at_least": counted, "headroom": most });
+            self.lose(&mut db, &link.id, id, Loss::Headroom, why, seen)
                 .await?;
             self.commit(db, "record a gap").await?;
             return Ok(Step::Over);

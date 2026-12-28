@@ -35,6 +35,8 @@ fn word(edit: &WordEdit) -> String {
     match edit {
         WordEdit::Type { new, .. } => said(new),
         WordEdit::FormatText { .. } => "You changed how some text looks".into(),
+        WordEdit::Link { target, .. } if target.is_empty() => "You took a link away".into(),
+        WordEdit::Link { target, .. } => format!("You let some text lead to {target}"),
         WordEdit::FormatParagraph { .. } => "You changed how a paragraph looks".into(),
         WordEdit::SplitParagraph { .. } => "You began a new paragraph".into(),
         WordEdit::JoinParagraphs { .. } => "You joined two paragraphs".into(),

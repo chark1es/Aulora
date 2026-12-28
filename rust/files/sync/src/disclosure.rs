@@ -2,7 +2,7 @@
 //! server shows all of it, and links nothing before it has been confirmed.
 
 use crate::rules::{
-    EARLY_PURGE, PIN_HEADROOM, PIN_LIMIT,
+    EARLY_PURGE, PIN_HEADROOM, PIN_LIMIT, PIN_ORDINARY,
     sharing::{ACT_MS, LEARN_MS},
 };
 
@@ -15,7 +15,9 @@ pub fn before_linking() -> Vec<String> {
              version. For that it marks it Keep Forever in Drive, permanently. Each uses one of \
              the file's {PIN_LIMIT} places and its Drive storage. Aulora uses no more than \
              {PIN_HEADROOM}, keeps a copy of its own, and never removes versions from Drive's \
-             history."
+             history. The last ones, from {PIN_ORDINARY} on, are only for versions that a save \
+             from Aulora may have replaced. If somebody saves several times in a row in Drive, \
+             the versions in between are then only in Drive's own history."
         ),
         format!(
             "Once a file has {EARLY_PURGE} versions that nobody keeps, Drive may delete old ones \
@@ -53,6 +55,7 @@ mod tests {
         for bound in [
             "200 places",
             "than 180",
+            "from 120 on",
             "100 versions",
             "90 minutes",
             "until you agree",

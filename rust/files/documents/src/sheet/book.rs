@@ -99,7 +99,7 @@ fn whole(xml: &Xml, list: &str, item: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn sheets(parts: &Parts, main: &str, xml: &Xml) -> Result<Vec<Source>, Refusal> {
+pub(super) fn sheets(parts: &Parts, main: &str, xml: &Xml) -> Result<Vec<Source>, Refusal> {
     let links = parts.links(main)?;
     let links: HashMap<&str, _> = links.iter().map(|l| (l.id.as_str(), l)).collect();
     let list = xml.child(0, Ns::Sheet, "sheets").ok_or(UNREADABLE)?;

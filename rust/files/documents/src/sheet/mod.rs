@@ -11,6 +11,7 @@ mod functions;
 mod graph;
 mod grid;
 mod lexer;
+mod parted;
 mod reference;
 mod resolve;
 mod structured;
@@ -23,6 +24,7 @@ pub use calc::{Calculated, Outcome, Scope};
 pub(crate) use edit::plan;
 pub use form::{BookModel, CellFormat, ColumnModel, Horizontal, RowModel, SheetEdit, SheetModel};
 pub(crate) use form::{Shape, loses, plan as reshape, read};
+pub(crate) use parted::parted;
 
 /// The largest and smallest sizes of number Excel holds, other than nought.
 const LARGEST: f64 = 9.999_999_999_999_99e307;

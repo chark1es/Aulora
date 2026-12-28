@@ -508,6 +508,40 @@ pub struct Pages {
     pub url: String,
 }
 
+/// Where the pictures of a presentation are, for one version of the file.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetImages {
+    pub file: Id,
+    pub revision: i64,
+}
+action!(GetImages, "/v2/files/images", Images);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Images {
+    /// [`Images::of`] makes the address of one picture from it. It works for a few minutes
+    /// without a session, as those of files do.
+    pub url: String,
+}
+
+impl Images {
+    /// The address of a picture, by [`Image::part`](crate::documents::Image::part). It is a
+    /// PNG, a JPEG or a WebP. Anything else in the file is refused, such as a drawing of Windows.
+    pub fn of(&self, part: &str) -> String {
+        let mut address = format!("{}?part=", self.url);
+        for own in part.bytes() {
+            match own {
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' | b'_' => {
+                    address.push(char::from(own));
+                }
+                own => address.push_str(&format!("%{own:02X}")),
+            }
+        }
+        address
+    }
+}
+
 /// What a page says and where, to select, search and read aloud.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -988,6 +1022,23 @@ pub struct CopyClean {
 }
 action!(CopyClean, "/v2/files/copy-clean", Saved);
 
+/// Copies one version of a PDF into a new file in which its highlights and drawings are a part of
+/// the pages, so that every program shows and prints them. Comments stay comments, because nobody
+/// could read their text any more. The copy is the caller's own, and has no history and no link to
+/// Drive. **It isn't a way to hide something:** whoever has it can still get the pages without the
+/// marks out of it. One without anything to draw is refused.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CopyDrawn {
+    pub file: Id,
+    pub revision: i64,
+    /// Of the new file, as in [`Create`].
+    pub copy: Id,
+    pub once: Once,
+    pub name: String,
+}
+action!(CopyDrawn, "/v2/files/copy-drawn", Saved);
+
 /// Keeps a file that was picked in Drive the same here and there. The pick must not have
 /// ended, see [`GetPicked`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1090,6 +1141,10 @@ pub struct DriveLink {
     #[serde(default)]
     pub history: DriveHistory,
     pub copy: Option<ConflictCopy>,
+    /// This is the link of the copy that Drive has while both versions wait for a decision. It
+    /// only sends, and it isn't among [`Opened::links`] any more once somebody has decided.
+    #[serde(default)]
+    pub is_copy: bool,
     /// Only for those who may end the link: whoever linked the file, whoever's Google account it
     /// uses, and whoever manages the file. For [`LinkStep::End`].
     #[serde(default)]
@@ -1167,6 +1222,17 @@ pub struct Notice {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_name_of_a_picture_stays_one_part_of_its_address() {
+        let images = Images {
+            url: "/v2/files/content/t/image".into(),
+        };
+        assert_eq!(
+            images.of("ppt/media/a b&c=ü.png"),
+            "/v2/files/content/t/image?part=ppt%2Fmedia%2Fa%20b%26c%3D%C3%BC.png"
+        );
+    }
 
     #[test]
     fn requests_look_as_the_guide_says() {

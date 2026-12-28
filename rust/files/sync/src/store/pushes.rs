@@ -1,4 +1,4 @@
-use crate::{Error, drive::CompletedFile};
+use crate::{Error, drive::CompletedFile, rules::capture::Written};
 use sqlx::{PgConnection, Row};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,6 +169,23 @@ pub(crate) async fn has_written(db: &mut PgConnection, link: &str) -> Result<boo
     .bind(link)
     .fetch_one(db)
     .await?)
+}
+
+/// When each push that may have written to Drive did so: from its first check to the last answer.
+pub(crate) async fn written(db: &mut PgConnection, link: &str) -> Result<Vec<Written>, Error> {
+    let rows = sqlx::query_as::<_, (i64, Option<i64>)>(
+        // Without each answer, its proof came before the push's deadline.
+        "SELECT min(w.checked_at), CASE WHEN p.completed_version IS NOT NULL
+           THEN greatest(max(w.answered_at), CASE WHEN bool_or(w.sent_at IS NOT NULL
+             AND w.answered_at IS NULL) THEN p.deadline END) END
+         FROM drive_pushes p JOIN drive_windows w ON w.operation=p.operation
+         WHERE p.link_id=$1 AND p.may_have_written GROUP BY p.operation ORDER BY 1",
+    )
+    .bind(link)
+    .fetch_all(db)
+    .await?;
+    let window = |(from, to)| Written { from, to };
+    Ok(rows.into_iter().map(window).collect())
 }
 
 /// What is known of whether a push wrote to Drive, and up to which version.

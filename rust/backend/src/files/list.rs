@@ -307,12 +307,8 @@ impl Answer for Open {
     async fn run(self, view: &mut View) -> Result<Opened> {
         let (state, caller, now) = (view.state.clone(), view.caller.clone(), view.now);
         let file = one(&state, view.db(), &caller.user, &self.file, now).await?;
-        let links: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM drive_links WHERE file_id = $1 AND ended_at IS NULL ORDER BY id",
-        )
-        .bind(file.id.as_str())
-        .fetch_all(view.db())
-        .await?;
+        let links = aulora_drive_sync::links_of(view.db(), file.id.as_str()).await;
+        let links = links.map_err(super::drive::from_sync)?;
         let (way, reason) = way(&state, &file);
         let url = match file.lost {
             true => None,

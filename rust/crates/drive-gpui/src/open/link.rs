@@ -4,7 +4,7 @@
 use aulora_api::files::{DriveLink, Gap, LinkStep};
 use aulora_client_files::link::{
     END, Ends, HAS_ENDED, Offer, Standing, asks_holder, depth, ends, gap_offers, offers, standing,
-    turn,
+    stands, turn,
 };
 use aulora_feature::UploadState;
 use aulora_workspace::Route;
@@ -26,21 +26,6 @@ pub(super) struct EndingLink {
     focus: FocusHandle,
     /// Somebody has said yes, and the server hasn't answered yet.
     act: Option<u64>,
-}
-
-fn stands(link: &DriveLink) -> (&'static str, bool) {
-    match standing(link) {
-        Standing::Synced => ("Linked to Google Drive. Both are kept the same.", false),
-        Standing::Gaps => (
-            "Linked to Google Drive. Some versions are missing or in doubt.",
-            true,
-        ),
-        Standing::Waiting => (
-            "The link to Google Drive has stopped until somebody looks at it.",
-            true,
-        ),
-        Standing::Stopped => ("The link to Google Drive has ended.", false),
-    }
 }
 
 fn step_words(step: &LinkStep) -> &'static str {

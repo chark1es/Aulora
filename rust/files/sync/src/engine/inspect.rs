@@ -71,7 +71,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok(due)
     }
 
-    /// Let go of what an inspection or a branch that is over by now had held.
+    /// Let go of what an inspection or a branch that is over by now had held, and a link that
+    /// has ended.
     pub(crate) async fn release_held(&self) -> Result<(), Error> {
         let mut db = self.pool.acquire().await?;
         let over = store::released(&mut db).await?;
@@ -87,6 +88,17 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             } else {
                 db.rollback().await?;
             }
+        }
+        let mut db = self.pool.acquire().await?;
+        let over = store::held_by_ended(&mut db).await?;
+        drop(db);
+        // Nothing brings an ended link back, so there is nothing to ask again.
+        for (file, holder) in over {
+            let mut db = self.begin().await?;
+            for why in [Hold::OpenGap, Hold::CommonBase, Hold::PendingDelivery] {
+                aulora_files::release_in(&mut db, &file, why, &holder).await?;
+            }
+            self.commit(db, "release what an ended link held").await?;
         }
         Ok(())
     }

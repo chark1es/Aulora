@@ -12,6 +12,7 @@ pub mod save;
 pub mod session;
 pub mod sharing;
 pub mod shelf;
+pub mod steps;
 pub mod trouble;
 pub mod upload;
 pub mod view;

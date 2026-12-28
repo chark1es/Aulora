@@ -112,7 +112,9 @@ const limits = [
   ["Later: lists of files", /^part-files\./, 30_000],
   ["Later: the pages of a PDF", /^part-pages\./, 26_000],
   ["Later: documents and slides", /^part-paper\./, 22_000],
-  ["Later: tables", /^part-sheet\./, 27_300],
+  // It was about 27,000 before it showed numbers as the format of their cell says. This is an estimate:
+  // make it 1.5 % above what the job `size` measures.
+  ["Later: tables", /^part-sheet\./, 31_500],
   ["Later: the versions of a file", /^part-versions\./, 15_500],
   ["Later: name, place and people of a file", /^part-file_dialog\./, 22_500],
   ["Later: what a search for files finds", /^part-hits\./, 9_000],

@@ -68,6 +68,11 @@ enum Ask {
     /// What keeps the worker in, without any file.
     Guard,
     View,
+    Image {
+        part: String,
+    },
+    /// The marks of a PDF drawn into its pages.
+    Drawn,
     Edit {
         edits: Edits,
         by: String,
@@ -173,6 +178,26 @@ impl Editor for Engines {
     fn view(&self, format: Format, kind: TextKind, bytes: &[u8]) -> Result<Vec<Vec<u8>>, Refusal> {
         let ask = Ask::View;
         Ok(self.ask(&Task { format, kind, ask }, &[bytes])?.0)
+    }
+
+    fn image(&self, format: Format, part: &str, bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let task = Task {
+            format,
+            kind: TextKind::Text,
+            ask: Ask::Image { part: part.into() },
+        };
+        let found = self.ask(&task, &[bytes])?.0.pop();
+        found.ok_or(Refusal::No("the engine gave nothing back".into()))
+    }
+
+    fn drawn(&self, bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let task = Task {
+            format: Format::Pdf,
+            kind: TextKind::Text,
+            ask: Ask::Drawn,
+        };
+        let found = self.ask(&task, &[bytes])?.0.pop();
+        found.ok_or(Refusal::No("the editor gave nothing back".into()))
     }
 
     fn apply(&self, change: &Change) -> Result<Changed, Refusal> {

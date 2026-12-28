@@ -35,6 +35,8 @@ pub(crate) struct Link {
     pub kind: String,
     /// The part it names, if it names one inside the package.
     pub target: Option<String>,
+    /// The address it names otherwise, as it is written.
+    pub outside: Option<String>,
 }
 
 impl<'a> Parts<'a> {
@@ -206,6 +208,7 @@ fn link(xml: &Xml, node: usize, folder: &str) -> Result<Link, Refusal> {
         id: xml.attribute(node, "Id").ok_or(BAD_LINK)?.to_owned(),
         kind: kind.to_owned(),
         target: (!external).then(|| resolve(folder, target)).flatten(),
+        outside: external.then(|| target.to_owned()),
     })
 }
 

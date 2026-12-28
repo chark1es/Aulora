@@ -476,7 +476,9 @@ impl<'a> Document<'a> {
             match (char::from_u32(code), u16::try_from(code)) {
                 (Some(letter), _) if letter != '\0' => {
                     found.missing = found.missing || self.hole(text, index, letter, &mut shapes);
-                    found.text.push(letter);
+                    // PDFium's own sign for a hyphen that only ends a line.
+                    let ends = letter == '\u{2}';
+                    found.text.push(if ends { '\u{ad}' } else { letter });
                     found.boxes.push(place);
                 }
                 (None, Ok(first)) if (0xd800..0xdc00).contains(&first) => {
