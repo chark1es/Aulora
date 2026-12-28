@@ -2,7 +2,7 @@
 //! to the storage or to Drive, which no command may do while it holds its locks. The
 //! log applies each at most once for its save ID.
 use super::{
-    MAX_FILE, drive,
+    MAX_FILE, busy, drive,
     edit::{self, Author, Change, Changed, Refusal},
     engines, format_of, from_log,
     host::{access, actor, open_name},
@@ -211,8 +211,12 @@ async fn editor(state: &State, file: &Id) -> Result<Edits> {
 }
 
 fn refused(why: Refusal) -> Error {
-    let (Refusal::No(why) | Refusal::Moved(why)) = why;
-    Error::invalid(format!("That doesn't work: {why}."))
+    match why {
+        Refusal::No(why) | Refusal::Moved(why) => {
+            Error::invalid(format!("That doesn't work: {why}."))
+        }
+        Refusal::Busy => busy(),
+    }
 }
 
 /// Runs an editor away from the requests, since it reads bytes from strangers and may
@@ -296,10 +300,7 @@ async fn make(
             at: state.now(),
         },
     };
-    let engine = state.files().engine().await?;
     let made = work(move || {
-        // Held until the process has ended, even if nobody waits for it any more.
-        let _engine = engine;
         let done = editor.apply(&change);
         Ok((change.head.unwrap_or(change.base), done))
     });
@@ -408,12 +409,7 @@ impl Act for api::View {
                     None => {
                         let _room = files.room().await?;
                         let bytes = version(state, &actor, &self.file, self.revision).await?;
-                        let engine = files.engine().await?;
-                        let made = work(move || {
-                            let _engine = engine;
-                            editor.view(format, kind, &bytes)
-                        });
-                        let made = made.await?;
+                        let made = work(move || editor.view(format, kind, &bytes)).await?;
                         files.view(key, state.now(), made.map_err(refused)?)
                     }
                 }

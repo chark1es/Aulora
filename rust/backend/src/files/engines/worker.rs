@@ -68,6 +68,8 @@ fn serve() -> io::Result<()> {
             (done, found)
         }
         Err(Refusal::No(why)) => (Answer::No { why: why.into() }, Vec::new()),
+        // Only the server's side waits for anything.
+        Err(Refusal::Busy) => return Err(io::ErrorKind::WouldBlock.into()),
         Err(Refusal::Moved(why)) => (Answer::Moved { why: why.into() }, Vec::new()),
     };
     let answer = serde_json::to_vec(&answer)?;

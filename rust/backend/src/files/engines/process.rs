@@ -76,7 +76,7 @@ fn end(child: &Mutex<Child>) {
     let _ = child.wait();
 }
 
-/// Blocks until the worker has answered or has to be stopped.
+/// Blocks until the worker has answered or has to be stopped, which is `TimedOut`.
 pub(super) fn run(
     program: &Path,
     limits: Limits,
@@ -107,16 +107,20 @@ pub(super) fn run(
         let child = &child;
         // One that has died reads no more. The answer then says what happened.
         scope.spawn(move || send(&mut stdin, sections).is_ok());
-        scope.spawn(move || {
+        let clock = scope.spawn(move || {
             let late = watch.recv_timeout(limits.time) == Err(RecvTimeoutError::Timeout);
             if late {
                 end(child);
             }
+            late
         });
         let found = answer(stdout);
         // Its answer is complete or never will be.
         drop(done);
         end(child);
-        found
+        match clock.join() {
+            Ok(true) if found.is_err() => Err(ErrorKind::TimedOut.into()),
+            _ => found,
+        }
     })
 }

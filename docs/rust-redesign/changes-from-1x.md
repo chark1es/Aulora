@@ -101,6 +101,7 @@ These were checked because they may look like changes.
 - An animated GIF is only shown, because an edit would lose its animation.
 - Formulas are worked out as Excel does. The app says where LibreOffice shows something else, and
   where a result can't be told.
-- Each file is read by a process of its own with up to 1 GiB of memory, and two run at once. An operator
-  with little memory can set `DOCUMENT_MEMORY_MB` lower. Large files are then refused sooner.
+- Each file is read by a process of its own. Together these use at most half of the server's memory, and
+  never more than 2 GiB. On a small server large files wait for each other. `DOCUMENT_MEMORY_MB` sets
+  another limit.
 - If a restored backup is damaged, the versions it lost stay in the history and say so. The rest works.

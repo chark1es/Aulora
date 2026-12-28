@@ -18,6 +18,8 @@ pub(crate) enum Refusal {
     No(Cow<'static, str>),
     /// The edits don't fit the version that is there now.
     Moved(Cow<'static, str>),
+    /// Others are first. It can be asked again in a moment.
+    Busy,
 }
 
 /// Who makes an edit, and when. Marks in a PDF say so.

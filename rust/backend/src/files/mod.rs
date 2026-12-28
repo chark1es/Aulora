@@ -50,9 +50,6 @@ const MAX_FILE: usize = 100 * 1024 * 1024;
 const AT_ONCE: usize = 4;
 /// And how many downloads. A slow reader keeps its place, so changes don't wait here.
 const DOWNLOADS: usize = 16;
-/// And how many processes of the document engines run. Each may use as much memory as
-/// `DOCUMENT_MEMORY_MB` allows.
-const ENGINES: usize = 2;
 /// How much of what files hold is kept in memory, for the parts of a view that a client
 /// asks for next, and how long.
 const VIEWS: usize = 128 * 1024 * 1024;
@@ -106,7 +103,6 @@ pub(crate) struct Cache {
     editors: OnceLock<Vec<Arc<dyn Editor>>>,
     changes: OnceLock<Arc<Semaphore>>,
     downloads: OnceLock<Arc<Semaphore>>,
-    engines: OnceLock<Arc<Semaphore>>,
     /// What is being done to a file right now, by name.
     turns: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     views: Mutex<VecDeque<Seen>>,
@@ -139,9 +135,6 @@ impl Cache {
     }
     async fn download(&self) -> Result<OwnedSemaphorePermit> {
         place(&self.downloads, DOWNLOADS).await
-    }
-    async fn engine(&self) -> Result<OwnedSemaphorePermit> {
-        place(&self.engines, ENGINES).await
     }
 
     /// Waits until nobody else in this process does the same.

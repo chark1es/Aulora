@@ -2,6 +2,7 @@
 //! of their own for each request: see the README.
 mod change;
 mod fit;
+mod places;
 mod process;
 mod view;
 mod worker;
@@ -14,38 +15,36 @@ use aulora_api::{
     documents::{Edits, TextKind},
     files::Format,
 };
+use places::Places;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use std::{path::PathBuf, time::Duration};
+use std::{io::ErrorKind, path::PathBuf, time::Duration};
 
 /// The argument that makes this program the worker.
 pub const WORKER: &str = "document-worker";
-/// What a worker may use, in MiB, unless `DOCUMENT_MEMORY_MB` says otherwise.
-const MEMORY: u64 = 1024;
-/// How long it may take, unless `DOCUMENT_SECONDS` says otherwise.
+/// How long a worker may take, unless `DOCUMENT_SECONDS` says otherwise.
 const SECONDS: u64 = 30;
+/// How long a request waits for a worker, on top of the time that one may take.
+const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Runs the engines in a worker process and passes on what they say.
 pub(super) struct Engines {
     program: PathBuf,
-    memory: u64,
+    places: Places,
     time: Duration,
 }
 
 impl Engines {
     pub(super) fn of(env: &Env) -> Self {
-        let number = |name: &str, default: u64, least: u64| {
-            let given = env.get(name).and_then(|value| value.parse().ok());
-            given.map_or(default, |value: u64| value.max(least))
-        };
+        let number = |name: &str| env.get(name).and_then(|value| value.parse::<u64>().ok());
         let program = env.get("DOCUMENT_WORKER").map(PathBuf::from);
         Self {
             // This program, which `main` turns into a worker by its first argument.
             program: program
                 .or_else(|| std::env::current_exe().ok())
                 .unwrap_or_else(|| "aulora".into()),
-            memory: number("DOCUMENT_MEMORY_MB", MEMORY, 64),
-            time: Duration::from_secs(number("DOCUMENT_SECONDS", SECONDS, 1)),
+            places: Places::new(number("DOCUMENT_MEMORY_MB").unwrap_or_else(places::half)),
+            time: Duration::from_secs(number("DOCUMENT_SECONDS").unwrap_or(SECONDS).max(1)),
         }
     }
 }
@@ -83,11 +82,21 @@ impl Engines {
         let task = serde_json::to_vec(task).map_err(|_| broken())?;
         let mut sections = vec![task.as_slice()];
         sections.extend(files);
-        let limits = process::Limits {
-            memory: self.memory,
-            time: self.time,
+        let mut whole = self.places.large(files.iter().map(|file| file.len()).sum());
+        let answer = loop {
+            let place = self.places.take(whole, self.time + PATIENCE);
+            let place = place.ok_or(Refusal::Busy)?;
+            let limits = process::Limits {
+                memory: place.memory,
+                time: self.time,
+            };
+            match process::run(&self.program, limits, &sections) {
+                // A small file can unpack to a large one. It gets another try with
+                // everything, unless it was time that it ran out of.
+                Err(e) if place.shared() && e.kind() != ErrorKind::TimedOut => whole = true,
+                answer => break answer,
+            }
         };
-        let answer = process::run(&self.program, limits, &sections);
         let (answer, found) = answer.map_err(|e| {
             // The kind of failure only: nothing of the file.
             eprintln!("a document worker failed: {e}");

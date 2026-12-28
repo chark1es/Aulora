@@ -6,6 +6,7 @@
 | File | What is in it |
 | --- | --- |
 | [`process.rs`](process.rs) | Starts a worker, gives it the files and ends it, whatever happens |
+| [`places.rs`](places.rs) | How much memory the workers get, and who waits |
 | [`worker.rs`](worker.rs) | The worker's side, and its limits |
 | [`view.rs`](view.rs) | What a file holds, in the wire's words and in parts |
 | [`change.rs`](change.rs) | Edits, one step after another |
@@ -20,10 +21,9 @@ starts its own program again, with the argument `document-worker`, for each view
 
 - It gets **no settings**: no keys, no address of the database, no credentials of the storage. The files
   come in over a pipe and the answer goes out over another.
-- It may use 1 GiB of memory and 30 seconds. On Linux the system enforces the memory and the computing
-  time, and that it writes no file and leaves no core dump. Everywhere the server ends it when its time
-  is up.
-- **Two run at once.** Others wait up to 30 seconds, and are then told that the server is busy.
+- It may use a limited amount of memory and 30 seconds. On Linux the system enforces the memory and the
+  computing time, and that it writes no file and leaves no core dump. Everywhere the server ends it when
+  its time is up.
 - Whatever happens to it, the request gets a refusal in words and the server goes on.
 - What it prints about a failure is thrown away, since it could quote the file.
 
@@ -35,14 +35,23 @@ needs a hole in safe Rust or in one of its libraries first. Whoever wants more c
 `DOCUMENT_WORKER` to a program that sets up a sandbox and then starts `aulora document-worker` with the
 arguments it got.
 
+## Memory
+
+All workers together get **half of the machine's memory**, or of what the container may use, and never
+more than 2 GiB. One worker gets at most 1 GiB. So with 4 GB two run at once, whatever they read.
+
+A smaller server divides the half: with 2 GB, two small files are read at once with about 500 MiB each. A
+file that is large gets all of it and runs alone, and so does one that broke with its share, in a second
+try. It waits until the others are done, and nobody who came later goes first. Who has waited for a
+minute is told that the server is busy, and can ask again.
+
 | Setting | Meaning | Default |
 | --- | --- | --- |
-| `DOCUMENT_MEMORY_MB` | Memory of one worker, at least 64 | 1024 |
+| `DOCUMENT_MEMORY_MB` | Memory of all workers together, from 128 to 2048 | Half of the machine's |
 | `DOCUMENT_SECONDS` | Time for one request, at least 1 | 30 |
 | `DOCUMENT_WORKER` | The program to start | This one |
 
-The machine needs memory for two workers next to the server. macOS and Windows have no limit for the
-memory, only the time and the engines' own limits.
+macOS and Windows have no limit for the memory, only the time and the engines' own limits.
 
 ## Steps
 

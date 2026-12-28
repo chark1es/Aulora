@@ -31,6 +31,7 @@ fn no<T>(why: &'static str) -> Result<T, Refusal> {
 fn moved(why: impl Into<Refusal>) -> Refusal {
     match why.into() {
         Refusal::No(why) | Refusal::Moved(why) => Refusal::Moved(why),
+        Refusal::Busy => Refusal::Busy,
     }
 }
 

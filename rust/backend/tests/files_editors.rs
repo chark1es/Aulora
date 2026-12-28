@@ -217,10 +217,12 @@ impl World {
         };
         let started = self.run(user, start).await;
         let (_, token) = self.server.sign_in(user).await;
+        let token = token.as_str();
         for (index, bytes) in bytes.chunks(PART as usize).enumerate() {
             let path = part(&started.id, Variant::Original, index as u32);
             let url = format!("http://{}{path}", self.server.address);
-            let sent = self.http.put(url).bearer_auth(&token).body(bytes.to_vec());
+            let sent = self.http.put(url).bearer_auth(token);
+            let sent = sent.body(bytes.to_vec());
             assert!(sent.send().await.unwrap().status().is_success());
         }
         self.run(user, Finish { id: started.id }).await
@@ -534,11 +536,11 @@ async fn a_damaged_file_is_refused_and_can_still_be_kept() {
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_takes_too_much_memory_ends_only_its_worker() {
-    let small = world(&[("DOCUMENT_MEMORY_MB", "64")]).await;
+    let small = world(&[("DOCUMENT_MEMORY_MB", "128")]).await;
     let Some(world) = small else { return };
     let new = world.new_file(1, "a.csv", Format::Text);
     let made = world.act("mira", &new).await.unwrap();
-    // Three megabytes, and a hundred and more once each field is one of its own.
+    // Three megabytes, and two hundred once each field is one of its own.
     let rows = "1,1,1,1,1,1,1,1\n".repeat(190_000);
     let head = world.edit("mira", 1, "a", made.head, insert(&rows)).await;
     let refused = world.part("mira", 1, head.head, 0).await.unwrap_err();
@@ -615,6 +617,27 @@ mod scripted {
             world.server.close().await;
             std::fs::remove_dir_all(place).unwrap();
         }
+    }
+
+    /// Here a worker gets 128 MiB next to another and 256 alone, and this one breaks
+    /// with less than that.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_that_needs_more_than_its_share_gets_everything() {
+        let place = place();
+        let text = format!("[ \"$2\" -gt 200 ] || exit 1\nexec '{AULORA}' \"$@\"");
+        let program = script(&place, &text);
+        let env = [
+            ("DOCUMENT_WORKER", program.as_str()),
+            ("DOCUMENT_MEMORY_MB", "256"),
+        ];
+        let Some(world) = world(&env).await else {
+            return;
+        };
+        let (one, two) = tokio::join!(world.document(1, &["one"]), world.document(2, &["two"]));
+        assert_eq!(world.paragraphs(1, one.head).await, ["one"]);
+        assert_eq!(world.paragraphs(2, two.head).await, ["two"]);
+        world.server.close().await;
+        std::fs::remove_dir_all(place).unwrap();
     }
 
     /// The real worker behind a gate, to do something while it works.
