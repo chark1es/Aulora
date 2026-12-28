@@ -13,6 +13,8 @@ pub use dialog::use_own_dialogs;
 mod document;
 mod drafts;
 pub mod features;
+mod fields;
+pub use fields::Field;
 mod fixture;
 mod input;
 mod layout;

@@ -77,6 +77,10 @@ register(Board { /* … */ });
   because one screen can be open twice side by side. The tests fail for a control
   without an ID and for an ID that is on screen twice.
 
+- **Text fields.** Use [`Field`](src/fields.rs) for a line, for text over several
+  lines and for a password. It brings the keys, the input method, the label and the
+  accessibility. Keep it in the screen, and give it an ID from `Host::control_id`.
+
 [The tests](src/features/tests.rs) contain a complete feature.
 
 ## Sample and live data
