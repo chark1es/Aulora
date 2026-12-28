@@ -257,7 +257,7 @@ export class Stage {
     const theirs = path === "/livekit-client.mjs";
     // Parts of the engine, but files of their own beside the page.
     const beside = ["/voice.js", "/cover.js"].includes(path);
-    if (!engine && !theirs && !beside && !["/page.html", "/page.js"].includes(path)) {
+    if (!engine && !theirs && !beside && !["/page.html", "/page.js", "/clock.js"].includes(path)) {
       return reply.writeHead(404).end();
     }
     try {

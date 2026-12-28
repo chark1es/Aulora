@@ -113,6 +113,29 @@ if (window.RTCPeerConnection) {
 
 const later = (ms) => new Promise((done) => setTimeout(done, ms));
 
+const clock = new Worker("/clock.js");
+const beats = new Map();
+let begun_beats = 0;
+clock.onmessage = ({ data: beat }) => {
+  try {
+    beats.get(beat)?.();
+  } finally {
+    clock.postMessage({ beat, drawn: true });
+  }
+};
+
+/** Draws again and again, also while nobody looks at this page. Gives what ends it. */
+function repeat(draw, every) {
+  begun_beats += 1;
+  const beat = begun_beats;
+  beats.set(beat, draw);
+  clock.postMessage({ beat, every });
+  return () => {
+    beats.delete(beat);
+    clock.postMessage({ beat });
+  };
+}
+
 class Person {
   constructor(name, { identity = name, relayOnly = false }) {
     this.identity = identity;
@@ -229,8 +252,8 @@ function paint(color, width, height) {
   };
   draw();
   const [track] = canvas.captureStream(RATE).getVideoTracks();
-  const timer = setInterval(draw, 1000 / RATE);
-  return { track, end: () => (clearInterval(timer), track.stop(), canvas.remove()) };
+  const stop = repeat(draw, 1000 / RATE);
+  return { track, drawn: () => step, end: () => (stop(), track.stop(), canvas.remove()) };
 }
 
 /** The same numbers in the same order, so that a picture can be drawn again. */
@@ -445,9 +468,9 @@ function somebody(width, height) {
   };
   draw();
   const [track] = canvas.captureStream(RATE).getVideoTracks();
-  const timer = setInterval(() => {
+  const stop = repeat(() => {
     if (track.readyState === "live") return draw();
-    clearInterval(timer);
+    stop();
     canvas.remove();
   }, 1000 / RATE);
   return { track };
@@ -846,6 +869,9 @@ const trial = {
     const keys = ["active", "framesEncoded", "keyFramesEncoded", "framesSent", "bytesSent"];
     keys.push("packetsSent", "frameWidth", "frameHeight", "framesPerSecond", "pliCount", "firCount");
     keys.push("nackCount", "qualityLimitationReason", "targetBitrate", "timestamp");
+    // Whether this page is slowed down, before anything here wakes it.
+    const page = { seen: document.visibilityState, focus: document.hasFocus() };
+    page.drawn = person.made.get(source)?.drawn?.();
     const sizes = await stats(sender, "outbound-rtp");
     const { width, height, frameRate } = sender.track.getSettings();
     // Whether the device gives pictures at all, or only the connection gets none.
@@ -853,6 +879,7 @@ const trial = {
     const local = await shown(twin, 600);
     twin.stop();
     return {
+      page,
       sends: Object.fromEntries(sizes.map((entry) => [entry.rid ?? "", pick(entry, keys)])),
       source: (await stats(sender, "media-source")).map((entry) => pick(entry, ["frames", "width", "height"])),
       track: { width, height, frameRate, state: sender.track.readyState, muted: sender.track.muted },
@@ -1017,6 +1044,7 @@ const trial = {
       const told = (why) => person.note("uncovered", why);
       return await person.call.covered(true, what === "known" ? known().toDataURL("image/png") : what, told);
     } catch (error) {
+      if (error?.message) said.push(`the page: ${error.message}`);
       return error?.name ?? String(error);
     } finally {
       sits = false;
@@ -1030,19 +1058,24 @@ const trial = {
   async cover_writes() {
     const named = (name) => document.querySelector(`meta[name=${name}]`).content;
     const worker = new Worker(named("cover"));
-    const picture = known().getContext("2d").getImageData(0, 0, 1280, 720);
+    const picture = await new Promise((done) => known().toBlob(done, "image/png"));
     const wall = new OffscreenCanvas(1280, 720);
     const pen = wall.getContext("2d");
     pen.fillStyle = "rgb(190, 190, 190)";
     pen.fillRect(0, 0, 1280, 720);
     const COUNT = 60;
     let made = 0;
+    const given = [];
     const readable = new ReadableStream(
       {
         pull(controller) {
           if (made === COUNT) return controller.close();
-          controller.enqueue(new VideoFrame(wall, { timestamp: made * 33_333 }));
+          const frame = new VideoFrame(wall, { timestamp: made * 33_333 });
+          controller.enqueue(frame);
           made += 1;
+          // The thread gets a copy of each, so these stay ours. The third last has gone there.
+          given.push(frame);
+          if (given.length > 3) given.shift().close();
         },
       },
       { highWaterMark: 1 },
@@ -1076,6 +1109,7 @@ const trial = {
       return { ...seen, each };
     } finally {
       last?.close();
+      for (const frame of given) frame.close();
       worker.terminate();
     }
   },
@@ -1095,14 +1129,15 @@ const trial = {
     const track = find(name).pictures.get(`${who} camera`)?.srcObject.getVideoTracks()[0];
     if (!track) return null;
     const own = track.clone();
+    const reader = new MediaStreamTrackProcessor({ track: own }).readable.getReader();
+    const reading = reader.read();
     try {
-      const reader = new MediaStreamTrackProcessor({ track: own }).readable.getReader();
-      const next = await Promise.race([reader.read(), later(3_000)]);
-      if (!next?.value) return null;
-      const seen = await as_apps_see(next.value);
-      next.value.close();
-      return seen;
+      const next = await Promise.race([reading, later(3_000)]);
+      return next?.value ? await as_apps_see(next.value) : null;
     } finally {
+      // Also one that came too late.
+      reading.then(({ value }) => value?.close(), () => {});
+      await reader.cancel().catch(() => {});
       own.stop();
     }
   },

@@ -204,10 +204,7 @@ class Cover {
     const pen = canvas.getContext("2d");
     const { picture, colors } = this.behind;
     if (picture) {
-      // It comes as its pixels: Safari can lose an `ImageBitmap` on its way into a thread.
-      const all = new OffscreenCanvas(picture.width, picture.height);
-      all.getContext("2d").putImageData(picture, 0, 0);
-      pen.drawImage(all, ...cut(picture, width, height), 0, 0, width, height);
+      pen.drawImage(picture, ...cut(picture, width, height), 0, 0, width, height);
     } else {
       const across = pen.createLinearGradient(0, 0, width, height);
       colors.forEach((color, at) => across.addColorStop(at / (colors.length - 1), color));
@@ -341,13 +338,12 @@ async function carry({ readable, writable }) {
     try {
       const { displayWidth, displayHeight, timestamp } = frame;
       const goesOn = cover.draw(frame, displayWidth, displayHeight, timestamp);
-      if (!goesOn) {
-        cover.sent.close();
-        return end({ slow: true });
-      }
+      if (!goesOn) return end({ slow: true });
       await writer.write(cover.sent);
     } finally {
       frame.close();
+      // Whoever took it has a handle of their own by now, or never will.
+      cover.sent?.close();
     }
   }
 }
@@ -374,6 +370,8 @@ async function begin({ program, behind, stream: given, track }) {
   const reply = await fetch(program);
   if (!reply.ok) throw new Error("the program isn't there");
   const { instance } = await WebAssembly.instantiate(await reply.arrayBuffer());
+  // It comes as a file: Safari can lose an `ImageBitmap` on its way into a thread.
+  if (behind.picture) behind.picture = await createImageBitmap(behind.picture);
   cover = new Cover(instance.exports, behind, Boolean(stream));
   // The first look is slow, and nobody should wait for it with the camera on.
   instance.exports.cover_picture();

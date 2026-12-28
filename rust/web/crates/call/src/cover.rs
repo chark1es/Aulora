@@ -14,9 +14,8 @@ use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, future_to_promise, spawn_local};
 use web_sys::{
-    Blob, BlobPropertyBag, CanvasRenderingContext2d, HtmlCanvasElement, HtmlImageElement,
-    HtmlVideoElement, ImageBitmap, ImageData, MediaStream, MediaStreamTrack, MessageEvent, Url,
-    Window, Worker,
+    Blob, BlobPropertyBag, CanvasRenderingContext2d, HtmlCanvasElement, HtmlVideoElement,
+    ImageBitmap, MediaStream, MediaStreamTrack, MessageEvent, Window, Worker,
 };
 
 /// How long it may take until it is ready, in milliseconds.
@@ -69,6 +68,16 @@ pub fn uncovered() -> JsValue {
     js::object(&[("name", UNCOVERED.into())]).into()
 }
 
+/// The same with what went wrong, for whoever looks for the reason. No page shows it.
+fn because(error: &JsValue) -> JsValue {
+    let reason = error
+        .as_string()
+        .unwrap_or_else(|| [js::text(error, "name"), js::text(error, "message")].join(": "));
+    let failed = uncovered();
+    js::set(&failed, "message", &reason.into());
+    failed
+}
+
 #[must_use]
 pub fn is_uncovered(error: &JsValue) -> bool {
     js::text(error, "name") == UNCOVERED
@@ -88,23 +97,6 @@ pub fn picture(address: &str) -> Option<Blob> {
     about.set_type(kind);
     let parts = Array::of1(&Uint8Array::from(&bytes[..]));
     Blob::new_with_u8_array_sequence_and_options(&parts, &about).ok()
-}
-
-/// The same as its pixels, which arrive in a thread in every browser.
-async fn pixels(address: &str) -> Result<ImageData, JsValue> {
-    let blob = picture(address).ok_or(JsValue::UNDEFINED)?;
-    let url = Url::create_object_url_with_blob(&blob)?;
-    let image = HtmlImageElement::new()?;
-    image.set_src(&url);
-    let decoded = JsFuture::from(image.decode()).await;
-    let _ = Url::revoke_object_url(&url);
-    decoded?;
-    let (canvas, pen) = canvas()?;
-    let (width, height) = (image.natural_width(), image.natural_height());
-    canvas.set_width(width);
-    canvas.set_height(height);
-    pen.draw_image_with_html_image_element(&image, 0.0, 0.0)?;
-    pen.get_image_data(0.0, 0.0, width.into(), height.into())
 }
 
 fn canvas() -> Result<(HtmlCanvasElement, CanvasRenderingContext2d), JsValue> {
@@ -330,7 +322,7 @@ async fn begin(raw: MediaStreamTrack, behind: Behind, told: Told) -> Result<Film
                 theirs.replace(track.is_truthy().then(|| track.unchecked_into()));
                 let _ = yes.call0(&JsValue::NULL);
             } else if !is_ready.get() {
-                let _ = no.call0(&JsValue::NULL);
+                let _ = no.call1(&JsValue::NULL, &js::get(&data, "failed"));
             } else {
                 told(if is(&data, "slow") {
                     Uncovered::Slow
@@ -356,7 +348,11 @@ async fn begin(raw: MediaStreamTrack, behind: Behind, told: Told) -> Result<Film
             let colors: Array = colors.into_iter().map(JsValue::from_str).collect();
             js::object(&[("colors", colors.into())])
         }
-        Behind::Picture(address) => js::object(&[("picture", pixels(&address).await?.into())]),
+        // The thread reads it. Where the page did, Safari never covered a room with one.
+        Behind::Picture(address) => {
+            let file = picture(&address).ok_or("this isn't a picture")?;
+            js::object(&[("picture", file.into())])
+        }
     };
     let message = js::object(&[("program", program.into()), ("behind", what.into())]);
     let made = if let Some(stream) = stream {
@@ -388,7 +384,7 @@ async fn begin(raw: MediaStreamTrack, behind: Behind, told: Told) -> Result<Film
     }
     let late = future_to_promise(async {
         rest(PATIENCE).await;
-        Err(JsValue::UNDEFINED)
+        Err("the thread took too long".into())
     });
     JsFuture::from(Promise::race(&Array::of2(&ready, &late))).await?;
 
@@ -422,9 +418,9 @@ fn covering(behind: Behind, told: Told) -> Covering {
         Box::pin(async move {
             // Another handle to the same track. Wherever it failed, the camera is off.
             let camera = Clone::clone(&raw);
-            begin(raw, behind, told).await.map_err(|_| {
+            begin(raw, behind, told).await.map_err(|error| {
                 camera.stop();
-                uncovered()
+                because(&error)
             })
         })
     })
