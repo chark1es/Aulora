@@ -377,9 +377,11 @@ jobs:
             scripts: upgrade backup vault
           - part: old keys, a move to Vault, and a machine that is lost
             scripts: keys
-          - part: outside database, owner, move from 1.x, Coolify, TLS, old addresses, calls
+          - part: a database and a storage somewhere else
+            scripts: outside
+          - part: owner, move from 1.x, Coolify, TLS, old addresses, calls
             # The measurement takes long and decides nothing, so it is started by hand.
-            scripts: outside owner import ${{ github.event_name == 'workflow_dispatch' && 'limits' || '' }} coolify tls
+            scripts: owner import ${{ github.event_name == 'workflow_dispatch' && 'limits' || '' }} coolify tls
           - part: the web client in a browser, and an update under an open page
             scripts: web
             browser: true

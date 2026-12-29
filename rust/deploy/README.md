@@ -534,10 +534,10 @@ digests of `server`, `tools` and `proxy`. A release also fills in `@VERSION@` an
 ## Tests
 
 [rust-deploy.yml](../../.github/workflows/rust-deploy.yml) builds two versions of the images once and
-signs them with a key that ends with that job. Then five jobs run `test/` on the real stack, each
+signs them with a key that ends with that job. Then six jobs run `test/` on the real stack, each
 with an installation of its own: install, the guard of second factors, update, a broken version, an
 interruption, rollback and the systemd service; backup, damage, restore and the bundled Vault; several changes of the
-root key, a move to Vault and a machine that is lost; a database and a storage somewhere else, an owner with
+root key, a move to Vault and a machine that is lost; a database and a storage somewhere else; an owner with
 an awkward password, a rehearsed move from 1.x, TLS, the old addresses, calls, the transcriber and the
 push relay; the web client in Chromium, with a guest's link and an update while a page is open. The second
 version has a client with next to nothing in it, so that all files of the first are gone from it.
