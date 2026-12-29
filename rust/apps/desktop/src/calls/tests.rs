@@ -528,7 +528,10 @@ fn the_notice_about_a_transcript_counts_once_it_is_drawn(cx: &mut TestAppContext
 
 #[gpui::test]
 fn a_notice_behind_another_app_does_not_count(cx: &mut TestAppContext) {
+    // A system draws the next frame by itself, and the notice counts only from that one on. In a test
+    // each look at the page is such a frame.
     let notice = |stage: &Stage, cx: &mut TestAppContext| {
+        stage.page(cx);
         let about = stage.view(cx)?.transcription?;
         Some(about.notice)
     };
@@ -544,7 +547,8 @@ fn a_notice_behind_another_app_does_not_count(cx: &mut TestAppContext) {
         notice(stage, cx) == Some(TranscriptNotice::Missing)
     });
     let later = Instant::now() + Duration::from_secs(4);
-    stage.wait("more than three seconds", cx, |_, _| {
+    stage.wait("more than three seconds", cx, |stage, cx| {
+        assert_eq!(notice(stage, cx), Some(TranscriptNotice::Missing));
         Instant::now() >= later
     });
     assert_eq!(notice(&stage, cx), Some(TranscriptNotice::Missing));
