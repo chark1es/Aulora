@@ -396,7 +396,11 @@ mod tests {
     fn it_stays_small_and_says_what_is_gone() {
         let mut log = Log::default();
         for _ in 0..MOST + 3 {
-            log.heard(&Event::Unauthorized { socket: 1 }, NOW);
+            let over = Event::Unauthorized {
+                socket: 1,
+                reason: None,
+            };
+            log.heard(&over, NOW);
         }
         assert_eq!(log.len(), MOST);
         // The newest is what someone looks for.

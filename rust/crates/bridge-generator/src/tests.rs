@@ -63,6 +63,50 @@ fn a_view_that_is_watched_still_decides() {
     assert!(java.contains("native boolean nativeDispatchTouchEvent(long session, "));
 }
 
+/// A list drops the rest of a touch that its screen has taken, unless the screen gets it.
+#[test]
+fn a_screen_gets_all_of_a_touch_that_it_takes() {
+    let java = source(&UI, "SwipeListener");
+    assert!(java.contains("return nativeOnInterceptTouchEvent(session, screen, touch);"));
+    assert!(java.contains("        nativeOnTouchEvent(session, screen, touch);\n    }"));
+    assert!(java.contains("onRequestDisallowInterceptTouchEvent(boolean disallow) {}"));
+}
+
+/// What only the class's own Java asks overrides nothing of Android's.
+#[test]
+fn a_field_for_a_message_asks_rust_before_android_pastes() {
+    let java = source(&UI, "MessageField");
+    assert!(java.contains(
+        "\n    private static native boolean nativeHanded(long session, int screen, \
+         android.content.ClipData clip, java.lang.Object leave);\n"
+    ));
+    assert!(!java.contains(" handed("));
+    assert!(java.contains(
+        "if (board != null && hand(board.getPrimaryClip(), null)) return true;\n        \
+         }\n        return super.onTextContextMenuItem(item);"
+    ));
+    assert!(java.contains("getAutofillType() { return AUTOFILL_TYPE_NONE; }"));
+    assert!(UI.rust().contains(
+        "sig = (session: jlong, screen: jint, clip: ClipData, leave: JObject) -> jboolean,"
+    ));
+}
+
+/// Android's player reads a file that only Rust has.
+#[test]
+fn a_file_answers_the_player_with_what_rust_says() {
+    let java = source(&APP, "FileSource");
+    assert!(java.contains("class FileSource extends android.media.MediaDataSource {"));
+    assert!(java.contains(
+        "public int readAt(long position, byte[] buffer, int offset, int size) {\n        \
+         return nativeReadAt(session, screen, position, buffer, offset, size);"
+    ));
+    assert!(java.contains("return nativeGetSize(session, screen);"));
+    assert!(
+        APP.rust()
+            .contains("buffer: jbyte[], offset: jint, size: jint) -> jint,")
+    );
+}
+
 /// Rust finds an activity by its number alone.
 #[test]
 fn sessions_of_different_classes_never_share_a_number() {

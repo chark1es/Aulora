@@ -175,6 +175,10 @@ fn named<T: PartialEq>(all: &[(T, &'static str, &'static str)], chosen: &T) -> &
 pub(super) struct Told<'a> {
     /// Nothing before notices were switched on in this app.
     pub settings: Option<&'a Settings>,
+    /// They couldn't be written down.
+    pub is_unkept: bool,
+    /// They couldn't be read.
+    pub is_lost: bool,
     pub choices: Option<&'a Choices>,
     pub allowed: Allowed,
     pub quiet_until: Option<i64>,
@@ -246,6 +250,16 @@ impl Seen<'_> {
     /// Whether anything comes at all, and what others can read of it on a locked phone.
     fn system(&self, list: &mut List<'_>, settings: &Settings, told: &Told<'_>) {
         list.heading("This phone");
+        if told.is_unkept {
+            let title = "What you chose isn’t saved yet";
+            let detail = "This phone may have no room for it. Aulora tries again. Until then, \
+                          notifications may show only that there is something.";
+            list.row("unkept", title, detail);
+        } else if told.is_lost {
+            let title = "What you chose can’t be read any more";
+            let detail = "Notifications show only that there is something, until you choose again.";
+            list.row("lost", title, detail);
+        }
         let allow = match told.allowed {
             Allowed::NotAsked => Some("This phone asks you once"),
             Allowed::No => Some("They’re off in the phone’s settings. Tap to open those."),
@@ -456,7 +470,7 @@ impl Client {
             return vec![];
         };
         turn.apply(&mut settings, now.unix);
-        self.set_notices(settings, now)
+        self.settle_notices(settings, now)
     }
 }
 

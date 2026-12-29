@@ -225,6 +225,10 @@ stay. A crash at any point after the
 marker leaves a store that finishes the clear when it's next opened. After a
 denial, `authorize` starts an empty store with a new key.
 
+Nobody opens the store of someone who signed out. So an app calls `SqliteBackend::mark` before it forgets the
+sign-in, and at each start clears whatever `SqliteBackend::marked` finds, with `Store::clear_marked`.
+`aulora-account` does both in `shelf::Place`.
+
 `Cleared::confirmed` is false if any step failed, even if another step made the
 data unreadable. Show `CLEAR_FAILED`.
 

@@ -19,6 +19,8 @@ const MAX_ENDPOINT: usize = 2048;
 /// What the relay accepts.
 const MAX_TOKEN: usize = 512;
 const MAX_PLATFORM: usize = 40;
+/// Accounts at one server that a phone can have beside the one that registers.
+const MAX_BESIDE: usize = 50;
 pub(super) const ADDRESS: &str = "push.address";
 
 /// Bound to the device, so that a copied row wakes nobody.
@@ -94,6 +96,9 @@ pub(super) async fn register(
     {
         return Err(Error::invalid("That isn't a platform."));
     }
+    if wire.beside.len() > MAX_BESIDE {
+        return Err(Error::invalid("Those are too many accounts on one phone."));
+    }
     let (kind, address, keys) = target(&push, wire.target)?;
     let mut ctx = Ctx::begin(&state, Some(caller.clone())).await?;
     let now = ctx.now;
@@ -103,18 +108,25 @@ pub(super) async fn register(
     // The same address with other keys is still the same phone.
     let hash = digest(kind, &address);
     let address = push::stored(address, keys.as_ref());
-    let device = save(&mut ctx, &caller, &platform, kind, &address, hash).await?;
+    // A browser has one session, and the app in it knows of no other.
+    let beside = if kind == Kind::Web {
+        vec![]
+    } else {
+        wire.beside
+    };
+    let place = (kind, address.as_str(), hash);
+    let device = save(&mut ctx, &caller, &platform, place, &beside).await?;
     ctx.commit().await?;
     Ok(Json(Registered { device }))
 }
 
+/// `beside` are the devices of other accounts on the same phone, which keep the address too.
 async fn save(
     ctx: &mut Ctx,
     caller: &Caller,
     platform: &str,
-    kind: Kind,
-    address: &str,
-    hash: Vec<u8>,
+    (kind, address, hash): (Kind, &str, Vec<u8>),
+    beside: &[Id],
 ) -> Result<Id> {
     let now = ctx.now;
     for lock in [
@@ -126,9 +138,10 @@ async fn save(
             .execute(ctx.db())
             .await?;
     }
-    // A browser keeps its address when someone else signs in, and also when the
-    // same person signs in again. The address belongs to the newest session, so
-    // the news of one person never wakes the device of another.
+    // A device keeps its address when someone else signs in, and also when the same person
+    // signs in again. So the address goes to the newest session, and to those whom the phone
+    // names itself. Whoever left it without the server hearing of it, such as without a
+    // network, isn't among them, and their news never wake the device of another person.
     let known: Option<String> = sqlx::query_scalar(
         "SELECT id FROM devices WHERE user_id = $1 AND (address_hash = $2 OR session_id = $3)
          ORDER BY address_hash IS NOT DISTINCT FROM $2 DESC LIMIT 1",
@@ -142,12 +155,17 @@ async fn save(
         .map(stored_id)
         .transpose()?
         .unwrap_or_else(|| ctx.new_id());
-    sqlx::query("DELETE FROM devices WHERE (address_hash = $1 OR session_id = $2) AND id <> $3")
-        .bind(&hash)
-        .bind(caller.session.as_str())
-        .bind(device.as_str())
-        .execute(ctx.db())
-        .await?;
+    let beside: Vec<&str> = beside.iter().map(Id::as_str).collect();
+    sqlx::query(
+        "DELETE FROM devices WHERE id <> $3
+         AND (session_id = $2 OR (address_hash = $1 AND NOT id = ANY($4)))",
+    )
+    .bind(&hash)
+    .bind(caller.session.as_str())
+    .bind(device.as_str())
+    .bind(beside)
+    .execute(ctx.db())
+    .await?;
     let sealed = ctx
         .state
         .keys()

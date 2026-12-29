@@ -408,7 +408,7 @@ async fn serve(mut socket: WebSocket, shared: &Shared) -> Result<(), axum::Error
                         send(&mut socket, &frame).await?;
                     }
                 }
-                Ok(Wake::SignedOut) => return send(&mut socket, &Server::SignInRequired).await,
+                Ok(Wake::SignedOut) => return send(&mut socket, &Server::SignInRequired { reason: None }).await,
                 _ => return Ok(()),
             },
             input = socket.recv() => {

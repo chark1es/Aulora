@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use aulora_api::{
-    Call, Code, Command, Failure, Id, Query,
+    Call, Code, Command, Failure, Id, Query, SessionOver,
     access::{Join, RedeemInvite, normalize_code},
     identity::{DeleteAccount, Device, RevokeSession, SignIn as Progress, path},
 };
@@ -13,7 +13,7 @@ use aulora_api_client::{
 };
 
 use crate::{
-    Account, Act, Ask, Asked, Bytes, Chance, Do, Enter, Event, Gone, Kept, Now, Refusal,
+    Account, Act, Ask, Asked, Bytes, Chance, Do, Enter, Event, Gone, Kept, Lapse, Now, Refusal,
     Remembered, Saved, Tickets, Timer, Told, Unopened,
     account::{Work, query, query_by_name},
     enter::Outcome,
@@ -66,7 +66,8 @@ impl Accounts {
         (this, vec![Do::Recall])
     }
 
-    /// In the order in which they were added.
+    /// In the order in which they were added. One with an [`Account::lapse`] waits for its person
+    /// to sign in again.
     pub fn all(&self) -> &[Account] {
         &self.accounts
     }
@@ -75,11 +76,22 @@ impl Accounts {
         self.accounts.iter().find(|a| a.number == number)
     }
 
+    /// The same without those that only wait for their person to sign in again.
+    pub fn signed_in(&self) -> impl Iterator<Item = &Account> {
+        self.accounts.iter().filter(|own| own.lapse().is_none())
+    }
+
+    /// This one, without one that has no session any more.
+    fn signed_in_as(&self, number: u64) -> Option<&Account> {
+        self.account(number).filter(|own| own.lapse().is_none())
+    }
+
     /// Shows the lists that this device has kept of an account, until its server says something.
     /// [`Lists::remembered`](crate::Lists::remembered) is what to keep.
     pub fn remember_lists(&mut self, number: u64, lists: Remembered) {
         let account = self.accounts.iter_mut().find(|own| own.number == number);
-        if let Some(account) = account {
+        // Nothing of an account without a session is shown.
+        if let Some(account) = account.filter(|own| own.lapse().is_none()) {
             account.lists.remember(lists);
         }
     }
@@ -110,14 +122,15 @@ impl Accounts {
         std::mem::take(&mut self.told)
     }
 
-    /// Runs `act` for one account, and then removes every account that is over.
+    /// Runs `act` for one account with a session, and then sees to every account that is over.
     fn with(
         &mut self,
         find: impl Fn(&Account) -> bool,
         act: impl FnOnce(&mut Account, &mut Tickets) -> Vec<Do>,
     ) -> Vec<Do> {
         let mut marks = false;
-        let mut out = match self.accounts.iter_mut().find(|account| find(account)) {
+        let mut present = self.accounts.iter_mut().filter(|own| own.lapse().is_none());
+        let mut out = match present.find(|account| find(account)) {
             Some(account) => {
                 let before = account.kept.deleting;
                 let mut out = act(account, &mut self.tickets);
@@ -131,8 +144,22 @@ impl Accounts {
         while let Some(at) = self.accounts.iter().position(|account| account.over) {
             let mut gone = self.accounts.remove(at);
             out.extend(gone.close());
-            out.push(self.left(&gone, gone.why()));
-            // That writes down all of them.
+            let keep = match gone.fate() {
+                Err(why) => self.left(&gone, why),
+                Ok(why) => {
+                    // Nothing that it showed goes along, and no answer that is on its way.
+                    let kept = gone.lapsed(why);
+                    let rest = Account::new(gone.number, kept, self.chance.unit);
+                    if why == Lapse::Unknown {
+                        // Some refusals come without their reason, and the server may know it.
+                        out.push(rest.ask_why(&mut self.tickets));
+                    }
+                    self.accounts.insert(at, rest);
+                    self.lapsed(at, why)
+                }
+            };
+            out.push(keep);
+            // Both write down all of them.
             marks = false;
         }
         if marks {
@@ -159,6 +186,45 @@ impl Accounts {
             why,
         });
         self.keep(Asked::Nothing)
+    }
+
+    /// After an account has lost its session, and stays.
+    fn lapsed(&mut self, at: usize, why: Lapse) -> Do {
+        let account = &self.accounts[at];
+        self.told.push(Told::Lapsed {
+            number: account.number,
+            name: account.name().to_owned(),
+            why,
+        });
+        self.keep(Asked::Nothing)
+    }
+
+    /// Asks for each account without a session whether it is gone for good meanwhile.
+    fn ask_lapsed(&mut self) -> Vec<Do> {
+        let lapsed = self.accounts.iter().filter(|own| own.lapse().is_some());
+        lapsed.map(|own| own.ask_why(&mut self.tickets)).collect()
+    }
+
+    /// The answer to that. Without a reason everything stays as it is.
+    fn still_over(&mut self, number: u64, reason: Option<SessionOver>) -> Vec<Do> {
+        let lapsed = |own: &Account| own.number == number && own.lapse().is_some();
+        let Some(at) = self.accounts.iter().position(lapsed) else {
+            return vec![];
+        };
+        let why = match reason {
+            None => return vec![],
+            Some(SessionOver::Ended) => {
+                let gone = self.accounts.remove(at);
+                return vec![self.left(&gone, Gone::ByServer)];
+            }
+            Some(SessionOver::PasswordChanged) => Lapse::PasswordChanged,
+            Some(SessionOver::RanOut) => Lapse::RanOut,
+        };
+        match &mut self.accounts[at].kept.lapsed {
+            Some(lapsed) if lapsed.why != why => lapsed.why = why,
+            _ => return vec![],
+        }
+        vec![self.lapsed(at, why)]
     }
 
     fn keep(&mut self, then: Asked) -> Do {
@@ -236,9 +302,9 @@ impl Accounts {
                 |account| account.has_socket(socket),
                 |account, tickets| account.closed(refused, now.ticks, tickets),
             ),
-            Event::Unauthorized { socket } => self.with(
+            Event::Unauthorized { socket, reason } => self.with(
                 |account| account.has_socket(socket),
-                |account, tickets| account.act(now.ticks, tickets, |live, _| live.refused()),
+                |account, tickets| account.refused(reason, now.ticks, tickets),
             ),
             Event::Woke(Timer::Live(number)) => self.with(
                 |account| account.number == number,
@@ -306,6 +372,11 @@ impl Accounts {
     fn add(&mut self, kept: Kept, now: Now) -> (u64, Vec<Do>) {
         let number = self.tickets.next();
         let mut account = Account::new(number, kept, self.chance.unit);
+        if account.lapse().is_some() {
+            let out = vec![account.ask_why(&mut self.tickets)];
+            self.accounts.push(account);
+            return (number, out);
+        }
         let mut out = account.start(now.ticks, &mut self.tickets);
         if !self.visible {
             // The app was left before the sign-ins were here.
@@ -336,13 +407,14 @@ impl Accounts {
                 }
                 vec![keep]
             }
-            Outcome::Done(session) => self.signed_in(*session, now),
+            Outcome::Done(session) => self.arrived_with(*session, now),
         };
         out.extend(self.end_visit());
         out
     }
 
-    fn signed_in(&mut self, session: Session, now: Now) -> Vec<Do> {
+    /// Someone has just signed in.
+    fn arrived_with(&mut self, session: Session, now: Now) -> Vec<Do> {
         self.enter = None;
         self.visit = None;
         let removed = session.removed.clone();
@@ -355,10 +427,15 @@ impl Accounts {
         if let Some(at) = self.accounts.iter().position(same) {
             let mut old = self.accounts.remove(at);
             out.extend(old.leave(now.ticks, &mut self.tickets));
-            out.push(old.send(sign_out(), Asked::Nothing, &mut self.tickets));
+            if old.lapse().is_none() {
+                out.push(old.send(sign_out(), Asked::Nothing, &mut self.tickets));
+            }
         }
+        let before = self.told.len();
         let (number, more) = self.add(kept, now);
-        self.told.push(Told::SignedIn { number, removed });
+        // Its connection has said something by now. Whoever hears that has to know the account, and
+        // to have a store for it.
+        self.told.insert(before, Told::SignedIn { number, removed });
         // Before anything else, in case the app ends now.
         out.insert(0, self.keep(Asked::Nothing));
         out.extend(more);
@@ -375,6 +452,7 @@ impl Accounts {
         let Some(asked) = self.tickets.waiting.remove(&ticket) else {
             return vec![];
         };
+        let reason = reply.as_ref().and_then(Reply::over);
         match asked {
             Asked::SignIn {
                 attempt,
@@ -401,7 +479,10 @@ impl Accounts {
             }
             Asked::Need(number, need) => self.with(
                 |account| account.number == number,
-                |account, tickets| account.answered(need, answer(reply), now.ticks, tickets),
+                |account, tickets| {
+                    account.reason = reason;
+                    account.answered(need, answer(reply), now.ticks, tickets)
+                },
             ),
             Asked::Sessions(number) => self.with(
                 |account| account.number == number,
@@ -414,6 +495,7 @@ impl Accounts {
                         vec![]
                     }
                     Err(failure) if failure.code == Code::SignInRequired => {
+                        account.reason = reason;
                         account.unauthorized(now.ticks, tickets)
                     }
                     Err(failure) => {
@@ -432,6 +514,7 @@ impl Accounts {
                             vec![]
                         }
                         Err(failure) if failure.code == Code::SignInRequired => {
+                            account.reason = reason;
                             account.unauthorized(now.ticks, tickets)
                         }
                         // Still nobody knows, until the server says anything else.
@@ -439,6 +522,7 @@ impl Accounts {
                     }
                 },
             ),
+            Asked::StillOver(number) => self.still_over(number, reason),
             Asked::SignOut => {
                 let told = match answer(reply) {
                     Ok(_) => true,
@@ -451,8 +535,8 @@ impl Accounts {
                 vec![]
             }
             Asked::App(number) => {
-                if self.account(number).is_none() {
-                    // It left meanwhile, which was told.
+                if self.signed_in_as(number).is_none() {
+                    // It left or lapsed meanwhile, which was told.
                     return vec![];
                 }
                 let answer = answer(reply);
@@ -464,7 +548,10 @@ impl Accounts {
                 });
                 self.with(
                     |account| ended && account.number == number,
-                    |account, tickets| account.unauthorized(now.ticks, tickets),
+                    |account, tickets| {
+                        account.reason = reason;
+                        account.unauthorized(now.ticks, tickets)
+                    },
                 )
             }
             Asked::Check
@@ -480,7 +567,7 @@ impl Accounts {
         let Some(Asked::Bytes(number)) = self.tickets.waiting.remove(&ticket) else {
             return;
         };
-        if self.account(number).is_none() {
+        if self.signed_in_as(number).is_none() {
             return;
         }
         let bytes = match bytes {
@@ -503,6 +590,18 @@ impl Accounts {
     pub fn begin(&mut self) -> Vec<Do> {
         self.enter = Some(Enter::new(self.device.clone()));
         self.end_visit().into_iter().collect()
+    }
+
+    /// Someone signs in again to an account that has an [`Account::lapse`], at its server. The
+    /// steps are those of adding a workspace. The account goes on with what is kept of it, under
+    /// a new number. Somebody else can sign in there as well, and then this one stays as it is.
+    pub fn begin_again(&mut self, number: u64, now: Now) -> Vec<Do> {
+        let Some(origin) = self.account(number).map(|own| own.kept.origin.to_string()) else {
+            return vec![];
+        };
+        let mut out = self.begin();
+        out.extend(self.act(Act::Address(&origin), now));
+        out
     }
 
     /// Someone would rather not add a workspace.
@@ -566,7 +665,8 @@ impl Accounts {
 
     fn everyone(&mut self, mut act: impl FnMut(&mut Account, &mut Tickets) -> Vec<Do>) -> Vec<Do> {
         let mut out = vec![];
-        for account in &mut self.accounts {
+        let present = self.accounts.iter_mut();
+        for account in present.filter(|own| own.lapse().is_none()) {
             out.extend(act(account, &mut self.tickets));
         }
         self.pass_on();
@@ -585,31 +685,39 @@ impl Accounts {
     pub fn shown(&mut self, shown: bool, now: Now) -> Vec<Do> {
         self.visible = shown;
         let hears = self.hears;
-        self.everyone(|account, tickets| {
+        let mut out = self.everyone(|account, tickets| {
             if shown {
                 account.foreground(now.ticks, tickets)
             } else {
                 account.background(hears, now.ticks, tickets)
             }
-        })
+        });
+        if shown {
+            out.extend(self.ask_lapsed());
+        }
+        out
     }
 
     /// The network came, or went.
     pub fn network(&mut self, there: bool, now: Now) -> Vec<Do> {
-        self.everyone(|account, tickets| {
+        let mut out = self.everyone(|account, tickets| {
             let decide = if there {
                 Connection::nudge
             } else {
                 Connection::offline
             };
             account.act(now.ticks, tickets, decide)
-        })
+        });
+        if there {
+            out.extend(self.ask_lapsed());
+        }
+        out
     }
 
     /// Asks an account's server again which version it runs, and which one it wants of this
     /// app. [`Told::Version`] says it. Nothing without the account.
     pub fn ask_version(&mut self, number: u64) -> Option<Do> {
-        let origin = self.account(number)?.kept.origin.clone();
+        let origin = self.signed_in_as(number)?.kept.origin.clone();
         let ticket = self.tickets.ask(Asked::Version(number));
         Some(Do::Check { ticket, origin })
     }
@@ -728,6 +836,7 @@ impl Accounts {
     }
 
     fn put_question(&mut self, number: u64, ask: Ask) -> Option<(u64, Vec<Do>)> {
+        self.signed_in_as(number)?;
         let at = self.accounts.iter().position(|a| a.number == number)?;
         let asked = Asked::App(number);
         let send = self.accounts[at].send(ask, asked, &mut self.tickets);
@@ -741,19 +850,13 @@ impl Accounts {
     /// password. The answer comes as for [`Accounts::ask`]. Nobody sends it again: without an
     /// answer it may have worked, so ask the server how things are.
     pub fn call(&mut self, number: u64, request: Request) -> Option<(u64, Vec<Do>)> {
-        let at = self.accounts.iter().position(|a| a.number == number)?;
-        let asked = Asked::App(number);
-        let send = self.accounts[at].send(request.into(), asked, &mut self.tickets);
-        let Do::Send { ticket, .. } = send else {
-            return None;
-        };
-        Some((ticket, vec![send]))
+        self.put_question(number, request.into())
     }
 
     /// Sends a part of a file to a path of [`aulora_api::attachments::part`]. The answer comes as
     /// for [`Accounts::ask`], and is empty.
     pub fn put(&mut self, number: u64, path: String, bytes: Bytes) -> Option<(u64, Vec<Do>)> {
-        let kept = self.account(number)?.kept.clone();
+        let kept = self.signed_in_as(number)?.kept.clone();
         let ticket = self.tickets.ask(Asked::App(number));
         let put = Do::Put {
             ticket,
@@ -776,7 +879,7 @@ impl Accounts {
     ) -> Option<(u64, Vec<Do>)> {
         // Anything else could name another server.
         let path = path.starts_with('/').then(|| path.to_owned())?;
-        let origin = self.account(number)?.kept.origin.clone();
+        let origin = self.signed_in_as(number)?.kept.origin.clone();
         let ticket = self.tickets.ask(Asked::Bytes(number));
         let fetch = Do::Fetch {
             ticket,
@@ -825,7 +928,7 @@ impl Accounts {
         large: bool,
         now: Now,
     ) -> Option<(Id, Vec<Do>)> {
-        self.account(number)?;
+        self.signed_in_as(number)?;
         let op = self.new_id()?;
         let own = op.clone();
         // Whoever sends it. An account that is deleted must not leave anything behind.
@@ -896,6 +999,7 @@ impl Accounts {
         self.work(number, Work::Join, &RedeemInvite { code }, now)
     }
 
+    /// Someone signs out here, or removes an account that has an [`Account::lapse`].
     pub fn sign_out(&mut self, number: u64, now: Now) -> Vec<Do> {
         let Some(at) = self.accounts.iter().position(|a| a.number == number) else {
             return vec![];
@@ -903,7 +1007,9 @@ impl Accounts {
         // From this device first, whether or not the server can be told.
         let mut gone = self.accounts.remove(at);
         let mut out = gone.leave(now.ticks, &mut self.tickets);
-        out.push(gone.send(sign_out(), Asked::SignOut, &mut self.tickets));
+        if gone.lapse().is_none() {
+            out.push(gone.send(sign_out(), Asked::SignOut, &mut self.tickets));
+        }
         out.push(self.left(&gone, Gone::SignedOut));
         out
     }

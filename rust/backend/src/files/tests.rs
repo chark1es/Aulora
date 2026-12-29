@@ -1084,8 +1084,16 @@ async fn each_kind_of_file_is_what_it_says() {
     }
     // Over a picture nobody saves what is none.
     let saved = world.open("mira", 2).await.unwrap().file.revision;
-    let refused = world.save_as("mira", 2, "page", saved, b"<script>").await;
-    assert_eq!(refused.unwrap_err().code, Code::Invalid);
+    for (save, bytes) in [
+        ("page", b"<script>".as_slice()),
+        ("phone", b"\0\0\0\x18ftypheic\0\0\0\0mif1heic".as_slice()),
+    ] {
+        let refused = world.save_as("mira", 2, save, saved, bytes).await;
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, Code::Invalid);
+        let why = "That doesn't work: this is another kind of file.";
+        assert_eq!(refused.message, why);
+    }
     create.format = Format::Text;
     create.file = id("short");
     assert_eq!(

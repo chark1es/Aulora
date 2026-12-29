@@ -47,6 +47,35 @@ pub fn makes_and_moves() {
     app.element(Kind::Row, &title).wait();
 }
 
+/// A finger takes a card to the edge until the next column comes, and lets it go there.
+pub fn carries() {
+    let title = once("Lamp");
+    let args = format!(r#"{{"board": "@board", "column": "{FIRST}", "title": "{title}"}}"#);
+    does("mira", "board.create_card", &args);
+    let app = board(BOARD);
+    let card = app.element(Kind::Row, &title);
+    card.wait();
+    if !leaves_out("carry") {
+        // After 0.6 seconds the next column comes, and the one after that 1.2 seconds later.
+        card.carry_right(1.2);
+    }
+    app.element(Kind::Button, "Add a card").wait();
+    let next = app.begins(Kind::Button, "To do, ");
+    until("the finger at the edge has brought the next column", || {
+        next.is_selected()
+    });
+    app.element(Kind::Row, &title).wait();
+    // It isn't only shown there.
+    app.back();
+    app.begins(Kind::Row, BOARD).tap();
+    app.begins(Kind::Button, "Backlog, ").tap();
+    until("the card has left its column", || {
+        !app.element(Kind::Row, &title).is_there()
+    });
+    app.begins(Kind::Button, "To do, ").tap();
+    app.element(Kind::Row, &title).wait();
+}
+
 /// Somebody else changes the title that Theo is writing. Both are there, and Theo decides.
 pub fn two_write() {
     let title = once("Stove");

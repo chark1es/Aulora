@@ -24,6 +24,7 @@ async fn phone(hall: &Hall, name: &str) -> Person {
     let wire = RegisterDevice {
         platform: "android".into(),
         target: PushTarget::Android { token: name.into() },
+        beside: vec![],
     };
     let reply = reqwest::Client::new()
         .post(format!("http://{}{REGISTER_DEVICE}", hall.server.address))

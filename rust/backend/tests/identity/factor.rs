@@ -1,5 +1,5 @@
 use crate::world::{MINUTE, OWNER, PASSWORD, World};
-use aulora_api::identity::{Confirm, RecoverFactor, path};
+use aulora_api::identity::{Confirm, GetMe, RecoverFactor, path};
 use aulora_backend::recover_factor;
 use serde_json::{Value, json};
 
@@ -264,7 +264,9 @@ async fn a_lost_factor_is_recovered_by_an_owner_or_the_operator() {
     let state = &world.server.state;
     assert!(recover_factor(state, "nobody@example.com").await.is_err());
     recover_factor(state, OWNER).await.unwrap();
-    assert!(!world.works(&owner).await);
+    // Nobody wanted these devices gone, so they don't delete what somebody wrote there.
+    let refused = world.query(&owner, &GetMe {}).await;
+    assert_eq!((refused.status, refused.body.get("reason")), (401, None));
     world.sign_in(OWNER, PASSWORD).await.ok().token();
     let (mira, boss) = (Some(recover.user.to_string()), Some(own.user.to_string()));
     let expected = [

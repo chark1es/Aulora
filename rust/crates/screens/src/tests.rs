@@ -5,7 +5,7 @@ use aulora_account::{
     fixtures::{access, channel, direct, person, user, workspace},
 };
 use aulora_api::{
-    Code, Config, Failure, Server,
+    Code, Config, Failure, Server, SessionOver,
     access::{Permission, Permissions},
 };
 use aulora_api_client::{Gate, Origin, Reply, Secret};
@@ -59,6 +59,7 @@ fn kept(user: &str) -> Kept {
         session: Id::new("s1").unwrap(),
         token: Secret::new("t0ken"),
         deleting: false,
+        lapsed: None,
     }
 }
 
@@ -150,6 +151,14 @@ fn view(client: &mut Client) -> View {
     let top = open.stack.as_mut().and_then(|(_, screens)| screens.pop());
     let top = open.cover.or(top).unwrap_or(open.workspaces);
     assert_eq!(top, view);
+    // The phones draw the rows of nothing else.
+    let shape = &view.shape;
+    let has_rows = shape.is_list || shape.paper.is_some() || shape.day.is_some();
+    assert!(
+        view.rows.is_empty() || has_rows,
+        "{} shows no rows",
+        shape.title
+    );
     view
 }
 
@@ -421,15 +430,16 @@ fn a_visit_is_saved_before_the_browser_opens_and_survives_the_app() {
 
 #[test]
 fn a_session_that_the_server_ended_leaves_nothing_here() {
+    let reason = Some(SessionOver::Ended);
     // While the app is open, and when it comes back.
     for connected in [true, false] {
         let (mut client, out) = one_account();
         let socket = socket(&out);
         let out = if connected {
             frame(&mut client, socket, welcome());
-            frame(&mut client, socket, Server::SignInRequired)
+            frame(&mut client, socket, Server::SignInRequired { reason })
         } else {
-            client.handle(Event::Unauthorized { socket }, NOW)
+            client.handle(Event::Unauthorized { socket, reason }, NOW)
         };
         assert!(saved(&out).accounts.is_empty());
         assert_eq!(view(&mut client).shape.fields, [Kind::Address]);

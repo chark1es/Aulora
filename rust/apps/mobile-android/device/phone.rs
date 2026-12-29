@@ -3,8 +3,8 @@
 //! outlives the call that found it.
 
 use std::{
-    collections::HashMap,
-    fs::File,
+    collections::{HashMap, HashSet},
+    fs::{self, File},
     io::Read,
     os::fd::FromRawFd,
     sync::atomic::Ordering::Relaxed,
@@ -16,9 +16,9 @@ use jni::{
     Env, JavaVM,
     errors::Result,
     jni_sig, jni_str,
-    objects::{JCharSequence, JString},
+    objects::{JCharSequence, JObjectArray, JString},
     refs::{Global, Reference as _},
-    sys::jint,
+    sys::{jint, jlong},
 };
 
 use crate::{
@@ -26,10 +26,11 @@ use crate::{
     callbacks::keyboard::{ABSURD, KEYBOARD},
 };
 
-pub const APP: &str = "dev.spwnd.aulora.preview";
-pub const ACTIVITY: &str = "dev.spwnd.aulora.preview/dev.spwnd.aulora.SpikeActivity";
+/// The preview, or what ships: see `build.rs`.
+pub const APP: &str = env!("AULORA_TESTED_APP");
+pub const ACTIVITY: &str = concat!(env!("AULORA_TESTED_APP"), "/dev.spwnd.aulora.SpikeActivity");
 /// The app itself. The other one is the trial of M7.
-pub const MAIN: &str = "dev.spwnd.aulora.preview/dev.spwnd.aulora.MainActivity";
+pub const MAIN: &str = concat!(env!("AULORA_TESTED_APP"), "/dev.spwnd.aulora.MainActivity");
 const KEYBOARD_ID: &str = "dev.spwnd.aulora.device/.ScriptedKeyboard";
 
 // Values of public constants in the Android SDK.
@@ -645,6 +646,59 @@ impl Phone {
         Ok(out)
     }
 
+    /// What fingers do, for more than one of them, which no command of the shell can do. `action`
+    /// is one of `MotionEvent`, `began` what the first call of this touch has returned, and
+    /// `fingers` are all that are there, each with its number and its place.
+    pub fn fingers(
+        &self,
+        began: Option<jlong>,
+        action: jint,
+        fingers: &[(jint, (jint, jint))],
+    ) -> Outcome<jlong> {
+        const TOOL_TYPE_FINGER: jint = 1;
+        const SOURCE_TOUCHSCREEN: jint = 0x1002;
+        android(|env| {
+            let now = SystemClock::uptime_millis(env)?;
+            let began = began.unwrap_or(now);
+            // Android wants something to fill them with first.
+            let (name, place) = (PointerProperties::new(env)?, PointerCoords::new(env)?);
+            let names = JObjectArray::<PointerProperties>::new(env, fingers.len(), &name)?;
+            let places = JObjectArray::<PointerCoords>::new(env, fingers.len(), &place)?;
+            for (at, (id, (x, y))) in fingers.iter().enumerate() {
+                let name = PointerProperties::new(env)?;
+                name.set_id(env, *id)?;
+                name.set_tool_type(env, TOOL_TYPE_FINGER)?;
+                names.set_element(env, at, &name)?;
+                let place = PointerCoords::new(env)?;
+                place.set_x(env, *x as f32)?;
+                place.set_y(env, *y as f32)?;
+                place.set_pressure(env, 1.)?;
+                place.set_size(env, 1.)?;
+                places.set_element(env, at, &place)?;
+            }
+            let count = fingers.len() as jint;
+            let touch = MotionEvent::obtain(
+                env,
+                began,
+                now,
+                action,
+                count,
+                &names,
+                &places,
+                0,
+                0,
+                1.,
+                1.,
+                0,
+                0,
+                SOURCE_TOUCHSCREEN,
+                0,
+            )?;
+            self.automation.inject_input_event(env, &touch, true)?;
+            Ok(began)
+        })
+    }
+
     /// Whether the app finds an app that can wake it. Android would end the checks if the shell
     /// did this.
     pub fn stands_in(&self, on: bool) -> Outcome {
@@ -693,9 +747,17 @@ impl Phone {
         Ok(())
     }
 
+    /// Ends the app, and takes away all that it has. Android ends it once more a moment later, up to
+    /// a quarter of a second in our logs, and with it whatever was started meanwhile.
+    pub fn clear(&self) -> Outcome {
+        self.shell(&format!("pm clear {APP}"))?;
+        sleep(Duration::from_secs(1));
+        Ok(())
+    }
+
     /// Starts with no saved state and no permissions decided.
     pub fn fresh(&self, extras: &str) -> Outcome {
-        self.shell(&format!("pm clear {APP}"))?;
+        self.clear()?;
         self.reopen(extras)
     }
 
@@ -818,6 +880,23 @@ impl Phone {
         Ok(color.cast_unsigned() & 0x00ff_ffff)
     }
 
+    /// How many colors there are in the middle of the screen. A text has many, because its edges
+    /// are smooth, and an empty page has one or two.
+    pub fn colors(&self) -> Outcome<usize> {
+        const POINTS: jint = 24;
+        android(|env| {
+            let picture = self.automation.take_screenshot(env)?;
+            let (width, height) = (picture.get_width(env)?, picture.get_height(env)?);
+            let mut colors = HashSet::new();
+            for at in 0..POINTS * POINTS {
+                let place = |side: jint, step: jint| side / 3 + side * step / (3 * POINTS);
+                let (x, y) = (place(width, at % POINTS), place(height, at / POINTS));
+                colors.insert(picture.get_pixel(env, x, y)?);
+            }
+            Ok(colors.len())
+        })
+    }
+
     /// Pixels in a dp.
     pub fn density(&self) -> Outcome<f32> {
         let answer = self.shell("wm density")?;
@@ -890,6 +969,22 @@ impl Phone {
         } else {
             Err(format!("Android refused the keyboard: {answer}"))
         }
+    }
+
+    /// Whether the field that the keyboard writes into says that it takes pictures.
+    pub fn wants_pictures(&self) -> Outcome<bool> {
+        android(|env| {
+            let keyboard = KEYBOARD.lock().unwrap();
+            let Some(service) = keyboard.as_ref().map(|keyboard| &keyboard.service) else {
+                return Ok(false);
+            };
+            let editor = service.get_current_input_editor_info(env)?;
+            if editor.is_null() {
+                return Ok(false);
+            }
+            let kinds = editor.content_mime_types(env)?;
+            Ok(!kinds.is_null() && kinds.len(env)? > 0)
+        })
     }
 
     /// The keyboard's current connection to the text field that has the focus, once it answers.
@@ -986,6 +1081,29 @@ impl Typist {
         android(|env| {
             let text = env.new_string(text)?;
             self.0.commit_text(env, &text, 1)
+        })
+    }
+
+    /// Hands over a picture of the keyboard under this name, and lets the app read it.
+    pub fn picture(&self, name: &str, bytes: &[u8]) -> Outcome<bool> {
+        /// `InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION`.
+        const LETS_READ: jint = 1;
+        /// Where `KeyboardPicture` looks.
+        const FOLDER: &str = "/data/data/dev.spwnd.aulora.device/cache";
+        fs::create_dir_all(FOLDER)
+            .and_then(|()| fs::write(format!("{FOLDER}/picture"), bytes))
+            .map_err(|error| format!("the keyboard has no picture: {error}"))?;
+        android(|env| {
+            let address = format!("content://dev.spwnd.aulora.device.picture/{name}");
+            let address = env.new_string(address)?;
+            let address = Uri::parse(env, &address)?;
+            let kind = env.new_string("image/jpeg")?;
+            let kinds = JObjectArray::<JString>::new(env, 1, &kind)?;
+            let label = env.new_string(name)?;
+            let about = ClipDescription::new(env, &label, &kinds)?;
+            let picture = InputContentInfo::new(env, &address, &about)?;
+            self.0
+                .commit_content(env, &picture, LETS_READ, Bundle::null())
         })
     }
 

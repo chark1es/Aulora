@@ -1033,7 +1033,7 @@ impl Connection {
                     oldest.tries = TRIES;
                 }
             }
-            Server::SignInRequired => return self.sign_out(),
+            Server::SignInRequired { .. } => return self.sign_out(),
         }
         // An answer makes room for the next operation.
         if self.link == Link::Online {
@@ -1717,7 +1717,7 @@ mod tests {
         let mut c = online();
         follow(&mut c, None);
         c.background(&[]);
-        let out = c.received(Server::SignInRequired, 1);
+        let out = c.received(Server::SignInRequired { reason: None }, 1);
         assert_eq!(told(&out), [News::Link(Link::SignedOut)]);
         c.signed_in(2);
         c.received(welcome(2000), 3);
@@ -2107,7 +2107,7 @@ mod tests {
         assert!(told(&out).contains(&News::Link(Link::Offline)));
         assert!(c.offline(6).is_empty());
         assert!(c.nudge(7).contains(&Effect::Open));
-        c.received(Server::SignInRequired, 8);
+        c.received(Server::SignInRequired { reason: None }, 8);
         assert!(c.offline(9).is_empty());
     }
 
@@ -2215,7 +2215,7 @@ mod tests {
         let mut c = online();
         follow(&mut c, None);
         c.command(id("op-1"), "a.b", json!({}), 0);
-        let out = c.received(Server::SignInRequired, 1);
+        let out = c.received(Server::SignInRequired { reason: None }, 1);
         assert_eq!(out[0], Effect::Close);
         assert!(told(&out).contains(&News::Link(Link::SignedOut)));
         c.signed_in(2);

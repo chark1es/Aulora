@@ -263,6 +263,7 @@ impl Client {
             shape: Shape {
                 title: "Voice and video".into(),
                 goes_back: true,
+                is_list: true,
                 ..Shape::default()
             },
             status: notice,

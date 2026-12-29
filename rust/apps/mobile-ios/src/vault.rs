@@ -184,6 +184,7 @@ mod tests {
             session: Id::new("s1").unwrap(),
             token: Secret::new("t0ken"),
             deleting: false,
+            lapsed: None,
         };
         Saved {
             accounts: users.iter().map(kept).collect(),

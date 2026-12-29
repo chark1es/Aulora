@@ -60,6 +60,8 @@ mod pick;
 #[cfg(target_os = "ios")]
 mod picture;
 #[cfg(target_os = "ios")]
+mod play;
+#[cfg(target_os = "ios")]
 pub mod push;
 #[cfg(target_os = "ios")]
 mod ring;
@@ -77,6 +79,8 @@ mod talk;
 mod tile;
 #[cfg(target_os = "ios")]
 mod touches;
+#[cfg(all(target_os = "ios", feature = "trial"))]
+pub mod trial;
 #[cfg(target_os = "ios")]
 pub mod trust;
 pub mod vault;

@@ -14,15 +14,18 @@ use aulora_from_1x_phone::Store as OldStore;
 use aulora_media::{engine::TileKey, video::PlaneSink};
 use aulora_screens::{
     Client, Place, TURN,
+    alerts::Alert,
     arriving::Disk,
     board::{Source, Wall, Walled},
     calling::{Call, Sound},
     chat::{Board, Hint, Room, Said},
     drive::{self, Goes},
     files::File as Shown,
+    hiding::UNKEPT,
     input::Change,
     paper::{At, Format, Page, Paper, Typing},
     pictures::{Key, What},
+    playing::Track,
     reacting::{self, Cell as Emoji, Support, Tone},
     reopening::Note,
     stores::Stores,
@@ -58,6 +61,7 @@ use crate::{
     network::{Network, Path as Way, Power, is_saving},
     notices::{self, Notices},
     pick::{self, Goal, Sheet},
+    play,
     shared::{self, CHANCE, now, random, ticks},
     sound::{self, Interruptions},
     trust::AppleTrust,
@@ -115,6 +119,8 @@ pub struct App {
     note: RefCell<Note>,
     /// What someone chose for calls.
     tuning: File,
+    /// Whether they hide the app in the app switcher.
+    hiding: File,
     notices: Notices,
     /// Tells about the network for as long as the process lives.
     _network: Option<Network>,
@@ -290,12 +296,16 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     without_backup(notices.folder());
     client.use_notices(notices.kept().as_deref(), shared::zone());
     client.use_zone(shared::zone_name(), shared::offset);
+    client.use_region(&shared::region());
     let file = File::new(folder.join("open"));
     let note = Note::begin(folder.join("reopening"), file.read(), &mut client);
     let tuning = File::new(folder.join("calls"));
     // One that can't be read isn't the same as none.
     let kept = tuning.path().exists().then(|| tuning.read::<String>());
     client.use_call_settings(kept.map(Option::unwrap_or_default).as_deref());
+    let hiding = File::new(folder.join("hiding"));
+    let kept = hiding.path().exists().then(|| hiding.read::<String>());
+    client.use_hiding(kept.map(Option::unwrap_or_default).as_deref());
     if let Some(own) = installation(&folder) {
         client.with_calls(own, engine(), || turn::wake(calls_work));
         if cfg!(feature = "calls") {
@@ -327,6 +337,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         written: RefCell::new(None),
         note: RefCell::new(note),
         tuning,
+        hiding,
         notices,
         _network: Network::watch(network),
         _interruptions: Interruptions::watch(),
@@ -344,10 +355,11 @@ fn more_news(_: u64) {
     news();
 }
 
-/// Whether a check holds what comes from the disk, to look at the app before that. It does for as
-/// long as the file is there that `AULORA_HOLD` names. Only a build for checks knows of this.
+/// Whether a check holds what comes from the disk and from the server, to look at the app before
+/// that. It does for as long as the file is there that `AULORA_HOLD` names, but lets the sign-ins
+/// through. Only a build for checks knows of this.
 #[cfg(debug_assertions)]
-fn is_disk_held() -> bool {
+fn is_held() -> bool {
     use std::sync::atomic::{AtomicBool, Ordering};
     static LOOKS: AtomicBool = AtomicBool::new(false);
     fn again(_: u64) {
@@ -363,14 +375,15 @@ fn is_disk_held() -> bool {
 }
 
 #[cfg(not(debug_assertions))]
-fn is_disk_held() -> bool {
+fn is_held() -> bool {
     false
 }
 
 /// The network, a store or a file has something to say, or a pause is over.
 fn news() {
     let Some(app) = running() else { return };
-    let stored = if is_disk_held() {
+    let is_held = is_held();
+    let stored = if is_held {
         vec![]
     } else {
         app.stores.borrow().events()
@@ -381,10 +394,19 @@ fn news() {
     // UIKit hears of these once the client is done.
     let mut after = Vec::new();
     let mut has_more = false;
+    // Nothing is drawn before the sign-ins are here, and they come the same way.
+    let is_net_held = is_held && app.client.borrow().signed_in().is_some();
+    let events = |most| {
+        if is_net_held {
+            (vec![], false)
+        } else {
+            app.net.some_events(most)
+        }
+    };
     // Whatever still has to wait sets it again.
     app.pause.at.set(None);
     app.run(|client, now| {
-        let (mut todo, more) = client.hear_some(|most| app.net.some_events(most), now);
+        let (mut todo, more) = client.hear_some(events, now);
         has_more = more;
         for event in stored {
             todo.extend(client.stored(event, now));
@@ -413,6 +435,7 @@ fn news() {
                 Done::Lost(account, file, lost) => client.lost(account, file, lost, now),
                 Done::Read(account, read, bytes) => client.read(account, &read, bytes, now),
                 Done::Wrote(account, load) => client.wrote(account, load, now),
+                Done::Track(account, load, what) => client.loaded_track(account, load, what, now),
                 Done::Holds(account, load, can_clean) => {
                     client.ask_before_handing(account, load, can_clean, now)
                 }
@@ -502,6 +525,18 @@ pub fn act(action: &Action, typed: &Typed) {
 pub fn typed(kind: Kind) -> String {
     let app = running();
     app.map_or_else(String::new, |app| app.client.borrow().typed(kind).into())
+}
+
+/// A silent push came. What the process for pushes has shown is taken over first, so that it can go
+/// too.
+pub fn pushed(server: &str, wake: Option<Id>, kind: &str, mtm: MainThreadMarker) {
+    let app = start(mtm);
+    app.notices.comes();
+    app.run(|client, now| {
+        let mut todo = app.notices.take_over(client, now);
+        todo.extend(client.pushed(server, wake, Some(kind), now));
+        todo
+    });
 }
 
 /// Lets the client decide something, if the app has started.
@@ -621,9 +656,10 @@ pub fn show_column(account: u64, board: &Id, column: &str) {
     }
 }
 
-pub fn drop_card(account: u64, board: &Id, card: &Id, column: &str, before: usize) {
+/// Somebody let a card go above these rows of a column.
+pub fn drop_card(account: u64, board: &Id, card: &Id, to: (&str, &[i64])) {
     if let Some(app) = running() {
-        app.run(|client, now| client.drop_card(account, board, card, (column, before), now));
+        app.run(|client, now| client.drop_card(account, board, card, to, now));
     }
 }
 
@@ -922,8 +958,41 @@ fn calls_work() {
     }
 }
 
+/// What a player gets now.
+pub fn track() -> Option<Track> {
+    running()?.client.borrow().track().cloned()
+}
+
+pub fn may_play() -> bool {
+    running().is_some_and(|app| app.client.borrow().may_play())
+}
+
+/// iOS's player has given it up.
+pub fn cannot_play() {
+    if let Some(app) = running() {
+        app.run(|client, _| {
+            client.cannot_play();
+            vec![]
+        });
+    }
+}
+
+/// iOS has none for this kind of file, however much of it is here.
+pub fn no_player() {
+    if let Some(app) = running() {
+        app.run(|client, _| {
+            client.no_player();
+            vec![]
+        });
+    }
+}
+
 /// The call that someone is in.
 pub fn call() -> Option<Call> {
+    #[cfg(feature = "trial")]
+    if let Some(call) = crate::trial::call() {
+        return Some(call);
+    }
     running()?.client.borrow().call()
 }
 
@@ -969,6 +1038,8 @@ pub fn sound(sound: Sound) {
 /// Whether the sentences about a transcript can be read now. Nothing is drawn, because that is
 /// going on.
 pub fn notice_shown(shown: bool) {
+    #[cfg(feature = "trial")]
+    crate::trial::notice_shown(shown);
     if let Some(app) = running() {
         app.client.borrow_mut().notice_shown(shown);
     }
@@ -1071,7 +1142,7 @@ pub fn shot(goal: &Goal, shot: Retained<UIImage>) {
     }
 }
 
-/// Someone picked or pasted these.
+/// Someone picked, pasted or dropped these.
 pub fn photos(goal: &Goal, photos: Vec<Retained<NSItemProvider>>) {
     let Some(app) = running() else { return };
     for photo in photos {
@@ -1267,6 +1338,7 @@ impl App {
         let todo = decide(&mut self.client.borrow_mut(), now());
         self.carry_out(todo);
         self.draw();
+        play::follow();
         self.write_place();
         self.note.borrow_mut().follow(&self.client.borrow());
     }
@@ -1388,8 +1460,14 @@ impl App {
         };
         self.inform("The file is here.");
         let done = RcBlock::new(
-            move |_: *mut UIActivityType, _: Bool, _: *mut NSArray, _: *mut NSError| {
-                if let Some(app) = running() {
+            move |chosen: *mut UIActivityType,
+                  completed: Bool,
+                  _: *mut NSArray,
+                  _: *mut NSError| {
+                // Someone can come back from one thing and choose another, for which it has to be
+                // there. Whatever stays goes at the next start.
+                let is_over = completed.as_bool() || chosen.is_null();
+                if let Some(app) = running().filter(|_| is_over) {
                     app.files.forget(named.clone());
                 }
             },
@@ -1410,16 +1488,21 @@ impl App {
     }
 
     fn carry_out(&self, todo: Vec<Do>) {
+        // The stores first: whoever signs out has theirs marked before the sign-in is forgotten.
+        let errands = self.client.borrow_mut().errands();
+        for errand in errands {
+            self.stores.borrow_mut().carry_out(errand);
+        }
         for one in todo {
             match one {
                 Do::Browse(page) => self.browse(&page),
                 order => self.net.order(order),
             }
         }
-        let (errands, chores, wake, is_busy) = {
+        let (errands, chores, is_busy) = {
             let mut client = self.client.borrow_mut();
             let (errands, chores) = (client.errands(), client.chores());
-            (errands, chores, client.wake(), client.is_busy())
+            (errands, chores, client.is_busy())
         };
         for chore in chores {
             self.files.carry_out(chore);
@@ -1433,10 +1516,22 @@ impl App {
         let alerts = self.client.borrow_mut().alerts();
         if let Some(mtm) = MainThreadMarker::new() {
             for alert in alerts {
+                match &alert {
+                    Alert::Keep(text) => {
+                        let is_written = self.notices.keep(text);
+                        self.client.borrow_mut().kept_notices(is_written, now());
+                    }
+                    Alert::HideAll(_) => {
+                        if let Some(owners) = self.client.borrow().owners() {
+                            self.notices.purge(&owners);
+                        }
+                    }
+                    _ => {}
+                }
                 self.notices.carry_out(alert, mtm);
             }
         }
-        self.pause.set(wake);
+        self.pause.set(self.client.borrow().wake());
     }
 
     fn browse(&self, page: &str) {
@@ -1499,6 +1594,12 @@ impl App {
                     // Without any room left, it counts until the app ends.
                     let _ = self.tuning.write(&text);
                 }
+                Hint::KeepHiding(text) => {
+                    if self.hiding.write(&text).is_err() {
+                        self.client.borrow_mut().inform(UNKEPT);
+                        turn::wake(draw);
+                    }
+                }
                 Hint::Rested => self.rest.end(),
                 Hint::Microphone
                 | Hint::Camera
@@ -1528,6 +1629,10 @@ impl App {
         call::follow();
         let ringing = self.client.borrow().ringing();
         window.show_ringing(ringing.as_ref());
+        // Its card can lie on the sentences about a transcript.
+        if let Some(call) = window.call() {
+            call.say_notice();
+        }
         for hint in after {
             let text = match hint {
                 Hint::Copy(text) => {
@@ -1580,6 +1685,15 @@ impl App {
                     camera::ask(filming);
                     continue;
                 }
+                Hint::TakeSound => {
+                    let has = sound::take_back();
+                    self::sound(if has {
+                        Sound::Returned
+                    } else {
+                        Sound::Interrupted
+                    });
+                    continue;
+                }
                 Hint::Float => {
                     if let Some(screen) = window.call() {
                         screen.float();
@@ -1627,6 +1741,44 @@ impl App {
         drop(self.window.take());
     }
 
+    /// The app isn't in front any more, or is again. If somebody hides it in the app switcher,
+    /// a cover lies over it meanwhile.
+    pub fn hides(&self, hides: bool) {
+        let Some(window) = self.window.borrow().clone() else {
+            return;
+        };
+        if !hides {
+            window.uncover();
+        } else if window.call().is_none() {
+            self.cover(&window);
+        }
+        // The small window of a call grows out of the call's page, and iOS needs to see it for
+        // that. So this one page is covered only once the app is away.
+    }
+
+    /// Whatever lay over the app is gone, such as a phone call that never took all of the screen.
+    pub fn is_in_front(&self) {
+        self.hides(false);
+        self.run(|client, _| {
+            client.take_sound_back();
+            vec![]
+        });
+    }
+
+    /// iOS takes the picture for the app switcher now.
+    pub fn hides_in_background(&self) {
+        if let Some(window) = self.window.borrow().clone() {
+            self.cover(&window);
+        }
+    }
+
+    fn cover(&self, window: &Window) {
+        let hides = self.client.borrow().hides_itself();
+        if hides {
+            window.cover();
+        }
+    }
+
     pub fn shown(&self, shown: bool) {
         if !shown {
             let window = self.window.borrow().clone();
@@ -1644,6 +1796,7 @@ impl App {
             self.notices.comes();
             self.run(|client, now| {
                 client.use_zone(shared::zone_name(), shared::offset);
+                client.use_region(&shared::region());
                 let mut todo = client.zone(shared::zone(), now);
                 todo.extend(self.notices.take_over(client, now));
                 todo

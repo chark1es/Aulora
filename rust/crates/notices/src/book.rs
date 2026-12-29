@@ -149,6 +149,8 @@ pub struct Job {
     pub account: u64,
     pub(crate) me: Id,
     pub(crate) work: Work,
+    /// The book has something in it that another process left.
+    pub(crate) takes_in: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -162,9 +164,18 @@ pub(crate) enum Work {
 #[derive(Debug, PartialEq)]
 pub struct Back {
     pub(crate) account: u64,
-    /// Nothing if the store can't be read now.
-    pub(crate) book: Option<Box<Book>>,
-    pub(crate) list: Box<Kept>,
+    pub(crate) what: Came,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Came {
+    Opened {
+        /// Nothing if the store can't be read now.
+        book: Option<Box<Book>>,
+        list: Box<Kept>,
+    },
+    /// What another process left is saved.
+    TookIn,
 }
 
 /// Always through a value, so that the code of each type is there once.
@@ -179,31 +190,55 @@ fn read<T: Default + Read>(store: &Store, stream: &str, slot: &str) -> Option<T>
 }
 
 /// If it can't be saved, everything still works until the app ends. Then something may be
-/// announced once more, or an older list is there for a moment.
-fn keep(store: &mut Store, stream: &str, slot: &str, what: &impl Serialize) {
+/// announced once more, or an older list is there for a moment. Returns whether it is saved.
+fn keep(store: &mut Store, stream: &str, slot: &str, what: &impl Serialize) -> bool {
     let Ok(draft) = store.draft(stream, slot) else {
-        return;
+        return false;
     };
-    if let Some(text) = written(what) {
-        let saved = store.save_draft(stream, slot, draft.revision, &text);
-        debug_assert!(!matches!(saved, Ok(DraftSave::Conflict(_))));
-    }
+    let Some(text) = written(what) else {
+        return false;
+    };
+    let saved = store.save_draft(stream, slot, draft.revision, &text);
+    debug_assert!(!matches!(saved, Ok(DraftSave::Conflict(_))));
+    matches!(saved, Ok(DraftSave::Saved(_)))
 }
 
 impl Job {
+    /// What to hand to [`Notices::back`](crate::Notices::back) if there is no store to run it on.
+    /// It is tried again then, and in the end nothing is remembered.
+    pub fn lost(self) -> Option<Back> {
+        let what = Came::Opened {
+            book: None,
+            list: Box::default(),
+        };
+        matches!(self.work, Work::Open).then_some(Back {
+            account: self.account,
+            what,
+        })
+    }
+
     /// Hand what it returns to [`Notices::back`](crate::Notices::back).
     pub fn run(self, store: &mut Store) -> Option<Back> {
         let stream = format!("user:{}", self.me);
+        let account = self.account;
         match self.work {
             Work::Open => {
-                return Some(Back {
-                    account: self.account,
+                let what = Came::Opened {
                     book: read(store, &stream, SLOT).map(Box::new),
                     list: read(store, &stream, LIST).map(Box::new).unwrap_or_default(),
+                };
+                return Some(Back { account, what });
+            }
+            Work::Keep(book) => {
+                let is_kept = keep(store, &stream, SLOT, &*book);
+                return (is_kept && self.takes_in).then_some(Back {
+                    account,
+                    what: Came::TookIn,
                 });
             }
-            Work::Keep(book) => keep(store, &stream, SLOT, &*book),
-            Work::KeepList(list) => keep(store, &stream, LIST, &*list),
+            Work::KeepList(list) => {
+                keep(store, &stream, LIST, &*list);
+            }
         }
         None
     }
@@ -220,8 +255,10 @@ impl Job {
                 }
                 Apart::Back(Back {
                     account: self.account,
-                    book: Some(Box::new(book)),
-                    list: Box::default(),
+                    what: Came::Opened {
+                        book: Some(Box::new(book)),
+                        list: Box::default(),
+                    },
                 })
             }
             Work::Keep(book) => Apart::Write(book.ledger()),

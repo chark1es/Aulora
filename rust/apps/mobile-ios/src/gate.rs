@@ -14,8 +14,8 @@ use objc2::runtime::NSObjectProtocol;
 use objc2::{MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_foundation::{NSPoint, NSRect};
 use objc2_ui_kit::{
-    UIAccessibilityIsSwitchControlRunning, UIAccessibilityIsVoiceOverRunning, UIEvent, UIView,
-    UIWindow, UIWindowScene,
+    UIAccessibilityIsSwitchControlRunning, UIAccessibilityIsVoiceOverRunning, UIEvent, UIEventType,
+    UIView, UIWindow, UIWindowScene,
 };
 
 thread_local! {
@@ -53,6 +53,13 @@ pub fn lies(place: NSRect) {
     PLACE.set(Some(place));
 }
 
+/// How far down the window the card reaches while it lies there. Nothing above that can be read.
+pub fn covered() -> f64 {
+    let is_there = CARD.with_borrow(Over::is_there);
+    let place = PLACE.get().filter(|_| is_there);
+    place.map_or(0., |place| place.origin.y + place.size.height)
+}
+
 /// Somebody presses a button on the card. Say it before that does anything.
 pub fn answers() {
     CARD.with_borrow_mut(Over::used);
@@ -83,10 +90,12 @@ define_class!(
 
     impl Guarded {
         /// UIKit asks this once for each finger that comes down. Others ask too, such as a check
-        /// that looks for something, and they bring no event.
+        /// that looks for something, and they bring no event. A card that a finger carries brings
+        /// an event of its own, and its finger came down long before.
         #[unsafe(method_id(hitTest:withEvent:))]
         fn hit(&self, point: NSPoint, event: Option<&UIEvent>) -> Option<Retained<UIView>> {
-            if event.is_some() && is_early(point) {
+            let is_touch = event.is_some_and(|event| event.r#type() == UIEventType::Touches);
+            if is_touch && is_early(point) {
                 Some(Retained::into_super(Retained::into_super(self.retain())))
             } else {
                 // SAFETY: matches UIView's declaration, with the arguments that came.

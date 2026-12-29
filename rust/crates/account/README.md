@@ -59,15 +59,22 @@ from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::
   something in the key store. So a computer without one never waits for it, and someone there stays signed in
   until the app ends.
 - **Stores** belong to an address and a person, not to an account's number, which is new with each sign-in. If
-  the server ends a session, its store stays. If someone signs out, `Desk::sign_out` ends the connection,
-  blocks the store, tells the server, and deletes the key and the data, in that order.
+  an account lapses, its store stays. If someone signs out, `Desk::sign_out` ends the connection,
+  blocks the store, tells the server, and deletes the key and the data, in that order. A mark is on the disk before
+  the sign-in is forgotten, so the next start finishes this if the app ends meanwhile.
 - **What a store has to know** of a connection, such as that access to a stream is gone, it gets from
   `aulora_conversation::Talks`. So an app has one of those for each account.
 - **Deleting the account** is a command like any other: `Accounts::change` with `DeleteAccount`. The account then
   leaves by itself, and `Told::Left` says why. If the session ends before the answer, nobody knows how it went, and
   everything goes from this device too. A mark in the saved sign-in keeps that over a restart, until the server
   refuses, or shows in any other way that the session is still good. If an answer leaves it open, the account asks.
-  An app that has stores of its own clears them if `Gone::clears` says so.
+- **A session that is over** has one of two ends. If the server says `Ended`, somebody signed this device out from
+  elsewhere, or the account is deleted or has no place any more. Then it leaves with `Told::Left`, and everything of it
+  goes, as with every `Told::Left`. An app that has stores of its own clears them then. After a new password, after a
+  long time, or if the server gives no reason, it is `Told::Lapsed`: the account stays in the list with an
+  `Account::lapse`, without a connection and with empty lists, and its drafts stay sealed. Offer
+  `Accounts::begin_again`, and `Accounts::sign_out` to remove it. It keeps its token to ask, whenever the app is
+  shown, whether it is gone for good meanwhile.
 - **A store that can't be opened** stays as it is, and one in memory takes its place. Signing out deletes both.
 
 The feature `fixtures` has made-up answers of a server for the tests of apps. `device` is on by default and

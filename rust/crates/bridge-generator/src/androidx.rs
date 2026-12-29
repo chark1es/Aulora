@@ -71,6 +71,7 @@ pub const LIBRARIES: &[Library] = &[
                 "notifyItemRangeRemoved",
                 &[pass(INT, "start"), pass(INT, "count")],
             ),
+            event("notifyItemMoved", &[pass(INT, "from"), pass(INT, "to")]),
             event("notifyDataSetChanged", &[]),
         ],
         ..NAMED

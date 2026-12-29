@@ -71,6 +71,8 @@ pub enum Refused {
     Unknown,
     /// It says that a part of it is somewhere else.
     Elsewhere,
+    /// It can't be read.
+    Unread,
 }
 
 const FILMS: [&str; 9] = [
@@ -139,8 +141,12 @@ fn named(start: &[u8], names: &[(&[u8], &'static str)]) -> Vec<&'static str> {
 ///
 /// # Errors
 ///
-/// If it can't be read. What it can't be played for is in the inner result.
-pub fn kind(file: &mut (impl Read + Seek)) -> io::Result<Result<Kind, Refused>> {
+/// Why no player gets it.
+pub fn look_at(file: &mut (impl Read + Seek)) -> Result<Kind, Refused> {
+    kind(file).unwrap_or(Err(Refused::Unread))
+}
+
+fn kind(file: &mut (impl Read + Seek)) -> io::Result<Result<Kind, Refused>> {
     file.seek(SeekFrom::Start(0))?;
     let mut start = vec![];
     file.by_ref().take(START).read_to_end(&mut start)?;

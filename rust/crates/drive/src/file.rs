@@ -584,6 +584,10 @@ impl Sheets {
         let Some(reading) = sheet.readings.get_mut(&revision) else {
             return news;
         };
+        if reading.next().is_none() {
+            // The device has found all of it since the question.
+            return news;
+        }
         match answer {
             Ok(part) => match reading.take(part) {
                 Ok(Step::More) => {

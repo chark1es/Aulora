@@ -215,8 +215,7 @@ impl Desks {
     fn settle(&mut self, accounts: &mut Accounts, now: Clock) -> Outcome {
         let mut out = Outcome::default();
         let there: Vec<(u64, String)> = accounts
-            .all()
-            .iter()
+            .signed_in()
             .filter_map(|account| {
                 let kept = &account.kept;
                 let owner = aulora_storage::Account::new(kept.origin.as_str(), kept.user.as_str());
@@ -789,7 +788,8 @@ impl Client {
                 }
             }
         }
-        stays |= problem.is_some() || self.is_refused(account, text);
+        let is_refused = self.is_refused(account, text);
+        stays |= problem.is_some() || is_refused;
         let Some(desk) = self.sections.board.get_mut(account) else {
             return out;
         };
@@ -800,6 +800,9 @@ impl Client {
             }
             None => {
                 desk.problems.remove(text);
+                if !is_refused {
+                    self.hints.push(Hint::Tick);
+                }
                 if !stays {
                     desk.own.remove(text);
                 }

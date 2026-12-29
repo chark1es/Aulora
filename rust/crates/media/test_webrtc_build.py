@@ -24,6 +24,9 @@ class Checks(unittest.TestCase):
         for name in build.FORBIDDEN:
             with self.subTest(name), self.assertRaises(build.Refused):
                 build.check_library(self.file("dirty.a", CLEAN + b"\0LK_" + name))
+            # Also in what isn't a whole library, such as an app.
+            with self.subTest(name), self.assertRaises(build.Refused):
+                build.check_absent(self.file("app", b"app" + name))
 
     def test_a_truncated_library_is_not_a_clean_one(self):
         with self.assertRaises(build.Refused):

@@ -202,6 +202,11 @@ pub struct RegisterDevice {
     /// Such as `web`, `ios` or `linux`.
     pub platform: String,
     pub target: PushTarget,
+    /// The devices of the other accounts that are signed in on the same phone at this server, as
+    /// [`Registered`] named them. They keep the address too. Everybody else who had it loses it,
+    /// so whoever has left this phone gets nothing there any more. A browser has only one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<Id>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -285,6 +290,40 @@ pub struct GoneNotice {
     pub kind: NoticeKind,
     /// As in [`Woken`].
     pub subject: Id,
+}
+
+/// What a push for a phone says about itself, beside IDs. The relay and the apps know these names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PushKind {
+    Message,
+    Call,
+    /// Something that the phone still shows was read on another device, or taken back.
+    Seen,
+    /// A call stopped ringing.
+    Ended,
+}
+
+impl PushKind {
+    pub const ALL: [Self; 4] = [Self::Message, Self::Call, Self::Seen, Self::Ended];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Message => "message",
+            Self::Call => "call",
+            Self::Seen => "seen",
+            Self::Ended => "ended",
+        }
+    }
+
+    /// One that nobody knows, such as a newer server's, is like none.
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    /// Nobody may see or hear it. The app asks [`SeenNotices`] and takes away what is over.
+    pub const fn is_silent(self) -> bool {
+        matches!(self, Self::Seen | Self::Ended)
+    }
 }
 
 /// How this server wakes devices.
@@ -515,6 +554,27 @@ mod tests {
     use super::*;
 
     const NOW: i64 = 1_000;
+
+    /// The relay is a program of its own, and lets nothing through that it doesn't know.
+    #[test]
+    fn the_relay_and_the_apps_know_the_same_pushes() {
+        let relay = include_str!("../../../../infra/push-relay/src/providers.mjs");
+        let named = |list: &str| -> Vec<&str> {
+            let (_, rest) = relay.split_once(&format!("const {list} = [")).unwrap();
+            let (names, _) = rest.split_once(']').unwrap();
+            names.split('"').skip(1).step_by(2).collect()
+        };
+        for (list, is_silent) in [("SHOWN_KINDS", false), ("SILENT_KINDS", true)] {
+            let own = PushKind::ALL.into_iter();
+            let own = own.filter(|kind| kind.is_silent() == is_silent);
+            let own: Vec<_> = own.map(PushKind::name).collect();
+            assert_eq!(named(list), own, "{list}");
+        }
+        for kind in PushKind::ALL {
+            assert_eq!(PushKind::named(kind.name()), Some(kind));
+        }
+        assert_eq!(PushKind::named("later"), None);
+    }
 
     fn level(level: Level) -> Preference {
         Preference {

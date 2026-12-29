@@ -5,6 +5,7 @@
 mod card;
 mod columns;
 mod desks;
+pub mod drag;
 mod pick;
 mod settings;
 mod tile;

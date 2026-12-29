@@ -38,7 +38,7 @@ now, see below, but it is why the first part matters more here than on a compute
 
 | What | Who could use it | What to do |
 | --- | --- | --- |
-| **The picture in the app switcher** shows the file that was open, also after access has ended meanwhile, until the app is opened again. That is so for messages too | Whoever holds the phone unlocked | **To be decided** for the whole app: cover the screen when it goes to the background, always or as a setting |
+| **The picture in the app switcher** shows what was open, also after access has ended meanwhile, until the app is opened again. That is so for messages too | Whoever holds the phone unlocked | Decided on 28 December 2026: a setting of the phone, "Hide Aulora in the app switcher" under "Account", which is off at first. Whoever turns it on shows nothing there |
 | **Another app sees the name of the account's folder** in the path of a file that somebody shares on an iPhone. It is the same each time, and has no address or name in it | An app that gets two files can tell that they are from one account. If it already knows a server's address and somebody's ID there, it can confirm that this is their phone. It can't find out either of them | Use a folder with a name by chance. Small |
 
 ## A file from a stranger is shown
@@ -56,13 +56,15 @@ now, see below, but it is why the first part matters more here than on a compute
 
 | Tried | Result | Shown by |
 | --- | --- | --- |
-| Find a list, a text or a name of a file after signing out | Holds: the sealed store goes as a whole, and so do the copies, what was loaded, and the pictures in memory | `chores` and `copies`, tests with `Clear`. Pictures: `nothing_stays_of_an_account_that_is_gone` |
+| Find a list, a text or a name of a file after signing out | Holds, also after a sign-out from another device. After a new password the sealed store stays, see `ios-client.md`. The sealed store goes as a whole, and so do the copies, what was loaded, and the pictures in memory | `chores` and `copies`, tests with `Clear`. Pictures: `nothing_stays_of_an_account_that_is_gone` |
 | End the app while somebody signs out | Holds: the next start deletes everything of accounts without a store | `copies`, in the tests of `keep_owners` |
 | Go on looking at a file whose access has ended | Holds: its screens close or say so, and its content goes from the store and from memory | `drive`, and `tests/chat/drive` |
 | The same after leaving the workspace | Holds: lists, files, kept ones and what was on its way all go | By reading, `all_gone` in `drive.rs` |
 | Read the names of channels and people on the disk | Holds: a phone keeps them since 28 December 2026, so that its messages and files can be reached without a connection. They are sealed in the account's store, and go when somebody signs out or the server says that they left | `tests/chat/lists`, `a_start_without_a_connection_shows_what_the_phone_knows` ◦ |
 | Read names of files in what the app writes unsealed | Holds: the saved place has only IDs, and what somebody types is sealed | By reading, `Pane::lasts` |
 | Find names or content in a log | Holds: these parts write none | By reading |
+| Learn from a photo where it was taken, because the phone reads it slowly or not to its end | Holds: until all of it is there and was looked at, nothing leaves. If nobody can say what is in it, somebody is asked | `chores`, `a_photo_that_comes_slowly_never_goes_with_its_place_unasked` ◦, `tests/chat/drive` ◦ and `tests/chat/files` ◦ |
+| The same from a photo in one's own files of Drive | It is kept there as it is. Nobody is asked before somebody else may read it: by moving, sharing or saving it | `tests/chat/drive` |
 | A copy that somebody saved | Stays. It is theirs, in Downloads, Photos or another app | |
 
 ## What other apps get
@@ -73,5 +75,6 @@ now, see below, but it is why the first part matters more here than on a compute
 | Read a file while Android saves it | Holds: it is pending until it is whole, and half a file is deleted | By reading |
 | Read what was saved on Android | A picture in Downloads can be seen by apps that may see photos. That is how Android does it | |
 | Hand Aulora an address of its own files, so that it sends them away | Holds: only addresses of other apps are read | By reading, `is_foreign` |
+| Do the same through the clipboard, a keyboard or a drop | Holds: these files go the same way, and only after somebody pastes, taps or drops | By reading, `pasted` |
 | Open the app's `FileProvider` | Holds: it isn't exported, and knows only the folder for photos that are being taken | By reading, the manifest |
 | Get files through a backup | Holds: Android makes none of this app, and on the iPhone the folders are left out | By reading |

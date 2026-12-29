@@ -31,6 +31,9 @@ const TABLES: &str = "
     PRAGMA user_version = 1;
     COMMIT;";
 
+/// This file says that nobody may read the store any more, and that it has to go.
+const DENIED: &str = "denied";
+
 /// Called before each durable step. Tests fail or kill the process here.
 pub type StepHook = Box<dyn FnMut(&'static str) -> std::io::Result<()> + Send>;
 
@@ -100,17 +103,43 @@ impl SqliteBackend {
     /// Opens the account's directory under `root`, which belongs to Aulora.
     /// Fails with [`Error::InUse`] while another process has it open.
     pub fn open(root: &Path, account: &Account) -> Result<Self> {
-        Self::enter(root, account, false)
+        Self::enter(root.join(account.storage_name()), false)
     }
 
     /// Opens a store only to clear it with [`crate::Store::clear`], even when
     /// the file is damaged or was written by a newer version.
     pub fn open_to_clear(root: &Path, account: &Account) -> Result<Self> {
-        Self::enter(root, account, true)
+        Self::enter(root.join(account.storage_name()), true)
     }
 
-    fn enter(root: &Path, account: &Account, clear: bool) -> Result<Self> {
+    /// Marks a store, so that nobody reads it any more and a later start finishes clearing it,
+    /// see [`SqliteBackend::marked`]. It needs no lock and waits for nothing that the store does.
+    /// Without a store there is nothing to mark.
+    pub fn mark(root: &Path, account: &Account) -> Result<()> {
         let dir = root.join(account.storage_name());
+        if !dir.try_exists()? {
+            return Ok(());
+        }
+        private::file(&dir.join(DENIED))?.sync_all()?;
+        private::sync_directory(&dir)
+    }
+
+    /// The [`Account::storage_name`] of every store that is marked and still there.
+    pub fn marked(root: &Path) -> Vec<String> {
+        let dirs = fs::read_dir(root).into_iter().flatten().flatten();
+        let marked = dirs.filter(|dir| dir.path().join(DENIED).try_exists().unwrap_or(false));
+        marked
+            .filter_map(|dir| dir.file_name().into_string().ok())
+            .collect()
+    }
+
+    /// Opens one of those to clear it with [`crate::Store::clear_marked`]. Nobody knows any more
+    /// whose it was.
+    pub fn open_marked(root: &Path, name: &str) -> Result<Self> {
+        Self::enter(root.join(name), true)
+    }
+
+    fn enter(dir: PathBuf, clear: bool) -> Result<Self> {
         private::directory(&dir)?;
         let lock = Lock::acquire(&dir.join("lock"))?;
         let file = dir.join("store.db");
@@ -118,7 +147,7 @@ impl SqliteBackend {
         // marker. A crash during creation also leaves one and loses nothing.
         let emptied = file.try_exists()? && fs::metadata(&file)?.len() == 0;
         let mut backend = Self {
-            blocked: clear || emptied || dir.join("denied").try_exists()?,
+            blocked: clear || emptied || dir.join(DENIED).try_exists()?,
             dir,
             db: None,
             hook: None,
@@ -138,7 +167,7 @@ impl SqliteBackend {
     /// so that nothing is deleted by mistake.
     pub fn holds(root: &Path, name: &str) -> bool {
         let dir = root.join(name);
-        let denied = dir.join("denied").try_exists().unwrap_or(false);
+        let denied = dir.join(DENIED).try_exists().unwrap_or(false);
         let is_there = match fs::metadata(dir.join("store.db")) {
             Ok(file) => file.len() > 0,
             Err(error) => error.kind() != std::io::ErrorKind::NotFound,
@@ -337,7 +366,7 @@ impl Backend for SqliteBackend {
         self.blocked = true;
         self.step("marker")?;
         // The name alone blocks the store, whatever happens to its content.
-        let marker = private::file(&self.dir.join("denied"))?;
+        let marker = private::file(&self.dir.join(DENIED))?;
         self.step("marker sync")?;
         marker.sync_all()?;
         private::sync_directory(&self.dir)
@@ -362,7 +391,7 @@ impl Backend for SqliteBackend {
             return Err(Error::ClearFailed);
         }
         self.step("release")?;
-        delete(&self.dir.join("denied"))?;
+        delete(&self.dir.join(DENIED))?;
         private::sync_directory(&self.dir)?;
         self.blocked = false;
         Ok(())
@@ -379,7 +408,7 @@ impl Backend for SqliteBackend {
         private::sync_directory(&self.dir)?;
         self.step("unmark")?;
         // The empty lock file stays. Deleting it could let two processes in.
-        delete(&self.dir.join("denied"))?;
+        delete(&self.dir.join(DENIED))?;
         private::sync_directory(&self.dir)
     }
 }
@@ -410,6 +439,31 @@ mod tests {
         store.remove()?;
         assert!(!SqliteBackend::holds(&root, &name));
         drop(store);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_store_is_marked_while_it_is_open_and_found_by_its_mark() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("aulora-marked-{}", std::process::id()));
+        let account = |id| Account::new("https://fixture.test", id);
+        let (mira, theo) = (account("mira")?, account("theo")?);
+        // There is nothing yet, and a mark doesn't make anything.
+        SqliteBackend::mark(&root, &mira)?;
+        assert!(!root.exists() && SqliteBackend::marked(&root).is_empty());
+        let open = SqliteBackend::open(&root, &mira)?;
+        drop(SqliteBackend::open(&root, &theo)?);
+        SqliteBackend::mark(&root, &mira)?;
+        let name = mira.storage_name();
+        assert_eq!(SqliteBackend::marked(&root), std::slice::from_ref(&name));
+        assert!(!SqliteBackend::holds(&root, &name));
+        // Whoever has it open is done first.
+        let early = SqliteBackend::open_marked(&root, &name);
+        assert!(matches!(early, Err(Error::InUse)));
+        drop(open);
+        SqliteBackend::open_marked(&root, &name)?.remove()?;
+        assert!(SqliteBackend::marked(&root).is_empty());
+        assert!(SqliteBackend::holds(&root, &theo.storage_name()));
         fs::remove_dir_all(root)?;
         Ok(())
     }

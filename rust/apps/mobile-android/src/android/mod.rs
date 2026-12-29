@@ -46,6 +46,12 @@ macro_rules! bind {
                 KeyGenerator => "javax.crypto.KeyGenerator",
                 KeyStore => "java.security.KeyStore",
                 LoadStoreParameter => "java.security.KeyStore$LoadStoreParameter",
+                CaptionStyle => "android.view.accessibility.CaptioningManager$CaptionStyle",
+                Locale => "java.util.Locale",
+                MediaDataSource => "android.media.MediaDataSource",
+                MediaPlayer => "android.media.MediaPlayer",
+                OnTimedTextListener => "android.media.MediaPlayer$OnTimedTextListener",
+                TrackInfo => "android.media.MediaPlayer$TrackInfo",
                 MediaProjection => "android.media.projection.MediaProjection",
                 MediaProjectionCallback => "android.media.projection.MediaProjection$Callback",
                 NetworkCallback => "android.net.ConnectivityManager$NetworkCallback",
@@ -63,12 +69,16 @@ macro_rules! bind {
                 Parcelable => "android.os.Parcelable",
                 PendingIntent => "android.app.PendingIntent",
                 PendingResult => "android.content.BroadcastReceiver$PendingResult",
+                PlaybackParams => "android.media.PlaybackParams",
                 PixelSize => "android.util.Size",
                 ScaleType => "android.widget.ImageView$ScaleType",
                 SecretKey => "javax.crypto.SecretKey",
+                SeekBar => "android.widget.SeekBar",
                 Surface => "android.view.Surface",
+                StatusBarNotification => "android.service.notification.StatusBarNotification",
                 SurfaceHolder => "android.view.SurfaceHolder",
                 SurfaceHolderCallback => "android.view.SurfaceHolder$Callback",
+                SurfaceView => "android.view.SurfaceView",
                 TrustManager => "javax.net.ssl.TrustManager",
                 TrustManagerFactory => "javax.net.ssl.TrustManagerFactory",
                 Uri => "android.net.Uri",
@@ -85,11 +95,13 @@ macro_rules! bind {
 }
 
 mod audio;
+mod media;
 mod pictures;
 mod server;
 mod service;
 
 pub use audio::*;
+pub use media::*;
 pub use pictures::*;
 pub use server::*;
 pub use service::*;

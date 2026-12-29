@@ -71,16 +71,25 @@ def check_arguments(text: str) -> None:
         raise Refused(f"args.gn has rtc_use_h264 = {values.get('rtc_use_h264')}")
 
 
-def check_library(path: Path) -> None:
-    """Looks for names anywhere in the file: defined, needed or left in text."""
+def check_absent(path: Path) -> None:
+    """Looks for names anywhere in the file: defined, needed or left in text. It is
+    for a library, and for a program that has one in it."""
     with (
         path.open("rb") as file,
         mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data,
     ):
         found = [name.decode() for name in FORBIDDEN if data.find(name) >= 0]
-        missing = [name.decode() for name in REQUIRED if data.find(name) < 0]
     if found:
         raise Refused(f"{path.name} still has {', '.join(found)}")
+
+
+def check_library(path: Path) -> None:
+    check_absent(path)
+    with (
+        path.open("rb") as file,
+        mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data,
+    ):
+        missing = [name.decode() for name in REQUIRED if data.find(name) < 0]
     if missing:
         raise Refused(f"{path.name} lacks {', '.join(missing)}")
 

@@ -102,6 +102,8 @@ pub struct PageIvars {
     fields: OnceCell<Retained<UITableViewCell>>,
     /// Built again only if it has other fields, such as when the text came late.
     parts: RefCell<Option<Rc<Parts>>>,
+    /// Whether the keyboard was in the middle of a word when a field was reported last.
+    composes: Cell<bool>,
     /// Whether it has been on the screen.
     was_seen: Cell<bool>,
     /// Whether the keyboard came by itself. It does that once, and not again when someone comes
@@ -133,6 +135,7 @@ define_class!(
                 let touches = Touches::on(self, &table, self.mtm());
                 let _ = self.ivars().touches.set(touches);
             }
+            self.has_rows();
             self.refresh();
         }
 
@@ -208,12 +211,25 @@ define_class!(
             let Some(at) = self.at(text) else { return };
             self.fit(false);
             let ivars = self.ivars();
-            app::wrote_page((ivars.account, &ivars.paper, at), typing(text));
+            let typing = typing(text);
+            ivars.composes.set(typing.is_composing);
+            app::wrote_page((ivars.account, &ivars.paper, at), typing);
             self.follow(text);
         }
 
         #[unsafe(method(textViewDidChangeSelection:))]
         fn moved(&self, text: &UITextView) {
+            // A word can end as it is. Then UIKit says nothing of another text.
+            if self.ivars().composes.get()
+                && !input::is_composing(text)
+                && let Some(at) = self.at(text)
+            {
+                let ivars = self.ivars();
+                ivars.composes.set(false);
+                // This can be in the middle of drawing.
+                app::filled_page((ivars.account, &ivars.paper, at), typing(text));
+                return turn::wake(app::draw);
+            }
             if let Some((at, chosen)) = self.at(text).zip(input::chosen(text)) {
                 let ivars = self.ivars();
                 app::chose((ivars.account, &ivars.paper, at), chosen);
@@ -510,6 +526,7 @@ impl PageScreen {
             view: RefCell::new(view.clone()),
             fields: OnceCell::new(),
             parts: RefCell::new(None),
+            composes: Cell::new(false),
             was_seen: Cell::new(false),
             has_begun: Cell::new(false),
             seen: Cell::new(0.),
@@ -602,6 +619,7 @@ impl PageScreen {
                 // Nothing happens to the field that someone writes in.
                 let rows = NSIndexSet::indexSetWithIndex(ROWS as usize);
                 table.reloadSections_withRowAnimation(&rows, UITableViewRowAnimation::None);
+                self.has_rows();
             }
         }
         self.refresh();
@@ -645,9 +663,17 @@ impl PageScreen {
         }
     }
 
-    /// The table has it from the beginning, also while it is empty. A text can come from the disk
-    /// after the page is on the screen. Without a row by then, VoiceOver remembers that the table
-    /// has none, and never finds the one that comes later.
+    /// The cell of the fields counts only once there is something in it, because a text can come
+    /// from the disk after the page is on the screen.
+    fn has_rows(&self) {
+        let ivars = self.ivars();
+        let has = ivars.parts.borrow().is_some() || !ivars.view.borrow().rows.is_empty();
+        if let Some(table) = self.tableView() {
+            speech::has_rows(&table, has, self.mtm());
+        }
+    }
+
+    /// The table has it from the beginning, also while it is empty.
     fn fields_cell(&self) -> &Retained<UITableViewCell> {
         self.ivars().fields.get_or_init(|| {
             let cell = UITableViewCell::new(self.mtm());
@@ -764,6 +790,7 @@ impl PageScreen {
         if has_other_parts {
             speech::parts_are(self.fields_cell(), &parts.in_view());
         }
+        self.has_rows();
         self.begin(&page);
         let is_seen = self.view().is_some_and(|own| own.window().is_some());
         if (is_new || are_others) && is_seen {

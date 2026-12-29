@@ -17,6 +17,7 @@ use aulora_ui_android::{Base, Goes, Host, Screen, widgets::*};
 use jni::{
     Env,
     errors::Result,
+    objects::JObject,
     refs::Global,
     sys::{jfloat, jint, jlong},
 };
@@ -24,13 +25,15 @@ use jni::{
 use super::{
     message::{self, BODY, DAY, FILES, Ids, NEW, NOTES, PICTURE, STATE},
     parts::{Buttons, Line, Names, Waiting, mark},
+    play::{self, Controls, Spot},
     row::{Faces, turn},
     touches::Touches,
+    wall::{DOWN, MOVE, SWIPE, swiped},
     written,
 };
 use crate::{
     android::*,
-    app::{App, Goal},
+    app::{App, Goal, pasted},
 };
 
 const ROW: jint = 99;
@@ -50,6 +53,10 @@ const IDS: Ids = Ids {
 const FIRST_JUMP: jint = 150;
 /// The first of the buttons beside the title. The others follow in their order.
 const FIRST_ACTION: jint = 50;
+/// The first of the buttons that play a file of a message. The others follow in the order of its
+/// files, and as many have one.
+const FIRST_PLAY: jint = 70;
+const PLAYS: jint = 20;
 /// The first of the names that are offered. The others follow in their order.
 const FIRST_NAME: jint = 200;
 /// The buttons that take a file out, and those that try it again.
@@ -121,6 +128,8 @@ pub struct Talk {
     may_attach: Cell<bool>,
     pictures: Waiting,
     faces: Faces,
+    /// Of what plays in a row.
+    controls: RefCell<Option<Rc<Controls>>>,
     /// Over the list, such as the one that leads to the newest messages.
     jumps: Buttons,
     /// Whether a reply goes to the channel too, where there is that choice.
@@ -141,6 +150,10 @@ pub struct Talk {
     looked: Cell<Option<Option<jlong>>>,
     /// Someone wants to write, once the window can open the keyboard.
     writes: Cell<bool>,
+    /// Where the finger came down. Nothing once this touch was a swipe.
+    touch: Cell<Option<(jfloat, jfloat)>>,
+    /// Someone swiped to the members, who come once the list has let the finger go.
+    leaves: Cell<bool>,
 }
 
 impl Talk {
@@ -229,7 +242,8 @@ impl Talk {
         name(env, attach.as_ref(), "Add files")?;
         show_if(env, attach.as_ref(), false)?;
         add(env, &bar, &attach, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
-        let field = style.field(env, context, "Message", "", MESSAGE_INPUT, IME_OPTIONS)?;
+        let field =
+            style.message_field(env, host, number, "Message", MESSAGE_INPUT, IME_OPTIONS)?;
         limit(env, field.as_ref(), FIELD)?;
         let text: &TextView = field.as_ref();
         text.set_max_lines(env, 5)?;
@@ -264,6 +278,7 @@ impl Talk {
             may_attach: Cell::new(false),
             pictures: Waiting::default(),
             faces: Faces::default(),
+            controls: RefCell::default(),
             jumps,
             also: Cell::new(None),
             also_switch: env.new_global_ref(&also_switch)?,
@@ -276,6 +291,8 @@ impl Talk {
             behind: Cell::new(false),
             looked: Cell::new(None),
             writes: Cell::new(false),
+            touch: Cell::new(None),
+            leaves: Cell::new(false),
             base: Base::new(env, frame)?,
         })
     }
@@ -481,8 +498,76 @@ impl Talk {
         if let Some(picture) = self.app.picture(&wanted) {
             return view.set_image_bitmap(env, &**picture);
         }
-        view.set_image_bitmap(env, Bitmap::null())?;
+        match crate::files::stand_in(env, file) {
+            Some(colors) => view.set_image_bitmap(env, &colors)?,
+            None => view.set_image_bitmap(env, Bitmap::null())?,
+        }
         self.pictures.wait(env, id, wanted, &view)
+    }
+
+    /// Films and sounds, each with a button or with what plays it.
+    fn show_players(
+        &self,
+        env: &mut Env,
+        host: &Host,
+        column: &ViewGroup,
+        said: &Said,
+    ) -> Result<()> {
+        let files = said.files.iter().filter_map(|file| {
+            let stage = file.plays.as_ref()?;
+            Some((file, stage))
+        });
+        let files: Vec<_> = files.collect();
+        let Some(place) = message::players(env, column, !files.is_empty())? else {
+            return Ok(());
+        };
+        let style = &host.style;
+        let context: &Context = host.activity.as_ref();
+        let click = ButtonListener::new(env, host.id, self.number)?;
+        let track = self.app.track().0;
+        for ((file, stage), id) in files.into_iter().zip(FIRST_PLAY..FIRST_PLAY + PLAYS) {
+            if let Some(words) = stage.words() {
+                let ink = style.palette.text_muted;
+                let text = style.text(env, context, Size::Ui, ink, &style.body)?;
+                set_text(env, &text, words)?;
+                add(env, &place, &text, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+            }
+            if let Some((_, label)) = stage.press(self.room.account, &What::message(&file.id)) {
+                let button = style.button(env, context, id, label, None, &click)?;
+                name(env, button.as_ref(), &format!("{label} {}", file.name))?;
+                add(env, &place, &button, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
+                continue;
+            }
+            let Some(track) = &track else { continue };
+            let most = style.px(PREVIEW) as f32;
+            let spot = Spot {
+                file: (self.room.account, What::message(&file.id)),
+                name: Some(&file.name),
+                most: Some((most, most)),
+            };
+            let controls = Controls::new(env, host, (&place, &click), &track.kind, spot, None)?;
+            controls.show(env, self.app.playing.player().as_ref())?;
+            let old = self.controls.replace(Some(Rc::new(controls)));
+            drop(old);
+        }
+        Ok(())
+    }
+
+    /// Someone presses the button of the film or the sound at this place.
+    fn play(&self, env: &mut Env, view: &View, at: jint) -> Result<()> {
+        let Some(said) = self.said(env, view)? else {
+            return Ok(());
+        };
+        let mut files = said.files.iter().filter(|file| file.plays.is_some());
+        let file = usize::try_from(at).ok().and_then(|at| files.nth(at));
+        let press = file.and_then(|file| {
+            let stage = file.plays.as_ref()?;
+            stage.press(self.room.account, &What::message(&file.id))
+        });
+        match press {
+            Some((does, _)) => self.app.act(env, &does, &Typed::default()),
+            None => Ok(()),
+        }
     }
 
     fn file_line(&self, env: &mut Env, host: &Host, at: jint) -> Result<FileLine> {
@@ -523,6 +608,9 @@ impl Talk {
         let answers = LinearLayout::new(env, context)?;
         // Both look the same, because nothing is chosen for anyone.
         let send = style.button(env, context, FIRST_ANSWER + at, files::SEND, None, &click)?;
+        // It goes with the place where it was taken.
+        let view: &View = send.as_ref();
+        view.set_filter_touches_when_obscured(env, true)?;
         add(env, &answers, &send, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
         let give_up = style.button(env, context, FIRST_FILE + at, files::REMOVE, None, &click)?;
         add(env, &answers, &give_up, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
@@ -597,11 +685,13 @@ impl Talk {
                 | Hint::Choose(..)
                 | Hint::Microphone
                 | Hint::Camera
+                | Hint::TakeSound
                 | Hint::Float
                 | Hint::Screen
                 | Hint::Cue(..)
                 | Hint::Tick
                 | Hint::KeepCalls(_)
+                | Hint::KeepHiding(_)
                 | Hint::Rested => {}
             }
         }
@@ -705,6 +795,15 @@ impl Screen for Talk {
         Ok(())
     }
 
+    fn handed(&self, env: &mut Env, clip: &ClipData, leave: &JObject) -> Result<bool> {
+        let Some(found) = pasted(env, clip, leave)? else {
+            return Ok(false);
+        };
+        let may = self.may_attach.get();
+        self.app.hand(env, &self.room, found, may)?;
+        Ok(true)
+    }
+
     /// The text itself is known already, with every change.
     fn collect(&self, env: &mut Env, host: &Host) -> Result<()> {
         if let Some(cursor) = cursor(env, &self.field)? {
@@ -742,7 +841,10 @@ impl Screen for Talk {
 
     fn click(&self, env: &mut Env, _: &Host, id: jint, view: &View) -> Result<()> {
         let meant = self.touches.take();
-        let is_part = [IDS.quote, IDS.reaction, IDS.replies, IDS.card].contains(&id);
+        let is_play = (FIRST_PLAY..FIRST_PLAY + PLAYS).contains(&id);
+        let is_part = [IDS.quote, IDS.reaction, IDS.replies, IDS.card].contains(&id)
+            || is_play
+            || play::is_control(id);
         match id {
             SEND_BUTTON => self.app.send(env, &self.room),
             CANCEL_BUTTON => self.app.cancel(env, &self.room),
@@ -750,6 +852,15 @@ impl Screen for Talk {
             // Whoever hits a part of a message that has just moved didn't aim at that part. What
             // they can do with the message is never wrong, and nothing happens yet.
             _ if is_part && !meant.counts_parts() => self.choose(env, view, meant),
+            _ if is_play => self.play(env, view, id - FIRST_PLAY),
+            _ if play::is_control(id) => {
+                // It can replace the row that it is in.
+                let controls = self.controls.borrow().clone();
+                match controls {
+                    Some(controls) => controls.click(env, &self.app, id).map(drop),
+                    None => Ok(()),
+                }
+            }
             ATTACH_BUTTON => self.app.attach(env, &Goal::Message(self.room.clone())),
             ALSO_SWITCH => {
                 let is_on = self.also.get().unwrap_or_default();
@@ -800,15 +911,32 @@ impl Screen for Talk {
         Ok(true)
     }
 
-    /// Every touch on the list, before its rows get it. They get all of it.
+    /// Every touch on the list, before its rows get it. They get all of it, except for the rest of
+    /// a swipe to the members.
     fn touched(
         &self,
         env: &mut Env,
-        _: &Host,
+        host: &Host,
         action: jint,
-        (_, y): (jfloat, jfloat),
+        (x, y): (jfloat, jfloat),
     ) -> Result<Goes> {
-        self.touches.touched(env, &self.list, action, y)
+        let goes = self.touches.touched(env, &self.list, action, y)?;
+        match (action, self.touch.get()) {
+            // The members belong to the conversation, and not to one of its threads.
+            (DOWN, _) => self.touch.set(self.room.thread.is_none().then_some((x, y))),
+            (MOVE, Some((from_x, from_y))) => {
+                let style = &host.style;
+                let (far, went) = (style.px(SWIPE) as f32, (x - from_x, y - from_y));
+                if swiped(went, far, style.right_to_left) == Some(true) {
+                    self.touch.set(None);
+                    self.leaves.set(true);
+                    self.list.soon(env)?;
+                    return Ok(Goes::Nowhere);
+                }
+            }
+            _ => {}
+        }
+        Ok(goes)
     }
 
     fn text_changed(&self, env: &mut Env, _: &Host, text: String) -> Result<()> {
@@ -892,6 +1020,7 @@ impl Screen for Talk {
             FILES,
             (!files.is_empty()).then_some(files.as_str()),
         )?;
+        self.show_players(env, host, &column, &said)?;
         let notes = (!said.notes.is_empty()).then(|| said.notes.join(" · "));
         part(env, &column, NOTES, notes.as_deref())?;
         let cards = (self.number, IDS.card);
@@ -949,6 +1078,10 @@ impl Screen for Talk {
     fn later(&self, env: &mut Env) -> Result<()> {
         self.list.ready();
         self.touches.later(env, &self.list, |at| self.row_id(at))?;
+        if self.leaves.take() {
+            let members = Action::OpenMembers(self.room.account, self.room.channel.clone());
+            return self.app.act(env, &members, &Typed::default());
+        }
         if let Some(place) = self.list.place(env)? {
             let at_end = self.list.reading(env)?.is_none();
             self.app.near(env, &self.room, place.row < NEAR, at_end)?;
@@ -985,6 +1118,10 @@ impl Screen for Talk {
         let changed = self.show_rows(env, host, board.keys)?;
         self.pictures.arrive(env, &self.app)?;
         self.faces.arrive(env, &self.app)?;
+        let controls = self.controls.borrow().clone();
+        if let Some(controls) = controls {
+            controls.show(env, self.app.playing.player().as_ref())?;
+        }
         self.jumps.show(env, host, &board.jumps)?;
         self.follow(env, host)?;
         self.typing.say(env, board.typing.as_deref())?;

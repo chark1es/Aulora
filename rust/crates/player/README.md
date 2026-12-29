@@ -30,6 +30,8 @@ program shows, except from accounts that are still here.
 
 ## Files come from strangers
 
+[`aulora-media-kind`](../media-kind/README.md) decides which files a player gets. The phones use the same rule.
+
 - The name and the type that somebody sent are never used. The bytes decide, and the player only gets formats from a
   short list. Playlists, streaming manifests and Windows Media files aren't on it.
 - An MP4 or QuickTime file that keeps a part of itself elsewhere is refused before a player sees it, on every system.
@@ -40,9 +42,10 @@ program shows, except from accounts that are still here.
 
 ## While it loads
 
-Each system asks for bytes in threads of its own, and a missing part makes that thread wait. `coming.rs` has the waiting,
-and each player a small adapter: `appsrc` for GStreamer, an `IStream` for Media Foundation, and an
-`AVAssetResourceLoaderDelegate` for AVFoundation. When a player goes, whoever still waits is let go first.
+Each system asks for bytes in threads of its own, and a missing part makes that thread wait. `Coming` in
+[`aulora-media-kind`](../media-kind/README.md) has the waiting, for the phones too, and each player a small adapter:
+`appsrc` for GStreamer, an `IStream` for Media Foundation, and an `AVAssetResourceLoaderDelegate` for AVFoundation. When a
+player goes, whoever still waits is let go first.
 
 The check for parts that are elsewhere is the same. A film only reaches a player once all of its boxes are known, so one
 in thousands of pieces plays after all of it is here.

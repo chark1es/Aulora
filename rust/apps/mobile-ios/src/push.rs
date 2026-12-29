@@ -6,7 +6,6 @@
 
 use std::{
     ffi::{c_char, c_int},
-    fs,
     ptr::NonNull,
     sync::{Arc, Mutex, PoisonError, mpsc},
     thread,
@@ -147,8 +146,9 @@ impl network::Vault for Borrowed {
 /// What the push is about. Nothing if this process can't find out.
 fn ask(server: &str, wake: Option<Id>) -> Option<Outcome> {
     let folder = shared::folder()?;
-    // iOS keeps the keychain when someone deletes the app, and not this file.
-    let kept = fs::read_to_string(shared::kept(&folder)).ok()?;
+    // iOS keeps the keychain when someone deletes the app, and not this file. One that is there
+    // and can't be read shows the least.
+    let kept = shared::kept(&folder).read()?;
     let (told, news) = mpsc::channel();
     let net = Net::start(
         VERSION,

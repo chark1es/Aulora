@@ -178,8 +178,8 @@ impl Host {
         Ok((height > 0).then_some((top, top + height)))
     }
 
-    /// Does what somebody has just pressed.
-    pub(crate) fn act<T>(&self, act: impl FnOnce() -> Result<T>) -> Result<T> {
+    /// Does what somebody has just asked for. The callbacks of buttons do it by themselves.
+    pub fn act<T>(&self, act: impl FnOnce() -> Result<T>) -> Result<T> {
         let was = self.by_hand.replace(true);
         let done = act();
         self.by_hand.set(was);

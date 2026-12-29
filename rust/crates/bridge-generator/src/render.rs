@@ -255,6 +255,10 @@ fn java_method(stub: &Stub, method: &Method) -> String {
             .chain(forwarded().map(|p| p.name))
             .map(String::from),
     );
+    let declaration = format!("    private static native {returns} {native}({native_params});\n");
+    if visibility.is_empty() {
+        return format!("\n{declaration}");
+    }
     let mut out = format!("\n    @Override {visibility} {answers} {name}({declared}) {{\n");
     if method.inherits {
         let _ = writeln!(out, "        super.{name}({inherited});");
@@ -269,11 +273,7 @@ fn java_method(stub: &Stub, method: &Method) -> String {
     if method.watches.is_some() {
         let _ = writeln!(out, "        return super.{name}({inherited});");
     }
-    let _ = write!(
-        out,
-        "    }}\n    private static native {returns} {native}({native_params});\n"
-    );
-    out
+    out + "    }\n" + &declaration
 }
 
 fn native_binding(stub: &Stub, method: &Method) -> String {

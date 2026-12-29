@@ -1,5 +1,6 @@
 //! Text, fields and buttons, in a column that scrolls.
 use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
 
 use aulora_screens::aim;
 use aulora_screens::view::{Action, Button, Kind, Typed, View};
@@ -23,6 +24,7 @@ use objc2_ui_kit::{
 };
 
 use crate::app;
+use crate::play::Stage;
 use crate::screen::{self, Place};
 use crate::touches::{self, Aimed, Instead, Touches};
 
@@ -46,6 +48,8 @@ pub struct FormIvars {
     view: RefCell<View>,
     place: Place,
     parts: OnceCell<Parts>,
+    /// If something plays here.
+    stage: OnceCell<Rc<Stage>>,
     /// Whether it was on the screen before.
     was_seen: Cell<bool>,
 }
@@ -188,6 +192,7 @@ impl Form {
             view: RefCell::new(view.clone()),
             place,
             parts: OnceCell::new(),
+            stage: OnceCell::new(),
             was_seen: Cell::new(false),
         });
         // SAFETY: UIViewController's plain initializer.
@@ -281,6 +286,9 @@ impl Form {
         column.setAxis(UILayoutConstraintAxis::Vertical);
         column.setSpacing(f64::from(tokens::space(3)));
         let mut limits = Vec::new();
+        if self.ivars().view.borrow().shape.plays.is_some() {
+            self.add_stage(&column);
+        }
         let empty = ns_string!("");
         let text = label(empty, body, 0, |p| p.text, mtm);
         column.addArrangedSubview(&text);
@@ -342,6 +350,14 @@ impl Form {
         };
         let is_first = self.ivars().parts.set(parts).is_ok();
         assert!(is_first, "viewDidLoad runs once");
+    }
+
+    /// What plays comes in there by itself.
+    fn add_stage(&self, column: &UIStackView) {
+        let Some(track) = app::track() else { return };
+        let stage = Stage::new(&track, None, self.mtm());
+        column.addArrangedSubview(stage.view());
+        let _ = self.ivars().stage.set(stage);
     }
 
     /// Puts the column into a view that scrolls, above the keyboard.

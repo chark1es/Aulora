@@ -23,7 +23,9 @@ pub mod drive;
 mod enter;
 pub mod files;
 mod finding;
+pub mod fitting;
 mod foryou;
+pub mod hiding;
 pub mod input;
 pub mod keeping;
 mod known;
@@ -37,6 +39,8 @@ pub mod paper;
 pub mod people;
 pub mod pictures;
 mod pins;
+pub mod playing;
+#[allow(dead_code, reason = "the first section uses all of it")]
 pub mod prose;
 mod reach;
 pub mod reacting;
@@ -50,9 +54,11 @@ pub mod seeing;
 pub mod services;
 pub mod setting;
 mod sharing;
+pub mod standing;
 pub mod stores;
 pub mod text;
 mod threads;
+mod ticks;
 mod tuning;
 pub mod unified;
 pub mod view;
@@ -60,10 +66,12 @@ pub mod view;
 use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::{
-    Account, Accounts, Chance, Do, Event, Gone, Now, Refusal, Standing, Status, Told, explain,
+    Account, Accounts, Chance, Do, Event, Gone, Lapse, Now, Refusal, Standing, Status, Told,
+    explain,
 };
 use aulora_api::{Id, chat::Unread, identity::Device};
 use aulora_client_chat::unread::{describe, label};
+use aulora_client_edit::region::Region;
 use aulora_connections::Order;
 use aulora_conversation::{Slot, Talks};
 use aulora_notices::Notices;
@@ -84,6 +92,8 @@ use self::{
     finding::{Ahead, Finding},
     log::Log,
     panes::Panes,
+    pictures::What,
+    playing::Playing,
     reacting::Emojis,
     review::Review,
     rooms::Rooms,
@@ -129,6 +139,8 @@ enum Pane {
     Emoji(Room, Id),
     /// A file of a message, by its account.
     File(u64, Id),
+    /// The film that plays, as large as the window.
+    Film(u64, Id),
     /// Something about people, or about channels beside what is said in them.
     People(people::Pane),
     Channels(channels::Pane),
@@ -191,6 +203,7 @@ impl Pane {
             | Self::Emoji(..)
             | Self::Call(_)
             | Self::File(..)
+            | Self::Film(..)
             | Self::Rescued
             | Self::Search
             | Self::Pins(_)
@@ -316,6 +329,8 @@ pub struct Client {
     calling: Calling,
     /// Where the phone is.
     zone: Zone,
+    /// How people write numbers there.
+    region: Region,
     /// For the outbox of an account, until someone passes them on.
     orders: Vec<(u64, Order)>,
     /// The meetings whose door has opened to this person, until they are in.
@@ -323,6 +338,10 @@ pub struct Client {
     /// Something from another app, until someone has chosen where it goes.
     sharing: Option<Sharing>,
     arriving: Arriving,
+    /// The film or the sound that someone plays.
+    playing: Option<Playing>,
+    /// Nothing of the app shows in the phone's app switcher.
+    hides: bool,
     /// The server of the offline demo. It does nothing until someone enters its address.
     review: Review,
     /// The accounts that still write something down after [`Client::pause`].
@@ -383,10 +402,13 @@ impl Client {
             saved: None,
             calling: Calling::default(),
             zone: Zone::default(),
+            region: Region::default(),
             orders: vec![],
             entering: vec![],
             sharing: None,
             arriving: Arriving::default(),
+            playing: None,
+            hides: false,
             review: Review::default(),
             resting: BTreeSet::new(),
             pauses: false,
@@ -458,9 +480,22 @@ impl Client {
         self.check_rest();
         self.check_call();
         self.check_arriving();
+        self.check_playing();
+        self.check_lapsed();
         out.append(&mut self.owed);
         self.ask_demo(out, now);
         self.log.sent(out);
+    }
+
+    /// Whatever leads into an account without a session, such as a notice, ends at its first
+    /// screen. Only its question about removing it is on top of that.
+    fn check_lapsed(&mut self) {
+        for account in self.accounts.all() {
+            if account.lapse().is_some() {
+                let goes = |pane: &Pane| !matches!(pane, Pane::Ask(_));
+                self.panes.cut_in(&account.number, goes);
+            }
+        }
     }
 
     /// The offline demo answers at once, so nothing for it ever reaches the network.
@@ -678,6 +713,23 @@ impl Client {
                     }
                 }
             }
+            Told::Lapsed { number, name, why } => {
+                self.saved.take_if(|(own, _)| *own == number);
+                self.panes.cut_in(&number, |_| true);
+                // Its own screen says it. This is for whoever is somewhere else.
+                let is_here = self.panes.here() == Some(&number);
+                self.notice = (!is_here).then(|| format!("{name}: {}", why.message()));
+                // What somebody typed a moment ago must be there for the next sign-in.
+                let now = self.now;
+                let written = self.sections.pause(&mut self.accounts, now);
+                let out = self.take(written);
+                self.owed.extend(out);
+                if self.is_shown {
+                    let others = self.sections.go_on(&mut self.accounts, now);
+                    let out = self.take(others);
+                    self.owed.extend(out);
+                }
+            }
             Told::News { .. } | Told::Answer { .. } | Told::Fetched { .. } => {}
             // Both are for `arriving`.
             Told::Returned { .. } | Told::Version { .. } => {}
@@ -819,10 +871,20 @@ impl Client {
         }
         self.follow_notice();
         let mut out = vec![];
-        if !shown && let Some(seen) = self.seen.take() {
-            out = self.leave(&seen, now);
+        if !shown {
+            // The system can end the app from now on, and Android says nothing before it does.
+            // Files and calls go on.
+            let outcome = self.sections.pause(&mut self.accounts, now);
+            out.extend(self.take(outcome));
+            if let Some(seen) = self.seen.take() {
+                out.extend(self.leave(&seen, now));
+            }
         }
         out.extend(self.run(now, |accounts| accounts.shown(shown, now)));
+        if shown {
+            out.extend(self.look_at_over(now));
+            self.take_sound_back();
+        }
         out
     }
 
@@ -856,6 +918,9 @@ impl Client {
     }
 
     pub fn act(&mut self, action: &Action, typed: &Typed, now: Now) -> Vec<Do> {
+        if ticks::is_felt(action) {
+            self.hints.push(Hint::Tick);
+        }
         let mut out = self.decide(action, typed, now);
         self.settled(&mut out, now);
         out
@@ -896,6 +961,16 @@ impl Client {
                 self.panes.push(*number, Pane::Account);
                 self.spots.remove(&Spot::Account(*number));
                 return vec![];
+            }
+            Action::SignInAgain(number) => {
+                let origin = self.accounts.account(*number).map(|own| &own.kept.origin);
+                let Some(address) = origin.map(|origin| origin.as_str().to_owned()) else {
+                    return vec![];
+                };
+                self.notice = None;
+                self.begin();
+                self.typed.put(Kind::Address, address);
+                return self.run(now, |accounts| accounts.begin_again(*number, now));
             }
             Action::SignOut(number) => {
                 return self.run(now, |accounts| accounts.sign_out(*number, now));
@@ -965,6 +1040,9 @@ impl Client {
             }
             Action::MoreResults(number) => return self.more_results(*number, now),
             Action::OpenPins(account, channel) => return self.open_pins(*account, channel, now),
+            Action::OpenMembers(account, channel) => {
+                return self.open_beside(*account, channel, now);
+            }
             Action::MorePins(account, channel) => {
                 let room = Room {
                     account: *account,
@@ -1040,6 +1118,21 @@ impl Client {
                 self.notice = None;
                 let hint = self.saving(*account, file);
                 self.hints.extend(hint);
+                return vec![];
+            }
+            Action::Play(account, file) => return self.play(*account, file, now),
+            Action::Watch(account, file) => {
+                let film = match file {
+                    What::Message(file, _) => Pane::Film(*account, file.clone()),
+                    What::Drive(file, _) | What::Page(file, ..) => {
+                        Pane::Drive(drive::Pane::Film(file.clone()))
+                    }
+                };
+                self.panes.push(*account, film);
+                return vec![];
+            }
+            Action::StopPlaying => {
+                self.stop_playing();
                 return vec![];
             }
             Action::Notes(account, act) => return self.notes_act(*account, act, now),
@@ -1125,6 +1218,7 @@ impl Client {
     pub fn settle(&mut self, account: u64, screens: usize, now: Now) -> Vec<Do> {
         if !self.panes.settle(&account, screens).is_empty() {
             self.notice = None;
+            self.check_playing();
         }
         // Whatever was closed ends here, as after a tap. Otherwise the same search would open
         // with the words from before, and nobody would save what was written there.
@@ -1164,6 +1258,10 @@ impl Client {
     /// The first screen of a workspace.
     fn first(&mut self, number: u64, notice: Option<String>) -> Option<View> {
         let several = self.has_several();
+        let account = self.accounts.account(number)?;
+        if let Some(why) = account.lapse() {
+            return Some(lapsed(account, why, several, notice));
+        }
         let calls = self.in_calls(number);
         let above = self.above_channels(number);
         let account = self.accounts.account(number)?;
@@ -1286,6 +1384,7 @@ impl Client {
             }
             Pane::Message(room, message) => self.choices(room, message, self.now),
             Pane::File(number, file) => self.file(*number, file, notice),
+            Pane::Film(number, file) => self.film(*number, file, notice),
             Pane::ForYou => {
                 let number = account.number;
                 self.for_you(number)
@@ -1564,6 +1663,43 @@ fn joining(account: &Account, authority: &'static str) -> View {
     }
 }
 
+/// For someone whose session is over. Nothing else of the account is shown until they sign in.
+fn lapsed(account: &Account, why: Lapse, several: bool, notice: Option<String>) -> View {
+    let name = account.name();
+    let ask = Ask {
+        title: format!("Remove {name} from this phone?"),
+        text:
+            "Everything of it on this phone is deleted, also what you haven’t sent. You can sign \
+               in again at any time."
+                .into(),
+        word: "Remove".into(),
+        is_danger: true,
+        then: Action::SignOut(account.number),
+    };
+    let ask = Action::Ask(account.number, Box::new(ask));
+    let mut buttons = vec![Button::main(
+        Action::SignInAgain(account.number),
+        "Sign in again",
+    )];
+    buttons.extend(with_switch(several, ask, "Remove from this phone"));
+    let text = "What you haven’t sent is still on this phone, and is there again after that.";
+    View {
+        shape: Shape {
+            title: name.to_owned(),
+            text: Some(format!("{}\n\n{text}", why.message())),
+            fields: vec![],
+            buttons,
+            goes_back: true,
+            is_list: false,
+            spot: None,
+            ..Shape::default()
+        },
+        status: notice,
+        busy: false,
+        rows: vec![],
+    }
+}
+
 fn stuck() -> View {
     View {
         shape: Shape {
@@ -1597,5 +1733,9 @@ fn signing_out(account: &Account, loss: account::Loss) -> Action {
     Action::Ask(account.number, Box::new(ask))
 }
 
+/// Made-up files of cameras, as the tests of the cleaner have them.
+#[cfg(test)]
+#[path = "../../client-clean/tests/files/mod.rs"]
+mod photos;
 #[cfg(test)]
 mod tests;

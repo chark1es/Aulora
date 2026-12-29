@@ -4,7 +4,7 @@
 //! To support a version that is older still, lower `min_api` in the app's `ndk.sh`, mark
 //! what `check-api.py` then names, and give each of those another way here.
 
-use jni::{Env, errors::Result, sys::jint};
+use jni::{Env, errors::Result, refs::Reference as _, sys::jint};
 
 use crate::{
     android::*,
@@ -24,6 +24,39 @@ pub fn use_whole_window(env: &mut Env, window: &Window) -> Result<()> {
     // The theme has put its own flags there, such as for dark icons.
     let flags = decor.get_system_ui_visibility(env)?;
     decor.set_system_ui_visibility(env, flags | WHOLE)
+}
+
+/// Leaves the whole window to the app, such as for a film, or shows the system's bars again.
+/// Someone who swipes from an edge sees them for a moment.
+pub fn hide_bars(env: &mut Env, window: &Window, hidden: bool) -> Result<()> {
+    if since(30) {
+        // Values of `WindowInsets.Type`: the status and the navigation bar.
+        const BARS: jint = 0x1 | 0x2;
+        const SHOW_FOR_A_MOMENT: jint = 2;
+        // It makes the window's content if there is none yet, as while a screen is created anew.
+        // Android would end the app over the next call otherwise.
+        window.get_decor_view(env)?;
+        let bars = window.get_insets_controller(env)?;
+        if bars.is_null() {
+            return Ok(());
+        }
+        if hidden {
+            bars.set_system_bars_behavior(env, SHOW_FOR_A_MOMENT)?;
+            return bars.hide(env, BARS);
+        }
+        return bars.show(env, BARS);
+    }
+    // Values of `View.SYSTEM_UI_FLAG_*`: no navigation bar, no status bar, and both come back
+    // for a moment.
+    const HIDDEN: jint = 0x2 | 0x4 | 0x1000;
+    let decor = window.get_decor_view(env)?;
+    let flags = decor.get_system_ui_visibility(env)?;
+    let flags = if hidden {
+        flags | HIDDEN
+    } else {
+        flags & !HIDDEN
+    };
+    decor.set_system_ui_visibility(env, flags)
 }
 
 /// What the bars and the cutout take, and how much the keyboard does at the bottom.

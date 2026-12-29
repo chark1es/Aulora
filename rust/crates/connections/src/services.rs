@@ -1,6 +1,6 @@
 //! Everything of one account together.
 
-use aulora_account::{Accounts, Now, Told};
+use aulora_account::{Accounts, Now, Standing, Told};
 use aulora_api::{
     Command, Failure, Id,
     calendar::{Refresh, Select},
@@ -269,7 +269,10 @@ impl Services {
     /// What [`Accounts::told`] said. What isn't about this account changes nothing.
     pub fn told(&mut self, accounts: &mut Accounts, told: &Told, now: Now) -> Step {
         self.act(accounts, now, |this, ctx| match told {
-            Told::News { number, news } if *number == this.number => this.hear(ctx, news),
+            Told::News { number, news } if *number == this.number => {
+                this.hear(ctx, news);
+                this.forget_outside(ctx);
+            }
             Told::Answer {
                 number,
                 ticket,
@@ -279,6 +282,17 @@ impl Services {
             Told::Returned { address } => this.links.returned(ctx, address),
             _ => {}
         })
+    }
+
+    /// What this person wrote for a workspace goes with their place in it. The streams say so
+    /// only to whoever follows them, and not after it happened while the app was closed.
+    fn forget_outside(&mut self, ctx: &mut Ctx<'_>) {
+        let account = ctx.accounts.account(ctx.number);
+        if account.is_some_and(|own| own.lists.standing() == Standing::Outside) {
+            self.end_making(ctx);
+            self.drafts.forget(ctx);
+            self.letters.forget(ctx);
+        }
     }
 
     fn hear(&mut self, ctx: &mut Ctx<'_>, news: &News) {
@@ -439,6 +453,8 @@ impl Services {
                 this.agenda.came(ctx, &slot, &came);
                 this.meetings.came(ctx, &slot, &came);
             }
+            // The server can have been faster than the disk.
+            this.forget_outside(ctx);
         })
     }
 

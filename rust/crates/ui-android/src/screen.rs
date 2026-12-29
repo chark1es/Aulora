@@ -6,13 +6,14 @@ use std::cell::RefCell;
 use jni::{
     Env,
     errors::Result,
+    objects::JObject,
     refs::Global,
     sys::{jfloat, jint, jlong},
 };
 
 use crate::{
     Host,
-    android::{Button, OnApplyWindowInsetsListener, View, ViewGroup},
+    android::{Button, ClipData, OnApplyWindowInsetsListener, View, ViewGroup},
     diagnostics::Alive,
     widgets::{Back, Frame, Style, empty_row, set_text, show_if},
 };
@@ -77,6 +78,15 @@ pub trait Screen {
         Ok(())
     }
 
+    /// Somebody pasted or dropped this into a [`Style::message_field`], or chose a picture on
+    /// their keyboard. A keyboard asks only once what the field takes, so this can also come
+    /// while nobody may add files.
+    /// False if it is words, with which Android does what it always does. The app may read the
+    /// files at least as long as `leave` is there, which can be null.
+    fn handed(&self, _: &mut Env, _: &ClipData, _: &JObject) -> Result<bool> {
+        Ok(false)
+    }
+
     fn rows(&self) -> usize {
         0
     }
@@ -118,6 +128,12 @@ pub trait Screen {
     /// [`Page`]: crate::widgets::Page
     fn touched(&self, _: &mut Env, _: &Host, _: jint, _: (jfloat, jfloat)) -> Result<Goes> {
         Ok(Goes::ToRows)
+    }
+
+    /// The rest of a touch on a list that the screen has taken with [`Goes::Nowhere`], also where
+    /// the finger is beside the list by now.
+    fn follows(&self, _: &mut Env, _: &Host, _: jint, _: (jfloat, jfloat)) -> Result<()> {
+        Ok(())
     }
 
     /// Everything on a [`Page`](crate::widgets::Page) is further down now, by this many pixels.

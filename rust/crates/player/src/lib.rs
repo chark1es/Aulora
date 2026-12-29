@@ -4,37 +4,23 @@
 //! [`look_at`] says whether a file can be given to a player at all, and [`Player`] plays it.
 //! [`View`] is what someone sees of that, for the chat, for Drive and for everything else.
 
-mod coming;
 mod engine;
-mod kind;
-mod shelf;
 #[cfg(any(target_os = "linux", target_os = "windows", test))]
 mod thread;
 mod view;
 
-use std::{
-    fmt,
-    fs::File,
-    io::{Read, Seek},
-    path::Path,
-};
+use std::{fmt, fs::File, path::Path};
 
-pub use self::{
-    coming::Coming,
-    kind::{Kind, Turn},
-    shelf::{LocalCopy, clear},
-    view::{View, keep_lent, pause_all},
-};
+pub use aulora_media_kind::{Coming, Kind, LocalCopy, Turn, clear};
+use aulora_media_kind::{Leash, Refused};
 
-use coming::Leash;
+pub use self::view::{View, keep_lent, pause_all};
 
 /// What tests of screens need: files, and a player that does what they say.
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures {
-    pub use crate::{
-        engine::fake::{Played, played},
-        kind::samples,
-    };
+    pub use crate::engine::fake::{Played, played};
+    pub use aulora_media_kind::samples;
 }
 
 /// The longest sides of a picture that is drawn. A larger one is made smaller while it plays.
@@ -56,6 +42,16 @@ pub enum Problem {
     Broken,
     /// The copy on this computer can't be read.
     Unread,
+}
+
+impl From<Refused> for Problem {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::Unknown => Self::Unknown,
+            Refused::Elsewhere => Self::Elsewhere,
+            Refused::Unread => Self::Unread,
+        }
+    }
 }
 
 impl fmt::Display for Problem {
@@ -177,15 +173,8 @@ fn fitting(wide: u32, high: u32) -> (u32, u32) {
 ///
 /// Why no player gets this file.
 pub fn look_at(path: &Path) -> Result<Kind, Problem> {
-    known(&mut File::open(path).map_err(|_| Problem::Unread)?)
-}
-
-fn known(file: &mut (impl Read + Seek)) -> Result<Kind, Problem> {
-    let found = kind::kind(file).map_err(|_| Problem::Unread)?;
-    found.map_err(|refused| match refused {
-        kind::Refused::Unknown => Problem::Unknown,
-        kind::Refused::Elsewhere => Problem::Elsewhere,
-    })
+    let mut file = File::open(path).map_err(|_| Problem::Unread)?;
+    Ok(aulora_media_kind::look_at(&mut file)?)
 }
 
 /// What someone wants of a player.
@@ -220,9 +209,9 @@ pub enum Source {
 
 #[cfg(any(test, feature = "fixtures"))]
 impl Source {
-    fn path(&self) -> &Path {
+    fn path(&self) -> Option<&Path> {
         match self {
-            Self::Here(copy) => copy.path(),
+            Self::Here(copy) => Some(copy.path()),
             Self::Coming(coming) => coming.path(),
         }
     }

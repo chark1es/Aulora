@@ -3,7 +3,7 @@
 //! Rows are named by stable ids, so older rows can go in above without moving
 //! what is on screen.
 
-use std::cell::Cell;
+use std::{cell::Cell, time::Duration};
 
 use aulora_tokens as tokens;
 use jni::{
@@ -211,6 +211,30 @@ impl List {
         Ok(())
     }
 
+    /// A row has gone to another place because somebody carries it. The others only make room,
+    /// and the list doesn't scroll. Android would follow the row if it was the first one in view.
+    pub fn carried(&self, env: &mut Env, from: usize, to: usize) -> Result<()> {
+        let first = self.layout.find_first_visible_item_position(env)?;
+        let row = self.layout.find_view_by_position(env, first)?;
+        let top = if row.is_null() { 0 } else { row.get_top(env)? };
+        self.rows()
+            .notify_item_moved(env, from as jint, to as jint)?;
+        if first < 0 {
+            return Ok(());
+        }
+        self.layout.scroll_to_position_with_offset(env, first, top)
+    }
+
+    /// Scrolls for a finger that carries a row, by so many pixels. Nothing if there is no more
+    /// in that direction.
+    pub fn scroll_by(&self, env: &mut Env, down: jint) -> Result<bool> {
+        if down == 0 || !self.view().can_scroll_vertically(env, down)? {
+            return Ok(false);
+        }
+        self.view().scroll_by(env, 0, down)?;
+        Ok(true)
+    }
+
     /// `count` older rows are now above the ones there were.
     pub fn grew_above(&self, env: &mut Env, count: usize) -> Result<()> {
         diagnostics::count(|counts| &counts.pages);
@@ -382,6 +406,13 @@ impl List {
             self.view().post(env, &self.later)?;
         }
         Ok(())
+    }
+
+    /// Has the screen's `later` run after this time, and perhaps before for something else.
+    pub fn after(&self, env: &mut Env, wait: Duration) -> Result<()> {
+        // Never too early, because Android counts whole milliseconds.
+        let wait = i64::try_from(wait.as_millis()).unwrap_or(i64::MAX - 1) + 1;
+        self.view().post_delayed(env, &self.later, wait).map(drop)
     }
 
     /// The reader scrolls by touch, by keyboard, or with a screen reader. Going to

@@ -23,8 +23,8 @@ pub struct Apart<L> {
     client: Client,
     ledgers: L,
     /// Two accounts on one server are both asked, and so is every account if nobody knows the
-    /// server's name.
-    outcomes: Vec<Outcome>,
+    /// server's name. This is once all of them have looked.
+    outcome: Option<Outcome>,
 }
 
 impl<L: Ledgers> Apart<L> {
@@ -43,7 +43,7 @@ impl<L: Ledgers> Apart<L> {
         let mut this = Self {
             client,
             ledgers,
-            outcomes: vec![],
+            outcome: None,
         };
         let mut out = first;
         let asked = this.client.woken(server, wake, now);
@@ -66,23 +66,10 @@ impl<L: Ledgers> Apart<L> {
         self.settle(out, now)
     }
 
-    /// What came of the push. Nothing while somebody may still know more.
+    /// What came of the push. Nothing while somebody may still know more. A notice doesn't wait
+    /// for the others, because iOS shows only one and gives little time.
     pub fn outcome(&mut self) -> Option<Outcome> {
-        let shown = |outcome: &Outcome| matches!(outcome, Outcome::Shown(_));
-        if let Some(at) = self.outcomes.iter().position(shown) {
-            return Some(self.outcomes.swap_remove(at));
-        }
-        let asked = self.client.asked().max(1);
-        if self.outcomes.len() < asked {
-            return None;
-        }
-        // If one couldn't be reached, there may be something.
-        let unsure = self.outcomes.contains(&Outcome::Unreachable);
-        Some(if unsure {
-            Outcome::Unreachable
-        } else {
-            Outcome::Nothing
-        })
+        self.outcome.take().or_else(|| self.client.found_so_far())
     }
 
     fn settle(&mut self, mut out: Vec<Do>, now: Now) -> Vec<Do> {
@@ -115,7 +102,7 @@ impl<L: Ledgers> Apart<L> {
         drop(self.client.chores());
         for alert in self.client.alerts() {
             if let Alert::Done(_, outcome) = alert {
-                self.outcomes.push(outcome);
+                self.outcome = Some(outcome);
             }
         }
         // Questions go without a connection. Each push would open one for every account

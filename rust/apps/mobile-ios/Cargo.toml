@@ -23,6 +23,8 @@ crate-type = ["cdylib"]
 # Calls with LiveKit. It links a large libwebrtc and needs two settings for that, so only the
 # builds that people get and a job of its own have it. See crates/calls.
 calls = ["aulora-media/livekit"]
+# A made-up call, for device/probe.rs alone.
+trial = []
 
 [dependencies]
 aulora-account = { path = "../../crates/account" }
@@ -40,6 +42,8 @@ aulora-chat = { path = "../../crates/chat" }
 aulora-from-1x-phone = { path = "../../crates/from-1x-phone" }
 aulora-client-notices = { path = "../../crates/notices" }
 aulora-media = { path = "../../crates/media", default-features = false }
+aulora-media-kind = { path = "../../crates/media-kind" }
+aulora-player-apple = { path = "../../crates/player-apple" }
 aulora-screens = { path = "../../crates/screens" }
 aulora-storage = { path = "../../crates/storage" }
 aulora-tokens = { path = "../../crates/tokens" }
@@ -68,7 +72,7 @@ features = [
     "CFURL",
 ]
 
-# For the pictures of others in a call.
+# For the pictures of others in a call, and for films and sounds.
 [target.'cfg(target_os = "ios")'.dependencies.objc2-av-foundation]
 version = "0.3.2"
 default-features = false
@@ -77,6 +81,8 @@ features = [
     "block2",
     "dispatch2",
     "AVAnimation",
+    "AVAsset",
+    "AVAudioProcessingSettings",
     "AVCaptureDevice",
     "AVCaptureInput",
     "AVCaptureOutputBase",
@@ -84,6 +90,8 @@ features = [
     "AVCaptureSessionPreset",
     "AVCaptureVideoDataOutput",
     "AVMediaFormat",
+    "AVPlayer",
+    "AVPlayerItem",
     "AVQueuedSampleBufferRendering",
     "AVSampleBufferDisplayLayer",
     "AVSampleBufferVideoRenderer",
@@ -168,6 +176,7 @@ features = [
     "NSIndexPath",
     "NSIndexSet",
     "NSItemProvider",
+    "NSLocale",
     "NSNotification",
     "NSObject",
     "NSOperation",
@@ -244,8 +253,10 @@ features = [
     "UIDeferredMenuElement",
     "UIDevice",
     "UIDocumentPickerViewController",
+    "UIDragInteraction",
     "UIDragItem",
     "UIDragSession",
+    "UIDropInteraction",
     "UIEvent",
     "UIFeedbackGenerator",
     "UIFont",
@@ -281,6 +292,7 @@ features = [
     "UIPresentationController",
     "UIResponder",
     "UIScene",
+    "UISceneDefinitions",
     "UISceneOptions",
     "UISceneSession",
     "UIScrollView",
@@ -288,6 +300,8 @@ features = [
     "UISearchController",
     "UISearchTextField",
     "UISelectionFeedbackGenerator",
+    "UISlider",
+    "UISpringLoadedInteractionSupporting",
     "UIStackView",
     "UISwipeGestureRecognizer",
     "UISwitch",

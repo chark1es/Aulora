@@ -2,6 +2,25 @@
 
 use super::*;
 
+/// Whether this notice is about that. The server takes back what was said of a meeting before it
+/// says that it is cancelled, and that word stays.
+fn is_over(shown: &Shown, gone: &GoneNotice) -> bool {
+    let subject = &gone.subject;
+    match (&shown.place, gone.kind) {
+        (Place::Channel { message, .. } | Place::Thread { message, .. }, NoticeKind::Message) => {
+            message.as_ref() == Some(subject)
+        }
+        (_, NoticeKind::Ring) => shown.id == format!("ring:{subject}"),
+        (_, NoticeKind::MissedCall) => shown.id == format!("missed:{subject}"),
+        (Place::Meeting { meeting }, NoticeKind::Meeting) => {
+            meeting == subject && !shown.id.ends_with(":cancelled")
+        }
+        (Place::Card { card, .. }, NoticeKind::Card) => card == subject,
+        // Nobody takes these back this way.
+        _ => false,
+    }
+}
+
 impl One {
     /// Asks what a push was about. It needs no live connection.
     pub fn woken(&mut self, wake: Option<Id>, cx: &mut Cx<'_>) {
@@ -13,6 +32,37 @@ impl One {
             }
             None => cx.step.woken.push((wake, Outcome::Unreachable)),
         }
+    }
+
+    /// A silent push, or somebody comes back to the app. What the system still shows may have been
+    /// read on another device, or taken back.
+    pub fn hushed(&mut self, wake: Option<Id>, cx: &mut Cx<'_>) {
+        match cx.accounts.ask(self.number, &SeenNotices {}) {
+            Some((ticket, dos)) => {
+                cx.step.dos.extend(dos);
+                self.asks.insert(ticket, Asked::Hush(wake));
+            }
+            // It is asked again when somebody opens the app.
+            None => cx.step.woken.push((wake, Outcome::Nothing)),
+        }
+    }
+
+    /// Asks the same as soon as there is a connection.
+    pub fn look_at_over(&mut self) {
+        self.want(Question::Over);
+    }
+
+    /// Takes away what is over. That needs the book, so before it is here it waits.
+    pub(super) fn end_over(&mut self, cx: &mut Cx<'_>) {
+        if self.book.is_none() {
+            return;
+        }
+        let Over { notices, wakes } = mem::take(&mut self.over);
+        self.hide(cx, |one| notices.iter().any(|gone| is_over(one, gone)));
+        let wakes = wakes.into_iter();
+        cx.step
+            .woken
+            .extend(wakes.map(|wake| (wake, Outcome::Nothing)));
     }
 
     pub(super) fn woken_by(

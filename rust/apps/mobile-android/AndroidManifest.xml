@@ -19,6 +19,7 @@
         </intent>
     </queries>
 
+    <!-- Without an affinity no other app can put a window of its own among ours. -->
     <application
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
@@ -26,6 +27,7 @@
         android:label="${name}"
         android:networkSecurityConfig="@xml/network"
         android:supportsRtl="true"
+        android:taskAffinity=""
         android:theme="@style/EmberLoam">
         <!-- Google hears of this device only once someone wants notices from a server that
              has a Firebase project. -->

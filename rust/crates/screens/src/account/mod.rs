@@ -34,9 +34,11 @@ use crate::{
     rows::List,
     sections::Fits,
     services, signing_out, state,
-    view::{Action, Button, Face, Kind, Row, Shape, Spot, Typed, View},
+    view::{Action, Button, Face, Kind, Row, Shape, Sign, Spot, Typed, View},
     with_switch,
 };
+
+pub(crate) const HIDING: &str = "Hide Aulora in the app switcher";
 
 /// What can be open on top of the first screen of the account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +118,8 @@ pub enum Act {
     Wish(Wish),
     CopyLog,
     ClearLog,
+    /// Whether the phone's app switcher shows nothing of the app, for every account.
+    Hide(bool),
 }
 
 /// Whether the server has said what is on this page, so that nobody writes over something
@@ -181,6 +185,8 @@ struct Seen<'a> {
     loss: Loss,
     authority: &'static str,
     several: bool,
+    /// Nothing of the app shows in the app switcher.
+    hides: bool,
     now: Now,
 }
 
@@ -342,6 +348,11 @@ impl<'a> Seen<'a> {
         }
         let detail = "Follows this phone’s light or dark mode and its text size";
         list.row("look", "Appearance", detail);
+        let detail = "Nobody sees there what you have open";
+        let turn = self.act(Act::Hide(!self.hides));
+        let row = list.tap("hiding", HIDING, detail, turn, "Change");
+        row.check = Some(self.hides);
+        row.sign = Sign::Switch;
         let detail = match self.log.len() {
             0 => "Nothing went wrong so far".to_owned(),
             1 => "1 entry".to_owned(),
@@ -501,6 +512,8 @@ impl Client {
                 log: &self.log,
                 told: Told {
                     settings: self.notice_settings(),
+                    is_unkept: self.has_unkept_notices(),
+                    is_lost: self.has_lost_notices(),
                     choices: self.notice_choices(account.number),
                     allowed: self.notices_allowed(),
                     quiet_until: self.quiet_until(),
@@ -509,6 +522,7 @@ impl Client {
                 loss: self.loss(account, settings),
                 authority: self.authority,
                 several: self.accounts.all().len() > 1,
+                hides: self.hides_itself(),
                 now: self.now,
             };
             seen.view(&mut numbers, pane)
@@ -680,6 +694,10 @@ impl Client {
             }
             Act::ClearLog => {
                 self.log.clear();
+                vec![]
+            }
+            Act::Hide(on) => {
+                self.hide_itself(*on);
                 vec![]
             }
         }

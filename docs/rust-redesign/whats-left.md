@@ -38,7 +38,7 @@ or with real accounts at Google, GitHub or Apple yet.**
 | --- | --- | --- | --- |
 | Sign in, channels, conversations, threads, search | Yes | Yes | Yes |
 | Pictures of people, the workspace's logo | Yes | **Missing.** Written in #325 | Yes |
-| Files in messages | Yes | Yes | Yes, but sound and film don't play in the app |
+| Files in messages | Yes | Yes | Yes. Sound and film play in the message, written in `rust/phones-playing` |
 | Calls | Yes, but nobody hears why their camera goes off on a poor connection | Yes, with backgrounds and a small window | The same as on the desktop, and few settings. An iPhone can't share its screen |
 | Meetings | Yes, with guests and transcripts | Yes, with guests and transcripts | Yes. Guests' links and the library aren't planned for phones |
 | Boards, notes | Yes | Yes | Yes |
@@ -61,7 +61,7 @@ large needs a program or a decision of its own.
 | | What | Where | Size | State |
 | --- | --- | --- | --- | --- |
 | 1 | Pictures of people, one's own picture, and the workspace's logo (F08, R03) | Web | Medium | Written in #325 |
-| 2 | Playing sound and film in the app (F04, M04) | Both phones | Medium | Open. Android now opens them in another app after saving. On an iPhone, the sheet for saving can do that |
+| 2 | Playing sound and film in the app (F04, M04) | Both phones | Medium | Written in `rust/phones-playing`, and in `rust/drive-any-file` for films of Drive. Not tried yet |
 | 3 | Bots whose code runs on the server (T05, T06) | Server | Large | Waits for Q2. They stand still after a move |
 | 4 | Hearing that one's camera was lowered or turned off for the connection, and "Undo" (V14) | Desktop, phones | Small | Open. The engine has `View::reduction` and `Command::UndoReduction`, and only the web shows them |
 | 5 | Settings for calls: push-to-talk, volumes, gate, noise, echo, mirroring, camera quality, joining with the camera (V10) | Both phones | Medium | Open. Only "Join muted" is there. What of it a phone needs has to be decided |

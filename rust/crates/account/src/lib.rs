@@ -31,7 +31,7 @@ mod vault;
 
 use std::{collections::BTreeMap, fmt, ops::Range};
 
-use aulora_api::{Failure, Query, Server, identity::Removed};
+use aulora_api::{Failure, Query, Server, SessionOver, identity::Removed};
 use aulora_api_client::{
     Gate, News, Origin, Reply, Secret,
     sign_in::{Method, PendingVisit, Request, Ticket},
@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "device")]
 pub use self::desk::{Desk, Happened, Setup, Step, Trouble, now};
 pub use self::{
-    account::{Account, Kept, Status},
+    account::{Account, Kept, Lapsed, Status},
     client::Accounts,
     enter::{Act, Enter, Problem, explain},
     lists::{Entry, Group, GroupKind, Lists, Need, Remembered, Standing},
@@ -189,9 +189,11 @@ pub enum Event {
         socket: u64,
         refused: Option<Refusal>,
     },
-    /// The server doesn't know the token.
+    /// The server doesn't take the token.
     Unauthorized {
         socket: u64,
+        /// Why, if the answer said it.
+        reason: Option<SessionOver>,
     },
     Woke(Timer),
 }
@@ -221,6 +223,8 @@ pub(crate) enum Asked {
     Sessions(u64),
     /// Whether the account is still there, after a deletion that nobody knows about.
     StillThere(u64),
+    /// Whether an account that has no session any more is gone for good.
+    StillOver(u64),
     SignOut,
     /// The mark of an account that is being deleted, or that it is gone again. The sign-in
     /// itself was saved or not before, so nobody needs to hear of it.
@@ -272,13 +276,14 @@ pub struct Now {
     pub unix: i64,
 }
 
-/// Why an account is gone from this device.
+/// Why an account is gone from this device. Everything that the device has kept of it has to go
+/// too, each time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gone {
     /// Someone signed out here.
     SignedOut,
-    /// The server ended its session. What the device has kept stays for the next sign-in, since
-    /// that must not cost anyone a draft.
+    /// Someone signed this device out from elsewhere, or the account is deleted or has no place
+    /// in the workspace any more.
     ByServer,
     /// Someone deleted the account from here.
     Deleted,
@@ -288,11 +293,6 @@ pub enum Gone {
 }
 
 impl Gone {
-    /// Whether everything that this device has kept of the account has to go.
-    pub fn clears(self) -> bool {
-        self != Self::ByServer
-    }
-
     /// What to say after a deletion. `name` is the one from [`Told::Left`].
     pub fn farewell(self, name: &str) -> Option<String> {
         match self {
@@ -307,24 +307,59 @@ impl Gone {
     }
 }
 
+/// Why somebody has to sign in again. What this device has kept of the account stays for that,
+/// since it must not cost anyone a draft. Until then nothing of it is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lapse {
+    PasswordChanged,
+    RanOut,
+    /// The server doesn't know, such as after a restore from a backup.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Lapse {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::PasswordChanged => {
+                "The password of this account was changed or removed. Sign in again to go on."
+            }
+            Self::RanOut => "You weren’t here for a long time. Sign in again to go on.",
+            Self::Unknown => "Your session is over. Sign in again to go on.",
+        }
+    }
+}
+
 /// What came of the last calls, beyond what to do. An app goes elsewhere because of it, or
 /// says it once. See [`Accounts::told`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Told {
     /// The saved sign-ins are here, or were lost for good and there are none.
     Ready { lost: bool },
-    /// Someone signed in. If they already were, this account takes the place of the older
-    /// one, which has another number and isn't in [`Told::Left`]. `removed` are older ways
+    /// Someone signed in, and nothing about this account is told before. If they already were, this account takes the place of the older
+    /// one, which has another number and isn't in [`Told::Left`]. It can be one that had
+    /// [lapsed](Told::Lapsed), and goes on with what was kept of that. `removed` are older ways
     /// into the account that the server took away. Show that once, such as with [`explain`].
     SignedIn {
         number: u64,
         removed: Option<Removed>,
     },
-    /// This account is gone from this device, with everything that it showed.
+    /// This account is gone from this device, with everything that it showed and kept.
     Left {
         number: u64,
         name: String,
         why: Gone,
+    },
+    /// This account has no session any more. It stays in [`Accounts::all`] under its number, with
+    /// what the device has kept, and has an [`Account::lapse`] until someone signs in again or
+    /// removes it with [`Accounts::sign_out`]. Whatever was on its way for it has no answer. So
+    /// stop its calls and players, and show nothing of it. The same account can lapse once more
+    /// with a better reason, or leave after all.
+    Lapsed {
+        number: u64,
+        name: String,
+        why: Lapse,
     },
     /// What an account's connection said, in order. The lists have used it already. Only
     /// [`News::Closed`] means that access to a stream is gone.

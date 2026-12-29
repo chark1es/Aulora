@@ -40,7 +40,10 @@ fn write(coming: &Coming, from: u64, bytes: &[u8], kind: Option<Kind>) -> Result
     coming.put(from, bytes).map_err(|_| NO_ROOM)?;
     let kind = match kind {
         Some(kind) => Some(kind),
-        None => coming.look_at().map_err(|problem| problem.to_string())?,
+        None => {
+            let refused = |refused| Problem::from(refused).to_string();
+            coming.look_at().map_err(refused)?
+        }
     };
     if !coming.is_whole() {
         return Ok(Written::Part(kind));

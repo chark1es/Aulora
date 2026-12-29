@@ -13,7 +13,7 @@ use std::{
     io::{self, Read as _},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         mpsc::{Receiver, Sender, channel},
     },
     thread,
@@ -22,28 +22,35 @@ use std::{
 use aulora_account::Bytes;
 use aulora_api::attachments::MAX_THUMBNAIL;
 use aulora_screens::{
-    chores::{self, Done as Helped, Goal, Helper, Loaded, Picture as Portrait, Source},
+    chores::{self, Done as Helped, Goal, Helper, Loaded, Picture as Portrait, Source, Whose},
     drive::Copied,
-    files::{Chore, Fetched, Lost, Picked, Read},
-    pictures::{What, shrink},
+    files::{Chore, Fetched, File as Shown, Lost, Picked, Read},
+    pictures::{Reading, What, shrink},
+    playing::Came,
+    standing,
 };
 use aulora_storage::SqliteBackend;
 use jni::{
     Env,
     errors::{Error, Result},
-    objects::{JObjectArray, JString},
+    objects::{JObject, JObjectArray, JString},
     refs::{Global, Reference as _},
     sys::jint,
 };
 
 use crate::{
     android::*,
-    callbacks::pictures::measured,
+    callbacks::pictures::{code, measured},
     net::{NEWS, waker, with_env},
 };
 
 /// How often somebody hears how far a copy is, in bytes.
 const OFTEN: u64 = 4 << 20;
+/// The longest side of a picture that someone opens.
+pub const LARGE: jint = 2048;
+/// Pictures are read one at a time, because several large ones are more than Android lets an app
+/// have. The main thread never waits for it.
+static TURN: Mutex<()> = Mutex::new(());
 const DOWNLOADS: &str = "content://media/external/downloads";
 const UNSAVED: &str = "Couldn’t save the file. This phone may have no room for it.";
 
@@ -51,6 +58,12 @@ const UNSAVED: &str = "Couldn’t save the file. This phone may have no room for
 pub enum Held {
     /// Another app has it.
     App(Global<Uri<'static>>),
+    /// The same, but this app may read it only as long as `_leave` is there: a picture of a
+    /// keyboard, or something that somebody dropped.
+    Lent {
+        address: Global<Uri<'static>>,
+        _leave: Global<JObject<'static>>,
+    },
     /// The camera app has just written it for this one. It goes as soon as it is read.
     Camera(PathBuf),
 }
@@ -96,6 +109,8 @@ pub enum Done {
     Lost(u64, u64, Lost),
     Read(u64, Read, Option<Bytes>),
     Wrote(u64, u64),
+    /// A film or a sound for Android's player, or why there is none.
+    Track(u64, u64, std::result::Result<Came, String>),
     /// Someone has to be asked before this one leaves the app, and whether its place can be
     /// taken out.
     Holds(u64, u64, bool),
@@ -116,7 +131,7 @@ pub type Picture = (Global<Bitmap<'static>>, usize);
 struct Ready {
     account: u64,
     file: u64,
-    owner: String,
+    whose: Whose,
     about: About,
     source: Source,
     most: Option<u64>,
@@ -240,6 +255,11 @@ impl Files {
                 }
             }
             Helped::Wrote { account, load } => Done::Wrote(account, load),
+            Helped::Track {
+                account,
+                load,
+                what,
+            } => Done::Track(account, load, what),
             Helped::Holds {
                 account,
                 load,
@@ -337,6 +357,12 @@ impl Files {
     pub fn take(&self, chosen: Chosen) {
         let (account, file) = (chosen.account, chosen.file);
         let desk = self.desk.clone();
+        let Some(helper) = &self.helper else {
+            desk.tell(Done::Lost(account, file, Lost::Unreadable));
+            return;
+        };
+        // They can sign out before the other app is done.
+        let whose = helper.whose(file, chosen.owner.clone());
         let begun =
             thread::Builder::new()
                 .name("pick".into())
@@ -345,7 +371,7 @@ impl Files {
                         let ready = Ready {
                             account,
                             file,
-                            owner: chosen.owner,
+                            whose,
                             about,
                             source,
                             most: chosen.most,
@@ -384,7 +410,7 @@ impl Files {
             return;
         };
         self.picks.borrow_mut().insert(key, ready.about);
-        helper.take(key, ready.owner, ready.source, ready.most, ready.random);
+        helper.take_for(key, ready.whose, ready.source, ready.most, ready.random);
     }
 }
 
@@ -451,7 +477,8 @@ impl Desk {
         let source = Source::Stream(Box::new(io::Cursor::new(bytes.clone())));
         chores::portrait(&name, source, || {
             with_env(|env| {
-                let picture = decode(env, &bytes, PORTRAIT, true)?;
+                let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+                let picture = decode(env, &bytes, PORTRAIT, Reading::Own)?;
                 let format = CompressFormat::jpeg(env)?;
                 compress(env, &picture, &format, 85)
             })
@@ -459,15 +486,17 @@ impl Desk {
         })
     }
 
-    /// Opens a file. A picture is read at once, for a small one that others see first.
+    /// Opens a file. A picture for a message is read at once, for a small one that others see
+    /// first. Drive gets what was picked.
     fn prepare(self: &Arc<Self>, chosen: &Chosen) -> std::result::Result<(About, Source), Lost> {
         let opened = match &chosen.from {
-            Held::App(from) => self.open(from),
+            Held::App(from) | Held::Lent { address: from, .. } => self.open(from),
             Held::Camera(path) => taken(path),
         };
         let (mut about, file) = opened.ok_or(Lost::Unreadable)?;
         let mime = about.mime.clone().unwrap_or_default();
-        let is_small = about.size.is_some_and(|size| size < LARGEST_PICTURE);
+        // Some keyboards don't say how large their pictures are. Then it shows while reading.
+        let is_small = about.size.is_none_or(|size| size < LARGEST_PICTURE);
         let mut from = Foreign {
             desk: self.clone(),
             key: (chosen.account, chosen.file),
@@ -476,6 +505,9 @@ impl Desk {
             had: 0,
             said: 0,
         };
+        if chores::is_original(chosen.file) {
+            return Ok((about, Source::Stream(Box::new(from))));
+        }
         let Some(drafts) = self
             .drafts
             .as_ref()
@@ -601,23 +633,40 @@ fn as_jpeg(name: &str) -> String {
 }
 
 /// Android's own reader of pictures. None of its sides is longer than `side`: the listener
-/// says so before anything is in memory. For `reading` its pixels stay where they can be read,
-/// and otherwise where they are drawn from.
+/// says so before anything is in memory. The pixels of someone's own stay where they can be read,
+/// and those of the others where they are drawn from.
 fn decode<'local>(
     env: &mut Env<'local>,
     bytes: &[u8],
     side: jint,
-    reading: bool,
+    reading: Reading,
 ) -> Result<Bitmap<'local>> {
     let bytes = env.byte_array_from_slice(bytes)?;
     let bytes = ByteBuffer::wrap(env, &bytes)?;
     let source = ImageDecoder::create_source(env, &bytes)?;
-    let listener = PictureListener::new(env, side.into(), reading.into())?;
+    let listener = PictureListener::new(env, side.into(), code(reading))?;
     ImageDecoder::decode_bitmap(env, &source, &listener)
 }
 
+/// What stands in for a picture until it is there. This phone has made it, and it is so small that
+/// the main thread draws it, without waiting for a turn.
+pub fn stand_in<'local>(env: &mut Env<'local>, file: &Shown) -> Option<Bitmap<'local>> {
+    let small = standing::stand_in(file.blurhash.as_deref()?, file.shape)?;
+    let drawn = decode(env, &small, 32, Reading::Preview);
+    if drawn.is_err() {
+        env.exception_clear();
+    }
+    drawn.ok()
+}
+
 fn picture(env: &mut Env, bytes: &[u8], side: jint) -> Result<Picture> {
-    let picture = decode(env, bytes, side, false)?;
+    let reading = if side >= LARGE {
+        Reading::Whole
+    } else {
+        Reading::Preview
+    };
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let picture = decode(env, bytes, side, reading)?;
     let size = picture.get_allocation_byte_count(env)?;
     let size = usize::try_from(size).unwrap_or_default();
     Ok((env.new_global_ref(&picture)?, size))
@@ -634,11 +683,12 @@ struct Photo {
 }
 
 fn photo(env: &mut Env, bytes: &[u8], turns: bool) -> Result<Photo> {
-    let small = decode(env, bytes, SMALL, true)?;
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let small = decode(env, bytes, SMALL, Reading::Own)?;
     let mut size = measured().ok_or(Error::NullPtr("the size of a picture"))?;
     let mut jpeg = None;
     if turns {
-        let whole = decode(env, bytes, JPEG, true)?;
+        let whole = decode(env, bytes, JPEG, Reading::Own)?;
         size = shrink(size, JPEG).unwrap_or(size);
         let format = CompressFormat::jpeg(env)?;
         jpeg = Some(compress(env, &whole, &format, 90)?);

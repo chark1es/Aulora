@@ -26,7 +26,7 @@ fn says(channel: &str, words: &str) -> String {
 
 fn open(channel: &str) -> App {
     let app = lists();
-    app.begins(Kind::Row, channel).tap();
+    app.open_row(channel);
     let field = app.element(Kind::Area, "Message");
     // A check that failed can have left words there, which would stand before those of this one.
     if !field.text().is_empty() {
@@ -55,6 +55,18 @@ pub fn answers() {
     // Nothing follows once the server has it.
     app.ends(Kind::Row, &format!(", in reply to {MIRA}: {said}: {own}"))
         .wait();
+}
+
+/// A finger that goes across the messages leads to the members, and going back to the messages.
+pub fn leads_to_members() {
+    let app = open(LAKE);
+    if !leaves_out("swipe") {
+        app.swipe_left();
+    }
+    app.shows("Members");
+    app.begins(Kind::Row, MIRA).wait();
+    way_back(&app).tap();
+    app.element(Kind::Area, "Message").wait();
 }
 
 /// One emoji out of all, found by its name and said by it. Then Mira takes the same one.
@@ -247,7 +259,7 @@ pub fn keeps_the_title() {
     // What the name takes in the bar's letters, and a little less.
     assert!(place.size.width > 80., "the title is cut off: {place:?}");
     go_back(&app);
-    app.begins(Kind::Row, CHANNEL).tap();
+    app.open_row(CHANNEL);
     app.contains(Kind::Row, FIRST).wait();
     keep("large-conversation");
     let field = app.element(Kind::Area, "Message");
@@ -292,7 +304,7 @@ pub fn everyone_can_use_it() {
     // It is still there without the keyboard, which is Apple's.
     app.begins(Kind::Text, "Replying to ").wait();
     go_back(&app);
-    app.begins(Kind::Row, CHANNEL).tap();
+    app.open_row(CHANNEL);
     app.begins(Kind::Text, "Replying to ").wait();
     audits.look(&app, "answer");
     app.element(Kind::Button, "Cancel").tap();

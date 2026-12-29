@@ -17,7 +17,8 @@ M7](#the-trial-of-m7) showed. The preview installs as
 ### Before a release
 
 - Targeting Android 17 (API 37), with the checks on it. The app targets API 36 now.
-- With calls: the statements for [Google Play](#what-google-play-asks) about sound in the background and sharing the screen, with three videos.
+- With calls: the owner's yes, and [the forms for Google
+  Play](../../../docs/rust-redesign/phone-packages.md#forms-at-google-for-calls) with three videos.
 - Notices, and what [the packages for phones](../../../docs/rust-redesign/phone-packages.md) still wait for.
 
 ## Servers and certificates
@@ -59,11 +60,14 @@ What happens to a file is decided in [`aulora-screens`](../../crates/screens/REA
   permission, and the app can read only what someone picks. That is copied into the app's private folder, which is
   left out of backups, because Android soon takes the right to read it back.
 - **Photos.** A picture up to 32 MB is read once before it is copied, for its size and for a small one of at most 640
-  pixels that others see first. A HEIC photo becomes a JPEG, because few others can show it. One that this phone can't
-  read goes as it is.
+  pixels that others see first. In a message, a HEIC photo becomes a JPEG, because few others can show it. One that this
+  phone can't read goes as it is. Drive gets every photo as it is, with its name and its kind.
 - **Places.** `Helper` takes the place and the camera out of photos and films once they are copied, so that only the clean
   file is on the phone. If that isn't possible, the file waits above the field with a question, and nothing of it leaves
   before someone has answered.
+- **Pasting and dropping.** The field takes pictures of a keyboard, such as GIFs, and files from the clipboard or
+  dragged over from another app. They go the same way as picked ones. What has words too is pasted as words. Whoever
+  lends a file only for this moment does so until it is open.
 - **Camera.** `+` offers the phone's camera app beside the files. It writes the photo into a folder of this app and may
   open nothing else there. The photo isn't in the gallery, and its copy goes once it is in the message. If Android ends
   the app while someone takes a photo, that photo is lost.
@@ -75,6 +79,13 @@ What happens to a file is decided in [`aulora-screens`](../../crates/screens/REA
   it is complete. "Open" then hands a film, a sound or a PDF to an app that shows it, by what the server found in the
   file and never by its name.
 
+- **Films and sounds** play in their message and on the file's own screen, with `MediaPlayer`. It asks for the file in
+  threads of its own, through `FileSource`, and waits there for parts that are still on their way. A film also goes as
+  large as the window: a tap shows the controls, and a wide film turns the phone on its side. Captions in the file
+  (3GPP timed text) are shown in the look and the language of Android's settings, if they are on there. Android's player
+  finds no other kind in a file.
+- **Other apps' sound** pauses while something plays here, and goes on after a pause or the end. A phone call, a call
+  that rings and a headset that is pulled out pause ours. Android itself makes it less loud for a notification.
 - **Pictures.** The first one of a message stands in its row, in a place that has the right size before it has come. A
   file has a screen of its own, with the picture in large. Android's `ImageDecoder` reads them in the size in which they
   are shown. [`pictures`](../../crates/screens/src/pictures.rs) decides which are loaded and which leave the memory.
@@ -112,16 +123,22 @@ With more than one, every list has a button to switch. That lasts as long as the
 ### During a call
 
 **The usual build has no call engine,** so it says that it can't make calls. `build.sh --calls` adds it: LiveKit and
-libwebrtc, whose archive [`webrtc.py`](../../crates/media/webrtc.py) checks. The workflow *Rust Android app with calls*
-builds that for real phones and says how large it is. It also has an emulator with Android 16 call someone in a browser,
-through the real server and LiveKit ([call.rs](device/checks/call.rs)). **No real phone has made a call with it yet,**
-and `--ship` refuses it until there is a libwebrtc without H.264.
+libwebrtc, whose archive [`webrtc.py`](../../crates/media/webrtc.py) checks. It has [no
+H.264](../../crates/media/webrtc-without-h264.md#what-brings-them-in). `build.sh --ship --calls` makes the package for
+a release with calls, and only the owner says when one is handed out: `AULORA_RELEASE_CALLS` in
+[rust-release-android.yml](../../../.github/workflows/rust-release-android.yml).
 
-libwebrtc has a Java half and a C++ half, which find each other by name:
+The workflow *Rust Android app with calls* builds that very package with a throwaway key, for each kind of processor,
+and says how large it is. It also has an emulator with Android 16 call someone in a browser with it, through the real
+server and LiveKit ([call.rs](device/checks/call.rs)). **No real phone has made a call with it yet.**
+
+libwebrtc has a Java half and a C++ half, which find each other by name, and the shrinker sees neither:
 
 - [`build.rs`](build.rs) has the linker keep and export the C++ functions that Java calls.
 - [`webrtc.pro`](packaging/app/webrtc.pro) has the shrinker keep the Java classes that C++ looks for.
-- `check-apk.sh --calls` looks for both in the finished package.
+- [`check-native.py`](check-native.py) compares the halves in the finished package: every function that Java calls has
+  to be exported, and every class that C++ names has to be there. One class of LiveKit's archive never had its C++
+  half, and nothing uses it. It also looks for H.264 and for pages of 16 KB, and has [tests](test_check_native.py).
 
 What Android needs around a call is in every build:
 
@@ -141,6 +158,10 @@ What Android needs around a call is in every build:
 - [`sounds`](src/sounds.rs) plays the ringtone and the short sounds of a call. They are computed in
   [`aulora-media`](../../crates/media/README.md), so there are no files.
 - A phone call interrupts the call. Another app that keeps the sound ends it.
+- **Somebody can hide the app in the list of open apps** ([`hiding`](src/hiding.rs)). It is off at first, and belongs to
+  the phone. From Android 13 on, the activity says that no picture may be taken for that list. Older versions only know a
+  mark for the whole window, so it has it from the moment when something else is in front until somebody sees it again.
+  Pictures that people take in the app itself always work. The small window of a call never has the mark.
 - Every other screen has a line under its title that leads back to the call. It gives way to a keyboard together with
   the title.
 - The sentences about a transcript stand above everything that scrolls. They count as shown only when all of their
@@ -201,7 +222,7 @@ for them: it can fill a conversation with synthetic messages. The phones' APK ca
 | Criterion | Evidence |
 | --- | --- |
 | Generated JNI for the activity, adapter, service and listeners | Tables in the [bridge generator](../../crates/bridge-generator/src/lib.rs). CI writes the code again and compares it with `generated` |
-| Signed, shrunk release build | [check-apk.sh](check-apk.sh): valid signature, one signer, not debuggable, aligned for 16 KB pages, every class, method, field and callback that Rust names still there, unused ones gone. Every keep rule of ours comes from the generator |
+| Signed, shrunk release build | [check-apk.sh](check-apk.sh): valid signature, one signer, not debuggable, made and aligned for 16 KB pages, every class, method, field and callback that Rust names still there, unused ones gone. Every keep rule of ours comes from the generator |
 | RecyclerView timeline | [timeline](device/checks/timeline.rs): 10,000 messages of mixed height in a few recycled rows. Older ones arrive above without moving the page. Keyboard focus comes back to a row that was recycled, or to the button in it. A rotation keeps the place, also in the middle of a tall message |
 | Text composition and keyboard | [typing](device/checks/typing.rs): a scripted keyboard composes through Android's input connection. Japanese, emoji and right-to-left text are sent exactly once. The message field stays above the keyboard, even one that claims the whole screen. A keyboard that is late can't bring back what was sent. A rotation keeps the cursor and the keyboard |
 | Accessibility | [accessibility](device/checks/accessibility.rs): every control on every screen has a name, role, state and action and is at least 48 dp, in portrait, in landscape and at the largest text size |
@@ -280,63 +301,9 @@ on an ordinary phone.
 
 ## What Google Play asks
 
-An app for Android 14 or newer has to say in the Play Console, under **App content**, why its service runs in the
-[foreground][play-services]. Each type of service has a form of its own. These answers are for calls. **Enter them only
-once calls are in the app,** because Google compares them with the app and with the videos.
-
-**Microphone.** Use case: *Background Audio Access*
-
-> Aulora has voice calls in channels and conversations. Someone joins a call by pressing a button in the app and allows
-> the microphone. The service sends what they say to the other people in that call. A notification shows the call for as
-> long as it lasts, with buttons to mute the microphone and to leave. The service starts only when someone joins, never
-> by itself, and ends with the call.
-
-*If it is deferred or interrupted:*
-
-> The others stop hearing this person in the middle of a sentence, for example when the screen turns off or they look
-> something up in another app. A call takes place now, so sending the sound later is of no use.
-
-**Media playback.** Use case: *Media Playback*
-
-> The same service plays the voices of the other people in the call that someone has joined by pressing a button. People
-> who don't allow the microphone can join too and only listen. Then the service uses this type alone. A notification
-> shows the call, with a button to leave. Nothing plays when the app is opened.
-
-*If it is deferred or interrupted:*
-
-> The person stops hearing the call as soon as the screen turns off or another app is in front, and misses what is said
-> to them.
-
-**Media projection.** Use case: *Screen sharing in a call*
-
-> Someone in a call can show the others the screen of their phone. They press a button, and Android asks each time what
-> may be seen. The service has this type only from their answer until they stop, and its notification then says that
-> others see the screen, with a button to stop. It also ends with the call. Nothing is stored.
-
-*If it is deferred or interrupted:*
-
-> The others see nothing of what the person is explaining to them at that moment, or go on seeing it after they stopped.
-
-**Videos,** one for each type, from a workspace with invented people and content:
-
-1. Microphone: open a channel, join the call, allow the microphone, speak, go to the home screen, show the notification,
-   mute, leave.
-2. Playback: join without the microphone, hear somebody, turn the screen off and on again, leave from the notification.
-3. Media projection: in a call, press **Share screen**. Android's own question has to be readable, with what someone
-   chooses in it. Go to another app, and show on a second device in the same picture that the others see it. Open the
-   notification, which says "Others see your screen.", and press **Stop sharing** there. The second device shows that
-   the screen is gone, and Android's own sign for recording goes too. Nothing private may be on the phone's home
-   screen or in its notifications.
-
-The type for phone calls isn't used. It is for apps that hand their calls to Android's own calling, which 2.0 doesn't
-do. The camera has no type either: it goes off in the background, and stays on only while the call can be seen in the
-small window.
-
-**The small window** belongs to media playback, which has a use case of its own for it: *Show Picture in Picture*. Choose
-that one as well, if the form allows several, and show the window in the second video: somebody else has their camera on,
-and it appears after going to the home screen.
-
-[play-services]: https://support.google.com/googleplay/android-developer/answer/13392821
+The answers for the Play Console are in [the packages for
+phones](../../../docs/rust-redesign/phone-packages.md#forms-at-google-for-calls): why the service runs in the foreground,
+what each of its types is for, and which videos Google wants. They are for a package with calls only.
 
 ## Packaging
 
@@ -358,11 +325,13 @@ Android variants in another way:
 
 **Two forms.** Without an option it is the preview: `dev.spwnd.aulora.preview`, "Aulora Preview", with a test key and the
 trial of M7. `--ship` builds the one that replaces 1.x, and doesn't sign it. [sign.sh](sign.sh) does, and only it ever
-sees the owner's key. [The packages for phones](../../../docs/rust-redesign/phone-packages.md) has the whole way.
+sees the owner's key. With `--device-tests` too, the app stays as it ships, and the tests look for its ID. [The packages
+for phones](../../../docs/rust-redesign/phone-packages.md) has the whole way.
 
 The classes are in `dev.spwnd.aulora` in both, because the icon on people's home screens belongs to
 `dev.spwnd.aulora.MainActivity`. What the system has to know of a part that not every package has is in
-[manifests](manifests/calls.xml), and `build.sh` says which of them it adds.
+[manifests](manifests/calls.xml), and `build.sh` says which of them it adds. [asks.sh](asks.sh) has the permissions
+that a package with calls names. The checks refuse one more or one less, and any of them in a package without calls.
 
 The test key is made once and used again for later builds, so that a phone takes them as updates. CI keeps its own in the
 cache of the workflow, apart from yours. If that is ever dropped, remove the app from the phone once.
@@ -453,14 +422,20 @@ The [checks](device/checks/server.rs) then do what a person does, also [on board
   channel of others. They are back after a restart, from what Android's key store sealed.
 - Without a network the app says so, and it goes on by itself once there is one again.
 - A message goes to the server, someone replies to it, and both are there after a restart, with a draft.
+- A swipe across the messages leads to the members, and going back to the messages.
+- The keyboard hands over a photo, which the app may read only then. Others get it without its place.
 - A card is made on a board, moved from its menu, and found in the next column with a swipe.
+- A finger that holds a card and lets go gets its menu. One that takes the card to the edge gets the next column, and the
+  card stays where it lets go.
 - Somebody else changes the title that this person is writing, and both titles are there to choose from.
 - Somebody takes a board away while this person writes on it. The board goes, and the words stay for copying.
 - In a note, "Undo" takes back a mark for Markdown and leaves the words before it. A letter takes at most one
   frame longer in 500 paragraphs than in a few words, and beside such a long text it still says "Saved". The log says
   what a letter is made of: the way between the test and the app, the app's own work, and for each picture its layout,
   recording and drawing. The wait for the next picture is in the whole time too.
-- After signing out nothing is left, also after a restart.
+- After signing out nothing is left, also after a restart. Host tests cover that the same goes for a sign-out from
+  another device, and that drafts stay after a new password: see
+  [the rules](../../../docs/rust-redesign/ios-client.md).
 - Someone outside the workspace pastes an invite, and the channels appear.
 - [People and channels](device/checks/people.rs): someone finds a member, keeps a private note about them, whose draft is
   there after a restart, and starts a conversation. A long press hides a channel, and its button brings it back. The
@@ -478,10 +453,10 @@ outside the network thread. LiveKit's are counted apart, because the call engine
 
 ### Calls
 
-[rust-android-calls.yml](../../../.github/workflows/rust-android-calls.yml) builds the app with LiveKit and has an
-emulator with Android 16 [call someone](device/checks/call.rs). The other person is
-[a browser with LiveKit's own client](device/server/mira.mjs), so a fault of our engine can't hide behind the same
-fault on the other side. LiveKit is behind TLS with the authority made for that run, as every phone meets it.
+[rust-android-calls.yml](../../../.github/workflows/rust-android-calls.yml) builds the app with LiveKit as it ships,
+shrunk and optimized as a whole, and has an emulator with Android 16 [call someone](device/checks/call.rs). The other
+person is [a browser with LiveKit's own client](device/server/mira.mjs), so a fault of our engine can't hide behind the
+same fault on the other side. LiveKit is behind TLS with the authority made for that run, as every phone meets it.
 
 - Someone calls from a conversation and allows the microphone. The other person comes into the same call.
 - Sound arrives there, stops being offered when the phone mutes, and comes again. Android plays the call's sound.
@@ -489,11 +464,16 @@ fault on the other side. LiveKit is behind TLS with the authority made for that 
 - After leaving, the other person is alone, and the app holds neither the sound nor its service.
 - The very color of the other person's camera is on the screen, also after someone has turned the phone, and in the
   small window that stays over other apps.
+- When they take another camera, its pictures keep coming after the one before has gone.
 - The phone's own camera stays off until Android's question is answered. The other person sees it from either side, the
   right way up however the phone is held, and it goes off when someone leaves the app.
 - Android asks before the other person sees the phone's screen. They see it behind other apps too, and Android
   itself says that nothing is recorded before or afterwards.
 - A call that comes in is answered on its card.
+- After a call, the next one still rings behind the home screen, in a channel of its own that is loud. Another app that
+  opens ours with all that this notice has, but for its secret, gets nobody into the call. The notice's own "Answer" does,
+  and with "Decline" the caller stops hearing it ring.
+- The button to talk ends with the finger that held it, also while another one is still on the screen.
 - A tab and a whole screen that somebody shares from a browser are on the phone, in full, and black, white, a green
   and a gray are what they were there.
 
@@ -539,6 +519,8 @@ The list covers what Rust calls. Themes, manifests and libraries have to be look
 | [ui-android](../../crates/ui-android/src/lib.rs) | What any screen needs: bindings for views, the list, text fields, Back, insets, and callbacks that find the right screen or nobody |
 | `src/android` | Bindings for what only this app uses: audio and its service, trust, keys and the network |
 | `src/files.rs` | Opening what someone picked, and saving into Downloads |
+| `src/play.rs` | A film or a sound of a message, with Android's own player |
+| `src/ui/play.rs`, `src/ui/film.rs` | Its controls in a row or on a page, and the full screen of a film |
 | `src/callbacks` | What the activities, the network thread and the audio service report |
 | `src/state.rs` | What one activity shows, shared by its screens. Nothing in it refers to a view |
 | `src/model` | What the app knows and what each action does to it, without any Android types |
@@ -604,7 +586,7 @@ write the function that the build then asks for.
 - A text that is too long stays in the field, with a note, and can't be sent. The field itself
   takes 20,000 characters.
 - Autofill ignores the search and message fields, and is never shown what is around them.
-  A field for a sign-in needs an ordinary `EditText` instead of `ProseField`.
+  A field for a sign-in needs an ordinary `EditText` instead of `ProseField` or `MessageField`.
 - Back is only registered while the app has somewhere to go back to, so that Android can
   preview the home screen otherwise. On Android 14 and newer the screen shrinks with the
   gesture. Before Android 13 nothing can be registered, and the activity answers.
@@ -781,6 +763,10 @@ On a device or emulator:
 
 ## Limits
 
+- **Another app's window over ours,** such as a filter for blue light, lets touches through. The app takes them, but not
+  where a tap can't be taken back: signing in, being heard or seen in a call, the answer to a question, and whatever is
+  red. There it says why, and `Action::is_costly` decides it. Android 12 and later stop most of this before the app hears
+  of it.
 - The list has one result per conversation. If the draft matches, the result is the
   draft, and matching messages can't be stepped through until it is sent or changed.
 - The matches are the ones found when the conversation was opened. The whole message

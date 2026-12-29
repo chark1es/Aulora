@@ -7,7 +7,7 @@ use aulora_client_board::Slot;
 
 use super::{
     Act, List, Pane, Seen, Text, Tile, action,
-    columns::{Head, Looking, dropped, heads},
+    columns::{Head, Looking, dropped, heads, row_name},
     desks::Desk,
     listed,
     settings::sifted,
@@ -15,6 +15,7 @@ use super::{
 };
 use crate::{
     Client, Numbers,
+    chat::Hint,
     view::{Action, Button, View},
 };
 
@@ -127,17 +128,18 @@ impl Client {
         let columns = board.columns.iter().map(|column| {
             let rows = open.rows(&column.id, &looking.filter).into_iter();
             let keys = rows.map(|row| {
-                let (name, beat) = match &row.key {
+                let beat = match &row.key {
                     Key::Card(card) => {
                         let timer = open.card(card).map(|card| &card.timer);
                         let runs = timer.is_some_and(|timer| timer.running.is_some());
                         // Tomorrow it is late, and a clock goes on.
                         let step = if runs { MINUTE } else { DAY };
-                        (format!("wall {card}"), seen.now.server / step)
+                        seen.now.server / step
                     }
-                    Key::New(number) => (format!("wall new {number}"), 0),
+                    Key::New(_) => 0,
                 };
-                (numbers.of(own, name), (row.revision, renamed, beat))
+                let id = numbers.of(own, row_name(&row.key));
+                (id, (row.revision, renamed, beat))
             });
             let full = open.live().is_some_and(|live| live.is_full(column, None));
             let text = Text::Board(id.clone(), BoardSpot::NewCard(column.id.clone()));
@@ -188,33 +190,48 @@ impl Client {
         })
     }
 
-    /// Someone swiped to this column, or it came into view by itself.
+    /// Someone went to this column, with a swipe, its name, or a card in their hand.
     pub fn show_column(&mut self, account: u64, board: &Id, column: &str) {
+        let mut is_other = false;
         self.look_at(account, board, |looking: &mut Looking| {
+            is_other = looking.column.as_deref() != Some(column);
             looking.column = Some(column.to_owned());
         });
+        if is_other {
+            self.hints.push(Hint::Tick);
+        }
     }
 
-    /// Someone dragged a card and let it go in this column, in front of the row `before`, or
-    /// below all of them.
+    /// Someone dragged a card and let it go in this column, in front of the first one of the
+    /// rows `below` that is still there, or below everything. See [`drag`](super::drag).
+    ///
+    /// The rows are those that they saw. Others can have moved cards since the card was lifted,
+    /// so the place where a row is now says nothing.
     pub fn drop_card(
         &mut self,
         account: u64,
         id: &Id,
         card: &Id,
-        (column, before): (&str, usize),
+        (column, below): (&str, &[i64]),
         now: Now,
     ) -> Vec<Do> {
-        let to = self.seen_boards(account).and_then(|(seen, _, desk)| {
+        let mut numbers = std::mem::take(&mut self.numbers);
+        let to = self.seen_boards(account).and_then(|(seen, own, desk)| {
             let open = seen.boards.board(id)?;
             let filter = desk.looking.get(id).map(|looking| looking.filter.clone());
             let rows = open.rows(column, &filter.unwrap_or_default());
-            let before = dropped(&rows, card, before)?;
+            let names = rows.iter().map(|row| numbers.of(own, row_name(&row.key)));
+            let names: Vec<i64> = names.collect();
+            let mut found = below
+                .iter()
+                .filter_map(|id| names.iter().position(|own| own == id));
+            let before = dropped(&rows, card, found.next().unwrap_or(rows.len()))?;
             Some(Slot {
                 column: column.to_owned(),
                 before,
             })
         });
+        self.numbers = numbers;
         let Some(to) = to else {
             return vec![];
         };

@@ -43,6 +43,8 @@ desktop has its own screens.
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
 | [`chores`](src/chores.rs) | Does what files need from the disk, in a thread of its own |
 | [`drive`](src/drive/mod.rs) | The files of a workspace: finding them, and showing what they hold |
+| [`playing`](src/playing.rs) | The film or the sound that someone plays |
+| [`standing`](src/standing.rs) | What stands in for a picture until it is there |
 | [`pictures`](src/pictures.rs) | What an app loads, which pictures are in memory, and which leave it |
 | [`copies`](src/copies.rs) | Copies of the files that someone adds to a message, until the server has them |
 
@@ -90,7 +92,10 @@ invite belongs to the first account that it can be for, and is gone when that on
 
 **For the review of a store.** Whoever enters `demo.aulora.example` as the address, and then any email and password, gets
 a made-up workspace. [`review`](src/review.rs) answers the real client in the place of a server, so these are the real
-screens, and nothing for it reaches the network. An app needs no code for this. It has no files to add and no calls.
+screens, and nothing for it reaches the network. An app needs no code for this. It has a film, a sound and a text to open, no files to add, and no calls.
+
+**When it ticks.** `Hint::Tick` asks for a short vibration. [`ticks`](src/ticks.rs) says for which taps, so no app decides
+that itself.
 
 **A newer version.** `Hint::Store` asks for this app's page in the phone's store.
 
@@ -170,6 +175,11 @@ keeps one `aulora-settings` for each account, for these screens and for every ot
   conversations know that, and the store is asked about all others when the account's screen opens. Boards know it
   about their own texts, changes and files (`Boards::has_unsaved`). If nobody knows, such as before all channels are
   here, or if there is something of both, it says that whatever isn't sent or saved will be lost.
+- **An account whose session is over** has a `Lapse` and one screen, `lapsed` in `lib.rs`. Whatever leads into it ends
+  there. Its sections write down what was typed and then rest, as without a network, so that the next sign-in finds it.
+  Notices, reminders and calls treat it as gone. A section that asks for all accounts takes `Accounts::signed_in`.
+- **Someone without a place in the workspace** keeps nothing of it on the phone, also if that happened while the app was
+  closed. A part that keeps words in the person's own stream clears them when `is_outside` says so.
 - **An account that is deleted** leaves nothing on the phone, also if the server ends the session before it answers.
 
 The page for notifications draws what [`alerts`](src/alerts.rs) knows. A switch there is an `Act::Turn` for this phone or
@@ -221,9 +231,37 @@ for the next ones. `Hint::Save` asks to load a file and to save it where someone
 `Goal::Hand`. `Done::Holds` then says that a picture of Drive tells where it was taken. Pass it to `ask_before_handing`,
 and nothing leaves the app before the answer.
 
+**Until a picture is there,** `standing::stand_in` makes a tiny one from `File::blurhash`, as a file that the system reads.
+Draw it as large as the real one.
+
+**Playing.** A film or a sound plays in the row of its message, and on the file's own screen. One of Drive plays on the
+screen of the file. It begins with the first parts and loads the rest meanwhile. The part that the player waits for comes
+next. The file's bytes decide whether a player gets it, by [`aulora-media-kind`](../media-kind/README.md), and not its name
+or what the server says.
+
+1. `File::plays` in a row says how far it is. `Stage::press` is its button: Play, Stop or Try again. `Stage::words` is
+   what it says beside that.
+2. Hand `chores::Done::Track` to `loaded_track`. Each one asks for the next part.
+3. After every call, compare `Client::track()` with what the app's player has. Another one means another player, and
+   nothing means none. The player reads from `Track::coming`, in a thread of its own, and begins if `may_play()` says
+   so.
+4. `Stage::There` in a row and `Shape::plays` on a screen are where the controls stand. The same player goes on when
+   someone goes from one to the other. `Action::Watch` opens `Shape::is_film`, a film as large as the window.
+5. Pause it whenever `may_play()` says no: during a call, while one rings, behind another app and below another screen.
+   It never goes on by itself.
+6. Call `cannot_play` if the system's player gives up. If parts were missing when it began, the file goes on loading, and
+   `track()` gives another one once all of it is here. Only a player that had everything ends it. If the system says at
+   once that it has none for this kind of file, call `no_player`, and the rest isn't loaded.
+
+There is one at most, because the client has room for one. The copy is a file without a name, so nobody finds it, and
+nothing is left of it after a crash.
+
 On a phone where a saved file is a file of its own, say so with `saved`. The screen of a film, a sound or a PDF then has
 "Open", and `Hint::OpenSaved` asks for another app that can show it. Android does this. An iPhone has the system's sheet,
 where someone chooses such an app at once.
+
+**Leaving the app.** `shown(false)` writes down whatever someone has typed, because Android can end the app at any moment
+after that. Files on their way go on.
 
 **Stopping.** `is_busy` says whether something is still on its way. Before the system stops the app, call `pause`, and
 wait for `Hint::Rested`. `go_on` is for when it doesn't stop after all.
@@ -297,6 +335,8 @@ another screen, and takes the keyboard away. Only the buttons may change.
 - **Folders and tags** remember how they were when someone began. If somebody else changes the same meanwhile, the
   screen says so and asks. Neither answer is the main button, because the keyboard presses that one.
 - **The rows of a text aren't made anew with every letter,** only with the next pause: nobody sees them then.
+- **The order of the lists** is what someone chose under "Sort by": last changed, last made, or by title. It holds for
+  every list of this account, and the notebook keeps it on the device.
 - **After a restart** the library, the note and its fields are open again. What someone wrote is a draft in the store.
 - **When access ends,** every screen of notes closes, on every stack. The person's own lines are offered for copying.
 
@@ -331,8 +371,12 @@ Most screens of boards are ordinary lists, questions and texts. An app has to dr
 | --- | --- |
 | `wall(account, board)` | The names of the columns with their counts, which one is in view, and the rows of each by ID, with something that differs when a row does |
 | `walled(account, board, column, at)` | One card, when the list of its column asks for it, with what a tap and a long press do |
-| `show_column(account, board, column)` | Someone swiped to this column |
-| `drop_card(account, board, card, (column, before), now)` | Someone dragged a card, and let it go in front of this row or below all of them |
+| `show_column(account, board, column)` | Someone swiped to this column. It ticks if it is another one |
+| `drop_card(account, board, card, (column, below), now)` | Someone dragged a card, and let it go above these rows, as they saw them |
+
+[`board::drag`](src/board/drag.rs) decides what a finger means that carries a card: where the gap goes, and when the next
+column comes into view. While a card is carried, the rows stay as they are, whatever others do. So the place is named by
+the rows below it, and the first one of them that is still there counts.
 
 Everything that dragging does is in the menu of a card too, for whoever can't drag. `Tile::spoken` has a whole card for
 a screen reader, and `Head::spoken` the name of a column.
@@ -352,6 +396,9 @@ A touched notice about a card opens the card on its board, and none comes for a 
 - **Members, a profile, a private note, a new conversation, one's own status, an invite, timeouts and bans** are
   lists and texts. An app draws nothing for them. `Kind::Find` stands above a list of people, and the keyboard waits
   for a tap there: ask `Kind::opens_keyboard`.
+- **The members of a conversation:** `Action::OpenMembers`, for a swipe from it against the way that goes back, and in its
+  menu for whoever can't swipe. A private channel and a conversation show [their own people](src/people/inside.rs), and
+  a public channel everybody. A thread has none.
 - **A channel's menu** is what `Row::more` opens on the first screen of a workspace.
 - **Pictures of people:** `Face::drawing` has the generated one as shapes, for as long as there is no uploaded one. Draw it
   on `surface-3`, and keep it by `seed` and size.
@@ -426,6 +473,11 @@ nothing in them, so every file says that the desktop app does that.
 - **Pictures, pages and whole files** are loaded like those of messages: `Client::load` takes a `pictures::What`, and
   brings `Chore::Part`. Give it the longest side of the picture on the screen, which decides how large the server draws
   a page. If the address of a page has ended, a new one is asked for by itself.
+- **Google Drive** has a page of its own: what someone picked there, their documents, and what happened to linked files.
+  Connecting, picking and disconnecting go through the browser, on the page for connected accounts. A file is linked only
+  after its terms and what is known of its history were shown together. A document is only read here, as a whole.
+- **A linked file** says in its details how the link stands and what someone can do. Only the desktop app takes a missing
+  version, and decides between two that wait. A link ends after a question that says what is still open. Going back keeps it.
 
 ## Notices
 
@@ -440,7 +492,15 @@ anything else, and hands in what `Alert::Keep` had last. After every call it doe
 | `tapped` | Someone touched a notice. Hand back the `id` and the `place` that `Alert::Show` had, so that it works before the store is open |
 | `tapped_push` | They touched a text that the system showed for a push by itself |
 | `reopened` | Only on an iPhone: what the process for pushes left, when the app comes to the front |
+| `kept_notices` | `Alert::Keep` was carried out, or it failed |
 | `zone` | The local time is another one |
+
+**What someone chose counts once it is written.** `KeptFile` writes what `Alert::Keep` has. If that fails, the settings
+say so, it comes again every half minute, and the file is emptied if it allows something else than what was chosen. A
+file that can't be read shows the least: only that there is something. No file at all is a phone where nobody has chosen.
+
+**An account that is gone** has its notices hidden by how their IDs begin, with `Alert::HideAll`. Whenever the app comes to
+the front, `begins` and `is_left_over` say what the system still shows of someone who isn't on this phone any more.
 
 **Nobody is asked at the start.** If a server can wake this phone, two lines above the channels offer it: one brings the
 system's question, the other ends the offer. Without a relay on any server nobody is asked for anything, and Google
@@ -456,3 +516,4 @@ it the registration. When nobody is left, `Alert::DropAddress` says so to Apple 
 
 **On an iPhone** a push starts a process beside the app. [`apart`](src/apart.rs) is the client for it: hand it what
 `Alert::Keep` had, the push and the files of `Alert::Ledger`, and carry out what it returns until `outcome` has something.
+What it leaves goes to `reopened`, and its file goes with `Alert::TookIn`, once the store has it.

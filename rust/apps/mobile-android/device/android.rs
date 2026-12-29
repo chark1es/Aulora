@@ -29,19 +29,26 @@ macro_rules! bind {
                 ComponentName => "android.content.ComponentName",
                 CollectionInfo => "android.view.accessibility.AccessibilityNodeInfo$CollectionInfo",
                 CollectionItemInfo => "android.view.accessibility.AccessibilityNodeInfo$CollectionItemInfo",
+                ClipDescription => "android.content.ClipDescription",
                 Context => "android.content.Context",
                 DisplayMetrics => "android.util.DisplayMetrics",
                 EditorInfo => "android.view.inputmethod.EditorInfo",
                 InputConnection => "android.view.inputmethod.InputConnection",
+                InputContentInfo => "android.view.inputmethod.InputContentInfo",
+                InputEvent => "android.view.InputEvent",
                 Intent => "android.content.Intent",
                 LayoutParams => "android.view.ViewGroup$LayoutParams",
+                MotionEvent => "android.view.MotionEvent",
                 PackageManager => "android.content.pm.PackageManager",
                 ParcelFileDescriptor => "android.os.ParcelFileDescriptor",
                 Parcelable => "android.os.Parcelable",
+                PointerCoords => "android.view.MotionEvent$PointerCoords",
+                PointerProperties => "android.view.MotionEvent$PointerProperties",
                 Rect => "android.graphics.Rect",
                 Region => "android.graphics.Region",
                 Resources => "android.content.res.Resources",
                 UiAutomation => "android.app.UiAutomation",
+                Uri => "android.net.Uri",
                 View => "android.view.View",
                 ViewGroup => "android.view.ViewGroup",
             },
@@ -131,10 +138,45 @@ bind! { UiAutomation => "android.app.UiAutomation",
         fn execute_shell_command(command: JString) -> ParcelFileDescriptor,
         fn get_service_info() -> AccessibilityServiceInfo,
         fn get_windows() -> JList,
+        fn inject_input_event(event: InputEvent, waits: jboolean) -> jboolean,
         fn set_rotation(rotation: jint) -> jboolean,
         fn set_service_info(info: AccessibilityServiceInfo),
         fn take_screenshot() -> Bitmap,
     },
+}
+bind! { InputEvent => "android.view.InputEvent", }
+bind! { MotionEvent => "android.view.MotionEvent",
+    is_instance_of = { InputEvent },
+    methods {
+        #[allow(clippy::too_many_arguments, reason = "Android decides how many there are")]
+        static fn obtain(
+            down_time: jlong,
+            event_time: jlong,
+            action: jint,
+            count: jint,
+            fingers: PointerProperties[],
+            places: PointerCoords[],
+            meta: jint,
+            buttons: jint,
+            precision_x: jfloat,
+            precision_y: jfloat,
+            device: jint,
+            edges: jint,
+            source: jint,
+            flags: jint,
+        ) -> MotionEvent,
+    },
+}
+bind! { PointerProperties => "android.view.MotionEvent$PointerProperties",
+    constructors { fn new() },
+    fields { id: jint, tool_type: jint },
+}
+bind! { PointerCoords => "android.view.MotionEvent$PointerCoords",
+    constructors { fn new() },
+    fields { x: jfloat, y: jfloat, pressure: jfloat, size: jfloat },
+}
+bind! { SystemClock => "android.os.SystemClock",
+    methods { static fn uptime_millis() -> jlong },
 }
 bind! { AccessibilityServiceInfo => "android.accessibilityservice.AccessibilityServiceInfo",
     fields { flags: jint },
@@ -192,7 +234,11 @@ bind! { Rect => "android.graphics.Rect",
     fields { left: jint, top: jint, right: jint, bottom: jint },
 }
 bind! { Bitmap => "android.graphics.Bitmap",
-    methods { fn get_pixel(x: jint, y: jint) -> jint },
+    methods {
+        fn get_height() -> jint,
+        fn get_pixel(x: jint, y: jint) -> jint,
+        fn get_width() -> jint,
+    },
 }
 bind! { ParcelFileDescriptor => "android.os.ParcelFileDescriptor",
     methods { fn detach_fd() -> jint },
@@ -239,7 +285,17 @@ bind! { KeyboardInsets => "android.inputmethodservice.InputMethodService$Insets"
     },
 }
 bind! { EditorInfo => "android.view.inputmethod.EditorInfo",
-    fields { input_type: jint, package_name: JString },
+    fields { content_mime_types: JString[], input_type: jint, package_name: JString },
+}
+bind! { ContentProvider => "android.content.ContentProvider", }
+bind! { Uri => "android.net.Uri",
+    methods { static fn parse(text: JString) -> Uri },
+}
+bind! { ClipDescription => "android.content.ClipDescription",
+    constructors { fn new(label: JCharSequence, kinds: JString[]) },
+}
+bind! { InputContentInfo => "android.view.inputmethod.InputContentInfo",
+    constructors { fn new(address: Uri, about: ClipDescription) },
 }
 bind! { InputMethodService => "android.inputmethodservice.InputMethodService",
     is_instance_of = { Context },
@@ -250,6 +306,7 @@ bind! { InputMethodService => "android.inputmethodservice.InputMethodService",
 }
 bind! { InputConnection => "android.view.inputmethod.InputConnection",
     methods {
+        fn commit_content(what: InputContentInfo, flags: jint, more: Bundle) -> jboolean,
         fn commit_text(text: JCharSequence, cursor: jint) -> jboolean,
         fn finish_composing_text() -> jboolean,
         fn get_text_before_cursor(units: jint, flags: jint) -> JCharSequence,

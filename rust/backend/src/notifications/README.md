@@ -199,6 +199,10 @@ next one, also for wakes that are waiting for another try. The other variables b
 
 ## For clients
 
+- **Several accounts on one phone:** name the devices of the others at the same server in `beside`, and register one
+  after the other. Each of them keeps the address then. Register anew without somebody who has left the phone, because
+  the server may not have heard of it. Whoever isn't named loses the address, so nobody gets the pushes of the last
+  owner. A push for several of them comes once, so ask `GetWake` for each.
 - `POST /v2/push/device` at every start. A session has one device. An address belongs to the last session
   that registered it. Signing out removes the device.
 - After a push of the kind `seen` or `ended`, and when the app opens, ask `notifications.seen` and hide those

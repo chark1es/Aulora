@@ -1,4 +1,4 @@
-//! Android says when there is a window for a picture of a call, and when it is gone, and when it has
+//! Android says when there is a window for a film or for a picture of a call, and when it is gone, and when it has
 //! ended a recording of the screen. On the main thread, which never waits here for whoever draws or
 //! records.
 
@@ -9,7 +9,7 @@ use jni::{
     sys::{jint, jlong},
 };
 
-use crate::{android::SurfaceHolder, app, canvas::Window, screen};
+use crate::{android::SurfaceHolder, app, canvas::Window, play, screen};
 
 /// `tile` stands where other listeners have their session, and `view` where they have their
 /// screen.
@@ -20,6 +20,9 @@ pub fn surface_created<'local>(
     view: jint,
     holder: SurfaceHolder<'local>,
 ) -> Result<()> {
+    if tile == play::FILM {
+        return play::window_there(env, view, &holder);
+    }
     let surface = holder.get_surface(env)?;
     if let Some(drawn) = app::running().and_then(|app| app.drawn(tile))
         && let Some(window) = Window::of(env, &surface)
@@ -30,11 +33,15 @@ pub fn surface_created<'local>(
 }
 
 pub fn surface_destroyed<'local>(
-    _: &mut Env<'local>,
+    env: &mut Env<'local>,
     _: JClass<'local>,
     tile: jlong,
     view: jint,
 ) -> Result<()> {
+    if tile == play::FILM {
+        play::window_gone(env, view);
+        return Ok(());
+    }
     if let Some(drawn) = app::running().and_then(|app| app.drawn(tile)) {
         drawn.place.take_away(view);
     }

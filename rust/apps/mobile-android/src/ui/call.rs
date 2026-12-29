@@ -9,6 +9,7 @@ use std::{
 
 use aulora_screens::{
     calling::{Act, Call, Person},
+    fitting::{self, Band, Room},
     view::{self, Action, Typed},
 };
 use aulora_tokens::{Size, space};
@@ -22,11 +23,15 @@ use super::{
 };
 use crate::{android::*, app::App, call, small};
 
+/// How much larger than usual the letters of the sentences about a transcript are at most.
+const LARGEST_NOTICE: f32 = 1.5;
 /// As many buttons as there ever are, except for the one of the output: one to talk, two for one's
 /// own camera, one for one's own screen and two about a poor connection are among them. The last
 /// one leaves the call, so one too few would keep people in it.
 const BUTTONS: jint = 9;
 const OUTPUT_BUTTON: jint = 110;
+/// The first of those that scroll, because there is no room for them below.
+const MORE_BUTTON: jint = 130;
 /// The first of those beside the title.
 const HEADER_BUTTON: jint = 120;
 
@@ -34,6 +39,8 @@ const HEADER_BUTTON: jint = 120;
 const ACTION_DOWN: jint = 0;
 const ACTION_UP: jint = 1;
 const ACTION_CANCEL: jint = 3;
+/// One of several fingers goes up, and others stay.
+const ACTION_POINTER_UP: jint = 6;
 /// Android turns a finger that goes up into a click, a moment later. That is no second press.
 const CLICK_COMES: Duration = Duration::from_millis(500);
 
@@ -41,7 +48,8 @@ const CLICK_COMES: Duration = Duration::from_millis(500);
 #[derive(Default)]
 struct Talk {
     button: RefCell<Option<Global<Button<'static>>>>,
-    is_held: Cell<bool>,
+    /// By Android's number for it. Only this one counts, whatever others do.
+    finger: Cell<Option<jint>>,
     let_go: Cell<Option<Instant>>,
 }
 
@@ -49,36 +57,57 @@ thread_local! {
     static TALK: Talk = Talk::default();
 }
 
+/// Which finger holds the button after this, and whether that begins or ends the talking. `is_on`
+/// says whether one that comes down does so on the button.
+fn held(
+    old: Option<jint>,
+    (action, finger): (jint, jint),
+    is_on: bool,
+) -> (Option<jint>, Option<bool>) {
+    let ends = old.map(|_| false);
+    match action {
+        ACTION_DOWN if is_on => (Some(finger), Some(true)),
+        // The last touch is over, also if nobody has said so.
+        ACTION_DOWN | ACTION_UP | ACTION_CANCEL => (None, ends),
+        ACTION_POINTER_UP if old == Some(finger) => (None, ends),
+        _ => (old, None),
+    }
+}
+
 /// A touch of the window, which goes on to the views afterwards. Android has no click for a finger
 /// that stays, so whoever holds the button to talk is found by its place.
 pub fn touched(env: &mut Env, app: &Rc<App>, touch: &MotionEvent) -> Result<()> {
-    match touch.get_action_masked(env)? {
-        ACTION_DOWN => {
-            let button = TALK.with(|talk| {
-                let button = talk.button.borrow();
-                button
-                    .as_ref()
-                    .map(|own| env.new_local_ref(own))
-                    .transpose()
-            })?;
-            let Some(button) = button else { return Ok(()) };
-            let view: &View = button.as_ref();
-            let (left, top) = place_of(env, view)?;
-            let (wide, high) = (view.get_width(env)?, view.get_height(env)?);
-            let (x, y) = (touch.get_x(env)? as jint, touch.get_y(env)? as jint);
-            let is_on = (left..left + wide).contains(&x) && (top..top + high).contains(&y);
-            if !is_on {
-                return Ok(());
-            }
-            TALK.with(|talk| talk.is_held.set(true));
-            app.act_in_call(env, Act::Talk(true))
-        }
-        ACTION_UP | ACTION_CANCEL if TALK.with(|talk| talk.is_held.replace(false)) => {
-            TALK.with(|talk| talk.let_go.set(Some(Instant::now())));
-            app.act_in_call(env, Act::Talk(false))
-        }
-        _ => Ok(()),
+    let action = touch.get_action_masked(env)?;
+    let index = touch.get_action_index(env)?;
+    let finger = touch.get_pointer_id(env, index)?;
+    let is_on = action == ACTION_DOWN && is_on_button(env, touch)?;
+    let old = TALK.with(|talk| talk.finger.get());
+    let (new, talks) = held(old, (action, finger), is_on);
+    TALK.with(|talk| talk.finger.set(new));
+    let Some(talks) = talks else { return Ok(()) };
+    if !talks {
+        TALK.with(|talk| talk.let_go.set(Some(Instant::now())));
     }
+    app.act_in_call(env, Act::Talk(talks))
+}
+
+/// Whether a finger comes down on the button to talk.
+fn is_on_button(env: &mut Env, touch: &MotionEvent) -> Result<bool> {
+    let button = TALK.with(|talk| {
+        let button = talk.button.borrow();
+        button
+            .as_ref()
+            .map(|own| env.new_local_ref(own))
+            .transpose()
+    })?;
+    let Some(button) = button else {
+        return Ok(false);
+    };
+    let view: &View = button.as_ref();
+    let (left, top) = place_of(env, view)?;
+    let (wide, high) = (view.get_width(env)?, view.get_height(env)?);
+    let (x, y) = (touch.get_x(env)? as jint, touch.get_y(env)? as jint);
+    Ok((left..left + wide).contains(&x) && (top..top + high).contains(&y))
 }
 
 const INTERRUPTED: &str = "Something else has the sound now.";
@@ -91,6 +120,8 @@ struct Seat {
     detail: Global<TextView<'static>>,
 }
 
+type Acts = Vec<(Act, &'static str)>;
+
 pub struct CallScreen {
     app: Rc<App>,
     /// It is the small window over other apps. That has one picture, and Android's own buttons.
@@ -102,7 +133,14 @@ pub struct CallScreen {
     state: Line,
     /// The first one stands out. What they do changes, and they stay.
     buttons: Vec<Global<Button<'static>>>,
-    acts: RefCell<Vec<(Act, &'static str)>>,
+    acts: RefCell<Acts>,
+    /// The same for those that scroll.
+    rest: Vec<Global<Button<'static>>>,
+    rest_acts: RefCell<Acts>,
+    /// Where the output's button stands: below, or with those.
+    bar: Global<LinearLayout<'static>>,
+    scrolled: Global<LinearLayout<'static>>,
+    is_output_scrolled: Cell<bool>,
     /// What a screen reader has heard about the button to talk.
     talks: Cell<Option<bool>>,
     /// Beside the title.
@@ -144,6 +182,9 @@ impl CallScreen {
         view.set_background_color(env, argb(palette.accent_soft))?;
         style.pad(env, view, 4, 2)?;
         announce_changes(env, view)?;
+        // Larger ones would fill a small phone, and then nobody could ever read all of it.
+        let letters = Size::Copy as i32 as f32 * (LARGEST_NOTICE / style.letters).min(1.);
+        notice.set_text_size(env, letters)?;
         add(env, &frame.root, &notice, MATCH_PARENT, WRAP_CONTENT, 0.)?;
 
         let scroll = ScrollView::new(env, context)?;
@@ -169,6 +210,10 @@ impl CallScreen {
         people.set_orientation(env, VERTICAL)?;
         add(env, &column, &people, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         show_if(env, people.as_ref(), !is_small)?;
+        let scrolled = LinearLayout::new(env, context)?;
+        scrolled.set_orientation(env, VERTICAL)?;
+        add(env, &column, &scrolled, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        show_if(env, scrolled.as_ref(), !is_small)?;
 
         // Below what scrolls, so that nobody has to scroll past a full call to leave it. On a
         // phone that is held sideways they would take most of the height one below the other.
@@ -191,6 +236,13 @@ impl CallScreen {
             add(env, &bar, &button, width, WRAP_CONTENT, weight)?;
             buttons.push(env.new_global_ref(&button)?);
         }
+        let mut rest = Vec::new();
+        for at in 0..BUTTONS {
+            let button = style.button(env, context, MORE_BUTTON + at, "", None, &frame.click)?;
+            show_if(env, button.as_ref(), false)?;
+            add(env, &scrolled, &button, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+            rest.push(env.new_global_ref(&button)?);
+        }
         let output = style.button(env, context, OUTPUT_BUTTON, "", None, &frame.click)?;
         add(env, &bar, &output, width, WRAP_CONTENT, weight)?;
 
@@ -205,6 +257,11 @@ impl CallScreen {
             state: Line::new(env, &state)?,
             buttons,
             acts: RefCell::default(),
+            rest,
+            rest_acts: RefCell::default(),
+            bar: env.new_global_ref(&bar)?,
+            scrolled: env.new_global_ref(&scrolled)?,
+            is_output_scrolled: Cell::new(false),
             talks: Cell::new(None),
             more,
             output: Line::new(env, output.as_ref())?,
@@ -281,12 +338,19 @@ impl CallScreen {
         Ok(())
     }
 
-    fn show_buttons(
-        &self,
-        env: &mut Env,
-        host: &Host,
-        new: Vec<(Act, &'static str)>,
-    ) -> Result<()> {
+    fn show_buttons(&self, env: &mut Env, host: &Host, call: &Call) -> Result<()> {
+        let (new, rest) = call.placed_buttons(room(&host.style));
+        if *self.rest_acts.borrow() != rest {
+            for (at, button) in self.rest.iter().enumerate() {
+                let found = rest.get(at);
+                show_if(env, button.as_ref(), found.is_some())?;
+                if let Some((_, words)) = found {
+                    set_text(env, button.as_ref(), words)?;
+                }
+            }
+            self.place_output(env, host, !rest.is_empty())?;
+            self.rest_acts.replace(rest);
+        }
         if *self.acts.borrow() == new {
             return Ok(());
         }
@@ -297,6 +361,8 @@ impl CallScreen {
             let Some((act, words)) = found else { continue };
             let text: &TextView = button.as_ref();
             set_text(env, text, words)?;
+            let view: &View = button.as_ref();
+            view.set_filter_touches_when_obscured(env, act.is_costly())?;
             // The first one has a color behind it.
             if at > 0 {
                 let color = if *act == Act::Leave {
@@ -317,6 +383,29 @@ impl CallScreen {
         }
         self.acts.replace(new);
         Ok(())
+    }
+
+    /// Where the sound goes belongs to the buttons that nobody needs in a hurry.
+    fn place_output(&self, env: &mut Env, host: &Host, scrolled: bool) -> Result<()> {
+        if self.is_output_scrolled.replace(scrolled) == scrolled {
+            return Ok(());
+        }
+        let (from, to) = if scrolled {
+            (&self.bar, &self.scrolled)
+        } else {
+            (&self.scrolled, &self.bar)
+        };
+        let output = self.output.view();
+        let own: &View = output.as_ref();
+        let group: &ViewGroup = (**from).as_ref();
+        group.remove_view(env, own)?;
+        let is_beside = host.style.is_wide && !scrolled;
+        let (width, weight) = if is_beside {
+            (0, 1.)
+        } else {
+            (MATCH_PARENT, 0.)
+        };
+        add(env, to, own, width, WRAP_CONTENT, weight)
     }
 
     /// A screen reader says whether they are heard now. Nobody else needs the words, because the
@@ -340,7 +429,8 @@ impl CallScreen {
 
     /// Whether all of the notice is on the screen. Large letters on a small phone can take more
     /// room than there is, and a line that is cut off counts as not shown.
-    fn can_be_read(&self, env: &mut Env, style: &Style) -> Result<bool> {
+    fn can_be_read(&self, env: &mut Env, host: &Host) -> Result<bool> {
+        let style = &host.style;
         if !self.notice.is_shown() {
             return Ok(false);
         }
@@ -349,12 +439,25 @@ impl CallScreen {
         // Android has no lines before it has laid them out.
         let lines = text.get_line_count(env)?;
         let needed = lines * text.get_line_height(env)? + 2 * style.px(space(2));
-        Ok(lines > 0 && own.get_height(env)? >= needed)
+        if lines <= 0 {
+            return Ok(false);
+        }
+        let (_, top) = place_of(env, own)?;
+        let bottom = top + own.get_height(env)?;
+        // The card of a call that rings can lie on it.
+        let covered = host.over_place(env)?.map_or(0, |(_, bottom)| bottom);
+        let window = self.base.root.get_height(env)?;
+        let band = |top: jint, bottom: jint| Band {
+            top: top as f32,
+            bottom: bottom as f32,
+        };
+        let seen = band(covered, window);
+        Ok(fitting::can_be_read(band(top, bottom), needed as f32, seen))
     }
 
     fn tell_notice(&self, env: &mut Env, host: &Host) -> Result<()> {
         // Two lines in a small window don't tell anybody all of it.
-        let is_shown = !self.is_small && self.can_be_read(env, &host.style)?;
+        let is_shown = !self.is_small && self.can_be_read(env, host)?;
         self.app.notice_shown(is_shown);
         Ok(())
     }
@@ -364,9 +467,28 @@ impl CallScreen {
 fn state(call: &Call, status: Option<String>) -> Option<String> {
     let question = call.question.as_ref().map(|one| one.text.clone());
     let ended = question.or_else(|| call.ended.clone());
+    // Somebody has just tried to get the sound back.
+    let tried = status.clone().filter(|_| call.is_interrupted);
     let interrupted = call.is_interrupted.then_some(INTERRUPTED);
     let now = interrupted.or(call.state).map(str::to_owned);
-    ended.or(now).or(status)
+    ended.or(tried).or(now).or(status)
+}
+
+/// How much there is between the title and the end of the window, and what a button needs of it.
+fn room(style: &Style) -> Room {
+    /// The bar with the title, and what the system has at the bottom.
+    const BARS: f32 = 112.;
+    /// The height of a line, by the size of its letters.
+    const LINE: f32 = 1.3;
+    /// From here on one below the other fills most phones.
+    const LARGE: f32 = 1.5;
+    let words = Size::Copy as i32 as f32 * style.letters * LINE;
+    Room {
+        height: style.dp(style.height) - BARS,
+        button: (words + 2. * space(2)).max(TARGET),
+        is_wide: style.is_wide,
+        is_large: style.letters >= LARGE,
+    }
 }
 
 impl Screen for CallScreen {
@@ -404,6 +526,11 @@ impl Screen for CallScreen {
         }
         let at = usize::try_from(id - FIRST_BUTTON).ok();
         let act = at.and_then(|at| self.acts.borrow().get(at).map(|(act, _)| act.clone()));
+        let act = act.or_else(|| {
+            let at = usize::try_from(id - MORE_BUTTON).ok()?;
+            let rest = self.rest_acts.borrow();
+            rest.get(at).map(|(act, _)| act.clone())
+        });
         let act = act.or_else(|| self.stage.act(id));
         match act {
             // From a screen reader or a keyboard, which can't hold it. A finger has been here.
@@ -449,7 +576,7 @@ impl Screen for CallScreen {
                 .join(" ")
         });
         let is_new = self.notice.say(env, notice.as_deref())?;
-        self.show_buttons(env, host, call.buttons())?;
+        self.show_buttons(env, host, &call)?;
         self.show_talking(env, &call)?;
         // One is no choice.
         let output = call
@@ -474,6 +601,27 @@ mod tests {
     use aulora_screens::calling::Question;
 
     use super::*;
+
+    #[test]
+    fn the_button_to_talk_belongs_to_the_finger_that_holds_it() {
+        const ACTION_POINTER_DOWN: jint = 5;
+        const ACTION_MOVE: jint = 2;
+        let (began, talks) = held(None, (ACTION_DOWN, 0), true);
+        assert_eq!((began, talks), (Some(0), Some(true)));
+        // Another one comes down somewhere else, and both move.
+        assert_eq!(held(began, (ACTION_POINTER_DOWN, 1), false), (began, None));
+        assert_eq!(held(began, (ACTION_MOVE, 0), false), (began, None));
+        // That one goes, and changes nothing.
+        assert_eq!(held(began, (ACTION_POINTER_UP, 1), false), (began, None));
+        // The first one goes while the other stays.
+        let ended = (None, Some(false));
+        assert_eq!(held(began, (ACTION_POINTER_UP, 0), false), ended);
+        assert_eq!(held(None, (ACTION_UP, 1), false), (None, None));
+        for action in [ACTION_UP, ACTION_CANCEL, ACTION_DOWN] {
+            assert_eq!(held(began, (action, 0), false), ended);
+        }
+        assert_eq!(held(None, (ACTION_DOWN, 0), false), (None, None));
+    }
 
     #[test]
     fn a_question_comes_before_everything_else() {
@@ -504,7 +652,9 @@ mod tests {
         let status = || Some("Offline".to_owned());
         assert_eq!(state(&call, status()).as_deref(), Some("Joining…"));
         call.is_interrupted = true;
-        assert_eq!(state(&call, status()).as_deref(), Some(INTERRUPTED));
+        assert_eq!(state(&call, None).as_deref(), Some(INTERRUPTED));
+        // Such as that something else still has the sound.
+        assert_eq!(state(&call, status()).as_deref(), Some("Offline"));
         call.question = Some(Question {
             text: "Move it here?".into(),
             yes: (Act::TakeOver, "Move it here"),

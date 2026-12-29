@@ -12,7 +12,7 @@ mod write;
 use aulora_account::Account;
 use aulora_api::Id;
 use aulora_client_chat::document::Tick;
-use aulora_client_notes::Which;
+use aulora_client_notes::{Order, Which};
 use aulora_notebook::{Age, Doing, Notebook, Now, words};
 use serde::{Deserialize, Serialize};
 
@@ -117,6 +117,8 @@ pub enum Act {
     /// Into this folder, or out of every one.
     File(Id, Option<Id>),
     Tag(Id, Id, bool),
+    /// What comes first in every list on this phone.
+    Sort(Order),
     Archive(Id, bool),
     /// The folder, its revision as the person sees it, and where it goes.
     MoveFolder(Id, i64, Option<Id>),

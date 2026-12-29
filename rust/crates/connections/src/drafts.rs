@@ -143,6 +143,15 @@ impl Drafts {
         ctx.changed(Part::Drafts);
     }
 
+    /// Everything that was written goes, also what nobody has opened.
+    pub fn forget(&mut self, ctx: &mut Ctx<'_>) {
+        for slot in self.written.clone() {
+            if let Some(name) = slot.strip_prefix(PREFIX) {
+                self.typed(ctx, name, String::new());
+            }
+        }
+    }
+
     /// What was written before this start. What somebody has typed since then counts more.
     fn recall(&mut self, ctx: &mut Ctx<'_>, text: &str) {
         let before = serde_json::from_str::<BTreeSet<String>>(text).unwrap_or_default();

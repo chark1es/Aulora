@@ -89,7 +89,8 @@ pub fn plans() {
         let app = open();
         let field = app.element(Kind::Area, "Title");
         until("the title is there again", || field.text() == title);
-        app.begins(Kind::Row, "People").tap();
+        // “People can join” is another row.
+        app.begins(Kind::Row, "People, ").tap();
         app.begins(Kind::Row, "Mira Solen").tap();
         app.back();
         app.element(Kind::Button, "Plan it").tap();

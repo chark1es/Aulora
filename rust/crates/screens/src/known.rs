@@ -67,7 +67,7 @@ impl Part for Knows {
             Told::Ready { .. } | Told::SignedIn { .. } => {
                 self.0
                     .retain(|number, _| accounts.account(*number).is_some());
-                for account in accounts.all() {
+                for account in accounts.signed_in() {
                     self.0.entry(account.number).or_insert_with(|| {
                         let keeper = Keeper::new(account, SLOT);
                         out.errands.push(keeper.open());
@@ -79,7 +79,8 @@ impl Part for Knows {
                     });
                 }
             }
-            Told::Left { number, .. } => {
+            // The lists that this one had are empty now, and the kept ones are better.
+            Told::Left { number, .. } | Told::Lapsed { number, .. } => {
                 self.0.remove(number);
             }
             _ => {}

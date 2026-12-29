@@ -296,7 +296,8 @@ impl Buttons {
         }
         let old = self.shown.replace(new.to_vec());
         let looks = |buttons: &[view::Button]| {
-            let looks = buttons.iter().map(|button| (button.main, button.is_danger));
+            let looks = buttons.iter();
+            let looks = looks.map(|own| (own.main, own.is_danger, own.is_costly()));
             looks.collect::<Vec<_>>()
         };
         if looks(&old) == looks(new) {
@@ -316,6 +317,8 @@ impl Buttons {
         for (id, button) in (self.first..).zip(new) {
             let fill = button.main.then_some(style.palette.accent);
             let built = style.button(env, context, id, &button.label, fill, &click)?;
+            let view: &View = built.as_ref();
+            view.set_filter_touches_when_obscured(env, button.is_costly())?;
             if button.is_danger {
                 let text: &TextView = built.as_ref();
                 text.set_text_color(env, argb(style.palette.danger))?;

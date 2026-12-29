@@ -222,7 +222,7 @@ pub fn runs(phone: &Phone) -> Outcome {
 
 /// Unfolds the notification with this title, if it is folded. Its row is the smallest thing
 /// around the title that can.
-fn unfold(phone: &Phone, title: &str) -> Outcome {
+pub fn unfold(phone: &Phone, title: &str) -> Outcome {
     const SHADE: Option<&str> = Some("com.android.systemui");
     let nodes = phone.nodes(SHADE)?;
     let Some(title) = nodes.iter().find(|node| node.label() == title) else {

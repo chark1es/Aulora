@@ -75,6 +75,7 @@ define_class!(
                 register(&table);
                 let touches = Touches::on(self, &table, self.mtm());
                 let _ = self.ivars().touches.set(touches);
+                speech::has_rows(&table, self.has_rows(), self.mtm());
             }
             if let Some(kind) = self.search() {
                 self.add_search(kind);
@@ -682,7 +683,7 @@ impl List {
         search.setHidesNavigationBarDuringPresentation(false);
         let bar = search.searchBar();
         let label = string(kind.label());
-        bar.setPlaceholder(Some(&label));
+        bar.setPlaceholder(Some(&string(kind.hint())));
         bar.setText(Some(&string(&app::searched())));
         let field = bar.searchTextField();
         field.setTextColor(Some(&color(|p| p.text)));
@@ -716,6 +717,12 @@ impl List {
         let at = usize::try_from(path.row()).ok()?;
         let view = self.ivars().view.borrow();
         view.rows.get(at).filter(|_| path.section() == 1).cloned()
+    }
+
+    /// What is happening is a row too.
+    fn has_rows(&self) -> bool {
+        let view = self.ivars().view.borrow();
+        view.status.is_some() || !view.rows.is_empty()
     }
 
     fn moved(&self) {
@@ -763,6 +770,7 @@ impl List {
         if is_other {
             // It keeps its place.
             table.reloadData();
+            speech::has_rows(&table, self.has_rows(), self.mtm());
         } else {
             // The cells stay, and with them a finger that is just pressing one. Loading them all
             // again could lose that whenever somebody comes or goes.

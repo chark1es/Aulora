@@ -1,6 +1,7 @@
 //! The offline demo for the stores, with the real client and nothing in between.
 
 use super::*;
+use crate::{files::Chore, pictures::What};
 
 impl Phone {
     /// Without any account, and with a server only in the phone itself.
@@ -134,4 +135,38 @@ fn what_the_demo_has_not_says_so() {
     phone.act(&Action::SignOut(phone.account));
     assert!(phone.client.accounts.all().is_empty());
     assert_eq!(view(&mut phone.client).shape.fields, [Kind::Address]);
+}
+
+#[test]
+fn the_demo_has_a_film_and_a_sound_that_come_whole() {
+    let mut phone = Phone::in_the_demo();
+    phone.act(&Action::OpenChannel(phone.account, id("design")));
+    let room = Room {
+        channel: id("design"),
+        ..phone.room()
+    };
+    for file in ["review-film", "review-sound"] {
+        let does = Does::OpenFile(id(file));
+        phone.act(&Action::Message(room.clone(), id("media"), does));
+        let shape = view(&mut phone.client).shape;
+        let words: Vec<_> = shape.buttons.iter().map(|b| b.label.as_str()).collect();
+        assert_eq!(words, ["Play", "Save"], "{}", shape.title);
+        phone.act(&Action::Play(phone.account, What::message(&id(file))));
+        let parts = phone
+            .client
+            .chores()
+            .into_iter()
+            .filter_map(|chore| match chore {
+                Chore::Part { part, .. } => Some(part),
+                _ => None,
+            });
+        let parts: Vec<_> = parts.collect();
+        // It fits into one part, so nobody waits for a second one.
+        let [part] = &parts[..] else {
+            panic!("{} parts", parts.len())
+        };
+        let bytes = part.bytes.as_ref().unwrap();
+        assert!(part.is_last && bytes.0.len() > 400_000);
+        phone.act(&Action::Back);
+    }
 }

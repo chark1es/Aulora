@@ -26,6 +26,7 @@ use crate::{
     chat::{Hint, Room},
     drive,
     pictures::What,
+    playing::Stage,
     view::{Action, Button, Shape, View},
 };
 
@@ -82,6 +83,8 @@ pub struct File {
     pub blurhash: Option<String>,
     /// What to load for a picture among the messages. Nothing if that would be too much.
     pub preview: Option<Variant>,
+    /// For a film or a sound, which plays in its row. Only [`Client::said`] knows it.
+    pub plays: Option<Stage>,
 }
 
 impl File {
@@ -94,6 +97,7 @@ impl File {
             shape: None,
             blurhash: None,
             preview: None,
+            plays: None,
         };
         let file = match about {
             About::Unknown => return empty("Loading a file…"),
@@ -357,6 +361,15 @@ pub enum Chore {
     /// Someone signed out. Delete all copies of this account. It doesn't come if the server
     /// ended the session: the store stays then, with what still waits for its files.
     Clear { owner: String },
+    /// Keep the parts that come under this load for a player. `size` is that of the whole file.
+    Fetch {
+        account: u64,
+        load: u64,
+        owner: String,
+        size: u64,
+    },
+    /// Nobody waits for the rest of it any more.
+    Drop { account: u64, load: u64 },
 }
 
 impl Client {
@@ -381,7 +394,7 @@ impl Client {
         self.rooms.owner(account)
     }
 
-    fn files(
+    pub(crate) fn files(
         &mut self,
         account: u64,
         now: Now,
@@ -622,8 +635,9 @@ impl Client {
         self.rooms.is_busy() || self.sections.is_busy()
     }
 
-    /// The system is about to stop the app. [`Hint::Rested`] says that everything is written
-    /// down.
+    /// The system is about to stop the app, so no part of a file begins to leave any more.
+    /// [`Hint::Rested`] says that everything is written down. What someone wrote is already
+    /// written down when they leave the app, see [`Client::shown`].
     pub fn pause(&mut self, now: Now) -> Vec<Do> {
         let all = self.rooms.accounts();
         self.resting = all.iter().copied().collect();
@@ -684,24 +698,42 @@ impl Client {
         let talks = self.rooms.talks(account);
         let about = talks.map_or(About::Gone, |talks| talks.file(id));
         let file = File::new(id, about);
+        let plays = matches!(file.kind, Some(Kind::Video | Kind::Sound));
         // Never by its name: a program can have any. Whoever wants such a file finds it where
         // it was saved.
         let is_known = matches!(file.kind, Some(Kind::Pdf | Kind::Video | Kind::Sound));
         let saved = self.saved.as_ref();
         let opens = is_known && saved.is_some_and(|(own, one)| (*own, one) == (account, id));
         let more = match file.kind {
-            None | Some(Kind::Picture) => None,
+            None | Some(Kind::Picture | Kind::Video | Kind::Sound) => None,
             Some(_) if opens => None,
             Some(Kind::Pdf) => Some(OF_PDF),
             Some(_) => Some(OF_OTHERS),
         };
         let text = more.map(|more| format!("{}\n\n{more}", file.detail));
         let mut buttons = vec![];
+        let mut status = None;
+        let stage = self.how_it_plays(account, id, file.kind);
+        let is_there = stage == Some(Stage::There);
+        if let Some(stage) = &stage {
+            status = stage.words().map(str::to_owned);
+            let press = stage.press(account, &What::message(id));
+            buttons.extend(press.map(|(does, label)| match stage {
+                Stage::Idle => Button::main(does, label),
+                _ => Button::other(does, label),
+            }));
+        }
         let save = Action::SaveFile(account, id.clone());
+        let open = Action::OpenSaved(account, id.clone());
+        match (opens, plays) {
+            (true, true) => buttons.push(Button::other(open, "Open")),
+            (true, false) => buttons.push(Button::main(open, "Open")),
+            _ => {}
+        }
         if opens {
-            let open = Action::OpenSaved(account, id.clone());
-            buttons.push(Button::main(open, "Open"));
             buttons.push(Button::other(save, "Save again"));
+        } else if plays {
+            buttons.push(Button::other(save, "Save"));
         } else if file.kind.is_some() {
             buttons.push(Button::main(save, "Save"));
         }
@@ -715,9 +747,10 @@ impl Client {
                 is_list: false,
                 spot: None,
                 picture: (file.kind == Some(Kind::Picture)).then(|| (account, What::message(id))),
+                plays: is_there.then(|| (account, What::message(id))),
                 ..Shape::default()
             },
-            status: notice,
+            status: notice.or(status),
             busy: false,
             rows: vec![],
         }

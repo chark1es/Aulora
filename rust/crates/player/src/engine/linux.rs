@@ -14,7 +14,8 @@ use std::{
 use libloading::Library;
 
 use super::Input;
-use crate::{Engine, Frame, Kind, Look, Order, Problem, State, WIDE, coming::Reader};
+use crate::{Engine, Frame, Kind, Look, Order, Problem, State, WIDE};
+use aulora_media_kind::Reader;
 
 /// Any of its objects.
 type Object = *mut c_void;
@@ -650,7 +651,7 @@ impl Drop for Linux {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{coming::tests::while_it_comes, kind::samples};
+    use aulora_media_kind::{samples, while_it_comes};
     use std::{
         io::Cursor,
         time::{Duration, Instant},
@@ -666,7 +667,7 @@ mod tests {
             return;
         }
         let sound = samples::silence();
-        let kind = crate::known(&mut Cursor::new(&sound)).unwrap();
+        let kind = aulora_media_kind::look_at(&mut Cursor::new(&sound)).unwrap();
         let look = while_it_comes("gstreamer", &sound, 1_000, move |reader| {
             let mut player = Linux::open(Input::Parts(reader), &kind).unwrap();
             let begins = Instant::now();
