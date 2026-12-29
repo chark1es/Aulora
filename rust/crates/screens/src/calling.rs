@@ -528,6 +528,7 @@ impl Client {
 
     fn decline_call(&mut self, account: u64, call: &Id) {
         let now = self.now;
+        self.forget_answer_to(account, call);
         if let Some(calls) = &mut self.calling.calls {
             let out = calls.decline(account, call, &mut self.accounts, now);
             self.owed.extend(out);
@@ -827,6 +828,7 @@ impl Client {
                 self.close_call(account);
             }
             Act::TakeOver => {
+                self.forget_answer();
                 self.order(account, Command::TakeOver);
             }
             Act::PutOut => self.put_out(account),
@@ -884,6 +886,7 @@ impl Client {
             JoinTarget::Meeting { meeting, .. } => Id::new(meeting.0.as_str()),
             JoinTarget::Channel { .. } | JoinTarget::Call(_) => None,
         };
+        self.forget_answer();
         self.calling.camera.forget();
         // An answer about the microphone is for the call before.
         self.calling.wants = false;

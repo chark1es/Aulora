@@ -196,7 +196,7 @@ pub(crate) struct Alerts {
     /// The pushes that not every account has answered yet.
     asked: Vec<Asked>,
     /// Whoever answers a call gets into it as soon as this phone knows that it rings: the account,
-    /// the call, and until when that is worth it. Only another answer changes it.
+    /// the call, and until when that is worth it. Only what they do about calls changes it.
     joins: Option<(u64, Id, u64)>,
     /// The app is connected only to say that someone declined calls: the operations, and until
     /// when it tries each.
@@ -889,6 +889,21 @@ impl Client {
         if ended && !self.is_shown {
             self.accounts.shown(false, now)
         } else {
+    /// They go into a call by themselves. An answer from before would take them out of it again.
+    pub(crate) fn forget_answer(&mut self) {
+        if let Some(alerts) = &mut self.alerts {
+            alerts.joins = None;
+        }
+    }
+
+    /// They don't want to answer this one any more.
+    pub(crate) fn forget_answer_to(&mut self, account: u64, call: &Id) {
+        if let Some(alerts) = &mut self.alerts {
+            let is_it = |own: &mut (u64, Id, u64)| own.0 == account && own.1 == *call;
+            alerts.joins.take_if(is_it);
+        }
+    }
+
             vec![]
         }
     }
@@ -911,6 +926,7 @@ impl Client {
             if let Some(alerts) = self.alerts.as_mut().filter(|_| !self.is_shown) {
                 alerts.lingers.push((op, now.ticks + PATIENCE));
             }
+        self.forget_answer_to(number, &call);
         }
         if let Some(alerts) = &mut self.alerts {
             alerts.hide(id.to_owned());
