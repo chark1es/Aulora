@@ -1279,6 +1279,7 @@ fn an_answer_and_a_change_of_a_series_go_out_with_the_time_that_was_meant() {
         calendar: id("work"),
         event: "dinner".into(),
         version: "v1".into(),
+        series_version: Some("s1".into()),
         title: "Dinner".into(),
         reach: Reach::One,
         at: Some(start.clone()),
@@ -1290,6 +1291,7 @@ fn an_answer_and_a_change_of_a_series_go_out_with_the_time_that_was_meant() {
     let sent = &app.outbox[0];
     assert_eq!(sent.name, "calendar.respond");
     assert_eq!(sent.args["answer"], "tentative");
+    assert_eq!(sent.args["seriesVersion"], "s1");
     assert_eq!(
         sent.args["at"],
         json!({"at": START + HOUR, "zone": "Etc/UTC"})
