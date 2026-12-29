@@ -11,6 +11,8 @@ pub struct Text {
     /// What the server had when they began.
     base: RwSignal<String>,
     theirs: RwSignal<Option<String>>,
+    /// What is being saved.
+    sent: StoredValue<Option<String>>,
     /// Whether the server has said anything yet.
     known: StoredValue<bool>,
 }
@@ -23,6 +25,7 @@ impl Text {
             value: RwSignal::new(now.clone()),
             base: RwSignal::new(now),
             theirs: RwSignal::new(None),
+            sent: StoredValue::new(None),
             known: StoredValue::new(false),
         }
     }
@@ -35,7 +38,13 @@ impl Text {
         let typed = self.value.get_untracked();
         let first = !self.known.get_value();
         self.known.set_value(true);
-        if typed == base || typed == now {
+        let own = self.sent.with_value(|sent| sent.as_ref() == Some(&now));
+        if own && typed != now {
+            // They saved this and have gone on, perhaps back to what was there before.
+            self.base.set(now);
+            self.theirs.set(None);
+        } else if typed == base || typed == now {
+            self.sent.set_value(None);
             self.base.set(now.clone());
             self.theirs.set(None);
             self.value.set(now);
@@ -55,7 +64,9 @@ impl Text {
     /// What to save, or nothing while somebody else's text waits for a choice.
     pub fn ready(self) -> Option<String> {
         let waits = self.theirs.with_untracked(Option::is_some);
-        (!waits).then(|| self.value.get_untracked())
+        let text = (!waits).then(|| self.value.get_untracked());
+        self.sent.set_value(text.clone());
+        text
     }
 
     /// The server took this. The page can have heard of it before the answer, and then it isn't
@@ -65,6 +76,7 @@ impl Text {
         if self.theirs.try_with_untracked(own) == Some(true) {
             self.theirs.set(None);
         }
+        self.sent.try_set_value(None);
         self.base.try_set(text);
         self.known.try_set_value(true);
     }
@@ -72,6 +84,7 @@ impl Text {
     /// It is about something else now.
     pub fn reset(self, now: String) {
         self.theirs.try_set(None);
+        self.sent.try_set_value(None);
         self.base.try_set(now.clone());
         self.value.try_set(now);
         self.known.try_set_value(true);
@@ -127,5 +140,57 @@ impl Text {
             {self.meanwhile()}
         }
         .into_any()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `test` does with a text that follows the server, which has "old".
+    fn with(test: impl FnOnce(Text)) {
+        Owner::new().with(|| {
+            let text = Text::new("");
+            text.follow("old".into());
+            test(text);
+        });
+    }
+
+    fn now(text: Text) -> (String, bool, Option<String>) {
+        let theirs = text.theirs.get_untracked();
+        (text.value.get_untracked(), text.is_changed(), theirs)
+    }
+
+    #[test]
+    fn going_back_to_the_old_text_while_it_is_saved_is_a_change_too() {
+        // The page can hear of it before the answer comes, and after it.
+        for early in [true, false] {
+            with(|text| {
+                text.value.set("new".into());
+                assert_eq!(text.ready().as_deref(), Some("new"));
+                text.value.set("old".into());
+                if early {
+                    text.follow("new".into());
+                }
+                text.saved("new".into());
+                if !early {
+                    text.follow("new".into());
+                }
+                assert_eq!(now(text), ("old".into(), true, None));
+            });
+        }
+    }
+
+    #[test]
+    fn whoever_has_typed_nothing_sees_what_others_make_of_it() {
+        with(|text| {
+            text.follow("theirs".into());
+            assert_eq!(now(text), ("theirs".into(), false, None));
+            text.value.set("mine".into());
+            text.follow("others".into());
+            let theirs = Some("others".into());
+            assert_eq!(now(text), ("mine".into(), true, theirs));
+            assert_eq!(text.ready(), None);
+        });
     }
 }
