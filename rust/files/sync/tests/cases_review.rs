@@ -213,6 +213,31 @@ both!(
     }
 );
 
+// B has the bytes of an upload that went well long ago, so no review of that one can come. The
+// reply matched it to the new upload as well, and the review of that is not what B waits for.
+both!(
+    the_bytes_of_an_old_upload_wait_for_no_review_of_it,
+    |shared| {
+        let world = World::single(shared).await;
+        for text in ["synthetic-X", "synthetic-Y"] {
+            world.push(text).await;
+        }
+        world.after_the_watch().await;
+        // Equal times, so nothing shows that B is the older one.
+        world.fake.state().ties = true;
+        world.edit_when(Kind::Final, Side::Before, "synthetic-X");
+        let wrong = Effect::Body(Lie::OldHead);
+        world.fake.fault(Kind::Final, 0, wrong);
+        let queued = world.push(U).await;
+        review(&world).await;
+        let status = world.status().await;
+        assert_eq!((status.state, status.revision), (LinkState::Active, queued));
+        assert!(status.owed.is_empty(), "{status:?}");
+        assert_eq!(world.fake.calls(Kind::Pin), 0, "the log has these bytes");
+        world.check().await;
+    }
+);
+
 // Without any reading of B there is only the reply, which gives it the upload's bytes.
 both!(
     a_version_that_was_never_read_cannot_be_supplied_yet,

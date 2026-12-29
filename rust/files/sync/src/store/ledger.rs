@@ -88,21 +88,34 @@ macro_rules! bytes_read {
     };
 }
 
+/// The sessions `s` that carried what was read of revision `r`, with their pushes `p`. Both whether
+/// the log has its bytes and whether to leave it alone go by these, and not by any other session
+/// that a reply matched it to.
+macro_rules! carried {
+    () => {
+        concat!(
+            "(",
+            bytes_read!(),
+            ") b JOIN drive_sessions s ON s.link_id=$1 AND s.md5=b.md5
+               AND s.size=coalesce(b.size,s.size) JOIN drive_pushes p ON p.operation=s.operation"
+        )
+    };
+}
+
 /// Whether revision `r` may be one of our own uploads: it was matched to a session, and what was
 /// read of it bears that out. A match may rest on a wrong reply, and then `r` is somebody else's
 /// version that our write displaced.
 macro_rules! may_be_ours {
     () => {
         concat!(
-            "(r.annotation IS NOT NULL AND EXISTS (SELECT FROM (",
-            bytes_read!(),
-            ") b JOIN drive_sessions s ON s.link_id=$1 AND s.md5=b.md5
-               AND s.size=coalesce(b.size,s.size)))"
+            "(r.annotation IS NOT NULL AND EXISTS (SELECT FROM ",
+            carried!(),
+            "))"
         )
     };
 }
 
-pub(super) use {bytes_read, may_be_ours};
+pub(super) use {bytes_read, carried, may_be_ours};
 
 /// Where an observation belongs.
 #[derive(Clone, Copy)]

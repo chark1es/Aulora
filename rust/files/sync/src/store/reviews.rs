@@ -2,7 +2,10 @@
 
 use crate::{
     Error,
-    store::{Session, ledger::bytes_read},
+    store::{
+        Session,
+        ledger::{bytes_read, carried},
+    },
 };
 use sqlx::PgConnection;
 
@@ -66,19 +69,17 @@ pub(crate) const LATE: &str = "suspected late completion";
 
 /// The revisions that have a session's bytes are in the log as the save it carried, so no pin is
 /// spent on them. That takes a reading of the revision which gives it these bytes, and may come
-/// long after the match. One that stopped the link waits for the review.
+/// long after the match. One that stopped the link waits for the review of every session that
+/// carried its bytes. A session with no G8 has nothing to be reviewed.
 pub(crate) async fn hold_matches(db: &mut PgConnection, link: &str) -> Result<(), Error> {
     sqlx::query(concat!(
         "UPDATE drive_revisions u SET held=f.queued FROM (SELECT r.revision_id,
-           (SELECT p.queued_revision FROM (",
-        bytes_read!(),
-        ") b JOIN drive_sessions s ON s.link_id=$1 AND s.md5=b.md5
-             AND s.size=coalesce(b.size,s.size) JOIN drive_pushes p ON p.operation=s.operation
-            WHERE r.annotation<>$2 OR (EXISTS (SELECT FROM drive_gaps g
-                WHERE g.operation=s.operation AND g.reason='G8')
-              AND NOT EXISTS (SELECT FROM drive_gaps g WHERE g.operation=s.operation
-                AND g.reason='G8' AND NOT EXISTS (SELECT FROM drive_reviews v
-                  WHERE v.gap_id=g.id)))
+           (SELECT p.queued_revision FROM ",
+        carried!(),
+        " WHERE r.annotation<>$2 OR NOT EXISTS (SELECT FROM drive_sessions t
+                JOIN drive_gaps g ON g.operation=t.operation AND g.reason='G8'
+              WHERE t.link_id=$1 AND t.md5=s.md5 AND t.size=s.size
+                AND NOT EXISTS (SELECT FROM drive_reviews v WHERE v.gap_id=g.id))
             ORDER BY s.created_at, s.id LIMIT 1) AS queued
          FROM drive_revisions r WHERE r.link_id=$1 AND r.annotation IS NOT NULL
            AND r.held IS NULL AND r.imported IS NULL AND r.attributed_to IS NULL) f

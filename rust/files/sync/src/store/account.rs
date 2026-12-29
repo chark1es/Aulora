@@ -11,7 +11,7 @@ use crate::{
     },
     store::{
         self, LinkState,
-        ledger::{bytes_read, may_be_ours},
+        ledger::{bytes_read, carried, may_be_ours},
     },
 };
 use sqlx::{PgConnection, Row, postgres::PgRow};

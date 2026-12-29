@@ -10,7 +10,7 @@ use crate::{
     },
     store::{
         self,
-        ledger::{bytes_read, may_be_ours},
+        ledger::{bytes_read, carried, may_be_ours},
     },
 };
 use sqlx::{AssertSqlSafe, PgConnection, Row, postgres::PgRow};
