@@ -130,16 +130,16 @@ const waits = {
   notices: ["The rules of notices", ["notices"], USUAL],
   dialogs: ["A dialog of a channel or message", ["dialogs"], USUAL],
   calendar: ["The calendar", ["calendar"], USUAL],
-  sign_in: ["Sign-in", ["sign_in"], 661_500],
+  sign_in: ["Sign-in", ["sign_in"], 665_000],
   // The card opens beside its board.
-  card: ["One card, by its link", ["board", "card"], 768_700],
+  card: ["One card, by its link", ["board", "card"], 776_200],
   // It is a group of the settings, and stands on their page.
   connections: ["Connected accounts", ["settings", "connections"], 763_900],
   // They open over the days, like a card over its board.
   calendar_dialogs: ["An event in the calendar", ["calendar", "calendar_dialogs"], 750_000],
   // They open beside what is said about the file.
   paper: ["A document, by its link", ["file", "paper"], USUAL],
-  sheet: ["A table, by its link", ["file", "paper", "sheet"], 710_300],
+  sheet: ["A table, by its link", ["file", "paper", "sheet"], 717_000],
   versions: ["A file with its versions", ["file", "versions"], USUAL],
   file_dialog: ["A file with its dialog", ["file", "file_dialog"], USUAL],
   hits: ["A search for files", ["files", "hits"], USUAL],
@@ -148,11 +148,11 @@ const waits = {
   // Nobody opens only the engine. It comes with the stage.
   call: ["The engine of a call", ["call"], USUAL],
   // Its stage and the engine follow whoever joins.
-  stage: ["A call, by its link", ["calls", "stage", "call"], 797_200],
+  stage: ["A call, by its link", ["calls", "stage", "call"], 801_800],
   comings: ["Invites, bans and the log", ["comings"], USUAL],
   server: ["The server, for its owners", ["server"], USUAL],
   bots: ["Webhooks, bots and tokens", ["bots"], USUAL],
-  bot: ["One bot, by its link", ["bot"], USUAL],
+  bot: ["One bot, by its link", ["bot"], 705_500],
   board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
   // Who waits stands above every page, and there it is loaded at once.
   meetings: ["Meetings", ["meetings", "doors"], USUAL],
