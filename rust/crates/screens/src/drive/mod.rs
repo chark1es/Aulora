@@ -37,7 +37,7 @@ pub(crate) use self::{
     loads::is_load,
 };
 pub use self::{
-    adding::{Goes, Way},
+    adding::{Goes, MOST_AT_ONCE, Way},
     changing::Text,
     desks::{Back, Copied, Copying, Job},
     google::Does,

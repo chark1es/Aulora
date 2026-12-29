@@ -1078,7 +1078,9 @@ impl App {
             let name = random::<16>()?.map(|byte| format!("{byte:02x}")).concat();
             Some(folder.join(name))
         });
-        if pick(env, activity, photo.as_deref()).is_ok() {
+        // A file has one next version.
+        let several = !matches!(goal, Goal::Drive(_, Goes::Version(..)));
+        if pick(env, activity, photo.as_deref(), several).is_ok() {
             self.picking.replace(Some((goal.clone(), photo)));
             // The server says how large a file can be, while someone chooses.
             return self.run(env, |client, now| client.choosing(goal.account(), now));
@@ -1186,6 +1188,12 @@ impl App {
         let mut chosen = Vec::new();
         self.run(env, |client, now| {
             let mut todo = Vec::new();
+            // Another app can hand over several, even if it was asked for one.
+            if let Goal::Drive(_, goes) = goal
+                && !client.takes_together(goes, found.len())
+            {
+                return todo;
+            }
             let owner = client.owner(goal.account()).map(str::to_owned);
             let most = client.largest(goal.account());
             for from in found {
@@ -2078,15 +2086,15 @@ fn photo_authority(env: &mut Env, context: &Context) -> Result<String> {
 /// Offers the phone's own app for picking files, and beside it the camera if there is a place
 /// for a `photo`. Neither needs a permission. This app can read only what someone picks, and
 /// the camera app can write only this one file.
-fn pick(env: &mut Env, activity: &Activity, photo: Option<&Path>) -> Result<()> {
+fn pick(env: &mut Env, activity: &Activity, photo: Option<&Path>, several: bool) -> Result<()> {
     let action = env.new_string(ACTION_OPEN_DOCUMENT)?;
     let category = env.new_string(CATEGORY_OPENABLE)?;
-    let several = env.new_string(EXTRA_ALLOW_MULTIPLE)?;
+    let multiple = env.new_string(EXTRA_ALLOW_MULTIPLE)?;
     let any = env.new_string("*/*")?;
     let files = Intent::new(env)?
         .set_action(env, &action)?
         .add_category(env, &category)?
-        .put_flag(env, &several, true)?
+        .put_flag(env, &multiple, several)?
         .set_type(env, &any)?;
     let camera = photo.map(|photo| camera(env, activity.as_ref(), photo));
     let intent = if let Some(Ok(camera)) = camera {

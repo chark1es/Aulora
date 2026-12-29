@@ -12,6 +12,8 @@ use crate::files::Fetched;
 
 /// The numbers of files in messages begin at one, and never get here.
 const FIRST: u64 = 1 << 62;
+/// The app gets so many files for Drive at once.
+pub const MOST_AT_ONCE: usize = 50;
 
 /// Where something goes that someone picks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,10 +102,19 @@ impl Adding {
         FIRST + self.last
     }
 
-    /// Someone picked a file, and the app gets it now. Nothing if there can only be one.
+    /// Whether the app gets as many files now as it may.
+    pub fn is_full(&self) -> bool {
+        let all = self.items.values();
+        let coming = all.filter(|item| matches!(item.state, State::Coming(_)));
+        coming.count() >= MOST_AT_ONCE
+    }
+
+    /// Someone picked a file, and the app gets it now. Nothing if there can only be one, or if
+    /// this [is full](Self::is_full).
     pub fn add(&mut self, goes: &Goes, name: String) -> Option<u64> {
         let is_one = |item: &Item| item.goes == *goes && !matches!(item.state, State::Lost(_));
-        if matches!(goes, Goes::Version(..)) && self.items.values().any(is_one) {
+        let has_one = matches!(goes, Goes::Version(..)) && self.items.values().any(is_one);
+        if has_one || self.is_full() {
             return None;
         }
         let number = self.number();
@@ -375,6 +386,20 @@ mod tests {
         assert!(settled.goes.is_empty());
         assert_eq!(settled.frees, ["b"]);
         assert!(matches!(adding.get(second).unwrap().state, State::Lost(_)));
+    }
+
+    #[test]
+    fn there_is_room_again_once_a_file_is_here() {
+        let mut adding = Adding::default();
+        let add = |adding: &mut Adding| adding.add(&channel(), "a".into());
+        let first = add(&mut adding).unwrap();
+        for _ in 1..MOST_AT_ONCE {
+            add(&mut adding).unwrap();
+        }
+        assert!(adding.is_full());
+        assert_eq!(add(&mut adding), None);
+        adding.picked(first, picked("a"), false).unwrap();
+        assert!(add(&mut adding).is_some());
     }
 
     #[test]

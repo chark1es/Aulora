@@ -19,6 +19,7 @@ pub mod channels;
 pub mod chat;
 pub mod chores;
 pub mod copies;
+mod crew;
 pub mod drive;
 mod enter;
 pub mod files;

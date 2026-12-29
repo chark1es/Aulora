@@ -11,7 +11,7 @@ use aulora_drive::{Finding, Take};
 
 use super::*;
 use crate::{
-    drive::{Act, Copied, Copying, Goes, Pane as Of, Place, Text as Field, Way},
+    drive::{Act, Copied, Copying, Goes, MOST_AT_ONCE, Pane as Of, Place, Text as Field, Way},
     files::{Chore, Lost, Part, Picked},
     paper::Paper,
     pictures::What,
@@ -1058,6 +1058,30 @@ fn whoever_signs_out_hears_of_files_that_are_not_in_drive_yet() {
     assert_eq!(phone.title(), "Before others can see it");
     phone.act(&Action::OpenAccount(phone.account));
     assert!(own::asks(&mut phone, "Sign out").starts_with(LOST));
+}
+
+#[test]
+fn only_so_many_files_come_at_once_and_a_version_is_one_file() {
+    let mut phone = Phone::new();
+    phone.copying();
+    let account = phone.account;
+    let goes = Goes::New(FilePlace::Private);
+    let add = |phone: &mut Phone| phone.client.add_file(account, &goes, "File".into());
+    for _ in 0..MOST_AT_ONCE {
+        assert!(add(&mut phone).is_some());
+    }
+    assert_eq!(phone.client.notice, None);
+    assert_eq!(add(&mut phone), None);
+    let said = phone.client.notice.take().unwrap();
+    assert!(said.starts_with("You can add 50 files at once."), "{said}");
+
+    let version = Goes::Version(id("lake"), 4);
+    assert!(phone.client.takes_together(&version, 1));
+    assert!(phone.client.takes_together(&goes, 2));
+    assert_eq!(phone.client.notice, None);
+    assert!(!phone.client.takes_together(&version, 2));
+    let said = phone.client.notice.take().unwrap();
+    assert!(said.starts_with("Choose only one file"), "{said}");
 }
 
 /// Someone picked it as a file. Others may not be able to show it, but it is the original.

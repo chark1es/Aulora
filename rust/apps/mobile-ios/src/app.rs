@@ -1107,9 +1107,6 @@ pub fn take_offer(at: At<'_>, name: &str) {
 
 // Files in messages.
 
-/// So many photos can be added to Drive at once.
-const MOST_AT_ONCE: usize = 50;
-
 /// Someone wants to add files to what they write here. `has` is how many it has already.
 pub fn choose(goal: &Goal, from: pick::Origin, has: usize) {
     let Some(app) = running() else { return };
@@ -1119,7 +1116,7 @@ pub fn choose(goal: &Goal, from: pick::Origin, has: usize) {
     let most = match goal {
         Goal::Message(_) => MAX_ATTACHMENTS,
         Goal::Card(..) => MAX_FILES,
-        Goal::Drive(_, Goes::New(_)) => MOST_AT_ONCE,
+        Goal::Drive(_, Goes::New(_)) => drive::MOST_AT_ONCE,
         Goal::Drive(_, Goes::Version(..)) | Goal::Portrait(_) => 1,
     };
     app.pick(&window, from, goal.clone(), most.saturating_sub(has));
