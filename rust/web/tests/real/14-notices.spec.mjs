@@ -227,8 +227,10 @@ test("turning notifications on says so when the client didn't arrive whole, and 
     await context.addInitScript(subscribes);
     const person = new Person(context);
     await person.post("/v2/auth/sign-in", { email: OWNER.email, password: PASSWORD });
-    // Only the worker asks for this one, so it can't be installed.
-    await stage(owner.context, "lose", { file: "icon-512" });
+    // The page itself doesn't need this file. The worker keeps it, so without it it isn't installed.
+    const worker = await owner.context.request.get(`${SITE}/sw.js`);
+    expect(await worker.text()).toContain('"/licences.html"');
+    await stage(owner.context, "lose", { file: "licences.html" });
     const page = await person.open("/settings/notifications");
     const away = section(page, "When Aulora is closed");
     await away.getByRole("button", { name: "Turn on notifications" }).click();
