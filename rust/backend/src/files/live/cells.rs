@@ -54,8 +54,14 @@ struct Sheet {
     columns: Vec<Shift>,
 }
 
-/// The names of sheets by their numbers, which stay when somebody renames one.
-pub(super) type Tabs = HashMap<i64, String>;
+/// What a sheet was called when somebody saw it, and how many rows and columns it had.
+pub(super) struct Tab {
+    pub name: String,
+    pub size: (u32, u32),
+}
+
+/// Sheets by their numbers, which stay when somebody renames one.
+pub(super) type Tabs = HashMap<i64, Tab>;
 
 /// A cell that is set, where it was before this edit and where it is after it.
 pub(super) struct Written {
@@ -68,9 +74,26 @@ pub(super) struct Written {
 /// Cells of a sheet that become one, and those of them that are empty by now.
 type Merge = (i64, Area, HashSet<(u32, u32)>);
 
-/// What has to be as the person saw it, in places from before the edit.
+/// What has to be as the person saw it, in places from before the edit. **Whatever a step reads,
+/// replaces or takes away is here, or [`exact`](Self::exact) is set.**
 #[derive(Default)]
 pub(super) struct Needs {
+    /// Something of it is compared with nothing: what a formula reads, borders and rules that go
+    /// with a row, the order of the sheets. So it may only be made to the very version that the
+    /// person saw.
+    pub exact: bool,
+    /// Rows, or columns, that have to hold the same: only that shows that they are still those.
+    /// Where they begin and end.
+    pub kept: Vec<(i64, bool, (u32, u32))>,
+    /// Columns whose first cell has to be the same, which is mostly what they are called. The
+    /// others below it can change without making it another column.
+    pub heads: Vec<(i64, u32)>,
+    /// Cells that a number goes into, and the format that it was read with if anybody says so.
+    pub numbers: Vec<(i64, u32, u32, Option<String>)>,
+    /// Looks that are replaced, where, and which part of them.
+    pub looks: Vec<(i64, Area, CellFormat)>,
+    /// The widths of columns, or the heights of rows, that are replaced.
+    pub sizes: Vec<(i64, bool, (u32, u32))>,
     /// Cells and what was seen in them.
     pub seen: Vec<(i64, u32, u32, CellContent)>,
     /// Rows and columns that a step names.
@@ -93,6 +116,8 @@ pub(super) struct Plan {
     known: Option<Arc<Tabs>>,
     /// What this edit has put into cells already, by their place before it.
     set: HashMap<(i64, u32, u32), CellContent>,
+    /// Where it has given numbers another format.
+    formatted: Vec<(i64, Area)>,
     /// For the IDs of new sheets.
     seed: u32,
     pub requests: Vec<Value>,
@@ -281,6 +306,7 @@ impl Plan {
             sheets: sheets.collect(),
             known,
             set: HashMap::new(),
+            formatted: Vec::new(),
             seed: u32::try_from(mark.0).unwrap_or(1),
             requests,
             needs: Needs::default(),
@@ -299,7 +325,10 @@ impl Plan {
     /// The sheet that the person saw by this name. Another one can have it by now.
     fn at(&self, title: &str) -> Result<usize, Refusal> {
         let same = |sheet: &Sheet| match &self.known {
-            Some(known) if sheet.old => known.get(&sheet.info.id) == Some(&sheet.was),
+            Some(known) if sheet.old => {
+                let seen = known.get(&sheet.info.id);
+                seen.is_some_and(|seen| seen.name == sheet.was)
+            }
             _ => true,
         };
         let found = self.called(title).filter(|at| same(&self.sheets[*at]));
@@ -348,15 +377,39 @@ impl Plan {
         )
     }
 
+    /// The number of a sheet whose places are still those that the person saw. None for one that
+    /// this edit has made. Where it has moved rows or columns, only the very version will do.
+    fn steady(&mut self, at: usize) -> Option<i64> {
+        let sheet = &self.sheets[at];
+        if !sheet.old {
+            return None;
+        }
+        let stays = sheet.rows.is_empty() && sheet.columns.is_empty();
+        self.needs.exact |= !stays;
+        stays.then_some(sheet.info.id)
+    }
+
     pub fn step(&mut self, edit: &SheetEdit) -> Result<(), Refusal> {
+        // Each of the others says in its place what has to be as it was.
+        let is_told = matches!(
+            edit,
+            SheetEdit::Set { .. }
+                | SheetEdit::FormatCells { .. }
+                | SheetEdit::SetColumnWidth { .. }
+                | SheetEdit::SetRowHeight { .. }
+        );
+        self.needs.exact |= !is_told;
         match edit {
             SheetEdit::Set {
                 sheet,
                 cell,
                 seen,
                 content,
-                ..
-            } => self.set(sheet, cell, seen, content),
+                number,
+            } => {
+                self.set(sheet, cell, seen, content)?;
+                self.read_with(sheet, cell, content, number.as_ref())
+            }
             SheetEdit::FormatCells {
                 sheet,
                 range,
@@ -364,7 +417,15 @@ impl Plan {
             } => {
                 let at = self.grid(sheet)?;
                 let (cell, fields) = format_json(format)?;
-                let range = self.area(at, area(range)?)?;
+                let whole = area(range)?;
+                let range = self.area(at, whole)?;
+                if let Some(id) = self.steady(at) {
+                    self.needs.kept.push((id, false, (whole.top, whole.bottom)));
+                    self.needs.looks.push((id, whole, format.clone()));
+                }
+                if format.number.is_some() {
+                    self.formatted.push((self.sheets[at].info.id, whole));
+                }
                 if !fields.is_empty() {
                     let cell = json!({"userEnteredFormat": cell});
                     let request = json!({"range": range, "cell": cell, "fields": fields});
@@ -508,6 +569,31 @@ impl Plan {
         Ok(())
     }
 
+    /// What else has to be as it was for what somebody put into a cell: a formula reads other
+    /// cells, and what a number means depends on how the cell shows it.
+    fn read_with(
+        &mut self,
+        sheet: &str,
+        place: &str,
+        content: &CellContent,
+        number: Option<&String>,
+    ) -> Result<(), Refusal> {
+        let at = self.grid(sheet)?;
+        let (row, column) = cell(place)?;
+        self.needs.exact |= matches!(content, CellContent::Formula(_));
+        let Some(id) = self.steady(at) else {
+            return Ok(());
+        };
+        self.needs.kept.push((id, false, (row, row + 1)));
+        self.needs.heads.push((id, column));
+        let here = |(sheet, area): &(i64, Area)| *sheet == id && area.holds(row, column);
+        let counts = number.is_some() || matches!(content, CellContent::Number(_));
+        if counts && !self.formatted.iter().any(here) {
+            self.needs.numbers.push((id, row, column, number.cloned()));
+        }
+        Ok(())
+    }
+
     fn cell_is(&self, sheet: i64, row: u32, column: u32, seen: &CellContent) -> bool {
         let here = |cell: &&Written| (cell.sheet, cell.row, cell.column) == (sheet, row, column);
         let known = self.written.iter().find(here).map(|cell| &cell.content);
@@ -559,6 +645,11 @@ impl Plan {
             return no("that is too narrow or too wide");
         }
         self.area(at, self.strip(at, line, which))?;
+        if let Some(id) = self.steady(at) {
+            let columns = line == Line::Columns;
+            self.needs.kept.push((id, columns, which));
+            self.needs.sizes.push((id, columns, which));
+        }
         let range = self.range(at, line, which);
         let properties = json!({"pixelSize": pixels as u32});
         let request = json!({"range": range, "properties": properties, "fields": "pixelSize"});

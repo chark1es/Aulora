@@ -238,14 +238,15 @@ fn prepare(
             // Google puts these together with what others write, and the look at the result says
             // if a paragraph reads differently than it should.
             let adds = |step: &WordEdit| {
-                matches!(
-                    step,
-                    WordEdit::Type { .. }
-                        | WordEdit::SplitParagraph { .. }
-                        | WordEdit::InsertTable { .. }
-                        | WordEdit::InsertRow { .. }
-                        | WordEdit::InsertColumn { .. }
-                )
+                // Letters that are typed over go, with their look and their link.
+                matches!(step, WordEdit::Type { start, end, .. } if start == end)
+                    || matches!(
+                        step,
+                        WordEdit::SplitParagraph { .. }
+                            | WordEdit::InsertTable { .. }
+                            | WordEdit::InsertRow { .. }
+                            | WordEdit::InsertColumn { .. }
+                    )
             };
             Prepared {
                 requests,

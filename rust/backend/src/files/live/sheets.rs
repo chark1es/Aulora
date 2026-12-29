@@ -6,7 +6,7 @@
 //! overwritten without a word.
 use super::{
     KEPT, KEPT_MS, READ_MS, Trip, WRITE_MS, call,
-    cells::{Needs, Plan, Tabs, Written},
+    cells::{Needs, Plan, Tab, Tabs, Written},
     expired,
     grid::{self, Area, Book, Window},
     journal::Known,
@@ -18,7 +18,7 @@ use crate::{
     Caller, Error, Result, State,
     files::{
         edit::Refusal,
-        engines::{certain, nearly, says},
+        engines::in_place,
         native::{Entry, look},
     },
 };
@@ -33,7 +33,10 @@ use aulora_api::{
 use aulora_drive_sync::DriveError;
 use aulora_google_drive::undone;
 use serde_json::json;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// The largest window that is read at once.
 const CELLS: u64 = 50_000;
@@ -47,6 +50,11 @@ const STALE_MS: i64 = 10 * 60 * 1000;
 const SHIFTED: &str = "somebody added or removed rows or columns there";
 const CHANGED: &str = "somebody changed what one of the cells holds";
 const LOST: &str = "somebody changed what would be removed";
+const LINE: &str = "somebody changed that row or column";
+const LOOK: &str = "somebody changed the look of that too";
+const SIZE: &str = "somebody changed that size too";
+const NUMBER: &str =
+    "that cell shows numbers in another way now, so this one would mean something else";
 
 /// A window that is kept in memory as somebody saw it.
 pub(in crate::files) struct Kept {
@@ -72,8 +80,14 @@ fn remembered(state: &State, google: &Id, revision: &str) -> (Option<Arc<Tabs>>,
 }
 
 fn names(book: &Book) -> Arc<Tabs> {
-    let each = book.sheets.iter();
-    Arc::new(each.map(|info| (info.id, info.title.clone())).collect())
+    let each = book.sheets.iter().map(|info| {
+        let tab = Tab {
+            name: info.title.clone(),
+            size: (info.rows, info.columns),
+        };
+        (info.id, tab)
+    });
+    Arc::new(each.collect())
 }
 
 fn remember(state: &State, google: &Id, revision: &str, tabs: &Arc<Tabs>, window: Arc<Window>) {
@@ -251,22 +265,6 @@ fn content(windows: &[Window], sheet: i64, row: u32, column: u32) -> Option<Cell
     found.map(|window| window.content(row, column))
 }
 
-/// How it is found again where a line of a window was. `None` if the window doesn't show
-/// it, and false if it isn't where it was.
-fn stayed(old: &Window, new: &Window, columns: bool, line: u32) -> Option<bool> {
-    let (from, to) = match columns {
-        true => (old.area.left, old.area.right),
-        false => (old.area.top, old.area.bottom),
-    };
-    if !(from..to).contains(&line) {
-        return None;
-    }
-    let (was, now) = (old.lines(columns), new.lines(columns));
-    let place = (line - from) as usize;
-    let found = certain(&was, &now, |line| says(line));
-    Some(nearly(&found, now.len())[place] == Some(place))
-}
-
 /// Each window that they saw of a sheet, and the same part of it now.
 fn pairs<'a>(
     seen: &'a [Arc<Window>],
@@ -337,21 +335,116 @@ fn stays(
     Ok(certain)
 }
 
-/// Whether everything is as the person saw it. False if that can't be told from what the
-/// server remembers, and then only the time of the last change can say it.
-fn same(book: &Book, needs: &Needs, seen: &[Arc<Window>], now: &[Window]) -> Result<bool, Refusal> {
+/// Whether rows and columns are where they were on the sheets that the edit names. A window shows
+/// only a part of a sheet, and the last row of it can be another one because one came in front.
+/// So the sheet also has to have as many rows and columns as before.
+fn stand(
+    book: &Book,
+    known: &Tabs,
+    needs: &Needs,
+    seen: &[Arc<Window>],
+    now: &[Window],
+) -> Result<(), Refusal> {
+    let moved = || Err(Refusal::Moved(SHIFTED.into()));
+    let named = needs.rows.iter().chain(&needs.columns);
+    let named: BTreeSet<i64> = named.map(|(sheet, _)| *sheet).collect();
+    for sheet in named {
+        let info = book.sheets.iter().find(|info| info.id == sheet);
+        let size = info.map(|info| (info.rows, info.columns));
+        if size != known.get(&sheet).map(|tab| tab.size) {
+            return moved();
+        }
+        for (old, new) in pairs(seen, now, sheet) {
+            let is_kept = |columns| in_place(&old.lines(columns), &new.lines(columns));
+            if !is_kept(false) || !is_kept(true) {
+                return moved();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether what an edit replaces looks and counts as it did. False if no window that the person
+/// saw shows it.
+fn looks_same(needs: &Needs, seen: &[Arc<Window>], now: &[Window]) -> Result<bool, Refusal> {
     let moved = |why: &'static str| Err(Refusal::Moved(why.into()));
     let mut certain = true;
-    for (lines, columns) in [(&needs.rows, false), (&needs.columns, true)] {
-        for (sheet, line) in lines {
-            let found = pairs(seen, now, *sheet);
-            let found = found.filter_map(|(old, new)| stayed(old, new, columns, *line));
-            let found: Vec<bool> = found.collect();
-            if found.contains(&false) {
-                return moved(SHIFTED);
+    for (sheet, columns, (from, to)) in &needs.kept {
+        let mut shown = false;
+        for (old, new) in pairs(seen, now, *sheet) {
+            let (first, last) = match columns {
+                true => (old.area.left, old.area.right),
+                false => (old.area.top, old.area.bottom),
+            };
+            shown |= first <= *from && *to <= last;
+            let (was, is) = (old.lines(*columns), new.lines(*columns));
+            if !was.range(*from..*to).eq(is.range(*from..*to)) {
+                return moved(LINE);
             }
-            certain &= !found.is_empty();
         }
+        certain &= shown;
+    }
+    for (sheet, column) in &needs.heads {
+        let differs = pairs(seen, now, *sheet).any(|(old, new)| {
+            let (was, is) = (old.lines(true), new.lines(true));
+            let first = |lines: &BTreeMap<u32, Vec<(u32, String)>>| {
+                lines.get(column).and_then(|line| line.first().cloned())
+            };
+            first(&was) != first(&is)
+        });
+        if differs {
+            return moved(LINE);
+        }
+    }
+    for (sheet, row, column, wanted) in &needs.numbers {
+        let mut both = pairs(seen, now, *sheet);
+        let both = both.find_map(|(old, new)| {
+            let old = old.number(*row, *column)?;
+            Some((old, new.number(*row, *column)?))
+        });
+        let Some((was, is)) = both else {
+            certain = false;
+            continue;
+        };
+        let differs = |wanted: &String| wanted != is.0.unwrap_or("General");
+        if was != is || wanted.as_ref().is_some_and(differs) {
+            return moved(NUMBER);
+        }
+    }
+    for (sheet, area, wanted) in &needs.looks {
+        let mut both = pairs(seen, now, *sheet);
+        let both =
+            both.find_map(|(old, new)| Some((old.looks(area, wanted)?, new.looks(area, wanted)?)));
+        match both {
+            Some((was, is)) if was != is => return moved(LOOK),
+            found => certain &= found.is_some(),
+        }
+    }
+    for (sheet, columns, which) in &needs.sizes {
+        let mut both = pairs(seen, now, *sheet);
+        let both = both.find_map(|(old, new)| {
+            Some((old.sizes(*columns, *which)?, new.sizes(*columns, *which)?))
+        });
+        match both {
+            Some((was, is)) if was != is => return moved(SIZE),
+            found => certain &= found.is_some(),
+        }
+    }
+    Ok(certain)
+}
+
+/// Whether everything is as the person saw it. False if that can't be told from what the
+/// server remembers, and then only the time of the last change can say it.
+fn same(
+    book: &Book,
+    known: Option<&Tabs>,
+    needs: &Needs,
+    seen: &[Arc<Window>],
+    now: &[Window],
+) -> Result<bool, Refusal> {
+    let moved = |why: &'static str| Err(Refusal::Moved(why.into()));
+    if let Some(known) = known {
+        stand(book, known, needs, seen, now)?;
     }
     for (sheet, row, column, expected) in &needs.seen {
         if content(now, *sheet, *row, *column).as_ref() != Some(expected) {
@@ -368,8 +461,10 @@ fn same(book: &Book, needs: &Needs, seen: &[Arc<Window>], now: &[Window]) -> Res
             return Err(Refusal::No(why.into()));
         }
     }
+    // What would be removed has the better reason, so that comes first.
     let stays = stays(book, needs, seen, now)?;
-    Ok(certain && stays)
+    let looks = looks_same(needs, seen, now)?;
+    Ok(known.is_some() && stays && looks && !needs.exact)
 }
 
 /// A formula without what Google can write in its own way: capitals, and blanks that part
@@ -568,8 +663,7 @@ impl Trip<'_> {
         });
         let stale: Vec<i64> = old.map(|(id, _)| *id).collect();
         let (known, seen) = remembered(state, self.edit.google, asked);
-        let forgotten = known.is_none();
-        let mut plan = Plan::new(&book, (number, &value), &stale, known);
+        let mut plan = Plan::new(&book, (number, &value), &stale, known.clone());
         for step in steps(&change).map_err(refused)? {
             match plan.step(step) {
                 Ok(()) => {}
@@ -584,8 +678,8 @@ impl Trip<'_> {
             return Ok(moved(SHIFTED));
         }
         let found = windows(state, self.connection, self.drive_file, &book, &areas).await?;
-        match same(&book, &needs, &seen, &found) {
-            Ok(true) if !forgotten => {}
+        match same(&book, known.as_deref(), &needs, &seen, &found) {
+            Ok(true) => {}
             Ok(_) => {
                 let (_, modified) = look(state, self.connection, self.drive_file).await?;
                 if modified.to_string() != asked {
