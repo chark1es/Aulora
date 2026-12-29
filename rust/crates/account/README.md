@@ -58,10 +58,17 @@ from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::
   lists them, and names an entry before it is written. A file without content, `signed-in`, says that there is
   something in the key store. So a computer without one never waits for it, and someone there stays signed in
   until the app ends.
+  An app beside another one of the same person has no folder. It leaves the key store alone, or it would write over the
+  list of the other one.
+- **Signing out holds for good.** `Left` writes down which session is over, before anything is deleted. A key store that
+  doesn't answer, or an end of the app in the middle, brings nobody back: the next start leaves those sign-ins out, and
+  tries to delete them again. Before an app ends, it waits for `Desk::finish`, so that the server hears of it too.
 - **Stores** belong to an address and a person, not to an account's number, which is new with each sign-in. If
   an account lapses, its store stays. If someone signs out, `Desk::sign_out` ends the connection,
   blocks the store, tells the server, and deletes the key and the data, in that order. A mark is on the disk before
   the sign-in is forgotten, so the next start finishes this if the app ends meanwhile.
+- **A store can be in memory,** if the system refuses its key or its file. `Desk::is_lasting` says so. What somebody
+  has written goes with the app then, so it asks before it ends.
 - **What a store has to know** of a connection, such as that access to a stream is gone, it gets from
   `aulora_conversation::Talks`. So an app has one of those for each account.
 - **Deleting the account** is a command like any other: `Accounts::change` with `DeleteAccount`. The account then
