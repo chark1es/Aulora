@@ -3,6 +3,9 @@
 # Expects the AULORA_FILES_* variables of the workflow.
 set -euo pipefail
 
+# An outgoing connection of the machine can have any port from 32768 on, unless it is kept free.
+if [[ ${CI:-} ]]; then sudo sysctl -qw net.ipv4.ip_local_reserved_ports=55432,55433,59000; fi
+
 # Statistics for some hundreds of test databases outgrow the default
 # 64 MB. No test needs the server to survive a power cut, and waiting for
 # the disk at each commit takes most of the time.
