@@ -95,6 +95,30 @@ both!(f4_a_refused_download_is_g4_and_keeps_the_pin, |shared| {
     went_on_without(&world, &b).await;
 });
 
+// Seed 1906 of the interleaved simulation. The last failure ends the interval, and with it the
+// only thing that named B. C came by a head read alone, so its time doesn't show that B is older.
+both!(
+    a_lost_version_blocks_under_its_own_name_after_the_interval,
+    |shared| {
+        let world = World::new(shared).await;
+        let (_, b) = displaced(&world).await;
+        let c = world.fake.edit(&world.drive_file, &pdf("synthetic-C"));
+        world.fake.hide(&c);
+        keep_failing(&world, Kind::Media, Effect::Fail(Failure::Refused));
+        world.sync().await;
+        assert_eq!(world.gaps_of(&b).await, ["G4 download denied or failed"]);
+        assert_eq!(world.owed().await, ["revision"]);
+        let status = world.status().await;
+        assert_eq!(status.state, LinkState::Blocked, "{status:?}");
+        let doubt = "Drive lists a revision";
+        assert!(status.reasons[0].starts_with(doubt), "{status:?}");
+        world.check().await;
+        world.push("synthetic-U2").await;
+        let sent = world.fake.aulora_writes(&world.drive_file).len();
+        assert_eq!(sent, 1, "U alone, and nothing over B");
+    }
+);
+
 async fn unverified(shared: bool, effect: Effect) {
     let world = World::new(shared).await;
     let (_, b) = displaced(&world).await;
