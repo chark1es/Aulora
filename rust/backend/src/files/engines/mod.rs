@@ -8,7 +8,7 @@ mod process;
 mod view;
 mod worker;
 
-pub(super) use fit::{align, nearly};
+pub(super) use fit::{Part, align, certain, follow, nearly, says};
 pub use guard::WorkerHealth;
 pub(super) use places::half;
 pub(super) use view::split;
