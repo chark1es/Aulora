@@ -12,7 +12,7 @@ use aulora_api::Id;
 use aulora_api_client::News;
 use aulora_feature::Access;
 use aulora_people::{People, Say, Step};
-use aulora_storage::Store;
+use aulora_storage::{DraftSave, Store};
 use aulora_tokens::Palette;
 use gpui::{App, Context, Entity, EntityId, EventEmitter, Rgba, SharedString, Subscription, Task};
 
@@ -20,6 +20,10 @@ use crate::{faces::Faces, parts::color_of};
 
 /// Where the store has the notes that nobody saved.
 const SLOT: &str = "people.notes";
+/// How long after a try that failed there is another one.
+const AGAIN: Duration = Duration::from_secs(5);
+const UNKEPT: &str = "This computer can’t save your note right now. Make some room on it, or what you \
+    have written is lost once Aulora closes.";
 /// What the tabs of an account share it under.
 pub(crate) const SHARED: &str = "people";
 
@@ -32,10 +36,16 @@ pub struct Model {
     shown: BTreeMap<EntityId, Vec<Id>>,
     /// Whether this person was in the workspace at the last look.
     is_inside: bool,
-    /// What the store has of the notes.
+    /// What the store has of the notes, once it has said so.
     kept: Option<String>,
+    /// What it was given last, until it says how that went.
+    sent: Option<String>,
+    /// Counts what it was given.
+    writes: u64,
     /// Until the store has said what an earlier start left there, nothing is written to it.
     is_open: bool,
+    /// Asks the store again after it couldn't do something.
+    again: Option<Task<()>>,
     notice: Option<SharedString>,
     wake: Option<Task<()>>,
     _hears: [Subscription; 2],
@@ -79,6 +89,7 @@ impl Model {
                 {
                     // Nothing of an account outlives it.
                     this.wake = None;
+                    this.again = None;
                     this.faces.clear(cx);
                     // The store has the notes of somebody who only has to sign in again.
                     if !this.access.is_lapsed(cx) {
@@ -99,7 +110,10 @@ impl Model {
             shown: BTreeMap::new(),
             is_inside: false,
             kept: None,
+            sent: None,
+            writes: 0,
             is_open: false,
+            again: None,
             notice: None,
             wake: None,
             _hears: hears,
@@ -140,13 +154,22 @@ impl Model {
         };
         let found = self.access.store(move |store| read(store, &stream), cx);
         cx.spawn(async move |this, cx| {
-            let found = found.await.flatten();
+            let found = found.await;
             let _ = this.update(cx, |this, cx| {
-                this.is_open = true;
-                if let (Some((_, text)), Some(people)) = (found, &mut this.people) {
-                    people.restore(&text);
-                    this.kept = Some(text).filter(|text| !text.is_empty());
+                // It can't say so now. If it counted as empty, the next note would replace it.
+                if matches!(found, Some(None)) {
+                    if this.people().is_some_and(|people| people.keep().is_some()) {
+                        this.warn(cx);
+                    }
+                    this.try_again(cx, |this, cx| this.open_notes(cx));
+                    return;
                 }
+                this.is_open = true;
+                let text = found.flatten().map(|(_, text)| text).unwrap_or_default();
+                if let Some(people) = this.people.as_mut().filter(|_| !text.is_empty()) {
+                    people.restore(&text);
+                }
+                this.kept = Some(text);
                 // The server can have said already that this person isn't in the workspace any
                 // more. Then nothing of this stays.
                 this.follow(cx, People::tick);
@@ -160,22 +183,71 @@ impl Model {
         let Some(people) = self.people.as_ref().filter(|_| self.is_open) else {
             return;
         };
-        let now = people.keep();
-        if now == self.kept {
+        let text = people.keep().unwrap_or_default();
+        if self.sent.as_ref().or(self.kept.as_ref()) == Some(&text) {
             return;
         }
         let Some(stream) = self.stream(cx) else {
             return;
         };
-        self.kept.clone_from(&now);
-        let text = now.unwrap_or_default();
+        self.writes += 1;
+        self.sent = Some(text.clone());
+        // Nobody knows which one it has until it answers.
+        self.kept = None;
+        let number = self.writes;
         let write = move |store: &mut Store| {
-            // Without the store, the notes last until the app ends.
-            if let Some((revision, _)) = read(store, &stream) {
-                let _ = store.save_draft(&stream, SLOT, revision, &text);
-            }
+            let saved = read(store, &stream)
+                .map(|(revision, _)| store.save_draft(&stream, SLOT, revision, &text));
+            matches!(saved, Some(Ok(DraftSave::Saved(_))))
         };
-        self.access.store(write, cx).detach();
+        let written = self.access.store(write, cx);
+        cx.spawn(async move |this, cx| {
+            let is_saved = written.await;
+            let _ = this.update(cx, |this, cx| this.is_written(number, is_saved, cx));
+        })
+        .detach();
+    }
+
+    /// The store has these notes now, or couldn't take them. Nothing if there is no store.
+    fn is_written(&mut self, number: u64, is_saved: Option<bool>, cx: &mut Context<Self>) {
+        // Something newer is on its way.
+        if number != self.writes {
+            return;
+        }
+        let text = self.sent.take();
+        match is_saved {
+            Some(true) => {
+                self.kept = text;
+                if self.notice.as_deref() == Some(UNKEPT) {
+                    self.notice = None;
+                    cx.notify();
+                }
+            }
+            Some(false) => {
+                self.warn(cx);
+                self.try_again(cx, Self::keep_notes);
+            }
+            None => {}
+        }
+    }
+
+    /// Whatever else went wrong stays. This comes again for as long as it is so.
+    fn warn(&mut self, cx: &mut Context<Self>) {
+        if self.notice.is_none() {
+            self.notice = Some(UNKEPT.into());
+            cx.notify();
+        }
+    }
+
+    fn try_again(
+        &mut self,
+        cx: &mut Context<Self>,
+        what: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        self.again = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AGAIN).await;
+            let _ = this.update(cx, what);
+        }));
     }
 
     /// Stands for the notes about people that aren't saved. Another number after each change.

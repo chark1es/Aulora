@@ -5,12 +5,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering::Relaxed},
 };
 
-use aulora_storage::{
-    Error,
-    backend::{Address, Backend, Cell, CommitError, Range, Table, Tag, Write},
-};
-
 use aulora_settings::{Field, Page};
+use aulora_storage::fixtures::on_disk;
 
 use super::*;
 use crate::{
@@ -21,82 +17,10 @@ use crate::{
 const NOTE: &str = "/v2/query/people.note";
 const FULL: &str = "This phone can’t save anything right now.";
 
-/// Then it takes nothing, and everything on it can still be read.
-struct Disk {
-    cells: MemoryBackend,
-    is_full: Arc<AtomicBool>,
-}
-
-impl Backend for Disk {
-    fn get(&self, at: &Address) -> Result<Option<Cell>, Error> {
-        self.cells.get(at)
-    }
-
-    fn list(&self, table: Table, scope: &Tag, range: Range) -> Result<Vec<Cell>, Error> {
-        self.cells.list(table, scope, range)
-    }
-
-    fn commit(&mut self, writes: &[Write]) -> Result<(), CommitError> {
-        if self.is_full.load(Relaxed) {
-            let error = Error::Storage("the disk is full".into());
-            return Err(CommitError::Rejected(error));
-        }
-        self.cells.commit(writes)
-    }
-
-    fn scrub(&mut self) -> Result<(), Error> {
-        self.cells.scrub()
-    }
-
-    fn durable(&self) -> bool {
-        true
-    }
-
-    fn blocked(&self) -> bool {
-        self.cells.blocked()
-    }
-
-    fn block(&mut self) -> Result<(), Error> {
-        self.cells.block()
-    }
-
-    fn erase(&mut self) -> Result<(), Error> {
-        self.cells.erase()
-    }
-
-    fn release(&mut self) -> Result<(), Error> {
-        self.cells.release()
-    }
-
-    fn remove(&mut self) -> Result<(), Error> {
-        self.cells.remove()
-    }
-}
-
-/// Without these, a store keeps nothing on its disk.
-struct Keys;
-
-impl KeyProvider for Keys {
-    fn wrap(&self, _: &Owner, key: &DataKey) -> Result<Vec<u8>, KeyError> {
-        Ok(key.bytes().to_vec())
-    }
-    fn unwrap(&self, _: &Owner, _: &[u8]) -> Result<DataKey, KeyError> {
-        Err(KeyError::Missing)
-    }
-    fn destroy(&self, _: &Owner) -> Result<(), KeyError> {
-        Ok(())
-    }
-}
-
 impl Phone {
     fn with_disk() -> (Self, Arc<AtomicBool>) {
-        let is_full = Arc::new(AtomicBool::new(false));
-        let disk = Disk {
-            cells: MemoryBackend::default(),
-            is_full: is_full.clone(),
-        };
         let owner = Owner::new("https://chat.example.org", "mira").unwrap();
-        let store = Store::open(disk, Keys, owner, Default::default()).unwrap();
+        let (store, is_full) = on_disk(owner);
         let account = one_account().0.accounts.all()[0].number;
         let stores = BTreeMap::from([(account, (store, Hands::default()))]);
         (Self::start(stores), is_full)
