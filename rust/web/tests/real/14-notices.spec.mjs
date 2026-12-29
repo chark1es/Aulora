@@ -99,8 +99,10 @@ test("a notice about a reply leads to that reply", async ({ owner, member, newCh
   const id = await newChannel("replies");
   await theo.run("access.join_channel", { channel: id });
   const { id: root } = await owner.say(id, "Where do we meet?");
-  const page = await owner.open("/people");
-  await expect(heading(page)).toHaveText("People");
+  const page = await owner.open("/settings/notifications");
+  // In a new browser nothing is news that came before the rules were there. This waits for them.
+  const sounds = section(page, "Sounds in this browser");
+  await expect(sounds.getByRole("button", { name: /Someone leaves$/ })).toBeEnabled();
   const mentions = { users: [owner.user] };
   await theo.say(id, `@${OWNER.name} at the old mill`, { thread: root, mentions });
   const own = cards(page).filter({ hasText: "at the old mill" });

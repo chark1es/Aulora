@@ -63,6 +63,12 @@ export function authenticator(secret, later = 0) {
 
 export const CODE = /^\s*(\d{8})\s*$/m;
 
+/**
+ * A name that nobody else has. Every test makes people in the same workspace, and a list of people
+ * says of two with one name since when each is there.
+ */
+export const only = (name) => `${name} ${randomUUID().slice(0, 6)}`;
+
 /** Someone with a browser of their own. */
 export class Person {
   constructor(context, user) {
