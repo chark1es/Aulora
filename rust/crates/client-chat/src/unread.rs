@@ -1,4 +1,5 @@
 //! What waits for the reader, in numbers and in words.
+use crate::ById;
 use aulora_api::chat::{MAX_COUNT, Unread};
 
 /// For the feature's own badge.
@@ -21,6 +22,15 @@ pub fn total<'a>(counts: impl IntoIterator<Item = &'a Unread>) -> Total {
 /// Reading elsewhere changes the mark without an event, and it never goes back.
 pub fn is_late(one: &Unread, known: &Unread) -> bool {
     (one.cursor, one.read) < (known.cursor, known.read)
+}
+
+/// Takes what the server has counted, unless something newer is here. An answer can come after
+/// an event that has happened since.
+pub fn keep(all: &mut ById<Unread>, one: Unread) {
+    let known = all.get(&one.channel);
+    if known.is_none_or(|known| !is_late(&one, known)) {
+        all.insert(one.channel.clone(), one);
+    }
 }
 
 /// A count as shown. The server stops counting at [`MAX_COUNT`].
@@ -82,6 +92,11 @@ mod tests {
         // Something else changes without either, such as a mention in a thread that was seen.
         assert!(!is_late(&at(5, 4), &at(5, 4)));
         assert!(!is_late(&at(6, 0), &at(5, 4)));
+        let mut all = ById::new();
+        for one in [at(5, 0), at(4, 9), at(5, 4), at(5, 0)] {
+            keep(&mut all, one);
+        }
+        assert!(all.values().eq([&at(5, 4)]));
     }
 
     #[test]

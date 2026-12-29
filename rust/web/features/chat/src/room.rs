@@ -39,6 +39,9 @@ pub struct Room {
     pub renewed: RwSignal<u32>,
     /// A reply that a link leads to, for that view.
     pub target: StoredValue<Option<Message>>,
+    /// The message to go to once everything is here, and whether it is in view
+    /// already.
+    wanted: StoredValue<Option<(Id, bool)>>,
     /// Up to where this account has read. `None` until that is known: messages
     /// from this browser can be on screen before the server says it.
     read: RwSignal<Option<i64>>,
@@ -88,6 +91,7 @@ impl Room {
             root_heard: StoredValue::new(false),
             renewed: RwSignal::new(0),
             target: StoredValue::new(None),
+            wanted: StoredValue::new(None),
             read: RwSignal::new(None),
             caught_up: StoredValue::new(false),
             was_ready: StoredValue::new(false),
@@ -244,6 +248,11 @@ impl Room {
                 }
                 self.read.set(Some(read));
                 self.main.show(found.window);
+                self.wanted.update_value(|wanted| {
+                    if let Some((_, in_view)) = wanted {
+                        *in_view = false;
+                    }
+                });
                 if self.was_ready.get_value() {
                     self.renewed.update(|n| *n = n.wrapping_add(1));
                 }
@@ -279,6 +288,10 @@ impl Room {
                 self.caught_up.set_value(true);
                 self.was_ready.set_value(true);
                 self.behind.set(false);
+                let wanted = self.wanted.try_update_value(Option::take).flatten();
+                if let Some((message, false)) = wanted {
+                    self.seek(message);
+                }
             }
             StreamUpdate::Closed(_) => {
                 self.closed.set(true);
@@ -438,7 +451,19 @@ impl Room {
     // Places.
 
     /// Shows a message with what surrounds it, or the thread that it is in.
+    /// As long as the stream hasn't caught up, a snapshot can still take the
+    /// place of what this finds.
     pub fn go_to(&self, message: Id) {
+        let ready = self.caught_up.get_value();
+        let here = self.main.row_of(&message).is_some();
+        self.wanted
+            .set_value((!ready).then(|| (message.clone(), here)));
+        if ready || here {
+            self.seek(message);
+        }
+    }
+
+    fn seek(&self, message: Id) {
         if let Some(row) = self.main.row_of(&message) {
             self.main.rows.focus(row);
             return;

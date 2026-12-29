@@ -284,9 +284,9 @@ async fn write(ctx: &mut Ctx, draft: Draft) -> Result<Sent> {
 
 /// Counts a reply on the first message, and puts its author and everyone it
 /// names on the thread's list. The first reply also brings those whom the first
-/// message names, because before it there was no thread. It is the first again
-/// after all others were deleted, so whoever has left the thread stays away. An account that has been
-/// deleted since then never comes back this way.
+/// message names, because before it there was no thread. A reply is the first
+/// again after all others were deleted, so whoever has left the thread stays
+/// away. An account that has been deleted since then never comes back this way.
 async fn extend_thread(
     db: &mut PgConnection,
     root: &Id,
