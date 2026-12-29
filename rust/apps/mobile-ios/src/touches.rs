@@ -16,8 +16,9 @@ use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_foundation::NSInteger;
 use objc2_ui_kit::{
-    NSIndexPathUIKitAdditions, UIButton, UIGestureRecognizer, UIGestureRecognizerDelegate,
-    UIGestureRecognizerState, UILongPressGestureRecognizer, UITableView, UIView,
+    NSIndexPathUIKitAdditions, UIButton, UIEvent, UIEventType, UIGestureRecognizer,
+    UIGestureRecognizerDelegate, UIGestureRecognizerState, UILongPressGestureRecognizer,
+    UITableView, UIView,
 };
 
 use crate::app;
@@ -227,6 +228,12 @@ define_class!(
         fn lets_others(&self, _: &UIGestureRecognizer, _: &UIGestureRecognizer) -> bool {
             true
         }
+
+        /// Something that is carried over the table is no finger on a row.
+        #[unsafe(method(gestureRecognizer:shouldReceiveEvent:))]
+        fn hears(&self, _: &UIGestureRecognizer, event: &UIEvent) -> bool {
+            event.r#type() == UIEventType::Touches
+        }
     }
 );
 
@@ -248,7 +255,7 @@ impl Finger {
 }
 
 /// There is no binding for it.
-fn state(touch: &UIGestureRecognizer) -> UIGestureRecognizerState {
+pub fn state(touch: &UIGestureRecognizer) -> UIGestureRecognizerState {
     // SAFETY: a property that every recognizer has, of this type.
     unsafe { msg_send![touch, state] }
 }

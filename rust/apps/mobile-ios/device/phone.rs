@@ -438,10 +438,20 @@ impl App {
         let () = unsafe { msg_send![&*self.0, swipeUp] };
     }
 
+    /// Whether this reaches down to the line at the end of the screen, or below that. There a finger
+    /// belongs to iOS.
+    fn is_low(&self, what: &Element) -> bool {
+        const LINE: f64 = 34.;
+        // SAFETY: a property that every element has, and so has the app.
+        let all: NSRect = unsafe { msg_send![&*self.0, frame] };
+        let own = what.frame();
+        own.origin.y + own.size.height > all.origin.y + all.size.height - LINE
+    }
+
     /// Opens a row that can be below the screen, where a list has no cells yet.
     pub fn open_row(&self, name: &str) {
         let row = self.begins(Kind::Row, name);
-        let is_near = row.comes(3.);
+        let is_near = row.comes(3.) && !self.is_low(&row);
         if !is_near {
             self.swipe_up();
         }
