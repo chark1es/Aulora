@@ -13,12 +13,14 @@ use aulora_api::{
 };
 use aulora_client_connections::github::{Pages, UNSURE};
 use aulora_web_connections::{hides, links, page_owner};
-use aulora_web_shell::Shell;
+use aulora_web_identity::End;
+use aulora_web_shell::{Shell, settled};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
+    time::Duration,
 };
 
 /// No installation has this ID, so it stands for the list of installations.
@@ -38,10 +40,15 @@ pub struct Hub {
     pub problem: RwSignal<Option<String>>,
     /// Comments that GitHub may still refuse, and those that it did.
     pub going: RwSignal<Vec<Going>>,
-    /// What came of a comment, by the ID that the server gave it.
+    /// What came of a comment, by its name here.
     pub sent: RwSignal<Option<(Id, Sent)>>,
     /// Comments that a view waits for.
     waits: StoredValue<BTreeSet<Id>>,
+    /// Comments that wait for the server's answer.
+    leaving: StoredValue<BTreeSet<Id>>,
+    /// Somebody looks again in a moment, and how often that was so.
+    sleeps: StoredValue<bool>,
+    tries: StoredValue<u32>,
     /// Changes with the account, so that a late answer isn't used for another.
     round: StoredValue<u32>,
 }
@@ -74,6 +81,9 @@ impl Hub {
             going: RwSignal::new(vec![]),
             sent: RwSignal::new(None),
             waits: StoredValue::new(BTreeSet::new()),
+            leaving: StoredValue::new(BTreeSet::new()),
+            sleeps: StoredValue::new(false),
+            tries: StoredValue::new(0),
             round: StoredValue::new(0),
         };
         let grant = Memo::new(move |_| links().grant(Service::Github));
@@ -89,6 +99,7 @@ impl Hub {
             "github.queue" => hub.refresh(),
             "github.comment" => {
                 if let Some(id) = data["id"].as_str().and_then(Id::new) {
+                    hub.tries.set_value(0);
                     hub.look_at(id);
                 }
             }
@@ -99,6 +110,7 @@ impl Hub {
 
     fn clear(self) {
         self.round.update_value(|round| *round += 1);
+        self.leaving.set_value(BTreeSet::new());
         self.queue.set(None);
         self.queue_problem.set(None);
         self.owners.set(Pages::default());
@@ -214,21 +226,27 @@ impl Hub {
     /// What this browser kept before the page was loaded.
     fn recall(self) {
         change(self.shell, self.going, &|_| {});
+        self.follow();
+    }
+
+    /// Goes on with everything that has no end yet.
+    fn follow(self) {
         for one in self.going.get_untracked() {
-            if one.refused.is_none() {
-                self.look_at(one.id);
+            match one.sent {
+                _ if one.refused.is_some() => {}
+                Some(id) => self.look_at(id),
+                None => self.leave(one),
             }
         }
     }
 
-    /// A view has sent this, and says by itself what came of it.
-    pub fn wait_for(self, one: Going) {
-        let id = one.id.clone();
+    /// A view wants this sent, and says by itself what came of it.
+    pub fn send(self, one: Going) {
         self.waits.update_value(|waits| {
-            waits.insert(id.clone());
+            waits.insert(one.id.clone());
         });
         change(self.shell, self.going, &|all| all.push(one.clone()));
-        self.look_at(id);
+        self.leave(one);
     }
 
     /// Its words are somewhere else now, or nobody wants them any more.
@@ -238,52 +256,128 @@ impl Hub {
         });
     }
 
-    fn look_at(self, id: Id) {
+    fn mark(self, id: &Id, how: &dyn Fn(&mut Going)) {
+        change(self.shell, self.going, &|all| {
+            all.iter_mut().filter(|one| one.id == *id).for_each(how);
+        });
+    }
+
+    /// Gives it to the server, also after the page was loaded again. The server takes the same one
+    /// only once.
+    fn leave(self, one: Going) {
+        let (id, round) = (one.id, self.round.get_value());
+        let Some(once) = one.once else {
+            return self.ended(&id, Sent::Unsure);
+        };
+        if once.is_old(self.shell) {
+            return self.ended(&id, Sent::Unsure);
+        }
+        let mut is_new = false;
+        self.leaving
+            .update_value(|leaving| is_new = leaving.insert(id.clone()));
+        if !is_new {
+            return;
+        }
+        spawn_local(async move {
+            settled(self.shell).await;
+            let end = once.run(self.shell).await;
+            // The next round goes on with it.
+            if self.round.get_value() != round {
+                return;
+            }
+            self.leaving.update_value(|leaving| {
+                leaving.remove(&id);
+            });
+            match end {
+                End::Done(output) => match aulora_api::read::<Id>(&output) {
+                    Some(sent) => {
+                        self.mark(&id, &|one| {
+                            one.once = None;
+                            one.sent = Some(sent.clone());
+                        });
+                        self.look_at(sent);
+                    }
+                    None => self.ended(&id, Sent::Unsure),
+                },
+                End::Refused(message) => self.ended(&id, Sent::Failed { message }),
+                End::Unclear => self.later(),
+            }
+        });
+    }
+
+    /// Looks again in a moment, and each time a bit later. Not every end is heard, and a question
+    /// can fail.
+    fn later(self) {
+        if self.sleeps.get_value() {
+            return;
+        }
+        self.sleeps.set_value(true);
+        let tries = self.tries.get_value();
+        self.tries.set_value(tries + 1);
+        let pause = (3_u64 << tries.min(7)).min(300);
+        let again = move || {
+            self.sleeps.set_value(false);
+            self.follow();
+        };
+        set_timeout(again, Duration::from_secs(pause));
+    }
+
+    fn look_at(self, sent: Id) {
         let round = self.round.get_value();
         spawn_local(async move {
-            let question = GetSent { id: id.clone() };
+            let question = GetSent { id: sent.clone() };
             let found = self.shell.http().ask(&question).await;
             if self.round.get_value() != round {
                 return;
             }
-            let known = self
-                .going
-                .with_untracked(|all| all.iter().any(|one| one.id == id));
+            let known = self.going.with_untracked(|all| {
+                let own = all.iter().find(|one| one.sent.as_ref() == Some(&sent));
+                own.map(|one| one.id.clone())
+            });
             let found = match found {
+                Ok(Sent::Sending) if known.is_some() => return self.later(),
                 Ok(Sent::Sending) => return,
                 Ok(found) => found,
                 // The server forgets them after a while.
-                Err(failure) if known && failure.code == Code::NotFound => Sent::Unsure,
+                Err(failure) if known.is_some() && failure.code == Code::NotFound => Sent::Unsure,
+                Err(_) if known.is_some() => return self.later(),
                 Err(_) => return,
             };
-            let why = match &found {
-                Sent::Failed { message } => Some(message.clone()),
-                Sent::Unsure => Some(UNSURE.to_owned()),
-                Sent::Sending | Sent::Sent { .. } => None,
-            };
-            if known && why.is_some() {
-                change(self.shell, self.going, &|all| {
-                    for one in all.iter_mut().filter(|one| one.id == id) {
-                        one.refused.clone_from(&why);
-                    }
-                });
-            } else if known {
-                self.forget(&id);
-            }
-            let mut own = false;
-            self.waits.update_value(|waits| own = waits.remove(&id));
-            if own {
-                self.sent.set(Some((id, found)));
-                return;
-            }
-            // Its page was closed meanwhile, or it was written in another tab.
-            match found {
-                Sent::Failed { message } => self
-                    .shell
-                    .tell(format!("Your comment on GitHub wasn’t sent. {message}")),
-                Sent::Unsure => self.shell.tell(UNSURE),
-                Sent::Sending | Sent::Sent { .. } => {}
-            }
+            // Without a name here it was written in another tab.
+            self.ended(&known.unwrap_or(sent), found);
         });
+    }
+
+    fn ended(self, id: &Id, found: Sent) {
+        let why = match &found {
+            Sent::Failed { message } => Some(message.clone()),
+            Sent::Unsure => Some(UNSURE.to_owned()),
+            Sent::Sending | Sent::Sent { .. } => None,
+        };
+        let known = self
+            .going
+            .with_untracked(|all| all.iter().any(|one| one.id == *id));
+        if known && why.is_some() {
+            self.mark(id, &|one| {
+                one.once = None;
+                one.refused.clone_from(&why);
+            });
+        } else if known {
+            self.forget(id);
+        }
+        let mut own = false;
+        self.waits.update_value(|waits| own = waits.remove(id));
+        if own {
+            self.sent.set(Some((id.clone(), found)));
+            return;
+        }
+        // Its page was closed meanwhile, or it was written in another tab.
+        match found {
+            Sent::Failed { message } => self
+                .shell
+                .tell(format!("Your comment on GitHub wasn’t sent. {message}")),
+            Sent::Unsure => self.shell.tell(UNSURE),
+            Sent::Sending | Sent::Sent { .. } => {}
+        }
     }
 }

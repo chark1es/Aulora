@@ -16,7 +16,7 @@ use aulora_client_connections::{
 
 use super::{
     Act, Choose, Pane, Set, Text, may_make_notes, may_plan, open,
-    plan::{Plan, lasts, lead},
+    plan::{DRAFT, Plan, lasts, lead},
     profile,
     seen::{Seen, listed, unread},
 };
@@ -403,7 +403,9 @@ impl Seen<'_> {
 
     pub fn plan(&self, numbers: &mut Numbers) -> View {
         let Some(plan) = &self.desk.plan else {
-            return unread("Plan a meeting");
+            let title = "Plan a meeting";
+            let unknown = self.unknown(title, DRAFT, numbers);
+            return unknown.unwrap_or_else(|| unread(title));
         };
         let (form, is_new) = (&plan.form, plan.of.is_none());
         let is_sent = plan.sent.is_some();

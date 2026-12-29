@@ -90,6 +90,8 @@ struct App {
     full: Option<String>,
     /// The store can't be read or written, as after a long time without the server.
     locked: bool,
+    /// Nobody can read this draft until somebody gives it up.
+    damaged: Option<String>,
 }
 
 fn at(ticks: u64) -> Now {
@@ -154,6 +156,7 @@ impl App {
             posts: VecDeque::new(),
             full: None,
             locked: false,
+            damaged: None,
         };
         this.carry(first);
         this.take(step);
@@ -292,9 +295,20 @@ impl App {
             let Some(job) = self.jobs.pop_front() else {
                 return;
             };
-            let back = if self.locked {
+            let is_damaged = |name: &String| job.slot().ends_with(name.as_str());
+            let is_damaged = self.damaged.as_ref().is_some_and(is_damaged);
+            if is_damaged && job.gives_up() {
+                self.damaged = None;
+            }
+            let back = if is_damaged && self.damaged.is_some() && job.is_read() {
+                Back {
+                    slot: job.slot().to_owned(),
+                    came: Came::Unread { damaged: true },
+                    revision: 0,
+                }
+            } else if self.locked {
                 let came = if job.is_read() {
-                    Came::Unread
+                    Came::Unread { damaged: false }
                 } else {
                     Came::Lost
                 };
@@ -1067,9 +1081,52 @@ fn a_draft_that_could_not_be_read_is_not_written_over() {
     app.call(|services, accounts, now| services.open_draft(accounts, &name, now));
     assert_eq!(app.services.draft(&name), None);
     assert_eq!(app.services.has_drafts(), None);
+    assert!(app.services.is_draft_unknown(&name));
     write(&mut app, &name, "And now.");
+    send(&mut app);
+    assert_eq!(app.services.draft(&name), None);
+    // Nobody can give up what the device doesn't even let anybody touch.
+    let start = |app: &mut App| {
+        app.call(|services, accounts, now| services.start_without_draft(accounts, &name, now));
+    };
+    start(&mut app);
+    assert!(app.services.is_draft_unknown(&name));
     app.locked = false;
     app.reconnect();
+    assert!(!app.services.is_draft_unknown(&name));
+    assert_eq!(app.services.draft(&name), Some("From before."));
+    // It can be read, so nothing is given up any more.
+    start(&mut app);
+    assert_eq!(app.services.draft(&name), Some("From before."));
+}
+
+#[test]
+fn somebody_can_start_without_a_draft_that_nobody_can_read() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    write(&mut app, &name, "From before.");
+    app.damaged = Some(name.clone());
+    app.restart();
+    assert!(app.services.is_draft_unknown(&name));
+    // Whoever signs out is still asked.
+    assert_eq!(app.services.has_drafts(), Some(true));
+    app.call(|services, accounts, now| services.start_without_draft(accounts, &name, now));
+    assert_eq!(app.services.draft(&name), Some(""));
+    write(&mut app, &name, "Anew.");
+    app.restart();
+    assert_eq!(app.services.draft(&name), Some("Anew."));
+}
+
+#[test]
+fn whoever_types_before_the_device_has_answered_gets_both() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    write(&mut app, &name, "From before.");
+    app.slow = true;
+    app.restart();
+    write(&mut app, &name, "And now.");
+    app.slow = false;
+    app.settle();
     let both = "From before.\n\nAnd now.";
     assert_eq!(app.services.draft(&name), Some(both));
     app.restart();

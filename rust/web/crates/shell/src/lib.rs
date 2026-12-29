@@ -36,7 +36,7 @@ mod tips;
 mod worker;
 #[cfg(target_family = "wasm")]
 pub use {
-    draft::{Draft, Rewrite},
+    draft::{Draft, Rewrite, settled},
     frame::{Options, Section, run},
     part::{
         Draw, Later, Loading, Part, later, later_in, on_first_use, overhead, overhead_when, piece,

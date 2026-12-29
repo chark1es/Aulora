@@ -30,4 +30,6 @@ offers to join a meeting.
   in their address, so they must not ask for that: the file with the open tabs isn't sealed.
 - **Every page says how old it is** and why, with `Age` in [`parts`](src/parts.rs).
 - **The keyboard.** In the calendar, the arrow keys choose a day, Page Up and Page Down turn the page, and Enter opens
-  the day. Mod+Enter sends a comment or saves a form. Escape closes a form and keeps it as a draft.
+  the day. Mod+Enter sends a comment or saves a form. Escape closes a form and keeps it as a draft,
+  also the note for an answer to an invitation. In a day or a week, Up and Down choose a half hour, and Enter begins an
+  event there. All windows share a draft, so each form follows what another one changes.

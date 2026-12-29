@@ -1,7 +1,7 @@
 //! Commands from a view. Some want a recent proof that it's really this
 //! person, and then the server says so. This asks for it and tries again.
 use aulora_api::{
-    Code, Command, Failure,
+    Code, Command, EPOCH_MS, Failure, Id,
     identity::{Confirm, GetMe, Me, path},
 };
 use aulora_web_client::new_id;
@@ -9,6 +9,7 @@ use aulora_web_shell::Shell;
 use aulora_web_ui::{Dialog, TextField, follow, set_back};
 use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{cell::Cell, time::Duration};
 
@@ -110,6 +111,57 @@ async fn act_as(shell: Shell, name: &'static str, args: Value) -> Option<Value> 
                 shell.tell(failure.message);
             }
             None
+        }
+    }
+}
+
+/// A command for something outside of Aulora, such as a comment on GitHub. Store it before it
+/// leaves: if the page is closed before its answer comes, the next page runs the same one, and the
+/// server does it only once.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Once {
+    pub op: Id,
+    /// When somebody wanted it, by the server's clock.
+    at: i64,
+    name: String,
+    args: Value,
+}
+
+/// What came of a [`Once`].
+pub enum End {
+    Done(Value),
+    /// The server did nothing, and says why.
+    Refused(String),
+    /// Nobody can say it now. Run the same one again.
+    Unclear,
+}
+
+impl Once {
+    pub fn new<C: Command>(shell: Shell, command: &C) -> Self {
+        Self {
+            op: new_id(),
+            at: shell.live().server_time(),
+            name: C::NAME.into(),
+            args: serde_json::to_value(command).unwrap_or_default(),
+        }
+    }
+
+    /// The server may have forgotten what became of it. Then it could be done twice, so somebody
+    /// has to look.
+    pub fn is_old(&self, shell: Shell) -> bool {
+        shell.live().server_time() - self.at > EPOCH_MS / 2
+    }
+
+    /// Without a connection it waits for one.
+    pub async fn run(&self, shell: Shell) -> End {
+        let live = shell.live();
+        let answer = live.send(self.op.clone(), &self.name, self.args.clone());
+        match answer.await {
+            Ok(output) => End::Done(output),
+            Err(failure) => match failure.code {
+                Code::Unavailable | Code::SignInRequired => End::Unclear,
+                _ => End::Refused(failure.message),
+            },
         }
     }
 }

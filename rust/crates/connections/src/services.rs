@@ -473,11 +473,13 @@ impl Services {
                 revision,
             } in backs
             {
-                if matches!(came, Came::Found(_) | Came::Unread) {
+                if matches!(came, Came::Found(_) | Came::Unread { .. }) {
                     this.reads = this.reads.saturating_sub(1);
                 }
                 let is_own = Drafts::is_own(&slot) || Letters::is_own(&slot);
-                if came == Came::Unread && is_own {
+                // Nobody waits for a list that is begun anew.
+                let is_over = Letters::is_own(&slot) && came == Came::Unread { damaged: true };
+                if matches!(came, Came::Unread { .. }) && is_own && !is_over {
                     this.unread.insert(slot.clone());
                     this.later(ctx);
                 }
@@ -493,7 +495,7 @@ impl Services {
                 }
                 // All the others only have what the server says again.
                 let came = match came {
-                    Came::Unread => Came::Found(String::new()),
+                    Came::Unread { .. } => Came::Found(String::new()),
                     came => came,
                 };
                 if this.links.came(ctx, &slot, &came) {
@@ -1132,6 +1134,20 @@ impl Services {
     /// Nothing until the device has said what it has.
     pub fn draft(&self, name: &str) -> Option<&str> {
         self.drafts.get(name)
+    }
+
+    /// Whether the device can't read what somebody has typed there before. Until it can, nothing
+    /// changes that draft. Say [`UNREADABLE`](crate::UNREADABLE), and offer
+    /// [`Services::start_without_draft`].
+    pub fn is_draft_unknown(&self, name: &str) -> bool {
+        self.drafts.is_unknown(name)
+    }
+
+    /// Somebody has read that, and goes on without what may be there.
+    pub fn start_without_draft(&mut self, accounts: &mut Accounts, name: &str, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.drafts.start_without(ctx, name)
+        })
     }
 
     /// Whether something is written in any draft of this account, also in one that nobody has

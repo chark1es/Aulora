@@ -173,70 +173,73 @@ pub fn form(book: Book) -> AnyView {
     };
     view! {
         <form on:submit=submit>
-            <TextField label="Title" value=fields.title />
-            <TextArea label="Description (optional)" value=fields.description />
-            <div class="side-by-side">
-                <TextField label="Day" kind="date" value=fields.date />
-                <TextField label="Start" kind="time" value=fields.time />
-            </div>
-            <p class="hint">
-                {zone().map(|zone| format!("In your time zone: {}.", zone.replace('_', " ")))}
-            </p>
-            <Show when=shifted>
-                <p class="hint" role="status">
-                    "The clocks skip this time that night, so the meeting starts later."
+            // What is typed now wouldn't be saved any more.
+            <fieldset class="whole" disabled=move || busy.get()>
+                <TextField label="Title" value=fields.title />
+                <TextArea label="Description (optional)" value=fields.description />
+                <div class="side-by-side">
+                    <TextField label="Day" kind="date" value=fields.date />
+                    <TextField label="Start" kind="time" value=fields.time />
+                </div>
+                <p class="hint">
+                    {zone().map(|zone| format!("In your time zone: {}.", zone.replace('_', " ")))}
                 </p>
-            </Show>
-            <div class="side-by-side">
-                <Choice
-                    label="Length"
-                    options=lengths
-                    value=fields.minutes
-                    on_change=Callback::new(move |now| fields.minutes.set(now))
-                />
-                <Choice
-                    label="People can join"
-                    options=leads
-                    value=fields.lead
-                    on_change=Callback::new(move |now| fields.lead.set(now))
-                />
-            </div>
-            {if changes {
-                // A meeting stays where it is.
-                let title = move || {
-                    let channel = place.as_ref().and_then(|id| workspace().channel(id));
-                    channel
-                        .map_or("A room of its own".to_owned(), |channel| workspace().title(&channel))
-                };
-                view! { <p>"Where: " {title}</p> }.into_any()
-            } else {
-                view! {
+                <Show when=shifted>
+                    <p class="hint" role="status">
+                        "The clocks skip this time that night, so the meeting starts later."
+                    </p>
+                </Show>
+                <div class="side-by-side">
                     <Choice
-                        label="Where"
-                        options=Signal::derive(places)
-                        value=fields.place
-                        on_change=Callback::new(move |now| fields.place.set(now))
+                        label="Length"
+                        options=lengths
+                        value=fields.minutes
+                        on_change=Callback::new(move |now| fields.minutes.set(now))
                     />
-                }
-                    .into_any()
-            }}
-            <Show when=move || !own_room()>
-                <Toggle
-                    label="Only people that I invite. Others can ask to join"
-                    checked=fields.invite_only
-                    on_change=Callback::new(move |on| fields.invite_only.set(on))
-                />
-            </Show>
-            <Show when=names>{invitations(fields)}</Show>
-            <Show when=move || {
-                !changes && has(Addon::GuestCalls) && workspace().can(Permission::CreateGuestLinks)
-            }>
-                <Toggle
-                    label="Then make a link for guests"
-                    checked=fields.guests
-                    on_change=Callback::new(move |on| fields.guests.set(on))
-                />
-            </Show>
+                    <Choice
+                        label="People can join"
+                        options=leads
+                        value=fields.lead
+                        on_change=Callback::new(move |now| fields.lead.set(now))
+                    />
+                </div>
+                {if changes {
+                    // A meeting stays where it is.
+                    let title = move || {
+                        let channel = place.as_ref().and_then(|id| workspace().channel(id));
+                        channel
+                            .map_or("A room of its own".to_owned(), |channel| workspace().title(&channel))
+                    };
+                    view! { <p>"Where: " {title}</p> }.into_any()
+                } else {
+                    view! {
+                        <Choice
+                            label="Where"
+                            options=Signal::derive(places)
+                            value=fields.place
+                            on_change=Callback::new(move |now| fields.place.set(now))
+                        />
+                    }
+                        .into_any()
+                }}
+                <Show when=move || !own_room()>
+                    <Toggle
+                        label="Only people that I invite. Others can ask to join"
+                        checked=fields.invite_only
+                        on_change=Callback::new(move |on| fields.invite_only.set(on))
+                    />
+                </Show>
+                <Show when=names>{invitations(fields)}</Show>
+                <Show when=move || {
+                    !changes && has(Addon::GuestCalls) && workspace().can(Permission::CreateGuestLinks)
+                }>
+                    <Toggle
+                        label="Then make a link for guests"
+                        checked=fields.guests
+                        on_change=Callback::new(move |on| fields.guests.set(on))
+                    />
+                </Show>
+            </fieldset>
             <p class="problem" role="alert">
                 {move || problem.get()}
             </p>

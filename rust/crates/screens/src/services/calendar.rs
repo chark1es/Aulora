@@ -18,7 +18,9 @@ use aulora_client_connections::{
 use aulora_connections::{Letter, Services, Standing, Wish};
 
 use super::{
-    Act, Line, Pane, Put, Reply, Text, action, may_plan, open,
+    Act, Line, Pane, Put, Reply, Text, action,
+    event::DRAFT as EVENT,
+    may_plan, open,
     seen::{Seen, listed, unread},
     times::DayList,
 };
@@ -601,6 +603,9 @@ impl Seen<'_> {
     pub fn event_form(&self, numbers: &mut Numbers) -> View {
         let services = &self.desk.services;
         let Some(writing) = &self.desk.event else {
+            if let Some(view) = self.unknown("New event", EVENT, numbers) {
+                return view;
+            }
             let mut view = unread("New event");
             if access(services).is_some() && !may_write(services) {
                 view.status = Some(NOWHERE.into());

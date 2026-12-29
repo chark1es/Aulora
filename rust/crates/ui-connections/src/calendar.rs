@@ -387,6 +387,14 @@ impl CalendarView {
         } else {
             let look = Look::new(&self.host, "calendar", cx);
             let key = key_of(event);
+            if let Some(model) = &self.model {
+                let draft = reply_draft(&key);
+                model.update(cx, |model, cx| {
+                    model.drive(cx, |services, accounts, now| {
+                        services.open_draft(accounts, &draft, now)
+                    });
+                });
+            }
             let kept = self.kept_note(&key, cx);
             let reply = Reply::new(&look, key, event, answer, kept, cx, Self::noted);
             w.focus(&reply.note.focus_handle(cx), cx);
@@ -634,6 +642,7 @@ impl CalendarView {
                 ))
             })
             .children(kept)
+            .children(look.unknown(model, services, DRAFT))
             .children(look.letters(model, letters))
             .children(look.notice(model, cx))
     }
@@ -1029,7 +1038,9 @@ impl CalendarView {
             (None, Some(event)) => match doing {
                 Doing::Look => self.about_event(look, model, services, event, cx),
                 Doing::Delete(reach) => self.confirm(look, event, *reach, cx),
-                Doing::Reply(reply, w) => self.answering(look, event, reply, w, cx),
+                Doing::Reply(reply, w) => look
+                    .unknown(model, services, &reply.draft)
+                    .unwrap_or_else(|| self.answering(look, event, reply, w, cx)),
             },
             (None, None) => stack(),
         };

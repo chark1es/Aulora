@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use aulora_api::Id;
-use aulora_storage::{DraftSave, Store};
+use aulora_storage::{DraftSave, Error, Store};
 
 use crate::drafts::Drafts;
 
@@ -15,6 +15,8 @@ pub struct Job {
     slot: String,
     /// What to write, or nothing to read.
     text: Option<String>,
+    /// Somebody goes on without what is there, although nobody can read it.
+    gives_up: bool,
 }
 
 impl Job {
@@ -22,12 +24,26 @@ impl Job {
         Self {
             slot: slot.into(),
             text: None,
+            gives_up: false,
+        }
+    }
+
+    /// Empties it whatever is in it, and says then that there is nothing.
+    pub(crate) fn give_up(slot: impl Into<String>) -> Self {
+        Self {
+            gives_up: true,
+            ..Self::read(slot)
         }
     }
 
     #[cfg(test)]
     pub(crate) fn slot(&self) -> &str {
         &self.slot
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gives_up(&self) -> bool {
+        self.gives_up
     }
 
     /// Whether [`Came::Found`] comes of it.
@@ -40,6 +56,7 @@ impl Job {
         Self {
             slot: slot.into(),
             text: Some(text),
+            gives_up: false,
         }
     }
 }
@@ -56,8 +73,12 @@ pub struct Back {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Came {
     Found(String),
-    /// Nobody knows what is there, such as because the server hasn't allowed it for too long.
-    Unread,
+    /// Nobody can say what is there, such as because the server hasn't allowed it for too long. It
+    /// isn't the same as nothing.
+    Unread {
+        /// Waiting doesn't help, as far as anybody can say.
+        damaged: bool,
+    },
     Kept,
     /// Nothing was written, because there are words that nobody has read yet.
     Other(String),
@@ -86,14 +107,25 @@ impl Cabinet {
 
     /// Can wait for the disk, so never call it where something is drawn.
     pub fn run(&mut self, store: &mut Store, job: Job) -> Back {
-        let Job { slot, text } = job;
+        let Job {
+            slot,
+            text,
+            gives_up,
+        } = job;
+        if gives_up {
+            // If that doesn't work, reading it says so.
+            let _ = store.give_up_draft(&self.stream, &slot);
+        }
         let (came, revision) = match text {
             None => match store.draft(&self.stream, &slot) {
                 Ok(found) => {
                     self.revisions.insert(slot.clone(), found.revision);
                     (Came::Found(found.text), found.revision)
                 }
-                Err(_) => (Came::Unread, 0),
+                Err(error) => {
+                    let damaged = matches!(error, Error::Damaged(_));
+                    (Came::Unread { damaged }, 0)
+                }
             },
             Some(text) => self.write(store, &slot, &text),
         };

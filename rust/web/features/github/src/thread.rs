@@ -9,6 +9,7 @@ use crate::{
 use aulora_api::{
     Id,
     access::{Addon, Permission},
+    connections::Service,
     github::{
         Comment, Comments, Detail, File, Files, GetItem, Kind, Review, ReviewComment,
         ReviewComments, Reviews, SendComment, Sent,
@@ -21,8 +22,8 @@ use aulora_client_connections::{
     words::ago,
 };
 use aulora_web_client::Name;
-use aulora_web_connections::{hides, offset};
-use aulora_web_identity::act;
+use aulora_web_connections::{hides, links, offset};
+use aulora_web_identity::Once;
 use aulora_web_shell::{Draft, Place, Shell};
 use aulora_web_ui::{For, Show, TextArea, icon, icons};
 use aulora_web_workspace::{document, workspace};
@@ -365,7 +366,6 @@ fn composer(thread: Thread) -> AnyView {
     let text = draft.text;
     // What is on its way to GitHub.
     let going = RwSignal::new(None::<Id>);
-    let sending = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
     Effect::new(move |_| {
         let Some((id, sent)) = hub.sent.get() else {
@@ -383,6 +383,20 @@ fn composer(thread: Thread) -> AnyView {
         }
         thread.commented();
     });
+    // The page can have been closed right after they left. Then they aren't a draft any more.
+    Effect::new(move |_| {
+        let left = hub.going.with(|all| {
+            let here = |one: &&Going| {
+                let repository = thread.repository;
+                repository.with_value(|name| one.is_about(name, thread.number))
+            };
+            let mut all = all.iter().filter(|one| one.once.is_some());
+            all.find(here).map(|one| one.body.clone())
+        });
+        if left.is_some_and(|body| text.with_untracked(|text| text.trim() == body)) {
+            text.set(String::new());
+        }
+    });
     // Words that GitHub refused come back here, also after the page was closed.
     Effect::new(move |_| {
         let found = hub.going.with(|all| {
@@ -395,7 +409,8 @@ fn composer(thread: Thread) -> AnyView {
         });
         let Some(one) = found else { return };
         let mut why = one.refused.unwrap_or_default();
-        if text.with_untracked(String::is_empty) {
+        let is_same = text.with_untracked(|text| text.is_empty() || text.trim() == one.body);
+        if is_same {
             text.set(one.body);
             hub.forget(&one.id);
         } else {
@@ -406,47 +421,43 @@ fn composer(thread: Thread) -> AnyView {
     });
     let send = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        if sending.get_untracked() {
-            return;
-        }
         let words = text.get_untracked();
         let body = match check(&words) {
             None => return,
             Some(Err(why)) => return problem.set(Some(why.into())),
             Some(Ok(body)) => body.to_owned(),
         };
+        let account = untrack(|| links().active(Service::Github));
+        let Some(account) = account.and_then(|one| one.account) else {
+            return problem.set(Some("Connect your GitHub account first.".into()));
+        };
         let command = SendComment {
+            account: account.id,
             repository: thread.repository.get_value(),
             number: thread.number,
             body: body.clone(),
         };
         problem.set(None);
-        sending.set(true);
-        spawn_local(async move {
-            let id = act(shell, &command).await;
-            if sending.try_set(false).is_some() {
-                return;
-            }
-            let Some(id) = id else { return };
-            // Whatever was typed meanwhile stays.
-            if text.with_untracked(|now| *now == words) {
-                text.set(String::new());
-            }
-            going.set(Some(id.clone()));
-            hub.wait_for(Going {
-                id,
-                repository: thread.repository.get_value(),
-                kind: thread.kind,
-                number: thread.number,
-                body,
-                refused: None,
-            });
+        let once = Once::new(shell, &command);
+        let id = once.op.clone();
+        going.set(Some(id.clone()));
+        // The words are kept there until GitHub has them, and come back from there.
+        hub.send(Going {
+            id,
+            once: Some(once),
+            sent: None,
+            repository: thread.repository.get_value(),
+            kind: thread.kind,
+            number: thread.number,
+            body,
+            refused: None,
         });
+        text.set(String::new());
     };
     let empty = move || text.with(|text| text.trim().is_empty());
     let way = move || {
         let going = going.with(Option::is_some);
-        (sending.get() || going).then_some("Your comment is on its way to GitHub.")
+        going.then_some("Your comment is on its way to GitHub.")
     };
     view! {
         <form class="stack" on:submit=send>
@@ -459,7 +470,7 @@ fn composer(thread: Thread) -> AnyView {
             <button
                 class="button primary"
                 type="submit"
-                disabled=move || empty() || sending.get()
+                disabled=empty
             >
                 "Comment"
             </button>

@@ -19,6 +19,11 @@ const TEXTS: [&str; 2] = ["connections.draft.comment.", "connections.draft.reply
 const WRITTEN: &str = "connections.drafts";
 const UNKEPT: &str = "What you write here can’t be saved on this device. It’s gone when you quit.";
 const AGAIN: &str = "What you began here before is back.";
+/// What a view says while [`Services::is_draft_unknown`](crate::Services::is_draft_unknown).
+pub const UNREADABLE: &str = "This device can’t read what you may have typed here before, so nothing can be changed yet. \
+                              It tries again by itself.";
+/// The form for an event and the one for a meeting, which can be there without being in the list.
+const FORMS: [&str; 2] = ["event", "meeting"];
 
 /// Whether this device has a form or a comment that this person hasn't sent, or one that GitHub or
 /// Google has refused, also if nobody has looked at any since the start. Ask before all of it is deleted. Can wait for the disk.
@@ -59,6 +64,8 @@ struct Draft {
     text: Option<String>,
     /// Somebody typed before that.
     early: bool,
+    /// The device has answered, and can't read it. Nothing may take its place.
+    unknown: bool,
     /// Of what the device has, once all of it is written. Nothing if nobody knows.
     revision: Option<u64>,
     /// How many writes are on their way.
@@ -162,6 +169,19 @@ impl Drafts {
         draft.is_none_or(|draft| draft.writing == 0 && draft.sending.is_none())
     }
 
+    /// Whether the device can't read what is there. It tries again by itself.
+    pub fn is_unknown(&self, name: &str) -> bool {
+        let draft = self.all.get(&format!("{PREFIX}{name}"));
+        draft.is_some_and(|draft| draft.unknown)
+    }
+
+    /// Somebody goes on without what may be there.
+    pub fn start_without(&mut self, ctx: &mut Ctx<'_>, name: &str) {
+        if self.is_unknown(name) {
+            ctx.step.jobs.push(Job::give_up(format!("{PREFIX}{name}")));
+        }
+    }
+
     /// Whether what was in it is just going into the outbox.
     pub fn is_sending(&self, name: &str) -> bool {
         let draft = self.all.get(&format!("{PREFIX}{name}"));
@@ -172,7 +192,7 @@ impl Drafts {
     pub fn typed(&mut self, ctx: &mut Ctx<'_>, name: &str, text: String) {
         let slot = format!("{PREFIX}{name}");
         let draft = self.all.entry(slot.clone()).or_default();
-        if draft.text.as_ref() == Some(&text) {
+        if draft.unknown || draft.text.as_ref() == Some(&text) {
             return;
         }
         self.changes += 1;
@@ -294,8 +314,16 @@ impl Drafts {
         revision: u64,
     ) -> Option<Ready> {
         if slot == WRITTEN {
-            if let Came::Found(text) = came {
-                self.recall(ctx, &text);
+            match came {
+                Came::Found(text) => self.recall(ctx, &text),
+                // It only has names. Whatever is opened comes back into it.
+                Came::Unread { damaged: true } if !self.known => {
+                    ctx.step.jobs.push(Job::give_up(WRITTEN));
+                    for name in FORMS {
+                        self.open(ctx, name);
+                    }
+                }
+                _ => {}
             }
             return None;
         }
@@ -304,6 +332,7 @@ impl Drafts {
         match came {
             Came::Found(text) if draft.text.is_none() => {
                 draft.revision = Some(revision);
+                draft.unknown = false;
                 let is_empty = text.is_empty();
                 draft.text = Some(text);
                 // The list can be older, or the outbox can have taken it.
@@ -323,7 +352,10 @@ impl Drafts {
                 return None;
             }
             // It is read again.
-            Came::Unread => return None,
+            Came::Unread { .. } => {
+                draft.unknown = draft.text.is_none();
+                return None;
+            }
             Came::Kept => {
                 draft.writing = draft.writing.saturating_sub(1);
                 draft.revision = Some(revision);
@@ -391,6 +423,7 @@ impl Drafts {
                 draft.text = None;
             }
             if let Some(name) = slot.strip_prefix(PREFIX) {
+                self.start_without(ctx, name);
                 self.typed(ctx, name, String::new());
             }
         }

@@ -604,6 +604,7 @@ impl MeetingsView {
                         .children(plans),
                 )
                 .children(age(look, meetings, now, &offset))
+                .children(look.unknown(model, services, DRAFT))
                 .children(look.notice(model, cx)),
             look.body("list")
                 .gap_1()

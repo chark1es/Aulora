@@ -34,6 +34,8 @@ use crate::{
 pub(crate) const KEPT: &str = "connections.letters";
 const ONE: &str = "connections.letter.";
 const UNKEPT: &str = "This couldn’t be saved on this device. Copy what you wrote before you quit.";
+/// How many places to look at if the list of them is damaged.
+const PLACES: u32 = 64;
 /// How long until somebody asks again what came of one. Longer each time.
 const SOON_MS: i64 = 3_000;
 const LATEST_MS: i64 = 10 * 60 * 1000;
@@ -525,10 +527,21 @@ impl Letters {
                     return;
                 }
                 let numbers = serde_json::from_str::<BTreeSet<u32>>(text).unwrap_or_default();
-                for number in &numbers {
-                    ctx.step.jobs.push(Job::read(slot_of(*number)));
-                }
-                self.missing = Some(numbers);
+                self.seek(ctx, numbers);
+            }
+            Came::Unread { damaged: true } if slot == KEPT && self.missing.is_none() => {
+                // Only the list is lost.
+                ctx.step.jobs.push(Job::give_up(KEPT));
+                self.seek(ctx, (0..PLACES).collect());
+            }
+            Came::Unread { damaged: true } => {
+                let missing = self.missing.as_mut();
+                let Some(number) = number.filter(|own| missing.is_some_and(|all| all.remove(own)))
+                else {
+                    return;
+                };
+                // Nobody can read it, and it doesn't keep the others from being read.
+                self.foreign.insert(number);
             }
             Came::Found(text) => {
                 let missing = self.missing.as_mut();
@@ -548,7 +561,7 @@ impl Letters {
                 }
                 return;
             }
-            Came::Kept | Came::Unread | Came::Other(_) => return,
+            Came::Kept | Came::Unread { .. } | Came::Other(_) => return,
         }
         let is_all = self.missing.as_ref().is_some_and(BTreeSet::is_empty);
         if is_all && !self.known {
@@ -556,6 +569,13 @@ impl Letters {
             self.changes += 1;
             self.keep(ctx);
         }
+    }
+
+    fn seek(&mut self, ctx: &mut Ctx<'_>, numbers: BTreeSet<u32>) {
+        for number in &numbers {
+            ctx.step.jobs.push(Job::read(slot_of(*number)));
+        }
+        self.missing = Some(numbers);
     }
 
     fn recall(&mut self, ctx: &mut Ctx<'_>, number: u32, text: &str) {

@@ -302,6 +302,33 @@ withHall("refused words are still there after their page was closed", async ({ p
   await expect(refused).toHaveCount(0);
 });
 
+withHall("a page that closes before the answer sends no second comment", async ({ page, hall }) => {
+  await hall.opens();
+  await start(page, "/github/ridgeline/maps/pull/7");
+  const field = view(page).getByRole("textbox", { name: "Write a comment" });
+  await field.fill("Ship it");
+  // The server can have it, and nobody hears of that.
+  const failure = { code: "unavailable", message: "Not now." };
+  await hall.answer("github.comment", null, { failure });
+  const sent = [];
+  const count = async () => {
+    const { log } = await hall.server("log");
+    const own = log.map(({ frame }) => frame).filter((frame) => frame?.name === "github.comment");
+    sent.push(...own);
+    return sent.length;
+  };
+  await button(page, "Comment").click();
+  await expect(field).toHaveValue("");
+  await expect.poll(count).toBe(1);
+  await hall.answer("github.comment", "m1");
+  await hall.answer("github.sent", { state: "sent", url: PULL });
+  await page.reload();
+  await expect.poll(count).toBeGreaterThan(1);
+  await expect(field).toHaveValue("");
+  expect(new Set(sent.map((frame) => frame.op)).size).toBe(1);
+  expect(sent[0].args).toMatchObject({ account: "7", body: "Ship it" });
+});
+
 withHall("nobody says that a comment is there or not if nobody knows", async ({ page, hall }) => {
   await hall.opens();
   await start(page, "/github/ridgeline/maps/pull/7");

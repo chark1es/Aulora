@@ -104,6 +104,8 @@ pub struct Face {
     pub wish: RwSignal<Option<Wish>>,
     /// The event that someone writes. Empty without one.
     pub draft: Draft,
+    /// Notes of answers that aren't sent, by their events, as JSON.
+    pub notes: Draft,
 }
 
 impl Face {
@@ -158,7 +160,8 @@ impl Face {
             entries: shown,
             plans,
             wish: RwSignal::new(None),
-            draft: Draft::new(shell, stream, "calendar.event".into()),
+            draft: Draft::new(shell, stream.clone(), "calendar.event".into()),
+            notes: Draft::new(shell, stream, "calendar.notes".into()),
         };
         face.follow(place);
         face

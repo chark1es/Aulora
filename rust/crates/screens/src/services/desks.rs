@@ -19,7 +19,8 @@ use aulora_client_connections::{
     meeting::Form,
 };
 use aulora_connections::{
-    Back, Part as About, Say, Services, Shown, Step, Subject, Wish, comment_draft, reply_draft,
+    Back, Part as About, Say, Services, Shown, Step, Subject, UNREADABLE, Wish, comment_draft,
+    reply_draft,
 };
 
 use super::{
@@ -57,6 +58,8 @@ fn fields(text: &Text) -> usize {
     }
 }
 
+/// What somebody presses who doesn't want to wait for a draft that the phone can't read.
+pub(super) const WITHOUT: &str = "Start without the earlier draft";
 /// How long after a change it is written down. Nobody waits for it.
 const SOON: u64 = 400;
 const MINUTE: i64 = 60_000;
@@ -309,9 +312,32 @@ impl Desk {
         newer.or(self.services.draft(draft)).unwrap_or_default()
     }
 
+    /// Instead of the one field of a page, if the phone can't read what was written there.
+    fn unknown_page(&self, account: u64, label: &'static str, draft: &str) -> Option<paper::Page> {
+        if !self.services.is_draft_unknown(draft) {
+            return None;
+        }
+        let start = action(account, Act::StartWithout(draft.to_owned()));
+        let field = paper::Field {
+            label,
+            is_locked: true,
+            state: Some((UNREADABLE.to_owned(), true)),
+            ..paper::Field::default()
+        };
+        Some(paper::Page {
+            fields: vec![field],
+            buttons: vec![Button::other(start, WITHOUT)],
+            ..paper::Page::default()
+        })
+    }
+
     /// The field for a comment on GitHub.
     fn comment_page(&self, account: u64, draft: &str) -> Option<paper::Page> {
         let subject = self.commented(draft)?;
+        let unknown = self.unknown_page(account, "Your comment", draft);
+        if unknown.is_some() {
+            return unknown;
+        }
         let words = self.written(draft);
         let is_known = self.services.draft(draft).is_some();
         let over = super::github::over(words);
@@ -361,6 +387,15 @@ impl Desk {
         if let Some(plan) = self.plan.as_mut().filter(|plan| plan.sent.is_none()) {
             plan.set(set);
             self.touched(now);
+        }
+    }
+
+    /// Why a form can't be filled in now.
+    pub fn no_chance(&self, draft: &str) -> &'static str {
+        if self.services.is_draft_unknown(draft) {
+            UNREADABLE
+        } else {
+            super::NO_CHANCE
         }
     }
 
@@ -649,8 +684,13 @@ impl Desk {
 
     fn reply_page(&self, account: u64) -> Option<paper::Page> {
         let own = self.reply.as_ref()?;
+        let label = "Note for everyone, optional";
+        let unknown = self.unknown_page(account, label, &own.draft);
+        if unknown.is_some() {
+            return unknown;
+        }
         let parts = [Blank {
-            label: "Note for everyone, optional",
+            label,
             text: &own.note,
             most: MAX_NOTE,
             is_long: false,
@@ -826,6 +866,15 @@ impl Desks {
         }
         if !open.contains(&Pane::Reply) {
             desk.reply = None;
+        }
+        // The phone can say later what was written there.
+        if let Some(reply) = &mut desk.reply
+            && !reply.is_touched()
+            && !desk.comments.contains_key(&reply.draft)
+            && let Some(kept) = desk.services.draft(&reply.draft)
+            && !kept.is_empty()
+        {
+            reply.note = kept.to_owned();
         }
         let today = local(server, offset).0;
         let meetings = desk.services.meetings();
@@ -1241,6 +1290,10 @@ impl Desk {
             Pane::Repository(shown) => vec![Read::Items(shown.clone())],
             Pane::Thread(subject) => vec![Read::Thread(subject.clone())],
             Pane::Comment(subject) => vec![Read::Draft(comment_draft(subject))],
+            Pane::Reply => {
+                let reply = self.reply.iter();
+                reply.map(|own| Read::Draft(own.draft.clone())).collect()
+            }
             _ => vec![],
         }
     }
