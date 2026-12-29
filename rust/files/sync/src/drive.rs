@@ -66,6 +66,9 @@ pub enum Grantee {
     Domain(String),
     /// Whoever has the link.
     Anyone,
+    /// Somebody of whom Drive says no address, by the permission's ID. Google gives each person,
+    /// group and domain one ID on every file. Access can't be given to them.
+    Unnamed(String),
 }
 
 /// Weakest first.

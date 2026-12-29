@@ -32,6 +32,36 @@ both!(direct_inherited_and_group_readers_all_get_it, |shared| {
     world.check().await;
 });
 
+// Drive says no address of two readers, one on each file. They are two people.
+both!(a_reader_without_an_address_withholds_the_copy, |shared| {
+    let (world, copy) = copied(shared, |world| {
+        let file = &world.drive_file;
+        world
+            .fake
+            .allow(file, Grantee::Unnamed("1".into()), Role::Reader);
+    })
+    .await;
+    assert!(!delivered(&world).await, "nobody can say that it is equal");
+    world
+        .fake
+        .allow(&copy, Grantee::Unnamed("2".into()), Role::Reader);
+    world.clock.advance(61 * MINUTE);
+    world.sync().await;
+    assert!(!delivered(&world).await, "that is somebody else");
+    let sent = world.fake.aulora_writes(&copy).len();
+    world.save(&pdf("synthetic-A2")).await;
+    world.sync().await;
+    assert_eq!(world.fake.aulora_writes(&copy).len(), sent);
+    // The first one loses the original, and the holder ends the other's access.
+    let gone = Grantee::Unnamed("1".into());
+    world.fake.disallow(&world.drive_file, &gone);
+    world.fake.disallow(&copy, &Grantee::Unnamed("2".into()));
+    world.clock.advance(61 * MINUTE);
+    world.sync().await;
+    assert!(delivered(&world).await);
+    world.check().await;
+});
+
 both!(
     access_ends_on_the_copy_when_it_ends_on_the_original,
     |shared| {
