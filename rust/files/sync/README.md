@@ -473,7 +473,7 @@ others in that folder after it.
 | `drive_grants` | Holder and an opaque reference to the credential |
 | `drive_links`, `drive_link_grants` | One authority per workspace, Aulora file and Drive file; the common pair, with the version that confirmed it; claim |
 | `drive_halts` | Why a link does not go on, one row for each reason |
-| `drive_observations` | The ledger. Only added to |
+| `drive_observations` | The ledger. Only added to. A listing that says of a revision what the last one said adds nothing, so a link that nobody uses grows by its hourly head reads and not by its history |
 | `drive_revisions` | One row per revision ever seen: first sighting, attribution, import, the interval it is a candidate of, annotation |
 | `drive_imports` | `(link, drive file, remote revision)`, once |
 | `drive_cursors`, `drive_jobs` | Changes tokens; queued work with deadlines and retry counters |

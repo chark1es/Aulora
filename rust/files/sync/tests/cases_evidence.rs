@@ -517,6 +517,36 @@ both!(
     }
 );
 
+// The history is read every hour once Aulora has written, and mostly it is what it was.
+both!(an_unchanged_history_is_written_down_once, |shared| {
+    let world = World::single(shared).await;
+    world.push(U).await;
+    world.clock.advance(61 * MINUTE);
+    world.sync().await;
+    let rows = "SELECT count(*) FROM drive_observations
+                WHERE link_id=$1 AND source='snapshot' AND version IS NULL";
+    let (before, lists) = (world.count(rows).await, world.fake.calls(Kind::List));
+    for _ in 0..24 {
+        world.clock.advance(61 * MINUTE);
+        world.sync().await;
+    }
+    assert!(world.fake.calls(Kind::List) >= lists + 24, "it is read");
+    assert_eq!(world.count(rows).await, before);
+    // Whatever is new about a revision is written, and what is read of it once more isn't.
+    let first = world.fake.revisions_of(&world.drive_file)[0].clone();
+    world.fake.pin(&world.drive_file, &first);
+    for _ in 0..3 {
+        world.clock.advance(61 * MINUTE);
+        world.sync().await;
+    }
+    assert_eq!(world.count(rows).await, before + 1);
+    // The proof of the next upload rests on the same facts.
+    let next = world.push("synthetic-U2").await;
+    let status = world.status().await;
+    assert_eq!((status.state, status.revision), (LinkState::Active, next));
+    world.check().await;
+});
+
 both!(r12_a_revision_that_is_gone_blocks_nothing, |shared| {
     let world = World::single(shared).await;
     let extra = listed_only(&world, "2099-12-31T23:59:59.999Z").await;
