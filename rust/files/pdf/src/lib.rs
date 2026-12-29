@@ -4,6 +4,7 @@
 //! Bytes in, bytes out. See `../../README.md`.
 #![forbid(unsafe_code)]
 
+mod alike;
 mod annot;
 mod blank;
 mod checks;

@@ -1023,8 +1023,8 @@ pub struct CopyClean {
 action!(CopyClean, "/v2/files/copy-clean", Saved);
 
 /// Copies one version of a PDF into a new file in which its highlights and drawings are a part of
-/// the pages, so that every program shows and prints them. Comments stay comments, because nobody
-/// could read their text any more. The copy is the caller's own, and has no history and no link to
+/// the pages, so that every program shows and prints them. Comments stay as they are, and so does a
+/// mark that somebody has written something to, because nobody could read those words any more. The copy is the caller's own, and has no history and no link to
 /// Drive. **It isn't a way to hide something:** whoever has it can still get the pages without the
 /// marks out of it. One without anything to draw is refused.
 #[derive(Clone, Debug, Serialize, Deserialize)]

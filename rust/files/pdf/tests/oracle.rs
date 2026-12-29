@@ -166,6 +166,8 @@ fn marks_and_flattened_copies() {
         cases::marked(&out(), &name, &before, &after, pages, &asked);
 
         let lines = over_each(&mixed(), "line").into_iter();
+        // With words of its own, one would stay as it is.
+        let lines = lines.map(|line| Highlight { note: None, ..line });
         asked.extend(lines.map(Mark::Highlight));
         let marked = document.annotate(&seen(&document), &asked).unwrap().bytes;
         for comments in [false, true] {
