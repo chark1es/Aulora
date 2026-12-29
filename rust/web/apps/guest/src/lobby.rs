@@ -2,7 +2,7 @@
 use crate::{
     choices::{self, Choices},
     dom::{self, Bell, Screen, attribute, button, moment, node, pause, put, say, text},
-    part::{self, Entry, Running},
+    part::{self, Entry, Part, Running},
     store,
 };
 use aulora_api::{
@@ -299,6 +299,8 @@ struct Seen {
 enum News {
     Answer(Result<Value, Failure>),
     Leave,
+    /// The part of this page for the call is here.
+    Loaded(Part),
 }
 
 fn watch(http: Http, token: &str, known: Option<String>, wait: i32, bell: &Bell<News>) {
@@ -318,6 +320,9 @@ pub async fn wait(http: Http, token: String) -> Option<End> {
     let bell = Bell::new();
     let mut shown = None::<GuestStatus>;
     let mut call = None::<Rc<dyn Running>>;
+    // They were let in, and the part for the call is on its way. Whatever else happens is still
+    // heard meanwhile.
+    let mut coming = None::<(Value, Loading)>;
     let mut was_admitted = false;
     let mut known = None;
     watch(http, &token, None, 0, &bell);
@@ -331,6 +336,12 @@ pub async fn wait(http: Http, token: String) -> Option<End> {
                 }
                 let _ = http.call_as::<()>(&token, path::LEAVE, &()).await;
                 return was_admitted.then_some(End::Left);
+            }
+            News::Loaded(part) => {
+                if let Some((view, _)) = coming.take() {
+                    call = enter(http, &token, &view, part, &bell);
+                }
+                continue;
             }
             News::Answer(Ok(view)) => view,
             News::Answer(Err(failure)) => {
@@ -364,7 +375,8 @@ pub async fn wait(http: Http, token: String) -> Option<End> {
             (Some(call), _) => call.hear(&view),
             (None, GuestStatus::Admitted) => {
                 was_admitted = true;
-                call = enter(http, &token, &view, &bell).await;
+                let loading = coming.take().map(|(_, loading)| loading);
+                coming = Some((view, loading.unwrap_or_else(|| joining(&bell))));
             }
             (None, status) if shown != Some(status) => {
                 waiting(&seen.name, &bell);
@@ -386,27 +398,47 @@ fn waiting(name: &str, bell: &Bell<News>) {
     screen.show();
 }
 
-async fn enter(
-    http: Http,
-    token: &str,
-    view: &Value,
-    bell: &Bell<News>,
-) -> Option<Rc<dyn Running>> {
+/// The part for the call is loaded for as long as somebody holds this.
+type Loading = Rc<()>;
+
+/// Says that they are let in, with a way out, and begins to load what the call needs. It is tried
+/// again and again, and [`News::Loaded`] says when it is here.
+fn joining(bell: &Bell<News>) -> Loading {
     let screen = Screen::new("You were let in");
     let status = text("p", "", "Joining the call…");
     attribute(&status, "role", "status");
-    put(&screen.main, &[&status]);
+    let leaves = bell.clone();
+    let leave = button("Leave", "button", move || leaves.ring(News::Leave));
+    put(&screen.main, &[&status, &leave]);
     screen.show();
-    let part = loop {
-        if let Some(part) = part::load().await {
-            break part;
+    let held = Rc::new(());
+    let (wanted, bell) = (Rc::downgrade(&held), bell.clone());
+    spawn_local(async move {
+        while wanted.strong_count() > 0 {
+            if let Some(part) = part::load().await {
+                // Nobody may wait for it any more.
+                if wanted.strong_count() > 0 {
+                    bell.ring(News::Loaded(part));
+                }
+                return;
+            }
+            say(
+                &status,
+                "A part of this page couldn't be loaded. It's tried again in a moment. Check your connection.",
+            );
+            pause(RETRY).await;
         }
-        say(
-            &status,
-            "A part of this page couldn't be loaded. It's tried again in a moment. Check your connection.",
-        );
-        pause(RETRY).await;
-    };
+    });
+    held
+}
+
+fn enter(
+    http: Http,
+    token: &str,
+    view: &Value,
+    part: Part,
+    bell: &Bell<News>,
+) -> Option<Rc<dyn Running>> {
     let bell = bell.clone();
     let entry = Entry {
         http,

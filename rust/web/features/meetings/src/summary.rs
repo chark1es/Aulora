@@ -191,22 +191,9 @@ fn form(sheet: Sheet, summary: Summary, editing: RwSignal<bool>) -> AnyView {
         fields(&highlights, "Speaker", "What they said"),
     );
     let kept = StoredValue::new((summary, tasks, highlights));
-    let (busy, problem) = (RwSignal::new(false), RwSignal::new(None::<String>));
-    let submit = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
-        if busy.get_untracked() {
-            return;
-        }
-        let now = sheet
-            .detail
-            .with_untracked(|one| one.as_ref()?.summary.clone());
-        if let Some(now) = now
-            && kept.with_value(|(seen, ..)| *seen != now)
-        {
-            kept.update_value(|(seen, ..)| *seen = now);
-            return problem.set(Some(CHANGED.into()));
-        }
-        let new = kept.with_value(|(old, tasks, highlights)| {
+    // What stands in the fields now, and nothing once they are gone.
+    let written = move || {
+        kept.try_with_value(|(old, tasks, highlights)| {
             let read = |rows: &Rows| -> Vec<(String, String)> {
                 let texts = rows.iter();
                 texts
@@ -228,7 +215,24 @@ fn form(sheet: Sheet, summary: Summary, editing: RwSignal<bool>) -> AnyView {
                     .collect(),
                 ..old.clone()
             }
-        });
+        })
+    };
+    let (busy, problem) = (RwSignal::new(false), RwSignal::new(None::<String>));
+    let submit = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        if busy.get_untracked() {
+            return;
+        }
+        let now = sheet
+            .detail
+            .with_untracked(|one| one.as_ref()?.summary.clone());
+        if let Some(now) = now
+            && kept.with_value(|(seen, ..)| *seen != now)
+        {
+            kept.update_value(|(seen, ..)| *seen = now);
+            return problem.set(Some(CHANGED.into()));
+        }
+        let Some(new) = written() else { return };
         let summary = match corrected(&new) {
             Ok(summary) => summary,
             Err(message) => return problem.set(Some(message)),
@@ -246,7 +250,14 @@ fn form(sheet: Sheet, summary: Summary, editing: RwSignal<bool>) -> AnyView {
             busy.try_set(false);
             match done {
                 Ok(()) => {
-                    editing.try_set(false);
+                    // They can have gone on writing meanwhile, or have closed this and opened it
+                    // again.
+                    let now = written().map(|now| corrected(&now));
+                    if now.as_ref().and_then(|now| now.as_ref().ok()) == Some(&command.summary) {
+                        editing.try_set(false);
+                    }
+                    // If it stays open, theirs begins with what was just saved.
+                    kept.try_update_value(|(seen, ..)| *seen = command.summary);
                     sheet.ask();
                 }
                 Err(failure) => {

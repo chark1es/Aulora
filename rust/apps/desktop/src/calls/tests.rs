@@ -246,6 +246,13 @@ impl Stage {
         panic!("{what} never came. The server got {:?}", self.frames);
     }
 
+    /// The app is in front of all others, as when somebody works with it.
+    fn comes_to_front(&self, cx: &mut TestAppContext) {
+        let window = self.window;
+        window.update(cx, |_, w, _| w.activate_window()).unwrap();
+        cx.run_until_parked();
+    }
+
     fn happens(&self, event: Event, cx: &mut TestAppContext) {
         cx.update(|cx| {
             self.people
@@ -501,6 +508,7 @@ fn a_call_goes_on_while_another_account_waits_for_its_password(cx: &mut TestAppC
 #[gpui::test]
 fn the_notice_about_a_transcript_counts_once_it_is_drawn(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
+    stage.comes_to_front(cx);
     stage.join(Some("t1"), cx);
     stage.sees(words::TRANSCRIBED, cx);
     stage.sees("The others can’t hear you until", cx);
@@ -516,6 +524,37 @@ fn the_notice_about_a_transcript_counts_once_it_is_drawn(cx: &mut TestAppContext
         stage.view(cx).unwrap().transcriber,
         TranscriberState::Stopped(_)
     ));
+}
+
+#[gpui::test]
+fn a_notice_behind_another_app_does_not_count(cx: &mut TestAppContext) {
+    let notice = |stage: &Stage, cx: &mut TestAppContext| {
+        let about = stage.view(cx)?.transcription?;
+        Some(about.notice)
+    };
+    let mut stage = Stage::new(cx);
+    stage.comes_to_front(cx);
+    stage.join(Some("t1"), cx);
+    stage.wait("the notice", cx, |stage, cx| {
+        notice(stage, cx) == Some(TranscriptNotice::Showing)
+    });
+    // They go to another app at once. The window stays as it is, and goes on being drawn.
+    VisualTestContext::from_window(stage.window.into(), cx).deactivate_window();
+    stage.wait("the end of its time", cx, |stage, cx| {
+        notice(stage, cx) == Some(TranscriptNotice::Missing)
+    });
+    let later = Instant::now() + Duration::from_secs(4);
+    stage.wait("more than three seconds", cx, |_, _| {
+        Instant::now() >= later
+    });
+    assert_eq!(notice(&stage, cx), Some(TranscriptNotice::Missing));
+    // It begins anew.
+    let back = Instant::now();
+    stage.comes_to_front(cx);
+    stage.wait("being heard", cx, |stage, cx| {
+        notice(stage, cx) == Some(TranscriptNotice::Stood)
+    });
+    assert!(back.elapsed() >= Duration::from_secs(3));
 }
 
 #[gpui::test]

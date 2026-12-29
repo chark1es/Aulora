@@ -67,8 +67,9 @@ pub trait Page {
     /// Our own camera or screen as it is sent, or that there is none now. There can
     /// be a new one while it is on.
     fn own(&self, _source: Source, _stream: Option<&MediaStream>) {}
-    /// Our microphone as it is sent, or that there is none now. It can come again with
-    /// the same track.
+    /// Our microphone for as long as it goes into the call, or that it doesn't now. It isn't said
+    /// while the server hasn't taken it or the connection for it doesn't work, although the device
+    /// is open. A muted one goes into the call as silence.
     fn voice(&self, _stream: Option<&MediaStream>) {}
     /// Whether the microphone goes through the filter that was asked for.
     fn shaped(&self, _is: bool) {}

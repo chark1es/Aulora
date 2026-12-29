@@ -484,6 +484,15 @@ impl Session {
         };
         let is_up = matches!(active.link, Link::Connected | Link::Resuming);
         match answer {
+            // The call has moved, and the roster hasn't said so yet. It makes no difference who
+            // says it first.
+            Ok(grant)
+                if is_up
+                    && grant.generation == active.seat
+                    && grant.room_generation > active.room_generation =>
+            {
+                active.move_to(grant.room_generation, now)
+            }
             // From before the connection that there is now. It would only replace that one.
             Ok(_) | Err(Refusal::Unreachable) if is_up => vec![],
             Ok(grant) if grant.generation != active.seat => self.close(Some(Notice::Displaced)),
@@ -732,19 +741,24 @@ impl Session {
             Some(_) => {}
         }
         if call.room_generation > active.room_generation {
-            // The call moved to a new room to shut someone out, who can still hear and see
-            // whatever goes into the old one. So that ends first, and not once the new one is up.
-            active.room_generation = call.room_generation;
-            active.retry_at = None;
-            active.lost_at.get_or_insert(now);
-            active.link = active.without();
-            return vec![Effect::Disconnect, active.fetch()];
+            let room = call.room_generation;
+            return active.move_to(room, now);
         }
         vec![]
     }
 }
 
 impl Active {
+    /// The call moved to a new room to shut someone out, who can still hear and see whatever goes
+    /// into the old one. So that ends first, and not once the new one is up.
+    fn move_to(&mut self, room: u64, now: u64) -> Vec<Effect> {
+        self.room_generation = room;
+        self.retry_at = None;
+        self.lost_at.get_or_insert(now);
+        self.link = self.without();
+        vec![Effect::Disconnect, self.fetch()]
+    }
+
     /// What the link is while there is no connection.
     fn without(&self) -> Link {
         if self.was_connected {

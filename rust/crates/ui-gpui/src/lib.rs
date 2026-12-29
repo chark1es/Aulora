@@ -255,6 +255,8 @@ pub struct Shell {
     memory: HashMap<Pane, FocusHandle>,
     mru: Vec<Tab>,
     detached: bool,
+    /// The window is in front of the other apps, and not minimized.
+    looked_at: bool,
     open_button: FocusHandle,
     popup: Option<Popup>,
     query: Entity<input::TextInput>,
@@ -402,10 +404,20 @@ impl Shell {
                     this.dismiss(w, cx);
                 }
             }
+            this.follow_looks(w, cx);
             this.live_activation(w, cx);
         })
         .detach();
+        cx.observe_window_visibility(window, |this, _, w, cx| this.follow_looks(w, cx))
+            .detach();
         query
+    }
+    /// Tells the features when somebody begins or ceases to look at this window.
+    fn follow_looks(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let looks = w.is_window_active() && w.is_visible();
+        if std::mem::replace(&mut self.looked_at, looks) != looks {
+            cx.notify();
+        }
     }
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let panes = Self::pane_handles(window, cx);
@@ -427,6 +439,7 @@ impl Shell {
             memory: HashMap::new(),
             mru: vec![DESIGN, ROADMAP],
             detached: false,
+            looked_at: window.is_window_active() && window.is_visible(),
             open_button: cx.focus_handle().tab_stop(true),
             popup: None,
             query: Self::observe_popups(window, cx),

@@ -324,7 +324,16 @@ pub fn media(call: &Id, generation: i64) -> SetMedia {
         muted: None,
         deafened: None,
         camera: None,
-        sharing: None,
+    }
+}
+
+/// Begins the share with this name.
+pub fn share(call: &Id, generation: i64, name: &str) -> ShareScreen {
+    ShareScreen {
+        call: call.clone(),
+        generation,
+        share: id(name),
+        on: true,
     }
 }
 

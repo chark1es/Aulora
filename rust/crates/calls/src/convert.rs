@@ -70,7 +70,7 @@ fn participant(row: api::Participant) -> Participant {
         },
         silenced: row.silenced,
         rights: row.rights.map(rights),
-        shares: count(row.shares),
+        share: row.share.map(|share| share.as_str().into()),
     }
 }
 
@@ -181,6 +181,16 @@ pub fn seat(answer: Result<api::SeatState, Code>) -> Result<(), Refusal> {
         api::SeatState::Held => Ok(()),
         api::SeatState::Taken => Err(Refusal::SeatTaken),
         api::SeatState::Gone => Err(Refusal::Forbidden),
+    }
+}
+
+/// Whether the share runs.
+pub fn share(answer: Result<api::ShareState, Code>) -> Result<bool, Refusal> {
+    match answer.map_err(refusal)? {
+        api::ShareState::Shares => Ok(true),
+        api::ShareState::Over => Ok(false),
+        api::ShareState::Taken => Err(Refusal::SeatTaken),
+        api::ShareState::Gone => Err(Refusal::Ended),
     }
 }
 

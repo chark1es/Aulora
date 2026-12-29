@@ -330,7 +330,6 @@ pub(crate) async fn guest_media(
         muted,
         deafened,
         camera,
-        sharing: None,
     };
     seat::apply(ctx, call, seat, &wanted).await?;
     Ok(SeatState::Held)

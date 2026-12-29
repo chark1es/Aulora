@@ -4,20 +4,24 @@ use aulora_api::{
     Id,
     access::Permission,
     transcripts::{
-        DeleteTranscript, EditLine, ExportTranscript, GetTranscript, Line, ListLines,
+        DeleteTranscript, EditLine, ExportTranscript, GetTranscript, Line, LineCursor, ListLines,
         RenameTranscript, StopTranscript, TranscriptDetail, TranscriptStatus,
     },
 };
 use aulora_client_calls::transcript::{Reading, WHO_IS_MISSING, at, length, stream};
 use aulora_web_client::StreamUpdate;
 use aulora_web_identity::{act, run};
-use aulora_web_shell::{Place, Route, Shell};
+use aulora_web_shell::{Place, Route, Shell, pause};
 use aulora_web_ui::{Confirm, Dialog, For, Show, Text, TextArea, TextField};
 use aulora_web_workspace::workspace;
 use js_sys::Array;
 use leptos::{html, prelude::*, task::spawn_local};
+use std::time::Duration;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Blob, HtmlAnchorElement, ScrollIntoViewOptions, ScrollLogicalPosition, Url};
+
+/// How many seconds later a page that didn't come is asked for again.
+const AGAIN: [u64; 2] = [1, 4];
 
 /// One turn as it is drawn. Another text or name is another key.
 #[derive(Clone, PartialEq, Hash)]
@@ -39,6 +43,12 @@ pub struct Sheet {
     refused: RwSignal<Option<String>>,
     /// Older lines are on their way.
     loading: RwSignal<bool>,
+    /// Some of them couldn't be loaded, so there is a gap.
+    gap: RwSignal<bool>,
+    /// Where the next page begins. Nothing is the start.
+    next: StoredValue<Option<LineCursor>>,
+    /// Changes when the text isn't for this reader any more. Nothing that was asked before counts.
+    round: StoredValue<u32>,
     /// Or only the newest lines, beside a call.
     whole: bool,
 }
@@ -54,6 +64,9 @@ impl Sheet {
             detail: RwSignal::new(None),
             refused: RwSignal::new(None),
             loading: RwSignal::new(false),
+            gap: RwSignal::new(false),
+            next: StoredValue::new(None),
+            round: StoredValue::new(0),
             whole,
         };
         let subscription = shell
@@ -88,6 +101,10 @@ impl Sheet {
                 }
             }
             StreamUpdate::Closed(failure) => {
+                self.round.update_value(|round| *round += 1);
+                self.next.set_value(None);
+                self.loading.set(false);
+                self.gap.set(false);
                 self.reading.set(Reading::default());
                 self.detail.set(None);
                 self.refused.set(Some(failure.message.clone()));
@@ -108,33 +125,46 @@ impl Sheet {
         });
     }
 
-    /// The stream has only the newest lines. This brings all from the start.
+    /// The stream has only the newest lines. This brings all from the start, or from where it
+    /// failed before. A page that doesn't come is asked for a few times, and then the reader is
+    /// told that something is missing.
     fn catch_up(self) {
         if self.loading.get_untracked() {
             return;
         }
         self.loading.set(true);
+        self.gap.set(false);
         let transcript = self.id.get_value();
+        let round = self.round.get_value();
         spawn_local(async move {
-            let mut after = None;
+            let mut pauses = AGAIN.iter();
             loop {
                 let question = ListLines {
                     transcript: transcript.clone(),
-                    after,
+                    after: self.next.try_get_value().flatten(),
                 };
-                let Ok(page) = self.shell.http().ask(&question).await else {
-                    break;
-                };
-                if self.reading.is_disposed() {
+                let answer = self.shell.http().ask(&question).await;
+                if self.round.try_get_value() != Some(round) {
                     return;
                 }
-                self.reading.update(|reading| reading.add(page.lines));
-                after = page.next;
-                if after.is_none() {
+                if let Ok(page) = answer {
+                    self.reading.update(|reading| reading.add(page.lines));
+                    self.next.set_value(page.next);
+                    if page.next.is_none() {
+                        break;
+                    }
+                    pauses = AGAIN.iter();
+                } else if let Some(seconds) = pauses.next() {
+                    pause(Duration::from_secs(*seconds)).await;
+                } else {
+                    self.gap.set(true);
                     break;
                 }
+                if self.round.try_get_value() != Some(round) {
+                    return;
+                }
             }
-            self.loading.try_set(false);
+            self.loading.set(false);
         });
     }
 
@@ -328,13 +358,21 @@ fn actions(sheet: Sheet, transcript: Shown) -> AnyView {
         event.prevent_default();
         // Both titles stand there while somebody has to choose.
         let Some(title) = new.ready() else { return };
+        let title = title.trim().to_owned();
         let command = RenameTranscript {
             transcript: sheet.id.get_value(),
-            title: title.trim().into(),
+            title: title.clone(),
             before: Some(new.seen()),
         };
         run(shell, command, move |()| {
-            renaming.try_set(false);
+            if new.value.is_disposed() {
+                return;
+            }
+            new.saved(title);
+            // They can have gone on writing meanwhile.
+            if !untrack(|| new.is_changed()) {
+                renaming.try_set(false);
+            }
         });
     };
     let delete = Callback::new(move |()| {
@@ -467,6 +505,14 @@ fn text(sheet: Sheet, transcript: Shown) -> AnyView {
         <p role="status">
             {move || sheet.loading.get().then_some("Loading the rest…")}
         </p>
+        <Show when=move || sheet.gap.get()>
+            <p class="notice" role="alert">
+                "Some of what was said is missing here, because it couldn't be loaded."
+                <button class="button" type="button" on:click=move |_| sheet.catch_up()>
+                    "Try again"
+                </button>
+            </p>
+        </Show>
         <Dialog open title="Correct what was said">
             {correcting.get_untracked().map(|said| correction(sheet, said, correcting))}
         </Dialog>
@@ -530,7 +576,15 @@ fn correction(sheet: Sheet, said: Said, correcting: RwSignal<Option<Said>>) -> A
                 }
                 text.saved(command.text);
             }
-            correcting.try_set(None);
+            // They can have gone on writing meanwhile, or have closed this and opened another
+            // one, and then these fields are gone.
+            let is_left = lines.try_with_value(|lines| {
+                let is_changed = |(_, text): &(Id, Text)| untrack(|| text.is_changed());
+                lines.iter().any(is_changed)
+            });
+            if is_left == Some(false) {
+                correcting.try_set(None);
+            }
         });
     };
     view! {
@@ -582,7 +636,7 @@ fn save(parts: &Array) -> Result<(), JsValue> {
         move || {
             let _ = Url::revoke_object_url(&address);
         },
-        std::time::Duration::from_secs(60),
+        Duration::from_secs(60),
     );
     Ok(())
 }

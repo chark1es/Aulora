@@ -25,6 +25,8 @@ macro_rules! id {
 }
 id!(CallId, ChannelId, UserId, ClientId, TranscriptId, MeetingId);
 id! {
+    /// One share of a seat. The engine makes it up, another one for each.
+    ShareId,
     /// Who a seat is in LiveKit. The server chooses it, and it says nothing about
     /// the account, so it is only ever compared. The engine plays media only from
     /// identities in the newest roster: a seat that was taken over or removed is
@@ -180,15 +182,12 @@ pub struct MediaFlags {
     pub sharing: bool,
 }
 
-/// What the server hears of our own media.
+/// What the server hears of our own media. A share isn't in it: [`CallControl::share`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MediaNews {
     pub muted: bool,
     pub deafened: bool,
     pub camera: bool,
-    /// Nothing once the server has counted the share that runs. Said again, it would take the
-    /// share back from whoever has replaced it.
-    pub sharing: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,8 +209,9 @@ pub struct Participant {
     pub silenced: bool,
     /// Only on the viewer's own row. It can change during a call.
     pub rights: Option<Rights>,
-    /// How often this seat has begun to share. It never goes back.
-    pub shares: u64,
+    /// The newest share that this seat began, also once that is over. Only on the viewer's own
+    /// row.
+    pub share: Option<ShareId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,14 +351,23 @@ pub trait CallControl: Send + Sync + 'static {
     /// [`CallSnapshot::report`] is set.
     fn connected(&self, call: CallId, seat: Generation) -> BoxFuture<'static, Result<(), Refusal>>;
     /// Tells the others about our own media. One at a time, and only the newest
-    /// state is tried again after [`Refusal::Unreachable`]. What is nothing in it
-    /// stays as it is.
+    /// state is tried again after [`Refusal::Unreachable`].
     fn media(
         &self,
         call: CallId,
         seat: Generation,
         news: MediaNews,
     ) -> BoxFuture<'static, Result<(), Refusal>>;
+    /// Begins or ends the share with this name, and says whether it runs then. A new one ends
+    /// the share of anyone else. The same one can be said again after [`Refusal::Unreachable`]:
+    /// one that is over never begins again, so that takes the screen from nobody.
+    fn share(
+        &self,
+        call: CallId,
+        seat: Generation,
+        share: ShareId,
+        on: bool,
+    ) -> BoxFuture<'static, Result<bool, Refusal>>;
     /// A ticket for the person's own voice. Every connection asks for a new one.
     /// [`Refusal::Forbidden`] if they keep it out of this transcript, and
     /// [`Refusal::Ended`] if it isn't running or they aren't in the call.

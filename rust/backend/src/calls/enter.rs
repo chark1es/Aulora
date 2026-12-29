@@ -165,7 +165,7 @@ async fn sit(
         guest_name: who.guest_name.clone(),
         // Also on the same client, which may be a newer one by now.
         decodes: who.decodes.clone(),
-        shares: 0,
+        share: None,
     };
     store::put_seat(ctx.db(), &seat).await?;
     if here.is_none() {

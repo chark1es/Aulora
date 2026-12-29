@@ -62,6 +62,11 @@ pub fn module() -> Module {
             "call shares",
             include_str!("../../migrations/0704_call_shares.sql"),
         )
+        .migration(
+            705,
+            "call share names",
+            include_str!("../../migrations/0705_call_share_names.sql"),
+        )
         .sealed(
             "call_seats",
             "guest_name",
@@ -82,6 +87,7 @@ pub fn module() -> Module {
         .command::<api::StayInCall>()
         .command::<api::ReportConnected>()
         .command::<api::SetMedia>()
+        .command::<api::ShareScreen>()
         .command::<api::SetDecodes>()
         .command::<api::Silence>()
         .command::<api::RemoveFromCall>()

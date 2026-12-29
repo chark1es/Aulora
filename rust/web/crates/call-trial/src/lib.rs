@@ -33,6 +33,8 @@ extern "C" {
     fn sound(this: &Page, sound: &str);
     #[wasm_bindgen(method)]
     fn shaped(this: &Page, is: bool);
+    #[wasm_bindgen(method)]
+    fn voice(this: &Page, goes: bool);
 }
 
 struct Listener(Page);
@@ -89,6 +91,9 @@ impl aulora_web_call::Page for Listener {
     }
     fn shaped(&self, is: bool) {
         self.0.shaped(is);
+    }
+    fn voice(&self, stream: Option<&MediaStream>) {
+        self.0.voice(stream.is_some());
     }
     fn sound(&self, sound: Sound) {
         self.0.sound(match sound {

@@ -21,6 +21,7 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     HtmlAudioElement, MediaStream, MediaStreamTrack, Response as Reply, RtcPeerConnection,
+    RtcPeerConnectionState as Is,
 };
 
 const TICK: i32 = 500;
@@ -127,6 +128,8 @@ pub struct Engine {
     /// Our camera leaves out its largest picture.
     lowered: bool,
     browser: (&'static str, &'static str),
+    /// The track of our microphone that the others can hear, as the page was told.
+    voiced: Option<String>,
 }
 
 fn nothing() -> Vec<Do> {
@@ -190,12 +193,15 @@ impl Engine {
             loudness: 1.0,
             lowered: false,
             browser: js::browser(),
+            voiced: None,
         }
     }
 
     pub async fn run(mut self) {
         let clock = Clock::start(&self.mail);
         loop {
+            // After everything that can end or begin it, and before anything is waited for.
+            self.follow_voice();
             let event = self.mail.next().await;
             let mut todo = self.take(event).await;
             todo.extend(self.plan.media(js::now(), self.health()));
@@ -203,6 +209,7 @@ impl Engine {
                 // Nothing may be on any more when the page hears of the end.
                 self.mail.close();
                 self.sending.clear();
+                self.follow_voice();
                 self.silence();
                 self.hangup();
                 self.disconnect();
@@ -694,8 +701,6 @@ impl Engine {
     fn refuse(&self, source: Source) {
         if source.is_video() {
             self.page.own(source, None);
-        } else if source == Source::Microphone {
-            self.page.voice(None);
         }
         self.page.mine(source, Mine::Refused);
     }
@@ -723,6 +728,25 @@ impl Engine {
         }
     }
 
+    /// Gives the page our voice for exactly as long as it really goes into the call: the server
+    /// has taken the track, and what sends it is connected. Being connected otherwise isn't
+    /// enough, and neither is an open microphone. Whether it is muted, the page knows.
+    fn follow_voice(&mut self) {
+        let goes_out = self
+            .sender
+            .as_ref()
+            .is_some_and(|sender| sender.state() == Is::Connected);
+        let microphone = self.sending.iter().find(|sending| {
+            goes_out && sending.source == Source::Microphone && sending.stage == Stage::Live
+        });
+        let stream = microphone.and_then(Sending::stream);
+        let track = microphone.and_then(Sending::track);
+        if track != self.voiced {
+            self.voiced = track;
+            self.page.voice(stream.as_ref());
+        }
+    }
+
     fn is_quiet(&self, sending: &Sending) -> bool {
         !sending.is_on() || self.muted.contains(&sending.source)
     }
@@ -739,11 +763,8 @@ impl Engine {
         }
         if source.is_video() {
             self.page.own(source, sending.stream().as_ref());
-        } else if source == Source::Microphone {
-            self.page.voice(sending.stream().as_ref());
-            if sending.is_on() {
-                self.page.shaped(sending.is_shaped());
-            }
+        } else if source == Source::Microphone && sending.is_on() {
+            self.page.shaped(sending.is_shaped());
         }
         self.page.mine(
             source,
@@ -997,7 +1018,6 @@ impl Engine {
     }
 
     fn health(&self) -> Health {
-        use web_sys::RtcPeerConnectionState as Is;
         let sends = self
             .sending
             .iter()

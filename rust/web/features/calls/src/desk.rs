@@ -22,7 +22,8 @@ use aulora_api::{
     Code, Command, Id, Query,
     calls::{
         CallChange, CallKind, Calls, DeclineCall, GetCall, GetGrant, GetRelay, Granted, JoinCall,
-        LeaveCall, ReportConnected, SetMedia, StartCall, StayInCall, VideoCodec,
+        LeaveCall, ReportConnected, SetMedia, ShareScreen, ShareState, StartCall, StayInCall,
+        VideoCodec,
     },
     meetings::JoinMeeting,
     read,
@@ -928,32 +929,37 @@ impl Desk {
                 call,
                 generation,
                 media,
-                share,
             } => {
                 self.follow_media();
                 let is_quiet = media.muted || media.deafened;
                 devices::keep_muted(is_quiet.then_some(&call));
-                let about = (call.clone(), generation);
                 let command = SetMedia {
                     call,
                     generation,
                     muted: Some(media.muted || media.deafened),
                     deafened: Some(media.deafened),
                     camera: Some(media.camera),
-                    sharing: share,
                 };
+                self.run(&command, |_| {});
+            }
+            Step::Share {
+                call,
+                generation,
+                share,
+                on,
+            } => {
+                let command = ShareScreen {
+                    call,
+                    generation,
+                    share: share.clone(),
+                    on,
+                };
+                let round = self.round.get_value();
                 self.run(&command, move |answer| {
-                    let is_held = answer.as_ref().and_then(Value::as_str) == Some("held");
-                    if share != Some(true) || is_held {
-                        return;
+                    if on && self.round.get_value() == round {
+                        let state = answer.as_ref().and_then(read::<ShareState>);
+                        self.act(|session, _| session.share_told(&share, state));
                     }
-                    // Nobody knows of it then, and it would go on being sent.
-                    self.act(|session, _| match session.line() {
-                        Some((_, call, generation)) if call == about.0 && generation == about.1 => {
-                            session.share_refused()
-                        }
-                        _ => vec![],
-                    });
                 });
             }
             Step::Leave { call, generation } => {
@@ -1075,12 +1081,17 @@ impl Desk {
             };
             match answer.map(|answer| granted(&answer).filter(present)) {
                 Ok(Some(Granted::Grant { grant })) => {
-                    // Without a relay it works in most networks.
-                    let relay = http.ask(&GetRelay {}).await.ok().flatten();
                     let answer = Granted::Grant {
                         grant: grant.clone(),
                     };
+                    // First of all: if it is for another room, this line ends here, before
+                    // anything is waited for.
                     self.act(|session, _| session.granted(number, &answer));
+                    if !self.is_present(number) {
+                        return;
+                    }
+                    // Without a relay it works in most networks.
+                    let relay = http.ask(&GetRelay {}).await.ok().flatten();
                     self.with_line(number, |one| {
                         one.line
                             .grant(grant.url, grant.token, relays(relay.as_ref()));

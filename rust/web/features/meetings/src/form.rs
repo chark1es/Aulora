@@ -404,7 +404,13 @@ fn save(
         spawn_local(async move {
             match live.run(&update).await {
                 Ok(()) => {
-                    book.draft.set(None);
+                    // They can have gone on writing meanwhile, or have closed this and opened
+                    // another one.
+                    busy.try_set(false);
+                    let is_open = !fields.title.is_disposed();
+                    if is_open && untrack(|| fields.read()) == Ok(form) {
+                        book.draft.set(None);
+                    }
                     book.shell.say("Saved");
                 }
                 Err(failure) => refuse(failure.message),
@@ -420,8 +426,12 @@ fn save(
     spawn_local(async move {
         match live.run(&create).await {
             Ok(meeting) => {
+                // Another form can be open by now, and that one stays.
+                let is_open = !fields.title.is_disposed();
                 let guests = fields.guests.try_get_untracked() == Some(true);
-                book.draft.set(None);
+                if is_open {
+                    book.draft.set(None);
+                }
                 if guests {
                     let hosted = Hosted::Meeting(meeting.clone());
                     book.known.guests.set(Some(hosted));

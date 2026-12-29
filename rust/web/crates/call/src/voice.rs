@@ -12,8 +12,9 @@ use std::rc::{Rc, Weak};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{
-    AudioContext, AudioContextState, AudioWorkletNode, CloseEvent, Element, MediaStream,
-    MediaStreamAudioSourceNode, MediaStreamTrack, MessageEvent, MessagePort, WebSocket,
+    AudioContext, AudioContextState, AudioWorkletNode, CloseEvent, Document, DomRect, Element,
+    MediaStream, MediaStreamAudioSourceNode, MediaStreamTrack, MessageEvent, MessagePort,
+    WebSocket,
 };
 
 /// The code of a connection that was lost.
@@ -146,8 +147,9 @@ pub fn named(what: &str) -> Option<String> {
     named.get_attribute("content")
 }
 
-/// Whether something that says that the call is being transcribed is drawn now, in a page that
-/// is in front. Whatever says it has the attribute `data-transcribed`.
+/// Whether everything that says that the call is being transcribed can be read now: it is drawn,
+/// all of it is on the screen and nothing covers it, in a page that is in front. Whatever says it
+/// has the attribute `data-transcribed`.
 #[must_use]
 pub fn notice_is_seen() -> bool {
     let document = web_sys::window().and_then(|window| window.document());
@@ -157,10 +159,35 @@ pub fn notice_is_seen() -> bool {
     let Ok(all) = document.query_selector_all("[data-transcribed]") else {
         return false;
     };
-    (0..all.length()).filter_map(|at| all.get(at)).any(|node| {
-        let element: &Element = node.unchecked_ref();
-        let area = element.get_bounding_client_rect();
-        area.width() > 0.0 && area.height() > 0.0
+    let all = (0..all.length()).filter_map(|at| all.get(at));
+    let mut drawn = all
+        .map(JsCast::unchecked_into::<Element>)
+        .map(|element| (element.get_bounding_client_rect(), element))
+        .filter(|(area, _)| area.width() > 0.0 && area.height() > 0.0)
+        .peekable();
+    drawn.peek().is_some() && drawn.all(|(area, element)| is_in_sight(&document, &area, &element))
+}
+
+/// Asks the browser what stands in the middle and at each side of it. That is something else if it
+/// is scrolled away, cut off or behind anything, and nothing at all outside of the window.
+fn is_in_sight(document: &Document, area: &DomRect, element: &Element) -> bool {
+    /// Inside of its border.
+    const IN: f64 = 2.0;
+    let (across, down) = (
+        (area.left() + area.right()) / 2.0,
+        (area.top() + area.bottom()) / 2.0,
+    );
+    [
+        (across, down),
+        (across, area.top() + IN),
+        (across, area.bottom() - IN),
+        (area.left() + IN, down),
+        (area.right() - IN, down),
+    ]
+    .into_iter()
+    .all(|(x, y)| {
+        let there = document.element_from_point(x as f32, y as f32);
+        there.is_some_and(|there| element.contains(Some(&there)))
     })
 }
 

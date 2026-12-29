@@ -104,11 +104,11 @@ pub struct Participant {
     /// Only on the viewer's own row. LiveKit applies changes to a running
     /// connection by itself.
     pub rights: Option<Rights>,
-    /// How often this seat has begun to share. It never goes back. Once it has counted a
-    /// client's share, only that client as [`Call::sharer`] means that the share still runs:
-    /// somebody else can have taken over before any state showed it.
+    /// The newest share that this seat began with [`ShareScreen`], also once it is over. Only on
+    /// the viewer's own row. If it is the one that a client sends now and somebody else is
+    /// [`Call::sharer`], or nobody, that share is over: no state needs to have shown it.
     #[serde(default)]
-    pub shares: i64,
+    pub share: Option<Id>,
 }
 
 /// A whole call as one account sees it. A higher `version` replaces a lower one.
@@ -230,6 +230,20 @@ pub enum SeatState {
     /// This account's seat now belongs to another entry, often another client.
     Taken,
     /// No seat: the call ended, or the person was removed.
+    Gone,
+}
+
+/// What became of a share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShareState {
+    /// It runs, and nobody else shares.
+    Shares,
+    /// It was ended, or somebody else shares now. Stop sending it.
+    Over,
+    /// See [`SeatState::Taken`].
+    Taken,
+    /// See [`SeatState::Gone`].
     Gone,
 }
 
@@ -366,9 +380,7 @@ requests! { Command:
         generation: i64,
     }
     /// Tells the others about the caller's own media. Fields left out stay as they
-    /// are. Sharing ends the share of anyone else, so say it once for each share, and leave
-    /// it out of everything after that. Said again, it would take the share back from
-    /// whoever has replaced it.
+    /// are. It says nothing about a share, which [`ShareScreen`] does.
     SetMedia("calls.set_media") -> SeatState {
         call: Id,
         generation: i64,
@@ -378,8 +390,16 @@ requests! { Command:
         deafened: Option<bool>,
         #[serde(default)]
         camera: Option<bool>,
-        #[serde(default)]
-        sharing: Option<bool>,
+    }
+    /// Begins or ends one share. A new one ends the share of anyone else. Said again, it changes
+    /// nothing and says what has become of it, so a client repeats it until there is an answer.
+    /// One that is over never begins again: whoever wants to share once more names a new one.
+    ShareScreen("calls.share") -> ShareState {
+        call: Id,
+        generation: i64,
+        /// The client makes it up, another one for each share of its seat.
+        share: Id,
+        on: bool,
     }
     /// Replaces what the caller's client can show, as [`StartCall::decodes`] said it.
     /// For a client that can show less than it said, once that matters: a phone that

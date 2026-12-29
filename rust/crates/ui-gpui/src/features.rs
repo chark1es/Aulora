@@ -363,8 +363,15 @@ impl Host {
         shown.unwrap_or_default()
     }
 
-    /// Calls `f` whenever the window's tabs change, such as for [`Self::is_shown`]. Also for
-    /// changes that have nothing to do with this screen.
+    /// The same while the window itself is in front of the other apps. What has to be read
+    /// before something may happen counts only then: a window behind another one draws, too.
+    pub fn is_looked_at(&self, cx: &App) -> bool {
+        let looks = self.read(cx, "whether it is looked at", |shell| shell.looked_at);
+        looks.unwrap_or_default() && self.is_shown(cx)
+    }
+
+    /// Calls `f` whenever the window's tabs change, such as for [`Self::is_shown`] and
+    /// [`Self::is_looked_at`]. Also for changes that have nothing to do with this screen.
     pub fn observe<T: 'static>(
         &self,
         cx: &mut Context<T>,
