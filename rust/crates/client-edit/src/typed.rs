@@ -59,7 +59,6 @@ enum Kind {
     Text,
     Number,
     Percent,
-    Money,
     Moment,
 }
 
@@ -75,10 +74,48 @@ fn kind(format: Option<&str>) -> Kind {
         Kind::Moment
     } else if format.contains('%') {
         Kind::Percent
-    } else if MONEY.iter().any(|money| format.contains(money)) {
-        Kind::Money
     } else {
         Kind::Number
+    }
+}
+
+/// What a format writes around the digits, with everything else that isn't a condition or a
+/// colour. `[$€-407]` is a sign with a language, and `[$-407]` only a language.
+fn said(format: &str) -> String {
+    let mut said = String::new();
+    let mut rest = format;
+    while let Some((front, behind)) = rest.split_once('[') {
+        said += front;
+        let Some((inside, behind)) = behind.split_once(']') else {
+            rest = "";
+            break;
+        };
+        if let Some(sign) = inside.strip_prefix('$') {
+            said += sign.rsplit_once('-').map_or(sign, |(sign, _)| sign);
+        }
+        rest = behind;
+    }
+    said += rest;
+    said.retain(|letter| !matches!(letter, '"' | '\\'));
+    said
+}
+
+/// Whether a format shows an amount in the money that somebody has typed.
+fn is_in(format: &str, money: &str) -> bool {
+    let said = said(format);
+    let has = |signs: &[&str]| signs.iter().any(|sign| said.contains(sign));
+    match money {
+        "€" | "EUR" => has(&["€", "EUR"]),
+        "£" | "GBP" => has(&["£", "GBP"]),
+        "¥" | "JPY" => has(&["¥", "JPY"]),
+        // In a cell for Canadian dollars, a bare sign means those.
+        "$" => has(&["$", "USD"]),
+        "USD" => {
+            let mut before = said.split('$').rev().skip(1);
+            let is_bare = |front: &str| !front.ends_with(|own: char| own.is_ascii_alphabetic());
+            has(&["USD", "US$"]) || before.any(is_bare)
+        }
+        own => has(&[own]),
     }
 }
 
@@ -179,8 +216,9 @@ fn digits(text: &str, around: Around) -> Option<Digits> {
     })
 }
 
-/// An amount with a sign for money, and the format that shows it like this.
-fn money(text: &str, around: Around) -> Option<(f64, String)> {
+/// An amount with a sign for money, and the format that shows it like this. No format if the cell
+/// has one in the same money, which stays then.
+fn money(text: &str, around: Around) -> Option<(f64, Option<String>)> {
     let (sign, body) = match text.strip_prefix(['-', '\u{2212}']) {
         Some(rest) => ("-", rest.trim_start()),
         None => ("", text),
@@ -203,7 +241,8 @@ fn money(text: &str, around: Around) -> Option<(f64, String)> {
             true => format!("\"{money}\"{gap}{own}"),
             false => format!("{own}{gap}\"{money}\""),
         };
-        Some((digits.value(0)?, format))
+        let is_new = around.format.is_none_or(|own| !is_in(own, money));
+        Some((digits.value(0)?, is_new.then_some(format)))
     })
 }
 
@@ -228,9 +267,7 @@ fn number(text: &str, around: Around) -> Option<(f64, Option<String>)> {
         let format = is_new.then(|| format!("0{point}{zeros}%"));
         return Some((digits.value(-2)?, format));
     }
-    let (value, format) = money(text, around)?;
-    let is_new = kind(around.format) != Kind::Money;
-    Some((value, is_new.then_some(format)))
+    money(text, around)
 }
 
 /// Days from 1970 on, if there is such a day.
@@ -707,10 +744,49 @@ mod tests {
         // Its own format stays if it shows what was typed.
         let day = CellContent::Number(46_115.);
         assert_eq!(number("d mmm yy", "2026-04-03"), (day.clone(), None));
-        assert_eq!(number("#,##0 \"€\"", "$5"), (CellContent::Number(5.), None));
         let format = Some("yyyy-mm-dd".to_owned());
         assert_eq!(number("0.00", "2026-04-03"), (day.clone(), format.clone()));
         assert_eq!(number("hh:mm", "2026-04-03"), (day, format));
+    }
+
+    #[test]
+    fn an_amount_stays_in_the_money_that_it_was_typed_in() {
+        let read = |format: &str, text: &str| {
+            let read = read(text, at("en_US", format));
+            assert_eq!(read.content, CellContent::Number(20.), "{text} in {format}");
+            read.format
+        };
+        for (format, text, wanted) in [
+            // Another money needs another format, or 20 euros would be 20 dollars.
+            ("\"$\"#,##0.00", "€20", "\"€\"#,##0"),
+            ("#,##0 \"€\"", "$20", "\"$\"#,##0"),
+            ("[$€-407] #,##0", "£20", "\"£\"#,##0"),
+            ("[$$-409]#,##0.00", "20 EUR", "#,##0 \"EUR\""),
+            ("[$CHF] #,##0", "SEK 20", "\"SEK\" #,##0"),
+            ("[$CA$-1009]#,##0", "USD 20", "\"USD\" #,##0"),
+            // This one names only a language.
+            ("[$-409]#,##0.00", "$20", "\"$\"#,##0"),
+        ] {
+            assert_eq!(
+                read(format, text).as_deref(),
+                Some(wanted),
+                "{text} in {format}"
+            );
+        }
+        for (format, text) in [
+            ("\"$\"#,##0.00", "$20"),
+            ("\"$\"#,##0.00", "USD 20"),
+            ("_(\"$\"* #,##0.00_)", "USD 20"),
+            ("\"US$\" #,##0", "USD 20"),
+            ("[$CA$-1009]#,##0", "$20"),
+            ("[$€-407] #,##0", "20 EUR"),
+            ("\"EUR\" #,##0", "€20"),
+            ("#,##0\\ [$£-809]", "GBP 20"),
+            // A bare number is one of whatever stands there.
+            ("\"$\"#,##0.00", "20"),
+        ] {
+            assert_eq!(read(format, text), None, "{text} in {format}");
+        }
     }
 
     #[test]

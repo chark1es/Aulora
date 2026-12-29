@@ -2004,6 +2004,50 @@ fn words_are_found_in_the_cells_of_a_table(cx: &mut TestAppContext) {
     assert!(!stage.page(cx).contains("Previous place"));
 }
 
+/// Opens the cell, leaves it, and then changes one letter of it. Returns the step that is saved.
+fn changes_a_letter(stage: &mut Stage, cell: &str, now: &Value, cx: &mut TestAppContext) -> Value {
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), format!("Content of {cell}"));
+    // Whoever only looks at it changes nothing.
+    stage.press("enter", cx);
+    settles(cx);
+    assert!(stage.question("files/edit").is_none());
+    stage.press("enter", cx);
+    type_in(stage.window, "!", cx);
+    stage.press("enter", cx);
+    let edits = saves(stage, now, cx);
+    assert_eq!(edits["steps"].as_array().unwrap().len(), 1, "{edits}");
+    edits["steps"][0].clone()
+}
+
+#[gpui::test]
+fn a_cell_with_several_lines_keeps_them(cx: &mut TestAppContext) {
+    let text = "First line\nSecond line";
+    let has = |own: &str| costs(&[("A1", own)]);
+    let mut stage = open_as("costs.xlsx", "xlsx", &has(text), cx);
+    says(&mut stage, "Second line", cx);
+    tab_until(&stage, "Table Costs", cx);
+    let new = format!("{text}!");
+    let now = json!({"revision": 2, "parts": 1, "content": has(&new)});
+    let step = changes_a_letter(&mut stage, "A1", &now, cx);
+    assert_eq!(step["seen"], json!(CellContent::Text(text.into())));
+    assert_eq!(step["content"], json!(CellContent::Text(new)));
+}
+
+#[gpui::test]
+fn a_field_of_a_csv_file_keeps_its_line_breaks(cx: &mut TestAppContext) {
+    // A program on Windows has written it.
+    let text = "First line\r\nSecond line";
+    let has = |own: &str| json!({"kind": "grid", "holds": {"rows": [[own, "12"]]}});
+    let mut stage = open_as("lake.csv", "text", &has(text), cx);
+    says(&mut stage, "Second line", cx);
+    tab_until(&stage, "Table", cx);
+    let new = format!("{text}!");
+    let now = json!({"revision": 2, "parts": 1, "content": has(&new)});
+    let step = changes_a_letter(&mut stage, "A1", &now, cx);
+    assert_eq!((&step["seen"], &step["value"]), (&json!(text), &json!(new)));
+}
+
 #[gpui::test]
 fn a_line_far_down_in_a_word_file_comes_into_view(cx: &mut TestAppContext) {
     let mut lines: Vec<String> = (0..300).map(|at| format!("Line {at}")).collect();

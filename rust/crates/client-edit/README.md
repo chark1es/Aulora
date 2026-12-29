@@ -37,7 +37,10 @@ number loses what it was. So a cell takes something for a number, money, a day o
   telephone number, and days before March 1900.
 - **A cell that is formatted as text takes everything as text,** and so does any other with `'` in front.
 - **The screen says what a text has become,** with a button that keeps the text. The cell gets a format that shows it.
-- **The field shows words that are read as the same thing again,** so that changing nothing changes nothing.
+- **An amount keeps its money.** `€20` typed into a cell that shows dollars gives it a format for euros. The cell's own
+  format stays if it shows the same money, in whatever way.
+- **The field shows words that are read as the same thing again,** so that changing nothing changes nothing. A cell with
+  several lines has a field with several lines, and every break stays as the file has it.
 
 Formulas are written as Excel keeps them: with a point in numbers, and commas between the arguments.
 
