@@ -87,6 +87,8 @@ In that process nobody knows the channels, so the title has only the person's na
 
 - **Each thing is decided once on a device,** and a restart, a second window, a new connection or a push for the
   same thing don't change that. The IDs of what was decided are kept, and no content.
+- **With more than one account** a title says which workspace it is of. If two people here are signed in to one server,
+  it has the person's name too.
 - **Nothing is announced** that is in front of someone, that they have read, that is older than ten minutes, or
   that the account can't see at the moment of showing it. That is looked at again after each answer.
 - **What was shown goes** as soon as it is read elsewhere, deleted, over, or not for this person any more.

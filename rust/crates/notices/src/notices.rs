@@ -326,7 +326,7 @@ impl Notices {
         let server = account.server_time(now.ticks).unwrap_or(now.unix);
         let one = self.ones.get(&number)?;
         let times = (at, at + (server - now.unix));
-        one.later(account, &self.shared, route, said, times)
+        one.later(accounts, &self.shared, route, said, times)
     }
 
     /// This person doesn't want to answer the call. So they didn't miss it.
@@ -544,7 +544,6 @@ impl Notices {
                 One::new(number, account, step)
             });
         }
-        self.shared.many = self.ones.len() > 1;
     }
 
     fn with(

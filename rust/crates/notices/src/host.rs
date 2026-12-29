@@ -101,6 +101,11 @@ pub trait Roster {
     /// What to call a person. It is `…` until their name is known, and also there for whoever
     /// has left.
     fn called(&self, person: &Id) -> &str;
+    /// What others call a person, also this one. Nothing until it is known. Only an app with more
+    /// than one account asks for it.
+    fn name_of(&self, _person: &Id) -> Option<&str> {
+        None
+    }
     /// Another number whenever a name is another.
     fn renamed(&self) -> u64;
 }
@@ -212,6 +217,10 @@ impl Roster for Lists {
 
     fn called(&self, person: &Id) -> &str {
         Self::called(self, person)
+    }
+
+    fn name_of(&self, person: &Id) -> Option<&str> {
+        Self::name_of(self, person)
     }
 
     fn renamed(&self) -> u64 {

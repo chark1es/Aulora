@@ -75,8 +75,6 @@ pub(crate) struct Shared {
     /// How many minutes the local time is ahead of UTC.
     pub zone: i32,
     pub last_cue: Option<u64>,
-    /// There is more than one account, so a notice says whose it is.
-    pub many: bool,
 }
 
 /// What one call works with.
@@ -987,7 +985,8 @@ impl One {
                 }
             }
         }
-        let who = self.people();
+        let mut who = self.people();
+        who.extend(self.unnamed(&*cx.accounts));
         let dos = cx.accounts.ask_names(self.number, who);
         cx.step.dos.extend(dos);
     }
@@ -1465,7 +1464,14 @@ fn known(account: &dyn Known) -> u64 {
     for channel in lists.channels() {
         (&channel.id, channel.joined).hash(&mut mark);
         if let Some(one) = account.unread(&channel.id) {
-            (one.read, one.unread, one.mentions, one.threads, one.last_at).hash(&mut mark);
+            (
+                one.read,
+                one.unread,
+                one.mentions,
+                one.threads,
+                one.last_seq,
+            )
+                .hash(&mut mark);
         }
     }
     mark.finish()

@@ -373,6 +373,29 @@ fn two_accounts_say_whose_it_is() {
     assert_eq!(app.badge(), (1, true));
 }
 
+/// The workspace has one name for both, so a notice has theirs too.
+#[test]
+fn two_people_on_one_server_are_told_apart() {
+    let mut app = App::start();
+    app.say("general", "theo", "one");
+    assert_eq!(app.sees()[0].0, "Theo Park in #general");
+    app.quit();
+    app.other_person = Some("theo");
+    app.world.people.insert("mira".into(), "Mira Solen".into());
+    app.slow.insert("people.by_id");
+    app.launch();
+    app.say("trips", "nina", "two");
+    assert_eq!(app.shown.len(), 1);
+    // The names don't come. That is no reason to say nothing.
+    app.pass(5_000);
+    let late = &app.shown[1];
+    assert_eq!(late.title, "Someone in #trips · Ridgeline (mira)");
+    app.answer_all();
+    app.say("trips", "nina", "three");
+    let named = &app.shown[2];
+    assert_eq!(named.title, "Nina Finch in #trips · Ridgeline (Mira Solen)");
+}
+
 #[test]
 fn sounds_dont_pile_up() {
     let mut app = App::start();

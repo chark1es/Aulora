@@ -58,18 +58,19 @@ impl One {
     /// sounds, because nobody knows what else comes then.
     pub fn later(
         &self,
-        account: &dyn Known,
+        accounts: &dyn Host,
         shared: &Shared,
         route: &str,
         (title, words): (&str, &str),
         (at, server): (i64, i64),
     ) -> Option<Notice> {
+        let account = accounts.account(self.number)?;
         let reason = Reason::Mention;
         let is_silent = account.lists().standing() == Standing::Outside
             || shared.settings.silences(reason, at, shared.zone)
             || !self.is_wanted(reason, None, server);
         let saying = (!is_silent).then(|| self.own(route, title, words))?;
-        Some(self.notice_of(&saying, account, shared))
+        Some(self.notice_of(&saying, account, accounts, shared))
     }
 
     /// What the app said about this place doesn't hold any more, also if it still waits.
