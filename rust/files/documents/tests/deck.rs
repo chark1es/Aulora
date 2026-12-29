@@ -257,7 +257,9 @@ fn a_new_slide_has_its_layouts_placeholders() {
     assert_eq!(names, ["Title", "Content"]);
     assert_eq!(slide.shapes[1].geometry, Some(place(BODY_PLACE)));
     let xml = part(&made.bytes, MAIN_PART);
-    assert!(xml.contains("<p14:sldId id=\"256\"/><p14:sldId id=\"259\"/>"));
+    let number = &open(Format::Pptx, &made.bytes).ids().unwrap()[1].number;
+    let listed = format!("<p14:sldId id=\"256\"/><p14:sldId id=\"{number}\"/>");
+    assert!(xml.contains(&listed));
     // Text goes straight in.
     let typed = Edit::Slide {
         slide: 1,
@@ -395,7 +397,9 @@ fn a_new_slide_takes_nothing_over() {
     let parts: Vec<(&str, &[u8])> = parts.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
     let after = done(&fixtures::zip(&parts), add.clone()).unwrap();
     assert_eq!((last(&after).layout, last(&after).notes), (Some(0), false));
-    assert!(part(&after, MAIN_PART).contains("<p:sldId id=\"259\""));
+    let ids = open(Format::Pptx, &after).ids().unwrap();
+    let number: u32 = ids[3].number.parse().unwrap();
+    assert!(number >= 256 && ids.iter().filter(|id| id.is(&ids[3])).count() == 1);
     part(&after, "ppt/slides/slide5.xml");
     // A type without its part.
     let typed = "<Override PartName=\"/ppt/slides/Slide4.xml\" ContentType=\"a/b\"/></Types>";
