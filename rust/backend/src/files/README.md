@@ -82,7 +82,8 @@ result is a version over the current one, and `merged` says that somebody else's
 Anything less certain is `Moved`, with the current version and the reason. Nothing is saved then, and
 the client still has what was typed. It can show the current version and make the change again there, or
 send it with `beside`, which saves over the old version and leaves a conflict to decide, as a stale
-save does. A picture never fits another one.
+save does. More of that version, sent with `beside` too, goes into it as well, also what would fit into the
+current one: the person decides over all of it at once. A picture never fits another one.
 
 Edits of one file wait for each other in this process. What saves in between by another way, such as
 Drive or an upload, makes the edit a conflict, and neither is lost.

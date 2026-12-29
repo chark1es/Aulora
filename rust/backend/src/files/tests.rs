@@ -1481,10 +1481,23 @@ async fn an_edit_goes_into_the_current_version_or_nowhere() {
     let (beside, _) = saved_as(world.act("theo", &late).await.unwrap());
     assert_eq!(beside.head, second.head);
     assert!(beside.conflict.is_some());
+    // More of it goes into that version, also what would fit into the current one.
+    let mut more = edit("h", &["and more"]);
+    (more.base, more.beside) = (beside.revision, true);
+    let (rest, merged) = saved_as(world.act("theo", &more).await.unwrap());
+    assert_eq!((rest.head, merged), (second.head, false));
+    assert_eq!(rest.conflict, beside.conflict);
+    let mut none = edit("i", &[]);
+    (none.base, none.beside) = (rest.revision, true);
+    let (none, _) = saved_as(world.act("theo", &none).await.unwrap());
+    assert_eq!(
+        (none.revision, none.conflict),
+        (rest.revision, rest.conflict)
+    );
     // Nothing is made of no change.
     let same = world.act("mira", &edit("n", &[])).await.unwrap();
     assert_eq!(saved_as(same).0.revision, second.head);
-    assert_eq!(world.count("SELECT count(*) FROM file_revisions").await, 4);
+    assert_eq!(world.count("SELECT count(*) FROM file_revisions").await, 5);
 
     // Vera may only read this one, because its channel is hidden from them. They learn that
     // before an editor starts, and before anything of the file is fetched.
@@ -1502,7 +1515,7 @@ async fn an_edit_goes_into_the_current_version_or_nowhere() {
         assert_eq!(refused.code, Code::Denied, "{beside}");
     }
     assert_eq!((editor.called(), world.bucket.count("GET")), before);
-    assert_eq!(world.count("SELECT count(*) FROM file_revisions").await, 5);
+    assert_eq!(world.count("SELECT count(*) FROM file_revisions").await, 6);
     world.server.close().await;
 }
 

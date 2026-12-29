@@ -8,7 +8,7 @@ use aulora_api::{Command, Id, Query};
 use aulora_api_client::{News, Reader};
 use aulora_client_files::viewer::Can;
 
-use crate::{Asker, Back, Changer, Drive, Job, Now, Out, Part, Read, Say, To, Want};
+use crate::{Asker, Back, Changer, Drive, Job, Now, Out, Part, Read, Say, To, Unfinished, Want};
 
 /// What an app has to do after a call, all of it before the next one. Afterwards take
 /// [`Accounts::told`] too, and pass it on.
@@ -47,11 +47,11 @@ pub enum Disk {
     /// See [`Want::Write`].
     Write(Part),
     /// See [`Want::Look`].
-    Look { load: u64, place: String },
+    Look { load: u64, there: Unfinished },
     /// See [`Want::Free`].
     Free(String),
     /// See [`Want::Drop`].
-    Drop { place: String },
+    Drop(Unfinished),
 }
 
 struct Asking<'a>(&'a mut Accounts, u64);
@@ -263,9 +263,9 @@ impl Runner {
                 Want::Reserve { load, to, name } => {
                     step.disk.push(Disk::Reserve { load, to, name });
                 }
-                Want::Look { load, place } => step.disk.push(Disk::Look { load, place }),
+                Want::Look { load, there } => step.disk.push(Disk::Look { load, there }),
                 Want::Free(source) => step.disk.push(Disk::Free(source)),
-                Want::Drop { place } => step.disk.push(Disk::Drop { place }),
+                Want::Drop(there) => step.disk.push(Disk::Drop(there)),
             }
         }
         step

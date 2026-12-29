@@ -1323,6 +1323,39 @@ fn an_unreadable_draft_goes_only_once_somebody_starts_without_it(cx: &mut TestAp
     assert!(!stage.page(cx).contains(words));
 }
 
+/// Somebody else saves the same line first, and it is their text that is on screen then.
+#[gpui::test]
+fn my_text_is_still_there_to_be_put_over_another_one(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    open_text("red", &mut stage, cx);
+    says(&mut stage, "Text of the file", cx);
+    tab_until(&stage, "Text of the file", cx);
+    type_in(stage.window, "blue", cx);
+    settles(cx);
+    let moved = json!({"is": "moved", "head": 2, "why": "Theo has changed the same line."});
+    stage.answer("files/edit", &moved, cx);
+    let opened = json!({"file": file(2), "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    stage.answer("files.open", &opened, cx);
+    let content = json!({"kind": "text", "holds": {"kind": "text", "text": ["green"]}});
+    let part = json!({"revision": 2, "parts": 1, "content": content});
+    stage.answer("files/view", &part, cx);
+    says(&mut stage, "Put my text over it", cx);
+    // Nobody types into theirs before that is decided.
+    assert!(!stage.page(cx).contains("Text of the file"));
+    press_on(&stage, "Put my text over it", cx);
+    says(&mut stage, "Text of the file", cx);
+    settles(cx);
+    stage.wait("an edit", cx, |this, _| {
+        this.question("files/edit").is_some()
+    });
+    let edit = stage.question("files/edit").unwrap();
+    assert_eq!(edit["base"], 2);
+    let edits: Edits = serde_json::from_value(edit["edits"].clone()).unwrap();
+    let made = aulora_client_edit::look::with_steps("green", &edits).unwrap();
+    assert!(made.contains("blue") && !made.contains("green"), "{made}");
+}
+
 /// Somebody types while the disk still writes what they typed before, and quits at once.
 #[gpui::test]
 fn the_newest_words_are_on_the_disk_before_the_app_ends(cx: &mut TestAppContext) {

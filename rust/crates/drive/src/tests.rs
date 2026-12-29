@@ -890,6 +890,207 @@ fn others_who_were_faster_are_shown_before_anything_is_saved() {
     assert_eq!(app.has("Edit"), 1);
 }
 
+/// The edit that waits for its answer.
+fn sent(app: &App) -> aulora_api::files::Edit {
+    let mut edits = app.wants.iter().filter_map(|want| match want {
+        Want::Send { order, .. } => match &**order {
+            Order::Edit(edit) => Some(edit.clone()),
+            _ => None,
+        },
+        _ => None,
+    });
+    let edit = edits.next().expect("something is saved");
+    assert!(edits.next().is_none(), "one at a time");
+    edit
+}
+
+/// What this person has made of a text.
+fn made(text: &str, edits: &Edits) -> String {
+    aulora_client_edit::look::with_steps(text, edits).expect("each step fits")
+}
+
+/// This person has made `blue` of `red`, and somebody else `green` before them.
+fn too_late() -> App {
+    let mut app = App::online();
+    app.open("a", 1, "red");
+    let edits = Edits::Text(vec![TextEdit {
+        start: 0,
+        end: 3,
+        seen: "red".into(),
+        new: "blue".into(),
+    }]);
+    app.with(|drive, now| drive.edit(&id("a"), edits, now))
+        .unwrap();
+    app.passes(1_000);
+    assert_eq!(made("red", &sent(&app).edits), "blue");
+    let moved = json!({"is": "moved", "head": 2, "why": "Theo has changed the same line."});
+    app.answer("Edit", Ok(moved));
+    // Their version isn't here yet, so nobody can put anything over it.
+    assert!(!app.sheet("a").can_put_over() && !app.sheet("a").is_apart());
+    assert_eq!(app.sheet("a").own_text(), Some("blue"));
+    app.answer("Open", Ok(opened(file("a", 2))));
+    app.answer("View", Ok(part(2, 1, "green")));
+    app
+}
+
+fn saved(revision: i64, head: i64, conflict: Option<i64>) -> Value {
+    let saved = json!({"revision": revision, "head": head, "conflict": conflict, "fork": null});
+    json!({"is": "saved", "saved": saved, "merged": false, "staleCharts": false})
+}
+
+#[test]
+fn a_whole_text_is_put_over_the_other_one_at_once_and_after_a_restart() {
+    for restarts in [false, true] {
+        let mut app = too_late();
+        if restarts {
+            app = app.restart();
+            app.welcome(2);
+            app.call(|drive, now| drive.open_file(&id("a"), now));
+            app.answer("Open", Ok(opened(file("a", 2))));
+            if app.has("View") > 0 {
+                app.answer("View", Ok(part(2, 1, "green")));
+            }
+        }
+        // Theirs is on screen, and what was typed stands beside it until somebody decides.
+        assert_eq!(app.text("a"), "green");
+        let sheet = app.sheet("a");
+        assert!(sheet.is_apart() && sheet.can_put_over(), "{restarts}");
+        assert!(sheet.own_text().is_none() && !sheet.shown().unwrap().edit);
+        // Its places aren't those of the other text, so nothing more is typed meanwhile.
+        let more = app.with(|drive, now| drive.edit(&id("a"), typed_word("new "), now));
+        assert!(more.unwrap_err().contains("Decide first"));
+
+        assert!(app.with(|drive, now| drive.put_over(&id("a"), now)));
+        assert_eq!(app.sheet("a").own_text(), Some("blue"));
+        assert!(app.sheet("a").shown().unwrap().edit);
+        app.passes(1_000);
+        let edit = sent(&app);
+        assert_eq!((edit.base, edit.beside), (2, false));
+        assert_eq!(made("green", &edit.edits), "blue");
+        app.answer("Edit", Ok(saved(3, 3, None)));
+        assert!(app.sheet("a").stop().is_none() && app.sheet("a").unsaved().is_none());
+        // It goes on from there.
+        edit_a(&mut app, "dark ");
+        assert_eq!(app.sheet("a").own_text(), Some("dark blue"));
+    }
+}
+
+#[test]
+fn what_cannot_be_put_over_it_is_not_given_up() {
+    let mut app = App::online();
+    app.open("a", 1, "red");
+    edit_a(&mut app, "dark ");
+    app.passes(1_000);
+    app.answer("Edit", no(Code::Invalid));
+    assert!(matches!(app.sheet("a").stop(), Some(Stop::Refused(_))));
+    // Nobody else has changed it, so the same is tried once more.
+    assert!(app.with(|drive, now| drive.put_over(&id("a"), now)));
+    app.passes(1_000);
+    assert_eq!(made("red", &sent(&app).edits), "dark red");
+    let moved = json!({"is": "moved", "head": 2, "why": "Theo has changed the same line."});
+    app.answer("Edit", Ok(moved));
+    // Until the other version is here.
+    assert!(!app.with(|drive, now| drive.put_over(&id("a"), now)));
+    assert_eq!(app.sheet("a").own_text(), Some("dark red"));
+    assert_eq!(app.sheet("a").unsaved(), Some(typed_word("dark ")));
+}
+
+/// Somebody else's words are in it already, and stay there.
+#[test]
+fn a_text_that_others_have_changed_elsewhere_gets_the_rest_of_mine() {
+    let mut app = App::online();
+    app.open("a", 1, "red");
+    edit_a(&mut app, "dark ");
+    app.passes(1_000);
+    edit_a(&mut app, "very ");
+    let mut merged = saved(3, 3, None);
+    merged["merged"] = json!(true);
+    app.answer("Edit", Ok(merged));
+    app.answer("Open", Ok(opened(file("a", 3))));
+    app.answer("View", Ok(part(3, 1, "dark red and green")));
+    assert!(app.sheet("a").is_apart());
+    assert!(app.with(|drive, now| drive.put_over(&id("a"), now)));
+    app.passes(1_000);
+    let edit = sent(&app);
+    assert_eq!(edit.base, 3);
+    let both = made("dark red and green", &edit.edits);
+    assert_eq!(both, "very dark red and green");
+}
+
+#[test]
+fn what_is_typed_during_a_save_beside_goes_into_that_version_too() {
+    let mut app = too_late();
+    assert!(app.with(|drive, now| drive.save_beside(&id("a"), now)));
+    // Their own text is on screen again, so that they can go on with it.
+    assert_eq!(app.sheet("a").own_text(), Some("blue"));
+    app.passes(1_000);
+    let first = sent(&app);
+    assert_eq!((first.base, first.beside), (1, true));
+    edit_a(&mut app, "sky ");
+    app.answer("Edit", Ok(saved(3, 2, Some(7))));
+    // Nobody is asked before all of it is there.
+    assert!(app.sheet("a").stop().is_none());
+    assert_eq!(app.sheet("a").unsaved(), Some(typed_word("sky ")));
+    app.passes(1_000);
+    let rest = sent(&app);
+    assert_eq!((rest.base, rest.beside), (3, true));
+    assert_eq!(rest.edits, typed_word("sky "));
+    app.answer("Edit", Ok(saved(4, 2, Some(7))));
+    assert_eq!(app.sheet("a").stop(), Some(&Stop::Conflict(7)));
+    assert!(app.sheet("a").unsaved().is_none());
+    // Also what comes a moment later.
+    edit_a(&mut app, "light ");
+    app.passes(1_000);
+    let last = sent(&app);
+    assert_eq!((last.base, last.beside), (4, true));
+    app.answer("Edit", Ok(saved(5, 2, Some(7))));
+    assert_eq!(app.sheet("a").own_text(), Some("light sky blue"));
+    // Only now there is nothing left to lose.
+    app.call(|drive, now| drive.go_on(&id("a"), None, now));
+    assert_eq!(app.text("a"), "green");
+    assert!(app.sheet("a").own_text().is_none() && app.sheet("a").stop().is_none());
+}
+
+/// The server says it as the answer to the question of a view, before the device has said what was
+/// typed there.
+#[test]
+fn words_that_are_read_late_are_offered_after_the_file_is_gone() {
+    for (is_deleted, closes) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut app = App::online();
+        app.open("a", 1, "tiles");
+        app.cut();
+        edit_a(&mut app, "blue ");
+        let mut app = App::beginning(app.store);
+        app.welcome(2);
+        app.call(|drive, now| drive.open_file(&id("a"), now));
+        if closes {
+            app.call(|drive, now| drive.close_file(&id("a"), now));
+        }
+        let mut deleted = file("a", 1);
+        deleted["deletedAt"] = json!(5);
+        let answer = if is_deleted {
+            Ok(opened(deleted))
+        } else {
+            no(Code::NotFound)
+        };
+        app.answer("Open", answer);
+        // It disappears at once, and nothing is erased yet.
+        assert!(app.sheet("a").fresh().is_gone() && app.rescued().is_empty());
+        app.slow = false;
+        app.catch_up();
+        assert_eq!(app.rescued(), ["blue "], "{is_deleted} {closes}");
+        assert_eq!(app.drive.file(&id("a")).is_none(), closes);
+        // The device has nothing of it any more.
+        let mut app = app.restart();
+        app.welcome(3);
+        app.passes(5_000);
+        assert!(app.rescued().is_empty() && app.has("Edit") == 0);
+        app.cut();
+        app.call(|drive, now| drive.open_file(&id("a"), now));
+        assert!(app.sheet("a").content().is_none());
+    }
+}
+
 #[test]
 fn an_edit_counts_from_the_version_that_was_on_screen() {
     let mut app = App::online();
@@ -1206,7 +1407,9 @@ fn write(app: &mut App) -> Part {
     let Want::Write(part) = app.wants.remove(at.unwrap()) else {
         unreachable!()
     };
-    app.call(|drive, now| drive.wrote(part.load, Ok(()), now));
+    // A sum of all until there, as the disk of an app makes one.
+    let sum = Ok(format!("{}+", part.sum));
+    app.call(|drive, now| drive.wrote_part(part.load, sum, now));
     part
 }
 
@@ -1254,15 +1457,59 @@ fn a_download_goes_on_where_it_was() {
     app.welcome(2);
     // First the disk says how much of it is there.
     assert_eq!(app.has("Content"), 0);
-    let Want::Look { load, place } = app.next(|want| matches!(want, Want::Look { .. })) else {
-        unreachable!()
-    };
-    assert_eq!(place, "a.txt.aulora-part");
-    app.call(|drive, now| drive.there(load, PART, now));
+    let (load, there) = look(&mut app);
+    assert_eq!(there.place, "a.txt.aulora-part");
+    assert_eq!((there.got, there.sum.as_str()), (PART, "+"));
+    app.call(|drive, now| drive.there(load, Some(PART), now));
     app.answer("Content", Ok(json!("/v2/files/content/t")));
     assert_eq!(fetch(&mut app), PART..PART + 5);
-    assert!(write(&mut app).is_last);
+    let last = write(&mut app);
+    assert!(last.is_last && last.sum == "+");
     assert!(app.drive.loads()[0].done);
+}
+
+/// What the app asks the disk about after a restart.
+fn look(app: &mut App) -> (u64, Unfinished) {
+    match app.next(|want| matches!(want, Want::Look { .. })) {
+        Want::Look { load, there } => (load, there),
+        _ => unreachable!(),
+    }
+}
+
+/// The disk can't say for sure that what is there is this download's, or its bytes are others.
+#[test]
+fn a_download_begins_again_unless_what_is_there_is_surely_its_own() {
+    for (there, is_own) in [(None, false), (Some(0), true)] {
+        let mut app = App::online();
+        app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+        let mut large = file("a", 1);
+        large["size"] = json!(PART + 5);
+        app.snapshot("files:user:mira", json!({"files": [large], "next": null}));
+        let to = To::File("/home/mira/a.txt".into());
+        app.with(|drive, now| drive.load(&[id("a")], None, &to, now))
+            .unwrap();
+        reserve(&mut app, "one");
+        app.answer("Content", Ok(json!("/v2/files/content/t")));
+        fetch(&mut app);
+        write(&mut app);
+        app.passes(2_000);
+        let mut app = app.restart();
+        app.welcome(2);
+        let (load, _) = look(&mut app);
+        app.call(|drive, now| drive.there(load, there, now));
+        if !is_own {
+            // Whatever it is, it stays, and nobody writes into it.
+            assert_eq!(app.has("Content"), 0);
+            reserve(&mut app, "two");
+        }
+        assert_eq!((app.has("reserve"), app.has("drop")), (0, 0));
+        app.answer("Content", Ok(json!("/v2/files/content/t")));
+        assert_eq!(fetch(&mut app), 0..PART);
+        let first = write(&mut app);
+        let place = if is_own { "one" } else { "two" };
+        assert_eq!((first.place.as_deref(), first.from), (Some(place), 0));
+        assert_eq!(first.sum, "");
+    }
 }
 
 #[test]
@@ -2455,7 +2702,7 @@ fn two_downloads_of_one_name_never_write_into_one_file() {
     }
     let mut app = app.restart();
     let looks = app.wants.iter().filter_map(|want| match want {
-        Want::Look { load, place } => Some((*load, place.clone())),
+        Want::Look { load, there } => Some((*load, there.place.clone())),
         _ => None,
     });
     let mut looks: Vec<_> = looks.collect();
@@ -2468,7 +2715,7 @@ fn two_downloads_of_one_name_never_write_into_one_file() {
         .wants
         .iter()
         .filter_map(|want| match want {
-            Want::Drop { place } => Some(place.as_str()),
+            Want::Drop(there) => Some(there.place.as_str()),
             _ => None,
         })
         .collect();
@@ -2608,6 +2855,108 @@ fn whoever_goes_on_working_gets_another_mark() {
     let files = vec![(source("c.txt", 3), String::new())];
     app.with(|drive, now| drive.upload(None, files, &place, &[], now));
     is_new(&app);
+}
+
+/// A list, a file in it and a Google document are on screen, and access to all of them has ended.
+fn all_lost(shelf: &Shelf) -> App {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_list(shelf, now));
+    let page = json!({"files": [file("a", 1)], "next": null});
+    app.snapshot("files:channel:trail", page);
+    app.open("a", 1, "tiles");
+    app.open_doc("tiles");
+    app.type_into_doc("tiles", "blue ");
+    app.answer("EditGoogle", no(Code::NotFound));
+    app.close_stream("files:channel:trail");
+    app.close_stream("file:a");
+    app.answer("OpenGoogle", no(Code::NotFound));
+    assert_eq!(lost(&app, shelf), [true; 3]);
+    app
+}
+
+fn lost(app: &App, shelf: &Shelf) -> [bool; 3] {
+    let list = app.drive.list(shelf).unwrap().fresh().is_gone();
+    let file = app.sheet("a").fresh().is_gone();
+    [list, file, app.doc().fresh().is_gone()]
+}
+
+/// How often the server was asked about each of the three.
+fn asks(app: &App) -> [usize; 3] {
+    ["List", "Open", "OpenGoogle"].map(|kind| app.has(kind))
+}
+
+#[test]
+fn what_is_on_screen_is_back_when_the_access_is() {
+    let shelf = Shelf::Channel(id("trail"));
+    let mut app = all_lost(&shelf);
+    // Nobody says that it is back, so the app asks, and each time a little later.
+    app.passes(4_000);
+    assert_eq!(asks(&app), [0; 3]);
+    app.passes(1_000);
+    assert_eq!(asks(&app), [1; 3]);
+    let refuse = |app: &mut App| {
+        for kind in ["List", "Open", "OpenGoogle"] {
+            app.answer(kind, no(Code::NotFound));
+        }
+    };
+    refuse(&mut app);
+    app.passes(9_000);
+    assert_eq!(asks(&app), [0; 3]);
+    app.passes(1_000);
+    assert_eq!(asks(&app), [1; 3]);
+    refuse(&mut app);
+    // The list of channels is another now, which is a reason to ask at once.
+    let trail = aulora_account::fixtures::channel("trail", "text", 0);
+    let trail = serde_json::from_value(trail).unwrap();
+    app.call(|drive, now| drive.channels(&[trail], now));
+    assert_eq!(asks(&app), [1; 3]);
+    // Until the server has said yes, nothing of it is shown.
+    assert_eq!(lost(&app, &shelf), [true; 3]);
+    assert!(app.names(&shelf).is_empty() && app.sheet("a").content().is_none());
+
+    let follows = |app: &App| {
+        let streams = ["follow files:channel:trail", "follow file:a"];
+        streams.map(|kind| app.has(kind))
+    };
+    let before = follows(&app);
+    let first = json!({"files": [file("a", 2)], "next": null});
+    app.answer("List", Ok(first));
+    app.answer("Open", Ok(opened(file("a", 2))));
+    app.answer("OpenGoogle", Ok(opened_google("document", 2)));
+    assert_eq!(lost(&app, &shelf), [false; 3]);
+    assert_eq!(app.names(&shelf), ["a"]);
+    // They hear again of what others do.
+    assert_eq!(follows(&app), before.map(|count| count + 1));
+    app.answer("Open", Ok(opened(file("a", 2))));
+    app.answer("View", Ok(part(2, 1, "newer tiles")));
+    assert_eq!(app.text("a"), "newer tiles");
+    assert!(app.sheet("a").shown().unwrap().edit);
+    app.answer("OpenGoogle", Ok(opened_google("document", 2)));
+    let tab = json!({"id": "t1", "title": "Tab 1", "level": 0});
+    let content = read_google("r3", &tab, &page("newer tiles"));
+    app.answer("ReadGoogle", Ok(content));
+    assert!(app.doc().is_whole());
+    // Nobody asks for it any more.
+    app.passes(50_000);
+    assert_eq!(asks(&app)[..2], [0; 2]);
+}
+
+#[test]
+fn nobody_asks_for_what_is_not_on_screen_any_more() {
+    let shelf = Shelf::Channel(id("trail"));
+    let mut app = all_lost(&shelf);
+    app.call(|drive, now| drive.close_list(&shelf, now));
+    app.call(|drive, now| drive.close_file(&id("a"), now));
+    app.call(|drive, now| drive.close_doc(&id("plan"), now));
+    app.passes(1_000_000);
+    assert_eq!(asks(&app), [0; 3]);
+    // Without a connection nobody asks either, and with the next one at once.
+    let mut app = all_lost(&shelf);
+    app.cut();
+    app.passes(1_000_000);
+    assert_eq!(asks(&app), [0; 3]);
+    app.welcome(2);
+    assert_eq!(asks(&app), [1; 3]);
 }
 
 /// Only a finished look that found nothing says that something isn't on this device.

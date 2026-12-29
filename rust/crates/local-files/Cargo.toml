@@ -10,9 +10,11 @@ aulora-api = { path = "../api" }
 aulora-client-clean = { path = "../client-clean" }
 aulora-client-files = { path = "../client-files" }
 aulora-conversation = { path = "../conversation" }
+getrandom = "0.3"
 gpui.workspace = true
 # Small pictures of what someone sends, and those that others sent. GPUI has it already.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+sha2 = "0.10"
 
 # Giving a file its name only if no other one has it. The standard library always replaces.
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]

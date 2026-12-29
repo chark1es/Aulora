@@ -7,6 +7,7 @@
 //! single file are those of `aulora-client-files`.
 
 mod asks;
+mod back;
 mod changes;
 mod docs;
 mod drive;
@@ -127,13 +128,24 @@ pub enum Want {
     Reserve { load: u64, to: To, name: String },
     /// Write a part of a file, away from the main thread, and tell [`Drive::wrote`].
     Write(Part),
-    /// After a restart: how much is there at this place of [`Want::Reserve`]? Tell
-    /// [`Drive::there`].
-    Look { load: u64, place: String },
+    /// After a restart: is that there? Tell [`Drive::there`].
+    Look { load: u64, there: Unfinished },
     /// Nobody needs this file any more, by [`Source::source`]. A copy can be deleted.
     Free(String),
-    /// A download was given up. What is there of it can be deleted, by its place.
-    Drop { place: String },
+    /// A download was given up. What is there of it can be deleted, if it is surely this one's.
+    Drop(Unfinished),
+}
+
+/// A download that isn't there as a whole. **Between two looks anything can happen at its place.** So
+/// before the app writes there, or deletes it, it makes sure that it still is the same file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unfinished {
+    /// What [`Want::Reserve`] came to.
+    pub place: String,
+    /// So much is written.
+    pub got: u64,
+    /// The sum of that, by [`Drive::wrote_part`].
+    pub sum: String,
 }
 
 /// A part of a chosen file. If the file isn't the same as when it was chosen, say that there
@@ -157,6 +169,8 @@ pub struct Part {
     /// What [`Want::Reserve`] came to. Nothing for a view.
     pub place: Option<String>,
     pub from: u64,
+    /// The sum of all before that, by [`Drive::wrote_part`].
+    pub sum: String,
     pub bytes: Bytes,
     /// The file is whole now, and gets its name. Until then nobody should take it for one. It never
     /// says so after [`Drive::wrote_and_wants`].

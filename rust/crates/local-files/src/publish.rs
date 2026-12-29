@@ -2,12 +2,11 @@
 //! be done at the same moment, and an empty file is somebody's file too.
 
 use std::{
-    fs::{self, File},
+    fs::{self, File, Metadata},
     io::{self, ErrorKind},
     path::Path,
+    time::UNIX_EPOCH,
 };
-
-use crate::outside;
 
 /// Moves `from` to `to`, in the same folder. False if something is there already. It stays as it is
 /// then, and so does `from`.
@@ -57,39 +56,67 @@ fn exchange(_: &Path, _: &Path) -> io::Result<()> {
     Err(ErrorKind::Unsupported.into())
 }
 
-/// The same in two steps: a second name for the same file, or else a copy. Neither is made if there
-/// is something with that name.
+/// The same in two steps. If the app ends between them, there is the whole file twice, or an empty one
+/// with that name. A part of it never has that name.
 fn beside(from: &Path, to: &Path) -> io::Result<bool> {
-    let made = fs::hard_link(from, to).or_else(|error| match error.kind() {
-        ErrorKind::AlreadyExists => Err(error),
-        // Not every disk has second names either.
-        _ => copy(from, to),
-    });
-    match made {
+    match second_name(from, to) {
         Ok(()) => {
             // At worst an unfinished name stays, and says so.
             let _ = fs::remove_file(from);
             Ok(true)
         }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => Err(error),
+        // Not every disk has second names either.
+        Err(_) => held(from, to),
     }
 }
 
-fn copy(from: &Path, to: &Path) -> io::Result<()> {
-    let mut source = File::open(from)?;
-    // From here on the file with that name is this one, and nobody else's.
-    let mut file = File::create_new(to)?;
-    let copied = io::copy(&mut source, &mut file).and_then(|_| file.sync_all());
-    drop(file);
-    match copied {
-        Ok(()) => outside::mark(to),
-        // A part of it must not pass for the whole.
-        Err(_) => {
+/// Fails if there is something with that name.
+#[cfg(unix)]
+fn second_name(from: &Path, to: &Path) -> io::Result<()> {
+    fs::hard_link(from, to)
+}
+
+/// Windows moves without replacing on every disk, so this is only for odd ones.
+#[cfg(not(unix))]
+fn second_name(_: &Path, _: &Path) -> io::Result<()> {
+    Err(ErrorKind::Unsupported.into())
+}
+
+/// Holds the name with an empty file, which only succeeds if it is free, and puts the whole one in
+/// its place.
+fn held(from: &Path, to: &Path) -> io::Result<bool> {
+    let own = match File::create_new(to) {
+        Ok(file) => owner(&file.metadata()?),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    // Somebody else can have written into it, or put their own there.
+    let is_own = || {
+        let about = fs::symlink_metadata(to);
+        about.is_ok_and(|about| about.is_file() && about.len() == 0 && owner(&about) == own)
+    };
+    if !is_own() {
+        return Ok(false);
+    }
+    fs::rename(from, to).map(|()| true).inspect_err(|_| {
+        if is_own() {
             let _ = fs::remove_file(to);
         }
-    }
-    copied
+    })
+}
+
+/// Says which file it is, whatever its name: its number on the disk, and when it was made. Another
+/// file at the same place has another one. Some disks for cameras and sticks give a file another
+/// number each time, so the same file can have another one too.
+pub fn owner(about: &Metadata) -> String {
+    #[cfg(unix)]
+    let number = std::os::unix::fs::MetadataExt::ino(about);
+    #[cfg(not(unix))]
+    let number = 0_u64;
+    let made = about.created().ok();
+    let made = made.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+    format!("{number:x}-{:x}", made.map_or(0, |at| at.as_nanos()))
 }
 
 #[cfg(test)]
@@ -102,7 +129,7 @@ mod tests {
         let folder = Folder::new("publish");
         let path = |name: &str| folder.0.join(name);
         // The way of most disks, and those for the others.
-        for way in [publish, beside] {
+        for way in [publish, beside, held] {
             for theirs in ["", "theirs"] {
                 fs::write(path("new"), "tiles").unwrap();
                 fs::write(path("plan"), theirs).unwrap();
@@ -121,10 +148,37 @@ mod tests {
         fs::write(path("new"), "tiles").unwrap();
         fs::create_dir(path("trip")).unwrap();
         assert!(!publish(&path("new"), &path("trip")).unwrap());
-        fs::write(path("plan"), "theirs").unwrap();
-        let refused = copy(&path("new"), &path("plan")).unwrap_err();
-        assert_eq!(refused.kind(), ErrorKind::AlreadyExists);
-        copy(&path("new"), &path("copy")).unwrap();
-        assert_eq!(fs::read(path("copy")).unwrap(), b"tiles");
+    }
+
+    /// Somebody can look at any moment, and the app can end at any. Windows can refuse to move a file
+    /// while another thread looks at it.
+    #[cfg(unix)]
+    #[test]
+    fn a_part_of_a_file_never_has_its_name() {
+        let folder = Folder::new("whole");
+        let (from, to) = (folder.0.join("new"), folder.0.join("plan"));
+        let whole = vec![7; 4 * 1024 * 1024];
+        for _ in 0..20 {
+            fs::write(&from, &whole).unwrap();
+            let done = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let looks = scope.spawn(|| {
+                    let mut seen = std::collections::BTreeSet::new();
+                    while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                        seen.extend(fs::metadata(&to).ok().map(|about| about.len()));
+                    }
+                    seen
+                });
+                assert!(held(&from, &to).unwrap());
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+                let seen = looks.join().unwrap();
+                let fine = |size: &u64| *size == 0 || *size == whole.len() as u64;
+                assert!(seen.iter().all(fine), "{seen:?}");
+            });
+            assert!(!from.exists());
+            fs::remove_file(&to).unwrap();
+        }
+        // What can't be moved leaves nothing behind.
+        assert!(held(&from, &to).is_err() && !to.exists());
     }
 }

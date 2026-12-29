@@ -319,6 +319,19 @@ async fn edited(state: &State, file: &Id, save: &Id, digest: &[u8]) -> Result<Op
     }))
 }
 
+/// The conflict in which this version waits beside the current one.
+async fn waiting(state: &State, file: &Id, tip: i64) -> Result<Option<i64>> {
+    let conflict: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM file_conflicts
+         WHERE file_id = $1 AND tip = $2 AND resolved_by IS NULL ORDER BY id LIMIT 1",
+    )
+    .bind(file.as_str())
+    .bind(tip)
+    .fetch_optional(state.pool())
+    .await?;
+    Ok(conflict)
+}
+
 /// Says whose edit it is and what is asked, whatever the epoch.
 fn digest(edit: &api::Edit, log: &super::Log, caller: &Caller) -> Result<Vec<u8>> {
     let asked = (&caller.user, edit.base, &edit.edits, edit.beside);
@@ -414,7 +427,14 @@ impl Act for api::Edit {
         let _room = state.files().room(&caller.user).await?;
         let head = log.head(&actor, self.file.as_str()).await;
         let head = head.map_err(from_log)?.id;
-        let newer = (head != self.base).then_some(head);
+        // More of a version that waits for a decision goes into that one. In the current version it
+        // would be apart from the rest, and lost with the decision for the other.
+        let waits = if self.beside {
+            waiting(state, &self.file, self.base).await?
+        } else {
+            None
+        };
+        let newer = (head != self.base && waits.is_none()).then_some(head);
         let (mut on, mut merged) = (head, newer.is_some());
         let (mut before, mut done) =
             make(state, &actor, caller, &self, newer.map(Beside::Head)).await?;
@@ -428,6 +448,9 @@ impl Act for api::Edit {
             (on, merged) = (self.base, false);
             (before, done) = make(state, &actor, caller, &self, None).await?;
         }
+        if waits.is_some() {
+            on = self.base;
+        }
         let done = done.map_err(refused)?;
         let stale_charts = done.stale_charts;
         if done.bytes == before {
@@ -435,7 +458,7 @@ impl Act for api::Edit {
             let saved = Saved {
                 revision: on,
                 head,
-                conflict: None,
+                conflict: waits,
                 fork: None,
             };
             return Ok(Edited::Saved {

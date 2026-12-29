@@ -1069,6 +1069,7 @@ dependencies = [
  "aulora-account",
  "aulora-api",
  "aulora-api-client",
+ "aulora-client-chat",
  "aulora-client-clean",
  "aulora-client-edit",
  "aulora-client-files",
@@ -1259,9 +1260,11 @@ dependencies = [
  "aulora-client-clean",
  "aulora-client-files",
  "aulora-conversation",
+ "getrandom 0.3.4",
  "gpui",
  "image",
  "rustix 1.1.6",
+ "sha2 0.10.9",
  "windows-sys 0.61.2",
 ]
 

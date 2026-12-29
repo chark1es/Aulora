@@ -11,7 +11,7 @@ use aulora_api::{
 use aulora_client_chat::merge;
 use aulora_client_edit::{
     find::Phrase,
-    look::{text_change, typed_change, with_plain_breaks, with_steps},
+    look::{typed_change, with_plain_breaks},
     told::{did, fits_anywhere},
 };
 use aulora_client_files::{
@@ -72,6 +72,8 @@ const LINES: usize = 40;
 
 const SIGNED_OUT: &str = "You aren’t signed in here any more.";
 const ON_ITS_WAY: &str = "The new version is on its way. It is shown here once it is saved.";
+const NOT_OVER: &str =
+    "Your text couldn’t be put over it, and nothing has changed. Try again in a moment.";
 const TOO_LONG: &str = "This text is too long to be changed here.";
 const ODD_LINES: &str = "This text has line ends that can’t be changed here yet.";
 const APPROXIMATE: &str =
@@ -187,6 +189,8 @@ pub struct FileView {
     writing: Option<Writing>,
     /// The content was shown before it was known what somebody had typed there.
     early: bool,
+    /// What is on screen is this person's own text, and not that of the version.
+    own: bool,
     /// Somebody looks for words in it.
     finding: Option<Finding>,
     /// The version of a picture that somebody wants to turn, until its size is here.
@@ -272,6 +276,7 @@ impl FileView {
             paper: Paper::new(),
             writing: None,
             early: false,
+            own: false,
             finding: None,
             framing: None,
             frame: None,
@@ -437,25 +442,38 @@ impl FileView {
         let unread = sheet.is_unread();
         let late = self.early && !unread;
         let types = (types || self.paper.is_changing(cx)) && !late;
+        // Their own text stays on screen until how the file is now has to be seen instead.
+        let own = sheet.own_text().filter(|_| self.looking.is_none());
+        let types = types || (own.is_some() && known.is_some());
+        let turns = self.own && sheet.is_apart();
         let new = content.map(|(revision, content)| (revision.to_string(), content));
-        let is_new = |version: &String| late || known.as_ref() != Some(version);
+        let is_new = |version: &String| late || turns || known.as_ref() != Some(version);
         let new = new.filter(|(version, _)| is_new(version) && !types);
+        let is_shown =
+            |own: &&str| (self.writing.as_ref()).is_some_and(|writing| writing.known == **own);
+        let own = own.filter(|own| (known.is_some() || new.is_some()) && !is_shown(own));
         // A field that is composing takes no other text.
-        let waits = composes && new.is_some();
+        let waits = composes && (new.is_some() || own.is_some());
         let new = new.filter(|_| !composes);
-        let unsaved = sheet.unsaved();
+        let own = own.filter(|_| !composes).map(str::to_owned);
         let may = sheet.shown().is_some_and(|shown| shown.edit);
         let picture = self.wanted_picture(sheet);
         if let Some((version, content)) = new {
             let held = Held::new(version, content, region(cx));
             self.early = unread;
             let looks = self.looking.is_some();
-            if let Content::Text(text) = &held.content {
-                let text = text.text.concat();
-                let steps = unsaved.as_ref().and_then(|edits| with_steps(&text, edits));
-                self.write(text, steps, may && !looks, cx);
+            if let Content::Text(text) = &held.content
+                && own.is_none()
+            {
+                self.write(text.text.concat(), may && !looks, cx);
+                self.own = false;
             }
             self.paper.take(held);
+            self.count_hits(cx);
+        }
+        if let Some(own) = own {
+            self.write(own, may, cx);
+            (self.own, self.early) = (true, unread);
             self.count_hits(cx);
         }
         if let Some(revision) = picture {
@@ -542,15 +560,13 @@ impl FileView {
 
     // Typing into a text.
 
-    /// Shows a text in a field, with what wasn't saved before. A field that changes the text by
-    /// itself isn't used for typing.
-    fn write(&mut self, text: String, steps: Option<String>, may: bool, cx: &mut Context<Self>) {
-        let fits = may && text.len() <= MOST_TYPED;
+    /// Shows a text in a field. A field that changes the text by itself isn't used for typing.
+    fn write(&mut self, known: String, may: bool, cx: &mut Context<Self>) {
+        let fits = may && known.len() <= MOST_TYPED;
         if !fits {
             self.writing = None;
             return;
         }
-        let known = steps.unwrap_or_else(|| text.clone());
         let shown = with_plain_breaks(&known);
         let field = match &self.writing {
             Some(writing) => writing.field.clone(),
@@ -592,6 +608,11 @@ impl FileView {
     /// An input method is done with its word, and somebody else has saved meanwhile. Their
     /// version comes into the field, with what was written here.
     fn join_texts(&mut self, cx: &mut Context<Self>) {
+        if self.own && self.sheet(cx).is_some_and(Sheet::is_apart) {
+            // Their word still belongs into their own text, which stands beside the new one.
+            self.keep_word(cx);
+            return self.follow(cx);
+        }
         let Some(writing) = &self.writing else {
             return;
         };
@@ -608,6 +629,32 @@ impl FileView {
             field.set_value_at(both, chosen, cx);
         }
         self.typed(cx);
+    }
+
+    /// The word that an input method has just finished in one's own text.
+    fn keep_word(&mut self, cx: &mut Context<Self>) {
+        let Some(writing) = &mut self.writing else {
+            return;
+        };
+        let value = writing.field.value(cx);
+        let edits = match typed_change(&writing.known, &value) {
+            Ok(None) => return,
+            Ok(Some((edits, after))) => {
+                writing.known = after;
+                edits
+            }
+            Err(why) => {
+                self.said = Some((why.into(), true));
+                return;
+            }
+        };
+        let id = self.id.clone();
+        let kept = self.files.update(cx, |files, cx| {
+            files.with(cx, |drive, now| drive.edit_own(&id, edits, now))
+        });
+        if let Some(Err(why)) = kept {
+            self.said = Some((why.into(), true));
+        }
     }
 
     /// Someone typed, or only the caret moved. A word that they are still choosing stays here,
@@ -628,6 +675,7 @@ impl FileView {
             Ok(None) => return,
             Ok(Some((edits, after))) => {
                 writing.known = after;
+                self.own = true;
                 self.edit(edits, cx)
             }
             Err(why) => Err(why.to_owned()),
@@ -805,22 +853,34 @@ impl FileView {
         });
     }
 
-    /// Somebody else was faster. `mine` puts what was typed over the version that is shown now.
-    fn settle(&mut self, mine: bool, cx: &mut Context<Self>) {
+    /// Somebody else was faster, and this person puts their own text over the version that is shown
+    /// now.
+    fn put_over(&mut self, cx: &mut Context<Self>) {
         if self.is_busy(cx) {
             return;
         }
-        let now_there = self.sheet(cx).and_then(|sheet| match sheet.content()?.1 {
-            Content::Text(text) => Some(text.text.concat()),
-            _ => None,
-        });
-        let own = self.writing.as_ref().map(|writing| writing.known.clone());
-        let edits = match (mine, now_there, own) {
-            (true, Some(there), Some(own)) => text_change(&there, &own),
-            _ => None,
-        };
         let id = self.id.clone();
-        self.call(cx, |drive, now| drive.go_on(&id, edits, now));
+        let apart = self.sheet(cx).is_some_and(Sheet::is_apart);
+        let done = self.files.update(cx, |files, cx| {
+            files.with(cx, |drive, now| drive.put_over(&id, now))
+        });
+        if done != Some(true) {
+            self.said = Some((NOT_OVER.into(), true));
+        } else if apart {
+            self.paper.clear();
+        }
+        self.follow(cx);
+        cx.notify();
+    }
+
+    /// They give up what isn't saved yet, or have seen that all of it is saved beside the current
+    /// version.
+    fn give_up_mine(&mut self, cx: &mut Context<Self>) {
+        if self.is_busy(cx) {
+            return;
+        }
+        let id = self.id.clone();
+        self.call(cx, |drive, now| drive.go_on(&id, None, now));
         self.paper.clear();
         self.follow(cx);
         cx.notify();
@@ -1018,17 +1078,20 @@ impl FileView {
             .unsaved()
             .map(|edits| typed(&edits))
             .unwrap_or_default();
-        let is_text = self.writing.is_some();
-        let conflict = matches!(stop, Stop::Conflict(_));
         let unsaved = sheet.unsaved();
+        // It says so only if all of it is.
+        let saved = unsaved.is_none();
         // Everything that isn't there is named, also what isn't a word, such as a turn.
         let done = unsaved.as_ref().map(did).unwrap_or_default();
-        let again = unsaved.filter(|edits| !conflict && fits_anywhere(edits));
+        let again = unsaved.filter(fits_anywhere);
         let ways = [
-            (is_text && !conflict).then(|| {
-                self.button("mine", "Put my text over it", true, cx, |this, cx| {
-                    this.settle(true, cx);
-                })
+            sheet.can_put_over().then(|| {
+                let words = match stop {
+                    Stop::Read { .. } => "Add my text to it",
+                    _ if sheet.is_apart() => "Put my text over it",
+                    _ => "Try again",
+                };
+                self.button("mine", words, true, cx, |this, cx| this.put_over(cx))
             }),
             again.map(|edits| {
                 self.button(
@@ -1061,10 +1124,10 @@ impl FileView {
             }),
             Some(self.button(
                 "theirs",
-                if conflict { "Go on" } else { "Drop mine" },
+                if saved { "Go on" } else { "Drop mine" },
                 true,
                 cx,
-                |this, cx| this.settle(false, cx),
+                |this, cx| this.give_up_mine(cx),
             )),
         ];
         Some(
