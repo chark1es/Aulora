@@ -45,7 +45,10 @@ away, so it must set `REVOKES`.
 **Events.** `workspace` has a snapshot for each reader and the events `workspace`, `roles`,
 `categories`, `access`, `channel` and `member`. `invite` belongs to the list of invites, and only whoever
 may see that gets data with it. `user:<id>` is for one account and has `access`,
-`direct` and `preference`. Other features may add kinds of their own to `user:<id>`. They are
+`direct`, `preference` and `own`. `access` says nothing of conversations, so whoever joins the workspace or
+leaves a conversation gets `own` too: the snapshot of `user:<id>` once more. Lists that are longer than a
+snapshot go on in `access.channels`, `access.directs` and `access.preferences`. Other features may add kinds
+of their own to `user:<id>`. They are
 passed on as stored, so send only IDs.
 
 ## Decisions

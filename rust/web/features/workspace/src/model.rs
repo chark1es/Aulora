@@ -2,12 +2,12 @@
 //!
 //! What the server says about rights replaces what was held before. Whatever a
 //! channel left behind here goes at the same moment: see [`Workspace::settle`].
-use crate::{coming::Coming, order::Pending};
+use crate::order::Pending;
 use aulora_api::{
     Code, Id, Query,
     access::{
         self, Access, Category, Channel, Channels, Directs, MemberChange, MemberView, Permission,
-        Preference, Role, UserSnapshot, WorkspaceSnapshot,
+        Preference, Preferences, Role, UserSnapshot, WorkspaceSnapshot,
     },
     bots::BotNames,
     people::{MAX_LOOKUP, PeopleById, Person, Presence},
@@ -15,7 +15,7 @@ use aulora_api::{
     webhooks::WebhookNames,
 };
 use aulora_client_chat::{
-    ById,
+    ById, Coming, List,
     authors::{Authors, Kind, kind},
     order::Group,
 };
@@ -71,10 +71,7 @@ pub struct Workspace {
     personal: StoredValue<Option<Subscription>, LocalStorage>,
     shared: StoredValue<Option<Subscription>, LocalStorage>,
     profiles: StoredValue<Option<Subscription>, LocalStorage>,
-    /// Which of the two lists of channels are here in full.
-    whole: StoredValue<(bool, bool)>,
-    /// The other channels, and the conversations.
-    coming: StoredValue<[Coming; 2]>,
+    coming: StoredValue<Coming>,
     listeners: StoredValue<Vec<Listener>, LocalStorage>,
     /// What this person moves in the list: see `order.rs`.
     pub(crate) moves: Shared<Vec<Pending>>,
@@ -114,8 +111,7 @@ pub(crate) fn begin(shell: Shell, dialogs: Part, join: Part) {
         personal: StoredValue::new_local(None),
         shared: StoredValue::new_local(None),
         profiles: StoredValue::new_local(None),
-        whole: StoredValue::new((false, false)),
-        coming: StoredValue::new(Default::default()),
+        coming: StoredValue::new(Coming::default()),
         listeners: StoredValue::new_local(vec![]),
         moves: Shared::new(vec![]),
         next_move: StoredValue::new(0),
@@ -145,6 +141,14 @@ pub(crate) fn begin(shell: Shell, dialogs: Part, join: Part) {
 /// By place, and in a fixed order where two have the same.
 fn in_order(channels: &mut [Channel]) {
     channels.sort_by(|a, b| (a.position, &a.id).cmp(&(b.position, &b.id)));
+}
+
+fn list_of(direct: bool) -> List {
+    if direct {
+        List::Conversations
+    } else {
+        List::Channels
+    }
 }
 
 impl Workspace {
@@ -377,7 +381,7 @@ impl Workspace {
         self.personal.set_value(None);
         self.shared.set_value(None);
         self.profiles.set_value(None);
-        self.whole.set_value((false, false));
+        self.coming.update_value(Coming::leave);
         self.wanted.update_value(BTreeSet::clear);
         self.authors.set_value(Authors::default());
         self.standing.set(Standing::Unknown);
@@ -426,19 +430,7 @@ impl Workspace {
                 let Some(found) = read::<UserSnapshot>(data) else {
                     return;
                 };
-                let preferences = found.preferences.into_iter();
-                self.preferences
-                    .set(preferences.map(|p| (p.channel.clone(), p)).collect());
-                if found.member {
-                    self.follow_workspace();
-                    if found.more {
-                        self.load_directs();
-                    } else {
-                        self.settle(found.directs, true, self.expect(true));
-                    }
-                } else {
-                    self.outside();
-                }
+                self.set_own(found);
             }
             StreamUpdate::Event {
                 kind,
@@ -453,6 +445,12 @@ impl Workspace {
                         self.set_access(access);
                     }
                 }
+                // After joining, or leaving a conversation. The rights say nothing of those.
+                "own" => {
+                    if let Some(found) = read::<UserSnapshot>(data) {
+                        self.set_own(found);
+                    }
+                }
                 "direct" => {
                     if let Some(channel) = read::<Channel>(data) {
                         self.set_channel(channel);
@@ -460,6 +458,7 @@ impl Workspace {
                 }
                 "preference" => {
                     if let Some(found) = read::<Preference>(data) {
+                        self.hear_of(List::Preferences, &found.channel);
                         self.preferences.update(|p| {
                             p.insert(found.channel.clone(), found);
                         });
@@ -605,19 +604,24 @@ impl Workspace {
         self.about.set(None);
         self.members.set(ById::new());
         self.people.set(ById::new());
-        self.whole.set_value((true, true));
+        self.preferences.set(ById::new());
+        self.coming.update_value(Coming::leave);
         let gone: Vec<Id> = self
             .channels
             .try_update(|channels| std::mem::take(channels).into_keys().collect())
             .unwrap_or_default();
         self.forget(gone);
+        // This can have happened while the browser was closed. Then nothing of the workspace is
+        // here to be missed, and only the store still has it: chats, boards and notes.
+        let own = self.shell.user().get_untracked();
+        let own = own.map(|user| format!("user:{user}"));
+        self.shell.retain("", &own.as_deref().into_iter().collect());
     }
 
     fn set_channel(&self, channel: Channel) {
         let lost = !channel.permissions.has(Permission::ReadHistory);
         let id = channel.id.clone();
-        let kind = usize::from(channel.kind.is_direct());
-        self.coming.update_value(|coming| coming[kind].hear(&id));
+        self.hear_of(list_of(channel.kind.is_direct()), &id);
         self.channels.update(|channels| {
             channels.insert(id.clone(), channel);
         });
@@ -633,7 +637,7 @@ impl Workspace {
         };
         self.me.set(Some(me));
         self.standing.set(Standing::Member);
-        let turn = self.expect(false);
+        let turn = self.expect(List::Channels);
         if !access.more {
             self.settle(access.channels, false, turn);
             return;
@@ -656,16 +660,78 @@ impl Workspace {
         });
     }
 
-    /// A list of all begins to come: of conversations, or of the other channels.
-    fn expect(&self, direct: bool) -> u32 {
-        let kind = usize::from(direct);
-        let turn = self.coming.try_update_value(|coming| coming[kind].begin());
+    /// Takes what is this person's own: their conversations, and how they arrange channels.
+    fn set_own(&self, own: UserSnapshot) {
+        if !own.member {
+            self.outside();
+            return;
+        }
+        self.follow_workspace();
+        if own.more {
+            // These are only the newest.
+            self.load_directs();
+        } else {
+            self.settle(own.directs, true, self.expect(List::Conversations));
+        }
+        let turn = self.expect(List::Preferences);
+        if own.more_preferences {
+            self.load_preferences(own.preferences, turn);
+        } else {
+            self.set_preferences(own.preferences, turn);
+        }
+    }
+
+    /// A list of all begins to come.
+    fn expect(&self, list: List) -> u32 {
+        let turn = self.coming.try_update_value(|coming| coming.begin(list));
         turn.unwrap_or_default()
+    }
+
+    fn hear_of(&self, list: List, channel: &Id) {
+        self.coming
+            .update_value(|coming| coming.hear(list, channel));
+    }
+
+    fn load_preferences(&self, mut found: Vec<Preference>, turn: u32) {
+        let (workspace, round) = (*self, self.round.get_value());
+        spawn_local(async move {
+            loop {
+                let after = found.last().map(|p| p.channel.clone());
+                let question = Preferences { after };
+                let Some(page) = workspace.patiently(round, &question).await else {
+                    return;
+                };
+                let more = page.more && !page.preferences.is_empty();
+                found.extend(page.preferences);
+                if !more {
+                    break;
+                }
+            }
+            workspace.set_preferences(found, turn);
+        });
+    }
+
+    /// Takes all that this person has hidden or pinned. What was heard of since the list
+    /// began to come is newer.
+    fn set_preferences(&self, list: Vec<Preference>, turn: u32) {
+        let heard = self
+            .coming
+            .try_update_value(|coming| coming.end(List::Preferences, turn));
+        let Some(heard) = heard.flatten() else {
+            return;
+        };
+        self.preferences.update(|held| {
+            held.retain(|channel, _| heard.contains(channel));
+            for preference in list {
+                let channel = preference.channel.clone();
+                held.add(&channel, || preference);
+            }
+        });
     }
 
     fn load_directs(&self) {
         let (workspace, round) = (*self, self.round.get_value());
-        let turn = self.expect(true);
+        let turn = self.expect(List::Conversations);
         spawn_local(async move {
             let mut directs = vec![];
             let mut before = None;
@@ -705,10 +771,9 @@ impl Workspace {
     /// is missing from it is gone for this person: from the page, and from
     /// what this browser stored. What was heard of since it began to come is newer.
     fn settle(&self, list: Vec<Channel>, direct: bool, turn: u32) {
-        let kind = usize::from(direct);
         let heard = self
             .coming
-            .try_update_value(|coming| coming[kind].end(turn));
+            .try_update_value(|coming| coming.end(list_of(direct), turn));
         let Some(heard) = heard.flatten() else {
             return;
         };
@@ -734,14 +799,7 @@ impl Workspace {
             }
         });
         self.forget(gone);
-        self.whole.update_value(|whole| {
-            if direct {
-                whole.1 = true;
-            } else {
-                whole.0 = true;
-            }
-        });
-        if self.whole.get_value() == (true, true) {
+        if self.coming.with_value(Coming::has_all_channels) {
             // Finds what was lost while this browser was closed.
             let streams: Vec<String> = self.channels.with_untracked(|channels| {
                 channels

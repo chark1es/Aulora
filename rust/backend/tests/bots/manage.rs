@@ -483,7 +483,14 @@ async fn a_bot_that_leaves_bothers_nobody_outside() {
             .await
             .unwrap();
     }
+    let own = format!(
+        "SELECT count(*) FROM stream_events WHERE stream = 'user:{}' AND kind = 'own'",
+        bot.user
+    );
+    assert_eq!(count(&server, &own).await, 0);
     give_token(&server, &bot.id).await;
+    // It is told itself which conversations it still has.
+    assert_eq!(count(&server, &own).await, 1);
     let mut news = PgListener::connect_with(server.state.pool()).await.unwrap();
     news.listen("aulora").await.unwrap();
     drain(&server).await;

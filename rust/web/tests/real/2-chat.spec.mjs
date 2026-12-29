@@ -1116,6 +1116,35 @@ test("whoever loses a channel can copy what they hadn't sent", async ({
   await expect(words).toHaveCount(0);
 });
 
+test("whoever is removed while the browser is closed finds nothing of it there", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("old-plans");
+  await owner.say(id, "The hut is behind the ridge");
+  const page = await theo.open(`/chat/${id}`);
+  await expect(row(page, "The hut is behind the ridge")).toBeVisible();
+  await composer(page).fill("half a thought");
+  await page.reload();
+  await expect(composer(page)).toHaveValue("half a thought");
+  await page.close();
+  await owner.run("access.kick", { user: theo.user });
+
+  const again = await theo.open("/chat");
+  await expect(heading(again)).toHaveText("Join Ridgeline");
+  const words = again.getByRole("group", { name: "What you wrote" });
+  await expect(words).toHaveText("half a thought");
+  // Whoever comes back finds the channel as the server has it, and none of the draft.
+  await view(again).getByRole("button", { name: "Join" }).click();
+  await expect(heading(again)).toHaveText("Chat");
+  await again.goto(`/chat/${id}`);
+  await expect(row(again, "The hut is behind the ridge")).toBeVisible();
+  await expect(composer(again)).toHaveValue("");
+  await expect(words).toHaveCount(0);
+});
+
 test("whoever loses a channel hears of words that can't be read any more", async ({
   owner,
   member,

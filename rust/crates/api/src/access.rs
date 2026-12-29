@@ -405,7 +405,9 @@ pub struct WorkspaceSnapshot {
 }
 
 /// The snapshot of `user:<id>`. Its events are `access`, `direct` ([`Channel`])
-/// and `preference` ([`Preference`]).
+/// and `preference` ([`Preference`]). `own` has all of this again, because which
+/// conversations there are has changed: after joining, and after leaving one. It
+/// replaces what the client holds, as a snapshot does.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserSnapshot {
@@ -413,7 +415,10 @@ pub struct UserSnapshot {
     /// The pinned ones and the newest others. If `more`, continue with [`Directs`].
     pub directs: Vec<Channel>,
     pub more: bool,
+    /// By channel ID. If `more_preferences`, continue with [`Preferences`].
     pub preferences: Vec<Preference>,
+    #[serde(default)]
+    pub more_preferences: bool,
 }
 
 /// One person's own arrangement of a channel. Nobody else sees it.
@@ -423,6 +428,15 @@ pub struct Preference {
     pub channel: Id,
     pub pinned_at: Option<i64>,
     pub hidden: bool,
+}
+
+/// A part of how one person arranges their channels, by channel ID. If `more`,
+/// continue with [`Preferences`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Arrangement {
+    pub preferences: Vec<Preference>,
+    pub more: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1009,6 +1023,10 @@ requests! { Query:
     /// The caller's conversations, newest first.
     Directs("access.directs") -> Page<Channel> {
         before: Option<Cursor>,
+    }
+    /// How the caller arranges their channels: what they have hidden or pinned.
+    Preferences("access.preferences") -> Arrangement {
+        after: Option<Id>,
     }
     GetOverrides("access.overrides") -> Vec<Override> {
         scope: Scope,

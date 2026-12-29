@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use aulora_api::{
     Code, Command, Failure, Id, Query, Server, SessionOver,
-    access::{Channels, Directs, GetJoining, Joining},
+    access::{Channels, Directs, GetJoining, Joining, Preferences},
     bots::BotNames,
     chat::{MAX_CHANNELS, ReadMark, Unread, UnreadCounts},
     identity::{self, GetMe, Sessions},
@@ -561,6 +561,9 @@ impl Account {
             Need::Directs(_, before) => query(&Directs {
                 before: before.clone(),
             }),
+            Need::Preferences(_, after) => query(&Preferences {
+                after: after.clone(),
+            }),
             Need::Names(users) => query(&PeopleById {
                 users: users.clone(),
             }),
@@ -636,6 +639,9 @@ impl Account {
                 read(&text).map(|page| self.lists.more_channels(round, page))
             }
             Need::Directs(round, _) => read(&text).map(|page| self.lists.more_directs(round, page)),
+            Need::Preferences(round, _) => {
+                read(&text).map(|page| self.lists.more_preferences(round, page))
+            }
             Need::Names(wanted) => read(&text).map(|people| self.lists.found(&wanted, people)),
             Need::Authors(kind) => Some(self.lists.answered_authors(kind, read(&text))),
             Need::Joining => {

@@ -1,15 +1,18 @@
 //! Conversations between a few people, and how each person arranges theirs.
 use super::{
-    Permission, Permissions, Scope, audit,
+    Permission, Permissions, Scope, audit, conversations_changed,
     policy::{self, Person},
     require, someone_changed,
     store::{Place, enter, kind, participates},
     user_stream, views,
 };
-use crate::{Ctx, Error, Handle, Result, State, limit, stored_id};
+use crate::{Answer, Ctx, Error, Handle, Result, State, View, limit, stored_id};
 use aulora_api::{
     Code, Id,
-    access::{Channel, HideChannel, MAX_GROUP, OpenDirect, PinDirect, Preference},
+    access::{
+        Arrangement, Channel, HideChannel, MAX_GROUP, OpenDirect, PinDirect, Preference,
+        Preferences,
+    },
 };
 use serde_json::json;
 use sqlx::PgConnection;
@@ -17,7 +20,8 @@ use std::collections::BTreeSet;
 
 /// Conversations in a snapshot, beside the pinned ones.
 const RECENT: i64 = 200;
-const MAX_PREFERENCES: i64 = 2000;
+/// Preferences in a snapshot or an answer. There can be more: one for each channel.
+const PREFERENCES: usize = 2000;
 
 /// The named conversations as one of their people sees them, in the order of
 /// `wanted`.
@@ -81,32 +85,64 @@ pub(super) async fn recent(
     Ok((load(state, db, person, &wanted).await?, more))
 }
 
+type Row = (String, Option<i64>, bool);
+
+fn preference((channel, pinned_at, hidden): Row) -> Result<Preference> {
+    Ok(Preference {
+        channel: stored_id(channel)?,
+        pinned_at,
+        hidden,
+    })
+}
+
+/// What someone has hidden or pinned, after this channel.
 pub(super) async fn preferences(
     db: &mut PgConnection,
     user: &Id,
-    channel: Option<&Id>,
-) -> Result<Vec<Preference>> {
-    // One that is asked for by name is told even when it says nothing.
-    sqlx::query_as::<_, (String, Option<i64>, bool)>(
-        "SELECT channel_id, pinned_at, hidden FROM channel_preferences WHERE user_id = $1
-         AND CASE WHEN $2::text IS NULL THEN hidden OR pinned_at IS NOT NULL
-             ELSE channel_id = $2 END
-         ORDER BY pinned_at, channel_id LIMIT $3",
+    after: Option<&Id>,
+) -> Result<Arrangement> {
+    let mut rows = sqlx::query_as::<_, Row>(
+        "SELECT channel_id, pinned_at, hidden FROM channel_preferences
+         WHERE user_id = $1 AND ($2::text IS NULL OR channel_id > $2)
+         AND (hidden OR pinned_at IS NOT NULL) ORDER BY channel_id LIMIT $3",
     )
     .bind(user.as_str())
-    .bind(channel.map(Id::as_str))
-    .bind(MAX_PREFERENCES)
+    .bind(after.map(Id::as_str))
+    .bind(PREFERENCES as i64 + 1)
     .fetch_all(db)
-    .await?
-    .into_iter()
-    .map(|(channel, pinned_at, hidden)| {
-        Ok(Preference {
-            channel: stored_id(channel)?,
-            pinned_at,
-            hidden,
-        })
+    .await?;
+    let more = rows.len() > PREFERENCES;
+    rows.truncate(PREFERENCES);
+    Ok(Arrangement {
+        preferences: rows.into_iter().map(preference).collect::<Result<_>>()?,
+        more,
     })
-    .collect()
+}
+
+/// The one of this channel, also when it says nothing any more.
+pub(super) async fn preference_of(
+    db: &mut PgConnection,
+    user: &Id,
+    channel: &Id,
+) -> Result<Option<Preference>> {
+    sqlx::query_as::<_, Row>(
+        "SELECT channel_id, pinned_at, hidden FROM channel_preferences
+         WHERE user_id = $1 AND channel_id = $2",
+    )
+    .bind(user.as_str())
+    .bind(channel.as_str())
+    .fetch_optional(db)
+    .await?
+    .map(preference)
+    .transpose()
+}
+
+impl Answer for Preferences {
+    async fn run(self, view: &mut View) -> Result<Arrangement> {
+        views::browse(view).await?;
+        let user = view.caller.user.clone();
+        preferences(view.db(), &user, self.after.as_ref()).await
+    }
 }
 
 impl Handle for OpenDirect {
@@ -208,6 +244,8 @@ pub(super) async fn leave(ctx: &mut Ctx, channel: &Id, user: &Id) -> Result<()> 
     .fetch_all(ctx.db())
     .await?;
     announce(ctx, channel, &others);
+    // Their rights say nothing of conversations, so without this it would stay in their list.
+    conversations_changed(ctx, user);
     audit(
         ctx,
         "channel.member.remove",
@@ -252,6 +290,7 @@ pub(crate) async fn bot_leaves(
         .execute(ctx.db())
         .await?;
     someone_changed(ctx, bot);
+    conversations_changed(ctx, bot);
     Ok(())
 }
 
