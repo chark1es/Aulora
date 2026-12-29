@@ -801,10 +801,10 @@ async fn two_managers_do_not_undo_each_other() {
     run(&server, "owner", allow(&[speak], &[speak, pin]))
         .await
         .unwrap();
-    let more = [speak, pin, Permission::EmbedLinks];
+    let more = [speak, pin, Permission::AttachFiles];
     let late = run(&server, "owner", allow(&more, &[speak, pin])).await;
     assert_eq!(code(late), Code::Conflict);
-    let more = [speak, Permission::EmbedLinks];
+    let more = [speak, Permission::AttachFiles];
     run(&server, "owner", allow(&more, &[speak])).await.unwrap();
 
     // The same with the exceptions of a category, whose order says nothing.
