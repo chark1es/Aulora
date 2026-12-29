@@ -1,6 +1,7 @@
 //! `POST /api/webhooks/<id>/<secret>`, with the payloads and answers of 1.x.
 use crate::{
     Ctx, Result, State,
+    access::hold,
     bots::{answer, digest, read, refusal},
     chat::{self, Post},
     limit, stored_id,
@@ -68,6 +69,8 @@ pub(super) async fn post(
 async fn store(state: &State, id: &str, hash: &[u8], text: &str) -> Result<Response> {
     let mut ctx = Ctx::begin(state, None).await?;
     let now = ctx.now;
+    // Before the row. A ban holds policy alone and then stops the webhook.
+    hold(ctx.db()).await?;
     // The ID has to fit as well, so a secret alone is of no use.
     let found: Option<(String, String)> = sqlx::query_as(
         "SELECT user_id, channel_id FROM webhooks

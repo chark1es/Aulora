@@ -8,7 +8,7 @@ use super::{
     text, views,
 };
 use crate::{
-    Answer, Ctx, Error, Handle, Result, View, calls, notifications,
+    Answer, Ctx, Error, Handle, Result, View, bots, calls, notifications,
     seen::{changed, check_text},
 };
 use aulora_api::{
@@ -540,6 +540,8 @@ impl Handle for CreateChannel {
         // Otherwise whoever makes a public channel would hear nothing of it.
         members.push(actor.user().to_string());
         join(ctx, &id, &members).await?;
+        // A bot can read it at once, and with it whoever holds the bot.
+        bots::channel_made(ctx).await?;
         channel_changed(ctx, id.as_str());
         let metadata = json!({"kind": kind, "private": self.private});
         audit(ctx, "channel.create", Some(&id), metadata).await?;

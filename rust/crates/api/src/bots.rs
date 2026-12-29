@@ -140,6 +140,20 @@ pub struct Bot {
     /// signs in with its token.
     #[serde(default)]
     pub stands_still: bool,
+    /// What stopped, because whoever held it isn't a member any more or lost something that the
+    /// bot has. Say so next to its name. It ends with a new token or deployment, and
+    /// [`RevokeToken`] and [`Undeploy`] say that the bot needs none.
+    #[serde(default)]
+    pub lost: Vec<Lost>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lost {
+    /// The API token.
+    Token,
+    /// The code that the server ran.
+    Code,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -363,7 +377,10 @@ requests! { Command:
     }
     /// Replaces the grants and the channels. Nobody can grant what they don't
     /// hold, and nobody can grant what is in [`BLOCKED`].
-    SetGrants("bots.set_grants") -> () {
+    ///
+    /// It is large, because both lists can name every channel. It is refused if whoever made the
+    /// token or deployed the code would read with the bot where they can't.
+    SetGrants("bots.set_grants", LARGE = true) -> () {
         bot: Id,
         grants: Permissions,
         /// `None` is every channel that the grants reach.

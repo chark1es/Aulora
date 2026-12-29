@@ -104,6 +104,15 @@ impl Ctx {
         Ok(())
     }
 
+    /// Lets every feature end what somebody who isn't a member any more could go on using.
+    pub(crate) async fn member_left(&mut self, user: &Id) -> Result<()> {
+        let state = self.state.clone();
+        for entry in &state.registry().cleanups {
+            (entry.left)(self, user).await?;
+        }
+        Ok(())
+    }
+
     /// Lets every feature end what the changes of access no longer allow.
     async fn access_ended(&mut self) -> Result<()> {
         let mut users: Vec<Option<Id>> = Vec::new();

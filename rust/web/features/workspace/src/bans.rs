@@ -7,7 +7,10 @@ use aulora_api::{
     Id,
     access::{Ban, BanUser, Bans, Unban},
 };
-use aulora_client_settings::{terms::BANS, words::DELETED_ACCOUNT};
+use aulora_client_settings::{
+    terms::BANS,
+    words::{self, DELETED_ACCOUNT},
+};
 use aulora_web_identity::{moment, run};
 use aulora_web_shell::Shell;
 use aulora_web_ui::{Dialog, TextField};
@@ -77,6 +80,7 @@ pub(crate) fn BanDialog(open: RwSignal<bool>, user: Id, gone: Callback<()>) -> i
     view! {
         <Dialog open title="Ban this person?">
             <p>"They lose access at once, and no invite lets them back in meanwhile."</p>
+            <p>{words::THEIRS_STOPS}</p>
             <form on:submit=ban>
                 {terms.field("For how long")}
                 <TextField

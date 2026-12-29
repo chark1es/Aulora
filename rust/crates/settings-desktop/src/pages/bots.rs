@@ -4,9 +4,9 @@ use aulora_api::{
     Id,
     access::Permissions,
     bots::{
-        Bot, Bots, DeleteBot, GetRunner, GetSource, Language, Logs, MCP_DAYS, McpScope, McpTokens,
-        Output, RestartBot, Revisions, RevokeMcpToken, RevokeToken, Runner, SaveFiles, SetEnv,
-        Setting, SwitchBot, Template, Undeploy,
+        Bot, Bots, DeleteBot, GetRunner, GetSource, Language, Logs, Lost, MCP_DAYS, McpScope,
+        McpTokens, Output, RestartBot, Revisions, RevokeMcpToken, RevokeToken, Runner, SaveFiles,
+        SetEnv, Setting, SwitchBot, Template, Undeploy,
     },
     webhooks::{DeleteWebhook, UpdateWebhook, Webhooks},
 };
@@ -84,7 +84,10 @@ pub fn webhooks(view: &mut View, form: &mut Form) {
         let by = called(view, &one.created_by, form.cx);
         let used = one.last_used_at.map(moment);
         let used = used.map_or("never used".to_owned(), |at| format!("last used {at}"));
-        let detail = format!("Posts in {place} · made by {by} · {used}");
+        let mut detail = format!("Posts in {place} · made by {by} · {used}");
+        if one.lost {
+            detail = format!("{}. {detail}", words::WEBHOOK_LOST);
+        }
         let (renewed, changed, asked) = (one.id.clone(), one.id.clone(), one.name.clone());
         let has = one.name.clone();
         let deleted = one.id.clone();
@@ -269,6 +272,9 @@ pub fn bots(view: &mut View, form: &mut Form) {
 }
 
 fn state(bot: &Bot) -> String {
+    if let Some(lost) = words::lost(bot) {
+        return lost.into();
+    }
     if bot.stands_still {
         return words::STANDS_STILL.into();
     }
@@ -295,7 +301,9 @@ pub fn bot(view: &mut View, id: &Id, form: &mut Form) {
     };
     let can = may(view, form.cx, |rights| rights.bot(&bot));
     let name = bot.name.clone();
-    if bot.stands_still {
+    if let Some(lost) = words::lost(&bot) {
+        form.status("lost", lost, true);
+    } else if bot.stands_still {
         form.status("stands-still", words::STANDS_STILL, true);
     }
     form.section("What it is");
@@ -361,6 +369,18 @@ fn hosting(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
                 ],
             );
         }
+        None if bot.lost.contains(&Lost::Code) => {
+            let stop = bot.id.clone();
+            let leave = button("undeploy", "Leave it so", can, move |view, _, cx| {
+                change(view, Undeploy { bot: stop.clone() }, cx);
+            });
+            form.row(
+                "deployed",
+                "It ran here and stopped",
+                "Look at a revision below to deploy it again.",
+                vec![leave],
+            );
+        }
         None => form.muted("Nothing of it is deployed here."),
     }
     if let Some(revisions) = form.answer(
@@ -411,6 +431,18 @@ fn token(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
                 change(view, RevokeToken { bot }, cx);
             }));
             format!("Ends in {hint}. A new one takes its place at once.")
+        }
+        None if bot.lost.contains(&Lost::Token) => {
+            buttons.push(button(
+                "token.revoke",
+                "It needs none",
+                can,
+                move |view, _, cx| {
+                    let bot = revoke.clone();
+                    change(view, RevokeToken { bot }, cx);
+                },
+            ));
+            "The one that it had stopped.".into()
         }
         None => "None. A bot that runs elsewhere needs one.".into(),
     };

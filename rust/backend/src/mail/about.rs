@@ -4,7 +4,7 @@
 //! Right before each try the mail job asks whoever wrote the letter whether it still counts, and
 //! tells them afterwards what became of it. News, such as a changed password, stays true, so
 //! it is about nothing here.
-use crate::{Ctx, Result, State, access, administration::Alarm, identity};
+use crate::{Ctx, Result, State, access, administration::Alarm, bots, identity};
 use aulora_api::{Id, access::InviteMail};
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
@@ -27,6 +27,8 @@ pub(crate) enum About {
         alarm: Alarm,
         owner: Id,
     },
+    /// Bots that somebody has to give a new token or deploy again.
+    Bots(Vec<Id>),
 }
 
 /// What became of a letter. A `reason` is a sentence for people.
@@ -48,7 +50,7 @@ impl About {
     pub(super) fn key(&self) -> Option<String> {
         match self {
             Self::Alarm { alarm, owner } => Some(format!("{}:{owner}", alarm.name())),
-            Self::Invite(_) | Self::Code { .. } | Self::Reset(_) => None,
+            Self::Invite(_) | Self::Code { .. } | Self::Reset(_) | Self::Bots(_) => None,
         }
     }
 
@@ -58,6 +60,7 @@ impl About {
             Self::Code { proof, number } => identity::code_counts(db, proof, *number).await,
             Self::Reset(token) => identity::reset_counts(db, token).await,
             Self::Alarm { alarm, owner } => alarm.counts(state, db, owner).await,
+            Self::Bots(waiting) => bots::wait(db, waiting).await,
         }
     }
 
@@ -78,7 +81,7 @@ impl About {
                 access::invite_mailed(ctx, invite, mail.as_ref()).await
             }
             Self::Alarm { alarm, .. } if matches!(fate, Fate::Sent) => alarm.heard(ctx).await,
-            Self::Alarm { .. } | Self::Code { .. } | Self::Reset(_) => Ok(()),
+            Self::Alarm { .. } | Self::Code { .. } | Self::Reset(_) | Self::Bots(_) => Ok(()),
         }
     }
 }

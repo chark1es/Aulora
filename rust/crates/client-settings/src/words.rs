@@ -301,6 +301,36 @@ pub fn fixed_nights(backups: &Backups) -> Option<&'static str> {
 pub const STANDS_STILL: &str = "This bot has stood still since the move from 1.x. Deploy it here, \
     or start its program elsewhere with its token.";
 
+/// Why a bot, or a part of it, stopped, and what to do. Nothing if nobody has to do anything.
+pub fn lost(bot: &bots::Bot) -> Option<&'static str> {
+    use bots::Lost;
+    let has = |what| bot.lost.contains(&what);
+    Some(match (has(Lost::Token), has(Lost::Code)) {
+        (false, false) => return None,
+        (true, false) => {
+            "Its token stopped, because whoever made it has left, or can’t do or read everything \
+             any more that the bot does. Make a new one for its program."
+        }
+        (false, true) => {
+            "It doesn’t run here any more, because whoever deployed it has left, or can’t do or \
+             read everything any more that the bot does. Look at its code and deploy it again."
+        }
+        (true, true) => {
+            "Its token and its code stopped, because whoever made or deployed them has left, or \
+             can’t do or read everything any more that the bot does. Make a new token, or look at \
+             its code and deploy it again."
+        }
+    })
+}
+
+/// For a webhook whose address stopped.
+pub const WEBHOOK_LOST: &str = "Its address stopped, because whoever made it has left or can’t \
+    see the channel any more. Make a new one for the program that posts there";
+
+/// What ends with a membership, for the question before somebody is removed or banned.
+pub const THEIRS_STOPS: &str = "Bot tokens, webhook addresses, and links for invites and guests \
+    that they made stop working, and so do bots that they deployed.";
+
 /// What somebody should know before they give a right. Its name says the rest.
 pub fn about_right(permission: Permission) -> Option<&'static str> {
     match permission {
@@ -440,6 +470,7 @@ pub fn action(action: &str) -> &str {
         "setup.claim.rejected" => "Someone failed to become the first owner",
         "webhook.create" => "Made a webhook",
         "webhook.delete" => "Deleted a webhook",
+        "webhook.token.revoke" => "Stopped a webhook’s address",
         "webhook.token.rotate" => "Replaced a webhook’s address",
         "webhook.update" => "Changed a webhook",
         other => other,

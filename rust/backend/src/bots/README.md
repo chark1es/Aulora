@@ -20,6 +20,16 @@ Accounts that a program acts through. The wire types and addresses are in
   deployment or the first `ReadHistory`, the bot leaves every conversation that the person who does it isn't
   in. A line of the kind `bot.token`, `bot.code` or `bot.rights` says so there. A conversation of two is
   archived, and a group goes on without the bot. Whoever writes to it again gets a new conversation.
+- **What somebody holds of a bot stops with their membership** ([`holders.rs`](holders.rs)). `bot_holders` says
+  who made the token and who deployed the code. When they are removed, banned or delete their account, the token
+  or the hosted program stops in the same transaction, and the bot's sessions end. The same happens when they
+  lose a channel or a right that the bot has, but not in a timeout. A token that somebody else made goes on.
+  Whoever manages bots reads it in the list, in `lost`, and gets a mail.
+- **What others give to a bot later stops nothing,** such as a private channel that they let it into. They let in
+  those who hold it, too. That is noted in `beyond` and `above`, so that only a loss counts. `bots.set_grants` is
+  refused if the bot would begin to read where a holder can't.
+- **A new public channel that is closed to a holder** stops what they hold, because nobody let the bot in.
+- **A token for AI clients** is held to its creator's rights each time, so it stops by itself.
 - **Whoever adds a channel to a bot's list has to see it.** A private channel also needs the bot as one of
   its people.
 - **Switching off, revoking or deleting ends the bot's sessions at once,** by the same rule as for people.
