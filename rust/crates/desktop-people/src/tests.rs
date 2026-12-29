@@ -144,6 +144,36 @@ fn a_note_that_the_disk_did_not_take_is_written_down_once_it_has_room(cx: &mut T
 }
 
 #[gpui::test]
+fn a_note_that_is_not_kept_yet_outlives_the_last_view(cx: &mut TestAppContext) {
+    for quits in [false, true] {
+        let stage = Stage::new(cx);
+        let is_full = stage.server.update(cx, |server, _| server.gets_a_disk());
+        let access = cx.update(|cx| account(SERVER, cx).unwrap());
+        let model = stage.model(cx);
+        is_full.store(true, Relaxed);
+        write(&model, "Knows the boat house", cx);
+        let left = model.downgrade();
+        drop(model);
+        cx.run_until_parked();
+        // Whoever signs out now is still asked about it.
+        let mark = cx.update(|cx| crate::unsaved_mark(access.number(), cx));
+        assert!(mark.is_some());
+        assert!(!is_kept(&access, cx));
+
+        is_full.store(false, Relaxed);
+        if quits {
+            // Nobody waits for the next try then.
+            cx.update(|cx| aulora_feature::rest(cx, |_| {}));
+        } else {
+            cx.executor().advance_clock(Duration::from_secs(5));
+        }
+        cx.run_until_parked();
+        assert!(is_kept(&access, cx));
+        assert!(left.upgrade().is_none(), "nothing needs it any more");
+    }
+}
+
+#[gpui::test]
 fn a_note_is_offered_for_copying_when_the_account_goes(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let model = stage.model(cx);
