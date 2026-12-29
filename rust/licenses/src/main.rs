@@ -168,6 +168,8 @@ const REVIEWED: &[&str] = &[
     "Unicode emoji data",
     "gemoji",
     "Blobatar",
+    "AppImage runtime",
+    "musl",
 ];
 /// Parts that we want and nobody has reviewed yet. None may be in anything we distribute.
 const PLANNED: &[&str] = &[];

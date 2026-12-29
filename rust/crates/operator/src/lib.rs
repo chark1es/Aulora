@@ -13,6 +13,7 @@ pub mod install;
 pub mod key;
 pub mod limits;
 pub mod old_env;
+pub mod program;
 pub mod push;
 pub mod push_relay;
 pub mod release;

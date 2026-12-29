@@ -42,11 +42,12 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup-js
+        with: { cache: "false" }
       - name: Verify native compatibility and installed update configuration
         run: |
           node scripts/ci/mobile-ota.cjs check

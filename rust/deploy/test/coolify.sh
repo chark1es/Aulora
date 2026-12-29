@@ -85,6 +85,21 @@ step 'a backup from the app, and the next version'
 client backup "$session"
 backup=$(operator backup list | tail -n 1)
 operator restore "$backup" > "$work/report" || { cat "$work/report"; fail 'its backup is not whole'; }
+# As the server asks for it before an update. Retention leaves it alone, also if it keeps one.
+echo BACKUP_RETENTION=1 >> "$site/.env"
+compose up -d backup
+sleep 1
+sql "INSERT INTO backup_runs (id, trigger, state, requested_at) VALUES ('ci', 'update', 'requested', 1)"
+is_made() { [ "$(sql "SELECT state FROM backup_runs WHERE id = 'ci'")" = succeeded ]; }
+wait_for 120 'the backup of the update' is_made
+backup=$(sql "SELECT name FROM backup_runs WHERE id = 'ci'")
+for _ in 1 2; do
+  sleep 1
+  client backup "$session"
+done
+operator backup list > "$work/listed"
+grep -qx "$backup" "$work/listed" || { cat "$work/listed"; fail 'the way back from the update is gone'; }
+[ "$(wc -l < "$work/listed")" = 2 ] || { cat "$work/listed"; fail 'retention kept others'; }
 release next
 compose up -d
 server_ready

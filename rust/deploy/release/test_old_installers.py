@@ -154,7 +154,14 @@ class Names(unittest.TestCase):
         # A preview reaches only the servers that asked for one, and no app.
         servers = text[places[2]:places[3]]
         self.assertIn('if [ "$PRERELEASE" = false ]; then\n            tell server-stable ', servers)
-        self.assertRegex(servers, r"fi\n +#[^\n]+\n +tell server-beta ")
+        # Every version goes to server-beta, so that comes after the block above and not in it. But
+        # never an older one than what is there: `release.py out` says so in BETA.
+        block = (r'\n {10}fi\n {10}#[^\n]+\n {10}if \[ "\$BETA" = true \]; then\n'
+                 r"            tell server-beta ")
+        self.assertRegex(servers, block)
+        self.assertIn("BETA: ${{ steps.before.outputs.beta }}\n", servers)
+        for feed in ("server-stable", "server-beta"):
+            self.assertEqual(servers.count(f"tell {feed} "), 1, feed)
         self.assertIn("if: needs.plan.outputs.prerelease == 'false'", text[places[1]:places[2]])
         # These two addresses are built into 1.9.2.
         self.assertIn("download/apps-stable/latest.json", text)

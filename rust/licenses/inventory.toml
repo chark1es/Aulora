@@ -1284,3 +1284,23 @@ license = "MIT"
 notices = "crates/client-avatars/LICENSE-blobatar.txt"
 obligations = "Ship the copyright and permission notice with every client that draws the generated pictures."
 review = "reviewed"
+
+[[component]]
+name = "AppImage runtime"
+source = "https://github.com/AppImage/type2-runtime at dd6cebedcbddde9c82f89b011e8e1d40b6e43868"
+version = "20251108, pinned by apps/desktop/packaging/runtime/runtime.json"
+license = "MIT AND LGPL-2.1-only AND BSD-2-Clause AND BSD-3-Clause AND Zlib"
+notices = "apps/desktop/packaging/runtime: libfuse, squashfuse, zstd, zlib, mimalloc and the runtime itself. musl's text is deploy/licenses/musl-1.2.5.txt"
+obligations = "In the AppImage, with all of these texts and the offer of the source beside the app's own notices. Each release has the source of all parts, because libfuse is linked into the program."
+review = "reviewed"
+included = true
+
+[[component]]
+name = "musl"
+source = "https://musl.libc.org, with Rust's own toolchain for Linux"
+version = "1.2.5"
+license = "MIT"
+notices = "deploy/licenses/musl-1.2.5.txt"
+obligations = "In auloractl for Linux. Its text is in aulora-operator-licenses.txt of each release."
+review = "reviewed"
+included = true

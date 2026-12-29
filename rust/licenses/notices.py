@@ -70,12 +70,13 @@ BROUGHT_BY = {
     "FreeType": "freetype-sys",
     "Wayland logging shim": "wayland-backend",
 }
-# These are ours, only build an app, are in maven.json, or are only in the server's image.
+# These are ours, only build an app, are in maven.json, or are only in the server's image, in
+# auloractl, or in front of the AppImage, where legal.py brings their texts.
 ELSEWHERE = {
     "Ember Loam", "libFuzzer", "alloca shim", "Visual Studio discovery", "rav1e SIMD",
     "av-scenechange SIMD", "Windows import libraries", "winapi GNU import libraries",
     "AndroidX RecyclerView", "Firebase Cloud Messaging", "Google Play services",
-    "PDFium", "Droid Sans Fallback", "Liberation Sans Regular",
+    "PDFium", "Droid Sans Fallback", "Liberation Sans Regular", "AppImage runtime", "musl",
 }
 
 # The same for the call engine's inventory, which crates/media keeps. libwebrtc is a prebuilt

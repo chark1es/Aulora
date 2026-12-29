@@ -22,6 +22,10 @@ that it is a copy, and it sends nothing until you run `auloractl go-live`.
 Get `install.sh` from [the newest release for servers][servers]. On Windows it is `install.ps1`. What GitHub
 calls the latest release is still one of 1.x, so don't take it from there.
 
+> **That page isn't there?** Then 2.0 has no finished version yet, only previews, and those can have faults. Take the
+> installer from [the page for previews][previews], and add `--set AULORA_UPDATE_CHANNEL=beta` to the command below. The
+> server then looks for its updates there too.
+
 ```sh
 sh install.sh
 ```
@@ -100,7 +104,9 @@ Now invite the others in the app.
   its account for a second copy. [How backups work](../rust/deploy/README.md#backups).
 - **Try a backup once:** `auloractl backup`, then `auloractl restore <name>`. It restores a copy, checks it and
   removes it. The server isn't touched.
-- **Updates from the app:** `auloractl service install`. Without it, run `auloractl update` now and then.
+- **Updates from the app:** `auloractl service install`. On Linux it also asks for `sudo loginctl enable-linger <your user>`.
+  Without that, updates from the app stop as soon as you sign out, also in the middle of one. Without the service, run
+  `auloractl update` now and then.
 - **Calls:** `auloractl install --calls`. They need two more ports open, 7881/tcp and 7882/udp. If people sit in strict
   networks, `--relay` adds a relay. [More about calls](../rust/deploy/README.md#tls-and-addresses).
 
@@ -114,6 +120,7 @@ Now invite the others in the app.
 | "can't send mail", exit code 3 | The server runs. Correct the mail settings in `aulora/.env`, and run `auloractl install` again |
 | "nobody gets to it yet" | The name doesn't lead to the machine, or no proxy stands in front. Do step 3, then `auloractl check` |
 | "there is no installation in …" | You are in another folder. Go to where `aulora` is |
+| "auloractl on this machine is still version …" | Updates don't replace `auloractl`. Take the new `install.sh` and run it as the message says |
 | "was interrupted. Run auloractl resume first" | The machine or the program stopped in the middle of something. That command finishes or undoes it |
 
 You can run `auloractl install` as often as you like. It keeps every setting and all data.
@@ -121,3 +128,4 @@ You can run `auloractl install` as often as you like. It keeps every setting and
 [All settings](../rust/deploy/SETTINGS.md) · [The whole guide for operators](../rust/deploy/README.md)
 
 [servers]: https://github.com/chark1es/Aulora/releases/tag/server-stable
+[previews]: https://github.com/chark1es/Aulora/releases/tag/server-beta

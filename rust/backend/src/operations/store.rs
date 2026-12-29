@@ -135,11 +135,27 @@ impl Store {
 
     /// Every key with its size.
     pub async fn list(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
-        let mut found = Vec::new();
+        Ok(self.look(prefix, false).await?.0)
+    }
+
+    /// The next step of every key under this prefix, each up to its slash.
+    pub async fn folders(&self, prefix: &str) -> anyhow::Result<Vec<String>> {
+        Ok(self.look(prefix, true).await?.1)
+    }
+
+    async fn look(
+        &self,
+        prefix: &str,
+        together: bool,
+    ) -> anyhow::Result<(Vec<(String, u64)>, Vec<String>)> {
+        let (mut found, mut folders) = (Vec::new(), Vec::new());
         let mut next: Option<String> = None;
         loop {
             let mut action = self.bucket.list_objects_v2(Some(&self.credentials));
             action.with_prefix(prefix.to_owned());
+            if together {
+                action.with_delimiter("/");
+            }
             if let Some(token) = &next {
                 action.with_continuation_token(token.clone());
             }
@@ -155,13 +171,14 @@ impl Store {
                     .into_iter()
                     .map(|object| (object.key, object.size.unwrap_or_default())),
             );
+            folders.extend(page.common_prefixes.into_iter().map(|one| one.prefix));
             match page.next_continuation_token {
                 // A store that repeats a cursor would be followed forever.
                 Some(token) if next.as_ref() == Some(&token) => {
                     bail!("object storage repeats its listing")
                 }
                 Some(token) => next = Some(token),
-                None => return Ok(found),
+                None => return Ok((found, folders)),
             }
         }
     }

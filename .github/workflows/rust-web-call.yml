@@ -1,4 +1,8 @@
 name: Rust web call engine
+# A release doesn't count a run of a part. release.py knows it by the beginning of this name.
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' && (inputs.only != '' || inputs.rounds != '3') &&
+  format('Only a part: {0} rounds of {1}', inputs.rounds, inputs.only || 'all') || '' }}
 
 # The trial of our own LiveKit client. It has a workflow of its own, so that it
 # doesn't wait for the other tests of the web client.

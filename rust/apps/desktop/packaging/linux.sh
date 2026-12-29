@@ -16,7 +16,9 @@ mkdir -p "$out"
 fail() { printf '::error::%s\n' "$*" >&2; exit 1; }
 
 # The program that turns the file system behind it into a folder. It needs no FUSE library
-# of the system, which new distributions no longer bring.
+# of the system, which new distributions no longer bring. runtime/runtime.json says what is
+# in it. Whoever takes another one has to look, and bring that up to date with its texts:
+# legal.py refuses a runtime that the list isn't about.
 RUNTIME=https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
 RUNTIME_SHA256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 
@@ -102,6 +104,8 @@ appimage() {
   chmod 644 "$root"/dev.spwnd.aulora.* "$root/.DirIcon"
   curl -sSfL --retry 5 --retry-all-errors -o "$work/runtime" "$RUNTIME"
   echo "$RUNTIME_SHA256  $work/runtime" | sha256sum -c - > /dev/null || fail 'the runtime of the AppImage is another one'
+  python3 -I "$here/legal.py" runtime "$root/usr/share/doc/aulora" "$work/runtime"
+  chmod -R u=rwX,go=rX "$root/usr/share/doc/aulora"
   mksquashfs "$root" "$work/files" -root-owned -noappend -no-progress -quiet -comp zstd -Xcompression-level 19
   cat "$work/runtime" "$work/files" > "$file"
   chmod 755 "$file"

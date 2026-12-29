@@ -5,7 +5,7 @@ use aulora_operator::{
     host::{Folder, Host, Machine, ask, ask_secret, is_yes},
     import::{self, Step},
     install::{self, Options, Unfinished},
-    key, old_env, push, push_relay, release, service, settings, transcriber,
+    key, old_env, program, push, push_relay, release, service, settings, transcriber,
     update::{self, Updater},
     vault,
     watch::Watcher,
@@ -438,7 +438,7 @@ fn run() -> anyhow::Result<()> {
             Ok(())
         }
         ["version"] => {
-            println!("{}", option_env!("AULORA_VERSION").unwrap_or("development"));
+            println!("{}", program::version().unwrap_or("development"));
             Ok(())
         }
         _ => bail!("{USAGE}"),
@@ -470,7 +470,11 @@ fn update_now(updater: &Updater, folder: &Folder, args: &Args) -> anyhow::Result
         println!("It is ready. Run auloractl update again, or install it from the app");
         return Ok(());
     }
-    updater.install()
+    updater.install()?;
+    if let Some(advice) = program::behind(folder) {
+        println!("\n{advice}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

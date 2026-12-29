@@ -49,6 +49,8 @@ The separate [CLA bot](cla-bot.md) records contributor acceptance and publishes 
 
 The shared JavaScript setup caches Bun downloads by OS, architecture, runtime
 version and lockfile; every job still runs `bun install --frozen-lockfile`.
+Jobs with a signing key pass `cache: "false"`, because whatever another run has put
+into a cache would be executed beside the key.
 
 ## Performance and regression guards
 
@@ -266,10 +268,9 @@ Certificates are imported into temporary runner keychains. Private files are
 written under `RUNNER_TEMP` with restricted permissions and removed in cleanup
 steps. Android's Firebase client JSON is temporarily written to its required
 native build path and removed afterward. Release uploads include only the
-explicit distributable files. The Android jobs cache downloaded Gradle
-dependencies, but exclude Gradle's build cache so task outputs cannot be
-restored from an earlier build. The iOS jobs cache CocoaPods downloads, keyed by
-`Podfile.lock`. Neither cache holds signing material.
+explicit distributable files. No job in the environments `release-signing` and
+`rust-release` restores a cache, and every action there is pinned by its commit.
+`rust/deploy/release/test_release.py` checks both for all workflows.
 [GitHub Apple signing instructions](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications).
 
 The APNs `.p8` and FCM service-account private key are not uploaded to app-build
@@ -289,8 +290,8 @@ Desktop continues to use signed, platform-specific packages and the existing
 `latest.json` updater feed. The desktop release workflow builds and checks the
 web frontend once on Linux, then passes that same artifact to all four native
 builds. The Tauri build hook is disabled only for those artifact-consuming jobs.
-Rust caches include the application crate and use a separate key for each target;
-signing and notarization still run on each release.
+Those builds have the updater key, so they start without any cache and compile
+everything again.
 
 Mobile has a separate **Mobile OTA update** workflow for JavaScript and assets.
 It runs the ordinary quality checks with native compilation disabled, then

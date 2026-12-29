@@ -116,7 +116,10 @@ class Collect(unittest.TestCase):
         for line in names:
             self.assertIn(f"aulora-sources-1.tar  {line.removeprefix('aulora-sources/')}", text)
 
-    def test_a_missing_source_stops_only_a_final_version(self):
+    def test_a_missing_source_stops_whatever_becomes_public(self):
+        root = pathlib.Path(__file__).resolve().parents[3]
+        workflow = (root / ".github/workflows/rust-release.yml").read_text()
+        self.assertIn("STRICT: ${{ needs.plan.outputs.publish == 'true' && '--strict' || '' }}", workflow)
         self.debian()
         lists = self.lists(tools=[row("Debian", "tiny1", "tiny", "1:1.0-1"), row("Debian", "gone", "gone", "2")])
         self.assertIn("gone 2\n  for gone in aulora-tools\n  MISSING", self.collect(lists))
@@ -135,6 +138,29 @@ class Collect(unittest.TestCase):
         with mock.patch.object(collect, "BUNDLED", {("numpy", "1"): (place, sha("sha256", b"gcc"))}):
             found = collect.python(row("Python", "numpy: libquadmath", "numpy", "1"))
         self.assertEqual(found, {"python/numpy-1/gcc.src.rpm": b"gcc"})
+
+    def test_the_program_of_the_appimage_comes_with_all_of_its_source(self):
+        root = pathlib.Path(__file__).resolve().parents[3]
+        listed = json.loads(collect.RUNTIME.read_text())
+        # Whoever takes another runtime has to look what is in it.
+        script = (collect.RUNTIME.parents[1] / "linux.sh").read_text()
+        self.assertIn(f"RUNTIME_SHA256={listed['runtime_sha256']}\n", script)
+        self.assertEqual({one["name"].split()[0] for one in listed["parts"]},
+                         {"AppImage", "libfuse", "squashfuse", "musl", "zstd", "zlib", "mimalloc"})
+        for one in listed["parts"]:
+            self.assertGreater(len((root / "rust" / one["text"]).read_text()), 400, one["name"])
+            self.assertRegex(one["sha256"], "^[0-9a-f]{64}$")
+        self.debian()
+        lists = self.lists(tools=[row("Debian", "tiny1", "tiny", "1:1.0-1")])
+        place = "https://example.com/fuse-1.tar.xz"
+        self.servers[place] = b"fuse"
+        about = {"kind": "AppImage", "source": "libfuse", "number": "1", "place": place,
+                 "sha256": sha("sha256", b"fuse")}
+        with contextlib.redirect_stdout(io.StringIO()):
+            collect.archive(lists, self.place / "out", True, [(about, {"libfuse": {"the AppImage"}})])
+        with tarfile.open(self.place / "out/aulora-sources-1.tar") as tar:
+            self.assertEqual(tar.extractfile("aulora-sources/appimage/libfuse-fuse-1.tar.xz").read(), b"fuse")
+        self.assertEqual(len(list(collect.runtime())), len(listed["parts"]))
 
     def test_an_archive_stays_below_what_github_takes(self):
         with mock.patch.object(collect, "LIMIT", 10_000):

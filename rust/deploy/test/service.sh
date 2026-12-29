@@ -29,6 +29,27 @@ ctl service install
 [ "$(units | wc -l)" = 1 ]
 hears
 
+step 'whoever has a service that ends with them reads what to do'
+# Another name, and not this user without lingering: once its note is gone, logind ends the systemd
+# that this script needs, and that refuses every restart then.
+[ -e "/var/lib/systemd/linger/$(id -un)" ]
+if ctl service install | has WARNING; then fail 'it warns although all is well'; fi
+mkdir "$work/other"
+printf '#!/bin/sh\necho mira\n' > "$work/other/id"
+chmod +x "$work/other/id"
+as_mira() { PATH=$work/other:$PATH ctl "$@"; }
+advises() { grep -q 'WARNING: .*sudo loginctl enable-linger mira' "$work/output" || { cat "$work/output"; fail "$1"; }; }
+as_mira service install > "$work/output"
+advises 'it says nothing'
+as_mira check > "$work/check" || true
+grep -q '^warning  updates from the app: .*enable-linger mira' "$work/check" || { cat "$work/check"; fail 'the check says nothing'; }
+hears
+# A systemd that is ending refuses. Then the advice is what helps.
+printf '#!/bin/sh\nexit 1\n' > "$work/other/systemctl"
+chmod +x "$work/other/systemctl"
+if as_mira service install > "$work/output" 2>&1; then fail 'nobody hears that systemd refused'; fi
+advises 'it hides the advice behind the error'
+
 step 'it comes back after a crash'
 first=$(pid)
 kill -9 "$first"
