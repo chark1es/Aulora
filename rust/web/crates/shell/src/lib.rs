@@ -84,6 +84,12 @@ mod view {
             None
         }
 
+        /// The heading of the view at this address while its part is on its way. The focus goes
+        /// there at once, so it should be the one that the view has then, if that is known.
+        fn title(&self, _route: &Route) -> &'static str {
+            self.label().unwrap_or("Aulora")
+        }
+
         /// Draws one view, with exactly one `<h1>`. The shell moves focus there
         /// and uses its text as the page's title.
         fn view(&self, shell: Shell, place: Place) -> AnyView;
