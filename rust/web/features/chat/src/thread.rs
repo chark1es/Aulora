@@ -160,7 +160,7 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
             }
         >
             <header>
-                <h2 id=title>"Thread"</h2>
+                <h2 id=title.clone()>"Thread"</h2>
                 <button
                     class="button"
                     type="button"
