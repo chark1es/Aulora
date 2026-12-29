@@ -132,8 +132,8 @@ struct Loss {
     drafts: bool,
     /// What features keep and no server has, for the same cases.
     places: unsaved::There,
-    /// The disk refused some of it, such as because it is full. Whoever wrote that, an app that is
-    /// about to end only knows once it has tried for the last time.
+    /// The disk refused some of it, such as because it is full. An app that is about to end tries
+    /// for the last time, and looks once more after that.
     refused: bool,
     /// Something of a feature is on its way to a server.
     busy: bool,
@@ -1323,10 +1323,9 @@ impl Desktop {
                 stake.loss.drafts = true;
                 stake.texts.insert(mark);
             }
-            if let Some(mark) = people.refused_mark(number) {
-                stake.loss.refused = true;
-                stake.texts.insert(mark);
-            }
+            let refused = people.refused_marks(number);
+            stake.loss.refused |= !refused.is_empty();
+            stake.texts.extend(refused);
             if !people.is_lasting(number) {
                 let (there, marks) = unsaved::now(number, cx);
                 for (lost, there) in stake.loss.places.iter_mut().zip(there) {
@@ -1679,12 +1678,7 @@ impl Desktop {
             session::settle();
             if !matches!(chosen, Ok(1)) {
                 desktop.restarting.set(false);
-                return cx.update(|cx| {
-                    if let Some(people) = desktop.people.get() {
-                        people.read(cx).goes_on();
-                    }
-                    desktop.go_on(cx);
-                });
+                return cx.update(|cx| desktop.go_on(cx));
             }
             let Some(closing) = closing else {
                 return cx.update(|cx| {

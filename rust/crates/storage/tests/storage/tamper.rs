@@ -136,7 +136,9 @@ fn a_damaged_draft_goes_only_if_somebody_gives_it_up() -> Result<()> {
     assert!(matches!(store.draft(stream, slot), Err(Error::Damaged(_))));
     let new = store.save_draft(stream, slot, 0, "new");
     assert!(matches!(new, Err(Error::Damaged(_))));
+    assert_eq!(store.refused().count(), 1);
     store.give_up_draft(stream, slot)?;
+    assert_eq!(store.refused().count(), 0, "nobody wants it any more");
     let empty = store.draft(stream, slot)?;
     assert_eq!(empty.text, "");
     let saved = store.save_draft(stream, slot, empty.revision, "new")?;

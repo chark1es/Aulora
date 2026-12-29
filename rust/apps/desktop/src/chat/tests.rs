@@ -1484,7 +1484,7 @@ fn words_that_go_with_the_app_are_asked_about_before_it_ends(cx: &mut TestAppCon
 }
 
 /// The disk is full. Boards, notes, Drive and the notes about people all write into this store, and
-/// only the last try says that it didn't work.
+/// it can be the last try that says so.
 #[gpui::test]
 fn words_that_the_disk_refuses_at_the_end_are_asked_about(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
@@ -1514,6 +1514,40 @@ fn words_that_the_disk_refuses_at_the_end_are_asked_about(cx: &mut TestAppContex
         cx.run_until_parked();
     }
     // One answer is enough, although it tries once more.
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+    assert!(!cx.has_pending_prompt());
+}
+
+/// Whoever wrote it has tried before, and can say so in words of its own. The system asks at any
+/// time, so this doesn't wait for the last try.
+#[gpui::test]
+fn what_the_disk_has_refused_is_asked_about_at_once_and_only_once(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    let number = cx.update(|cx| stage.people.read(cx).accounts().all()[0].number);
+    let write = |slot: &'static str, text: String, cx: &mut TestAppContext| {
+        let write = move |store: &mut aulora_storage::Store| {
+            let _ = store.save_draft("user:mira", slot, 0, &text);
+        };
+        cx.update(|cx| {
+            let access = aulora_feature::numbered(number, cx).unwrap();
+            access.store(write, cx).detach();
+        });
+    };
+    let refused = |stage: &Stage, cx: &mut TestAppContext| {
+        cx.update(|cx| stage.people.read(cx).refused_marks(number).len())
+    };
+    for slot in ["people.notes", "a.board"] {
+        write(slot, "a".repeat(aulora_storage::MAX_DRAFT + 1), cx);
+    }
+    stage.wait("both refusals", cx, |stage, cx| refused(stage, cx) == 2);
+    cx.update(|cx| stage.desktop.request_quit(cx));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    // The disk takes one of them while the question is open. That is less than what it is about.
+    write("a.board", "short".into(), cx);
+    stage.wait("the other one", cx, |stage, cx| refused(stage, cx) == 1);
+    cx.simulate_prompt_answer("Discard and quit");
     stage.wait("the end", cx, |_, _| crate::session::has_agreed());
     assert!(!cx.has_pending_prompt());
 }

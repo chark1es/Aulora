@@ -224,7 +224,9 @@ impl Store {
             text: String::new(),
         };
         let write = self.draft_write(stream, slot, &empty)?;
-        self.commit(vec![write])
+        self.commit(vec![write])?;
+        self.refused.remove(&(stream.to_owned(), slot.to_owned()));
+        Ok(())
     }
 
     /// The write that clears a submitted draft, if no other view changed it.
