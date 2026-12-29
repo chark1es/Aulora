@@ -32,14 +32,21 @@ pub struct Room {
     /// here, and its first message.
     pub thread: RwSignal<Option<Line>>,
     pub root: RwSignal<Option<Message>>,
+    /// An event has brought that message since the thread was asked for.
+    pub root_heard: StoredValue<bool>,
+    /// Grows when a snapshot has taken the place of missed events. Those of the
+    /// thread are missing then too.
+    pub renewed: RwSignal<u32>,
     /// A reply that a link leads to, for that view.
     pub target: StoredValue<Option<Message>>,
     /// Up to where this account has read. `None` until that is known: messages
     /// from this browser can be on screen before the server says it.
     read: RwSignal<Option<i64>>,
-    /// The stream has caught up once. What came before that was missed, and
-    /// didn't arrive while someone was reading.
+    /// The stream has caught up. What came before that was missed, and didn't
+    /// arrive while someone was reading.
     caught_up: StoredValue<bool>,
+    /// It did so at least once.
+    was_ready: StoredValue<bool>,
     typists: RwSignal<Typists>,
     /// Moves on when someone stops typing without saying so.
     clock: RwSignal<i64>,
@@ -78,9 +85,12 @@ impl Room {
             visible,
             thread: RwSignal::new(None),
             root: RwSignal::new(None),
+            root_heard: StoredValue::new(false),
+            renewed: RwSignal::new(0),
             target: StoredValue::new(None),
             read: RwSignal::new(None),
             caught_up: StoredValue::new(false),
+            was_ready: StoredValue::new(false),
             typists: RwSignal::new(Typists::default()),
             clock: RwSignal::new(0),
             behind: RwSignal::new(false),
@@ -135,22 +145,31 @@ impl Room {
         let live = self.shell.live();
         let subscription = live.subscribe_from(&stream, cursor, move |update| room.hear(update));
         self.subscription.set_value(Some(subscription));
+        let link = self.shell.link();
+        Effect::new(move |_| {
+            // What comes after a break was missed.
+            if link.get() != Link::Online {
+                room.caught_up.set_value(false);
+            }
+        });
     }
 
     /// Finds out where this account left off, if the stream doesn't say it. It
     /// only does with a snapshot, and not when it goes on from a stored event.
+    /// The counts also say how far it has read elsewhere since then.
     fn recall(&self) {
         let room = *self;
         let link = self.shell.link();
+        let counted = Memo::new(move |_| counts().of(&room.id()).map(|one| one.read));
         Effect::new(move |_| {
+            if let Some(read) = counted.get() {
+                room.left_off(read);
+                return;
+            }
             if room.read.with(Option::is_some) {
                 return;
             }
             let id = room.id();
-            if let Some(found) = counts().of(&id) {
-                room.left_off(found.read);
-                return;
-            }
             // Nobody counts what is unread in an archived channel.
             let archived = room.channel().is_some_and(|channel| channel.archived);
             if !archived || link.get() != Link::Online {
@@ -167,10 +186,16 @@ impl Room {
         });
     }
 
+    /// This account has read up to here, on any device. The line stays where it
+    /// is until someone comes back, as with what they read here.
     fn left_off(&self, read: i64) {
-        if self.read.with_untracked(Option::is_none) {
-            self.main.mark.set(Some(read));
-            self.read.set(Some(read));
+        match self.read.get_untracked() {
+            None => {
+                self.main.mark.set(Some(read));
+                self.read.set(Some(read));
+            }
+            Some(before) if before < read => self.read.set(Some(read)),
+            Some(_) => {}
         }
     }
 
@@ -211,12 +236,17 @@ impl Room {
                 if let Some(local) = self.shell.local() {
                     shelf::snapshot(&local, &stream, *head, &found);
                 }
-                let known = self.read.with_untracked(Option::is_some);
-                if !(known && self.main.loaded.get_untracked()) {
-                    self.main.mark.set(Some(found.read));
+                let known = self.read.get_untracked();
+                // What was read here can be on its way to the server.
+                let read = known.map_or(found.read, |known| known.max(found.read));
+                if known.is_none() || !self.main.loaded.get_untracked() {
+                    self.main.mark.set(Some(read));
                 }
-                self.read.set(Some(found.read));
+                self.read.set(Some(read));
                 self.main.show(found.window);
+                if self.was_ready.get_value() {
+                    self.renewed.update(|n| *n = n.wrapping_add(1));
+                }
             }
             StreamUpdate::Event {
                 seq, kind, data, ..
@@ -247,6 +277,7 @@ impl Room {
             StreamUpdate::Delayed => self.behind.set(true),
             StreamUpdate::Ready => {
                 self.caught_up.set_value(true);
+                self.was_ready.set_value(true);
                 self.behind.set(false);
             }
             StreamUpdate::Closed(_) => {
@@ -280,6 +311,7 @@ impl Room {
             thread.receive(message);
             if thread.thread().as_ref() == Some(&message.id) {
                 self.root.set(Some(message.clone()));
+                self.root_heard.set_value(true);
             }
         }
         self.typists.update(|t| t.wrote(&message.author));
@@ -331,30 +363,38 @@ impl Room {
 
     // Reading.
 
-    /// Moves the mark along with what stays on screen.
-    fn read_along(&self) {
+    /// Calls `read` with the place of the last message that has stayed in view
+    /// in this list. Nobody reads what another view covers, or what is in a page
+    /// in the background. When they come back, it counts from then on.
+    pub fn when_read(&self, line: Line, may: Memo<bool>, read: impl Fn(i64) + Copy + 'static) {
         let room = *self;
-        let seen = self.main.rows.seen();
+        let seen = line.rows.seen();
         let (visible, shown) = (self.visible, page_shown());
-        // Marking anything before this would lose the place for good.
-        let known = Memo::new(move |_| room.read.with(Option::is_some));
         Effect::new(move |_| {
-            room.main.loaded.track();
-            let looking = visible.get() && shown.get() && known.get();
+            line.loaded.track();
+            let looking = visible.get() && shown.get() && may.get();
             let Some(row) = seen.get().filter(|_| looking) else {
                 return;
             };
             set_timeout(
                 move || {
-                    let still =
-                        room.main.alive() && seen.get_untracked() == Some(row) && room.looking();
-                    if still && let Some(message) = room.main.message(row) {
-                        room.mark_read(message.seq);
+                    let still = line.alive() && seen.get_untracked() == Some(row) && room.looking();
+                    if still && let Some(message) = line.message(row) {
+                        read(message.seq);
                     }
                 },
                 READING,
             );
         });
+    }
+
+    /// Moves the mark along with what stays on screen.
+    fn read_along(&self) {
+        let room = *self;
+        let visible = self.visible;
+        // Marking anything before this would lose the place for good.
+        let known = Memo::new(move |_| room.read.with(Option::is_some));
+        self.when_read(self.main, known, move |seq| room.mark_read(seq));
         // Coming back, the line stands over what arrived meanwhile.
         Effect::new(move |before: Option<bool>| {
             let now = visible.get();
@@ -375,13 +415,6 @@ impl Room {
             // The next message that is read repeats it.
             let _ = live.run(&MarkRead { channel, seq }).await;
         });
-    }
-
-    /// The whole channel, for a menu.
-    pub fn mark_all_read(&self) {
-        if let Some(last) = self.main.last() {
-            self.mark_read(last.seq);
-        }
     }
 
     pub fn see_thread(&self, thread: Id, seq: i64) {

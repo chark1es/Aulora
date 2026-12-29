@@ -7,7 +7,7 @@ use aulora_api::{
 };
 use aulora_client_chat::{
     ById,
-    unread::{Total, total},
+    unread::{Total, is_late, total},
 };
 use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_shell::Shared;
@@ -88,6 +88,14 @@ pub(crate) fn begin() {
     set_interval(move || counts.ask_rest(), ASK_AGAIN);
 }
 
+/// An answer can come after an event that is newer.
+fn take(unread: &mut ById<Unread>, one: Unread) {
+    let known = unread.get(&one.channel);
+    if known.is_none_or(|known| !is_late(&one, known)) {
+        unread.insert(one.channel.clone(), one);
+    }
+}
+
 impl Counts {
     pub fn unread(&self) -> Signal<ById<Unread>> {
         self.unread.signal()
@@ -161,7 +169,7 @@ impl Counts {
                     for one in found {
                         // It can be gone since the question.
                         if visible.with_untracked(|c| c.contains_key(&one.channel)) {
-                            unread.insert(one.channel.clone(), one);
+                            take(unread, one);
                         }
                     }
                 });
@@ -188,9 +196,7 @@ impl Counts {
                 _ => return,
             };
             if let Some(one) = read::<Unread>(data) {
-                counts.unread.update(|unread| {
-                    unread.insert(one.channel.clone(), one);
-                });
+                counts.unread.update(|unread| take(unread, one));
             }
         });
         self.following.update_value(|following| {

@@ -193,14 +193,12 @@ impl ChannelMenu {
             Action::People => self.people.set(true),
             Action::Notices => self.notices.set(true),
             Action::Settings => self.settings.set(true),
-            Action::MarkRead => match self.room {
-                Some(room) => room.mark_all_read(),
-                // The server goes no further than the last message.
-                None => {
-                    let seq = i64::MAX;
-                    run(shell, MarkRead { channel, seq }, |()| {});
-                }
-            },
+            Action::MarkRead => {
+                // The server goes no further than the last message, which need not be
+                // loaded here. It tells every view how far that was.
+                let seq = i64::MAX;
+                run(shell, MarkRead { channel, seq }, |()| {});
+            }
             Action::CopyLink => {
                 if let Ok(origin) = window().location().origin() {
                     copy(shell, channel_link(&origin, &channel));
@@ -318,12 +316,16 @@ pub(crate) fn PinList(open: RwSignal<bool>, channel: Id, show: Callback<Id>) -> 
     let next = RwSignal::new(None::<Cursor>);
     let problem = RwSignal::new(None::<String>);
     let loaded = RwSignal::new(false);
+    let round = StoredValue::new(0_u32);
     let load = move |before: Option<Cursor>| {
         let more = before.is_some();
         let channel = id.get_value();
+        round.update_value(|r| *r += 1);
+        let own = round.get_value();
         spawn_local(async move {
             let page = shell.http().ask(&Pins { channel, before }).await;
-            if found.is_disposed() {
+            // Only the last question counts, or two clicks would add a page twice.
+            if round.try_get_value() != Some(own) {
                 return;
             }
             match page {
