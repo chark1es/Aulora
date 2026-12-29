@@ -273,6 +273,30 @@ both!(
     }
 );
 
+// The rest of the delivery failed for good, until somebody tries again. Nothing asks Drive about
+// the newer edit meanwhile: no pull could bring it.
+both!(a_paused_delivery_asks_drive_nothing, |shared| {
+    let world = delivered_under_a_newer_edit(shared).await;
+    for _ in 0..30 {
+        let failed = Effect::Fail(Failure::Server);
+        world.fake.fault(Kind::Rename, 0, failed);
+    }
+    world.run().await;
+    assert_eq!(world.texts(DELIVERED).await, [world.revision_of(A)]);
+    let asked = |world: &World| {
+        let kinds = [Kind::Metadata, Kind::Head, Kind::List, Kind::Download];
+        kinds.map(|kind| world.fake.calls(kind))
+    };
+    let before = asked(&world);
+    world.clock.advance(10 * MINUTE);
+    world.run().await;
+    assert_eq!(asked(&world), before, "ten quiet minutes");
+    world.fake.state().faults.clear();
+    world.engine.retry(&world.mira, &world.link).await.unwrap();
+    world.run().await;
+    converged(&world, LATER).await;
+});
+
 // The same between the pre-check and the commit: D16 recovers it.
 both!(an_edit_during_the_delivery_is_captured, |shared| {
     let world = diverged(shared).await;

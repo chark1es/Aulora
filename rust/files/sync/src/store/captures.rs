@@ -119,15 +119,26 @@ async fn all_wanted(db: &mut PgConnection, link: &str) -> Result<Vec<Wanted>, Er
 /// it is wanted all the same. And while the sides differ, a write is still to
 /// come: a person's decision goes over whatever Drive has. That may take them
 /// longer than Drive keeps a revision, so nothing waits for it.
+///
+/// The head is a pull's, and never pinned. While a resolution that Drive has waits for the rest of
+/// its delivery, no pull brings the head, however often it is asked for. The end of the delivery
+/// queues that pull, and another head makes this one wanted.
 async fn needed(
     db: &mut PgConnection,
     link: &str,
     rows: Vec<Wanted>,
 ) -> Result<Vec<Wanted>, Error> {
-    let open: Vec<Wanted> = rows.into_iter().filter(Wanted::open).collect();
-    let all = open.is_empty()
-        || store::has_written(db, link).await?
-        || store::divergence(db, link).await?.is_some();
+    let mut open: Vec<Wanted> = rows.into_iter().filter(Wanted::open).collect();
+    if open.is_empty() {
+        return Ok(open);
+    }
+    let divergence = store::divergence(db, link).await?;
+    if divergence.as_ref().is_some_and(|d| d.delivered.is_some())
+        && let Some(head) = store::newest_head(db, link, i64::MAX).await?
+    {
+        open.retain(|w| w.id() != head.revision);
+    }
+    let all = store::has_written(db, link).await? || divergence.is_some();
     if all {
         return Ok(open);
     }
