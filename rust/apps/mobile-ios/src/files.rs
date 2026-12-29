@@ -10,7 +10,6 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread;
 
 use aulora_account::Bytes;
 use aulora_screens::{
@@ -223,8 +222,8 @@ impl Files {
         self.helper.carry_out(chore);
     }
 
-    /// Does something in another thread, and wakes the main thread with what it found. Hundreds of
-    /// files that somebody has picked don't get hundreds of threads, so say which one it is for.
+    /// Does something in another thread, and wakes the main thread with what it found. Say which
+    /// file it is for, if it is for one that somebody has picked.
     fn apart(
         &self,
         file: Option<u64>,
@@ -232,22 +231,11 @@ impl Files {
         find: impl FnOnce() -> Found + Send + 'static,
     ) {
         let (sender, wake) = (self.sender.clone(), self.wake);
-        let work = move || {
+        self.helper.apart(file, find, move |found| {
             // The app never lets go of the other end.
-            let _ = sender.send(find());
+            let _ = sender.send(found.unwrap_or(otherwise));
             turn::wake(wake);
-        };
-        let started = match file {
-            Some(file) => self.helper.apart(file, work),
-            None => {
-                let thread = thread::Builder::new().name("pictures".into());
-                thread.spawn(work).map(drop)
-            }
-        };
-        if started.is_err() {
-            let _ = self.sender.send(otherwise);
-            turn::wake(self.wake);
-        }
+        });
     }
 
     // Files on their way into a message.
