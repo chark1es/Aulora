@@ -12,7 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use aulora_screens::calling::{self, Act, Call, Sound};
+use aulora_screens::{
+    alerts::Allowed,
+    calling::{self, Act, Call, Sound},
+};
 use jni::{
     Env,
     errors::Result,
@@ -24,7 +27,7 @@ use crate::{
     android::*,
     app::{self, App},
     model::voice::{Choice, Output, next, output_name, sound},
-    screen,
+    notices, screen,
     voice::{self, notification, output, tidy},
 };
 
@@ -632,7 +635,7 @@ pub fn ask_for_photo(env: &mut Env, activity: &Activity) -> Result<bool> {
 }
 
 /// Asks for the notification, which has the shortest way to leave. The call never waits for the
-/// answer.
+/// answer. Whoever was asked before, here or in the settings, isn't asked again.
 fn ask_for_notifications(env: &mut Env, app: &Rc<App>) -> Result<()> {
     let Some(host) = app.front() else {
         return Ok(());
@@ -640,7 +643,13 @@ fn ask_for_notifications(env: &mut Env, app: &Rc<App>) -> Result<()> {
     if ASKS.get() || !is_held() {
         return Ok(());
     }
-    voice::ask_for_notifications(env, &host.activity, ASKS_NOTIFICATIONS)
+    let files = app.notice_files();
+    if notices::allowed(env, host.activity.as_ref(), files)? != Allowed::NotAsked {
+        return Ok(());
+    }
+    voice::request(env, &host.activity, notices::PERMISSION, ASKS_NOTIFICATIONS)?;
+    files.asked();
+    Ok(())
 }
 
 /// What someone answered. There are no `results` if something interrupted the question, and it
