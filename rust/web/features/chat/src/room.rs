@@ -12,7 +12,7 @@ use aulora_api::{
 };
 use aulora_client_chat::{Rights, Typists};
 use aulora_web_client::{Link, StreamUpdate, Subscription};
-use aulora_web_shell::{Route, Shell};
+use aulora_web_shell::{Route, Shell, again};
 use aulora_web_workspace::{chat_stream, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use std::{cell::Cell, collections::BTreeSet, time::Duration};
@@ -115,7 +115,7 @@ impl Room {
             subscription: StoredValue::new_local(None),
             parcels: Parcels::new(),
         };
-        room.subscribe();
+        room.start();
         room.watch();
         room.recall();
         room.read_along();
@@ -146,7 +146,7 @@ impl Room {
         }))
     }
 
-    fn subscribe(&self) {
+    fn start(&self) {
         let stream = self.id.with_value(chat_stream);
         let local = self.shell.local();
         let kept = local.and_then(|local| {
@@ -159,7 +159,13 @@ impl Room {
             self.fill_quotes(missing);
             cursor
         });
+        self.follow(cursor);
+    }
+
+    /// Follows the channel from this event on, or from a snapshot.
+    fn follow(&self, cursor: Option<i64>) {
         let room = *self;
+        let stream = self.id.with_value(chat_stream);
         let live = self.shell.live();
         let subscription = live.subscribe_from(&stream, cursor, move |update| room.hear(update));
         self.subscription.set_value(Some(subscription));
@@ -181,25 +187,21 @@ impl Room {
             };
             room.channel().is_some_and(may)
         });
-        // The server ends the stream of whoever loses the channel, and says nothing in it
-        // when they get it back.
-        Effect::new(move |before: Option<bool>| {
-            let now = readable.get();
-            if now && before == Some(false) && room.closed.get_untracked() {
-                room.open_again();
-            }
-            now
-        });
+        again(
+            move || room.closed.get(),
+            move || readable.get(),
+            move || room.open_again(),
+        );
     }
 
+    /// Asks for the channel again. It stays closed until the server says otherwise.
     fn open_again(&self) {
         self.subscription.set_value(None);
         self.caught_up.set_value(false);
         self.was_ready.set_value(false);
         self.wanted.set_value(None);
-        self.main.loaded.set(false);
-        self.closed.set(false);
-        self.subscribe();
+        // Only a snapshot says it. The search can have stored something of the channel already.
+        self.follow(None);
     }
 
     /// Finds out where this account left off, if the stream doesn't say it. It
@@ -287,6 +289,10 @@ impl Room {
                 let Some(found) = read::<ChannelSnapshot>(data) else {
                     return;
                 };
+                if self.closed.get_untracked() {
+                    self.main.loaded.set(false);
+                    self.closed.set(false);
+                }
                 if let Some(local) = self.shell.local() {
                     shelf::snapshot(&local, &stream, *head, &found);
                 }
