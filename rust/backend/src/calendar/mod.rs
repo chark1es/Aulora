@@ -7,6 +7,7 @@ mod pick;
 mod push;
 mod repeat;
 mod respond;
+mod seen;
 mod series;
 mod sync;
 mod view;
@@ -250,6 +251,11 @@ pub fn module() -> Module {
             1203,
             "calendar refused",
             include_str!("../../migrations/1203_calendar_refused.sql"),
+        )
+        .migration(
+            1204,
+            "calendar steps",
+            include_str!("../../migrations/1204_calendar_steps.sql"),
         )
         .sealed("calendars", "details", CALENDAR, "id")
         // `sync::record` in SQL.

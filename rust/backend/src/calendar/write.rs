@@ -333,6 +333,16 @@ impl Target<'_> {
     /// Creates it, or finds that it is there already. `None` if it was deleted
     /// since, which nothing brings back.
     pub async fn insert(&self, state: &State, value: &Value) -> Result<Option<Value>, Trouble> {
+        Ok(self.create(state, value).await?.map(|(there, _)| there))
+    }
+
+    /// The same, and whether it was this request that made it. Otherwise somebody can have changed
+    /// it since.
+    pub async fn create(
+        &self,
+        state: &State,
+        value: &Value,
+    ) -> Result<Option<(Value, bool)>, Trouble> {
         let mut value = value.clone();
         value["id"] = self.event.into();
         let mut url = self.url(false);
@@ -348,11 +358,12 @@ impl Target<'_> {
             Request::post(&url, "application/json", value.clone())
         });
         match sent.await {
-            Ok(answer) => answer.json().map(Some),
+            Ok(answer) => answer.json().map(|there| Some((there, true))),
             // An earlier try got through.
             Err(Trouble::Refused(409)) => {
                 let there = self.get(state).await?;
-                Ok(there.filter(|event| event["status"] != "cancelled"))
+                let there = there.filter(|event| event["status"] != "cancelled");
+                Ok(there.map(|there| (there, false)))
             }
             Err(trouble) => Err(trouble),
         }
@@ -425,7 +436,53 @@ type Row = (
     String,
     String,
     String,
+    Option<String>,
+    bool,
 );
+
+/// How far a change is that takes several requests. It is stored before the next request, so that
+/// a retry knows what the one before can have done.
+pub(super) struct Steps<'a> {
+    run: &'a Run,
+    write: &'a Id,
+    /// The version of the new series as we made it. Nothing if nobody can say.
+    made: Option<String>,
+    /// The old series can have been cut.
+    cutting: bool,
+}
+
+impl Steps<'_> {
+    /// Names the change at Google.
+    pub fn id(&self) -> &str {
+        self.write.as_str()
+    }
+
+    pub fn made(&self) -> Option<&str> {
+        self.made.as_deref()
+    }
+
+    pub fn is_cutting(&self) -> bool {
+        self.cutting
+    }
+
+    /// The next request cuts the old series.
+    pub async fn cut(&mut self, made: Option<String>) -> Result<()> {
+        let mut ctx = self.run.begin().await?;
+        sqlx::query("UPDATE calendar_writes SET cutting = true, made_version = $2 WHERE id = $1")
+            .bind(self.write.as_str())
+            .bind(&made)
+            .execute(ctx.db())
+            .await?;
+        ctx.commit().await?;
+        (self.cutting, self.made) = (true, made);
+        Ok(())
+    }
+
+    /// Nothing is left of it, so this try can say how it ended.
+    pub fn forget(&mut self) {
+        (self.cutting, self.made) = (false, None);
+    }
+}
 
 /// How a change ended.
 pub(super) enum Done {
@@ -448,6 +505,8 @@ pub(super) fn failed(message: &str) -> Result<Done, Trouble> {
 pub(super) const CHANGED: &str =
     "The event has changed in Google Calendar meanwhile. Look at it again.";
 pub(super) const GONE: &str = "The event doesn't exist any more.";
+pub(super) const UNSURE: &str = "Nobody can say whether all of this change arrived, because somebody \
+     else changed the event too. Aulora has stopped there. Look at it in Google Calendar.";
 
 /// What a stored change wants, as its kind says.
 enum Content {
@@ -479,9 +538,12 @@ async fn change(
     version: Option<&str>,
     content: Option<Content>,
     zone: &str,
+    steps: &mut Steps<'_>,
 ) -> Result<Done, Trouble> {
     match content {
-        Some(Content::Series(plan)) => series::deliver(state, target, version, zone, &plan).await,
+        Some(Content::Series(plan)) => {
+            series::deliver(state, target, version, zone, &plan, steps).await
+        }
         Some(Content::Respond(reply)) => respond::deliver(state, target, zone, &reply).await,
         Some(Content::Create(draft)) => match target.insert(state, &body(&draft, false)?).await? {
             Some(event) => Ok(Done::with(event)),
@@ -529,17 +591,23 @@ impl Job for Deliver {
         let state = &run.state;
         let row = sqlx::query_as::<_, Row>(
             "SELECT w.user_id, w.calendar_id, w.event_id, w.kind, w.version, w.draft, w.notify,
-                c.external_id, c.connection_id, c.time_zone
+                c.external_id, c.connection_id, c.time_zone, w.made_version, w.cutting
              FROM calendar_writes w JOIN calendars c ON c.id = w.calendar_id
              WHERE w.id = $1 AND w.state = 'sending'",
         )
         .bind(self.id.as_str())
         .fetch_optional(state.pool())
         .await?;
-        let Some((user, calendar, event, kind, version, draft, notify, external, connection, zone)) =
-            row
-        else {
+        let Some(row) = row else {
             return Ok(());
+        };
+        let (user, calendar, event, kind, version, draft, notify, ..) = row;
+        let (.., external, connection, zone, made, cutting) = row;
+        let mut steps = Steps {
+            run,
+            write: &self.id,
+            made,
+            cutting,
         };
         let connection = stored_id(connection)?;
         let content = content(state, &self.id, &kind, draft.as_deref())?;
@@ -549,7 +617,8 @@ impl Job for Deliver {
             event: &event,
             notify,
         };
-        let changed = change(state, &target, version.as_deref(), content, &zone);
+        let version = version.as_deref();
+        let changed = change(state, &target, version, content, &zone, &mut steps);
         let last = run.attempt >= Self::ATTEMPTS;
         let done = match changed.await {
             Ok(done) => done,
@@ -564,6 +633,8 @@ impl Job for Deliver {
                 | Trouble::Resting(_)
                 | Trouble::Internal(_)),
             ) if !last => return Err(trouble.into()),
+            // Both series can be there.
+            Err(_) if steps.is_cutting() => Done::Failed(UNSURE.into()),
             Err(trouble) => Done::Failed(Error::from(trouble).into_failure().message),
         };
         let mut ctx = run.begin().await?;

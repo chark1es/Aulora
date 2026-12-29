@@ -344,6 +344,211 @@ async fn a_series_that_somebody_else_changed_stays_whole() {
     world.server.close().await;
 }
 
+/// One time of the stand-up as somebody else changes it in Google Calendar.
+fn theirs(day: &str, title: &str) -> (String, Value) {
+    let mut one = hour(title, &format!("2027-01-{day}T09:00:00Z"));
+    one["recurringEventId"] = "stand".into();
+    one["originalStartTime"] = json!({"dateTime": format!("2027-01-{day}T09:00:00Z"),
+        "timeZone": "Europe/Berlin"});
+    (format!("stand_202701{day}T090000Z"), one)
+}
+
+/// The next tries, up to the last one.
+async fn tried(world: &World, person: &Person, made: &Write) -> Written {
+    for _ in 0..4 {
+        world.advance(5 * MINUTE);
+        world.drain().await;
+    }
+    written(world, person, &made.id).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_time_that_somebody_else_changed_meanwhile_stays_theirs() {
+    let Some((world, mira)) = standup(Access::Write).await else {
+        return;
+    };
+    let all = events(&world, &mira).await;
+    let all = of(&all, "Stand-up");
+    // They change it alone, so the series is still the same.
+    let mine = change(all[3], Reach::One, draft("Mine", "2027-01-22T15:00:00Z"));
+    let away = gone(all[4], Reach::One);
+    let mine: Write = world.command(&mira, &mine).await.read();
+    let away: Write = world.command(&mira, &away).await.read();
+    let marks = ["22", "23"].map(|day| {
+        let (id, one) = theirs(day, "Theirs");
+        put(&world, MAIN, &id, one);
+        id
+    });
+    for made in [&mine, &away] {
+        let failed = tried(&world, &mira, made).await;
+        assert!(matches!(failed, Written::Failed { .. }), "{failed:?}");
+    }
+    for id in &marks {
+        assert_eq!(there(&world, id)["summary"], "Theirs");
+    }
+    assert_eq!(world.net.count("DELETE "), 0);
+
+    // Ours arrived first, and nobody heard of it. Theirs came after it and stays.
+    let mine = change(all[5], Reach::One, draft("Mine", "2027-01-24T15:00:00Z"));
+    world.net.fail("PATCH ", Fault::AnswerLost);
+    let mine: Write = world.command(&mira, &mine).await.read();
+    world.drain().await;
+    let id = "stand_20270124T090000Z";
+    let mut after = there(&world, id);
+    assert_eq!(after["summary"], "Mine");
+    after["summary"] = "After".into();
+    put(&world, MAIN, id, after);
+    assert_eq!(tried(&world, &mira, &mine).await, Written::Done);
+    assert_eq!(there(&world, id)["summary"], "After");
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_series_that_somebody_else_moved_in_the_same_way_keeps_all_its_times() {
+    let Some((world, mira)) = world(Access::Write).await else {
+        return;
+    };
+    let mut weekly = hour("Weekly", "2027-01-18T09:00:00Z");
+    weekly["recurrence"] = json!(["RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=3"]);
+    let wednesday = "week_20270120T100000Z";
+    // Before ours arrives, and after it did without an answer.
+    for lost in [false, true] {
+        put(&world, MAIN, "week", weekly.clone());
+        refresh(&world, &mira).await;
+        let all = events(&world, &mira).await;
+        let monday = of(&all, "Weekly")[0];
+        let wish = change(monday, Reach::All, draft("Round", "2027-01-18T10:00:00Z"));
+        let made: Write = world.command(&mira, &wish).await.read();
+        if lost {
+            world.net.fail("PATCH ", Fault::AnswerLost);
+            world.drain().await;
+            assert_eq!(there(&world, "week")["summary"], "Round");
+        }
+        // They want the same, and Wednesdays too. One of those is longer.
+        let mut other = there(&world, "week");
+        for (name, text) in [
+            ("summary", "Round"),
+            ("description", "Bring notes"),
+            ("location", "Room 1"),
+        ] {
+            other[name] = text.into();
+        }
+        for (end, time) in [("start", "10"), ("end", "11")] {
+            let time = format!("2027-01-18T{time}:00:00Z");
+            other[end] = json!({"dateTime": time, "timeZone": "Europe/Berlin"});
+        }
+        other["recurrence"] = json!(["RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=6"]);
+        put(&world, MAIN, "week", other);
+        let mut longer = hour("Round", "2027-01-20T10:00:00Z");
+        longer["end"]["dateTime"] = "2027-01-20T13:00:00Z".into();
+        longer["recurringEventId"] = "week".into();
+        longer["originalStartTime"] = longer["start"].clone();
+        put(&world, MAIN, wednesday, longer);
+
+        let failed = tried(&world, &mira, &made).await;
+        assert!(matches!(failed, Written::Failed { .. }), "{failed:?}");
+        let end = there(&world, wednesday)["end"]["dateTime"].clone();
+        assert_eq!(end, "2027-01-20T13:00:00Z");
+        let rule = there(&world, "week")["recurrence"][0].clone();
+        assert_eq!(rule, "RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=6");
+        assert_eq!(world.net.count("DELETE "), 0);
+        world.net.google.lock().unwrap().remove(MAIN, wednesday);
+    }
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_second_half_of_a_series_stays_if_nobody_knows_about_the_first() {
+    let Some((world, mira)) = standup(Access::Write).await else {
+        return;
+    };
+    let all = events(&world, &mira).await;
+    let from = of(&all, "Stand-up")[3].clone();
+    let titles = || world.net.google.lock().unwrap().titles(MAIN);
+    let has = |title: &str| titles().iter().any(|own| own == title);
+    // It is cut, nobody hears of it, and then somebody deletes what was before.
+    let wish = change(&from, Reach::Later, draft("New", "2027-01-22T09:30:00Z"));
+    world.net.fail("PATCH ", Fault::AnswerLost);
+    let made: Write = world.command(&mira, &wish).await.read();
+    world.drain().await;
+    assert!(has("New"));
+    let old = there(&world, "stand");
+    world.net.google.lock().unwrap().remove(MAIN, "stand");
+    let failed = tried(&world, &mira, &made).await;
+    assert!(matches!(failed, Written::Failed { .. }), "{failed:?}");
+    assert!(has("New"));
+
+    // It isn't cut, and both are changed by others before the next try.
+    let mut whole = old;
+    whole["recurrence"] = json!(["RRULE:FREQ=DAILY;COUNT=10", "EXDATE:20270125T090000Z"]);
+    put(&world, MAIN, "stand", whole.clone());
+    refresh(&world, &mira).await;
+    let all = events(&world, &mira).await;
+    let day = at("2027-01-22T09:00:00Z");
+    let from = of(&all, "Stand-up")
+        .into_iter()
+        .find(|event| starts(event) == day);
+    let wish = change(
+        from.unwrap(),
+        Reach::Later,
+        draft("Next", "2027-01-22T09:30:00Z"),
+    );
+    world.net.fail("PATCH ", Fault::Lost);
+    let made: Write = world.command(&mira, &wish).await.read();
+    world.drain().await;
+    let id = {
+        let google = world.net.google.lock().unwrap();
+        google.find(MAIN, "Next").unwrap()
+    };
+    let mut kept = there(&world, &id);
+    kept["summary"] = "Kept".into();
+    put(&world, MAIN, &id, kept);
+    whole["summary"] = "Theirs".into();
+    put(&world, MAIN, "stand", whole);
+    let failed = tried(&world, &mira, &made).await;
+    assert!(matches!(failed, Written::Failed { .. }), "{failed:?}");
+    assert!(has("Kept") && has("Theirs"));
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_takes_no_time_with_it_that_somebody_else_changed_meanwhile() {
+    let Some((world, mira)) = standup(Access::Write).await else {
+        return;
+    };
+    let all = events(&world, &mira).await;
+    let from = of(&all, "Stand-up")[3].clone();
+    let made: Write = world
+        .command(&mira, &gone(&from, Reach::Later))
+        .await
+        .read();
+    let (id, one) = theirs("24", "Theirs");
+    put(&world, MAIN, &id, one);
+    let failed = tried(&world, &mira, &made).await;
+    assert!(matches!(failed, Written::Failed { .. }), "{failed:?}");
+    assert_eq!(there(&world, &id)["summary"], "Theirs");
+    let rule = there(&world, "stand")["recurrence"][0].clone();
+    assert_eq!(rule, "RRULE:FREQ=DAILY;COUNT=10");
+    assert_eq!(world.net.count("DELETE "), 0);
+
+    // It is changed right between the cut and what has to go with it.
+    refresh(&world, &mira).await;
+    let all = events(&world, &mira).await;
+    let from = of(&all, "Stand-up")[3].clone();
+    let made: Write = world
+        .command(&mira, &gone(&from, Reach::Later))
+        .await
+        .read();
+    world.net.fail("PATCH ", Fault::AnswerLost);
+    world.drain().await;
+    let (id, one) = theirs("24", "Later still");
+    put(&world, MAIN, &id, one);
+    let failed = tried(&world, &mira, &made).await;
+    assert!(matches!(failed, Written::Failed { .. }), "{failed:?}");
+    assert_eq!(there(&world, &id)["summary"], "Later still");
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_whole_series_moves_with_its_exceptions() {
     let Some((world, mira)) = standup(Access::Write).await else {

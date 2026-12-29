@@ -196,6 +196,12 @@ impl Google {
             .map(|event| event.value["summary"].as_str().unwrap().to_owned())
             .collect()
     }
+    /// The ID of the event with this title.
+    pub fn find(&self, calendar: &str, title: &str) -> Option<String> {
+        let mut events = self.calendars[calendar].events.iter();
+        let found = events.find(|(_, event)| event.value["summary"] == title);
+        found.map(|(id, _)| id.clone())
+    }
     /// Every sync token so far stops working.
     pub fn forget_tokens(&mut self) {
         self.seq += 1;
