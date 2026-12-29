@@ -9,9 +9,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use aulora_account::{Chance, Now};
+use aulora_account::{Chance, Here, Now};
 use aulora_client_notices::{Cue, Notice};
-use aulora_screens::{alerts::KeptFile, apart::Ledgers};
+use aulora_screens::{
+    alerts::{KeptFile, Version},
+    apart::Ledgers,
+};
 use objc2::{rc::Retained, runtime::AnyObject};
 use objc2_foundation::{
     NSDate, NSDateFormatter, NSDateFormatterStyle, NSDictionary, NSFileManager, NSLocale, NSString,
@@ -27,6 +30,14 @@ pub const ID: &str = "notice";
 pub const PLACE: &str = "place";
 /// It came with a push, so the app that is in front has its own word for it.
 pub const PUSHED: &str = "pushed";
+
+/// The moment of a reminder and its mark, by which the app knows again what iOS has.
+pub const REMINDER: &str = "reminder";
+
+/// Where it stands who is signed in, for the other process. Nothing without the group.
+pub fn here() -> Option<Here> {
+    Some(Here::new(folder()?.join("signed-in")))
+}
 
 /// Where both can write. Nothing without the group.
 pub fn folder() -> Option<PathBuf> {
@@ -153,8 +164,19 @@ pub fn push_kind(from: &NSDictionary) -> Option<String> {
     text(&own, "kind")
 }
 
-/// Makes `content` say what the notice says.
-pub fn fill(content: &UNMutableNotificationContent, notice: &Notice, pushed: bool) {
+/// Which reminder came along with it, if it is one.
+pub fn reminder(from: &NSDictionary) -> Option<Version> {
+    let own = text(from, REMINDER)?;
+    let (at, mark) = own.split_once(' ')?;
+    Some(Version {
+        id: text(from, ID)?,
+        at: at.parse().ok()?,
+        mark: mark.parse().ok()?,
+    })
+}
+
+/// Makes `content` say what the notice says. `more` comes along with it.
+pub fn fill(content: &UNMutableNotificationContent, notice: &Notice, more: Option<(&str, &str)>) {
     let mut body = notice.body.clone();
     if let Some(at) = notice.when {
         let at = NSDate::dateWithTimeIntervalSince1970(at as f64 / 1000.);
@@ -180,9 +202,7 @@ pub fn fill(content: &UNMutableNotificationContent, notice: &Notice, pushed: boo
     content.setSound(sound.as_deref());
     let place = serde_json::to_string(&notice.place).unwrap_or_default();
     let mut along = vec![(ID, notice.id.as_str()), (PLACE, &place)];
-    if pushed {
-        along.push((PUSHED, "yes"));
-    }
+    along.extend(more);
     let (names, values): (Vec<_>, Vec<_>) = along
         .into_iter()
         .map(|(name, value)| (NSString::from_str(name), NSString::from_str(value)))

@@ -43,10 +43,11 @@ pub fn left(mark: &Path) -> Left {
 }
 
 impl<I: Item> Vault<I> {
-    /// `mark` is a file in a folder of the app that iOS deletes with it.
-    pub fn new(item: I, mark: PathBuf) -> Self {
+    /// `mark` is a file in a folder of the app that iOS deletes with it. `left` is what [`left`]
+    /// says about it.
+    pub fn new(item: I, mark: PathBuf, left: Left) -> Self {
         Self {
-            left: left(&mark),
+            left,
             item,
             mark,
             holds: Vec::new(),
@@ -176,7 +177,9 @@ mod tests {
         }
 
         fn vault<'a>(&self, keychain: &'a Fake) -> Vault<&'a Fake> {
-            Vault::new(keychain, self.0.join("app").join("signed-in"))
+            let mark = self.0.join("app").join("signed-in");
+            let left = left(&mark);
+            Vault::new(keychain, mark, left)
         }
 
         /// What iOS does when someone deletes the app.

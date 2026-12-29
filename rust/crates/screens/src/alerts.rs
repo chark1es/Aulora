@@ -8,7 +8,10 @@ mod ahead;
 mod kept;
 mod listed;
 
-use std::{collections::BTreeMap, mem};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+};
 
 use aulora_account::{Account, Accounts, Do, Now, Told};
 use aulora_api::{
@@ -28,7 +31,7 @@ use self::kept::Memory;
 pub(crate) use self::kept::chosen;
 pub use self::{
     kept::KeptFile,
-    listed::{ReminderFile, Reminders, mark},
+    listed::{ReminderFile, Reminders, Version, mark},
 };
 pub use crate::reach::Allowed;
 use crate::{
@@ -56,8 +59,11 @@ pub enum Alert {
     /// before. Once it is due, leave it alone, also if the system is late, but don't show it
     /// after [`Notice::until`]. A touch on it leads to [`Client::tapped`] as well. If the app itself
     /// is what shows it then, it asks the [`ReminderFile`] first whether it still may.
+    ///
+    /// Tell [`Client::reminded`] once the system has it for good, or has refused it.
     Later(i64, Box<Notice>),
-    /// Forget what [`Alert::Later`] gave with this [`Notice::id`], and hide it if it is there.
+    /// Forget what [`Alert::Later`] gave with this [`Notice::id`], and hide it if it is there. Tell
+    /// [`Client::taken_back`] once that is done.
     TakeBack(String),
     /// An account is gone from this phone. Hide every notice whose ID begins with this, also
     /// those from an earlier run or from the process for pushes, and delete the files of accounts
@@ -65,9 +71,11 @@ pub enum Alert {
     HideAll(String),
     /// The app has started or comes to the front, and the accounts are here. Hide every notice that
     /// [`is_left_over`] with what this has, which is how the IDs of all others begin. The app can
-    /// have ended before an account that is gone was hidden, or a push was still on its way. Also
-    /// forget every reminder that the system still has and that [`Client::may_remind`] doesn't know.
+    /// have ended before an account that is gone was hidden, or a push was still on its way.
     HideOthers(Vec<String>),
+    /// Only on an iPhone, which shows reminders without asking anybody: tell
+    /// [`Client::system_has`] which of them it has.
+    Look,
     /// Write this into the [`ReminderFile`] at once, and tell [`Client::listed`] whether that worked.
     /// The reminders wait for that, so ask for [`Client::alerts`] again afterwards.
     List(String),
@@ -180,6 +188,9 @@ pub(crate) struct Alerts {
     unlisted: Option<u64>,
     /// What the system gets once the file has it.
     held: Vec<Alert>,
+    /// The reminders that it is to get and hasn't confirmed.
+    flying: BTreeSet<String>,
+    is_iphone: bool,
     /// Notices of those who left may still be there.
     sweeps: bool,
     /// Something happened that they may depend on.
@@ -196,7 +207,7 @@ pub(crate) struct Alerts {
     /// The pushes that not every account has answered yet.
     asked: Vec<Asked>,
     /// Whoever answers a call gets into it as soon as this phone knows that it rings: the account,
-    /// the call, and until when that is worth it. Only another answer changes it.
+    /// the call, and until when that is worth it. Only what they do about calls changes it.
     joins: Option<(u64, Id, u64)>,
     /// The app is connected only to say that someone declined calls: the operations, and until
     /// when it tries each.
@@ -233,6 +244,8 @@ impl Client {
             listing: None,
             unlisted: None,
             held: vec![],
+            flying: BTreeSet::new(),
+            is_iphone: self.is_iphone,
             sweeps: true,
             looks: true,
             kept,
@@ -256,8 +269,7 @@ impl Client {
     /// after [`Client::use_notices`].
     pub fn use_reminders(&mut self, kept: Reminders) {
         if let Some(alerts) = &mut self.alerts {
-            alerts.listed = Some(kept.clone());
-            alerts.reminders = kept;
+            alerts.take_up(kept);
         }
     }
 
@@ -391,12 +403,6 @@ impl Client {
         if let Some(alerts) = &mut self.alerts {
             alerts.sweeps = true;
         }
-    }
-
-    /// Whether the system may still have a reminder with this ID.
-    pub fn may_remind(&self, id: &str) -> bool {
-        let alerts = self.alerts.as_ref();
-        alerts.is_some_and(|own| own.reminders.has(id))
     }
 
     /// Someone touched one of our notices. `place` is what came with it.
@@ -804,13 +810,19 @@ impl Client {
         for touch in touched {
             out.extend(self.touch(touch, now));
         }
+        if let Some(alerts) = &mut self.alerts
+            && mem::take(&mut alerts.sweeps)
+        {
+            alerts.try_again();
+            let begins = Notices::begins(&self.accounts);
+            alerts.out.push(Alert::HideOthers(begins));
+            if alerts.is_iphone {
+                alerts.out.push(Alert::Look);
+            }
+        }
         self.remind_ahead(now);
         if let Some(alerts) = &mut self.alerts {
             alerts.list(now);
-            if mem::take(&mut alerts.sweeps) {
-                let begins = Notices::begins(&self.accounts);
-                alerts.out.push(Alert::HideOthers(begins));
-            }
         }
         out.extend(self.keep_in_reach(now));
         out.extend(self.enter_answered(now));
@@ -877,6 +889,21 @@ impl Client {
         vec![]
     }
 
+    /// They go into a call by themselves. An answer from before would take them out of it again.
+    pub(crate) fn forget_answer(&mut self) {
+        if let Some(alerts) = &mut self.alerts {
+            alerts.joins = None;
+        }
+    }
+
+    /// They don't want to answer this one any more.
+    pub(crate) fn forget_answer_to(&mut self, account: u64, call: &Id) {
+        if let Some(alerts) = &mut self.alerts {
+            let is_it = |own: &mut (u64, Id, u64)| own.0 == account && own.1 == *call;
+            alerts.joins.take_if(is_it);
+        }
+    }
+
     /// Ends the connection that was only for declining calls.
     fn stop_lingering(&mut self, now: Now) -> Vec<Do> {
         let over = |alerts: &mut Alerts| {
@@ -899,6 +926,7 @@ impl Client {
         let (Some(number), Some(Place::Call { call, .. })) = (number, place) else {
             return vec![];
         };
+        self.forget_answer_to(number, &call);
         let mut out = self.drive(now, |notices, accounts| {
             notices.declined(accounts, number, &call, now)
         });

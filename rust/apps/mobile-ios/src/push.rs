@@ -108,7 +108,7 @@ fn finish(slot: &Slot, outcome: &Outcome) {
         return;
     };
     match outcome {
-        Outcome::Shown(notice) => shared::fill(&content, notice, true),
+        Outcome::Shown(notice) => shared::fill(&content, notice, Some((shared::PUSHED, "yes"))),
         // It was read or shown already, or this phone is quiet now. iOS shows something for each
         // push, so that is as little as there can be.
         Outcome::Nothing => {
@@ -124,7 +124,8 @@ fn finish(slot: &Slot, outcome: &Outcome) {
     hand.call((NonNull::from(content),));
 }
 
-/// The sign-ins as the app wrote them. Whatever comes of them here, only the app changes them.
+/// The sign-ins as the app wrote them, without whoever has left since: the keychain can still have
+/// them. Whatever comes of them here, only the app changes them.
 struct Borrowed;
 
 impl network::Vault for Borrowed {
@@ -134,10 +135,11 @@ impl network::Vault for Borrowed {
             return Ok(Saved::default());
         };
         let saved: Saved = serde_json::from_slice(&data).map_err(|_| Unopened::Lost)?;
+        let here = shared::here().ok_or(Unopened::Busy)?;
         // The sheet for signing in belongs to the app.
         Ok(Saved {
             visit: None,
-            ..saved
+            ..here.only(saved)
         })
     }
 

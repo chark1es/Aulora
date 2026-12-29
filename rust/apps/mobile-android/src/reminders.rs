@@ -160,10 +160,14 @@ impl Reminders {
     }
 
     /// Writes them down after everything that a call has changed. If the phone can't, the file
-    /// goes: better none after a restart than those of somebody who left.
-    pub fn keep(&self, env: &mut Env) {
-        let (Some(all), Some(folder)) = (self.all.take(), &self.folder) else {
-            return;
+    /// goes: better none after a restart than those of somebody who left. Returns whether the phone
+    /// has everything that it needs for a restart.
+    pub fn keep(&self, env: &mut Env) -> bool {
+        let Some(folder) = &self.folder else {
+            return false;
+        };
+        let Some(all) = self.all.take() else {
+            return true;
         };
         let file = folder.join(FILE);
         let (list, now) = (ReminderFile::new(folder).read(), app::unix());
@@ -173,12 +177,13 @@ impl Reminders {
             && let Ok(text) = serde_json::to_vec(&all)
         {
             match seal(env, OWN, &text) {
-                Ok(sealed) if replace(&file, &sealed).is_ok() => return,
+                Ok(sealed) if replace(&file, &sealed).is_ok() => return true,
                 Ok(_) => {}
                 Err(_) => env.exception_clear(),
             }
         }
         let _ = fs::remove_file(&file);
+        all.is_empty()
     }
 }
 

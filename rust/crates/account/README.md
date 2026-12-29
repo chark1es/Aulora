@@ -66,6 +66,10 @@ from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::
   works, `Told::Undeleted` says so, and it is tried again every two seconds. Before an app ends, it waits for
   `Desk::finish`, so that one of both is sure and the server hears of it too. On the desktop, threads of its own do all
   of that.
+- **A second process of the app** can read the key store too, such as the one for pushes on an iPhone. `Here` is a
+  folder that both can reach, with an empty file for each session that is signed in. `Left::telling` keeps it as it is,
+  before the key store hears of a change. `Here::only` leaves out everybody who isn't in there, and that is everybody
+  if the folder can't be read.
 - **Stores** belong to an address and a person, not to an account's number, which is new with each sign-in. If
   an account lapses, its store stays. If someone signs out, `Desk::sign_out` ends the connection,
   blocks the store, tells the server, and deletes the key and the data, in that order. A mark is on the disk before

@@ -387,6 +387,7 @@ pub fn carry_out(env: &mut Env, app: &App, alert: Alert) -> Result<()> {
         // number for it. The others are only for iPhones.
         Alert::Keep(_)
         | Alert::List(_)
+        | Alert::Look
         | Alert::Badge(_)
         | Alert::Ledger { .. }
         | Alert::TookIn { .. } => Ok(()),

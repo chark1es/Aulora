@@ -788,6 +788,68 @@ fn whoever_answers_is_the_account_whose_notice_it_was() {
     assert_eq!(phone.client.joining(), None);
 }
 
+/// They wait to get into the call of the notice, and then decide something about calls themselves.
+#[test]
+fn an_answer_that_waits_gives_way_to_what_somebody_does_afterwards() {
+    let mut phone = Phone::with_two();
+    let mira = phone.account;
+    let theo = phone.client.accounts.all()[1].number;
+    let (own, other) = (id("c1"), id("c2"));
+    for (what, account, act, waits) in [
+        ("another one", theo, Act::Answer(other.clone()), false),
+        ("a channel", theo, Act::Join(id("general")), false),
+        ("from another device", mira, Act::TakeOver, false),
+        ("no to it", mira, Act::Decline(own.clone()), false),
+        (
+            "no for the other account",
+            theo,
+            Act::Decline(own.clone()),
+            true,
+        ),
+        ("no to another one", mira, Act::Decline(other), true),
+        ("a look", theo, Act::Look(id("general")), true),
+    ] {
+        answers(&mut phone, "c1");
+        assert_eq!(phone.client.joining(), Some((mira, &own)), "{what}");
+        phone.act(&Action::Call(account, act));
+        assert_eq!(phone.client.joining().is_some(), waits, "{what}");
+    }
+    // The same on the notice.
+    answers(&mut phone, "c1");
+    let place = Place::Call {
+        call: own,
+        channel: Some(id("general")),
+    };
+    let ring = "chat.example.org/mira/ring:c1";
+    phone.call(|client, now| client.declined(ring, Some(place), now));
+    assert_eq!(phone.client.joining(), None);
+}
+
+/// The call of the notice begins to ring only once they are in the other one.
+#[test]
+fn a_late_ring_takes_nobody_out_of_the_call_that_they_chose() {
+    let mut phone = called(Some(hosts(Seats::default())));
+    answers(&mut phone, "c0");
+    phone.act(&Action::Call(phone.account, Act::Answer(id("c1"))));
+    assert_eq!(phone.client.joining(), None);
+    assert!(enters(&mut phone, Duration::from_secs(20)));
+    let call = json!({
+        "id": "c0", "channel": "general", "kind": "voice", "status": "ringing",
+        "initiator": "theo", "version": 1, "room": 1, "startedAt": 0, "ringing": ["mira"],
+        "sharer": null, "participants": [], "aloneDeadline": null,
+        "aloneTimeoutSeconds": null, "endedBecause": null, "transcript": null,
+        "putOut": null, "codecs": ["vp8"], "report": false, "serverNow": 0,
+    });
+    phone.tell("calls", "call", json!({"id": "c0", "call": call}));
+    for _ in 0..60 {
+        phone.call(Client::calls_work);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let joined = phone.left("calls.join");
+    let is_theirs = |call: &Value| call["args"]["call"] == "c1";
+    assert!(joined.iter().all(is_theirs), "{joined:?}");
+}
+
 /// Everything happens before the phone has its sign-ins.
 #[test]
 fn an_answer_that_waits_for_the_accounts_keeps_its_own() {

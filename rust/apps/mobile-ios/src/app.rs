@@ -266,10 +266,16 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     let folder = own_folder();
     let mark = folder.join("signed-in");
     let left = vault::left(&mark);
+    // The process for pushes reads the keychain by itself.
+    let left = match shared::here() {
+        Some(here) => left.telling(here),
+        None => left,
+    };
+    let own = left.clone();
     let net = Net::start(
         VERSION,
         format!("Aulora/{VERSION} (iOS)"),
-        move || Vault::new(Keychain, mark),
+        move || Vault::new(Keychain, mark, own),
         AppleTrust::new,
         || {
             turn::wake(news);
@@ -1518,8 +1524,22 @@ impl App {
         }
         if let Some(mtm) = MainThreadMarker::new() {
             let mut alerts = VecDeque::from(self.client.borrow_mut().alerts());
-            while let Some(alert) = alerts.pop_front() {
+            let mut gone = Vec::new();
+            loop {
+                let Some(alert) = alerts.pop_front() else {
+                    if gone.is_empty() {
+                        break;
+                    }
+                    let mut client = self.client.borrow_mut();
+                    for id in gone.drain(..) {
+                        client.taken_back(&id, now());
+                    }
+                    alerts.extend(client.alerts());
+                    continue;
+                };
                 match &alert {
+                    // iOS takes this without an answer. `Alert::Look` finds what is left.
+                    Alert::TakeBack(id) => gone.push(id.clone()),
                     Alert::List(text) => {
                         let is_written = self.notices.list(text);
                         let mut client = self.client.borrow_mut();

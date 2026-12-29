@@ -6,22 +6,84 @@ use std::{
     collections::BTreeSet,
     fs::{self, File},
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use aulora_api::Id;
 
 use crate::{Do, Saved, Unopened, thread::Vault};
 
+/// Which sessions are signed in on this device, for another process of the same app that reads the
+/// key store too. What it finds there can be older than what somebody has done since. So it takes
+/// only those that are here as well. A folder that is missing or can't be read has none.
+///
+/// It is as empty of meaning as [`Left`].
+#[derive(Clone, Debug)]
+pub struct Here(PathBuf);
+
+impl Here {
+    /// `folder` is for nothing else, and both processes can reach it.
+    pub fn new(folder: PathBuf) -> Self {
+        Self(folder)
+    }
+
+    /// These sign-ins without those that aren't here any more.
+    #[must_use]
+    pub fn only(&self, mut saved: Saved) -> Saved {
+        let is_here = |session: &str| self.0.join(session).is_file();
+        saved.accounts.retain(|kept| is_here(kept.session.as_str()));
+        saved
+    }
+
+    /// Once it returns, the disk has it.
+    fn set(&self, saved: &Saved) {
+        let accounts = saved.accounts.iter();
+        let own = accounts.filter(|kept| kept.lapsed.is_none());
+        let own: BTreeSet<String> = own.map(|kept| kept.session.as_str().to_owned()).collect();
+        let there = names(&self.0);
+        if own == there {
+            return;
+        }
+        for session in there.difference(&own) {
+            if fs::remove_file(self.0.join(session)).is_err() {
+                // Rather nobody than somebody who has left.
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _ = fs::create_dir_all(&self.0);
+        for session in own.difference(&there) {
+            let _ = File::create(self.0.join(session));
+        }
+        sync(&self.0);
+    }
+}
+
+fn names(folder: &Path) -> BTreeSet<String> {
+    let files = fs::read_dir(folder).into_iter().flatten().flatten();
+    let names = files.filter_map(|file| file.file_name().into_string().ok());
+    names.collect()
+}
+
+fn sync(folder: &Path) {
+    // Not every system lets a folder be opened.
+    let _ = File::open(folder).and_then(|folder| folder.sync_all());
+}
+
 /// A folder with an empty file for each, by the session's ID. That says nothing about whose it is,
 /// and opens nothing.
 #[derive(Clone, Debug)]
-pub struct Left(PathBuf);
+pub struct Left(PathBuf, Option<Here>);
 
 impl Left {
     /// `folder` is private to the app, left out of backups, and for nothing else.
     pub fn new(folder: PathBuf) -> Self {
-        Self(folder)
+        Self(folder, None)
+    }
+
+    /// Also keeps `here` as it is, for another process.
+    #[must_use]
+    pub fn telling(self, here: Here) -> Self {
+        Self(self.0, Some(here))
     }
 
     /// The disk has these once it returns true. It can wait for that, so never call it where
@@ -32,17 +94,20 @@ impl Left {
         }
         let write = |session: &Id| File::create(self.0.join(session.as_str()))?.sync_all();
         let written = fs::create_dir_all(&self.0).and_then(|()| gone.iter().try_for_each(write));
-        // Not every system lets a folder be opened.
-        let _ = File::open(&self.0).and_then(|folder| folder.sync_all());
+        sync(&self.0);
         written.is_ok()
     }
 
     /// The same for an order on its way to whoever carries it out.
     pub fn note_order(&self, order: &Do) {
-        if let Do::Keep { gone, .. } = order {
-            // `keep` tries once more if it has to, and says what came of it.
-            self.note(gone);
+        let Do::Keep { gone, saved, .. } = order else {
+            return;
+        };
+        if let Some(here) = &self.1 {
+            here.set(saved);
         }
+        // `keep` tries once more if it has to, and says what came of it.
+        self.note(gone);
     }
 
     /// An error means that nobody knows. That isn't the same as none.
@@ -72,12 +137,19 @@ pub(crate) fn recall(vault: &mut impl Vault) -> Result<Saved, Unopened> {
     };
     // Whoever has left must not come back, so without that nobody does for now.
     let gone = left.all().map_err(|_| Unopened::Busy)?;
-    let mut saved = vault.read()?;
+    let read = vault.read();
+    if let (Some(here), Err(Unopened::Lost)) = (&left.1, &read) {
+        here.set(&Saved::default());
+    }
+    let mut saved = read?;
     let before = saved.accounts.len();
     let stays = |session: &str| !gone.contains(session);
     saved.accounts.retain(|kept| stays(kept.session.as_str()));
     if saved.accounts.len() == before || vault.write(&saved) {
         left.done(gone.iter().map(String::as_str));
+    }
+    if let Some(here) = &left.1 {
+        here.set(&saved);
     }
     Ok(saved)
 }
@@ -174,6 +246,42 @@ mod tests {
             assert!(vault.has.accounts.is_empty() && vault.left.all().unwrap().is_empty());
             fs::remove_dir_all(&vault.left.0).unwrap();
         }
+    }
+
+    /// It reads the key store beside the app, which still has whoever has just left.
+    #[test]
+    fn another_process_takes_nobody_who_has_left() {
+        let mut vault = vault("beside");
+        let folder = vault.left.0.with_extension("here");
+        let here = Here::new(folder.clone());
+        assert_eq!(here.only(vault.has.clone()), saved(&[]), "nothing is said");
+        vault.left = vault.left.clone().telling(here.clone());
+        assert_eq!(recall(&mut vault), Ok(saved(&["s1", "s2"])));
+        assert_eq!(here.only(vault.has.clone()), saved(&["s1", "s2"]));
+
+        // The app ends here, before the key store has heard of it.
+        vault.left.note_order(&leaves(&["s1"], &["s2"]));
+        assert_eq!(vault.has, saved(&["s1", "s2"]));
+        assert_eq!(here.only(vault.has.clone()), saved(&["s2"]));
+        // The next start doesn't bring them back either, whatever the key store does.
+        vault.stuck = true;
+        assert_eq!(recall(&mut vault), Ok(saved(&["s2"])));
+        assert_eq!(here.only(vault.has.clone()), saved(&["s2"]));
+
+        // Somebody who has to sign in again hears nothing meanwhile.
+        let mut over = saved(&["s2"]);
+        over.accounts[0].lapsed = Some(crate::Lapsed {
+            why: crate::Lapse::RanOut,
+            name: "Ridge".into(),
+        });
+        vault.left.note_order(&Do::Keep {
+            ticket: 2,
+            saved: over,
+            gone: vec![],
+        });
+        assert_eq!(here.only(vault.has.clone()), saved(&[]));
+        fs::remove_dir_all(&vault.left.0).unwrap();
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
