@@ -337,7 +337,7 @@ impl Lapse {
 pub enum Told {
     /// The saved sign-ins are here, or were lost for good and there are none.
     Ready { lost: bool },
-    /// Someone signed in. If they already were, this account takes the place of the older
+    /// Someone signed in, and nothing about this account is told before. If they already were, this account takes the place of the older
     /// one, which has another number and isn't in [`Told::Left`]. It can be one that had
     /// [lapsed](Told::Lapsed), and goes on with what was kept of that. `removed` are older ways
     /// into the account that the server took away. Show that once, such as with [`explain`].

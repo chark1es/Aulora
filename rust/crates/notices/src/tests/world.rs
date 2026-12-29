@@ -600,6 +600,13 @@ impl App {
         }
     }
 
+    /// The same, and nothing can be read or written before the store is authorized again.
+    pub fn wipe_and_close(&mut self) {
+        for store in self.stores.values_mut() {
+            assert!(store.deny().confirmed());
+        }
+    }
+
     /// The app starts again on the same device.
     pub fn launch(&mut self) {
         self.sign_in();

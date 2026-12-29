@@ -21,9 +21,10 @@ use objc2_ui_kit::{
     UIAccessibilityIsVoiceOverRunning, UIButton, UIButtonConfiguration,
     UIContentSizeCategoryAccessibilityMedium, UIContentSizeCategoryIsAccessibilityCategory,
     UIControlEvents, UIFontTextStyle, UIFontTextStyleBody, UIFontTextStyleFootnote,
-    UIFontTextStyleHeadline, UILabel, UILayoutConstraintAxis, UIScrollView, UIStackView,
-    UIStackViewAlignment, UIStackViewDistribution, UITraitEnvironment,
-    UIUserInterfaceLayoutDirection, UIView, UIViewController,
+    UIFontTextStyleHeadline, UILabel, UILayoutConstraintAxis, UIScrollView,
+    UIScrollViewContentInsetAdjustmentBehavior, UIStackView, UIStackViewAlignment,
+    UIStackViewDistribution, UITraitEnvironment, UIUserInterfaceLayoutDirection, UIView,
+    UIViewController,
 };
 
 use crate::float::{Small, Tells};
@@ -295,6 +296,9 @@ impl CallScreen {
             all.addArrangedSubview(part);
         }
         let scroll = UIScrollView::new(mtm);
+        // It is inside the safe area already. iOS would still make room for the bar above, take that
+        // back once the list stands below it, and leave the first people scrolled away.
+        scroll.setContentInsetAdjustmentBehavior(UIScrollViewContentInsetAdjustmentBehavior::Never);
         scroll.addSubview(&all);
         let output = sound::output_button(mtm);
         let below = UIStackView::new(mtm);

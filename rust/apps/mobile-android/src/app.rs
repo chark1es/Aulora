@@ -195,6 +195,8 @@ pub struct App {
     pushes: RefCell<Vec<(Option<Id>, Sender<()>)>>,
     /// Those that wait until the server knows that someone doesn't answer.
     declines: RefCell<Vec<Sender<()>>>,
+    /// What was logged last about a call that rings without a notice.
+    unannounced: RefCell<Option<String>>,
     /// Tells about the network for as long as the process lives.
     _network: Option<Global<NetworkListener<'static>>>,
 }
@@ -287,6 +289,18 @@ fn now(env: &mut Env) -> Result<Now> {
     })
 }
 
+/// Writes this into Android's log, which the phone's owner can read. Nothing that somebody wrote,
+/// and no name and no ID, may be in it.
+fn warn(env: &mut Env, words: &str) {
+    let written = env.new_string("Aulora").and_then(|tag| {
+        let words = env.new_string(words)?;
+        Log::w(env, &tag, &words)
+    });
+    if written.is_err() {
+        env.exception_clear();
+    }
+}
+
 /// The app, if it has started.
 pub fn running() -> Option<Rc<App>> {
     APP.with_borrow(Clone::clone)
@@ -376,6 +390,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         reminders: Reminders::new(folder),
         pushes: RefCell::default(),
         declines: RefCell::default(),
+        unannounced: RefCell::default(),
     });
     APP.set(Some(app.clone()));
     app.carry_out(env, first)?;
@@ -677,9 +692,17 @@ impl App {
                 client.kept_notices(is_written, now);
                 wake = client.wake();
             }
+            let is_notice = matches!(alert, Alert::Show(_));
             // One notice that Android refuses must not take the rest with it.
             if notices::carry_out(env, self, alert).is_err() {
+                let why = net::thrown(env).unwrap_or_default();
                 env.exception_clear();
+                if is_notice {
+                    warn(
+                        env,
+                        &format!("Android refused a notice: {}", why.join(", ")),
+                    );
+                }
             }
         }
         self.reminders.keep(env);
@@ -1432,6 +1455,13 @@ impl App {
         let host = self.front();
         let context: Option<&Context> = host.as_ref().map(|host| host.activity.as_ref());
         let is_loud = ringing.is_some_and(|ringing| ringing.makes_sound);
+        let state = self.client.borrow().unannounced_ring();
+        if *self.unannounced.borrow() != state {
+            if let Some(state) = &state {
+                warn(env, &format!("a call rings without a notice: {state}"));
+            }
+            self.unannounced.replace(state);
+        }
         sounds::ring(env, context, is_loud)
     }
 

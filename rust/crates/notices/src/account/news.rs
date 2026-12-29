@@ -344,10 +344,7 @@ impl One {
         let there: Vec<Id> = calls.calls.iter().map(|call| call.id.clone()).collect();
         self.calls.retain(|id, _| there.contains(id));
         self.rung.retain(|id, _| there.contains(id));
-        self.hide(cx, |one| match &one.place {
-            Place::Call { call, .. } => one.id.starts_with("ring:") && !there.contains(call),
-            _ => false,
-        });
+        self.end_rings(cx, |call| there.iter().all(|own| own.as_str() != call));
         for call in calls.calls {
             let id = call.id.clone();
             self.call(&id, Some(call), cx);
@@ -375,8 +372,7 @@ impl One {
             all.any(|one| one.user == self.me)
         });
         if !rings {
-            let id = format!("ring:{id}");
-            self.hide(cx, |one| one.id == id);
+            self.end_rings(cx, |call| call == id.as_str());
         }
         if inside {
             self.rung.remove(id);
@@ -401,6 +397,15 @@ impl One {
         if let Some(call) = call.filter(|_| !over) {
             self.calls.insert(id.clone(), call);
         }
+    }
+
+    /// The rings of these calls are over, also those that still wait to be shown.
+    pub(super) fn end_rings(&mut self, cx: &mut Cx<'_>, is_over: impl Fn(&str) -> bool) {
+        let is_gone = |id: &str| id.strip_prefix("ring:").is_some_and(&is_over);
+        for saying in self.sayings.extract_if(.., |one| is_gone(&one.id)) {
+            done(&saying, Outcome::Nothing, cx.step);
+        }
+        self.hide(cx, |one| is_gone(&one.id));
     }
 
     fn ring(&mut self, call: &Call, cx: &mut Cx<'_>) {

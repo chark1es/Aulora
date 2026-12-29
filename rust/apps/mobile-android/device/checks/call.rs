@@ -574,7 +574,7 @@ pub fn answers(phone: &Phone) -> Outcome {
 
 /// The notice of a call that rings, as Android has it: its line, and the ID that the app gave it.
 fn ring(phone: &Phone) -> Outcome<(String, String)> {
-    phone.until("the notice of a call that rings", 20, || {
+    let found = phone.until("the notice of a call that rings", 20, || {
         let dump = phone.shell("dumpsys notification --noredact")?;
         let mut lines = dump.lines();
         let line = lines.find(|line| {
@@ -584,6 +584,13 @@ fn ring(phone: &Phone) -> Outcome<(String, String)> {
             let (_, rest) = line.split_once("tag=")?;
             Some((line.to_owned(), rest.split(' ').next()?.to_owned()))
         }))
+    });
+    found.map_err(|error| {
+        // The app says there why, without names.
+        let log = phone
+            .shell("logcat -d -v raw -s Aulora:W")
+            .unwrap_or_default();
+        format!("the app has logged “{}”: {error}", log.trim())
     })
 }
 
@@ -691,7 +698,8 @@ pub fn talks(phone: &Phone) -> Outcome {
     let choice = phone.find_start("Push to talk")?;
     phone.press(choice.label())?;
     press_button(phone, "Back")?;
-    let button = phone.find("Hold to talk")?.bounds.center();
+    // A screen reader hears whether they are heard now.
+    let button = phone.find("Hold to talk, off")?.bounds.center();
     until_she(phone, "silence while nobody holds the button", is_quiet)?;
 
     let nodes = phone.app()?;

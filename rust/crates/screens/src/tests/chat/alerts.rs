@@ -560,6 +560,12 @@ fn called(hosts: Option<MakeHosts>) -> Phone {
     phone.allow();
     phone.client.with_calls(id("phone-1"), hosts, || {});
     phone.call(Client::calls_work);
+    theo_calls(&mut phone);
+    phone
+}
+
+/// On a server without any other call.
+fn theo_calls(phone: &mut Phone) {
     phone.hear(snapshot("calls", json!({"available": true, "calls": []})));
     phone.client.alerts();
     let call = json!({
@@ -571,7 +577,39 @@ fn called(hosts: Option<MakeHosts>) -> Phone {
     });
     phone.tell("calls", "call", json!({"id": "c1", "call": call}));
     phone.serve(true);
-    phone
+}
+
+/// The first minutes on a phone: someone signs in, opens a conversation, and is called there. The
+/// app hasn't started anew since.
+#[test]
+fn a_call_rings_behind_the_app_right_after_signing_in() {
+    let mut client = at_the_ways();
+    client.use_notices(None, 0);
+    client.with_calls(id("phone-1"), None, || {});
+    let fields = [
+        (Kind::Email, "mira@example.org"),
+        (Kind::Password, "secret"),
+    ];
+    let out = go(&mut client, &fields);
+    let (ticket, _) = only(&out, "/v2/auth/sign-in");
+    let out = client.handle(reply(ticket, 200, session()), NOW);
+    let mut phone = Phone::before(client, &out, BTreeMap::new());
+    phone.settle(out);
+    phone.hear(welcome());
+    phone.hear(snapshot("user:mira", user(true, &[], false)));
+    let mut general = channel("general", "text", 0);
+    general["permissions"] = json!(Permissions::ALL.bits().to_string());
+    phone.hear(snapshot("workspace", workspace(&[], &[general])));
+    phone.allow();
+    phone.act(&Action::OpenChannel(phone.account, id("general")));
+    assert_eq!(view(&mut phone.client).shape.title, "general");
+    theo_calls(&mut phone);
+    assert!(phone.client.ringing().is_some());
+    assert_eq!(cues(&mut phone), [None]);
+    assert_eq!(phone.client.unannounced_ring(), None);
+    phone.call(|client, now| client.shown(false, now));
+    assert_eq!(cues(&mut phone), [Some(Cue::Ring)]);
+    assert_eq!(phone.client.unannounced_ring(), None);
 }
 
 /// The sound of each notice that the system gets now.

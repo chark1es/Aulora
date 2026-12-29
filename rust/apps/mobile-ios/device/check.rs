@@ -2,7 +2,11 @@
 
 use std::{
     any::Any,
+    env, fs,
     panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
+    thread::sleep,
+    time::Instant,
 };
 
 use objc2::{
@@ -15,7 +19,7 @@ use objc2_foundation::{NSInteger, NSString, NSUInteger};
 
 use crate::{
     account, boards, drive, meetings, notes,
-    phone::{App, Held, Kind, follow, hold, until},
+    phone::{App, Held, Kind, PATIENCE, PAUSE, follow, hold, until},
     server, talk,
 };
 
@@ -262,9 +266,51 @@ fn everyone_can_use_the_first_screen() {
     }
 }
 
+/// What the app says about its player: `write_down` in play.rs.
+struct Player(PathBuf);
+
+impl Player {
+    fn new() -> Self {
+        let file = env::temp_dir().join("how-the-player-is");
+        // Of an earlier start.
+        let _ = fs::remove_file(&file);
+        Self(file)
+    }
+
+    /// Until it has played for a second. "Pause" is there too while it only waits for its file, and
+    /// if that never comes, nobody would notice.
+    fn moves_on(&self, what: &str, kind: &str) {
+        /// A value of `AVPlayerTimeControlStatus`. 0 is a pause, and 1 waits.
+        const PLAYS: &str = "2";
+        let start = Instant::now();
+        let mut from = f64::INFINITY;
+        loop {
+            let said = fs::read_to_string(&self.0).unwrap_or_default();
+            let mut parts = said.split(' ');
+            let is_it = parts.next() == Some(kind);
+            let at = parts.next().and_then(|at| at.parse::<f64>().ok());
+            let plays = parts.next() == Some(PLAYS);
+            if let Some(at) = at.filter(|_| is_it && plays) {
+                from = from.min(at);
+                if at >= from + 1. {
+                    return;
+                }
+            }
+            assert!(
+                start.elapsed().as_secs_f64() < PATIENCE,
+                "{what} doesn't move on. Its kind, its place in seconds, whether it plays (2) or \
+                 waits (1), AVFoundation's status (2 is a failure) and its error: “{said}”"
+            );
+            sleep(PAUSE);
+        }
+    }
+}
+
 /// In the offline demo that the app has for the stores, because nothing here runs a server.
 fn what_plays_stops_with_its_screen() {
-    let app = open();
+    let player = Player::new();
+    let said = player.0.to_str().expect("a path without odd letters");
+    let app = App::open_telling(&given("AULORA_APP"), said);
     app.element(Kind::Field, ADDRESS).tap();
     app.types("demo.aulora.example");
     app.element(Kind::Button, "Continue").tap();
@@ -274,7 +320,10 @@ fn what_plays_stops_with_its_screen() {
     app.types("any");
     app.element(Kind::Button, "Sign in").tap();
     app.with_words("design").tap();
-    for (file, kind) in [("Sunrise.mp4", "Video"), ("Waves.wav", "Sound")] {
+    for (file, kind, ending) in [
+        ("Sunrise.mp4", "Video", "mp4"),
+        ("Waves.wav", "Sound", "wav"),
+    ] {
         let open_file = || {
             app.tap_seen(&app.with_words(&format!("{file}, {kind}, ")));
             app.with_words(&format!("Open {file}")).tap();
@@ -293,12 +342,25 @@ fn what_plays_stops_with_its_screen() {
                 }
             })
         };
-        assert!(controls(), "{file} doesn't play");
-        pause.tap();
+        player.moves_on(file, ending);
+        // The buttons of a film are iOS's, and nobody knows how long they still stay. Those that a
+        // touch has just brought stay for long enough. A sound has buttons that never hide.
+        let is_fresh = if kind == "Sound" {
+            pause.comes(5.)
+        } else {
+            (0..5).any(|_| {
+                until("the film hides its buttons", || !pause.is_there());
+                app.touch(0.5, 0.3);
+                pause.comes_briefly(2.)
+            })
+        };
+        assert!(is_fresh, "{file} has no button for a pause");
+        app.touch_at_once(&pause);
         assert!(play.comes(5.), "{file} can't be paused");
         assert!(!pause.comes(2.), "{file} goes on by itself after a pause");
         play.tap();
         assert!(controls(), "{file} doesn't go on");
+        player.moves_on(file, ending);
         app.go_back();
         // Whoever opens it again begins anew, so the player of the first time is gone.
         open_file();
@@ -311,10 +373,12 @@ fn what_plays_stops_with_its_screen() {
     button("Play Sunrise.mp4").tap();
     let film = button("Play Sunrise.mp4");
     until("the film begins in its message", || !film.is_there());
+    player.moves_on("the film in its message", "mp4");
     button("Play Waves.wav").tap();
     let pause = button("Pause Waves.wav");
     assert!(pause.comes(10.), "the sound doesn't play in its message");
     assert!(film.comes(5.), "the film still plays beside the sound");
+    player.moves_on("the sound in its message", "wav");
     pause.tap();
     let play = button("Play Waves.wav");
     assert!(play.comes(5.), "the sound can't be paused in its message");
