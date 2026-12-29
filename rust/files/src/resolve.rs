@@ -2,7 +2,7 @@
 //! revision with both as parents; nothing promotes a sibling on its own.
 
 use crate::{
-    Actor, Choice, Command, Error, Files, ObjectStore, Receipt, Resolve, Side,
+    Actor, Attach, Choice, Command, Error, Files, ObjectStore, Receipt, Resolve, Side,
     auth::Allowed,
     commit::Publication,
     log::{Append, lock_head, set_head},
@@ -52,11 +52,22 @@ impl<S: ObjectStore> Files<S> {
         command: Resolve,
         merged: Option<&[u8]>,
     ) -> Result<Receipt, Error> {
+        self.resolve_with(actor, command, merged, None).await
+    }
+
+    /// The same, with the caller's own rows in the same transaction.
+    pub async fn resolve_with(
+        &self,
+        actor: &Actor,
+        command: Resolve,
+        merged: Option<&[u8]>,
+        attach: Option<&dyn Attach>,
+    ) -> Result<Receipt, Error> {
         let command = Command::Resolve(command);
         if merged.is_some() != command.carries_bytes() {
             return Err(Error::Invalid("merged bytes go with a merge"));
         }
-        self.submit(actor, &command, merged).await
+        self.submit_with(actor, &command, merged, attach).await
     }
 
     /// The bytes "keep both" moves into the new file. They are encrypted to

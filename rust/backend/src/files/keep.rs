@@ -91,8 +91,8 @@ async fn purge(run: &Run) -> Result<()> {
                 .bind(file)
                 .execute(ctx.db())
                 .await?;
-            for table in ["file_edits", "google_copies"] {
-                // One of these two names.
+            for table in ["file_edits", "file_asked", "google_copies"] {
+                // One of these three names.
                 sqlx::query(AssertSqlSafe(format!(
                     "DELETE FROM {table} WHERE file_id = $1"
                 )))

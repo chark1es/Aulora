@@ -623,6 +623,71 @@ async fn a_version_made_of_both_ends_the_conflict() {
     world.server.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeat_gets_its_answer_when_the_upload_is_long_gone() {
+    let Some(world) = world().await else { return };
+    let create = Create {
+        file: file(1),
+        once: once(&world, "make"),
+        name: "Plan.pdf".into(),
+        format: Format::Pdf,
+        place: open_channel(),
+        people: vec![],
+        upload: world.upload_own("mira", &pdf("one")).await,
+    };
+    let made = world.act("mira", &create).await.unwrap();
+    let save = async |name: &str, text: &str| Save {
+        file: file(1),
+        once: once(&world, name),
+        base: made.head,
+        upload: world.upload_own("mira", &pdf(text)).await,
+    };
+    let first = save("a", "two").await;
+    let saved = world.act("mira", &first).await.unwrap();
+    let second = save("b", "three").await;
+    let beside = world.act("mira", &second).await.unwrap();
+    let merge = Resolve {
+        file: file(1),
+        once: once(&world, "merge"),
+        conflict: beside.conflict.unwrap(),
+        head: saved.head,
+        tip: beside.revision,
+        decision: Decision::Merged {
+            upload: world.upload_own("mira", &pdf("both")).await,
+        },
+    };
+    let merged = world.act("mira", &merge).await.unwrap();
+
+    // Each answer was lost, and the device is back two days later.
+    world.server.advance(2 * DAY);
+    world.job("attachments.sweep").await;
+    let new = Save {
+        once: once(&world, "new"),
+        ..first.clone()
+    };
+    let gone = world.act("mira", &new).await.unwrap_err();
+    assert_eq!(gone.code, Code::NotFound, "the upload is gone");
+    assert_eq!(world.act("mira", &create).await.unwrap(), made);
+    assert_eq!(world.act("mira", &first).await.unwrap(), saved);
+    assert_eq!(world.act("mira", &second).await.unwrap(), beside);
+    assert_eq!(world.act("mira", &merge).await.unwrap(), merged);
+    assert_eq!(world.count("SELECT count(*) FROM file_revisions").await, 4);
+
+    // Nothing else is taken for it: another person's request, or another one under its name.
+    assert!(world.act("theo", &first).await.is_err());
+    let other = Save {
+        base: merged.head,
+        ..first
+    };
+    assert!(world.act("mira", &other).await.is_err());
+    let renamed = Create {
+        name: "Other.pdf".into(),
+        ..create
+    };
+    assert!(world.act("mira", &renamed).await.is_err());
+    world.server.close().await;
+}
+
 /// As on a board. Otherwise one person who leaves would keep everybody else on the list.
 #[tokio::test(flavor = "multi_thread")]
 async fn who_has_left_stands_in_nobody_s_way() {
@@ -1389,6 +1454,48 @@ async fn an_edit_goes_into_the_current_version_or_nowhere() {
     }
     assert_eq!((editor.called(), world.bucket.count("GET")), before);
     assert_eq!(world.count("SELECT count(*) FROM file_revisions").await, 5);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_under_a_name_that_is_taken_is_never_said_to_be_saved() {
+    let Some(world) = world().await else { return };
+    let made = world.make("mira", 1, open_channel(), vec![]).await;
+    let editor: std::sync::Arc<dyn Editor> = std::sync::Arc::new(Appending::default());
+    use_editors(&world.server.state, vec![editor]);
+    let (two, three) = (pdf("two"), pdf("three"));
+    let saved = world.save_as("mira", 1, "s", made.head, &two);
+    let saved = saved.await.unwrap();
+    let edit = Edit {
+        file: file(1),
+        once: once(&world, "s"),
+        base: saved.head,
+        edits: comments(&["more"]),
+        beside: false,
+    };
+    for _ in 0..3 {
+        let refused = world.act("mira", &edit).await.unwrap_err();
+        assert_eq!(refused.code, Code::Conflict);
+    }
+    let beside = world.save_as("mira", 1, "b", made.head, &three);
+    let beside = beside.await.unwrap();
+    let merge = Resolve {
+        file: file(1),
+        once: once(&world, "s"),
+        conflict: beside.conflict.unwrap(),
+        head: saved.head,
+        tip: beside.revision,
+        decision: Decision::Edited {
+            side: Side::Current,
+            edits: comments(&["more"]),
+        },
+    };
+    for _ in 0..3 {
+        let refused = world.act("mira", &merge).await.unwrap_err();
+        assert_eq!(refused.code, Code::Conflict);
+    }
+    assert_eq!(world.read("mira", 1).await, two);
+    assert_eq!(world.count("SELECT count(*) FROM file_edits").await, 0);
     world.server.close().await;
 }
 
