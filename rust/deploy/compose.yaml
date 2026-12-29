@@ -171,7 +171,8 @@ services:
     command: ["setup-database"]
     environment:
       <<: [*owner, *serving, *reading, *storage]
-    networks: [data]
+    # The database and the storage can be somewhere else.
+    networks: [data, out]
     depends_on:
       postgres: { condition: service_healthy }
       minio: { condition: service_healthy }

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Pushes the images to the run's registry and signs six releases of them:
+# Pushes the images to the run's registry and signs seven releases of them:
 # `previous`, which was written before the others, `first`, `next`, `broken`, whose server never answers, `unwell`, whose
-# server is ready for a moment only, and `later`, which is as broken and comes after `next`. Only the build job runs this. The private
-# key is made here and ends with this script.
+# server is ready for a moment only, `blocked`, whose proxy never answers, and `later`, which is as broken as `broken` and
+# comes after `next`. Only the build job runs this. The private key is made here and ends with this script.
 set -Eeuo pipefail
 # The command is printed as it is written, so without the key.
 trap 'echo "FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
@@ -13,12 +13,12 @@ digest() {
   docker image inspect -f '{{join .RepoDigests "\n"}}' "$registry/$1:$2" |
     sed -n "\#^$registry/$1@sha256:#{p;q;}"
 }
-# release <name> <version> <tag of server> <tag of tools and proxy>
+# release <name> <version> <tag of server> <tag of tools> [<tag of proxy>]
 release() {
   local server tools proxy push speech
   server=$(digest aulora-server "$3")
   tools=$(digest aulora-tools "$4")
-  proxy=$(digest aulora-proxy "$4")
+  proxy=$(digest aulora-proxy "${5:-$4}")
   # The two optional programs are the same in all of them.
   push=$(digest aulora-push both)
   speech=$(digest aulora-speech both)
@@ -47,6 +47,7 @@ release first "${FROM:?}" first first
 release next "${TO:?}" next next
 release broken "$TO" broken next
 release unwell "$TO" unwell next
+release blocked "$TO" next next blocked
 release later "${TO%.*}.99" broken next
 
 # Nobody can sign a release that names an image without its digest.

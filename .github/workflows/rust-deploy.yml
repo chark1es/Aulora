@@ -68,6 +68,16 @@ jobs:
           }
           [ "$(transcribers)" = 0 ]
           [ "$(TRANSCRIBER_TOKEN=fixture transcribers)" = 1 ]
+          # The database and the storage can be somewhere else. Whatever uses them has to get there.
+          for file in compose.yaml compose.coolify.yaml; do
+            shut=$(docker compose -f "deploy/$file" --profile '*' config --format json | jq -r '
+              [.networks | to_entries[] | select(.value.internal | not) | .key] as $open
+              | .services | to_entries[]
+              | select(.value.environment // {} | has("DATABASE_URL") or has("AULORA_BACKUP_DATABASE_URL"))
+              | select([(.value.networks // {} | keys[]) as $name | $open | index($name)] | any(. != null) | not)
+              | .key')
+            [ -z "$shut" ] || { echo "$file: these reach nothing outside: $shut"; exit 1; }
+          done
       - run: cargo test -p aulora-operator --locked --no-fail-fast
       - name: Test the server's part against Postgres
         env:
@@ -328,6 +338,9 @@ jobs:
           # One that is ready at first, and fails while it is on trial.
           printf 'FROM %s\nENV AULORA_REHEARSE_UNWELL=1\n' "$REGISTRY/aulora-server:next" |
             docker build -q -t "$REGISTRY/aulora-server:unwell" -
+          # One whose server is well, and whose proxy runs and answers nobody.
+          printf 'FROM %s\nENTRYPOINT ["sleep", "infinity"]\n' "$REGISTRY/aulora-proxy:next" |
+            docker build -q -t "$REGISTRY/aulora-proxy:blocked" -
           docker image ls "$REGISTRY/*"
       - name: Push and sign them
         run: |
@@ -362,9 +375,11 @@ jobs:
             scripts: install roles update service
           - part: update from the version before, back up, damage, restore, Vault
             scripts: upgrade backup vault
-          - part: owner, move from 1.x, Coolify, TLS, old addresses, calls
+          - part: old keys, a move to Vault, and a machine that is lost
+            scripts: keys
+          - part: outside database, owner, move from 1.x, Coolify, TLS, old addresses, calls
             # The measurement takes long and decides nothing, so it is started by hand.
-            scripts: owner import ${{ github.event_name == 'workflow_dispatch' && 'limits' || '' }} coolify tls
+            scripts: outside owner import ${{ github.event_name == 'workflow_dispatch' && 'limits' || '' }} coolify tls
           - part: the web client in a browser, and an update under an open page
             scripts: web
             browser: true

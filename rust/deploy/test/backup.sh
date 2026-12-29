@@ -46,6 +46,13 @@ grep -q '1 stored files belong to nothing' "$work/report"
 [ "$(DATABASE=postgres sql "SELECT count(*) FROM pg_database WHERE datname LIKE 'aulora\\_%'")" = 0 ]
 [ "$(sql "SELECT check_passed FROM backup_runs WHERE name = '$name'")" = t ]
 
+step 'two trials of one backup at once are not in each other'"'"'s way'
+operator restore "$name" > "$work/other" 2>&1 &
+other=$!
+trial "$name" || { cat "$work/report"; fail 'the one failed beside the other'; }
+wait "$other" || { cat "$work/other"; fail 'the other failed beside the one'; }
+[ "$(DATABASE=postgres sql "SELECT count(*) FROM pg_database WHERE datname LIKE 'aulora\\_%'")" = 0 ]
+
 step 'without the right key it does not'
 wrong=$(head -c 32 /dev/zero | base64)
 if compose run --rm -T -e AULORA_ENCRYPTION_KEY="$wrong" operator restore "$name" > "$work/report" 2>&1; then
@@ -211,10 +218,15 @@ step 'a way back to a lost file is refused, and names it, until it is forced'
 ctl restore "$earlier" --replace
 object -f -X DELETE "$(url "$key")"
 object -f -X DELETE "$(url files/two)"
+# As long as before, so only its digest tells.
+printf 'First file' > "$work/changed"
+object -f -T "$work/changed" "$(url files/one)"
 if ctl restore --undo > "$work/output" 2>&1; then fail 'it went back to a file without content'; fi
 cat "$work/output"
 grep -q "a version of the file $later, the current one among them" "$work/output"
 grep -q 'the stored file files/two is missing' "$work/output"
+grep -q 'the stored file files/one is altered' "$work/output" || fail 'it takes other bytes of the same length'
+object -f -T "$work/one" "$(url files/one)"
 proxy_ready
 [ "$(sql "SELECT count(*) FROM files WHERE id = '$later'")" = 0 ] || fail 'something was changed'
 ctl restore --undo --force
