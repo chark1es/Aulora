@@ -10,6 +10,7 @@ out grants and breaks things on demand. It runs only in CI, in
   Chromium got an address from it, but LiveKit's checks to that address were never answered.
 - **Limits:** 90 seconds for a scenario, 45 for an answer of a page. After 22 minutes no new scenario begins, so
   there is always a table. A scenario that reaches its limit fails, isn't tried again, and says what it waited for.
+- **Firefox alone has two jobs,** each with every second scenario (`HALF`), because it is the slowest.
 - **The driver is watched** by [a thread of its own](watch.mjs). If it stands still for 45 seconds, or a round isn't
   over after 5 minutes, the thread names the scenario, says what the computer did, and ends the job.
 - **The same reason five times** in a row, over whole scenarios, ends a job. The table names what wasn't tried.

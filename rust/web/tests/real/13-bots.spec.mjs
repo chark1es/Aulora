@@ -231,12 +231,17 @@ test("a bot that stands still since the move says so and what to do", async ({ o
   const bot = await newBot(owner, "Tide");
   await owner.run("bots.switch", { bot, enabled: true });
   // Only the import from 1.x makes such a bot, so this one answer is changed on its way.
-  const answers = /\/v2\/query\/bots\.list$/;
-  await owner.context.route(answers, async (route) => {
-    const response = await route.fetch();
-    const all = await response.json();
-    for (const one of all) one.standsStill = one.id === bot;
-    await route.fulfill({ response, json: all });
+  let isOver = false;
+  await owner.context.route(/\/v2\/query\/bots\.list$/, async (route) => {
+    try {
+      const response = await route.fetch();
+      const all = await response.json();
+      for (const one of all) one.standsStill = one.id === bot;
+      await route.fulfill({ response, json: all });
+    } catch (error) {
+      // The page has gone and wants no answer any more.
+      if (!isOver) throw error;
+    }
   });
   const words = /^This bot has stood still since the move from 1\.x\. Deploy it here,/;
   const page = await owner.open("/admin/bots");
@@ -246,9 +251,10 @@ test("a bot that stands still since the move says so and what to do", async ({ o
   await expect(row.getByRole("link")).toHaveAttribute("href", `/admin/bots/${bot}`);
   await row.getByRole("link").click();
   await expect(part(page, "Running it here").getByText(words)).toBeVisible();
-  // The page can still be asking. Without waiting, that request goes on past the function
-  // above, which then has an answer for nobody.
-  await owner.context.unrouteAll({ behavior: "wait" });
+  // The page can still be asking, and asks again whenever it hears of a change. So it goes first,
+  // and the function above stays until the end.
+  isOver = true;
+  await page.close();
   await owner.run("bots.delete", { bot });
 });
 
