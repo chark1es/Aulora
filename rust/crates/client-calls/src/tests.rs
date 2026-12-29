@@ -27,6 +27,7 @@ pub(crate) fn row(user: &str, generation: i64) -> Participant {
         silenced: false,
         client: (user == "me").then(|| id("tab")),
         rights: (user == "me").then_some(rights),
+        shares: 0,
     }
 }
 
@@ -90,6 +91,21 @@ fn media(media: Media) -> Effect {
         call: id("call"),
         generation: 7,
         media,
+        share: None,
+    }
+}
+
+/// Says that the share has begun, or that it is over.
+fn share(on: bool) -> Effect {
+    let media = Media {
+        sharing: on,
+        ..Media::default()
+    };
+    Effect::SetMedia {
+        call: id("call"),
+        generation: 7,
+        media,
+        share: Some(on),
     }
 }
 
@@ -218,23 +234,27 @@ fn only_people_of_the_newest_call_are_heard() {
 }
 
 #[test]
-fn a_new_room_is_connected_before_the_old_one_is_left() {
+fn nothing_more_goes_into_an_old_room_once_there_is_a_new_one() {
     let mut session = seated();
     let moved = Call { room: 2, ..call(2) };
     let effects = hear(&mut session, moved, 0);
-    let both = [
+    // Whoever was put out and is still there hears and sees nothing from now on.
+    let moves = [
+        Effect::Disconnect(1),
         Effect::Connect(2),
-        allow(1, &["ana#1"]),
         allow(2, &["ana#1"]),
     ];
-    assert_eq!(effects, both);
+    assert_eq!(effects, moves);
+    assert_eq!(session.link(), Some(Link::Lost));
+    assert!(!session.is_heard());
     // LiveKit closes the old room. That is no news any more.
     assert_eq!(session.over(1, false, 0), []);
-    assert_eq!(session.connected(2, 0), [Effect::Disconnect(1)]);
-    // A third room while the second isn't there yet.
+    assert_eq!(session.connected(2, 0), []);
+    assert_eq!(session.link(), Some(Link::Up));
+    // A third room, and a fourth while that isn't there yet.
     hear(&mut session, Call { room: 3, ..call(3) }, 0);
     let effects = hear(&mut session, Call { room: 4, ..call(4) }, 0);
-    assert_eq!(effects[..2], [Effect::Disconnect(2), Effect::Connect(4)]);
+    assert_eq!(effects[..2], [Effect::Disconnect(3), Effect::Connect(4)]);
 }
 
 #[test]
@@ -249,8 +269,15 @@ fn the_grant_can_be_for_a_newer_room_than_the_list_knows() {
         server_now: 0,
         rights: Rights::default(),
     };
-    assert_eq!(session.granted(1, &Granted::Grant { grant }), []);
+    let answer = Granted::Grant { grant };
+    assert!(!session.is_behind(1, &answer));
+    assert_eq!(session.granted(1, &answer), []);
     assert_eq!(hear(&mut session, Call { room: 2, ..call(2) }, 0), []);
+    // The other way round it leads to where nobody should be any more.
+    hear(&mut session, Call { room: 3, ..call(3) }, 0);
+    assert!(session.is_behind(2, &answer));
+    assert!(!session.is_behind(1, &answer), "that line is gone already");
+    assert!(!session.is_behind(2, &Granted::Gone));
 }
 
 #[test]
@@ -474,12 +501,19 @@ fn no_sound_leaves_before_the_notice_of_a_transcript_was_seen() {
     let effects = session.entered(1, joined(recorded(1)), 1_000);
     assert_eq!(effects.last(), Some(&Effect::Hold(true)));
     session.connected(1, 1_500);
+    // It isn't drawn yet, or the page is behind another one.
+    assert_eq!(session.tick(60_000), []);
+    assert_eq!(session.sees(false, 60_000), []);
     assert!(session.is_quiet());
-    assert_eq!(session.tick(3_999), []);
-    assert_eq!(session.tick(4_000), [Effect::Hold(false)]);
+    assert_eq!(session.sees(true, 61_000), []);
+    // Looking away starts it anew.
+    assert_eq!(session.sees(false, 63_999), []);
+    assert_eq!(session.sees(true, 64_000), []);
+    assert_eq!(session.sees(true, 66_999), []);
+    assert_eq!(session.sees(true, 67_000), [Effect::Hold(false)]);
     assert!(!session.is_quiet());
     assert_eq!(
-        hear(&mut session, recorded(2), 5_000),
+        hear(&mut session, recorded(2), 70_000),
         [],
         "the same transcript"
     );
@@ -510,9 +544,11 @@ fn another_transcript_before_the_first_word_waits_from_the_start() {
     session.join(channel());
     session.entered(1, joined(recorded(1, "t")), 0);
     session.connected(1, 500);
+    session.sees(true, 0);
     assert_eq!(hear(&mut session, recorded(2, "u"), 2_000), []);
-    assert_eq!(session.tick(3_000), []);
-    assert_eq!(session.tick(5_000), [Effect::Hold(false)]);
+    assert_eq!(session.sees(true, 2_000), []);
+    assert_eq!(session.sees(true, 3_000), []);
+    assert_eq!(session.sees(true, 5_000), [Effect::Hold(false)]);
     // Without any transcript there is nothing to wait for.
     let mut session = Session::new(id("me"), id("tab"));
     session.join(channel());
@@ -542,23 +578,58 @@ fn whoever_was_silenced_stays_muted_and_unmutes_themselves_later() {
 }
 
 #[test]
-fn a_share_ends_when_somebody_else_shares_and_not_before_ours_was_seen() {
+fn a_share_ends_when_somebody_else_shares_and_not_before_ours_was_counted() {
     let mut session = seated();
     let sharing = Media {
         sharing: true,
         ..Media::default()
     };
-    let shared = |version, by| Call {
-        sharer: Some(id(by)),
-        ..call(version)
+    let shared = |version, by, shares| {
+        let mut call = call(version);
+        call.sharer = Some(id(by));
+        call.participants[1].shares = shares;
+        call
     };
-    hear(&mut session, shared(2, "ana"), 0);
-    assert_eq!(session.set_media(sharing), [media(sharing)]);
+    hear(&mut session, shared(2, "ana", 0), 0);
+    assert_eq!(session.set_media(sharing), [share(true)]);
     // From before the server knew of ours.
-    assert_eq!(hear(&mut session, shared(3, "ana"), 0), []);
-    assert_eq!(hear(&mut session, shared(4, "me"), 0), []);
-    let over = [Effect::StopShare, media(Media::default())];
-    assert_eq!(hear(&mut session, shared(5, "ana"), 0), over);
+    assert_eq!(hear(&mut session, shared(3, "ana", 0), 0), []);
+    // Whoever mutes doesn't share anew by that.
+    let quiet = Media {
+        muted: true,
+        ..sharing
+    };
+    assert_eq!(session.set_media(quiet), [media(quiet)]);
+    assert_eq!(session.set_media(sharing), [media(sharing)]);
+    // Ana was faster than any news of ours. No state ever showed it.
+    let over = [Effect::StopShare, share(false)];
+    assert_eq!(hear(&mut session, shared(4, "ana", 1), 0), over);
+
+    // The next one is another claim, and a late state of the first doesn't end it.
+    assert_eq!(session.set_media(sharing), [share(true)]);
+    assert_eq!(hear(&mut session, shared(5, "ana", 1), 0), []);
+    assert_eq!(hear(&mut session, shared(6, "me", 2), 0), []);
+    assert_eq!(hear(&mut session, shared(7, "ana", 2), 0), over);
+}
+
+#[test]
+fn a_share_that_the_server_refuses_ends_and_isnt_counted() {
+    let mut session = seated();
+    let sharing = Media {
+        sharing: true,
+        ..Media::default()
+    };
+    assert_eq!(session.share_refused(), []);
+    session.set_media(sharing);
+    let over = [Effect::StopShare, share(false)];
+    assert_eq!(session.share_refused(), over);
+    assert!(!session.media().sharing);
+    // The next one is the first that the server counts.
+    session.set_media(sharing);
+    let mut taken = call(2);
+    taken.sharer = Some(id("ana"));
+    taken.participants[1].shares = 1;
+    assert_eq!(hear(&mut session, taken, 0), over);
 }
 
 #[test]
@@ -655,6 +726,60 @@ fn somebody_alone_is_warned_in_time_and_can_stay() {
     assert_eq!(session.stay(), [stay]);
     hear(&mut session, call(3), 260_000);
     assert_eq!(session.alone_left(260_000), None);
+}
+
+#[test]
+fn the_wait_of_somebody_alone_counts_from_the_first_moment() {
+    let alone = Call {
+        alone_deadline: Some(51_000),
+        server_now: 1_000,
+        ..call(2)
+    };
+    // The stream can be faster than the answer, and has said it already.
+    let mut session = Session::new(id("me"), id("tab"));
+    session.join(channel());
+    hear(&mut session, alone.clone(), 10_000);
+    session.entered(1, joined(alone.clone()), 10_500);
+    assert_eq!(session.alone_left(20_000), Some(40_000));
+    assert_eq!(session.stay().len(), 1);
+    // Or it says it afterwards.
+    let mut session = Session::new(id("me"), id("tab"));
+    session.join(channel());
+    session.entered(1, joined(alone), 10_000);
+    assert_eq!(session.alone_left(20_000), Some(40_000));
+}
+
+#[test]
+fn calls_that_are_over_are_forgotten() {
+    let mut session = seated();
+    let other = |n: i64| Call {
+        id: id(&format!("other-{n}")),
+        ..ended(2, EndedBecause::Finished)
+    };
+    for n in 0..100 {
+        hear(&mut session, other(n), 1_000);
+    }
+    // Said again, it doesn't stay for longer.
+    let again = Call {
+        version: 3,
+        ..other(1)
+    };
+    hear(&mut session, again, 200_000);
+    session.listed(list(true, vec![call(1)]), 200_000);
+    session.tick(300_999);
+    assert!(session.find(&id("other-1")).is_some());
+    session.tick(301_000);
+    assert!((0..100).all(|n| session.find(&other(n).id).is_none()));
+    assert!(session.find(&id("call")).is_some());
+
+    // One stays for as long as its end is shown.
+    hear(&mut session, ended(3, EndedBecause::Finished), 400_000);
+    assert_eq!(session.left(), Some(&id("call")));
+    session.tick(900_000);
+    assert!(session.find(&id("call")).is_some());
+    session.dismiss();
+    session.tick(901_000);
+    assert!(session.find(&id("call")).is_none());
 }
 
 fn list(available: bool, calls: Vec<Call>) -> Calls {

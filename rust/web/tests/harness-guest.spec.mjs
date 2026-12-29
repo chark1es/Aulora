@@ -429,6 +429,27 @@ test("a transcript is announced, and a voice can stay out of it", async ({ page,
   await expect.poll(told).toEqual([{ out: true }]);
 });
 
+test("the notice of a transcript has to be seen before it counts", async ({ page, server }) => {
+  const visit = new Visit(server);
+  await ask(page, visit);
+  // As if another tab were in front.
+  const hide = (hidden) =>
+    page.evaluate((hidden) => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    }, hidden);
+  await hide(true);
+  await visit.admits([person("ana-1", "Mira Solen"), ada], { transcript: "t" });
+  const notice = page.getByRole("status").filter({ hasText: "being transcribed" });
+  await expect(notice).toContainText("What you say is written down");
+  await page.waitForTimeout(4_500);
+  await expect(notice).toContainText("What you say is written down");
+  const seen = Date.now();
+  await hide(false);
+  await expect(notice).not.toContainText("What you say is written down");
+  expect(Date.now() - seen).toBeGreaterThanOrEqual(2_900);
+});
+
 test("the devices are only opened when the guest asks for it", async ({ page, server }) => {
   const visit = new Visit(server);
   await visit.opens();

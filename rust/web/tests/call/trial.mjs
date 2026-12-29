@@ -338,7 +338,10 @@ const scenarios = {
       });
       await room.sees(name, who, { color: null });
     }
-    for (const name of ["a", "b"]) await room.call(name, "leave");
+    // Nothing goes out for even a moment longer: somebody may just have been put out.
+    for (const name of ["a", "b"]) {
+      equal(`what ${name} still sends`, await room.do(name, "leaves_at_once"), { all: true, live: [] });
+    }
     for (const name of ["a", "b"]) {
       await room.state(name, "left");
       equal("devices still on", await room.seats.get(name).run("open_devices"), []);
