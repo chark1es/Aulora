@@ -47,8 +47,8 @@ pub enum Need {
     Names(Vec<Id>),
     /// How someone who is outside can get in.
     Joining,
-    /// How much is unread in these.
-    Counts(Vec<Id>),
+    /// How much is unread in these, and the number of the question.
+    Counts(Vec<Id>, u64),
 }
 
 /// What a group of the list is.
