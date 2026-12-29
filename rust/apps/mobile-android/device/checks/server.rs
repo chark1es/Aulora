@@ -931,6 +931,7 @@ fn replaces(phone: &Phone, keyboard: &Typist, text: &str) -> Outcome {
 /// whole or on the app's main thread. The time between this and the app is in both. The log says
 /// what a letter is made of.
 pub fn types_in_a_long_note(phone: &Phone) -> Outcome {
+    type Part = fn(&Letter) -> f64;
     const FEW: &str = "The way over the ridge. ";
     makes_a_note(phone, "The whole tour")?;
     let keyboard = phone.connect()?;
@@ -952,7 +953,7 @@ pub fn types_in_a_long_note(phone: &Phone) -> Outcome {
         letter.say(phone, "500 paragraphs")?;
         long.push(letter);
     }
-    let parts: [(&str, fn(&Letter) -> f64); 2] = [
+    let parts: [(&str, Part); 2] = [
         ("", |letter| letter.whole),
         (" of the app’s main thread", Letter::busy),
     ];
