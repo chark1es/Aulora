@@ -4,6 +4,7 @@
 use super::{archive, backup, database, doctor, host, jobs, restore, restore::Mode, store::Store};
 use crate::{Clock, Env, State, installation, mail, reseal, stopping};
 use anyhow::{Context as _, anyhow, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -35,6 +36,8 @@ In a container of its own:
   backup run|watch|list           make one, serve requests and nights, list
   backup fetch <name>             bring one back from off site
   backup pin [<name>…]            retention leaves these alone, and no others
+  backup vault [<name>]           the closed storage of the bundled Vault, or whether
+                                  the newest one has it
   restore <name>                  try a backup and throw the copy away
   restore <name> --replace        put it in place of the live database
   restore <name> --rewind         the same, after a failed update
@@ -128,15 +131,28 @@ async fn backups(env: &Env, args: &[&str]) -> anyhow::Result<()> {
             for name in backup::archive_of(env).names()? {
                 println!("{name}");
             }
-            if let Some(there) = Store::off_site(env)? {
-                for name in backup::off_site_names(&there).await? {
-                    println!("{name} (off site)");
-                }
+            for copy in backup::copies(env).await? {
+                let whose = if copy.ours { "" } else { ", of another server" };
+                println!("{} (off site{whose})", copy.called());
             }
             Ok(())
         }
         ["pin", names @ ..] => backup::archive_of(env).pin(names),
         ["fetch", name] => backup::bring_back(env, name).await,
+        ["vault"] => {
+            let archive = backup::archive_of(env);
+            let newest = archive.names()?.pop().context("there is no backup yet")?;
+            archive.vault(&archive.manifest(&newest)?).await?;
+            println!("{newest}");
+            Ok(())
+        }
+        // For auloractl, which puts it into the empty Vault of a new machine.
+        ["vault", name] => {
+            let archive = backup::archive_of(env);
+            let storage = archive.vault(&archive.manifest(name)?).await?;
+            println!("{}", STANDARD.encode(storage));
+            Ok(())
+        }
         _ => bail!("{USAGE}"),
     }
 }

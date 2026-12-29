@@ -21,9 +21,14 @@ pub const IMAGES: [&str; 5] = ["proxy", "push", "server", "speech", "tools"];
 /// Those that only some deployments need, each with its profile in the Compose file.
 const OPTIONAL: [(&str, &str); 2] = [("push", "push-relay"), ("speech", "transcriber")];
 const FORMAT: u32 = 1;
+/// What a release can ask of the program that installs it, in [`Release::needs`]. Nothing yet.
+const KNOWN: [&str; 0] = [];
 
+/// A field that an older program doesn't know is left out by it, because programs are older
+/// than the releases that they install. One that it must not leave out also gets a word in
+/// `needs`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Release {
     pub format: u32,
     pub version: String,
@@ -33,6 +38,9 @@ pub struct Release {
     #[serde(default)]
     pub notes: String,
     pub images: BTreeMap<String, String>,
+    /// Whoever doesn't know one of these words can't install this release.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +48,7 @@ pub enum Refused {
     NoKey,
     Signature,
     Contents,
+    Newer,
 }
 
 impl fmt::Display for Refused {
@@ -53,6 +62,11 @@ impl fmt::Display for Refused {
                 "The release isn't signed with a key that this server trusts. Nothing was changed."
             }
             Self::Contents => "The release is signed, but this version can't read it.",
+            Self::Newer => {
+                "This release can only be installed by a newer auloractl. Take the new install.sh \
+                 from the release page, on Windows install.ps1, and run it in the same folder. On \
+                 Coolify, the guide for operators says how to deploy it by hand."
+            }
         })
     }
 }
@@ -108,6 +122,18 @@ pub fn verify(manifest: &[u8], signature: &[u8], keys: &[String]) -> Result<Rele
     });
     if !trusted {
         return Err(Refused::Signature);
+    }
+    // First of all, because the rest can have any form then.
+    #[derive(Deserialize)]
+    struct Asks {
+        format: u32,
+        #[serde(default)]
+        needs: Vec<String>,
+    }
+    let asks: Asks = serde_json::from_slice(manifest).map_err(|_| Refused::Contents)?;
+    let is_known = |need: &String| KNOWN.contains(&need.as_str());
+    if asks.format > FORMAT || !asks.needs.iter().all(is_known) {
+        return Err(Refused::Newer);
     }
     let release: Release = serde_json::from_slice(manifest).map_err(|_| Refused::Contents)?;
     if release.is_sound() {
@@ -219,6 +245,7 @@ pub fn example(version: &str) -> Release {
         published_at: "2026-12-28T00:00:00Z".into(),
         notes: "Example".into(),
         images: IMAGES.iter().map(image).collect(),
+        needs: Vec::new(),
     }
 }
 
@@ -253,6 +280,35 @@ mod tests {
         for bad in ["", "x", &STANDARD.encode([0; 64])] {
             assert_eq!(check(&bytes, bad, &keys), wrong, "{bad}");
         }
+    }
+
+    #[test]
+    fn an_older_program_reads_what_it_knows_and_stops_where_it_must() {
+        let read = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut manifest = serde_json::to_value(example("2.1.0")).unwrap();
+            change(&mut manifest);
+            let bytes = serde_json::to_vec(&manifest).unwrap();
+            let (private, public) = new_key().unwrap();
+            let pair = STANDARD.decode(private).unwrap();
+            let pair = Ed25519KeyPair::from_pkcs8(&pair).unwrap();
+            let signature = STANDARD.encode(pair.sign(&bytes).as_ref());
+            verify(&bytes, signature.as_bytes(), &[public])
+        };
+        let with = |name: &'static str, value: serde_json::Value| {
+            read(&move |manifest: &mut serde_json::Value| manifest[name] = value.clone())
+        };
+        assert_eq!(with("later", "a new field".into()), Ok(example("2.1.0")));
+        assert_eq!(with("needs", serde_json::json!([])), Ok(example("2.1.0")));
+        let needed = serde_json::json!(["synthetic"]);
+        assert_eq!(with("needs", needed), Err(Refused::Newer));
+        assert_eq!(with("format", 2.into()), Err(Refused::Newer));
+        assert_eq!(with("images", 1.into()), Err(Refused::Contents));
+        // A release without the field is the same as before.
+        assert!(
+            !serde_json::to_string(&example("2.1.0"))
+                .unwrap()
+                .contains("needs")
+        );
     }
 
     #[test]

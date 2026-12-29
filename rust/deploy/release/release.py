@@ -13,6 +13,8 @@ writes the files that people download. It never publishes anything.
 
 docs/rust-redesign/releasing-2.md explains the whole.
 """
+import base64
+import binascii
 import hashlib
 import html
 import json
@@ -58,8 +60,8 @@ WORKFLOWS = (
 ENVIRONMENT = "rust-release"
 # Never "v": installers of 1.x take the highest tag vX.Y.Z, and its servers offer it.
 TAG = "aulora-"
-# Where the stores have 2.x, as variables of the repository. Until every server has
-# moved, a channel of 1.x would bring 2.x to people whose server can't talk to it.
+# Where the stores have 2.x, as variables of the repository. Never a channel of 1.x: it would
+# bring 2.x to people whose server can't talk to it.
 STORES = {
     "android": ("AULORA_ANDROID_PAGE", "AULORA_ANDROID_TRACK"),
     "ios": ("AULORA_IOS_PAGE", "AULORA_IOS_GROUP"),
@@ -69,6 +71,8 @@ OLD_INVITATION = "https://testflight.apple.com/join/YUp4ugyv"
 # What a program contains beside crates. Pictures that the import draws have text.
 ASSETS = {
     "aulora-backend": {"DM Sans": "crates/ui-gpui/assets/fonts/dmsans-OFL.txt"},
+    # Rust links it into the two programs for Linux, so that they run on every system.
+    "aulora-operator": {"musl 1.2.5, in the programs for Linux": "deploy/licenses/musl-1.2.5.txt"},
     "aulora-web": {
         "DM Sans": "crates/ui-gpui/assets/fonts/dmsans-OFL.txt",
         "Space Grotesk": "crates/ui-gpui/assets/fonts/spacegrotesk-OFL.txt",
@@ -89,6 +93,9 @@ HELD = {
     "erased": "erased",
     "convert_case_extras": "convert_case_extras",
 }
+# What `auloractl` has to understand to install this version, in the words of KNOWN in release.rs.
+# An older one that doesn't know a word says that a newer one is needed.
+NEEDS = ()
 # What `publish` adds to the approved files.
 SIGNATURE = "aulora-server.json.sig"
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?")
@@ -124,13 +131,21 @@ def newer(tag, published):
     return sorted(t for t in published if t != tag and parse(t.removeprefix(TAG)) >= number)
 
 
+def in_the_way(tag, published):
+    """Newer versions that forbid this one. A preview of the next version doesn't stop a final
+    one, because whoever takes only final versions never hears of it."""
+    final = parse(tag.removeprefix(TAG))[3]
+    return [t for t in newer(tag, published) if not final or parse(t.removeprefix(TAG))[3]]
+
+
 def is_out(tag, published):
-    """Whether an earlier attempt of `publish` already made this version public. Then only
-    the feeds are left, which must never go back to an older version."""
-    later = newer(tag, published)
+    """Whether an earlier attempt of `publish` already made this version public, so that only
+    the feeds are left. And whether the feed for previews may have it: no feed ever goes back
+    to an older version."""
+    later = in_the_way(tag, published)
     if later:
         raise Refused(f"{', '.join(later)} is out by now, and versions only go up")
-    return tag in published
+    return {"out": tag in published, "beta": not newer(tag, published)}
 
 
 def strays(tags):
@@ -171,6 +186,36 @@ def offered(text):
     return "TO BE READ BY THE OWNER" not in text and "[" not in text
 
 
+def bad_keys(text):
+    """What is wrong with the public keys that are built into every program. The spare one is
+    never used until the first is lost, so nobody would notice a mistake in it before."""
+    # As release.rs takes them apart.
+    keys = [key for key in re.split("[, ]", text) if key]
+    for place, key in enumerate(keys, 1):
+        try:
+            size = len(base64.b64decode(key, validate=True))
+        except (binascii.Error, ValueError):
+            size = None
+        if size != 32:
+            return f"has something else than a public key in place {place}"
+    if len(set(keys)) < 2:
+        return "needs two different keys. Without a spare one, a lost key ends all updates"
+    return None
+
+
+# What a run's name begins with if somebody chose only a part of its tests.
+PART = "Only a part:"
+
+
+def newest(runs):
+    """How the newest whole run went. One of a part says nothing about the rest, and that of a
+    pull request leaves out what the change didn't touch."""
+    for run in runs:
+        if run["event"] != "pull_request" and not run["display_title"].startswith(PART):
+            return run["conclusion"] or run["status"]
+    return None
+
+
 def decide(facts):
     """What to do, and everything that forbids publishing. A dry run goes on
     anyway and only says so."""
@@ -191,7 +236,7 @@ def decide(facts):
         why.append(f"publishing needs the tag typed out, and {tag} wasn't")
     if not facts["on_main"]:
         why.append("the commit isn't on main")
-    later = newer(tag, facts["published"])
+    later = in_the_way(tag, facts["published"])
     if later:
         why.append(f"{', '.join(later)} is out already, and versions only go up")
     if tag in facts["published"]:
@@ -216,6 +261,8 @@ def decide(facts):
         )
     if not facts["keys"]:
         why.append("the variable AULORA_RELEASE_KEYS is empty, so no server could trust this")
+    elif wrong := bad_keys(facts["keys"]):
+        why.append(f"AULORA_RELEASE_KEYS {wrong}")
     parts = facts["parts"]
     if stable:
         for name, part in parts.items():
@@ -231,10 +278,10 @@ def decide(facts):
                 ("ios", "AULORA_IOS_PAGE", OLD_INVITATION),
             ) if old and facts["stores"].get(own, "").rstrip("/") == old
         ]
-        if shared and not facts["stores_serve_2"]:
+        if shared:
             why.append(
                 f"{', '.join(shared)} would get 2.x in the channel of 1.x, also where the server hasn't "
-                "moved. If that is meant, set STORES_SERVE_2=true, which keeps 1.x builds away from it"
+                "moved. 2.x needs a channel of its own"
             )
     publish = bool(facts["confirmed"])
     if publish and why:
@@ -285,9 +332,8 @@ def plan():
         version = f"2.0.0-rehearsal.{env['GITHUB_RUN_NUMBER']}"
     checks = {}
     for name in WORKFLOWS:
-        runs = gh(f"repos/{repo}/actions/workflows/{name}/runs?head_sha={commit}&per_page=1", {})
-        run = (runs.get("workflow_runs") or [None])[0]
-        checks[name] = run and (run["conclusion"] or run["status"])
+        runs = gh(f"repos/{repo}/actions/workflows/{name}/runs?head_sha={commit}&per_page=100", {})
+        checks[name] = newest(runs.get("workflow_runs", []))
     environment = gh(f"repos/{repo}/environments/{ENVIRONMENT}", {})
     reviewers = [
         rule for rule in environment.get("protection_rules", [])
@@ -308,7 +354,6 @@ def plan():
         "strays": strays(re.findall(r"refs/tags/(\S+)", tags)),
         "stores": stores,
         "old_track": env.get("PLAY_TRACK", "").strip(),
-        "stores_serve_2": env.get("STORES_SERVE_2") == "true",
         "notes": (ROOT / f"docs/release-notes-{tag}.md").is_file(),
         "checks": checks,
         "offer": offered(OFFER.read_text()),
@@ -730,6 +775,8 @@ def assemble(given, out, facts, parts):
             for image in IMAGES
         },
     }
+    if NEEDS:
+        manifest["needs"] = list(NEEDS)
     (out / "aulora-server.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
     if parts["desktop"]["ready"]:
         update = feed(version, facts["notes"], facts["date"], base, parts["desktop"],
@@ -761,7 +808,11 @@ def front(facts, absent):
         "",
     ]
     if preview:
-        lines += ["The setting is for previews. The server is offered the next ones too.", ""]
+        lines += [
+            "The setting is for previews. The server is offered the next ones too, and the newest is always on "
+            f"[this page](https://github.com/{facts['repo']}/releases/tag/server-beta).",
+            "",
+        ]
     lines += [
         "## Check what you download",
         "",
@@ -834,9 +885,9 @@ def main(args):
         case ["sums", folder, "--check"]:
             sums(folder, check=True)
         case ["out", tag]:
-            out = is_out(tag, published(env["GITHUB_REPOSITORY"]))
+            found = is_out(tag, published(env["GITHUB_REPOSITORY"]))
             with open(env["GITHUB_OUTPUT"], "a") as file:
-                file.write(f"out={json.dumps(out)}\n")
+                file.writelines(f"{name}={json.dumps(value)}\n" for name, value in found.items())
         case ["same", approved, public]:
             same(approved, public)
         case _:

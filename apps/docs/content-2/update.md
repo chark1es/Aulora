@@ -23,7 +23,19 @@ Run this once on the machine:
 auloractl service install
 ```
 
-From then on, owners find **Updates** in the settings of the server. **Look for a new version** asks for one, **Download it** gets it ready, and **Install…** does the rest. Nothing is ever installed without an owner. To have new versions downloaded by themselves, set `AULORA_AUTO_UPDATE=true` in `aulora/.env` and run `auloractl install`.
+On Linux it asks for one more command:
+
+```sh
+sudo loginctl enable-linger <your user>
+```
+
+Without that, updates from the app stop as soon as you sign out of the machine, also in the middle of one. The server then stays away until you run `auloractl resume`.
+
+From then on, owners find **Updates** in the settings of the server. **Look for a new version** asks for one, **Download it** gets it ready, and **Install…** does the rest. It installs the version that the page shows. If a newer one comes out in between, download that one first. Nothing is ever installed without an owner. To have new versions downloaded by themselves, set `AULORA_AUTO_UPDATE=true` in `aulora/.env` and run `auloractl install`.
+
+## Update auloractl itself
+
+An update brings a new server, and `auloractl` stays as it is. When it is older than the server, it says so after the update, and `auloractl check` does too. Then take `install.sh` from that release, on Windows `install.ps1`, and run it the way the message says. It keeps every setting and all data.
 
 ## Go back
 
@@ -51,7 +63,8 @@ It finishes what was interrupted, or undoes it. Nothing else begins before that.
 
 | What happens | What to do |
 | --- | --- |
-| "Nothing on this server carries out updates" | Run `auloractl service install` on the machine |
+| "Nothing on this server carries out updates" | Run `auloractl service install` on the machine. If you did, you have probably signed out since: see `enable-linger` above |
+| "there is no installation in …" | You are in another folder. Go to where the folder `aulora` is |
 | The old version is back after an update | The new one wasn't well. Your data is as before. Read what `auloractl update` said, then try again or wait for the next version |
 | The update stops because files are missing | The storage has lost files since the last backup. Look for them first. If you start the update again, it goes on without them |
 | "was interrupted" | Run `auloractl resume` |

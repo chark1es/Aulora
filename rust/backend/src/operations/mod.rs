@@ -8,12 +8,14 @@ mod database;
 mod doctor;
 mod host;
 mod jobs;
+mod off_site;
 mod relay;
 mod replaced;
 mod restore;
 mod store;
 #[cfg(test)]
 mod tests;
+mod vault;
 
 pub(crate) use backup::space;
 pub use doctor::watch_calls;
@@ -139,7 +141,8 @@ impl Answer for Backups {
     }
 }
 
-/// Queues a backup, or finds the one that already waits.
+/// Queues a backup, or finds the one that already waits. If that is for an update now, it
+/// becomes one, because retention must not remove the way back from it.
 async fn queue_backup(
     db: &mut PgConnection,
     now: i64,
@@ -149,7 +152,8 @@ async fn queue_backup(
     let id: String = sqlx::query_scalar(
         "INSERT INTO backup_runs AS b (id, trigger, state, requested_by, requested_at)
          VALUES ($1, $2, 'requested', $3, $4)
-         ON CONFLICT (state) WHERE state = 'requested' DO UPDATE SET trigger = b.trigger
+         ON CONFLICT (state) WHERE state = 'requested' DO UPDATE SET trigger =
+            CASE WHEN excluded.trigger = 'update' THEN 'update' ELSE b.trigger END
          RETURNING id",
     )
     .bind(crate::new_id(now).as_str())

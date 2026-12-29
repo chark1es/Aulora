@@ -1,6 +1,6 @@
 TO BE READ BY THE OWNER. This is a draft, no lawyer has seen it, and it binds whoever publishes. Fill in the address below, and then remove this line and the empty one after it. Until then no release goes out.
 
-The source of the free software in Aulora's images
+The source of the free software in Aulora's images and in its AppImage
 
 The images aulora-server, aulora-tools, aulora-proxy, aulora-push and aulora-speech contain
 programs and libraries of others beside Aulora's own. Some of those are under the GNU General
@@ -8,20 +8,25 @@ Public License or the GNU Lesser General Public License, for example BusyBox, Ba
 library of Debian. This offer is for them. Aulora's own programs have another licence, and
 this offer doesn't cover them.
 
-packages.txt beside this file names each package in this image, its exact version, and where
-its source is. We took all of them as their distributions made them, and changed none. The page
-of each version of Aulora on GitHub also has these sources, as aulora-sources-1.tar and so on.
+The AppImage for Linux begins with a small program, the AppImage runtime. It contains libfuse
+3.15.0 under the GNU Lesser General Public License 2.1, with a change by the authors of the
+runtime. The offer is for that too, with everything that is needed to build the program again.
+
+In an image, packages.txt beside this file names each of its packages, the exact version, and
+where the source is. We took all of them as their distributions made them, and changed none. The
+page of each version of Aulora on GitHub has all these sources, as aulora-sources-1.tar and so on.
 
 If you can't get a source there, we send it to you: for at least three years after we last
-gave out the image that you have, and for as long as we offer support for it, we give anyone
+gave out the image or app that you have, and for as long as we offer support for it, we give anyone
 who asks a complete machine-readable copy of the corresponding source code of these parts, on
 a medium customarily used for software interchange. We charge no more than what it costs us
 to send it. The offer holds for everybody who has this text, not only for our customers.
 
 Write to: [ADDRESS OF THE OWNER]
-Say which image you have, and its version. `docker image inspect` shows it as
-org.opencontainers.image.version.
+Say which image or app you have, and its version. For an image, `docker image inspect` shows
+it as org.opencontainers.image.version.
 
-The texts of these licences are in the folder common/ beside this file, and packages.txt says
-where that of every other licence is. These parts come without any warranty, as their licences
-say.
+In an image, the texts of these licences are in the folder common/ beside this file, and
+packages.txt says where that of every other licence is. In the AppImage they are in
+APPIMAGE_RUNTIME_NOTICES.txt beside it. These parts come without any warranty, as their
+licences say.

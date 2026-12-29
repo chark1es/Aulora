@@ -17,14 +17,18 @@ Note what you see, never a password, a token or a key.
 Follow [Installing 2.0](../installing-2.md) **word for word, and do nothing that it doesn't say**. Whatever you had to know or look
 up besides is a fault of the guide. Write it down.
 
+**While only previews are out,** there is no page `server-stable` and none for apps. The guide says what is different then:
+`install.sh` comes from [the page for previews][previews], and `AULORA_UPDATE_CHANNEL=beta` belongs to the command. The
+desktop app for step 7 is a file of the preview's own page, `aulora-2.0.0-rc.1`, if that one has it.
+
 | # | Do | You should see | It failed if |
 | --- | --- | --- | --- |
 | 1 | Install Docker. Add a DNS name for the server | `docker info` works without `sudo`, or the guide told you why not | The installer says only "permission denied" |
-| 2 | Run `install.sh` | Warnings only if the machine is too small. Then about ten short questions, each of which you understand | It downloads first and complains later, or a question needs knowledge that the guide doesn't give |
+| 2 | Run `sh install.sh --set AULORA_UPDATE_CHANNEL=beta` | Warnings only if the machine is too small. Then about ten short questions, each of which you understand | It downloads first and complains later, or a question needs knowledge that the guide doesn't give |
 | 3 | Answer once wrongly: `Aulora` as the sender | It says what a sender looks like, and asks again | It goes on |
 | 4 | Let it finish | The test mail arrives, **not in the spam folder**. At the end it says that nobody gets to the server yet, and what to do | It says that Aulora runs, or stops with an error that names no setting |
 | 5 | Set up Caddy as in the guide | The address opens in a browser without a warning about the certificate | |
-| 6 | `auloractl check` | Every line `ok`. A warning that backups are on the same disk is right | Any `BROKEN` |
+| 6 | `auloractl check`, and look at the owners' page for updates | Every line `ok`, and the page knows the newest preview. A warning that backups are on the same disk is right | Any `BROKEN` |
 | 7 | Sign in in a browser, on a phone without Wi-Fi, and in the desktop app. Write a message on one | It is on the others within a second | It only comes after a reload: then WebSockets don't get through |
 | 8 | Wait 10 minutes without touching anything, then write again | The same | The connection was cut and didn't come back |
 | 9 | Upload a file of 90 MB | It arrives and opens | An error 413: then the proxy in front has a limit that the guide must name |
@@ -58,10 +62,10 @@ cd preview
 sudo install -m 755 auloractl-linux-x86_64 /usr/local/bin/auloractl
 version=$(auloractl version)
 mkdir images && tar -xf images.tar -C images
-for name in server tools proxy; do
+for name in server tools proxy push speech; do
   sudo skopeo copy "oci:images/$name:$version" "docker-daemon:aulora-$name:$version"
 done
-auloractl install --local-images "$version"
+auloractl install --local-images "$version" --set AULORA_UPDATE_CHANNEL=beta
 ```
 
 Then go on with step 3 of part A. **For Coolify** the images need a registry, and one on the same machine is enough. After
@@ -70,7 +74,7 @@ the `mkdir` above:
 ```sh
 docker run -d --name registry --restart unless-stopped -p 127.0.0.1:5000:5000 \
   registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
-for name in server tools proxy; do
+for name in server tools proxy push speech; do
   skopeo copy --all --preserve-digests --dest-tls-verify=false \
     "oci:images/$name:$version" "docker://127.0.0.1:5000/aulora-$name:$version"
 done
@@ -89,9 +93,9 @@ On the second server, with the newest Coolify. **Note its version.** The head of
 
 | # | Do | You should see | It failed if |
 | --- | --- | --- | --- |
-| 1 | On your own computer: `auloractl release show`, `auloractl push-keys`, `openssl rand -base64 32` | Four lines that begin with `AULORA_`, a pair of keys, one key | |
-| 2 | A new resource: public repository, Docker Compose, base directory `/rust/deploy`, file `/compose.coolify.yaml`, and as commit the tag of the release | Coolify reads the file and shows its services | It complains about a line of the file. **Note the line** |
-| 3 | Enter the variables, `NODE_IP` too, and a `SETUP_TOKEN` of your own with 20 characters. The domain goes to `proxy`, port 8080 | Coolify has made the `SERVICE_PASSWORD_64_…` by itself | One of them is empty. **Then don't deploy:** the database would get an empty password |
+| 1 | On your own computer: `auloractl release show --url https://github.com/chark1es/Aulora/releases/download/server-beta/aulora-server.json`, `auloractl push-keys`, `openssl rand -base64 32` | Six lines that begin with `AULORA_`: the version and five images. A pair of keys, one key | It says that there is no such file: then the address is that of finished versions |
+| 2 | A new resource: public repository, Docker Compose, base directory `/rust/deploy`, file `/compose.coolify.yaml`, and as commit the tag of the preview, such as `aulora-2.0.0-rc.1` | Coolify reads the file and shows its services | It complains about a line of the file. **Note the line** |
+| 3 | Enter the variables, `AULORA_UPDATE_CHANNEL=beta` and `NODE_IP` too, and a `SETUP_TOKEN` of your own with 20 characters. The domain goes to `proxy`, port 8080 | Coolify has made the `SERVICE_PASSWORD_64_…` by itself | One of them is empty. **Then don't deploy:** the database would get an empty password |
 | 4 | Deploy | "Finished". `setup` and nothing else has ended | `front` can't be created: another network has 172.31.238.0/28. `AULORA_FRONT_SUBNET` changes it, and the guide should say so |
 | 5 | Open the address, and claim the server with the token | The certificate is good, and you are the owner | |
 | 6 | Steps 7 to 11 of part A | The same | |
@@ -110,6 +114,8 @@ On the second server, with the newest Coolify. **Note its version.** The head of
 | 3 | `auloractl service install`. Then update from the app, and cut the power in the middle | After the restart the update is finished or undone by itself. Nobody typed anything | The page says "installing" for more than 10 minutes |
 | 4 | On a Mac with Docker Desktop: `auloractl service install`, sign out and in again | `launchctl list` has `io.aulora.updater`, and the owners' page says that the machine listens | |
 | 5 | On Windows with Docker Desktop: `install.ps1` with `http://localhost:8080` | The server runs, and the page opens | |
+
+[previews]: https://github.com/chark1es/Aulora/releases/tag/server-beta
 
 ## What to send back
 

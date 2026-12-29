@@ -369,6 +369,11 @@ impl<'a> Restore<'a> {
                 .problems
                 .push("the database dump is missing or altered".into());
         }
+        if manifest.vault.is_some() {
+            report
+                .notes
+                .push("the storage of the bundled Vault is in it".into());
+        }
         for (keys, what) in [
             (&manifest.missing, "missing"),
             (&manifest.altered, "altered"),
@@ -797,6 +802,7 @@ mod tests {
                 sha256: String::new(),
                 bytes: 0,
             },
+            vault: None,
             objects: ["good", "altered", "surplus"]
                 .map(|key| (key.to_owned(), object("aa")))
                 .into(),

@@ -22,8 +22,9 @@ Every value arrives as it was given, also with `$`, `#`, quotes and spaces. In a
 one with spaces or `#` into single quotes. A variable that your shell has exported is no answer: only
 `.env` counts.
 
-**Copy `AULORA_ENCRYPTION_KEY` from `.env` to another machine.** No backup can be read without it, and
-backups don't contain it.
+**Copy `.env` to another machine.** Its `AULORA_ENCRYPTION_KEY` is the root key: no backup can be read without it, and
+backups don't contain it. With [the bundled Vault](#the-bundled-vault), copy `vault-unseal.json` too, to another place
+than `.env`.
 
 ## What runs
 
@@ -210,11 +211,21 @@ says so. Look for them, or start it again to go on without them.
 interrupted. `auloractl watch` does that by itself when the machine is back, and `check` says it.
 
 `auloractl watch` carries out what owners ask for. It listens on nothing and takes only `check`,
-`download` and `install`. `auloractl service install` keeps it running with launchd or systemd.
+`download` and `install`. `auloractl service install` keeps it running with launchd or systemd. What it installs is
+the version that the app shows as ready: a newer offer or another channel makes a download void, and it has to be
+downloaded again.
+
+**On Linux the service ends when you sign out,** also in the middle of an update, unless you allow it to go on once:
+`sudo loginctl enable-linger <your user>`. `service install` and `check` warn as long as that is missing.
+
+**An update doesn't replace `auloractl`.** If it is older than the server, `update` and `check` say so. Then take
+`install.sh` of that release, on Windows `install.ps1`, and run it as they say. It keeps every setting and all data.
+The program doesn't exchange itself, because if that went wrong, the tool for repairs would be what is broken.
 
 ## Backups
 
-Each backup is a dump of Postgres, then a copy of the whole bucket, then a manifest with the digest of
+Each backup is a dump of Postgres, then a copy of the whole bucket, with the bundled Vault also its closed storage,
+and then a manifest with the digest of
 everything. Files are stored once and shared by all backups. The files are encrypted already, but the
 dump holds names, addresses and password hashes, so treat it as private.
 
@@ -260,10 +271,18 @@ auloractl go-live
 - **A storage limit counts right after a restore.** Files from after the backup take up space without
   belonging to anyone, so they count as deleted ones. If those are more than the limit, nobody can upload
   until `--forget`, or until an owner raises the limit.
-- **On a new machine:** install with the old `.env`. `auloractl backup list` shows what is in the second
+- **On a new machine:** put the old `.env` into the folder `aulora`, with the bundled Vault also `vault-unseal.json`, and
+  run `auloractl install`. `auloractl backup list` shows what is in the second
   store. Then `auloractl backup fetch <name>`, `auloractl restore <name> --replace` and `auloractl go-live`.
   Don't claim the empty server: while it has no owner, it makes no nightly backups and touches nothing in
-  the second store. Every server removes only backups of its own there.
+  the second store.
+- **Several servers can share a second store.** Each has a place of its own there, `servers/<its host>-<a number>/`, and
+  writes and removes nothing outside of it. `auloractl backup list` marks those of others, and `backup fetch` takes
+  them by the name that it prints. The place belongs to the workspace and the public address. So a copy that goes
+  live at another address doesn't touch the backups of the real server. After a change of the address, the old place
+  stays until you delete it. The first previews wrote `runs/` and `objects/` at the top of the store. Those can still
+  be fetched, and each server removes its own there in their time. The first backup after such a preview sends every
+  file once more.
 - **If the database is gone and one from before a restore is still there,** the server doesn't start with an
   empty one. `auloractl restore --undo` brings it back.
 
@@ -411,7 +430,15 @@ If some values can't be opened, the overview says how many, and the old key stay
 `auloractl vault setup` makes a root key that only Vault can open, under a new key version, and lets the
 server use it. The old key stays [until nothing needs it](#changing-the-root-key). Move
 `vault-unseal.json` to another machine, because whoever has it and `.env` has
-the key. After a restart, Vault stays closed until `auloractl vault unseal`. The server waits for it: it
+the key.
+
+**What a new machine needs, if this one is lost:** `.env`, `vault-unseal.json`, and a backup from the second store. `.env` has the root key only wrapped, and what unwraps it is in Vault's storage alone. So every backup has a copy of
+that storage, closed as it is on the disk. The service `vault-copy` makes it, and it is always from after the dump.
+Backups from before `vault setup`, and those of the first previews, don't have it. So run `auloractl backup` after the setup. `auloractl check` warns if the newest backup lacks it.
+`auloractl restore <name> --replace` puts it back first, opens Vault, and only then goes on with the data. It never
+touches a Vault that has a key already.
+
+After a restart, Vault stays closed until `auloractl vault unseal`. The server waits for it: it
 answers everything with 503, says why at `/health/ready` and in `doctor`, and serves within seconds once
 Vault is open. The same goes for any key manager that can't be reached. If it refuses the token or
 doesn't know the key, the server ends and says so. If only an older key version is missing, the server

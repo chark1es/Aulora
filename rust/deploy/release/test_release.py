@@ -1,4 +1,5 @@
 """Tests of release.py, without a network and without a build."""
+import base64
 import hashlib
 import io
 import json
@@ -20,15 +21,25 @@ DATE = "2026-12-28T00:00:00Z"
 STORES = {name: f"https://example.com/{name}" for both in release.STORES.values() for name in both}
 
 
+# Two public keys that nobody has the private halves of.
+KEYS = ",".join(base64.b64encode(bytes([number]) * 32).decode() for number in (1, 2))
+
+
+def parts_with(*ready):
+    """The parts as if these apps were ready. What parts.json says today has to change nothing
+    here: these tests run before every release."""
+    return {name: {**part, "ready": name in ready or not part["workflow"]}
+            for name, part in release.read_parts().items()}
+
+
 def facts(**changes):
-    parts = {name: {**part, "ready": True} for name, part in release.read_parts().items()}
     return {
         "version": "2.0.0", "tag": "aulora-2.0.0", "ref": "refs/tags/aulora-2.0.0",
         "confirmed": "aulora-2.0.0", "strays": [], "stores": STORES,
-        "old_track": "alpha", "stores_serve_2": False,
+        "old_track": "alpha",
         "on_main": True, "published": ["aulora-2.0.0-rc.1"], "notes": True, "offer": True,
-        "checks": dict.fromkeys(release.WORKFLOWS, "success"), "reviewers": [1], "keys": "key",
-        "parts": parts, **changes,
+        "checks": dict.fromkeys(release.WORKFLOWS, "success"), "reviewers": [1], "keys": KEYS,
+        "parts": parts_with(*release.APPS), **changes,
     }
 
 
@@ -42,7 +53,7 @@ class Plan(unittest.TestCase):
             ({"ref": "refs/heads/main"}, "not on a branch"),
             ({"confirmed": "yes"}, "typed out"),
             ({"on_main": False}, "isn't on main"),
-            ({"published": ["aulora-2.0.1"]}, "only go up"),
+            ({"published": ["aulora-2.0.1", "aulora-2.0.2-rc.1"]}, "aulora-2.0.1 is out already, and versions only"),
             ({"published": ["aulora-2.0.0"]}, "nobody may change"),
             ({"stores": {**STORES, "AULORA_ANDROID_TRACK": "alpha"}}, "android would get 2.x"),
             ({"stores": {**STORES, "AULORA_IOS_PAGE": release.OLD_INVITATION + "/"}}, "ios would get"),
@@ -55,7 +66,11 @@ class Plan(unittest.TestCase):
             ({"offer": False}, "source-offer.txt"),
             ({"reviewers": []}, "asks nobody"),
             ({"keys": ""}, "AULORA_RELEASE_KEYS"),
-            ({"parts": release.read_parts()}, "desktop isn't ready"),
+            ({"keys": KEYS.split(",")[0]}, "needs two different keys"),
+            ({"keys": f"{KEYS.split(',')[0]} {KEYS.split(',')[0]}"}, "needs two different keys"),
+            ({"keys": KEYS[:-6]}, "something else than a public key in place 2"),
+            ({"keys": f"{KEYS},c2hvcnQ="}, "something else than a public key in place 3"),
+            ({"parts": parts_with()}, "desktop isn't ready"),
         ]:
             with self.assertRaisesRegex(Refused, re.escape(word)):
                 release.decide(facts(**change))
@@ -64,17 +79,70 @@ class Plan(unittest.TestCase):
             self.assertFalse(plan["publish"])
             self.assertTrue(word == "typed out" or word in "\n".join(why), word)
 
-    def test_the_owner_may_give_2x_the_old_channels(self):
+    def test_nothing_gives_2x_the_old_channels(self):
         stores = {**STORES, "AULORA_ANDROID_TRACK": "alpha", "AULORA_IOS_PAGE": release.OLD_INVITATION}
-        plan, _ = release.decide(facts(stores=stores, stores_serve_2=True))
-        self.assertTrue(plan["publish"])
+        with self.assertRaisesRegex(Refused, "android, ios would get 2.x in the channel of 1.x"):
+            release.decide(facts(stores=stores, stores_serve_2=True))
+        workflow = (release.ROOT / ".github/workflows/rust-release.yml").read_text()
+        self.assertNotIn("STORES_SERVE_2", workflow + (release.HERE / "release.py").read_text())
 
-    def test_a_preview_may_lack_parts(self):
+    def test_a_preview_may_lack_parts_and_a_final_version_none(self):
         tag = "aulora-2.0.0-rc.2"
-        rc = {"version": "2.0.0-rc.2", "tag": tag, "ref": f"refs/tags/{tag}", "confirmed": tag,
-              "parts": release.read_parts(), "stores": {}}
-        plan, _ = release.decide(facts(**rc))
-        self.assertEqual((plan["publish"], plan["prerelease"], plan["parts"]), (True, True, []))
+        rc = {"version": "2.0.0-rc.2", "tag": tag, "ref": f"refs/tags/{tag}", "confirmed": tag, "stores": {}}
+        for ready in ((), ("desktop",), ("android",), ("ios",), tuple(release.APPS)):
+            with self.subTest(ready):
+                parts = parts_with(*ready)
+                plan, why = release.decide(facts(**rc, parts=parts))
+                self.assertEqual((plan["publish"], plan["prerelease"], why), (True, True, []))
+                self.assertEqual(plan["parts"], list(ready))
+                missing = [name for name in release.APPS if name not in ready]
+                if missing:
+                    with self.assertRaises(Refused) as refused:
+                        release.decide(facts(parts=parts))
+                    found = re.findall(r"(\w+) isn't ready", str(refused.exception))
+                    self.assertEqual(found, missing)
+                else:
+                    self.assertTrue(release.decide(facts(parts=parts))[0]["publish"])
+
+    def test_a_run_of_a_part_counts_for_nothing(self):
+        def run(title, conclusion, event="workflow_dispatch", status="completed"):
+            return {"display_title": title, "conclusion": conclusion, "event": event, "status": status}
+        part = run("Only a part: simulation, seed 7", "success")
+        self.assertEqual(release.newest([part, run("Rust files", "failure")]), "failure")
+        self.assertEqual(release.newest([part, run("Rust files", "success")]), "success")
+        waits = run("Rust files", None, status="queued")
+        self.assertEqual(release.newest([waits, run("Rust files", "success")]), "queued")
+        # It leaves out what the change didn't touch.
+        self.assertIsNone(release.newest([part, run("A change", "success", "pull_request")]))
+        self.assertIsNone(release.newest([]))
+
+    def test_every_choice_of_a_required_workflow_is_in_its_name(self):
+        chosen = 0
+        for name in release.WORKFLOWS:
+            text = (release.ROOT / ".github/workflows" / name).read_text()
+            by_hand = re.search(r"^  workflow_dispatch:\n((?:    .*\n|\n)*)", text, re.M)[1]
+            choices = re.findall(r"^      ([\w-]+):", by_hand, re.M)
+            title = re.search(r"^run-name: >-\n((?:  .*\n)+)", text, re.M)
+            for choice in choices:
+                chosen += 1
+                self.assertTrue(title and f"inputs.{choice}" in title[1], f"{name}: {choice}")
+                self.assertIn(f"format('{release.PART} ", title[1])
+        self.assertGreater(chosen, 4)
+
+    def test_only_a_final_version_may_follow_a_newer_preview(self):
+        plan, _ = release.decide(facts(published=["aulora-2.0.1-rc.1", "aulora-2.0.0-rc.1"]))
+        self.assertTrue(plan["publish"])
+        rc = "aulora-2.0.0-rc.1"
+        for tag, out, said in [
+            ("aulora-2.0.0", ["aulora-2.0.0", "aulora-2.0.1-rc.1"], {"out": True, "beta": False}),
+            ("aulora-2.0.0", ["aulora-2.0.0", rc], {"out": True, "beta": True}),
+            ("aulora-2.0.0", ["aulora-2.0.1-rc.1"], {"out": False, "beta": False}),
+            (rc, [rc], {"out": True, "beta": True}),
+        ]:
+            self.assertEqual(release.is_out(tag, out), said)
+        for tag, out in [("aulora-2.0.0", "aulora-2.0.1"), (rc, "aulora-2.0.0"), (rc, "aulora-2.0.0-rc.2")]:
+            with self.assertRaisesRegex(Refused, re.escape(out)):
+                release.is_out(tag, [tag, out])
 
     def test_a_tag_that_begins_with_v_is_refused_at_once(self):
         for tag in ("v2.0.0", "v2.0.0-rc.1", "v1.9.9"):
@@ -94,14 +162,13 @@ class Plan(unittest.TestCase):
                 release.parse(bad)
 
     def test_a_release_says_which_apps_have_no_calls(self):
-        ready = {name: {**part, "ready": True} for name, part in release.read_parts().items()}
+        ready = parts_with(*release.APPS)
         phones = release.silent(ready, {"AULORA_RELEASE_CALLS": "true"})
         self.assertNotIn("Android", phones)
         # As the desktop's workflow says it now.
         self.assertEqual(release.silent(ready, {}), [*phones, "Android", "iPhone and iPad"])
         # Nobody misses calls in an app that isn't there.
-        self.assertEqual(release.silent(release.read_parts() | {
-            name: {**ready[name], "ready": False} for name in release.APPS}, {}), [])
+        self.assertEqual(release.silent(parts_with(), {}), [])
         said = release.no_calls(["Android"])
         about = {"notes": "What is new", "silent": ["Android"], "version": "2.0.0", "repo": "o/r"}
         self.assertTrue(release.front(about, []).startswith(said))
@@ -125,6 +192,99 @@ class Plan(unittest.TestCase):
         for part in release.read_parts().values():
             if part["workflow"]:
                 self.assertIn("workflow_call:", (folder / part["workflow"]).read_text())
+
+
+def jobs():
+    """Every job of every workflow: file, name and text. Read as text, because Python brings
+    nothing for YAML, and the form of our workflows is always the same."""
+    for file in sorted((release.ROOT / ".github/workflows").glob("*.yml")):
+        text = file.read_text().partition("\njobs:\n")[2]
+        for job in re.split(r"^(?=  [\w-]+:$)", text, flags=re.M)[1:]:
+            yield file.name, re.match(r"  ([\w-]+):", job)[1], job
+
+
+def steps(text):
+    return [step for step in re.split(r"^ +- (?=\w+:|\{)", text, flags=re.M)[1:]]
+
+
+# Actions that keep something for other runs by themselves, and how each is told not to.
+KEEPS = {
+    "oven-sh/setup-bun": "no-cache: true",
+    "actions/setup-node": "package-manager-cache: false",
+    "gradle/actions/setup-gradle": "cache-disabled: true",
+    "./.github/actions/setup-js": 'cache: "false"',
+}
+
+
+def untrusted(text):
+    """What of these steps could run something that another run or another person has changed."""
+    for step in steps(text):
+        used = re.search(r"^ *(?:- )?uses: (\S+)", step, re.M)
+        if not used:
+            continue
+        name, _, version = used[1].partition("@")
+        if name.startswith("./"):
+            inside = (release.ROOT / name / "action.yml").read_text()
+            # Its step with the cache is off, as the caller says.
+            inside = "".join(
+                f"- {part}" for part in steps(inside) if "if: inputs.cache == 'true'" not in part
+            ).replace("no-cache: ${{ inputs.cache != 'true' }}", "no-cache: true")
+            yield from untrusted(re.sub(r"^- ", "    - ", inside, flags=re.M))
+        elif not re.fullmatch(r"[0-9a-f]{40}", version):
+            yield f"{used[1]} isn't pinned"
+        if "cache" in name:
+            yield f"{name} is a cache"
+        # The actions that set something up keep a cache if they are asked to.
+        elif not name.startswith("./") and re.search(r"(?:^ +|[{,] *)cache: *(?!\"?false\b)\S", step, re.M):
+            yield f"{name} is asked for a cache"
+        if name in KEEPS and KEEPS[name] not in step:
+            yield f"{name} lacks {KEEPS[name]}"
+
+
+class Keys(unittest.TestCase):
+    def test_nothing_from_a_cache_runs_beside_a_key(self):
+        guarded = {}
+        for file, name, job in jobs():
+            # In one line, so that nothing here is overlooked.
+            self.assertNotRegex(job, r"(?m)^    environment:\s*$", file)
+            where = re.search(r"^    environment: (.+)$", job, re.M)
+            if where and re.search("release-signing|rust-release", where[1]):
+                guarded[file, name] = job
+                self.assertEqual(list(untrusted(job)), [], f"{file}: {name}")
+            else:
+                # A secret of these environments is empty anywhere else, or it is handed on.
+                self.assertNotRegex(job, r"(?m)^          (TAURI_SIGNING|AULORA_RELEASE)_PRIVATE_KEY: ", file)
+        # The apps of 1.x trust the same key as those of 2.x.
+        for one in [("rust-release-desktop.yml", "signed"), ("rust-release-desktop.yml", "mac-signed"),
+                    ("rust-release-android.yml", "sign"), ("rust-release-ios.yml", "sign"),
+                    ("rust-release.yml", "publish"), ("desktop-release.yml", "build"),
+                    ("mobile-release.yml", "android"), ("mobile-release.yml", "ios")]:
+            self.assertIn(one, guarded)
+
+    def test_a_cache_or_a_moving_action_is_found(self):
+        pinned = "a" * 40
+        for step, said in [
+            ("uses: actions/checkout@v7", "actions/checkout@v7 isn't pinned"),
+            (f"uses: actions/cache/restore@{pinned}", "actions/cache/restore is a cache"),
+            (f"name: Rust\n        uses: Swatinem/rust-cache@{pinned}", "Swatinem/rust-cache is a cache"),
+            (f"uses: oven-sh/setup-bun@{pinned}", "oven-sh/setup-bun lacks no-cache: true"),
+            (f"uses: actions/setup-python@{pinned}\n        with:\n          cache: pip",
+             "actions/setup-python is asked for a cache"),
+            (f"uses: actions/setup-java@{pinned}\n        with: {{ java-version: '21', cache: gradle }}",
+             "actions/setup-java is asked for a cache"),
+            ("uses: ./.github/actions/setup-js", './.github/actions/setup-js lacks cache: "false"'),
+        ]:
+            self.assertEqual(list(untrusted(f"    steps:\n      - {step}\n      - run: true\n")), [said])
+
+    def test_the_signer_comes_from_the_lock_before_the_key(self):
+        job = next(job for file, name, job in jobs() if (file, name) == ("rust-release-desktop.yml", "signed"))
+        install = [step for step in steps(job) if "bun install" in step]
+        self.assertEqual(len(install), 1)
+        self.assertIn("--frozen-lockfile --ignore-scripts", install[0])
+        self.assertNotIn("secrets.", install[0])
+        # Anything fetched later would run with the key.
+        script = (release.RUST / "apps/desktop/packaging/signatures.sh").read_text()
+        self.assertNotRegex(re.sub("(?m)^ *#.*", "", script), r"\b(bunx|npx|curl)\b")
 
 
 def blob(content):
@@ -293,7 +453,8 @@ class Publish(unittest.TestCase):
                 continue
             done = subprocess.run(
                 ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
-                cwd=release.ROOT, env={**env, "BEFORE": outputs.get("latest", "")},
+                cwd=release.ROOT,
+                env={**env, "BEFORE": outputs.get("latest", ""), "BETA": outputs.get("beta", "")},
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             ran.append(name)
             failed = failed or done.returncode != 0
@@ -322,6 +483,45 @@ class Publish(unittest.TestCase):
                 self.assertEqual(self.files(TAG), public)
                 self.assertNotRegex((self.store / "log").read_text(), f"(upload|edit|create) {TAG}")
                 self.assertFalse({"Publish", "Push the images", "Sign what servers look at"} & {*ran})
+
+    def test_a_newer_preview_stops_no_feed_of_a_final_version(self):
+        for broken in ("apps-stable", "server-stable", "server-beta"):
+            with self.subTest(broken):
+                self.fresh()
+                ran, failed, said = self.attempt(broken)
+                self.assertTrue(failed, said)
+                public = self.files(TAG)
+                # Before somebody repeats it, the next preview comes out.
+                for name, text in {"aulora-2.0.1-rc.1": "The preview", "server-beta": "Leads to the preview"}.items():
+                    folder = self.store / "releases" / name
+                    folder.mkdir(exist_ok=True)
+                    (folder / "aulora-server.json").write_text(text)
+                before = self.files("server-beta")
+                ran, failed, said = self.attempt()
+                self.assertFalse(failed, said)
+                self.assertEqual(self.files("apps-stable"), {"latest.json": public["aulora-apps.json"]})
+                self.assertEqual(self.files("server-stable")["aulora-server.json"], public["aulora-server.json"])
+                # Servers that take previews are further already.
+                self.assertEqual(self.files("server-beta"), before)
+                self.assertIn("server-beta stays as it is", said)
+
+    def test_each_feed_that_failed_is_finished(self):
+        for broken in ("apps-stable", "server-stable", "server-beta"):
+            with self.subTest(broken):
+                self.fresh()
+                self.assertTrue(self.attempt(broken)[1])
+                ran, failed, said = self.attempt()
+                self.assertFalse(failed, said)
+                for feed in ("server-stable", "server-beta"):
+                    self.assertEqual(
+                        self.files(feed)["aulora-server.json"], self.files(TAG)["aulora-server.json"])
+
+    def test_the_feeds_are_made_without_a_commit(self):
+        # GitHub's token may not name one whose workflows differ from those of main.
+        made = [line for _, _, script in scripts() for line in script.splitlines() if "gh release create" in line]
+        self.assertEqual(len(made), 3)
+        for line in made:
+            self.assertNotIn("--target", line)
 
     def test_a_draft_is_filled_again(self):
         ran, failed, said = self.attempt(TAG)
@@ -412,7 +612,7 @@ class Files(unittest.TestCase):
         return given
 
     def assemble(self, version, ready):
-        parts = {n: {**p, "ready": ready} for n, p in release.read_parts().items()}
+        parts = parts_with(*release.APPS if ready else ())
         out = self.place / "out"
         about = {"version": version, "commit": "c" * 40, "date": DATE, "repo": "Me/Aulora",
                  "notes": "What is new", "stores": STORES, "silent": []}
@@ -423,7 +623,8 @@ class Files(unittest.TestCase):
         out = self.assemble("2.0.0", ready=True)
         server = json.loads((out / "aulora-server.json").read_text())
         self.assertEqual(server["images"]["server"], "ghcr.io/me/aulora-server@sha256:" + "ab" * 32)
-        self.assertEqual(set(server), {"format", "version", "commit", "publishedAt", "notes", "images"})
+        self.assertEqual(
+            set(server) - {"needs"}, {"format", "version", "commit", "publishedAt", "notes", "images"})
         apps = json.loads((out / "aulora-apps.json").read_text())
         self.assertEqual(apps["version"], "2.0.0")
         self.assertEqual(set(apps["platforms"]), {
@@ -453,6 +654,14 @@ class Files(unittest.TestCase):
         (out / "install.sh").write_text("another")
         with self.assertRaises(Refused):
             release.sums(out, check=True)
+
+    def test_the_manifest_asks_only_for_what_auloractl_knows(self):
+        text = (release.RUST / "crates/operator/src/release.rs").read_text()
+        known = re.search(r"^const KNOWN: \[&str; \d+\] = \[(.*?)\];", text, re.M | re.S)[1]
+        self.assertLessEqual(set(release.NEEDS), set(re.findall(r'"([^"]+)"', known)))
+        with mock.patch.object(release, "NEEDS", ("synthetic",)):
+            out = self.assemble("2.0.0", ready=True)
+        self.assertEqual(json.loads((out / "aulora-server.json").read_text())["needs"], ["synthetic"])
 
     def test_the_feed_asks_for_what_the_packages_need(self):
         parts = json.loads((release.HERE / "parts.json").read_text())
@@ -490,6 +699,22 @@ class Files(unittest.TestCase):
         self.assertIn("\nsh install.sh --set AULORA_UPDATE_CHANNEL=beta\n", (out / "RELEASE_NOTES.md").read_text())
         # 1.x looks for this name in whatever is the latest release.
         self.assertFalse((out / "latest.json").exists())
+
+    def test_the_first_server_is_tried_with_previews_only(self):
+        # Before 2.0.0 nothing is at the addresses for finished versions.
+        checks = (release.ROOT / "docs/rust-redesign/first-server-checks.md").read_text()
+        self.assertIn("sh install.sh --set AULORA_UPDATE_CHANNEL=beta", checks)
+        for asked in re.findall(r"`(auloractl release show[^`]*)`", checks):
+            self.assertIn("/releases/download/server-beta/aulora-server.json", asked)
+        self.assertNotRegex(checks, r"releases/(tag|download)/(server|apps)-stable")
+        # The version and each image.
+        self.assertEqual(len(release.IMAGES) + 1, 6)
+        self.assertIn("Six lines that begin with `AULORA_`", checks)
+        for names in re.findall(r"for name in ([\w ]+); do", checks):
+            self.assertEqual(sorted(names.split()), sorted(release.IMAGES))
+        guide = (release.ROOT / "docs/installing-2.md").read_text()
+        self.assertIn("releases/tag/server-beta", guide)
+        self.assertIn("--set AULORA_UPDATE_CHANNEL=beta", guide)
 
     def test_what_is_missing_stops_it(self):
         with self.assertRaisesRegex(Refused, "at once"):
@@ -541,6 +766,17 @@ class Files(unittest.TestCase):
         listed = release.bill(crates, "aulora", "2.0.0", {("a", "1.0.0"): "ff"})["components"]
         self.assertEqual(listed[0]["licenses"], [{"expression": "MIT OR Apache-2.0"}])
         self.assertEqual(listed[0]["hashes"], [{"alg": "SHA-256", "content": "ff"}])
+
+    def test_the_programs_for_linux_name_the_library_that_is_in_them(self):
+        [(name, path)] = release.ASSETS["aulora-operator"].items()
+        text = (release.RUST / path).read_text()
+        self.assertIn("musl as a whole is licensed under", text)
+        self.assertIn(text.strip(), release.notices([], [(name, text)]))
+        # This version of Rust brings musl 1.2.5. After a newer one, look in its source at
+        # src/ci/docker/scripts/musl.sh, and take the text of that version.
+        workflow = (release.ROOT / ".github/workflows/rust-release.yml").read_text()
+        self.assertIn('rustup toolchain install 1.100.0 --profile minimal --target "$TARGET"', workflow)
+        self.assertTrue(name.startswith("musl 1.2.5"))
 
     def test_the_library_of_rust_is_in_the_notices(self):
         """With the words of the toolchain of 1.100.0, shortened."""

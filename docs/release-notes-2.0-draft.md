@@ -5,6 +5,9 @@ and copy it to `docs/release-notes-aulora-<version>.md`. The release puts its ow
 
 - Only with those pull requests: answering invitations and series in the calendar, two versions side by side, Google
   Drive on phones, films while they load, and notifications without Google.
+- For a preview: say in the first line that it is one. `server-stable` isn't there yet, so nothing here may lead to it. The
+  release adds how to install a preview, with the page `server-beta`, below this text. The guide at the end is for finished
+  versions, so take `docs/installing-2.md` in its place, which knows both.
 - If an app comes without calls, the release says so above this text by itself. Then change "Talk" too.
 - Nobody has tried it on real phones, or with real accounts at Google and GitHub, when this was written.
 -->
