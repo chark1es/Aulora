@@ -119,6 +119,53 @@ async fn history(server: &Fixture, channel: &str) -> Vec<Message> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn two_people_who_change_a_webhook_do_not_undo_each_other() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let hook = run(&server, "admin", create("general", "CI", &secret()))
+        .await
+        .unwrap();
+    // What somebody wants, and what they saw.
+    let rename = |name: &str, seen: &str| UpdateWebhook {
+        webhook: hook.clone(),
+        name: Some(name.into()),
+        before_name: Some(seen.into()),
+        channel: None,
+        before_channel: None,
+    };
+    let send_to = |channel: &str, seen: &str| UpdateWebhook {
+        webhook: hook.clone(),
+        name: None,
+        before_name: None,
+        channel: Some(id(channel)),
+        before_channel: Some(id(seen)),
+    };
+    let now = async || {
+        let one = ask(&server, "admin", Webhooks {}).await.unwrap().remove(0);
+        (one.name, one.channel.as_str().to_owned())
+    };
+    run(&server, "owner", rename("Builds", "CI")).await.unwrap();
+    // The other field is nobody's business.
+    run(&server, "admin", send_to("news", "general"))
+        .await
+        .unwrap();
+    assert_eq!(now().await, ("Builds".into(), "news".into()));
+
+    let late = run(&server, "admin", rename("Deploys", "CI")).await;
+    assert_eq!(code(late), Code::Conflict);
+    let late = run(&server, "owner", send_to("secret", "general")).await;
+    assert_eq!(code(late), Code::Conflict);
+    assert_eq!(now().await, ("Builds".into(), "news".into()));
+    // Both want the same, and whoever has looked again may change it.
+    run(&server, "admin", rename("Builds", "CI")).await.unwrap();
+    run(&server, "admin", rename("Deploys", "Builds"))
+        .await
+        .unwrap();
+    assert_eq!(now().await, ("Deploys".into(), "news".into()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_whoever_manages_a_channels_webhooks_can_touch_them() {
     let Some(server) = workspace().await else {
         return;
@@ -132,7 +179,9 @@ async fn only_whoever_manages_a_channels_webhooks_can_touch_them() {
     let update = |webhook: &Id, channel: Option<&str>| UpdateWebhook {
         webhook: webhook.clone(),
         name: Some("x".into()),
+        before_name: None,
         channel: channel.map(id),
+        before_channel: None,
     };
     let rotate = |webhook: &Id| SetWebhookToken {
         webhook: webhook.clone(),
@@ -292,7 +341,9 @@ async fn an_address_works_until_it_is_changed_or_deleted() {
     let update = UpdateWebhook {
         webhook: hook.clone(),
         name: Some("Builds".into()),
+        before_name: None,
         channel: Some(id("news")),
+        before_channel: None,
     };
     run(&server, "admin", update).await.unwrap();
     assert_eq!(say(&server, &path, "two").await.0, 200);

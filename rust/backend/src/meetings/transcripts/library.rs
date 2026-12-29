@@ -440,6 +440,21 @@ impl Handle for EditLine {
                 "A line has 1 to {MAX_LINE} characters."
             )));
         }
+        if let Some(before) = &self.before {
+            // The transcript is locked, so nobody else corrects it meanwhile.
+            let sealed: Option<String> =
+                sqlx::query_scalar("SELECT text FROM transcript_lines WHERE id = $1")
+                    .bind(self.line.as_str())
+                    .fetch_optional(ctx.db())
+                    .await?;
+            let sealed = sealed.ok_or_else(Error::not_found)?;
+            let now = ingest::open(&ctx.state, &self.line, &sealed);
+            if now.trim() != before.trim() && now.trim() != text {
+                return Err(Error::conflict(
+                    "Someone else has just corrected this. Look at it again.",
+                ));
+            }
+        }
         let context = ingest::context(&self.line);
         let sealed = ctx.state.keys().seal_string(&context, text);
         sqlx::query(

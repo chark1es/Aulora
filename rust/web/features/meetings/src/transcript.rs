@@ -12,7 +12,7 @@ use aulora_client_calls::transcript::{Reading, WHO_IS_MISSING, at, length, strea
 use aulora_web_client::StreamUpdate;
 use aulora_web_identity::{act, run};
 use aulora_web_shell::{Place, Route, Shell};
-use aulora_web_ui::{Confirm, Dialog, For, Show, TextArea, TextField};
+use aulora_web_ui::{Confirm, Dialog, For, Show, Text, TextArea, TextField};
 use aulora_web_workspace::workspace;
 use js_sys::Array;
 use leptos::{html, prelude::*, task::spawn_local};
@@ -463,37 +463,59 @@ fn text(sheet: Sheet, transcript: Shown) -> AnyView {
 
 /// A field for each recognized part. Only what changed is sent.
 fn correction(sheet: Sheet, said: Said, correcting: RwSignal<Option<Said>>) -> AnyView {
-    let lines: Vec<(Id, String, RwSignal<String>)> = said
-        .lines
-        .into_iter()
-        .map(|(id, text)| (id, text.clone(), RwSignal::new(text)))
-        .collect();
+    let lines = said.lines.into_iter();
+    let lines: Vec<(Id, Text)> = lines.map(|(id, text)| (id, Text::new(text))).collect();
     let fields: Vec<AnyView> = lines
         .iter()
         .enumerate()
-        .map(|(at, (_, _, text))| {
-            let label = format!("Part {}", at + 1);
-            view! { <TextArea label value=*text /> }.into_any()
+        .map(|(at, (_, text))| {
+            let (label, text) = (format!("Part {}", at + 1), *text);
+            view! {
+                <TextArea label value=text.value />
+                {text.meanwhile()}
+            }
+            .into_any()
         })
         .collect();
     let lines = StoredValue::new(lines);
+    // Somebody else can correct the same meanwhile.
+    on_change(move || {
+        let now = sheet.turns();
+        lines.with_value(|lines| {
+            for (id, text) in lines {
+                let mut all = now.iter().flat_map(|said| &said.lines);
+                if let Some((_, now)) = all.find(|(own, _)| own == id) {
+                    text.follow(now.clone());
+                }
+            }
+        });
+    });
+    sheet.shell.protect(Signal::derive(move || {
+        lines.with_value(|lines| lines.iter().any(|(_, text)| text.is_changed()))
+    }));
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let changed: Vec<EditLine> = lines.with_value(|lines| {
-            let new = lines.iter().filter_map(|(id, old, text)| {
-                let text = text.get_untracked().trim().to_owned();
-                (text != old.trim()).then(|| EditLine {
+        // Both texts stand there while somebody has to choose.
+        if lines.with_value(|lines| lines.iter().any(|(_, text)| text.ready().is_none())) {
+            return;
+        }
+        let changed: Vec<(Text, EditLine)> = lines.with_value(|lines| {
+            let new = lines.iter().filter_map(|(id, text)| {
+                let command = EditLine {
                     line: id.clone(),
-                    text,
-                })
+                    text: text.change()?.trim().to_owned(),
+                    before: Some(text.seen()),
+                };
+                Some((*text, command))
             });
             new.collect()
         });
         spawn_local(async move {
-            for command in changed {
+            for (text, command) in changed {
                 if act(sheet.shell, &command).await.is_none() {
                     return;
                 }
+                text.saved(command.text);
             }
             correcting.try_set(None);
         });

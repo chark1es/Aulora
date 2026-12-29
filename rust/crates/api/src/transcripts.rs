@@ -344,9 +344,13 @@ requests! { Command:
         transcript: Id,
         title: String,
     }
+    /// `before` is the text that the person corrects. If somebody else has made another one of it
+    /// since, it is a [`Conflict`](crate::Code::Conflict).
     EditLine("transcripts.edit_line") -> () {
         line: Id,
         text: String,
+        #[serde(default)]
+        before: Option<String>,
     }
     /// Keeps the title and the language of the summary that was there.
     EditSummary("transcripts.edit_summary") -> () {

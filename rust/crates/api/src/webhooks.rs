@@ -43,13 +43,19 @@ requests! { Command:
         name: String,
         token: String,
     }
-    /// Moving needs the right in both channels.
+    /// Moving needs the right in both channels. `before_name` and `before_channel` are what the
+    /// person saw when they changed it. If somebody else has made something else of it since, it
+    /// is a [`Conflict`](crate::Code::Conflict).
     UpdateWebhook("webhooks.update") -> () {
         webhook: Id,
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
+        before_name: Option<String>,
+        #[serde(default)]
         channel: Option<Id>,
+        #[serde(default)]
+        before_channel: Option<Id>,
     }
     /// The old address stops working.
     SetWebhookToken("webhooks.set_token") -> () {

@@ -149,6 +149,32 @@ fn a_transcript_is_read_and_corrected_with_the_keyboard_alone(cx: &mut TestAppCo
     let page = stage.page(cx);
     assert!(page.contains("You can’t correct this any more."), "{page}");
     assert!(page.contains("today"), "{page}");
+
+    // Somebody else corrects the same. That is said before anything is sent, and then the
+    // server hears which text this goes over.
+    assert_eq!(sent["args"]["before"], "We need new tyles");
+    let mut theirs = line.clone();
+    theirs["text"] = json!("We need new tiles");
+    let frame = Server::Event {
+        stream: "transcript:roof".into(),
+        seq: 2,
+        kind: "line".into(),
+        data: Some(theirs),
+    };
+    stage.hear(frame, cx);
+    stage.tab_to("Save", cx);
+    stage.press("enter", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("It says “We need new tiles” now"), "{page}");
+    assert_eq!(stage.left("transcripts.edit_line").len(), 1);
+    stage.tab_to("Save", cx);
+    stage.press("enter", cx);
+    stage.wait("the second correction", cx, |this, _| {
+        this.left("transcripts.edit_line").len() == 2
+    });
+    let args = &stage.left("transcripts.edit_line")[1]["args"];
+    assert_eq!(args["before"], "We need new tiles");
+    assert!(args["text"].as_str().unwrap().contains("today"));
 }
 
 /// Mira may do this in a workspace with these addons.

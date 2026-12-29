@@ -647,15 +647,21 @@ impl Services {
         self.fill_in(accounts, now, &command, Part::Transcripts, "")
     }
 
+    /// `before` is the text that they corrected. The server refuses this if somebody else has
+    /// made another one of it since.
     pub fn correct_line(
         &mut self,
         accounts: &mut Accounts,
         line: Id,
+        before: &str,
         text: &str,
         now: Now,
     ) -> (Option<Id>, Step) {
-        let text = text.trim().to_owned();
-        let command = EditLine { line, text };
+        let command = EditLine {
+            line,
+            text: text.trim().to_owned(),
+            before: Some(before.to_owned()),
+        };
         self.fill_in(accounts, now, &command, Part::Transcripts, "")
     }
 
