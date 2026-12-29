@@ -163,6 +163,13 @@ test("a summary is asked for with the name of the host that gets the text", asyn
   await button(view(page), "Correct the summary").click();
   const form = dialog(page, "Correct the summary");
   await form.getByRole("textbox", { name: /^Decisions/ }).fill("Ada repairs it\n\nEli pays");
+  // Somebody else is quicker, and theirs isn't replaced without a word.
+  const theirs = "Everybody agrees about the roof.";
+  await hall.has({ ...ended, summary: "ready" }, LINES, { summary: { ...summary, overview: theirs } });
+  await expect(page.getByText(theirs)).toBeVisible();
+  await button(form, "Save").click();
+  await expect(form.getByRole("alert")).toContainText("Somebody else has changed this summary");
+  expect(await hall.sent("transcripts.edit_summary")).toEqual([]);
   await button(form, "Save").click();
   await expect(form).toHaveCount(0);
   const [{ summary: sent }] = await hall.sent("transcripts.edit_summary");
