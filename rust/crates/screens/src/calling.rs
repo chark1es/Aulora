@@ -768,17 +768,15 @@ impl Client {
             Act::Reveal => self.reveal(account),
             Act::Float => self.hints.push(Hint::Float),
             Act::Mute(true) => {
-                self.calling.wants = false;
-                // Whoever mutes themselves doesn't want to be heard in the next one either.
-                if let Some(coming) = &mut self.calling.coming {
-                    coming.heard = false;
-                }
-                // Its button goes, and nobody may be heard later because a finger was on it.
-                self.hold_to_talk(false);
+                self.fall_silent();
                 self.order(account, Command::Mute(true));
             }
             Act::Mute(false) => self.speak(account),
             Act::Deafen(deafened) => {
+                // Whoever hears nothing isn't heard either.
+                if *deafened {
+                    self.fall_silent();
+                }
                 self.hold_to_talk(false);
                 self.order(account, Command::Deafen(*deafened));
             }
@@ -936,6 +934,17 @@ impl Client {
         if self.calling.coming.take().is_some_and(|coming| coming.seen) {
             self.turn_camera(account, true);
         }
+    }
+
+    /// They don't want to be heard any more. Nothing that they wanted before may change that
+    /// later: no late answer about the microphone, no call that they are on their way into, and
+    /// no finger that is still on the button.
+    fn fall_silent(&mut self) {
+        self.calling.wants = false;
+        if let Some(coming) = &mut self.calling.coming {
+            coming.heard = false;
+        }
+        self.hold_to_talk(false);
     }
 
     /// Someone wants to be heard.
