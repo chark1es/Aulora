@@ -4,7 +4,7 @@ use aulora_account::fixtures::id;
 use aulora_api::{notifications::Dnd, people::Choice};
 use serde_json::json;
 
-use super::world::{App, MINUTE, START, call, meeting};
+use super::world::{App, HOME, MINUTE, START, call, meeting};
 use crate::*;
 
 #[test]
@@ -118,6 +118,25 @@ fn a_call_rings_as_soon_as_the_app_knows_enough() {
     assert!(app.shown.is_empty());
     app.answer_all();
     assert_eq!(app.sees()[0].0, "Theo Park is calling");
+}
+
+/// Right after someone has signed in, the store can't be read yet.
+#[test]
+fn a_call_rings_that_came_before_the_store_was_there() {
+    let mut app = App::start();
+    app.quit();
+    app.wipe_unproven();
+    app.launch();
+    app.ring(call("k", "dm", 1, &["mira"], &["theo"]));
+    // This one is answered on another device before that.
+    app.ring(call("l", "dm", 1, &["mira"], &["theo"]));
+    app.ring(call("l", "dm", 2, &[], &["theo", "mira"]));
+    assert!(app.shown.is_empty());
+    app.store(HOME).authorize().unwrap();
+    app.pass(5_000);
+    assert_eq!(app.sees(), [("Theo Park is calling", "Video call")]);
+    assert_eq!(app.screen[0].cue, Some(Cue::Ring));
+    assert_eq!(app.shown.len(), 1);
 }
 
 #[test]
