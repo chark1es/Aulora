@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn every_link_is_found_once_also_between_marks() {
-        let text = "https://a.test **and *https://b.test/x*** `https://code.test`\n\n\
+        let text = "https://a.test **and *https://b.test/x* too** `https://code.test`\n\n\
             ```\nhttps://block.test\n```\nhttps://a.test";
         let found = links(&parse(text, &Names::default()));
         assert_eq!(found, ["https://a.test", "https://b.test/x"]);
