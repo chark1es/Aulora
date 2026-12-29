@@ -44,7 +44,11 @@ impl Copies {
         tokio::fs::copy(self.folder.join(FILE), to)
             .await
             .context("the copy can't be read")?;
-        tokio::fs::File::open(to).await?.sync_all().await?;
+        // Windows only lets somebody who may write wait for the disk. Elsewhere the copy can have
+        // come without that right, and doesn't need it.
+        let mut open = tokio::fs::OpenOptions::new();
+        let copy = open.read(true).write(cfg!(windows)).open(to).await?;
+        copy.sync_all().await?;
         digest_file(to).await
     }
 
