@@ -1468,7 +1468,10 @@ fn asks_about_messages(stage: &mut Stage, answer: &str, cx: &mut TestAppContext)
     stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
     let (question, detail) = cx.pending_prompt().unwrap();
     assert_eq!(question, "Quit Aulora without saving your changes?");
-    assert!(detail.starts_with("Unsent messages will be lost."), "{detail}");
+    assert!(
+        detail.starts_with("Unsent messages will be lost."),
+        "{detail}"
+    );
     cx.simulate_prompt_answer(answer);
     cx.run_until_parked();
 }

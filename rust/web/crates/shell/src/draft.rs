@@ -72,7 +72,7 @@ fn write(local: &Local, stream: &str, slot: &str, base: u64, text: &str) -> Resu
 }
 
 impl Shell {
-    fn leave(&self, left: Left) {
+    fn keep_left(&self, left: Left) {
         // The views of whoever has signed out end after that.
         if self
             .user()
@@ -228,7 +228,7 @@ impl Draft {
         let text = self.text.try_get_untracked();
         let text = text.filter(|text| !text.is_empty());
         if let (Some(user), Some(text)) = (user, text) {
-            self.shell.leave(Left {
+            self.shell.keep_left(Left {
                 user,
                 stream: self.stream.get_value(),
                 slot: self.slot.get_value(),

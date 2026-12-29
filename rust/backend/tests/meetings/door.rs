@@ -234,6 +234,10 @@ async fn whoever_waits_early_waits_for_the_new_opening() {
             people: None,
             roles: None,
             invite_only: None,
+            before_title: None,
+            before_description: None,
+            before_people: None,
+            before_roles: None,
         };
         hall.run(&mira, &change).await.unwrap();
         assert_eq!(until("theo").await, starts_at + wait * MINUTE);

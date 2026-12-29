@@ -715,7 +715,7 @@ impl Boards {
     }
 
     /// The same for a card that is on its board again.
-    fn card_again(&mut self, card: &Id) {
+    fn card_is_back(&mut self, card: &Id) {
         let board = self.cards.get(card).and_then(|sheet| sheet.board.as_ref());
         let open = board.and_then(|board| self.boards.get(board));
         if open.is_some_and(|open| open.card(card).is_some()) {
@@ -762,7 +762,7 @@ impl Boards {
             is_due.then(|| sheet.id.clone())
         });
         for card in cards.collect::<Vec<_>>() {
-            self.card_again(&card);
+            self.card_is_back(&card);
         }
     }
 
@@ -799,7 +799,7 @@ impl Boards {
         let own = self.cards.values();
         let own = own.filter(|sheet| sheet.board.as_ref() == Some(board));
         for card in own.map(|sheet| sheet.id.clone()).collect::<Vec<_>>() {
-            self.card_again(&card);
+            self.card_is_back(&card);
         }
     }
 

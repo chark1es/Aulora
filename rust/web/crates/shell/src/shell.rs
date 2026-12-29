@@ -671,6 +671,8 @@ impl Shell {
             // before the first view is drawn.
             shell.reopen();
             shell.storage.set(state);
+            // Views that closed while it was opening have left their words with the shell.
+            shell.put_back();
             request_animation_frame(entitle);
         });
     }
