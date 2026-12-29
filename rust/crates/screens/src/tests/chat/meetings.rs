@@ -294,8 +294,11 @@ fn a_meeting_without_an_answer_goes_again_as_it_was() {
     // What was written since then is a change of the meeting that is there now.
     assert!(status(&mut phone.client).starts_with("The meeting is saved."));
     let page = form(&phone);
-    assert_eq!(page.fields[0].fill.as_ref().unwrap().text, "Roof");
     assert_eq!(page.buttons[0].label, "Save");
+    // The screen is still the same, and its field has these words already.
+    assert_eq!(page.fields[0].fill, None);
+    phone.client.page_is_new(phone.account, &FORM);
+    assert_eq!(form(&phone).fields.remove(0).fill.unwrap().text, "Roof");
 }
 
 #[test]
