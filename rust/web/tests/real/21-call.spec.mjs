@@ -76,6 +76,16 @@ const watching = () => {
       }
       return got;
     },
+    /** How many connections there were so far. */
+    lines: () => made.length,
+    /** What goes out now, over every connection that is open. */
+    sends: () =>
+      made
+        .filter((connection) => connection.connectionState !== "closed")
+        .flatMap((connection) => connection.getSenders())
+        .filter(({ track }) => track?.readyState === "live")
+        .map(({ track }) => track.kind)
+        .sort(),
     /** As if the computer had slept. */
     end: () => made.forEach((connection) => connection.close()),
   };
@@ -118,7 +128,7 @@ test("two people hear and see each other, share a screen, and one comes back", a
 }) => {
   test.skip(browserName === "webkit", "Playwright's WebKit is built without calls.");
   test.skip(phone(), "It is the same call, and a small computer has enough to do with two.");
-  test.setTimeout(240_000);
+  test.setTimeout(300_000);
   await stage(owner.context, "calls", { on: true });
   const theo = await member("Theo Park");
   const kind = { kind: "voice", name: `cabin-${Date.now()}`, private: false, members: [] };
@@ -181,6 +191,31 @@ test("two people hear and see each other, share a screen, and one comes back", a
   await drawn(other, "Mira Solen");
   for (const page of [mira, other]) await arrives(page, "audio", "video");
   await expect(seat(mira, "Theo Park")).toHaveCount(1);
+
+  // The call moves to another room. Both leave the old one at once, and go on in the new one
+  // with a microphone and a camera that are on. Nobody has to press anything.
+  const lines = (page) => page.evaluate(() => window.call.lines());
+  const before = [await lines(mira), await lines(other)];
+  for (const [at, page] of [mira, other].entries()) {
+    await expect
+      .poll(
+        async () => {
+          await stage(owner.context, "move");
+          return lines(page);
+        },
+        { message: "a line to the new room", timeout: 60_000 },
+      )
+      .toBeGreaterThan(before[at]);
+  }
+  for (const page of [mira, other]) {
+    await expect(bar(page)).not.toContainText("Reconnecting…", { timeout: 60_000 });
+    await expect
+      .poll(() => page.evaluate(() => window.call.sends()), { timeout: 30_000 })
+      .toEqual(["audio", "video"]);
+  }
+  await drawn(mira, "Theo Park");
+  await drawn(other, "Mira Solen");
+  for (const page of [mira, other]) await arrives(page, "audio", "video");
 
   // Whoever leaves is gone for the others too.
   await button(bar(other), "Leave").click();

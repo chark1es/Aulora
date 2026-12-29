@@ -725,6 +725,15 @@ test("the old room is left before anything of the new one", async ({ page, serve
   await expect.poll(async () => (await calls.heard())[0].at(-1)).toEqual(["leave"]);
   await expect.poll(async () => (await calls.heard()).length).toBe(2);
   await expect(bar(page)).toContainText("Reconnecting");
+  // The new one has everything that the first one got, with a microphone of its own.
+  const same = [
+    ["join"],
+    ["mute", "microphone", false],
+    ["deafen", false],
+    ["allow", ["mira#1"]],
+    ["microphone"],
+  ];
+  await expect.poll(async () => (await calls.heard())[1]).toEqual(same);
   await calls.says(1, "connected");
   await expect(bar(page)).not.toContainText("Reconnecting");
   // A grant that still leads to the old room isn't used.
