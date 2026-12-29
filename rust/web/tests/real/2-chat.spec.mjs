@@ -589,8 +589,9 @@ test("a channel, a person and a message are found by keys alone", async ({
   await expect(search.getByRole("textbox", { name: "Words" })).toHaveValue("larch");
 });
 
-test("the keys for going somewhere work as soon as their button is there", async ({ owner }) => {
-  // From the first state of a stream on, everything waits: what somebody may do comes with it.
+// From the first state of a stream on, everything waits: what somebody may do comes with it, and
+// so do the channels. Returns the page with "Go to" open, and what lets everything through.
+async function goingEarly(owner) {
   const held = [];
   let isOpen = false;
   await owner.context.routeWebSocket(/\/v2\/sync$/, (page) => {
@@ -609,12 +610,56 @@ test("the keys for going somewhere work as soon as their button is there", async
   await page.keyboard.press(keys);
   const dialog = page.getByRole("dialog", { name: "Go to" });
   await expect(dialog.getByRole("combobox")).toBeFocused();
+  const letThrough = () => {
+    isOpen = true;
+    for (const send of held) send();
+  };
+  return { page, dialog, letThrough };
+}
+
+test("the keys for going somewhere work as soon as their button is there", async ({ owner }) => {
+  const { page, dialog, letThrough } = await goingEarly(owner);
   await page.keyboard.type("Settings");
-  isOpen = true;
-  for (const send of held) send();
+  letThrough();
   await expect(dialog.getByRole("option", { selected: true })).toContainText("Settings");
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/settings$/);
+});
+
+test.describe("before the page knows its channels", () => {
+  // The browser may keep what goes through a service worker from the test.
+  test.use({ serviceWorkers: "block" });
+
+  test("Enter goes to the channel, not to the search in messages", async ({
+    owner,
+    newChannel,
+  }) => {
+    const id = await newChannel("gazebo");
+    const { page, dialog, letThrough } = await goingEarly(owner);
+    const people = page.waitForResponse(
+      (one) =>
+        one.url().endsWith("/v2/query/people.directory") &&
+        one.request().postData()?.includes("gazebo"),
+    );
+    await page.keyboard.type("gazebo");
+    // The search is all that the page can offer yet, also once the server knows nobody.
+    await people;
+    await expect(dialog.getByRole("option")).toHaveText([/^Search messages for “gazebo”/]);
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeVisible();
+    letThrough();
+    await expect(page).toHaveURL(new RegExp(`/chat/${id}$`));
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+});
+
+test("Enter doesn't wait forever for channels that never come", async ({ owner }) => {
+  const { page, dialog } = await goingEarly(owner);
+  await page.keyboard.type("pergola");
+  await expect(dialog.getByRole("option")).toHaveText([/^Search messages for “pergola”/]);
+  await page.keyboard.press("Enter");
+  const search = page.getByRole("dialog", { name: "Search messages" });
+  await expect(search.getByRole("textbox", { name: "Words" })).toHaveValue("pergola");
 });
 
 test.describe("a slow answer about people", () => {
