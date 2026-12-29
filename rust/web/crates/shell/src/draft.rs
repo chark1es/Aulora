@@ -1,11 +1,126 @@
 //! What someone is writing in one place. It is stored with every change.
 use crate::{
     Shell, Storage,
-    rescue::{self, clear_draft, clear_sent},
+    rescue::{self, Rescued, clear_draft, clear_sent},
 };
-use aulora_storage::DraftSave;
+use aulora_api::Id;
+use aulora_storage::{DraftSave, Error};
 use aulora_web_client::Link;
+use aulora_web_storage::Local;
 use leptos::prelude::*;
+
+/// What somebody wrote in a view that is gone, and that couldn't be stored. It waits for the
+/// store, or for that view.
+pub(crate) struct Left {
+    user: Id,
+    stream: String,
+    slot: String,
+    text: String,
+    revision: u64,
+    unread: bool,
+}
+
+impl Left {
+    /// # Errors
+    ///
+    /// The store can't take it. After [`Error::Denied`] it never will.
+    fn store(&self, local: &Local) -> Result<(), Error> {
+        let (stream, slot) = (self.stream.as_str(), self.slot.as_str());
+        let (text, base) = if self.unread {
+            let saved = local.with(|store| store.draft(stream, slot))?;
+            (joined(saved.text, &self.text), saved.revision)
+        } else {
+            (self.text.clone(), self.revision)
+        };
+        write(local, stream, slot, base, &text).map(drop)
+    }
+
+    /// The words, for copying. Not those of a form, which nobody could read.
+    fn rescue(self) -> Option<Rescued> {
+        let is_form = !self.stream.starts_with("chat:") && self.text.starts_with('{');
+        (!is_form && !self.text.trim().is_empty()).then_some(Rescued {
+            place: String::new(),
+            text: self.text,
+        })
+    }
+}
+
+/// What was typed while nobody could read the draft stands below it.
+fn joined(saved: String, typed: &str) -> String {
+    if typed.trim().is_empty() {
+        saved
+    } else if saved.is_empty() {
+        typed.to_owned()
+    } else {
+        format!("{saved}\n\n{typed}")
+    }
+}
+
+/// Stores a draft over the one with this revision, and says which it has then.
+fn write(local: &Local, stream: &str, slot: &str, base: u64, text: &str) -> Result<u64, Error> {
+    let write = |base| local.with(|store| store.save_draft(stream, slot, base, text));
+    let saved = match write(base)? {
+        // Another composer of the same place saved first. The one that is
+        // being typed in wins.
+        DraftSave::Conflict(other) => write(other.revision)?,
+        saved => saved,
+    };
+    match saved {
+        DraftSave::Saved(revision) => Ok(revision),
+        DraftSave::Conflict(_) => Err(Error::Stale),
+    }
+}
+
+impl Shell {
+    fn leave(&self, left: Left) {
+        // The views of whoever has signed out end after that.
+        if self
+            .user()
+            .with_untracked(|user| user.as_ref() != Some(&left.user))
+        {
+            return;
+        }
+        self.left.update_value(|all| all.push(left));
+        self.put_back();
+    }
+
+    /// Stores what can be stored by now.
+    pub(crate) fn put_back(&self) {
+        let Some(local) = self.local() else { return };
+        let all = self.left.try_update_value(std::mem::take);
+        let (mut waits, mut words) = (vec![], vec![]);
+        for left in all.into_iter().flatten() {
+            match left.store(&local) {
+                Ok(()) => {}
+                Err(Error::Denied) => words.extend(left.rescue()),
+                Err(_) => waits.push(left),
+            }
+        }
+        self.left.update_value(|all| all.append(&mut waits));
+        self.show_rescued(words);
+    }
+
+    /// Takes the words of the places that are gone.
+    pub(crate) fn rescue_left(&self, is_gone: impl Fn(&str, &str) -> bool) -> Vec<Rescued> {
+        let gone = self.left.try_update_value(|all| {
+            let (gone, others): (Vec<Left>, Vec<Left>) = std::mem::take(all)
+                .into_iter()
+                .partition(|left| is_gone(&left.stream, &left.slot));
+            *all = others;
+            gone
+        });
+        let gone = gone.into_iter().flatten();
+        gone.filter_map(Left::rescue).collect()
+    }
+
+    fn take_left(&self, stream: &str, slot: &str) -> Option<Left> {
+        let found = self.left.try_update_value(|all| {
+            let own = |left: &Left| left.stream == stream && left.slot == slot;
+            Some(all.remove(all.iter().position(own)?))
+        });
+        found.flatten()
+    }
+}
 
 /// How long something waits for the disk before it leaves all the same.
 const SETTLE_MS: u32 = 2_000;
@@ -13,6 +128,8 @@ const SETTLE_MS: u32 = 2_000;
 #[derive(Clone, Copy)]
 pub struct Draft {
     shell: Shell,
+    /// Whose it is.
+    user: StoredValue<Option<Id>>,
     pub text: RwSignal<String>,
     stream: StoredValue<String>,
     /// Which place in the stream, such as one thread of a channel. It can be
@@ -22,21 +139,27 @@ pub struct Draft {
     /// What is stored can't be read, because this browser was without the server for too
     /// long. Nothing may take its place until it was read.
     unread: StoredValue<bool>,
-    /// What was typed is only here. It would be lost with its view.
+    /// What was typed is only here, and isn't stored.
     unkept: RwSignal<bool>,
 }
 
 impl Draft {
     pub fn new(shell: Shell, stream: String, slot: String) -> Self {
+        // Of a view that was here before, and that nobody could store.
+        let left = shell.take_left(&stream, &slot);
+        let unread = left.as_ref().is_none_or(|left| left.unread);
+        let revision = left.as_ref().map_or(0, |left| left.revision);
         let draft = Self {
             shell,
-            text: RwSignal::new(String::new()),
+            user: StoredValue::new(shell.user().get_untracked()),
+            text: RwSignal::new(left.map_or_else(String::new, |left| left.text)),
             stream: StoredValue::new(stream),
             slot: StoredValue::new(slot),
-            revision: StoredValue::new(0),
-            unread: StoredValue::new(true),
+            revision: StoredValue::new(revision),
+            unread: StoredValue::new(unread),
             unkept: RwSignal::new(false),
         };
+        on_cleanup(move || draft.leave());
         shell.protect(draft.unkept.into());
         draft.read();
         Effect::new(move |_| draft.save(&draft.text.get()));
@@ -92,12 +215,28 @@ impl Draft {
         if saved.text.is_empty() {
             return;
         }
-        let typed = self.text.get_untracked();
-        self.text.set(if typed.trim().is_empty() {
-            saved.text
-        } else {
-            format!("{}\n\n{typed}", saved.text)
-        });
+        self.text
+            .set(joined(saved.text, &self.text.get_untracked()));
+    }
+
+    /// Its view goes. What is only in there stays with the shell.
+    fn leave(&self) {
+        if self.unkept.try_get_untracked() != Some(true) {
+            return;
+        }
+        let user = self.user.try_get_value().flatten();
+        let text = self.text.try_get_untracked();
+        let text = text.filter(|text| !text.is_empty());
+        if let (Some(user), Some(text)) = (user, text) {
+            self.shell.leave(Left {
+                user,
+                stream: self.stream.get_value(),
+                slot: self.slot.get_value(),
+                text,
+                revision: self.revision.get_value(),
+                unread: self.unread.get_value(),
+            });
+        }
     }
 
     fn save(&self, text: &str) {
@@ -116,14 +255,7 @@ impl Draft {
             return text.is_empty();
         }
         let (stream, slot) = (self.stream.get_value(), self.slot.get_value());
-        let write = |base| local.with(|store| store.save_draft(&stream, &slot, base, text));
-        let saved = match write(self.revision.get_value()) {
-            // Another composer of the same place saved first. The one that is
-            // being typed in wins.
-            Ok(DraftSave::Conflict(other)) => write(other.revision),
-            saved => saved,
-        };
-        let Ok(DraftSave::Saved(revision)) = saved else {
+        let Ok(revision) = write(&local, &stream, &slot, self.revision.get_value(), text) else {
             return text.is_empty();
         };
         self.revision.set_value(revision);

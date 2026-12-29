@@ -1,5 +1,7 @@
 use crate::{
-    Kept, Servers, Shared, View, own,
+    Kept, Servers, Shared, View,
+    draft::Left,
+    own,
     rescue::{self, Rescued},
     worker::Worker,
 };
@@ -102,6 +104,8 @@ pub struct Shell {
     route: Shared<Option<Route>>,
     kept: Shared<Kept>,
     unsaved: RwSignal<Vec<Hold>>,
+    /// What was written in views that are gone, and that nobody could store.
+    pub(crate) left: StoredValue<Vec<Left>>,
     next_hold: StoredValue<u64>,
     announcement: Shared<String>,
     saving: Shared<Saving>,
@@ -152,6 +156,7 @@ impl Shell {
             route: Shared::new(None),
             kept: Shared::new(Kept::default()),
             unsaved: RwSignal::new(vec![]),
+            left: StoredValue::new(vec![]),
             next_hold: StoredValue::new(0),
             announcement: Shared::new(String::new()),
             saving: Shared::new(Saving::Saved),
@@ -489,6 +494,7 @@ impl Shell {
         let others = purged.operations.iter().filter(|id| !is_shown(id)).count();
         let mut words = unsent.drafts;
         words.extend(unsent.messages.into_iter().map(|(_, message)| message));
+        words.extend(self.rescue_left(|stream, _| streams.contains(&stream)));
         self.show_rescued(words);
         let others = match others {
             0 => None,
@@ -509,14 +515,15 @@ impl Shell {
     /// slots begin with `prefix`. They need a name: see [`Draft::named`](crate::Draft::named).
     pub fn hand_back(&self, stream: &str, prefix: &str) {
         let Some(local) = self.local() else { return };
-        let (words, is_damaged) = local.with(|store| rescue::take(store, stream, prefix));
+        let (mut words, is_damaged) = local.with(|store| rescue::take(store, stream, prefix));
+        words.extend(self.rescue_left(|of, slot| of == stream && slot.starts_with(prefix)));
         self.show_rescued(words);
         if is_damaged {
             self.tell(UNREAD);
         }
     }
 
-    fn show_rescued(&self, words: Vec<Rescued>) {
+    pub(crate) fn show_rescued(&self, words: Vec<Rescued>) {
         if !words.is_empty() {
             self.rescued.update(|all| all.extend(words));
         }
@@ -553,6 +560,7 @@ impl Shell {
         self.storage.set(Storage::Opening);
         self.saving.set(Saving::Saved);
         self.rescued.set(vec![]);
+        self.left.set_value(vec![]);
     }
 
     fn welcome(&self, user: Id) {
@@ -560,6 +568,7 @@ impl Shell {
             if let Some(local) = self.local() {
                 let _ = local.with(Store::authorize);
             }
+            self.put_back();
             return;
         }
         if self.user.with_untracked(Option::is_some) {
@@ -763,7 +772,9 @@ impl Shell {
         let _ = window_event_listener_untyped("beforeunload", move |event| {
             // Nobody would go on with a sign-out that only this page knows of.
             let alone = shell.leaving.get_value() && !shell.marked.get_untracked();
-            if alone || shell.unsaved.with_untracked(|u| !u.is_empty()) {
+            let is_kept =
+                shell.unsaved.with_untracked(Vec::is_empty) && shell.left.with_value(Vec::is_empty);
+            if alone || !is_kept {
                 event.prevent_default();
             }
         });
