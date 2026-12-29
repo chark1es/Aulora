@@ -15,6 +15,7 @@ use aulora_media::{
     camera::{CameraHost, CameraSink, OpenCamera},
     control::SeatIdentity,
     engine::{Hosts, TileKey},
+    session::TranscriptNotice,
     transport::{Source, TrackKey},
     video::{Layer, Planes},
 };
@@ -511,6 +512,33 @@ fn the_button_is_let_go_when_the_server_ends_what_it_was_for() {
         // There is still something to show, and the button in it isn't pressed.
         phone.until(why, |phone| !phone.client.call().unwrap().is_talking);
     }
+}
+
+#[test]
+fn a_notice_behind_another_app_does_not_count() {
+    let (mut phone, _) = connected();
+    let notice = |phone: &Phone| {
+        let view = phone.client.engine().unwrap().view();
+        let view = view.borrow();
+        view.transcription.as_ref().map(|about| about.notice)
+    };
+    let mut call = fixtures::call(3, &[("theo", 1), ("mira", 4)]);
+    call["transcript"] = "t1".into();
+    phone.changed(call);
+    let is = |wanted| move |phone: &mut Phone| notice(phone) == Some(wanted);
+    phone.until("the transcript", is(TranscriptNotice::Missing));
+    // The app has drawn it, and they go to another one at once.
+    phone.client.notice_shown(true);
+    phone.until("the beginning of its time", is(TranscriptNotice::Showing));
+    phone.call(|client, now| client.shown(false, now));
+    phone.until("the end of its time", is(TranscriptNotice::Missing));
+    phone.client.notice_shown(true);
+    goes_on(&mut phone);
+    assert_eq!(notice(&phone), Some(TranscriptNotice::Missing));
+    // It begins anew when they are back.
+    phone.call(|client, now| client.shown(true, now));
+    phone.until("its time once more", is(TranscriptNotice::Showing));
+    phone.until("having stood", is(TranscriptNotice::Stood));
 }
 
 #[test]
