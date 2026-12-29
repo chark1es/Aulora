@@ -81,25 +81,25 @@ impl Boards {
         };
         let mut found: Vec<Stray> = mail.chain(own).collect();
         for (own, of, kept) in self.left_words() {
-            // On a card that is there, it has its place, or the card itself knows better.
+            // Whether something of a card that is there has its place, only its fields know.
             if let Words::Card(card) = of
                 && own == board
                 && live.card(card).is_none()
+                && !self.has_fields(card)
             {
                 let texts = Forms::<Spot>::kept_words(kept.to_owned()).into_iter();
                 found.extend(texts.map(|(spot, text)| on_card(card, None, &spot, text)));
             }
         }
         let sheets = self.cards.values();
-        for sheet in sheets.filter(|sheet| sheet.board() == Some(board)) {
-            let Some(summary) = live.card(sheet.id()) else {
-                continue;
-            };
+        let sheets = sheets.filter(|sheet| sheet.board() == Some(board));
+        for sheet in sheets.filter(|sheet| self.has_fields(sheet.id())) {
+            let title = live.card(sheet.id()).map(|card| card.title.as_str());
             let texts = sheet.forms.unsaved();
-            let texts = texts.filter(|(spot, _)| sheet.is_stray(spot));
-            found.extend(texts.map(|(spot, text)| {
-                on_card(sheet.id(), Some(&summary.title), spot, text.to_owned())
-            }));
+            let texts = texts.filter(|(spot, _)| title.is_none() || sheet.is_stray(spot));
+            found.extend(
+                texts.map(|(spot, text)| on_card(sheet.id(), title, spot, text.to_owned())),
+            );
         }
         found.retain(|stray| !stray.text.trim().is_empty());
         found

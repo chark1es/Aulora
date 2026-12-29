@@ -49,6 +49,7 @@ impl Seen<'_> {
         let Some(card) = sheet.card() else {
             return;
         };
+        self.strays_of(list, &card.board, &card.summary.id);
         self.texts(list, sheet, card);
         self.details(list, card);
         self.checklist(list, sheet, card);

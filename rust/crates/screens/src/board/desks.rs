@@ -1018,6 +1018,8 @@ fn changed(boards: &mut Boards, act: Act, now: Now) -> Out {
         Act::Stop(file) => boards.stop(file, now),
         Act::Retry(number) => boards.send_again(number, now),
         Act::GiveUp(number) => boards.give_up(number, now),
+        Act::PutStray(board, key, column) => boards.put_stray(&board, &key, &column, now),
+        Act::DropStray(board, key) => boards.drop_stray(&board, &key, now),
         Act::Replace(Text::Card(card, spot)) => boards.replace(&card, &spot, now),
         Act::Replace(Text::Board(board, spot)) => boards.replace_board(&board, &spot, now),
         Act::MoreHits => boards.find_more(VIEW, now),
