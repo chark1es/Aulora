@@ -347,7 +347,8 @@ both!(a_link_halted_after_the_pre_check_sends_nothing, |shared| {
 });
 
 /// No row lock is held while Drive is asked for anything. Whatever takes one has
-/// a transaction ID; the log's read-only snapshots, which linger, have none.
+/// a transaction ID; the log's read-only snapshots, which linger, have none. Autovacuum has one
+/// too while it writes down what it counted in a table, and is nobody's lock.
 #[tokio::test]
 async fn no_lock_is_held_across_a_provider_call() {
     let mut world = World::new(false).await;
@@ -362,14 +363,15 @@ async fn no_lock_is_held_across_a_provider_call() {
                 return;
             }
             asked.fetch_add(1, SeqCst);
-            let open: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_stat_activity
-                 WHERE datname=current_database() AND backend_xid IS NOT NULL",
+            let open: Vec<String> = sqlx::query_scalar(
+                "SELECT concat_ws(': ', application_name, state, query) FROM pg_stat_activity
+                 WHERE datname=current_database() AND backend_xid IS NOT NULL
+                 AND backend_type='client backend'",
             )
-            .fetch_one(&pool)
+            .fetch_all(&pool)
             .await
             .unwrap();
-            assert_eq!(open, 0, "{point}");
+            assert!(open.is_empty(), "{point}: {open:?}");
         })
     });
     let engine = world.base.engine(&world, world.shape).await;
