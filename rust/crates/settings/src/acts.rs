@@ -266,6 +266,7 @@ impl Settings {
     /// Someone would rather not confirm. Nothing of what waited happens.
     pub fn dismiss_proof(&mut self, accounts: &mut Accounts, now: Now) -> Step {
         for act in std::mem::take(&mut self.proof).waiting {
+            self.forget_same(accounts, &act.page);
             self.problems.insert(act.page, UNPROVEN.to_owned());
         }
         self.finish(accounts, Step::default(), now)
@@ -463,7 +464,10 @@ impl Settings {
                 self.renew(accounts, |_| true);
                 self.blame(&act.page, failure.message, step);
             }
-            _ => self.blame(&act.page, failure.message, step),
+            _ => {
+                self.forget_same(accounts, &act.page);
+                self.blame(&act.page, failure.message, step);
+            }
         }
     }
 

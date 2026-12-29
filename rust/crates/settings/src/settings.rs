@@ -362,19 +362,27 @@ impl Settings {
     /// Someone typed or chose something. Nothing is sent before [`Settings::save`].
     pub fn write(&mut self, account: &Account, page: &Page, field: Field, text: String) {
         let now = self.current(account, page, &field);
+        let saving = self.is_saving(page, &field);
         self.problems.remove(page);
-        self.drafts.write(page, field, now, text);
+        self.drafts.write(page, field, now, text, saving);
     }
 
     /// Back to what the server has.
     pub fn undo(&mut self, page: &Page, field: &Field) {
-        self.drafts.forget(page, field);
+        if self.is_saving(page, field) {
+            self.drafts.go_back(page, field);
+        } else {
+            self.drafts.forget(page, field);
+        }
         // It was about the text that is gone.
         self.problems.remove(page);
     }
 
     pub fn undo_all(&mut self, page: &Page) {
-        self.drafts.rescue(|other| other == page);
+        let fields = self.drafts.of(page).map(|(field, _)| field.clone());
+        for field in fields.collect::<Vec<_>>() {
+            self.undo(page, &field);
+        }
         self.problems.remove(page);
     }
 
@@ -611,10 +619,19 @@ impl Settings {
     fn settle(&mut self, accounts: &Accounts, page: &Page, by_stream: bool) {
         self.drafts
             .renew(page, |field| page.is_named(field) == by_stream);
+        self.forget_same(accounts, page);
+    }
+
+    /// What is typed is what the server has, so it is no change. Unless something else is on its
+    /// way there.
+    pub(crate) fn forget_same(&mut self, accounts: &Accounts, page: &Page) {
         let Some(account) = accounts.account(self.number) else {
             return;
         };
         for field in self.changed(page) {
+            if self.is_saving(page, &field) {
+                continue;
+            }
             let now = self.current(account, page, &field);
             let draft = self.drafts.get(page, &field);
             if draft.is_some_and(|draft| Some(&draft.text) == now.as_ref()) {

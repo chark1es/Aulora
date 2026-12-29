@@ -97,7 +97,15 @@ impl Drafts {
         pages
     }
 
-    pub fn write(&mut self, page: &Page, field: Field, now: Option<String>, text: String) {
+    /// `saving` says that a text of this field is on its way.
+    pub fn write(
+        &mut self,
+        page: &Page,
+        field: Field,
+        now: Option<String>,
+        text: String,
+        saving: bool,
+    ) {
         let key = (page.clone(), field);
         let base = match self.0.remove(&key) {
             Some(draft) if !draft.saved => draft.base,
@@ -105,8 +113,8 @@ impl Drafts {
             Some(draft) => Some(draft.text),
             None => now.clone(),
         };
-        // Back to what is there.
-        if now.as_deref() == Some(text.as_str()) {
+        // Back to what is there. But it is a change again once the other text is there.
+        if !saving && now.as_deref() == Some(text.as_str()) {
             return;
         }
         let draft = Draft {
@@ -121,6 +129,17 @@ impl Drafts {
         if let Some(draft) = self.0.get_mut(&(page.clone(), field.clone())) {
             draft.base = now;
         }
+    }
+
+    /// Back to what is there, and that is about to change.
+    pub fn go_back(&mut self, page: &Page, field: &Field) {
+        if let Some(draft) = self.0.get_mut(&(page.clone(), field.clone()))
+            && let Some(base) = &draft.base
+        {
+            draft.text.clone_from(base);
+            return;
+        }
+        self.forget(page, field);
     }
 
     pub fn forget(&mut self, page: &Page, field: &Field) {
