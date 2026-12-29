@@ -26,7 +26,8 @@ types are in [`chat.rs`](../../../crates/api/src/chat.rs). Who may do what comes
 | `user:<id>` | `read` and `threads`, when the same account has read something on any device |
 
 Both streams of a channel are authorized before each batch. A burst of events about one message is read
-once, and only its last event has content.
+once, and only its first event has content: new messages come in their own order, also to whoever was away
+while one of them was changed.
 
 **Search is on the device,** as [the architecture](../../../../docs/rust-redesign/architecture.md#backend-and-self-hosting)
 says. `chat.archive` fills its index, `chat:<channel>` keeps it current, `chat.heads` says which channels have

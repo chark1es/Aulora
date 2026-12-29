@@ -191,6 +191,7 @@ fn the_next_start_shows_what_was_there() {
     assert!(older(&device, 200).is_none());
     device.keep(&Keep::Page {
         as_of: 102,
+        before: 200,
         window: window(150..=199, false, false),
     });
     let page = older(&device, 200).unwrap();

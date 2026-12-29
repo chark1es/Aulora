@@ -7,6 +7,7 @@ Only [`outbox`](src/outbox.rs) uses the [store](../storage/README.md), and it to
 | Module | What it decides |
 | --- | --- |
 | [`track`](src/track.rs) | A list of neighbouring messages: what an event changes in it, how pages join it, and quotes |
+| [`kept`](src/kept.rs) | Which part of a channel a device has without gaps, and which page makes it longer |
 | [`rights`](src/rights.rs) | What someone may send, edit, delete, pin and react to, and why not. The server checks again |
 | [`authors`](src/authors.rs) | What to call bots and webhooks, which the directory of people doesn't know, and when to ask |
 | [`mentions`](src/mentions.rs) | Whom a text names, and what to offer while someone types a name |
@@ -14,7 +15,7 @@ Only [`outbox`](src/outbox.rs) uses the [store](../storage/README.md), and it to
 | [`document`](src/document.rs) | Headings, lists, boxes to tick, quotes and code in a longer text, such as a note |
 | [`rows`](src/rows.rs) | The same as rows of a list, for apps that only draw what is in view |
 | [`here`](src/here.rs) | Who is in a channel, by their highest role that is shown separately |
-| [`unread`](src/unread.rs) | Badges, their spoken form, and where the unread messages begin |
+| [`unread`](src/unread.rs) | Badges, their spoken form, and which count is newer |
 | [`typing`](src/typing.rs) | Who is typing, and when to say so |
 | [`outbox`](src/outbox.rs) | How an unsent message, or any other command, is stored, which one leaves next, and what an answer means. A reply that goes to the channel too is one operation, and its copy leaves once the server has it |
 | [`order`](src/order.rs) | What a move makes of the channels and their categories |

@@ -878,6 +878,200 @@ test("older messages load, and a link leads to one of them", async ({ owner, new
   measure("real-second-open-ms", Date.now() - again);
 });
 
+test("a break hides no message, and what was missed in it isn't read out", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("break");
+  await owner.say(id, "seen before");
+  const page = await theo.open(`/chat/${id}`);
+  await expect(row(page, "seen before")).toBeVisible();
+  await owner.say(id, "heard live");
+  await expect(page.getByText("Mira Solen: heard live")).toHaveCount(1);
+  await stage(owner.context, "outage", { on: true, only: "sync" });
+  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+  const { id: first } = await owner.say(id, "missed one");
+  await owner.say(id, "missed two");
+  // The server sends each message once, with what it is now.
+  await owner.run("chat.edit", { message: first, body: "missed one, changed" });
+  await stage(owner.context, "outage", { on: false });
+  await expect(row(page, "missed two")).toBeVisible();
+  await expect(row(page, "missed one, changed")).toBeVisible();
+  const texts = await messages(page).getByRole("listitem").allInnerTexts();
+  const at = (text) => texts.findIndex((one) => one.includes(text));
+  expect(at("missed one, changed")).toBeLessThan(at("missed two"));
+  // Long enough for a name to be found and said.
+  await page.waitForTimeout(500);
+  await expect(page.getByText(/^Mira Solen: missed/)).toHaveCount(0);
+  await owner.say(id, "good morning");
+  await expect(page.getByText("Mira Solen: good morning")).toHaveCount(1);
+});
+
+test("a link into the past leaves no hole in what this browser keeps", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("hole");
+  const sent = [];
+  for (let n = 1; n <= 230; n++) sent.push(await owner.say(id, `entry ${n}.`));
+  // Nothing of the channel is here yet, and the message is found before that comes.
+  await stage(owner.context, "slow", { ms: 300 });
+  const page = await theo.open(`/chat/${id}/message/${sent[59].id}`);
+  await expect(row(page, "entry 60.")).toBeFocused();
+  await stage(owner.context, "slow");
+  // To the end of the channel, and not of what is loaded here.
+  await menu(page, "Mark as read");
+  const unread = async () => (await theo.ask("chat.unread", { channels: [id] }))[0].unread;
+  await expect.poll(unread).toBe(0);
+  /** To the first one that is loaded, which loads the page before it. */
+  const up = (from) =>
+    expect(async () => {
+      await page.keyboard.press("Home");
+      await expect(row(page, `entry ${from}.`)).toBeFocused({ timeout: 500 });
+    }).toPass();
+  await row(page, "entry 60.").focus();
+  await up(1);
+  await page.goto("/people");
+  await expect(heading(page)).toHaveText("People");
+  await page.goto(`/chat/${id}`);
+  await expect(row(page, "entry 230.")).toBeVisible();
+  await row(page, "entry 230.").focus();
+  for (const from of [131, 31, 1]) await up(from);
+});
+
+test("what was read on another device isn't new here", async ({ owner, member, newChannel }) => {
+  test.skip(phone(), "The list of channels isn't beside another view there.");
+  const theo = await member("Theo Park");
+  const [id, other] = [await newChannel("elsewhere"), await newChannel("meanwhile")];
+  await owner.say(id, "seen before");
+  const page = await theo.open(`/chat/${id}`);
+  await expect(row(page, "seen before")).toBeVisible();
+  const unread = async () => (await theo.ask("chat.unread", { channels: [id] }))[0].unread;
+  await expect.poll(unread).toBe(0);
+  const list = page.getByRole("navigation", { name: "Channels" });
+  await page.locator(`a[href="/chat/${other}"]:visible`).click();
+  await expect(page).toHaveURL(new RegExp(`/chat/${other}$`));
+  let last;
+  for (let n = 1; n <= 3; n++) last = await owner.say(id, `line ${n}`);
+  const waits = list.getByRole("link", { name: /^elsewhere-.*3 unread messages/ });
+  await expect(waits).toBeVisible();
+  await theo.run("chat.mark_read", { channel: id, seq: last.seq });
+  await expect(waits).toHaveCount(0);
+  await page.locator(`a[href="/chat/${id}"]:visible`).click();
+  await expect(row(page, "line 3")).toBeVisible();
+  await expect(row(page, "line 1")).not.toContainText("New");
+});
+
+test("a late answer about what is unread doesn't undo what has come since", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  test.skip(phone(), "The list of channels isn't beside another view there.");
+  const theo = await member("Theo Park");
+  const [id, other] = [await newChannel("late"), await newChannel("open")];
+  const { seq } = await owner.say(id, "seen elsewhere");
+  const page = await theo.open(`/chat/${other}`);
+  const list = page.getByRole("navigation", { name: "Channels" });
+  const waits = (some) => list.getByRole("link", { name: new RegExp(`^late-.*${some}`) });
+  await expect(waits("1 unread message")).toBeVisible();
+  const [asked, gate] = [Promise.withResolvers(), Promise.withResolvers()];
+  await theo.context.route("**/v2/query/chat.unread", async (route) => {
+    // The server says what is true now, and that takes its time.
+    const response = await route.fetch();
+    asked.resolve();
+    await gate.promise;
+    await route.fulfill({ response });
+  });
+  // The page asks once another device has read something.
+  await theo.run("chat.mark_read", { channel: id, seq });
+  await asked.promise;
+  for (let n = 1; n <= 2; n++) await owner.say(id, `line ${n}`);
+  await expect(waits("2 unread messages")).toBeVisible();
+  const answered = page.waitForResponse("**/v2/query/chat.unread");
+  gate.resolve();
+  await answered;
+  await page.waitForTimeout(500);
+  await expect(waits("2 unread messages")).toBeVisible();
+});
+
+test("a thread counts as seen only while someone can see it", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("glance");
+  const { id: root } = await owner.say(id, "Which map do we print?");
+  const page = await theo.open(`/chat/${id}/thread/${root}`);
+  const panel = view(page).getByRole("region", { name: "Thread" });
+  await expect(panel).toContainText("Which map");
+  /** Another tab or window covers the page, or not any more. */
+  const cover = (state) =>
+    page.evaluate((state) => {
+      Object.defineProperty(document, "visibilityState", { get: () => state, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    }, state);
+  await cover("hidden");
+  const mentions = { users: [theo.user] };
+  await owner.say(id, "@Theo Park this one?", { thread: root, mentions });
+  await expect(panel.getByRole("list", { name: "Replies" })).toContainText("this one?");
+  const threads = async () => (await theo.ask("chat.unread", { channels: [id] }))[0].threads;
+  // Longer than it takes to count as read.
+  await page.waitForTimeout(1_500);
+  expect(await threads()).toBe(1);
+  await cover("visible");
+  await expect.poll(threads).toBe(0);
+});
+
+test("a thread that couldn't be loaded can be asked for again", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const channels = [await newChannel("torn"), await newChannel("whole")];
+  for (const id of channels) {
+    const { id: thread } = await owner.say(id, "Which map do we print?");
+    await owner.say(id, "The one with contour lines", { thread });
+  }
+  const [id, other] = channels;
+  const page = await theo.open(`/chat/${id}`);
+  const refusal = { code: "unavailable", message: "The server couldn't finish that. Try again." };
+  await theo.context.route("**/v2/query/chat.thread", (route) =>
+    route.fulfill({ status: 503, json: refusal }),
+  );
+  const open = () => row(page, "Which map").getByRole("link", { name: /^1 reply/ }).click();
+  await open();
+  const panel = view(page).getByRole("region", { name: "Thread" });
+  await expect(panel.getByText(refusal.message)).toBeVisible();
+  await owner.say(id, "Said in the channel");
+  await expect(page.getByText("Mira Solen: Said in the channel")).toHaveCount(1);
+  const replies = panel.getByRole("list", { name: "Replies" });
+  await expect(replies.getByRole("listitem")).toHaveCount(0);
+  await theo.context.unroute("**/v2/query/chat.thread");
+  await panel.getByRole("button", { name: "Try again" }).click();
+  await expect(replies.getByRole("listitem")).toHaveCount(1);
+  await expect(replies).toContainText("contour lines");
+  await expect(panel.getByText(refusal.message)).toHaveCount(0);
+  if (phone()) return;
+
+  // Both channels stay in the page, each with its thread.
+  await page.locator(`a[href="/chat/${other}"]:visible`).click();
+  await expect(page).toHaveURL(new RegExp(`/chat/${other}$`));
+  await open();
+  await expect(panel).toContainText("contour lines");
+  const twice = await page.evaluate(() => {
+    const ids = [...document.querySelectorAll("[id]")].map((one) => one.id);
+    return ids.filter((id, at) => ids.indexOf(id) !== at);
+  });
+  expect(twice).toEqual([]);
+});
+
 test("a draft survives a reload, and an unsent message survives an outage", async ({
   owner,
   newChannel,

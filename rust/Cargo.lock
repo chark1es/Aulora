@@ -642,9 +642,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "aulora-api",
+ "aulora-api-client",
  "aulora-bot",
+ "aulora-client-chat",
  "aulora-client-clean",
  "aulora-client-emoji",
+ "aulora-conversation",
  "aulora-crypto",
  "aulora-documents",
  "aulora-drive-sync",

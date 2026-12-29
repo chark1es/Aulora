@@ -5,8 +5,8 @@ use aulora_api::{
     access::{Cursor, Readers},
     chat::{
         Anchor, ChannelSnapshot, Delete, Edit, FollowThread, GetThread, History, Locate,
-        MAX_MESSAGES, MarkRead, Message, MessagesById, Pin, Pins, React, SeeThread, SendMessage,
-        Typing, Typist, UnreadCounts, Window,
+        MAX_MESSAGES, MarkRead, Message, MessagesById, Pin, Pins, React, ReadMark, SeeThread,
+        SendMessage, Typing, Typist, UnreadCounts, Window,
     },
 };
 use aulora_api_client::{Link, News};
@@ -54,8 +54,8 @@ pub struct Pinned {
 
 /// What a question was for.
 enum Purpose {
-    /// A page that joins what is there. For one of the channel, how far the stream was.
-    Page(Place, Option<i64>),
+    /// A page that joins what is there. The device keeps an older one of the channel.
+    Page(Place, Option<Older>),
     /// Messages that take the place of all others.
     Jump(Place, Anchor),
     /// A thread, and the reply that a link leads to.
@@ -70,6 +70,14 @@ enum Purpose {
     Readers,
     /// Whether it begins the list anew.
     Pins(bool),
+}
+
+/// An older page that the device keeps.
+struct Older {
+    /// How far the stream was. The page is at least as new.
+    as_of: Option<i64>,
+    /// The seq of the message that it has to join.
+    before: i64,
 }
 
 /// A view, and how long it has shown what it shows.
@@ -90,9 +98,13 @@ pub struct Conversation {
     looked: bool,
     threads: BTreeMap<Id, Thread>,
     pinned: Pinned,
+    /// Events since the question for a page of them, which can be newer than that.
+    late_pins: Option<Vec<Message>>,
     /// Up to where this account has read. Nothing until that is known: messages of this
     /// device can be on screen before the server says it.
     read: Option<i64>,
+    /// The furthest that the server has said of another device, also before that.
+    elsewhere: i64,
     /// The last event of the stream that is in here.
     cursor: Option<i64>,
     /// The stream has caught up. What came before that was missed, and didn't arrive while
@@ -173,7 +185,9 @@ impl Conversation {
             looked: false,
             threads: BTreeMap::new(),
             pinned: Pinned::default(),
+            late_pins: None,
             read: None,
+            elsewhere: 0,
             cursor: None,
             caught_up: false,
             target: None,
@@ -460,16 +474,17 @@ impl Conversation {
     /// What [`Want::Older`] found, or nothing. Then the server is asked.
     pub fn found_older(&mut self, ask: u64, found: Option<Window>, now: Now) -> Out {
         let mut out = Out::default();
-        if !matches!(self.asks.get(&ask), Some(Purpose::Page(Place::Channel, _))) {
+        let Some(Purpose::Page(Place::Channel, Some(Older { before, .. }))) = self.asks.get(&ask)
+        else {
             return self.finish(out, now);
-        }
+        };
         if let Some(window) = found {
             self.asks.remove(&ask);
             self.fill_quotes(&window, &mut out);
             let changes = self.main.end(ask, Some(window), &self.me);
             self.rows(&Place::Channel, changes, &mut out);
-        } else if let Some(first) = self.main.first() {
-            let from = Anchor::Before(first.seq);
+        } else {
+            let from = Anchor::Before(*before);
             let question = self.window(&Place::Channel, from);
             out.wants.push(Want::Ask { ask, question });
         }
@@ -533,15 +548,38 @@ impl Conversation {
                 }
                 // It says so only in a snapshot, and not when it goes on from an event.
                 if self.read.is_none() {
-                    let channels = vec![self.channel.clone()];
-                    let question = Question::UnreadCounts(UnreadCounts { channels });
-                    self.ask(Purpose::LeftOff, question, &mut out);
+                    self.ask_left_off(&mut out);
                 }
             }
             News::Closed { stream, .. } if *stream == own => self.close(&mut out),
+            News::Event {
+                stream,
+                kind,
+                data: Some(data),
+                ..
+            } if kind == "read" && self.is_mine(stream) => {
+                if let Some(mark) = take::<ReadMark>(data).filter(|mark| mark.id == self.channel) {
+                    self.read_elsewhere(mark.seq);
+                }
+            }
+            // Such an event can be missing.
+            News::Snapshot { stream, .. } if self.is_mine(stream) && self.read.is_some() => {
+                self.ask_left_off(&mut out);
+            }
             _ => {}
         }
         self.finish(out, now)
+    }
+
+    /// Whether this is the stream of the account itself.
+    fn is_mine(&self, stream: &str) -> bool {
+        stream.strip_prefix("user:") == Some(self.me.as_str())
+    }
+
+    fn ask_left_off(&mut self, out: &mut Out) {
+        let channels = vec![self.channel.clone()];
+        let question = Question::UnreadCounts(UnreadCounts { channels });
+        self.ask(Purpose::LeftOff, question, out);
     }
 
     fn snapshot(&mut self, head: i64, found: ChannelSnapshot, out: &mut Out) {
@@ -552,7 +590,7 @@ impl Conversation {
         }));
         let known = self.read.is_some() && self.main.is_loaded();
         // What was read here can be on its way to the server.
-        let read = self.read.map_or(found.read, |read| read.max(found.read));
+        let read = found.read.max(self.elsewhere).max(self.read.unwrap_or(0));
         self.read = Some(read);
         if !known {
             self.main.mark = Some(read);
@@ -561,6 +599,9 @@ impl Conversation {
         // Events of the threads can be missing too.
         for root in self.threads.keys().cloned().collect::<Vec<_>>() {
             self.load_thread(root, None, out);
+        }
+        if self.pinned.is_loaded {
+            self.ask_pins(None, out);
         }
     }
 
@@ -628,6 +669,7 @@ impl Conversation {
             self.rows(&Place::Thread(root), changes, out);
         }
         self.pinned = Pinned::default();
+        self.late_pins = None;
         self.typists = Typists::default();
         self.readers = None;
         self.quoting.clear();
@@ -692,16 +734,21 @@ impl Conversation {
             parse::<Q>(&answer?).ok_or_else(unreadable)
         }
         match purpose {
-            Purpose::Page(place, as_of) => {
+            Purpose::Page(place, older) => {
                 let found = match &place {
                     Place::Channel => read::<History>(answer),
                     Place::Thread(_) => read::<GetThread>(answer).map(|found| found.replies),
                 };
                 // A failure is quiet: the view asks again when it is near the end.
                 let found = found.ok();
-                if let (Some(as_of), Some(window)) = (as_of, &found) {
-                    let window = window.clone();
-                    out.wants.push(Want::Keep(Keep::Page { as_of, window }));
+                if let (Some(older), Some(window)) = (older, &found)
+                    && let Some(as_of) = older.as_of
+                {
+                    out.wants.push(Want::Keep(Keep::Page {
+                        as_of,
+                        before: older.before,
+                        window: window.clone(),
+                    }));
                 }
                 let me = self.me.clone();
                 if let Some(line) = self.line_mut(&place) {
@@ -813,7 +860,10 @@ impl Conversation {
             Purpose::LeftOff => {
                 let found = read::<UnreadCounts>(answer).ok();
                 let read = found.and_then(|found| Some(found.first()?.read));
-                if let (None, Some(read)) = (self.read, read) {
+                if self.read.is_some() {
+                    self.read_elsewhere(read.unwrap_or(0));
+                } else if let Some(read) = read {
+                    let read = read.max(self.elsewhere);
                     self.read = Some(read);
                     let changes = self.main.set_mark(Some(read), &self.me);
                     self.rows(&Place::Channel, changes, out);
@@ -826,14 +876,26 @@ impl Conversation {
             },
             Purpose::Pins(anew) => match read::<Pins>(answer) {
                 Ok(page) => {
+                    let list = &mut self.pinned.messages;
                     if anew {
-                        self.pinned.messages.clear();
+                        list.clear();
                     }
-                    self.pinned.messages.extend(page.items);
+                    for one in page.items {
+                        // One that was pinned again meanwhile is further up.
+                        if list.iter().all(|other| other.id != one.id) {
+                            list.push(one);
+                        }
+                    }
                     self.pinned.next = page.next;
                     self.pinned.is_loaded = true;
+                    for message in self.late_pins.take().into_iter().flatten() {
+                        self.repin(&message);
+                    }
                 }
-                Err(failure) => out.wants.push(Want::Tell(failure.message)),
+                Err(failure) => {
+                    self.late_pins = None;
+                    out.wants.push(Want::Tell(failure.message));
+                }
             },
         }
     }
@@ -892,10 +954,13 @@ impl Conversation {
         let edge = self.line_mut(place).and_then(|line| line.begin(page, ask));
         if let Some(edge) = edge {
             let older = page == Page::Older;
-            // The page is at least as new as what is here now.
-            let as_of = self.cursor.filter(|_| older && *place == Place::Channel);
-            self.asks.insert(ask, Purpose::Page(place.clone(), as_of));
-            out.wants.push(if older && *place == Place::Channel {
+            let is_kept = older && *place == Place::Channel;
+            let kept = is_kept.then_some(Older {
+                as_of: self.cursor,
+                before: edge.seq,
+            });
+            self.asks.insert(ask, Purpose::Page(place.clone(), kept));
+            out.wants.push(if is_kept {
                 let before = Edge {
                     id: edge.id,
                     seq: edge.seq,
@@ -1179,18 +1244,10 @@ impl Conversation {
         self.act(act, out);
     }
 
-    /// The whole channel, for a menu.
-    pub fn mark_all_read(&mut self, now: Now) -> Out {
-        let mut out = Out::default();
-        let last = self.main.last().map(|last| last.seq);
-        if let Some(last) = last {
-            self.mark_read(&Place::Channel, last, &mut out);
-        }
-        self.finish(out, now)
-    }
-
-    /// The same account has read up to here on another device.
-    pub fn read_elsewhere(&mut self, seq: i64) {
+    /// The same account has read up to here on another device, or in another view. The line
+    /// stays where it is until someone comes back to the list, as with what they read here.
+    fn read_elsewhere(&mut self, seq: i64) {
+        self.elsewhere = self.elsewhere.max(seq);
         self.read = self.read.map(|read| read.max(seq));
     }
 
@@ -1252,17 +1309,26 @@ impl Conversation {
         let mut out = Out::default();
         let before = self.pinned.next.clone().filter(|_| more);
         if !self.closed && (!more || before.is_some()) {
-            // One click after the other must not add a page twice.
-            self.asks
-                .retain(|_, purpose| !matches!(purpose, Purpose::Pins(_)));
-            let channel = self.channel.clone();
-            let question = Question::Pins(Pins { channel, before });
-            self.ask(Purpose::Pins(!more), question, &mut out);
+            self.ask_pins(before, &mut out);
         }
         self.finish(out, now)
     }
 
+    /// The first page, or the one that begins at `before`.
+    fn ask_pins(&mut self, before: Option<Cursor>, out: &mut Out) {
+        // One click after the other must not add a page twice.
+        self.asks
+            .retain(|_, purpose| !matches!(purpose, Purpose::Pins(_)));
+        self.late_pins = Some(vec![]);
+        let (channel, anew) = (self.channel.clone(), before.is_none());
+        let question = Question::Pins(Pins { channel, before });
+        self.ask(Purpose::Pins(anew), question, out);
+    }
+
     fn repin(&mut self, message: &Message) {
+        if let Some(late) = &mut self.late_pins {
+            late.push(message.clone());
+        }
         if !self.pinned.is_loaded {
             return;
         }

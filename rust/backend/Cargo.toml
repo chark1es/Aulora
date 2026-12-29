@@ -64,6 +64,10 @@ rustix = { version = "1", features = ["fs", "process", "thread"] }
 seccompiler = "0.5"
 
 [dev-dependencies]
+aulora-api-client = { path = "../crates/api-client" }
 aulora-bot = { path = "../crates/bot" }
+aulora-client-chat = { path = "../crates/client-chat" }
 aulora-client-emoji = { path = "../crates/client-emoji" }
+# What the server sends goes into the clients as it is.
+aulora-conversation = { path = "../crates/conversation" }
 http-body = "1"

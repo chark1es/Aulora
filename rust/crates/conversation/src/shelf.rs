@@ -3,7 +3,8 @@
 //! which can be a thread of its own.
 //!
 //! The messages between the *floor* and the end have no gaps, so they can be shown as they
-//! are. Older ones get here through an event about them, and only the search uses those.
+//! are. Older ones get here through an event about them, or after a jump into the past, and only
+//! the search uses those.
 
 use std::collections::BTreeMap;
 
@@ -11,7 +12,10 @@ use aulora_api::{
     Id,
     chat::{ChannelSnapshot, Message, Quote, Window},
 };
-use aulora_client_chat::track::{quote_of, searchable};
+use aulora_client_chat::{
+    Floor,
+    track::{quote_of, searchable},
+};
 use serde::{Deserialize, Serialize};
 
 use aulora_storage::{
@@ -42,9 +46,13 @@ pub enum Keep {
         seq: i64,
         message: Option<Box<Message>>,
     },
-    /// A page that joins what is kept. The server read it when the stream was at `as_of`,
-    /// or later.
-    Page { as_of: i64, window: Window },
+    /// The page before the message with the seq `before`. The server read it when the stream was
+    /// at `as_of`, or later. It joins what is kept only if it touches that.
+    Page {
+        as_of: i64,
+        before: i64,
+        window: Window,
+    },
     /// Empty if there is none any more.
     Draft { slot: Slot, text: String },
     /// Takes the place of what was kept of this before.
@@ -318,7 +326,8 @@ impl Shelf {
         let stream = stream(channel);
         match keep {
             Keep::Snapshot { head, snapshot } => {
-                store.snapshot(&stream, *head, &changes(&snapshot.window, *head))
+                let window = &snapshot.window;
+                store.snapshot(&stream, *head, &changes(window, Floor::of(window), *head))
             }
             Keep::Event { seq, message } => {
                 let changes = message.iter().map(|m| change(m, *seq)).collect();
@@ -326,8 +335,13 @@ impl Shelf {
                 let _ = store.apply(&stream, &[Event { seq: *seq, changes }])?;
                 Ok(())
             }
-            Keep::Page { as_of, window } => {
-                store.history(&stream, *as_of, &changes(window, *as_of))
+            Keep::Page {
+                as_of,
+                before,
+                window,
+            } => {
+                let floor = floor(store, &stream).and_then(|old| old.lowered(*before, window));
+                store.history(&stream, *as_of, &changes(window, floor, *as_of))
             }
             Keep::Draft { slot, text } => self.write(store, channel, slot.name(), text),
             Keep::Unfinished(unfinished) => {
@@ -415,24 +429,35 @@ fn change(message: &Message, revision: i64) -> Change {
 }
 
 /// Each floor has a key of its own. The lowest one counts.
-fn floor(window: &Window, revision: i64) -> Option<Change> {
-    let first = window.messages.first()?.seq;
-    Some(Change::Put {
+fn put_floor(floor: Floor, revision: i64) -> Change {
+    Change::Put {
         collection: FLOOR,
         record: Record {
-            key: first.to_string(),
+            key: floor.at.to_string(),
             revision,
-            position: first,
-            // Whether the channel begins here.
-            body: vec![u8::from(!window.older)],
+            position: floor.at,
+            body: vec![u8::from(floor.whole)],
         },
         search: None,
+    }
+}
+
+fn floor(store: &Store, stream: &str) -> Option<Floor> {
+    let lowest = store
+        .records(stream, FLOOR, aulora_storage::Edge::Oldest, 1)
+        .ok()?;
+    let lowest = lowest.first()?;
+    Some(Floor {
+        at: lowest.position,
+        whole: lowest.body.first() == Some(&1),
     })
 }
 
-fn changes(window: &Window, revision: i64) -> Vec<Change> {
+/// The messages of a window, and where complete history begins with them, if that changes.
+fn changes(window: &Window, floor: Option<Floor>, revision: i64) -> Vec<Change> {
     let messages = window.messages.iter().map(|m| change(m, revision));
-    messages.chain(floor(window, revision)).collect()
+    let floor = floor.map(|floor| put_floor(floor, revision));
+    messages.chain(floor).collect()
 }
 
 /// Up to `limit` messages outside of threads, before `end` or up to the newest. Nothing if
@@ -440,8 +465,7 @@ fn changes(window: &Window, revision: i64) -> Vec<Change> {
 fn read(store: &Store, stream: &str, mut end: Option<Record>, limit: usize) -> Option<Window> {
     use aulora_storage::Edge;
 
-    let floor = store.records(stream, FLOOR, Edge::Oldest, 1).ok()?;
-    let floor = floor.into_iter().next()?;
+    let floor = floor(store, stream)?;
     let mut found: Vec<Message> = vec![];
     let mut start = false;
     while found.len() < limit && !start {
@@ -449,8 +473,8 @@ fn read(store: &Store, stream: &str, mut end: Option<Record>, limit: usize) -> O
         let page = store
             .records(stream, Collection::MESSAGES, edge, PAGE)
             .ok()?;
-        start = page.len() < PAGE || page[0].position <= floor.position;
-        for record in page.iter().rev().filter(|r| r.position >= floor.position) {
+        start = page.len() < PAGE || page[0].position <= floor.at;
+        for record in page.iter().rev().filter(|r| r.position >= floor.at) {
             let message: Option<Message> = serde_json::from_slice(&record.body).ok();
             found.extend(message.filter(|m| m.thread.is_none()));
         }
@@ -470,7 +494,7 @@ fn read(store: &Store, stream: &str, mut end: Option<Record>, limit: usize) -> O
         }
     }
     let first = found.first()?.seq;
-    let whole = floor.body.first() == Some(&1) && first <= floor.position;
+    let whole = floor.whole && first <= floor.at;
     Some(Window {
         messages: found,
         older: !whole,

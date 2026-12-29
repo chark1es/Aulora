@@ -142,13 +142,18 @@ impl Line {
         }
     }
 
-    /// Takes a message from an event. Returns whether it is new here.
+    /// Takes a message from an event. Returns whether it is new here. As long as
+    /// nothing is loaded, it only waits for that.
     pub fn receive(&self, message: &Message) -> bool {
+        let loaded = self.loaded.get_untracked();
         let mut changed = vec![];
         let mut appended = false;
         self.inner.update_value(|i| {
             if let Some(pending) = &mut i.pending {
                 pending.push(message.clone());
+            }
+            if !loaded {
+                return;
             }
             let found = i.track.receive(message);
             appended = found.appended;
@@ -182,6 +187,10 @@ impl Line {
     pub fn row_of(&self, message: &Id) -> Option<i64> {
         self.inner
             .with_value(|i| Some(i.first + i.track.position(message)? as i64))
+    }
+
+    pub fn first(&self) -> Option<Message> {
+        self.inner.with_value(|i| i.track.first().cloned())
     }
 
     pub fn last(&self) -> Option<Message> {
@@ -327,7 +336,7 @@ impl Line {
                 let as_of = local.as_ref().and_then(|l| shelf::cursor(l, &stream));
                 let page = line.ask(Anchor::Before(first.seq)).await;
                 if let (Some(local), Some(as_of), Ok(page)) = (&local, as_of, &page) {
-                    shelf::page(local, &stream, as_of, page);
+                    shelf::page(local, &stream, as_of, first.seq, page);
                 }
                 page
             };

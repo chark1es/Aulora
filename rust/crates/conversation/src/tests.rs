@@ -341,6 +341,56 @@ fn a_mark_that_is_on_its_way_isnt_taken_back_by_a_snapshot() {
 }
 
 #[test]
+fn what_was_read_on_another_device_is_read_here_too() {
+    let read = |channel: &str, seq: i64| News::Event {
+        stream: "user:mira".into(),
+        seq,
+        kind: "read".into(),
+        data: Some(json!({"id": channel, "seq": seq})),
+    };
+    let counts = |read: i64| {
+        json!([{"channel": "c", "read": read, "unread": 1, "mentions": 0, "massMentions": 0,
+            "threads": 0, "lastAt": null, "lastAuthor": null, "cursor": 100}])
+    };
+    let mut screen = Screen::with(window(1..=20, false, false), 5);
+    screen.look(8, 0);
+    screen.hear(&read("d", 20), 100);
+    screen.hear(&read("c", 15), 100);
+    // The line stays while someone looks at it.
+    assert_eq!(screen.fresh(), Some(6));
+    let back = |screen: &mut Screen| {
+        screen.run(|talk| talk.hide(1, at(200)));
+        screen.look(8, 200);
+        screen.fresh()
+    };
+    assert_eq!(back(&mut screen), Some(16));
+    screen.hear(&read("c", 9), 300);
+    assert_eq!(back(&mut screen), Some(16));
+
+    // After a long break nobody says what was read in it.
+    let mine = News::Snapshot {
+        stream: "user:mira".into(),
+        head: 50,
+        data: json!({}),
+    };
+    screen.hear(&mine, 400);
+    let (ask, question) = screen.asked();
+    assert!(matches!(question, Question::UnreadCounts(_)));
+    screen.answer(ask, &counts(18));
+    assert_eq!(back(&mut screen), Some(19));
+
+    // An answer that is older than what the other device said.
+    let mut screen = Screen::new();
+    let kept = Some((90, window(1..=20, false, false)));
+    screen.run(|talk| talk.opened(kept, at(0)));
+    screen.hear(&ready(), 0);
+    let (ask, _) = screen.asked();
+    screen.hear(&read("c", 18), 0);
+    screen.answer(ask, &counts(15));
+    assert_eq!(screen.fresh(), Some(19));
+}
+
+#[test]
 fn only_what_arrives_while_someone_looks_is_read_out() {
     let mut screen = Screen::new();
     screen.run(|talk| talk.opened(Some((90, window(1..=3, false, false))), at(0)));
@@ -937,6 +987,33 @@ fn pins_come_newest_first_and_stay_current() {
     };
     assert_eq!(ids(&screen), [2_i64, 3]);
     screen.hear(&event(102, &message(3, "theo")), 0);
+    assert_eq!(ids(&screen), [2_i64]);
+}
+
+#[test]
+fn a_late_page_of_pins_doesnt_undo_what_happened_meanwhile() {
+    let mut screen = Screen::with(window(1..=9, false, false), 9);
+    let pinned = |seq: i64, at: i64| Message {
+        pinned_at: Some(at),
+        ..message(seq, "theo")
+    };
+    let ids = |screen: &Screen| -> Vec<i64> {
+        let pins = &screen.talk.pinned().messages;
+        pins.iter().map(|one| one.seq).collect()
+    };
+    screen.run(|talk| talk.pins(false, at(0)));
+    let (ask, _) = screen.asked();
+    screen.hear(&event(101, &message(3, "theo")), 0);
+    screen.hear(&event(102, &pinned(4, 40)), 0);
+    // The server read it before both.
+    let page = json!({"items": [pinned(3, 30), pinned(2, 20)], "next": null});
+    screen.answer(ask, &page);
+    assert_eq!(ids(&screen), [4_i64, 2]);
+    // The events were too many, so nobody says which pins have changed.
+    screen.hear(&snapshot(200, window(1..=9, false, false), 9), 0);
+    let (ask, question) = screen.asked();
+    assert!(matches!(question, Question::Pins(_)));
+    screen.answer(ask, &json!({"items": [pinned(2, 20)], "next": null}));
     assert_eq!(ids(&screen), [2_i64]);
 }
 
