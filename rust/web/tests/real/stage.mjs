@@ -369,8 +369,13 @@ let waiting = [];
 let uploads = null;
 const PART = /^\/v2\/attachments\/[^/]+\/original\//;
 const session = (request) => /(?:^|; )__Host-aulora=([^;]+)/.exec(request.headers.cookie ?? "")?.[1];
-/** How long everything that a page asks for takes to get here, in milliseconds. */
+/**
+ * How long everything that a page asks for takes to get here, in milliseconds. Without `files`,
+ * those of the client come at once. A browser fetches six at a time, and in its first seconds a
+ * page loads so many that whatever it asks the server meanwhile waits behind them.
+ */
 let slow = 0;
+let slowFiles = true;
 const later = (go) => (slow ? setTimeout(go, slow) : go());
 /** What pages asked for since a test looked last, also in an outage. */
 let asked = [];
@@ -513,7 +518,7 @@ async function control(name, request, response) {
     }
     return json(response, parts);
   }
-  if (name === "slow") slow = args.ms ?? 0;
+  if (name === "slow") [slow, slowFiles] = [args.ms ?? 0, args.files ?? true];
   if (name === "limit") await limit(args.on);
   // For so many milliseconds this person can begin no upload, as after too many.
   if (name === "full") {
@@ -579,7 +584,8 @@ const front = https.createServer(
     if (toCalls(request)) return ask(request, response);
     const answer = () => (served(pathname) ? pass(request, response) : file(pathname, response));
     // The tests' own requests don't say what kind they are, and are never slow.
-    return request.headers["sec-fetch-mode"] ? later(answer) : answer();
+    const isLate = request.headers["sec-fetch-mode"] && (slowFiles || served(pathname));
+    return isLate ? later(answer) : answer();
   },
 );
 front.on("upgrade", (request, socket, head) => {

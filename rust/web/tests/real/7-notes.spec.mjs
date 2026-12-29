@@ -340,7 +340,7 @@ withNotes("a box is ticked where it was seen, or not at all", async ({ owner, wr
     await owner.run("notes.update", { note: id, revision: summary.revision, body });
   };
   // The click is on its way while another task comes to stand in the same place.
-  await stage(owner.context, "slow", { ms: 3_000 });
+  await stage(owner.context, "slow", { ms: 3_000, files: false });
   await box("maps").click();
   await elsewhere("- [ ] boat\n- [ ] maps\n- [ ] rope");
   await expect.poll(() => text(owner, id), { timeout: 20_000 }).toBe("- [ ] boat\n- [x] maps\n- [ ] rope");
