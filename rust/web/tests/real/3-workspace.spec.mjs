@@ -399,7 +399,8 @@ test.describe("without a service worker", () => {
     });
     const page = await theo.open("/chat");
     await expect.poll(() => asked).toBe(true);
-    const hidden = page.locator("details").filter({ hasText: "Hidden and archived" });
+    // The page has the list a second time, for the other width.
+    const hidden = page.locator("details").filter({ hasText: "Hidden and archived", visible: true });
     const isHidden = (id) => hidden.locator(`[data-channel="${id}"]`);
     await theo.run("access.hide_channel", { channel: late, hidden: true });
     await expect(isHidden(late)).toHaveCount(1);

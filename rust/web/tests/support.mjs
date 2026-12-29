@@ -26,11 +26,23 @@ const said = (error) =>
   String(error?.stack || (error instanceof Error ? `${error.name}: ${error.message}` : error));
 
 /**
- * Runs in each page of WebKit. It said once that a `ResizeObserver` had "undelivered
- * notifications", in a test where nothing was wrong otherwise. That is no fault by itself: the
- * rest is told with the next frame. But it means that a size changed while sizes were told, and
- * `rows.rs`, which has the client's only observer, is written so that it changes none then. So
- * this says whose size it was.
+ * WebKit says this when a size changed while sizes were told, and tells the rest with the next
+ * frame. Whether that is a fault depends on whose size it was. So `sizes`, which knows it, decides
+ * in place of this line.
+ */
+const LATE_SIZE = /^(\w*: ?)?ResizeObserver loop completed with undelivered notifications\.$/;
+const isLateSize = (error, context) =>
+  context.browser()?.browserType().name() === "webkit" && LATE_SIZE.test(said(error).split("\n")[0]);
+
+/**
+ * Runs in each page of WebKit, and says whose size changed while sizes were told. `rows.rs`, which
+ * has the client's only observer, is written so that it changes none then.
+ *
+ * One case is no fault: only the height of a list's own box is another one. What is in the box
+ * can't change that, and neither can `rows.rs`. It gives way to what stands below it, such as the
+ * question about a file, and that can be drawn between the report and the end of its frame. The
+ * list hears of it with the next frame and goes to its end again: see "a list whose box shrinks" in
+ * demo.spec.mjs. If it doesn't hear of it, this says so.
  */
 function sizes() {
   const Native = window.ResizeObserver;
@@ -40,9 +52,12 @@ function sizes() {
     const style = getComputedStyle(one);
     const less = (...sides) => sides.reduce((all, side) => all + parseFloat(style[side]), 0);
     const box = one.getBoundingClientRect();
+    const [aside, above] = [less("borderLeftWidth", "borderRightWidth"), less("borderTopWidth", "borderBottomWidth")];
+    // The observer leaves the scrollbars out.
+    const bar = (whole, inner) => Math.max(0, Math.round(whole - inner));
     return [
-      box.width - less("paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"),
-      box.height - less("paddingTop", "paddingBottom", "borderTopWidth", "borderBottomWidth"),
+      box.width - less("paddingLeft", "paddingRight") - aside - bar(one.offsetWidth - aside, one.clientWidth),
+      box.height - less("paddingTop", "paddingBottom") - above - bar(one.offsetHeight - above, one.clientHeight),
     ];
   };
   window.ResizeObserver = class extends Native {
@@ -64,12 +79,28 @@ function sizes() {
   window.addEventListener("error", ({ message }) => {
     if (!message?.includes("ResizeObserver")) return;
     const round = (sides) => sides.map((side) => Math.round(side * 100) / 100).join("×");
-    const changed = [...told]
-      .filter(([one]) => one.isConnected)
-      .map(([one, before]) => [one, before, size(one)])
-      .filter(([, before, now]) => before.some((side, at) => Math.abs(side - now[at]) > 0.01))
-      .map(([one, before, now]) => `<${one.localName} class="${one.className}"> ${round(before)} to ${round(now)}`);
-    console.error(`Sizes: ${changed.join(", ") || "none that is observed"}, of ${told.size}, at ${location.pathname}`);
+    const differs = (one, other) => Math.abs(one - other) > 0.01;
+    const isUntold = ([one, before]) =>
+      one.isConnected && told.get(one) === before && size(one).some((side, at) => differs(side, before[at]));
+    const changed = [...told].filter(isUntold).map(([one, before]) => [one, before, size(one)]);
+    const say = (which, more = "") => {
+      const names = which.map(
+        ([one, before, now]) => `<${one.localName} class="${one.className}"> ${round(before)} to ${round(now)}`,
+      );
+      const all = names.join(", ") || "none that is observed";
+      console.error(`Sizes: ${all}, of ${told.size}, at ${location.pathname}${more}`);
+    };
+    const isBox = ([one, before, now]) => one.matches("div.timeline") && !differs(before[0], now[0]);
+    if (!changed.length || !changed.every(isBox)) return say(changed);
+    // Each report brings a list of its own, so the old one still being there means that none came.
+    let frames = 3;
+    const look = () => {
+      frames -= 1;
+      if (frames) return requestAnimationFrame(look);
+      const missed = changed.filter(isUntold);
+      if (missed.length) say(missed, ", and nobody told it");
+    };
+    requestAnimationFrame(look);
   });
 }
 
@@ -84,7 +115,7 @@ export function watch(context, crashes) {
   }
   context.on("weberror", (error) => {
     const own = error.error();
-    if (!isCutOff(own, context)) crashes.push(said(own));
+    if (!isCutOff(own, context) && !isLateSize(own, context)) crashes.push(said(own));
   });
   context.on("console", (line) => {
     if (/^(Aulora stopped at|Sizes: )/.test(line.text())) crashes.push(line.text());

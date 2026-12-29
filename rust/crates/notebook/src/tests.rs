@@ -913,6 +913,40 @@ fn an_undone_change_leaves_what_the_other_one_wrote() {
     assert!(hand.change().is_none());
 }
 
+/// The answer to a save is about what was sent, and not about what was typed since.
+#[test]
+fn what_is_typed_during_a_beaten_save_is_saved_after_it() {
+    for goes_back in [true, false] {
+        let mut hand = Hand::new(library(vec![summary("a", 1)]));
+        hand.open(&note("a", 1, "one"));
+        hand.write("a", "mine");
+        hand.pass(1500);
+        let (act, _) = hand.update();
+        let change = NoteChange {
+            id: id("a"),
+            note: Some(summary("a", 2)),
+        };
+        hand.event(11, change);
+        // Its pause ends before the answer is here.
+        hand.write("a", if goes_back { "one" } else { "mine too" });
+        hand.pass(3000);
+        assert!(hand.change().is_none());
+        hand.done(act, Err(failure(Code::Conflict, "Changed.")));
+        hand.answer(&note("a", 2, "theirs"));
+        if !goes_back {
+            assert!(hand.page("a").is_contested() && hand.change().is_none());
+            hand.write("a", "one");
+        }
+        assert_eq!(hand.page("a").body(), "theirs");
+        assert_eq!(hand.saving("a"), Saving::Saved);
+        hand.write("a", "theirs and mine");
+        hand.pass(1500);
+        let (_, update) = hand.update();
+        assert_eq!(update.revision, 2);
+        assert_eq!(update.body.as_deref(), Some("theirs and mine"));
+    }
+}
+
 /// What the device was given and hasn't answered yet can come back with the next start.
 #[test]
 fn a_note_stays_until_the_device_has_thrown_its_draft_away() {

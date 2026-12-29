@@ -63,28 +63,30 @@ pub enum Held {
     Sideways = 3,
 }
 
-/// Some time after a sign-in, iOS can ask by itself whether to save the password. It lies over the
-/// app with that, and is a sheet in the app's own tree. This says no to that one, and to nothing
-/// else: whatever else covers something still fails the check.
-///
-/// Whether it has asked. Its sheet is on its way out then, and may not even have begun to move.
-fn save_no_password() -> bool {
+/// Some time after a sign-in, iOS asks by itself whether to save the password. It lies over the app
+/// with that, and is a sheet in the app's own tree.
+fn password_question() -> Option<Element> {
     const QUESTION: &str = "Save Password?";
-    let Some(app) = STARTED.with_borrow(Clone::clone) else {
-        return false;
-    };
+    let app = STARTED.with_borrow(Clone::clone)?;
     // SAFETY: a query that every app has, and one of what it finds, by its name.
     let object = unsafe {
         let sheets: Retained<AnyObject> = msg_send![&*app, sheets];
         msg_send![&*sheets, objectForKeyedSubscript: &*NSString::from_str(QUESTION)]
     };
-    let sheet = Element {
+    Some(Element {
         object,
         name: QUESTION.into(),
-    };
-    if !sheet.is_there() {
+    })
+}
+
+/// Says no to that question, and to nothing else: whatever else covers something still fails the
+/// check.
+///
+/// Whether it has asked. Its sheet is on its way out then, and may not even have begun to move.
+fn save_no_password() -> bool {
+    let Some(sheet) = password_question().filter(Element::is_there) else {
         return false;
-    }
+    };
     eprintln!("checks: iOS asks whether to save the password, and hears “Not Now”");
     // SAFETY: the same for the buttons in that sheet, and a gesture on one of them.
     unsafe {
@@ -459,6 +461,23 @@ impl App {
             self.swipe_up();
         }
         row.tap();
+    }
+
+    /// Taps "Sign in", and goes on once iOS has asked whether to save the password. It has done so
+    /// after every sign-in that we have a log of, up to 7 s later in a fresh simulator. Whoever
+    /// didn't wait for that could tap just when the sheet came.
+    pub fn signs_in(&self) {
+        const LONGEST: f64 = 15.;
+        self.element(Kind::Button, "Sign in").tap();
+        let has_asked = password_question().is_some_and(|sheet| sheet.comes(LONGEST));
+        if !(has_asked && save_no_password()) {
+            eprintln!("checks: iOS hasn't asked whether to save the password");
+            return;
+        }
+        let list = self.list();
+        until("a finger reaches what was below the question", || {
+            list.is_in_view()
+        });
     }
 
     /// Types where the focus is. Fails if it is nowhere.

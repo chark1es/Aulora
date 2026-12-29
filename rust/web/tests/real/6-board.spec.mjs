@@ -1,5 +1,5 @@
 // Boards, with two people who work on them at the same time.
-import { expect, heading, phone, stage, test, view } from "./people.mjs";
+import { expect, heading, only, phone, stage, test, view } from "./people.mjs";
 
 const column = (page, name) => view(page).getByRole("region", { name: new RegExp(`^${name}`) });
 const titles = (page, name) =>
@@ -517,10 +517,11 @@ withBoard("a board gets its columns, labels and members", async ({ owner, member
 });
 
 withBoard("two managers of a board don't undo each other", async ({ owner, member, trail }) => {
+  const [removed, added] = [only("Theo Park"), only("Ivy Quill")];
   const [theo, nora, ivy] = [
-    await member("Theo Park"),
+    await member(removed),
     await member("Nora Finch"),
-    await member("Ivy Quill"),
+    await member(added),
   ];
   const board = trail.id;
   // A board comes only on its stream, so this hears what the page hears.
@@ -545,11 +546,13 @@ withBoard("two managers of a board don't undo each other", async ({ owner, membe
   await press(view(page), "Board settings");
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("checkbox", { name: /^Private.*whoever manages boards/ })).toBeChecked();
-  await expect(dialog.getByRole("checkbox", { name: "Theo Park" })).toBeChecked();
+  const find = dialog.getByRole("textbox", { name: "Find by name" });
+  await find.fill(removed);
+  await expect(dialog.getByRole("checkbox", { name: removed })).toBeChecked();
 
   // One adds Ivy while the other takes Theo off.
-  await dialog.getByRole("textbox", { name: "Find by name" }).fill("Ivy Quill");
-  await dialog.getByRole("checkbox", { name: "Ivy Quill" }).check();
+  await find.fill(added);
+  await dialog.getByRole("checkbox", { name: added }).check();
   await elsewhere("share", { private: true, members: [nora.user] });
   await expect(dialog.getByText(/^Somebody else has changed this meanwhile/)).toBeVisible();
   await press(dialog, "Save who can see it");

@@ -140,6 +140,10 @@ dialog::backdrop { background: var(--scrim); }
 }
 /* The buttons of a call can stand at the end of the rail. */
 .notices .told { left: 5rem; }
+/* Somebody's own words stay until they have copied them, which can be a while. So these take
+   room of their own, and cover nothing that somebody needs meanwhile. */
+.notices .told.words { position: static; width: calc(100% - 1rem); margin-block: 0.5rem; }
+.notices .told.words .stack { max-height: calc(var(--viewport, 100dvh) * 0.4); }
 .told[hidden] { display: none; }
 .told .button { flex: none; }
 .told .stack { min-width: 0; max-height: 50vh; overflow: auto; }

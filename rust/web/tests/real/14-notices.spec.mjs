@@ -99,8 +99,10 @@ test("a notice about a reply leads to that reply", async ({ owner, member, newCh
   const id = await newChannel("replies");
   await theo.run("access.join_channel", { channel: id });
   const { id: root } = await owner.say(id, "Where do we meet?");
-  const page = await owner.open("/people");
-  await expect(heading(page)).toHaveText("People");
+  const page = await owner.open("/settings/notifications");
+  // In a new browser nothing is news that came before the rules were there. This waits for them.
+  const sounds = section(page, "Sounds in this browser");
+  await expect(sounds.getByRole("button", { name: /Someone leaves$/ })).toBeEnabled();
   const mentions = { users: [owner.user] };
   await theo.say(id, `@${OWNER.name} at the old mill`, { thread: root, mentions });
   const own = cards(page).filter({ hasText: "at the old mill" });
@@ -225,8 +227,10 @@ test("turning notifications on says so when the client didn't arrive whole, and 
     await context.addInitScript(subscribes);
     const person = new Person(context);
     await person.post("/v2/auth/sign-in", { email: OWNER.email, password: PASSWORD });
-    // Only the worker asks for this one, so it can't be installed.
-    await stage(owner.context, "lose", { file: "icon-512" });
+    // The page itself doesn't need this file. The worker keeps it, so without it it isn't installed.
+    const worker = await owner.context.request.get(`${SITE}/sw.js`);
+    expect(await worker.text()).toContain('"/licences.html"');
+    await stage(owner.context, "lose", { file: "licences.html" });
     const page = await person.open("/settings/notifications");
     const away = section(page, "When Aulora is closed");
     await away.getByRole("button", { name: "Turn on notifications" }).click();

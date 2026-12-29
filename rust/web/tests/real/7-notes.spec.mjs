@@ -207,14 +207,16 @@ withNotes("whoever takes their change back sees what the other one wrote", async
   const { id } = await write("Undone", "one");
   const page = await theo.open(`/notes/${id}`);
   await press(view(page), "Edit");
-  await stage(owner.context, "mute", { on: true });
+  const { summary } = await owner.ask("notes.note", { note: id });
+  // The other one is faster than a save that is on its way.
+  await stage(owner.context, "slow", { ms: 4_000 });
   await words(page).fill("mine");
   await page.waitForTimeout(2_000);
-  await stage(owner.context, "mute", { on: false });
-  const { summary } = await owner.ask("notes.note", { note: id });
   await owner.run("notes.update", { note: id, revision: summary.revision, body: "theirs" });
   const asks = view(page).getByText(/^Someone else has changed this meanwhile/);
   await expect(asks).toBeVisible();
+  await stage(owner.context, "slow");
+  // That save has no answer yet, and it is about words that nobody wants any more.
   await words(page).fill("one");
   await expect(words(page)).toHaveValue("theirs");
   await expect(asks).toHaveCount(0);
@@ -338,7 +340,7 @@ withNotes("a box is ticked where it was seen, or not at all", async ({ owner, wr
     await owner.run("notes.update", { note: id, revision: summary.revision, body });
   };
   // The click is on its way while another task comes to stand in the same place.
-  await stage(owner.context, "slow", { ms: 3_000 });
+  await stage(owner.context, "slow", { ms: 3_000, files: false });
   await box("maps").click();
   await elsewhere("- [ ] boat\n- [ ] maps\n- [ ] rope");
   await expect.poll(() => text(owner, id), { timeout: 20_000 }).toBe("- [ ] boat\n- [x] maps\n- [ ] rope");

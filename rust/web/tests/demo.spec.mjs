@@ -190,6 +190,43 @@ test("live messages arrive, are spoken and follow the end", async ({ page, serve
   await expect(composer(page)).toHaveValue("");
 });
 
+test("a list whose box shrinks after it was measured is at its end again", async ({
+  page,
+  server,
+  browserName,
+}) => {
+  test.skip(browserName !== "webkit", "It is about what WebKit says then, see `sizes` in support.mjs.");
+  await enter(page, server, "/chat");
+  await expect(rows(page).last()).toBeInViewport({ ratio: 0.99 });
+  // As the question about a file did it: after the list has heard its height, and in the same frame.
+  const late = await page.evaluate(async () => {
+    const box = document.querySelector("[data-view]:not([inert]) .timeline");
+    const height = box.getBoundingClientRect().height;
+    const frame = () => new Promise((done) => requestAnimationFrame(done));
+    let count = 0;
+    window.addEventListener("error", ({ message }) => {
+      if (message.includes("undelivered notifications")) count += 1;
+    });
+    let shrinks = false;
+    // It is told after the list's own observer, which is older.
+    const observer = new ResizeObserver(() => {
+      if (shrinks) box.style.height = `${Math.round(height * 0.5)}px`;
+      shrinks = false;
+    });
+    observer.observe(box);
+    await frame();
+    await frame();
+    shrinks = true;
+    box.style.height = `${Math.round(height * 0.9)}px`;
+    for (let left = 4; left; left -= 1) await frame();
+    observer.disconnect();
+    return count;
+  });
+  // Otherwise this test is about nothing.
+  expect(late).toBeGreaterThan(0);
+  await expect(rows(page).last()).toBeInViewport({ ratio: 0.99 });
+});
+
 test("older messages load above without moving what is read", async ({ page, server }) => {
   await enter(page, server, "/chat");
   await expect(rows(page).last()).toHaveAttribute("aria-setsize", "100");
