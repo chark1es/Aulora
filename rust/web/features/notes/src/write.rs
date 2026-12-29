@@ -293,25 +293,22 @@ impl Writer {
             if self.editing.is_disposed() {
                 return;
             }
-            match sent.map(|(state, _)| state) {
-                // They went back to the text that the server still has.
-                Err(_) if self.has_changes() == Some(false) => {
-                    self.state.set(State::Saved);
-                    return;
-                }
-                Err(why) => {
-                    self.state.set(State::Refused(why));
-                    return;
-                }
-                Ok(next) if next != State::Saved => {
-                    self.state.set(next);
-                    return;
-                }
-                Ok(_) => {}
-            }
-            let same = |now: &Option<Editing>| now.as_ref().is_none_or(|now| now.text == own.text);
-            if self.editing.with_untracked(same) {
+            // Also if they went back to the text that the server has.
+            if self.has_changes() == Some(false) {
                 self.state.set(State::Saved);
+                return;
+            }
+            // Whatever the answer was, it is about the text that was sent. The pause of a newer
+            // one can have ended during that save, and then nobody else saves it.
+            let same = |now: &Option<Editing>| now.as_ref().is_none_or(|now| now.text == own.text);
+            // Unless nobody knows whether the server has the one that was sent.
+            let unsure = |now: &Option<Editing>| now.as_ref().is_some_and(Editing::is_unsure);
+            let waits = sent.is_err() && self.editing.with_untracked(unsure);
+            if waits || self.editing.with_untracked(same) {
+                self.state.set(match sent {
+                    Ok((state, _)) => state,
+                    Err(why) => State::Refused(why),
+                });
                 return;
             }
             // Half a word has a pause of its own.
