@@ -11,6 +11,8 @@ pub use servers::Servers;
 pub use servers::{Server, host, initials};
 
 #[cfg(target_family = "wasm")]
+mod again;
+#[cfg(target_family = "wasm")]
 mod draft;
 #[cfg(target_family = "wasm")]
 mod frame;
@@ -36,6 +38,7 @@ mod tips;
 mod worker;
 #[cfg(target_family = "wasm")]
 pub use {
+    again::again,
     draft::{Draft, Rewrite, settled},
     frame::{Options, Section, run},
     part::{
