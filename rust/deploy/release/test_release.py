@@ -665,10 +665,17 @@ class Files(unittest.TestCase):
 
     def test_the_feed_asks_for_what_the_packages_need(self):
         parts = json.loads((release.HERE / "parts.json").read_text())
-        needs = {kind: need["version"] for kind, need in release.oldest(parts).items()}
+        both = []
+        for calls in (True, False):
+            with mock.patch.object(release, "desktop_calls", lambda: calls):
+                both.append({kind: need["version"] for kind, need in release.oldest(parts).items()})
+        needs = both[1]
         root = release.ROOT
         mac = (root / ".github/workflows/rust-release-desktop.yml").read_text()
-        self.assertEqual(re.findall(r'MACOSX_DEPLOYMENT_TARGET: "([\d.]+)"', mac), [needs["macos"]])
+        # With calls and without them. An app that wants more than the feed says would replace one
+        # that works, and not start.
+        built = re.findall(r"MACOSX_DEPLOYMENT_TARGET: .*features != '' && '([\d.]+)' \|\| '([\d.]+)'", mac)
+        self.assertEqual(built, [tuple(each["macos"] for each in both)])
         windows = (root / "rust/apps/desktop/packaging/aulora.nsi").read_text()
         self.assertIn(needs["windows"].rsplit(".", 1)[1], windows)
         phone = (root / "rust/apps/mobile-ios/ios/Info.plist").read_text()

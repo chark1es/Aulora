@@ -33,6 +33,9 @@
     "needs": {
       "macos": { "version": "12.0", "name": "macOS 12" },
       "windows": { "version": "10.0.17763", "name": "Windows 10, version 1809" }
+    },
+    "needsForCalls": {
+      "macos": { "version": "12.3", "name": "macOS 12.3" }
     }
   },
   "android": {

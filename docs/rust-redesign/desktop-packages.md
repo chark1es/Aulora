@@ -156,8 +156,9 @@ isn't there with 1.x, so it comes along in `/usr/lib/aulora`, with the `libxkbco
 stops if the program needs any other library that 1.x doesn't bring. The check
 installs 1.x and then 2.0 in fresh systems of Ubuntu 22.04, Ubuntu 24.04 and Debian 12.
 
-**With calls** the package also depends on `libasound2`, `libpulse0` and `libglib2.0-0`. 1.x needed the last two, and
-whoever hears anything on a computer has the first. The AppImage takes them from the system as well.
+**With calls** the package also asks for `libasound2`, `libpulse0` and `libglib2.0-0`, before it is unpacked. 1.x needed
+the last two, and whoever hears anything on a computer has the first. If one is missing, the old app stays, names all of
+them, and shows the command that installs them together with the update. The AppImage takes them from the system as well.
 
 **Sound and video** ✓. The app looks for GStreamer while it runs and starts without it. So the package recommends
 these and never depends on them:
