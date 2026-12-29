@@ -441,7 +441,7 @@ impl Runner {
         sqlx::query(
             "UPDATE backup_runs SET state = $2, finished_at = $3, bytes = $4, name = $5,
                 one_disk = $6, message = $7, lost_files = $8, kept_bytes = $9, free_bytes = $10,
-                growing_bytes = $11 WHERE id = $1",
+                growing_bytes = $11, without_vault = $12 WHERE id = $1",
         )
         .bind(id)
         .bind(state)
@@ -454,6 +454,7 @@ impl Runner {
         .bind(done.map(|done| done.kept as i64))
         .bind(done.and_then(|done| done.free).map(|free| free as i64))
         .bind(done.map(|done| done.growing as i64))
+        .bind(done.is_some_and(|done| done.without_vault.is_some()))
         .execute(&self.pool)
         .await?;
         result
@@ -531,6 +532,10 @@ impl Runner {
         if let Some(vault) = &self.vault {
             match vault.take(dumped, &partial.join(vault::FILE)).await {
                 Ok(taken) => manifest.vault = Some(taken.into()),
+                // It is there, and this server's keys are somewhere else.
+                Err(e) if !manifest.needs_vault() => {
+                    eprintln!("Vault's storage isn't in this backup, and nothing needs it: {e:#}");
+                }
                 Err(e) => {
                     let why = format!(
                         "Vault's storage isn't in this backup, so nobody can read it once this \
