@@ -13,8 +13,8 @@ use crate::{
 };
 
 const PREFIX: &str = "connections.draft.";
-/// Comments are plain text. Everything else is a form.
-const COMMENT: &str = "connections.draft.comment.";
+/// These are plain text. Everything else is a form.
+const TEXTS: [&str; 2] = ["connections.draft.comment.", "connections.draft.reply."];
 /// The names of those that aren't empty, because the store finds a draft only by its name.
 const WRITTEN: &str = "connections.drafts";
 const UNKEPT: &str = "What you write here can’t be saved on this device. It’s gone when you quit.";
@@ -88,11 +88,15 @@ pub(crate) struct Drafts {
     said: bool,
 }
 
+fn is_text(slot: &str) -> bool {
+    TEXTS.iter().any(|kind| slot.starts_with(kind))
+}
+
 /// Both of them, as nobody has seen them together.
 fn join(slot: &str, before: &str, now: &str) -> String {
     if now.is_empty() || now == before {
         before.to_owned()
-    } else if slot.starts_with(COMMENT) {
+    } else if is_text(slot) {
         format!("{before}\n\n{now}")
     } else {
         // Two forms can't become one. What was typed in the first moment is less.
@@ -367,7 +371,7 @@ impl Drafts {
         if draft.sending.is_none() {
             self.write(ctx, slot);
         }
-        if !slot.starts_with(COMMENT) {
+        if !is_text(slot) {
             ctx.tell(AGAIN);
         }
     }

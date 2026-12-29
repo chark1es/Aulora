@@ -52,6 +52,8 @@ pub struct EventForm {
     /// First day, start, last day and end.
     pub times: [Field; 4],
     rough: Rough,
+    /// What the draft and this form both had last.
+    pub known: String,
     pub problem: Option<SharedString>,
     _follows: Vec<Subscription>,
 }
@@ -90,6 +92,7 @@ impl EventForm {
             description,
             times,
             rough,
+            known: String::new(),
             problem: None,
             _follows: follows,
         }
@@ -151,7 +154,28 @@ impl EventForm {
         changed: impl Fn(&mut T, &mut Context<T>) + Clone + 'static,
     ) -> Option<Self> {
         let rough = serde_json::from_str(text).ok()?;
-        Some(Self::show(look, rough, cx, changed))
+        let mut form = Self::show(look, rough, cx, changed);
+        text.clone_into(&mut form.known);
+        Some(form)
+    }
+
+    /// Takes over what somebody changed in another window. A field in which someone types right
+    /// now keeps that, and reports it in a moment.
+    pub fn follow(&mut self, text: &str, cx: &mut App) {
+        text.clone_into(&mut self.known);
+        let Ok(new) = serde_json::from_str::<Rough>(text) else {
+            return;
+        };
+        let (before, now) = (&self.rough.form, &new.form);
+        let texts = [
+            (&self.title, &before.title, &now.title),
+            (&self.place, &before.place, &now.place),
+            (&self.description, &before.description, &now.description),
+        ];
+        let times = self.times.iter().zip(&self.rough.typed).zip(&new.typed);
+        let times = times.map(|((field, before), now)| (field, before, now));
+        take_over(texts.into_iter().chain(times), cx);
+        self.rough = new;
     }
 
     /// Takes over what is in the fields.
@@ -268,6 +292,18 @@ impl EventForm {
     }
 }
 
+/// Fields with what they had and what they have now.
+pub fn take_over<'a>(
+    fields: impl Iterator<Item = (&'a Field, &'a String, &'a String)>,
+    cx: &mut App,
+) {
+    for (field, before, now) in fields {
+        if before != now && *field.value(cx) == **before {
+            field.set_value(now.clone(), cx);
+        }
+    }
+}
+
 fn typed(form: &Form) -> [String; 4] {
     let times = &form.times;
     [
@@ -319,5 +355,31 @@ mod tests {
             old.as_object_mut().unwrap().remove(new).unwrap();
         }
         assert_eq!(serde_json::from_value::<Rough>(old).unwrap(), rough);
+    }
+
+    #[gpui::test]
+    fn a_change_in_another_window_leaves_what_is_typed_here(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let field = |name: &'static str, value: &str, cx: &mut App| {
+                let field = Field::line(name, name, cx);
+                field.set_value(value.to_owned(), cx);
+                field
+            };
+            let title = field("title", "Lunch", cx);
+            // Its last letters haven't been reported yet.
+            let place = field("place", "Hut at the", cx);
+            let from = field("from", "10:00", cx);
+            let text = |text: &str| text.to_owned();
+            let before = [text("Lunch"), text("Hut"), text("10:00")];
+            let now = [text("Long lunch"), text(""), text("10:00")];
+            let fields = [&title, &place, &from].into_iter();
+            let fields = fields.zip(&before).zip(&now);
+            take_over(
+                fields.map(|((field, before), now)| (field, before, now)),
+                cx,
+            );
+            let values = [&title, &place, &from].map(|field| field.value(cx).to_string());
+            assert_eq!(values, ["Long lunch", "Hut at the", "10:00"]);
+        });
     }
 }

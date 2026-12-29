@@ -14,7 +14,7 @@ use aulora_client_connections::{
     invite::{self, Invite},
     words::length,
 };
-use aulora_connections::{Say, Services, Wish};
+use aulora_connections::{Say, Services, Wish, reply_draft};
 use aulora_ui_gpui::{
     features::Host,
     kit::{self, Kind},
@@ -22,7 +22,8 @@ use aulora_ui_gpui::{
 use aulora_workspace::Route;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
-    Modifiers, Stateful, Subscription, Window, div, prelude::*, relative,
+    Modifiers, Pixels, Role, ScrollHandle, Stateful, Subscription, Window, div, point, prelude::*,
+    px, relative,
 };
 
 use crate::{
@@ -37,6 +38,11 @@ use crate::{
 const FIRST: u8 = 1;
 /// How many entries a day of a month shows.
 const FEW: usize = 3;
+/// The half hour that is chosen first, and the last one of a day.
+const MORNING: u16 = 9 * 60;
+const LAST: u16 = 23 * 60 + 30;
+const UNREAD: &str =
+    "Aulora doesn’t know yet whether you have begun something here. Try again in a moment.";
 /// How high an hour is, in steps of four pixels.
 const HOUR: u16 = 12;
 
@@ -65,6 +71,9 @@ pub struct CalendarView {
     host: Host,
     view: View,
     on: Date,
+    /// The half hour that is chosen on that day, in minutes after midnight.
+    slot: u16,
+    scroll: ScrollHandle,
     /// Whether that is a day that someone wants to see.
     begun: bool,
     /// The event that an address leads to, by its mark, until it is here.
@@ -129,6 +138,8 @@ impl CalendarView {
             wanted,
             view: if on.is_some() { View::Day } else { View::Week },
             begun: on.is_some(),
+            slot: MORNING,
+            scroll: ScrollHandle::new(),
             on: on.unwrap_or_else(|| local(0, &|_| 0).0),
             side: Side::None,
             focus: cx.focus_handle().tab_stop(true),
@@ -189,9 +200,7 @@ impl CalendarView {
         let Some(model) = self.model.clone() else {
             return;
         };
-        if self.draft(cx).is_some() {
-            // Another one must not take its place.
-            self.go_on(w, cx);
+        if self.is_taken(w, cx) {
             return;
         }
         let look = Look::new(&self.host, "calendar", cx);
@@ -223,8 +232,7 @@ impl CalendarView {
         let Some(model) = self.model.clone() else {
             return;
         };
-        if self.draft(cx).is_some() {
-            self.go_on(w, cx);
+        if self.is_taken(w, cx) {
             return;
         }
         let look = Look::new(&self.host, "calendar", cx);
@@ -252,6 +260,56 @@ impl CalendarView {
         cx.notify();
     }
 
+    /// Whether another one is there, or nobody knows. That one must not lose its place.
+    fn is_taken(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(model) = self.model.clone() else {
+            return true;
+        };
+        let services = model.read(cx).services(cx);
+        if services.is_some_and(|services| services.draft(DRAFT).is_none()) {
+            model.update(cx, |model, cx| model.tell(UNREAD.to_owned(), cx));
+            return true;
+        }
+        let is_there = self.draft(cx).is_some();
+        if is_there {
+            self.go_on(w, cx);
+        }
+        is_there
+    }
+
+    /// The draft may be another one, because somebody has changed, sent or discarded it in another
+    /// window.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let Some(model) = &self.model else { return };
+        let Some(services) = model.read(cx).services(cx) else {
+            return;
+        };
+        let name = match &self.side {
+            Side::Form(_) => DRAFT,
+            Side::Reply(reply) => reply.draft.as_str(),
+            _ => return,
+        };
+        let Some(draft) = services.draft(name).map(str::to_owned) else {
+            return;
+        };
+        let over = match &mut self.side {
+            Side::Form(form) if draft == form.known => None,
+            Side::Form(_) if draft.is_empty() => Some(Side::None),
+            Side::Form(form) => {
+                form.follow(&draft, cx);
+                None
+            }
+            Side::Reply(reply) => {
+                let is_over = reply.follow(&draft, cx);
+                is_over.then(|| Side::Entry(reply.key.clone()))
+            }
+            _ => None,
+        };
+        if let Some(side) = over {
+            self.side = side;
+        }
+    }
+
     fn draft(&self, cx: &App) -> Option<String> {
         let services = self.model.as_ref()?.read(cx).services(cx)?;
         let text = services.draft(DRAFT)?;
@@ -271,6 +329,7 @@ impl CalendarView {
             true => form.text(),
             false => String::new(),
         };
+        form.known.clone_from(&text);
         model.update(cx, |model, cx| {
             model.drive(cx, |services, accounts, now| {
                 services.typed(accounts, DRAFT, text, now)
@@ -303,18 +362,14 @@ impl CalendarView {
             Ok(wish) => {
                 self.side = Side::None;
                 w.focus(&self.focus, cx);
-                self.send(wish, cx);
+                self.send(wish, DRAFT, cx);
             }
         }
         cx.notify();
     }
 
-    fn send(&mut self, wish: Wish, cx: &mut Context<Self>) {
-        // These have no draft, so they must not take somebody's with them.
-        let draft = match wish {
-            Wish::Delete { .. } | Wish::Respond { .. } => "",
-            _ => DRAFT,
-        };
+    /// `draft` is the one that it was written in, or nothing.
+    fn send(&mut self, wish: Wish, draft: &str, cx: &mut Context<Self>) {
         if let Some(model) = &self.model {
             model.update(cx, |model, cx| {
                 model.drive(cx, |services, accounts, now| {
@@ -331,10 +386,50 @@ impl CalendarView {
             reply.answer = answer;
         } else {
             let look = Look::new(&self.host, "calendar", cx);
-            let reply = Reply::new(&look, key_of(event), event, answer, cx);
+            let key = key_of(event);
+            let kept = self.kept_note(&key, cx);
+            let reply = Reply::new(&look, key, event, answer, kept, cx, Self::noted);
             w.focus(&reply.note.focus_handle(cx), cx);
             self.side = Side::Reply(Box::new(reply));
         }
+        cx.notify();
+    }
+
+    /// What someone has written for an answer to this one, and not sent.
+    fn kept_note(&self, key: &Key, cx: &App) -> Option<String> {
+        let services = self.model.as_ref()?.read(cx).services(cx)?;
+        let note = services.draft(&reply_draft(key))?;
+        (!note.is_empty()).then(|| note.to_owned())
+    }
+
+    /// Someone typed in the note.
+    fn noted(&mut self, cx: &mut Context<Self>) {
+        let (Side::Reply(reply), Some(model)) = (&mut self.side, &self.model) else {
+            return;
+        };
+        let Some(text) = reply.typed(cx) else { return };
+        reply.problem = None;
+        let draft = reply.draft.clone();
+        model.update(cx, |model, cx| {
+            model.drive(cx, |services, accounts, now| {
+                services.typed(accounts, &draft, text, now)
+            });
+        });
+        cx.notify();
+    }
+
+    /// Whoever only closes it finds the note again.
+    fn drop_reply(&mut self, cx: &mut Context<Self>) {
+        let (Side::Reply(reply), Some(model)) = (&self.side, &self.model) else {
+            return;
+        };
+        let (draft, key) = (reply.draft.clone(), reply.key.clone());
+        self.side = Side::Entry(key);
+        model.update(cx, |model, cx| {
+            model.drive(cx, |services, accounts, now| {
+                services.typed(accounts, &draft, String::new(), now)
+            });
+        });
         cx.notify();
     }
 
@@ -345,9 +440,10 @@ impl CalendarView {
         match reply.wish(event, cx) {
             None => reply.problem = Some(invite::NOTE_TOO_LONG.into()),
             Some(wish) => {
+                let draft = reply.draft.clone();
                 self.side = Side::Entry(reply.key.clone());
                 w.focus(&self.focus, cx);
-                self.send(wish, cx);
+                self.send(wish, &draft, cx);
             }
         }
         cx.notify();
@@ -375,7 +471,7 @@ impl CalendarView {
             }
         }
         if stroke.key == "escape" && !matches!(self.side, Side::None) {
-            // A form stays as a draft.
+            // A form and a note stay as drafts.
             self.side = Side::None;
             w.focus(&self.focus, cx);
             cx.stop_propagation();
@@ -383,6 +479,22 @@ impl CalendarView {
             return;
         }
         if !self.focus.is_focused(w) || stroke.modifiers != Modifiers::default() {
+            return;
+        }
+        let hours = matches!(self.view, View::Day | View::Week);
+        let slot = match stroke.key.as_str() {
+            "up" if hours => Some(self.slot.saturating_sub(30)),
+            "down" if hours => Some((self.slot + 30).min(LAST)),
+            _ => None,
+        };
+        if let Some(slot) = slot {
+            self.slot = slot;
+            // It is in the middle of what can be seen, as far as that goes.
+            let middle = self.scroll.bounds().size.height / 2.;
+            let top = (high(slot) - middle).max(px(0.));
+            self.scroll.set_offset(point(px(0.), -top));
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         let on = match stroke.key.as_str() {
@@ -394,6 +506,13 @@ impl CalendarView {
             "end" => self.on.week_start(FIRST).plus(6),
             "pageup" => self.view.step(self.on, -1),
             "pagedown" => self.view.step(self.on, 1),
+            "enter" if hours && self.writes(cx) => {
+                if !event.is_held {
+                    self.write(Some((self.on, self.slot)), w, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
             "enter" if self.view != View::Day => {
                 self.turn(View::Day, cx);
                 cx.stop_propagation();
@@ -403,6 +522,14 @@ impl CalendarView {
         };
         self.go(on, cx);
         cx.stop_propagation();
+    }
+
+    /// Whether someone can add an event here.
+    fn writes(&self, cx: &App) -> bool {
+        self.model.as_ref().is_some_and(|model| {
+            let services = model.read(cx).services(cx);
+            services.is_some_and(writes)
+        })
     }
 
     // Drawing.
@@ -606,7 +733,13 @@ impl CalendarView {
                     self.entry(look, &name, entry, piece, today, cx)
                 });
                 let few: Vec<_> = few.collect();
-                let rest = plan.pieces().count().saturating_sub(FEW);
+                let all = plan.pieces().count();
+                let what = match all {
+                    0 => "nothing planned".to_owned(),
+                    1 => "1 entry".to_owned(),
+                    all => format!("{all} entries"),
+                };
+                let rest = all.saturating_sub(FEW);
                 let rest = (rest > 0).then(|| look.muted(format!("{rest} more")));
                 let number = div()
                     .child(day.parts().2.to_string())
@@ -616,6 +749,9 @@ impl CalendarView {
                     });
                 div()
                     .id(look.id(&format!("day.{day}")))
+                    .role(Role::GridCell)
+                    .aria_label(format!("{}, {what}", day.long(today)))
+                    .aria_selected(day == self.on)
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -640,7 +776,13 @@ impl CalendarView {
                     .children(few)
                     .children(rest)
             });
-            div().flex().flex_1().children(days.collect::<Vec<_>>())
+            let days: Vec<_> = days.collect();
+            div()
+                .id(look.id(&format!("week.{}", week[0].date)))
+                .role(Role::Row)
+                .flex()
+                .flex_1()
+                .children(days)
         });
         let weeks: Vec<_> = weeks.collect();
         look.body("days")
@@ -660,11 +802,7 @@ impl CalendarView {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let colors = look.colors;
-        let high = |minutes: u16| kit::space(HOUR) * (f32::from(minutes) / 60.);
-        let writes = self.model.as_ref().is_some_and(|model| {
-            let services = model.read(cx).services(cx);
-            services.is_some_and(writes)
-        });
+        let writes = self.writes(cx);
         let edge = || div().flex_none().w(kit::space(12));
         let heads = plans.iter().map(|plan| {
             let day = plan.date;
@@ -702,18 +840,25 @@ impl CalendarView {
         let labels: Vec<_> = labels.collect();
         let columns = plans.iter().map(|plan| {
             let day = plan.date;
-            // Not for the keyboard, which has the button for a new event.
+            // The arrow keys choose one, and Enter does what a press does.
             let slots = (0..48).map(|slot: u16| {
                 let from = slot * 30;
+                let chosen = day == self.on && from == self.slot;
                 div()
                     .id(look.id(&format!("slot.{day}.{slot}")))
                     .h(high(30))
                     .border_color(kit::color(colors.border))
                     .when(slot.is_multiple_of(2), |x| x.border_t_1())
+                    .when(chosen, |x| x.bg(kit::color(colors.surface_2)))
                     .when(writes, |x| {
-                        x.on_click(cx.listener(move |this, _, w, cx| {
-                            this.write(Some((day, from)), w, cx);
-                        }))
+                        let words = format!("{}, {}", day.long(today), show_clock(from));
+                        x.role(Role::GridCell)
+                            .aria_label(format!("New event on {words}"))
+                            .aria_selected(chosen)
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                (this.on, this.slot) = (day, from);
+                                this.write(Some((day, from)), w, cx);
+                            }))
                     })
             });
             let slots: Vec<_> = slots.collect();
@@ -755,6 +900,7 @@ impl CalendarView {
         });
         let columns: Vec<_> = columns.collect();
         look.body("hours")
+            .track_scroll(&self.scroll)
             .gap_0()
             .child(div().flex().flex_none().child(edge()).children(heads))
             .child(
@@ -914,6 +1060,12 @@ impl CalendarView {
             stack()
                 .child(kit::section(look.id("invited"), "Do you come?"))
                 .when(can, |x| x.child(self.answers(look, event, now, cx)))
+                .when(can && self.kept_note(&key_of(event), cx).is_some(), |x| {
+                    x.child(look.note(
+                        "invited.draft",
+                        "You wrote a note and didn’t send it. Choose an answer to go on.",
+                    ))
+                })
                 .when(!can, |x| {
                     x.child(look.note("invited.allow", "Allow changes first to answer here."))
                 })
@@ -991,10 +1143,12 @@ impl CalendarView {
         });
         let own = event.clone();
         let send = cx.listener(move |this: &mut Self, _, w, cx| this.respond(&own, w, cx));
-        let key = reply.key.clone();
-        let back = cx.listener(move |this: &mut Self, _, _, cx| {
-            this.pick(Side::Entry(key.clone()), cx);
-        });
+        let back = cx.listener(|this: &mut Self, _, _, cx| this.drop_reply(cx));
+        let away = if reply.has_words() {
+            "Discard"
+        } else {
+            "Cancel"
+        };
         stack()
             .child(kit::section(look.id("invited"), "Do you come?"))
             .child(self.answers(look, event, Some(reply.answer), cx))
@@ -1011,7 +1165,7 @@ impl CalendarView {
             .child(
                 line()
                     .child(look.button("reply.send", "Send the answer", Kind::Main, send))
-                    .child(look.button("reply.no", "Cancel", Kind::Other, back)),
+                    .child(look.button("reply.no", away, Kind::Other, back)),
             )
     }
 
@@ -1033,7 +1187,7 @@ impl CalendarView {
             cx.listener(move |this: &mut Self, _, w, cx| {
                 this.side = Side::None;
                 w.focus(&this.focus, cx);
-                this.send(delete(&event, reach, notify), cx);
+                this.send(delete(&event, reach, notify), "", cx);
                 cx.notify();
             })
         };
@@ -1283,6 +1437,11 @@ impl CalendarView {
     }
 }
 
+/// Where a time is on a day, from midnight on.
+fn high(minutes: u16) -> Pixels {
+    kit::space(HOUR) * (f32::from(minutes) / 60.)
+}
+
 /// `#rrggbb`.
 fn hex(color: &str) -> Option<gpui::Rgba> {
     let digits = color.strip_prefix('#').filter(|digits| digits.len() == 6)?;
@@ -1373,6 +1532,7 @@ impl OfAccount for CalendarView {
     }
     fn attach(&mut self, model: Entity<Model>, cx: &mut Context<Self>) {
         self._follows = Some(cx.observe(&model, |this, _, cx| {
+            this.follow(cx);
             this.look(cx);
             cx.notify();
         }));
@@ -1437,8 +1597,14 @@ impl Render for CalendarView {
         };
         // What the arrow keys lead to, for whoever doesn't see it.
         let on = plans.iter().find(|plan| plan.date == self.on);
+        let hours = matches!(self.view, View::Day | View::Week);
         let said = on.map(|plan| {
-            let all = plan.pieces().map(|piece| {
+            // Of a half hour, what takes place then.
+            let then = |piece: &&Piece| {
+                let whole = piece.to == 0;
+                !hours || whole || (piece.from < self.slot + 30 && piece.to > self.slot)
+            };
+            let all = plan.pieces().filter(then).map(|piece| {
                 let entry = &entries[piece.entry];
                 entry.words(today, &offset)
             });
@@ -1448,8 +1614,20 @@ impl Render for CalendarView {
             } else {
                 all.join("; ")
             };
-            format!("{}: {what}", self.on.long(today))
+            let day = self.on.long(today);
+            match hours {
+                true => format!("{day}, {}: {what}", show_clock(self.slot)),
+                false => format!("{day}: {what}"),
+            }
         });
+        let help = if !hours {
+            "Days. Arrow keys choose one, Enter opens it."
+        } else if writes(services) {
+            "Days and half hours. Left and right choose the day, up and down the time. Enter \
+             begins an event there."
+        } else {
+            "Days and half hours. Left and right choose the day, up and down the time."
+        };
         let unconnected = services.links().all().get().is_some() && !is_connected(services);
         let connect = unconnected.then(|| {
             let host = self.host.clone();
@@ -1492,8 +1670,8 @@ impl Render for CalendarView {
                         div()
                             .id(look.id("grid"))
                             .track_focus(&self.focus)
-                            .role(gpui::Role::Group)
-                            .aria_label("Days. Arrow keys choose one, Enter opens it.")
+                            .role(Role::Grid)
+                            .aria_label(help)
                             .flex()
                             .flex_col()
                             .flex_1()
