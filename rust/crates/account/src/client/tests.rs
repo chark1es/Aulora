@@ -351,14 +351,34 @@ fn signing_out_doesnt_wait_for_the_server() {
     });
     let (ticket, gone) = kept.unwrap();
     assert_eq!(gone, [id("s1")]);
-    all.handle(
-        Event::Saved {
-            ticket,
-            kept: false,
-        },
-        NOW,
-    );
-    assert_eq!(told(&mut all), [Told::Undeleted]);
+    // Neither the key store nor the disk takes it, so the next start could sign Mira in again.
+    let came = |ticket, kept, noted| Event::Saved {
+        ticket,
+        kept,
+        noted,
+    };
+    let out_again = all.handle(came(ticket, false, false), NOW);
+    assert!(matches!(
+        out_again[..],
+        [Do::Wake {
+            timer: Timer::Leave,
+            ..
+        }]
+    ));
+    assert!(all.is_leaving());
+    assert_eq!(told(&mut all), [Told::Undeleted { noted: false }]);
+    // It tries again by itself, and says that only once.
+    for (kept, noted) in [(false, false), (false, true)] {
+        let again = all.handle(Event::Woke(Timer::Leave), NOW);
+        let [Do::Keep { ticket, gone, .. }] = &again[..] else {
+            panic!("{again:?}")
+        };
+        assert_eq!(*gone, [id("s1")]);
+        all.handle(came(*ticket, kept, noted), NOW);
+        assert!(told(&mut all).is_empty());
+        assert_eq!(all.is_leaving(), !noted);
+    }
+    assert!(all.handle(Event::Woke(Timer::Leave), NOW).is_empty());
     let silence = Event::Replied {
         ticket: sent(&out, path::SIGN_OUT),
         reply: None,
@@ -564,6 +584,7 @@ fn a_mark_that_cant_be_saved_says_nothing_about_the_sign_in() {
             Event::Saved {
                 ticket,
                 kept: false,
+                noted: true,
             },
             NOW,
         );
@@ -881,7 +902,11 @@ fn only_the_page_that_someone_waits_for_opens() {
         let [Do::Keep { ticket, .. }] = out[..] else {
             panic!("the visit wasn't saved first: {out:?}")
         };
-        Event::Saved { ticket, kept: true }
+        Event::Saved {
+            ticket,
+            kept: true,
+            noted: true,
+        }
     }
     fn page(out: &[Do]) -> Option<&str> {
         match out {

@@ -42,7 +42,7 @@ pub use self::{
     meetings::Join,
     pick::{Pick, choose_from_github},
 };
-pub use aulora_connections::{Hosted, has_unsaved};
+pub use aulora_connections::{Hosted, OWN_SLOTS, has_unsaved};
 
 /// Adds the four sections. Call it before the first window opens. Without [`Join`] nobody can
 /// join a meeting, and the pages don't offer it.

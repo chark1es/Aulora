@@ -17,6 +17,8 @@ const PREFIX: &str = "connections.draft.";
 const TEXTS: [&str; 2] = ["connections.draft.comment.", "connections.draft.reply."];
 /// The names of those that aren't empty, because the store finds a draft only by its name.
 const WRITTEN: &str = "connections.drafts";
+/// Where this crate keeps something of its own among the drafts. Nobody has written that.
+pub const OWN_SLOTS: [&str; 1] = [WRITTEN];
 const UNKEPT: &str = "What you write here can’t be saved on this device. It’s gone when you quit.";
 const AGAIN: &str = "What you began here before is back.";
 /// What a view says while [`Services::is_draft_unknown`](crate::Services::is_draft_unknown).

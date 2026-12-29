@@ -220,6 +220,10 @@ impl Outbox {
         self.unsaved.is_empty()
     }
 
+    pub fn all(&self) -> impl Iterator<Item = &Operation> {
+        self.entries.iter().map(|entry| &entry.operation)
+    }
+
     pub fn depends_on(&mut self, change: u64) {
         self.change = change;
     }
@@ -388,7 +392,15 @@ impl Store {
         self.outbox.unsaved.insert(id.into());
         self.outbox.entries.push(Entry::new(submission, ordinal));
         let writes: Vec<_> = cleared.into_iter().collect();
-        match self.commit(writes.clone()) {
+        let takes = draft.filter(|_| !writes.is_empty());
+        let result = self.commit(writes.clone());
+        if let Some((slot, _)) = takes
+            && !matches!(result, Err(CommitError::Rejected(_)))
+        {
+            // The operation has its words now.
+            self.forget_draft(stream, slot);
+        }
+        match result {
             Ok(()) if !self.backend.durable() => Ok(Saved::MemoryOnly),
             Ok(()) if self.outbox_durable() => Ok(Saved::Durable),
             Ok(()) => {

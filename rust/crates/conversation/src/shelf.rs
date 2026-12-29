@@ -181,6 +181,26 @@ pub fn has_unsent_words(store: &Store, own: &str, channels: &[Id]) -> Result<boo
     Ok(false)
 }
 
+/// Whether somebody has written what is in this draft, for an app that asks before it goes. Nothing
+/// if it isn't one of a conversation.
+pub fn is_written(store: &Store, stream: &str, slot: &str) -> Option<bool> {
+    let text = || readable(store.draft(stream, slot)).unwrap_or_default().text;
+    if slot == FILES {
+        let waiting: Waiting = serde_json::from_str(&text()).unwrap_or_default();
+        return Some(!waiting.is_empty());
+    }
+    if !stream.starts_with("chat:") {
+        return None;
+    }
+    // This one names what is quoted, too, which nobody has written.
+    Some(
+        slot != UNFINISHED || {
+            let unfinished: Unfinished = serde_json::from_str(&text()).unwrap_or_default();
+            !unfinished.edits.is_empty()
+        },
+    )
+}
+
 impl Shelf {
     /// The last event of the stream that is kept.
     pub fn cursor(&self, store: &Store, channel: &Id) -> Option<i64> {

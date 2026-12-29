@@ -167,8 +167,10 @@ draft in the same transaction that saves the operation, unless another view
 changed it. A window stores its layout and tab descriptors. Descriptors accept
 IDs only, not URLs, paths or text with spaces. Check access before opening one.
 
-`Store::refused` names the drafts whose last save failed, for example on a full disk.
-Only the memory has those words, so an app asks before it ends with them.
+`Store::risks` lists what is lost if the app ends now: drafts whose last save failed,
+for example on a full disk, and everything of a store that is only in memory. Each
+entry stands for one text in one place. So whoever agrees to lose it agrees to
+exactly that, and an app compares the list once more right before it ends.
 
 A draft can have 1 MiB. Messages need far less, but the unsaved changes of an
 open document are a draft too: with no connection, a day's work on a long

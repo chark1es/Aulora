@@ -82,7 +82,7 @@ impl Notices {
                 | Told::Version { .. }
                 | Told::Unsaved
                 | Told::Untold
-                | Told::Undeleted => {}
+                | Told::Undeleted { .. } => {}
             }
         }
         // Nobody types, talks or moves a cursor in a way that matters here.

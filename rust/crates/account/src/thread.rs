@@ -144,7 +144,7 @@ impl Net {
     /// Everything but [`Do::Browse`], which the main thread does itself.
     pub fn order(&self, order: Do) {
         if let Some(left) = &self.left {
-            left.note(&order);
+            left.note_order(&order);
         }
         // The thread lives as long as this.
         let _ = self.orders.send(order);
@@ -282,8 +282,12 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
                 saved,
                 gone,
             } => {
-                let kept = left::keep(&mut self.vault, &saved, &gone);
-                desk.tell(Event::Saved { ticket, kept });
+                let (kept, noted) = left::keep(&mut self.vault, &saved, &gone);
+                desk.tell(Event::Saved {
+                    ticket,
+                    kept,
+                    noted,
+                });
             }
             Do::Check { ticket, origin } => {
                 let server = self.server(&origin);
@@ -566,7 +570,9 @@ mod tests {
         assert_eq!(events.len(), 7);
         assert!(matches!(events[0], Event::Recalled(Ok(_))));
         for (event, ticket) in events[1..6].iter().zip(1..) {
-            assert!(matches!(event, Event::Saved { ticket: own, kept: false } if *own == ticket));
+            assert!(
+                matches!(event, Event::Saved { ticket: own, kept: false, .. } if *own == ticket)
+            );
         }
         assert!(matches!(events[6], Event::Woke(Timer::Live(1))));
         // It has looked, so the next one wakes it again.

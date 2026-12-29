@@ -384,9 +384,9 @@ fn main() {
     // Held until the app ends.
     let mut _instance = None;
     let mut saves = true;
-    if !cfg!(target_os = "macos")
-        && let Some(dir) = run_dir()
-    {
+    // A Mac brings the running app to the front by itself. But anybody can start the program
+    // directly, and two would each write their own list of who is signed in.
+    if let Some(dir) = run_dir() {
         _instance = take_place(&dir, link.as_deref(), handing);
         if matches!(_instance, Some(instance::Start::HandedOver)) {
             return;

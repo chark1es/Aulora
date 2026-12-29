@@ -10,7 +10,7 @@ use crate::{
     motion, notices, open,
     people::{Heard, People, Unsaved, id_of},
     saving::{Saving, Waits},
-    session,
+    session::{self, Ends},
     sign_in::SignIn,
     tray, unsaved,
     update::{UpdatesFeature, Updating, Wish},
@@ -27,6 +27,7 @@ use aulora_desktop_board::BoardFeature;
 use aulora_desktop_people::Model as Known;
 use aulora_drive_gpui::DriveFeature;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run, run_dir};
+use aulora_storage::Risk;
 use aulora_ui_gpui::{
     AccountRequest, CallRequest, CallState, CloseRequested, MenuState, QuitRequested, RunCommand,
     Shell, ThemeChosen, Which, Work, bind_menu_keys,
@@ -113,9 +114,9 @@ pub struct Desktop {
     saving: Cell<Option<Waits>>,
     /// Ends that waiting.
     gives_up: RefCell<Option<Sender<()>>>,
-    /// Whether quitting would lose anything, as of the last change without a
-    /// window. The system can ask when nothing else can be read.
-    loses: Cell<bool>,
+    /// What quitting would mean, as of the last change without a window. The system can ask when
+    /// nothing else can be read.
+    ends: Cell<Ends>,
     events: Sender<Event>,
 }
 
@@ -130,7 +131,7 @@ struct Loss {
     /// Unsent messages, which all windows share. Those of an account count when its server is left,
     /// or if they are only in memory: everywhere else they are there again after a restart.
     drafts: bool,
-    /// What features keep and no server has, for the same cases.
+    /// What features keep and no server has. Only for leaving a server.
     places: unsaved::There,
     /// The disk refused some of it, such as because it is full. An app that is about to end tries
     /// for the last time, and looks once more after that.
@@ -148,6 +149,8 @@ struct Stake {
     work: Vec<(EntityId, Work)>,
     /// Stands for the unsent messages, and for what a new screen has refused.
     texts: BTreeSet<u64>,
+    /// What only the memory has of each account, by its number.
+    risks: BTreeSet<(u64, Risk)>,
     /// What features have on its way, in their words.
     busy: Vec<SharedString>,
 }
@@ -193,6 +196,7 @@ impl Stake {
         call && busy
             && now.work.iter().all(|work| self.work.contains(work))
             && now.texts.is_subset(&self.texts)
+            && now.risks.is_subset(&self.risks)
     }
 }
 
@@ -372,7 +376,7 @@ impl Desktop {
             saving: Cell::default(),
             wanted: RefCell::default(),
             gives_up: RefCell::default(),
-            loses: Cell::default(),
+            ends: Cell::new(Ends::Now),
             events,
         });
         let this = Rc::downgrade(&desktop);
@@ -383,25 +387,43 @@ impl Desktop {
         desktop
     }
 
-    /// Asks before the system ends the app, too.
-    fn watch_session(self: &Rc<Self>, cx: &App) {
+    /// The system ends the app in the same way as its person does: with the same question, and once
+    /// the disk has everything.
+    pub(crate) fn watch_session(self: &Rc<Self>, cx: &App) {
         let (desktop, app) = (Rc::downgrade(self), cx.to_async());
-        let loses = move || {
+        let ends = move || {
             let Some(desktop) = desktop.upgrade() else {
-                return false;
+                return Ends::Now;
             };
+            if desktop.leaving.get() {
+                return Ends::AfterSaving;
+            }
             let Some(window) = desktop.windows.handles().into_iter().next() else {
-                return desktop.loses.get();
+                return desktop.ends.get();
             };
-            // While the app is busy this can't be known. Asking for a moment
-            // to look is safe, since nothing is asked if nothing is lost.
+            // While the app is busy this can't be known. Then it looks a moment later, and asks if
+            // there is anything to ask.
             window
-                .update(&mut app.clone(), |_, _, cx| {
-                    desktop.losing(None, cx).1.loss != Loss::default()
-                })
-                .unwrap_or(true)
+                .update(&mut app.clone(), |_, _, cx| desktop.how_it_ends(cx))
+                .unwrap_or(Ends::AfterSaving)
         };
-        session::watch(loses, self.events.clone());
+        session::watch(ends, self.events.clone());
+    }
+
+    fn how_it_ends(&self, cx: &App) -> Ends {
+        if self.losing(None, cx).1.loss != Loss::default() {
+            Ends::Asks
+        } else if self.writes(cx) {
+            Ends::AfterSaving
+        } else {
+            Ends::Now
+        }
+    }
+
+    /// Whether there can be anything that the disk doesn't have yet. Without an account there isn't.
+    fn writes(&self, cx: &App) -> bool {
+        let people = self.people.get().map(|people| people.read(cx));
+        people.is_some_and(|people| people.is_leaving() || !people.accounts().all().is_empty())
     }
 
     /// There is no window any more. Keeps the app running if there is a way back,
@@ -1182,7 +1204,7 @@ impl Desktop {
         cx.spawn(async move |cx| {
             let agreed = matches!(answer.await, Ok(1));
             desktop.asking.set(None);
-            session::settle();
+            session::stay();
             if !agreed {
                 return cx.update(|cx| desktop.go_on(cx));
             }
@@ -1300,7 +1322,7 @@ impl Desktop {
         }
         // These belong to no window. They only go with the app.
         if ends {
-            self.add_fleeting(&mut stake, cx);
+            self.add_risks(&mut stake, cx);
             for text in &*self.refused.borrow() {
                 let mut mark = DefaultHasher::new();
                 text.hash(&mut mark);
@@ -1312,26 +1334,20 @@ impl Desktop {
     }
 
     /// Adds what people have written and only the memory has: because the system refused an
-    /// account's store its key or its file, or because the disk didn't take it the last time.
-    fn add_fleeting(&self, stake: &mut Stake, cx: &App) {
+    /// account's store its key or its file, or because the disk didn't take it the last time. The
+    /// answer to the question is about exactly these.
+    fn add_risks(&self, stake: &mut Stake, cx: &App) {
         let Some(people) = self.people.get().map(|people| people.read(cx)) else {
             return;
         };
         for account in people.accounts().all() {
-            let number = account.number;
-            if let Some(mark) = people.fleeting_mark(number) {
-                stake.loss.drafts = true;
-                stake.texts.insert(mark);
-            }
-            let refused = people.refused_marks(number);
-            stake.loss.refused |= !refused.is_empty();
-            stake.texts.extend(refused);
-            if !people.is_lasting(number) {
-                let (there, marks) = unsaved::now(number, cx);
-                for (lost, there) in stake.loss.places.iter_mut().zip(there) {
-                    *lost |= there;
+            for risk in people.risks(account.number) {
+                if risk.stream.starts_with("chat:") {
+                    stake.loss.drafts = true;
+                } else {
+                    stake.loss.refused = true;
                 }
-                stake.texts.extend(marks);
+                stake.risks.insert((account.number, risk));
             }
         }
     }
@@ -1478,31 +1494,38 @@ impl Desktop {
     /// GPUI waits for only 200 ms when it quits, also for a restart. After a second the windows
     /// say what it waits for, and after ten somebody can go on without.
     fn once_saved(self: &Rc<Self>, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
-        if self.people.get().is_none() {
-            return then(cx);
-        }
-        let desktop = self.clone();
-        // First what the models still have, and then the disk.
-        aulora_feature::rest(cx, move |cx| desktop.once_written(cx, then));
-    }
-
-    fn once_written(self: &Rc<Self>, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
-        let Some(people) = self.people.get() else {
+        let Some(people) = self.people.get().cloned() else {
             return then(cx);
         };
-        let saved = people.read(cx).saved();
-        // GPUI only waits a moment for what the app itself keeps.
-        self.windows.keep(cx);
-        let files = disk::written(cx);
         let executor = cx.background_executor().clone();
         let (ends, ended) = async_channel::bounded::<()>(1);
         self.gives_up.replace(Some(ends.clone()));
-        let writes = async move {
-            saved.await;
+        let desktop = self.clone();
+        let writes = cx.spawn(async move |cx| {
+            // What a store answers can bring the next words to it, such as those that somebody typed
+            // while the ones before were on their way. The windows are held, so twice is enough.
+            for _ in 0..2 {
+                // First what the models still have, and then the disk.
+                let (rested, rests) = async_channel::bounded::<()>(1);
+                cx.update(|cx| aulora_feature::rest(cx, move |_| drop(rested)));
+                let _ = rests.recv().await;
+                loop {
+                    let saved = cx.update(|cx| people.read(cx).saved());
+                    saved.await;
+                    // The next start could sign somebody in again who has left.
+                    if !cx.update(|cx| people.read(cx).is_leaving()) {
+                        break;
+                    }
+                }
+            }
+            // GPUI only waits a moment for what the app itself keeps.
+            let files = cx.update(|cx| {
+                desktop.windows.keep(cx);
+                disk::written(cx)
+            });
             files.await;
             let _ = ends.try_send(());
-        };
-        executor.spawn(writes).detach();
+        });
         let desktop = self.clone();
         let tells = cx.spawn(async move |cx| {
             executor.timer(SLOW).await;
@@ -1513,7 +1536,7 @@ impl Desktop {
         let desktop = self.clone();
         cx.spawn(async move |cx| {
             let _ = ended.recv().await;
-            drop(tells);
+            drop((tells, writes));
             cx.update(|cx| {
                 desktop.gives_up.take();
                 then(cx);
@@ -1558,11 +1581,7 @@ impl Desktop {
     /// Whoever closes it once more, after it said that this may never end, doesn't wait.
     fn stays_to_save(self: &Rc<Self>, cx: &mut App) -> bool {
         let last = self.windows.count() <= 1;
-        // Without an account there is nothing to save.
-        let people = self.people.get().map(|people| people.read(cx));
-        let writes =
-            people.is_some_and(|people| people.is_leaving() || !people.accounts().all().is_empty());
-        let stays = last && writes && Settings::get(cx).quits_on_close();
+        let stays = last && self.writes(cx) && Settings::get(cx).quits_on_close();
         if stays {
             if self.saving.get() == Some(Waits::Late) {
                 self.give_up_saving();
@@ -1575,6 +1594,10 @@ impl Desktop {
 
     /// Quits, after asking if that would end a call or lose work.
     pub fn request_quit(self: &Rc<Self>, cx: &mut App) {
+        if self.leaving.get() {
+            // It has begun, and somebody has agreed to what goes with it.
+            return;
+        }
         self.restarting.set(false);
         self.leave(cx);
     }
@@ -1675,8 +1698,12 @@ impl Desktop {
             // Closing the window counts as Cancel.
             let chosen = answer.await;
             desktop.asking.set(None);
-            session::settle();
-            if !matches!(chosen, Ok(1)) {
+            let agreed = matches!(chosen, Ok(1));
+            if !agreed || closing.is_some() {
+                // Otherwise the system goes on waiting until the disk has everything.
+                session::stay();
+            }
+            if !agreed {
                 desktop.restarting.set(false);
                 return cx.update(|cx| desktop.go_on(cx));
             }
@@ -1911,7 +1938,7 @@ impl Desktop {
                     desktop.drop_refused(&text);
                     if !desktop.quitting.get() {
                         // The system can have asked in the meantime.
-                        session::settle();
+                        session::stay();
                     }
                     None
                 }
@@ -1946,7 +1973,7 @@ impl Desktop {
     fn give_up(&self) {
         self.quitting.set(false);
         self.restarting.set(false);
-        session::settle();
+        session::stay();
     }
 
     /// Goes on with what waited for a window, once it has said what it has to.
@@ -1960,7 +1987,7 @@ impl Desktop {
     /// itself, because that would go on for ever.
     pub fn failed(&self) {
         if self.quitting.take() {
-            session::settle();
+            session::stay();
             self.say_unasked();
         }
     }
@@ -2123,8 +2150,7 @@ impl Desktop {
     /// every frame, so do nothing unless something they show has changed.
     fn refresh(&self, cx: &mut App) {
         if self.windows.handles().is_empty() {
-            let (_, stake) = self.losing(None, cx);
-            self.loses.set(stake.loss != Loss::default());
+            self.ends.set(self.how_it_ends(cx));
         }
         let tab_open = self
             .front(cx)
@@ -2517,6 +2543,12 @@ pub(crate) mod tests {
     /// and the app waits for it before it ends or changes. Afterwards it has gone on, or it never
     /// will: whoever waited before this hears it first.
     pub(crate) fn settle(people: &Entity<People>, cx: &mut TestAppContext) {
+        // The app looks twice before it ends, and goes on after that.
+        for _ in 0..3 {
+            settle_once(people, cx);
+        }
+    }
+    fn settle_once(people: &Entity<People>, cx: &mut TestAppContext) {
         cx.run_until_parked();
         let ended = Rc::new(Cell::new(false));
         let ends = ended.clone();
@@ -3075,14 +3107,14 @@ pub(crate) mod tests {
     fn the_system_can_not_end_the_app_without_asking(cx: &mut TestAppContext) {
         let (desktop, events) = start(cx);
         cx.update(|cx| desktop.watch_session(cx));
-        assert!(session::may_end(), "nothing is open yet");
+        assert_eq!(session::may_end(), Ends::Now, "nothing is open yet");
         let window = write(&desktop, "", cx);
         window.update(cx, leave_call).unwrap();
         cx.run_until_parked();
-        assert!(session::may_end());
+        assert_eq!(session::may_end(), Ends::Now);
         type_in(window, "lamp", cx);
         let asked = |cx: &mut TestAppContext| {
-            assert!(!session::may_end());
+            assert_eq!(session::may_end(), Ends::Asks);
             // A window that comes to the front asks about motion, on the same way.
             loop {
                 let desktop = desktop.clone();
@@ -3106,7 +3138,7 @@ pub(crate) mod tests {
         assert!(close(window, cx));
         asked(cx);
         answer("Discard and quit", cx);
-        assert!(session::may_end());
+        assert_eq!(session::may_end(), Ends::Now);
     }
 
     /// Without a server, a key store or files.

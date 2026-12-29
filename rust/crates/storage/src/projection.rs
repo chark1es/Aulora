@@ -491,7 +491,7 @@ impl Store {
         for stream in streams {
             self.unpurged.insert((*stream).to_owned());
             // Whoever wrote there hears of it from the app that purges this.
-            self.refused.retain(|(of, _)| of != stream);
+            self.forget_drafts(stream);
             self.streams.remove(*stream);
             self.search.forget(stream);
             operations.extend(self.outbox.remove_stream(stream));

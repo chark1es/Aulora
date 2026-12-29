@@ -166,9 +166,6 @@ pub struct Talks {
     /// Text of conversations that nobody has open any more. It goes below a draft that the
     /// store still looks for.
     late: BTreeMap<Id, BTreeMap<Slot, String>>,
-    /// What is written in closed conversations, if the store goes with the app. See
-    /// [`Self::remember`].
-    closed: BTreeMap<Id, Vec<String>>,
     /// Messages that nobody has confirmed yet, each with its channel and what someone wrote.
     /// Its conversation can be closed before that.
     sending: BTreeMap<Id, (Id, Rescued)>,
@@ -243,7 +240,6 @@ impl Talks {
             me,
             talks: BTreeMap::new(),
             late: BTreeMap::new(),
-            closed: BTreeMap::new(),
             sending: BTreeMap::new(),
             unkept: BTreeMap::new(),
             trouble: None,
@@ -299,9 +295,8 @@ impl Talks {
         let late = self.late.values().flat_map(BTreeMap::values);
         let late = late.map(String::as_str);
         let open = self.talks.values().flat_map(|talk| talk.talk.written());
-        let closed = self.closed.values().flatten().map(String::as_str);
         let late = late.filter(|text| !text.trim().is_empty());
-        open.chain(late).chain(self.unkept()).chain(closed)
+        open.chain(late).chain(self.unkept())
     }
 
     pub fn search(&self) -> &Search {
@@ -335,27 +330,14 @@ impl Talks {
                 reader: None,
                 wake: None,
             };
-            self.closed.remove(channel);
             self.talks.insert(channel.clone(), talk);
             self.apply(accounts, channel, first, now, &mut step);
         }
         self.finish(step, now)
     }
 
-    /// Call it before [`Self::close`] if this account's store is only in memory. Then
-    /// [`Self::written`] still has what somebody wrote there.
-    pub fn remember(&mut self, channel: &Id) {
-        let Some(talk) = self.talks.get(channel) else {
-            return;
-        };
-        let texts: Vec<String> = talk.talk.written().map(str::to_owned).collect();
-        if !texts.is_empty() {
-            self.closed.insert(channel.clone(), texts);
-        }
-    }
-
-    /// What nobody has but the memory, because the disk refused it. It goes with the app.
-    pub fn unkept(&self) -> impl Iterator<Item = &str> {
+    /// What nobody has but the memory, because the disk refused it.
+    fn unkept(&self) -> impl Iterator<Item = &str> {
         let texts = self.unkept.values().filter_map(|keep| match keep {
             Keep::Draft { text, .. } => Some(text.as_str()),
             _ => None,
@@ -618,7 +600,6 @@ impl Talks {
     }
 
     fn forget_unkept(&mut self, channel: &Id) -> Vec<Keep> {
-        self.closed.remove(channel);
         let all = std::mem::take(&mut self.unkept).into_iter();
         let (gone, kept): (BTreeMap<_, _>, BTreeMap<_, _>) =
             all.partition(|((of, _), _)| of == channel);

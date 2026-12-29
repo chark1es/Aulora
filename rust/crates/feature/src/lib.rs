@@ -301,7 +301,7 @@ impl Hub {
             | Told::Version { .. }
             | Told::Unsaved
             | Told::Untold
-            | Told::Undeleted => {}
+            | Told::Undeleted { .. } => {}
         }
     }
 
@@ -330,7 +330,7 @@ fn number_of(told: &Told) -> Option<u64> {
         | Told::Returned { .. }
         | Told::Unsaved
         | Told::Untold
-        | Told::Undeleted => None,
+        | Told::Undeleted { .. } => None,
     }
 }
 

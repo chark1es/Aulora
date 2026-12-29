@@ -390,6 +390,7 @@ fn a_visit_is_saved_before_the_browser_opens_and_survives_the_app() {
         Event::Saved {
             ticket: *ticket,
             kept: true,
+            noted: true,
         },
         NOW,
     );
@@ -612,6 +613,7 @@ fn a_sign_in_that_wont_last_is_said() {
     let event = Event::Saved {
         ticket: ticket.expect("something to keep"),
         kept: false,
+        noted: true,
     };
     assert!(client.handle(event, NOW).is_empty());
     assert_eq!(status(&mut client), UNSAVED);

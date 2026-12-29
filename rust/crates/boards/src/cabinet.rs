@@ -32,6 +32,8 @@ const KEPT_CARDS: usize = 40;
 
 /// The draft in the stream of the list that says where texts are.
 const PLACES: &str = "places";
+/// Where this crate keeps something of its own among the drafts. Nobody has written that.
+pub const OWN_SLOTS: [&str; 1] = [PLACES];
 
 const fn custom(number: u8) -> Collection {
     match Collection::custom(number) {

@@ -426,7 +426,7 @@ impl Part for Desks {
             | Told::Version { .. }
             | Told::Unsaved
             | Told::Untold
-            | Told::Undeleted => Outcome::default(),
+            | Told::Undeleted { .. } => Outcome::default(),
         }
     }
 

@@ -57,7 +57,7 @@ pub use self::{
     runner::{Disk, Runner, Step},
     search::Search,
     telling::{Ask, Finding, Take, Telling, others_read},
-    unsaved::has_unsaved,
+    unsaved::{OWN_SLOTS, has_unsaved},
     uploads::{Batch, Goal, Going, Source, Stage},
     words::{refusal, typed},
 };
