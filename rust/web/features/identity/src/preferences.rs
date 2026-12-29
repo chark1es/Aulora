@@ -44,6 +44,21 @@ fn address(section: &str) -> String {
     }
 }
 
+impl Preferences {
+    /// All sections with their titles, in the order of the list.
+    fn all(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let brought = self.groups.iter().map(|group| (group.section, group.title));
+        OWN.into_iter().chain(brought)
+    }
+}
+
+fn section(route: &Route) -> String {
+    match route {
+        Route::Settings(Some(section)) => section.to_string(),
+        _ => String::new(),
+    }
+}
+
 impl Feature for Preferences {
     fn name(&self) -> &'static str {
         "settings"
@@ -57,22 +72,26 @@ impl Feature for Preferences {
 }
 
 impl View for Preferences {
+    fn title(&self, route: &Route) -> &'static str {
+        let section = section(route);
+        if section.is_empty() {
+            // The page is called Settings where it begins.
+            return "Settings";
+        }
+        let found = self.all().find(|(own, _)| *own == section);
+        found.map_or("Not here", |(_, title)| title)
+    }
+
     /// Each section is a view of its own, which keeps what was typed there.
     fn view(&self, shell: Shell, place: Place) -> AnyView {
-        let section = place.route.with_untracked(|route| match route {
-            Route::Settings(Some(section)) => section.to_string(),
-            _ => String::new(),
-        });
-        let brought = self.groups.iter().map(|group| (group.section, group.title));
-        let all: Vec<(&str, &str)> = OWN.into_iter().chain(brought).collect();
-        let title = all.iter().find(|(own, _)| *own == section);
-        let title = title.map_or("Not here", |(_, title)| *title);
-        let links = all.iter().map(|(own, title)| {
-            let current = (*own == section).then_some("page");
+        let section = place.route.with_untracked(section);
+        let title = place.route.with_untracked(|route| self.title(route));
+        let links = self.all().map(|(own, title)| {
+            let current = (own == section).then_some("page");
             view! {
                 <li>
                     <a href=address(own) aria-current=current>
-                        {*title}
+                        {title}
                     </a>
                 </li>
             }
@@ -90,8 +109,7 @@ impl View for Preferences {
         };
         view! {
             <div class="page settings">
-                // The page is called Settings where it begins.
-                <h1>{if section.is_empty() { "Settings" } else { title }}</h1>
+                <h1>{title}</h1>
                 <nav class="groups" aria-label="Settings">
                     <ul role="list">{links} <li>{licences()}</li></ul>
                 </nav>
