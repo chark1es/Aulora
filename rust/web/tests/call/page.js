@@ -1008,7 +1008,8 @@ const trial = {
     const tracks = sending.getSenders().flatMap(({ track }) => track ?? []);
     call.leave();
     const live = tracks.filter((track) => track.readyState === "live");
-    return { all: tracks.length > 1, live: live.map((track) => track.kind) };
+    const kinds = (some) => some.map((track) => track.kind).sort();
+    return { all: kinds(tracks), live: kinds(live) };
   },
 
   /** Devices that listen or look. One that is muted is on, and does neither. */

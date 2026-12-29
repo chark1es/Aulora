@@ -545,6 +545,17 @@ async function control(name, request, response) {
     if (args.on && !out) return json(response, "nobody has a line", 409);
     for (const [line, seat] of lines) if (seat === out) line.destroy();
   }
+  // The call goes to another room, as when LiveKit doesn't put somebody out: here somebody who
+  // never was there. Said again, it does nothing once the call has moved.
+  if (name === "move") {
+    sql(
+      `INSERT INTO call_evictions (room, identity, at, barred)
+       SELECT room, 'nobody#1', 0, true FROM calls WHERE status <> 'ended' AND room_generation = 1
+       ON CONFLICT (room, identity) DO UPDATE SET at = 0, barred = true, done_at = NULL;
+       UPDATE jobs SET run_at = 0 WHERE kind = 'calls.sweep' AND state = 'queued';`,
+      database,
+    );
+  }
   if (name === "asked") {
     const list = asked;
     asked = [];
