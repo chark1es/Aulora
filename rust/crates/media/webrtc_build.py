@@ -7,6 +7,10 @@ webrtc-without-h264.yml runs the build in between.
 
     python webrtc_build.py prepare SCRIPTS
     python webrtc_build.py finish SCRIPTS TARGET OUTPUT
+
+`program` checks a finished app: calls are in it, and nothing of what was left out.
+
+    python webrtc_build.py program FILE
 """
 
 import argparse
@@ -42,6 +46,9 @@ FORBIDDEN = (
 # What a whole library certainly has, so that an empty or truncated file can't
 # pass for a clean one.
 REQUIRED = (b"vpx_codec_", b"aom_codec_", b"dav1d_", b"opus_encode")
+# The name of a setting, which is in every program that has libwebrtc in it, whatever the
+# system, and also after its symbols were taken away.
+IN_PROGRAMS = b"WebRTC-Bwe-TrendlineEstimatorSettings"
 
 
 class Refused(Exception):
@@ -92,6 +99,13 @@ def check_library(path: Path) -> None:
         missing = [name.decode() for name in REQUIRED if data.find(name) < 0]
     if missing:
         raise Refused(f"{path.name} lacks {', '.join(missing)}")
+
+
+def check_program(path: Path) -> None:
+    """For an app that people get, or that is tried like one."""
+    check_absent(path)
+    if IN_PROGRAMS not in path.read_bytes():
+        raise Refused(f"{path.name} has no libwebrtc in it")
 
 
 def linked_libraries(notices: str) -> dict[str, str]:
@@ -185,10 +199,13 @@ def main() -> None:
         command.add_argument("scripts", type=Path)
     command.add_argument("target")
     command.add_argument("output", type=Path)
+    commands.add_parser("program").add_argument("file", type=Path)
     args = parser.parse_args()
     try:
         if args.command == "prepare":
             prepare(args.scripts)
+        elif args.command == "program":
+            check_program(args.file)
         else:
             finish(args.scripts, args.target, args.output)
     except Refused as error:

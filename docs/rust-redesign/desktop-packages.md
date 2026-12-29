@@ -34,7 +34,9 @@ them, so that they are known to pass for packages that work. No check looks at w
 or if somebody ticks `signed` for a dry run.** A pull request that changes the packaging gets unsigned packages, and all
 checks below that need no identity.
 
-**Calls are left out** until a libwebrtc without H.264 is published. `FEATURES` in that workflow is the switch.
+**Calls are left out** until [our libwebrtc without H.264](../../rust/crates/media/webrtc-without-h264.md#publish-it) is
+published. Its digests in the engine's inventory are the switch: with them, the job `calls` turns calls on for all systems
+at once. Each program is then searched for what may not be in it.
 
 ### What the owner has to set up or confirm
 
@@ -56,6 +58,9 @@ Names only. The values are in the environment `release-signing` since 1.x, and n
       | Mac with an Intel chip | macOS 10.15 | macOS 12 |
       | Mac with an Apple chip | macOS 11 | macOS 12 |
       | Linux | glibc of Ubuntu 22.04 | the same, and a driver for Vulkan or EGL |
+
+      With calls, a Mac needs macOS 12.3: sharing a screen uses a part of the system that came with it, and without that
+      the app wouldn't start
 - [ ] `"ready": true` in `parts.json`, and then one dry run on `main` with `signed`. A dry run leaves out what isn't
       ready, so it can't come first. If it fails, set it back
 
@@ -144,6 +149,9 @@ driver for Vulkan, belongs into `Recommends`, and the app has to say in words th
 isn't there with 1.x, so it comes along in `/usr/lib/aulora`, with the `libxkbcommon` that it was built with. The build
 stops if the program needs any other library that 1.x doesn't bring. The check
 installs 1.x and then 2.0 in fresh systems of Ubuntu 22.04, Ubuntu 24.04 and Debian 12.
+
+**With calls** the package also depends on `libasound2`, `libpulse0` and `libglib2.0-0`. 1.x needed the last two, and
+whoever hears anything on a computer has the first. The AppImage takes them from the system as well.
 
 **Sound and video** ✓. The app looks for GStreamer while it runs and starts without it. So the package recommends
 these and never depends on them:

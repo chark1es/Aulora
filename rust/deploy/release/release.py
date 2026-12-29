@@ -165,14 +165,13 @@ APPS = {"desktop": "Mac, Windows and Linux", "android": "Android", "ios": "iPhon
 
 
 def silent(parts, env):
-    """The apps of this release that are built without calls. The switch of the desktop is in
-    its workflow, and that of the phones is a variable of the repository."""
-    text = (ROOT / ".github/workflows" / parts["desktop"]["workflow"]).read_text()
-    line = re.search(r'^  FEATURES: "(.*)"$', text, re.M)
-    if not line:
-        raise Refused("the desktop's workflow no longer says whether it has calls")
+    """The apps of this release that are built without calls. The desktop has them once our own
+    libwebrtc is published, and the switch of the phones is a variable of the repository."""
+    sys.path.insert(0, str(RUST / "crates/media"))
+    import webrtc
+    desktop = webrtc.features(webrtc.inventory()) != ""
     phones = env.get("AULORA_RELEASE_CALLS") == "true"
-    has = {"desktop": bool(re.search(r"\bcalls\b", line[1])), "android": phones, "ios": phones}
+    has = {"desktop": desktop, "android": phones, "ios": phones}
     return [APPS[name] for name in APPS if parts[name]["ready"] and not has[name]]
 
 

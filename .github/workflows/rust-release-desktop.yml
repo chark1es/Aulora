@@ -35,10 +35,6 @@ concurrency:
 env:
   # A preview, so that its ending is tried on every system too.
   VERSION: ${{ inputs.version || '2.0.0-rc.1' }}
-  # The switch for calls. It stays empty until libwebrtc without H.264 is published, because
-  # no other one may be in a package. Then it names the feature of aulora-desktop that has them,
-  # such as `--features calls`, and each build below needs that libwebrtc first.
-  FEATURES: ""
   CARGO_PROFILE_RELEASE_STRIP: symbols
 
 defaults:
@@ -46,6 +42,23 @@ defaults:
     shell: bash
 
 jobs:
+  calls:
+    # Whether the app has calls. Only our own libwebrtc may be in a package, so it has them as
+    # soon as the inventory has the digests of that one. `features` is `--features calls` then,
+    # and empty before.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      features: ${{ steps.look.outputs.features }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - id: look
+        run: |
+          features=$(python3 -B rust/crates/media/webrtc.py --features)
+          echo "features=$features" | tee -a "$GITHUB_OUTPUT"
+
   icons:
     # Out of the one picture of 1.x, with its tool, so that nothing looks different.
     runs-on: ubuntu-24.04
@@ -69,10 +82,12 @@ jobs:
           retention-days: 3
 
   linux:
-    needs: icons
+    needs: [icons, calls]
     # As old as the system that 1.x is built on, so that it starts wherever 1.x does.
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      FEATURES: ${{ needs.calls.outputs.features }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -84,6 +99,28 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev patchelf squashfs-tools
           rustup toolchain install 1.100.0 --profile minimal
+      - name: Install what calls need
+        if: env.FEATURES != ''
+        run: |
+          # The archive brings its own libc++, which needs clang 21. This Ubuntu has 14. What is
+          # built here goes out, so the key has to be the one that LLVM names.
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "$RUNNER_TEMP/llvm.asc" https://apt.llvm.org/llvm-snapshot.gpg.key
+          gpg --show-keys --with-colons "$RUNNER_TEMP/llvm.asc" | grep -q '^fpr:*6084F3CF814B57C1CF12EFD515CF4D18AF4F7421:$'
+          sudo cp "$RUNNER_TEMP/llvm.asc" /etc/apt/trusted.gpg.d/llvm.asc
+          echo "deb https://apt.llvm.org/jammy/ llvm-toolchain-jammy-21 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          echo "CC=clang-21" >> "$GITHUB_ENV"
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y clang-21 libasound2-dev libglib2.0-dev libpulse-dev libva-dev libdrm-dev
+      - if: env.FEATURES != ''
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Fetch our own libwebrtc and check its digest
+        if: env.FEATURES != ''
+        run: |
+          directory=$(python rust/crates/media/webrtc.py linux-x64 "$RUNNER_TEMP/webrtc" --without-h264)
+          echo "LK_CUSTOM_WEBRTC=$directory" >> "$GITHUB_ENV"
       # Not in a release, because another run could have put something into it.
       - if: inputs.version == ''
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -98,6 +135,9 @@ jobs:
           # FEATURES can be several words, or none.
           # shellcheck disable=SC2086
           cargo build --release --locked -p aulora-desktop --bin aulora-desktop $FEATURES
+      - name: Check that calls are in it, and no codec that may not be
+        if: env.FEATURES != ''
+        run: python -B rust/crates/media/webrtc_build.py program rust/target/release/aulora-desktop
       - run: rust/apps/desktop/packaging/linux.sh "$VERSION" rust/target/release/aulora-desktop "$RUNNER_TEMP/icons" "$RUNNER_TEMP/packages"
       - name: Build what tries the update
         if: inputs.version == ''
@@ -125,9 +165,11 @@ jobs:
           retention-days: 3
 
   windows:
-    needs: icons
+    needs: [icons, calls]
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
+    env:
+      FEATURES: ${{ needs.calls.outputs.features }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -140,6 +182,15 @@ jobs:
         with:
           workspaces: rust
           key: desktop-packages-v1
+      - if: env.FEATURES != ''
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Fetch our own libwebrtc and check its digest
+        if: env.FEATURES != ''
+        run: |
+          directory=$(python rust/crates/media/webrtc.py win-x64 "$RUNNER_TEMP/webrtc" --without-h264)
+          echo "LK_CUSTOM_WEBRTC=$directory" >> "$GITHUB_ENV"
       - shell: pwsh
         run: rust/apps/desktop/packaging/windows.ps1 resources $env:VERSION icons rust/aulora.res
       - name: Build
@@ -156,6 +207,9 @@ jobs:
           MSYS2_ARG_CONV_EXCL='*' cargo rustc --release --locked -p aulora-desktop --bin aulora-desktop --target "$TARGET" $FEATURES -- \
             -C link-arg="$(cygpath -m "$PWD/aulora.res")" -C link-arg=/MANIFEST:NO \
             -C link-arg=/SUBSYSTEM:WINDOWS -C link-arg=/ENTRY:mainCRTStartup
+      - name: Check that calls are in it, and no codec that may not be
+        if: env.FEATURES != ''
+        run: python -B rust/crates/media/webrtc_build.py program rust/target/x86_64-pc-windows-msvc/release/aulora-desktop.exe
       - name: Build what tries the update
         if: inputs.version == ''
         working-directory: rust
@@ -183,19 +237,26 @@ jobs:
           retention-days: 3
 
   mac:
-    needs: icons
+    needs: [icons, calls]
     runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        arch: [aarch64, x86_64]
+        include:
+          - { arch: aarch64, webrtc: mac-arm64 }
+          - { arch: x86_64, webrtc: mac-x64 }
     env:
       ARCH: ${{ matrix.arch }}
       TARGET: ${{ matrix.arch }}-apple-darwin
+      FEATURES: ${{ needs.calls.outputs.features }}
+      # As in crates/media/.cargo/config.toml, which only counts in that folder.
+      CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: -C link-args=-ObjC
+      CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS: -C link-args=-ObjC
       # GPUI compiles its shaders for 12.0, so an older Mac could start the app but draw nothing.
-      # Info.plist takes the number from the program.
-      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      # Calls share the screen with ScreenCaptureKit, which came with 12.3, and without it the app
+      # wouldn't start at all. Info.plist takes the number from the program.
+      MACOSX_DEPLOYMENT_TARGET: ${{ needs.calls.outputs.features != '' && '12.3' || '12.0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -208,6 +269,15 @@ jobs:
         with:
           workspaces: rust
           key: desktop-packages-v1-${{ matrix.arch }}
+      - if: env.FEATURES != ''
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Fetch our own libwebrtc and check its digest
+        if: env.FEATURES != ''
+        run: |
+          directory=$(python rust/crates/media/webrtc.py ${{ matrix.webrtc }} "$RUNNER_TEMP/webrtc" --without-h264)
+          echo "LK_CUSTOM_WEBRTC=$directory" >> "$GITHUB_ENV"
       - name: Build
         working-directory: rust
         env:
@@ -215,6 +285,9 @@ jobs:
         run: |
           # shellcheck disable=SC2086
           cargo build --release --locked -p aulora-desktop --bin aulora-desktop --target "$TARGET" $FEATURES
+      - name: Check that calls are in it, and no codec that may not be
+        if: env.FEATURES != ''
+        run: python -B rust/crates/media/webrtc_build.py program "rust/target/$TARGET/release/aulora-desktop"
       - name: Build what tries the update
         if: inputs.version == '' && matrix.arch == 'aarch64'
         working-directory: rust
@@ -439,7 +512,8 @@ jobs:
           tool=tool/exchange python=python3
           case $SYSTEM in
             windows) tool=$tool.exe python=python ;;
-            linux) sudo apt-get update; chmod +x "$tool" ;;
+            # The last two are what the package asks for, and every desktop has them.
+            linux) sudo apt-get update; sudo apt-get install -y libasound2t64 libpulse0; chmod +x "$tool" ;;
             *) chmod +x "$tool" ;;
           esac
           for way in $WAYS; do

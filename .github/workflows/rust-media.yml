@@ -24,8 +24,9 @@ permissions:
   contents: read
 
 env:
-  # Empty but for a run started by hand to try our own build.
-  WEBRTC_BUILD: ${{ inputs.without-h264 && '--without-h264' || '' }}
+  # Our own build as soon as it is published, as in the packages. A run that is started by hand can
+  # insist on it.
+  WEBRTC_BUILD: ${{ inputs.without-h264 && '--without-h264' || '--for-tests' }}
 
 defaults:
   run:
@@ -123,7 +124,7 @@ jobs:
           key: desktop-v1
       - name: Fetch libwebrtc and check its digest
         run: |
-          directory=$(python webrtc.py ${{ matrix.webrtc }} "$RUNNER_TEMP/webrtc" ${WEBRTC_BUILD:+"$WEBRTC_BUILD"})
+          directory=$(python webrtc.py ${{ matrix.webrtc }} "$RUNNER_TEMP/webrtc" "$WEBRTC_BUILD")
           echo "LK_CUSTOM_WEBRTC=$directory" >> "$GITHUB_ENV"
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --no-fail-fast --workspace
@@ -221,7 +222,7 @@ jobs:
           key: live-v1
       - name: Fetch libwebrtc and check its digest
         run: |
-          directory=$(python webrtc.py linux-x64 "$RUNNER_TEMP/webrtc" ${WEBRTC_BUILD:+"$WEBRTC_BUILD"})
+          directory=$(python webrtc.py linux-x64 "$RUNNER_TEMP/webrtc" "$WEBRTC_BUILD")
           echo "LK_CUSTOM_WEBRTC=$directory" >> "$GITHUB_ENV"
       - run: cargo build --locked -p aulora-m0e
       - name: Start LiveKit

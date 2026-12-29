@@ -64,8 +64,10 @@ Linux, two link arguments, and `LK_CUSTOM_WEBRTC` from [webrtc.py](../media/webr
 
 Its 141 packages are in [the engine's inventory](../media/licenses/inventory.toml) and not in the desktop's, and
 `cargo xtask license-drift` reads both. The licences that the app shows have them, and also those of the libraries
-in libwebrtc: see [the notices](../../licenses/notices/README.md). They are those of the build without H.264. The
-one that the jobs link has FFmpeg in it and may not be given to anyone.
+in libwebrtc: see [the notices](../../licenses/notices/README.md). They are those of
+[the build without H.264](../media/webrtc-without-h264.md#publish-it), which the packages and the tests take as soon as
+its digests are in that inventory. Until then the tests link LiveKit's, which has FFmpeg in it and may not be given to
+anyone.
 
 The library compiles the engine without its features, so it needs neither libwebrtc nor devices, and neither do its
 tests.

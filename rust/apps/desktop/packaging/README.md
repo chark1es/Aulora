@@ -15,7 +15,7 @@ Each says at its top how to call it. They build no program themselves. `AULORA_V
 that it has the one of the workspace.
 
 **A new library on Linux** stops the build, because an update fetches none. Load it while the app runs, or bring it along
-in `linux.sh`.
+in `linux.sh`. Only those of calls belong to the system: `linux.sh` lets the package ask for them if the program needs them.
 
 # Link registration
 

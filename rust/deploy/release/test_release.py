@@ -165,7 +165,7 @@ class Plan(unittest.TestCase):
         ready = parts_with(*release.APPS)
         phones = release.silent(ready, {"AULORA_RELEASE_CALLS": "true"})
         self.assertNotIn("Android", phones)
-        # As the desktop's workflow says it now.
+        # As the digests of our own libwebrtc say it now.
         self.assertEqual(release.silent(ready, {}), [*phones, "Android", "iPhone and iPad"])
         # Nobody misses calls in an app that isn't there.
         self.assertEqual(release.silent(parts_with(), {}), [])

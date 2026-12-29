@@ -321,10 +321,22 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Fetch libwebrtc and check its digest
         run: |
-          directory=$(python crates/media/webrtc.py ${{ matrix.webrtc }} "$RUNNER_TEMP/webrtc")
+          # The one that the packages have, as soon as it is published.
+          directory=$(python crates/media/webrtc.py ${{ matrix.webrtc }} "$RUNNER_TEMP/webrtc" --for-tests)
           echo "LK_CUSTOM_WEBRTC=$directory" >> "$GITHUB_ENV"
+          if grep -q 'rtc_use_h264 = false' "$directory/args.gn"; then
+            echo "OURS=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning title=libwebrtc::The desktop is tried with LiveKit's libwebrtc, which may not be in a package. Ours isn't published yet"
+          fi
       - run: cargo clippy --locked -p aulora-desktop --features calls --all-targets -- -D warnings
       - run: cargo build --locked -p aulora-desktop --features calls
+      - name: Check that calls are in it, and no codec that may not be
+        if: env.OURS == 'true'
+        run: |
+          program=target/debug/aulora-desktop
+          if [ "$RUNNER_OS" = Windows ]; then program=$program.exe; fi
+          python -B crates/media/webrtc_build.py program "$program"
       - run: cargo test --locked --no-fail-fast -p aulora-desktop --features calls
 
   benchmark:
