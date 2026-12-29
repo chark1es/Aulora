@@ -8,7 +8,7 @@ use crate::{
     text::Runs,
     xml::{Ns, Xml, escape},
 };
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 /// What may be formatted and moved although no text can be typed over it.
 const HARMLESS: [&str; 3] = [
@@ -19,11 +19,13 @@ const HARMLESS: [&str; 3] = [
 
 const LOST: Refusal = Refusal("the text there holds markup that an edit would lose");
 
-/// The first reason nothing in a range may be touched.
-pub(crate) fn locked(runs: &Runs, range: &Range<usize>) -> Result<(), Refusal> {
-    let spans = runs.spans();
-    let inside = runs.0.iter().zip(spans);
-    let mut inside = inside.filter(|(_, (start, end))| *start < range.end && *end > range.start);
+/// The first reason nothing in these ranges may be touched. They are in order, and none is in
+/// another.
+pub(crate) fn locked(runs: &Runs, ranges: &[Range<usize>]) -> Result<(), Refusal> {
+    let mut inside = runs.0.iter().zip(runs.spans()).filter(|(_, (start, end))| {
+        let next = ranges.partition_point(|range| range.end <= *start);
+        ranges.get(next).is_some_and(|range| range.start < *end)
+    });
     let reason = inside.find_map(|(item, _)| item.lock.filter(|r| !HARMLESS.contains(r)));
     reason.map_or(Ok(()), |reason| Err(Refusal(reason)))
 }
@@ -49,12 +51,41 @@ pub(crate) fn listed(runs: &Runs) -> Vec<Run> {
     found
 }
 
+/// Where each element in the runs stands in the paragraph's text. **It is made once for a
+/// paragraph**: a long one can have thousands of runs, and each needs it.
+pub(crate) type Places = HashMap<usize, (usize, usize)>;
+
+pub(crate) fn places(runs: &Runs) -> Places {
+    let each = runs.0.iter().zip(runs.spans());
+    each.filter_map(|(item, span)| Some((item.place?.1, span)))
+        .collect()
+}
+
+/// Where an element of a paragraph starts in the source, and the stretch of the text that it is.
+pub(crate) type Element = (usize, (usize, usize));
+
+/// All of them, in order. Made once for a paragraph too, to find what is inside another element.
+pub(crate) fn elements(xml: &Xml, runs: &Runs) -> Vec<Element> {
+    let each = runs.0.iter().zip(runs.spans());
+    let each = each.filter_map(|(item, span)| Some((xml.nodes[item.element?].span.start, span)));
+    let mut found: Vec<Element> = each.collect();
+    found.sort_by_key(|(start, _)| *start);
+    found
+}
+
+/// The stretch of the text that stands in this part of the source, if any does.
+pub(crate) fn within(elements: &[Element], source: &Range<usize>) -> Option<(usize, usize)> {
+    let place = |at: usize| elements.partition_point(|(start, _)| *start < at);
+    let inside = elements.get(place(source.start)..place(source.end))?;
+    Some((inside.first()?.1.0, inside.last()?.1.1))
+}
+
 /// The part of a run between two offsets of the paragraph, which mustn't be
 /// empty, as an element of its own with these properties. What isn't text goes with what it stands in front
 /// of, or with the last part.
 pub(crate) fn part(
     xml: &Xml,
-    runs: &Runs,
+    places: &Places,
     run: &Run,
     range: &Range<usize>,
     properties: &str,
@@ -67,12 +98,6 @@ pub(crate) fn part(
     let open = &xml.source[element.span.start..element.content.start];
     let mut made = format!("{open}{properties}");
     let mut at = run.start;
-    let own: std::collections::HashMap<usize, (usize, usize)> = runs
-        .0
-        .iter()
-        .zip(runs.spans())
-        .filter_map(|(item, span)| Some((item.place?.1, span)))
-        .collect();
     let last = range.end == run.end;
     for child in xml.children(run.node) {
         if xml.is(child, Ns::Word, "rPr") {
@@ -80,7 +105,7 @@ pub(crate) fn part(
         }
         let node = &xml.nodes[child];
         let source = &xml.source[node.span.clone()];
-        let Some(&(start, end)) = own.get(&child) else {
+        let Some(&(start, end)) = places.get(&child) else {
             if range.contains(&at) || (last && at == range.end) {
                 made.push_str(source);
             }
@@ -141,7 +166,7 @@ pub(crate) fn wrapped(
     (open, close): (&str, &str),
 ) -> Result<Vec<(usize, String)>, Refusal> {
     let mut found = Vec::new();
-    let mut opened = false;
+    let (mut opened, places) = (false, places(runs));
     for run in listed(runs) {
         if run.start >= range.end || run.end <= range.start {
             continue;
@@ -168,7 +193,7 @@ pub(crate) fn wrapped(
                 made += open;
                 opened = true;
             }
-            made += &part(xml, runs, &run, &piece, props)?;
+            made += &part(xml, &places, &run, &piece, props)?;
             if ends {
                 made += close;
             }
