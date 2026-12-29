@@ -23,7 +23,7 @@ use aulora_from_1x_phone::Store as OldStore;
 use aulora_media::{engine::TileKey, video::Planes};
 use aulora_screens::{
     Client, TURN,
-    alerts::Alert,
+    alerts::{Alert, Version},
     arriving::Disk,
     board::{Wall, Walled},
     calling::{Act, Call, Output, Sound},
@@ -690,7 +690,35 @@ impl App {
         }
         let mut wake = wake;
         let mut alerts = VecDeque::from(alerts);
-        while let Some(alert) = alerts.pop_front() {
+        // The reminders that Android has taken or refused, and those that it has lost.
+        let (mut given, mut gone) = (Vec::new(), Vec::new());
+        loop {
+            let Some(alert) = alerts.pop_front() else {
+                // First the words for a restart of the phone. Only with them it is all done.
+                let is_kept = self.reminders.keep(env);
+                if given.is_empty() && gone.is_empty() {
+                    break;
+                }
+                let now = now(env)?;
+                let mut client = self.client.borrow_mut();
+                for (one, is_there) in given.drain(..) {
+                    client.reminded(&one, is_there && is_kept, now);
+                }
+                for id in gone.drain(..) {
+                    client.taken_back(&id, now);
+                }
+                alerts.extend(client.alerts());
+                wake = client.wake();
+                continue;
+            };
+            let version = match &alert {
+                Alert::Later(at, notice) => Some(Version::of(*at, notice)),
+                _ => None,
+            };
+            let back = match &alert {
+                Alert::TakeBack(id) => Some(id.clone()),
+                _ => None,
+            };
             if let Alert::List(text) = &alert {
                 let is_written = self.notice_files().list(text);
                 let now = now(env)?;
@@ -709,7 +737,11 @@ impl App {
             }
             let is_notice = matches!(alert, Alert::Show(_));
             // One notice that Android refuses must not take the rest with it.
-            if notices::carry_out(env, self, alert).is_err() {
+            let is_done = notices::carry_out(env, self, alert).is_ok();
+            given.extend(version.map(|one| (one, is_done)));
+            // If this failed, the next start tries it again.
+            gone.extend(back.filter(|_| is_done));
+            if !is_done {
                 let why = net::thrown(env).unwrap_or_default();
                 env.exception_clear();
                 if is_notice {
@@ -720,7 +752,6 @@ impl App {
                 }
             }
         }
-        self.reminders.keep(env);
         self.timer.set(env, wake)
     }
 

@@ -63,6 +63,10 @@ from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::
 - **Signing out holds for good.** `Left` writes down which session is over, before anything is deleted. A key store that
   doesn't answer, or an end of the app in the middle, brings nobody back: the next start leaves those sign-ins out, and
   tries to delete them again. Before an app ends, it waits for `Desk::finish`, so that the server hears of it too.
+- **A second process of the app** can read the key store too, such as the one for pushes on an iPhone. `Here` is a
+  folder that both can reach, with an empty file for each session that is signed in. `Left::telling` keeps it as it is,
+  before the key store hears of a change. `Here::only` leaves out everybody who isn't in there, and that is everybody
+  if the folder can't be read.
 - **Stores** belong to an address and a person, not to an account's number, which is new with each sign-in. If
   an account lapses, its store stays. If someone signs out, `Desk::sign_out` ends the connection,
   blocks the store, tells the server, and deletes the key and the data, in that order. A mark is on the disk before

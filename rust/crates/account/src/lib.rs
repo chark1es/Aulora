@@ -50,7 +50,7 @@ pub use self::{
 #[cfg(feature = "device")]
 pub use self::{
     desk::{Desk, Happened, Setup, Step, Trouble, now},
-    left::Left,
+    left::{Here, Left},
 };
 
 /// One request, to a path on a server that is named apart from it.

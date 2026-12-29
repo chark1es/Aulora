@@ -4,9 +4,10 @@
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::BTreeMap,
-    fs,
+    fs, mem,
     path::PathBuf,
     ptr::NonNull,
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 use aulora_api::{
@@ -16,7 +17,7 @@ use aulora_api::{
 use aulora_client_notices::Notice;
 use aulora_screens::{
     Client,
-    alerts::{Alert, Allowed, ReminderFile, Reminders, is_left_over},
+    alerts::{Alert, Allowed, ReminderFile, Reminders, Version, is_left_over},
 };
 use aulora_ui_uikit::turn;
 use block2::{DynBlock, RcBlock};
@@ -329,17 +330,16 @@ impl Notices {
                 hide_those(move |id| id.starts_with(&begins));
                 turn::pause(LATE, 0, sweep);
             }
-            Alert::HideOthers(begins) => {
-                hide_those(move |id| is_left_over(id, &begins));
-                forget_unlisted();
-            }
+            Alert::HideOthers(begins) => hide_those(move |id| is_left_over(id, &begins)),
+            Alert::Look => compare(),
             Alert::Show(notice) => show(&center, &notice, None),
             Alert::Later(at, notice) => {
                 // It counts the time that passes, and takes nothing that is over.
                 let left = (at as f64 / 1000. - NSDate::date().timeIntervalSince1970()).max(1.);
                 let then =
                     UNTimeIntervalNotificationTrigger::triggerWithTimeInterval_repeats(left, false);
-                show(&center, &notice, Some(&then));
+                let then: &UNNotificationTrigger = &then;
+                show(&center, &notice, Some((at, then)));
             }
             Alert::TakeBack(id) => {
                 let own = NSString::from_str(&id);
@@ -385,47 +385,95 @@ impl Notices {
     }
 }
 
-/// Now, or when this says so.
-fn show(center: &UNUserNotificationCenter, notice: &Notice, then: Option<&UNNotificationTrigger>) {
+/// Now, or as a reminder at that moment.
+fn show(
+    center: &UNUserNotificationCenter,
+    notice: &Notice,
+    later: Option<(i64, &UNNotificationTrigger)>,
+) {
     let content = UNMutableNotificationContent::new();
-    shared::fill(&content, notice, false);
     let id = NSString::from_str(&notice.id);
-    let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, then);
-    // If iOS refuses it, For you still has it.
-    center.addNotificationRequest_withCompletionHandler(&request, None);
+    let request =
+        |then| UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, then);
+    let Some((at, then)) = later else {
+        shared::fill(&content, notice, None);
+        // If iOS refuses it, For you still has it.
+        return center.addNotificationRequest_withCompletionHandler(&request(None), None);
+    };
+    let one = Version::of(at, notice);
+    let which = format!("{} {}", one.at, one.mark);
+    shared::fill(&content, notice, Some((shared::REMINDER, which.as_str())));
+    let told = RcBlock::new(move |error: *mut NSError| answered(one.clone(), error.is_null()));
+    center.addNotificationRequest_withCompletionHandler(&request(Some(then)), Some(&told));
 }
 
 fn sweep(_: u64) {
     app::tell(Client::sweep);
 }
 
-/// iOS shows a reminder at its moment without asking anybody. So whatever it still has that isn't in
-/// the client's list goes: that list may have been lost, or the app ended before iOS heard of it.
-fn forget_unlisted() {
-    let there = RcBlock::new(|all: NonNull<NSArray<UNNotificationRequest>>| {
+/// What iOS said about the reminders that it got, until the main thread takes it.
+static ANSWERS: Mutex<Vec<(Version, bool)>> = Mutex::new(Vec::new());
+
+fn answers() -> MutexGuard<'static, Vec<(Version, bool)>> {
+    ANSWERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// iOS answers for each of them by itself, in a thread of its own. The app looks at all of them at
+/// once, because each look writes a file.
+fn answered(one: Version, is_there: bool) {
+    let is_first = {
+        let mut all = answers();
+        all.push((one, is_there));
+        all.len() == 1
+    };
+    if is_first {
+        on_main(|_| {
+            let all = mem::take(&mut *answers());
+            app::tell(|client, now| {
+                for (one, is_there) in &all {
+                    client.reminded(one, *is_there, now);
+                }
+                vec![]
+            });
+        });
+    }
+}
+
+/// iOS shows a reminder at its moment without asking anybody. So the client compares what iOS still
+/// has with its list: that list may have been lost, or the app ended before iOS heard of a change.
+fn compare() {
+    let waiting = RcBlock::new(|all: NonNull<NSArray<UNNotificationRequest>>| {
         // SAFETY: valid for the whole call.
         let all = unsafe { all.as_ref() };
         // One without a trigger is about to be shown.
         let all = all.to_vec().into_iter();
         let all = all.filter(|one| one.trigger().is_some());
-        let ids: Vec<String> = all.map(|one| one.identifier().to_string()).collect();
-        // The client is there, and has listed everything that iOS got from it until now.
-        on_main(move |_| {
-            app::tell(|client, _| {
-                let gone = ids.iter().filter(|id| !client.may_remind(id));
-                let gone: Vec<Retained<NSString>> = gone.map(|id| NSString::from_str(id)).collect();
-                if !gone.is_empty() {
-                    UNUserNotificationCenter::currentNotificationCenter()
-                        .removePendingNotificationRequestsWithIdentifiers(
-                            &NSArray::from_retained_slice(&gone),
-                        );
-                }
-                vec![]
+        let waits = all.map(|one| {
+            let own = shared::reminder(&one.content().userInfo());
+            // Only reminders wait. One that doesn't say which it is fits nothing in the list.
+            own.unwrap_or_else(|| Version {
+                id: one.identifier().to_string(),
+                at: 0,
+                mark: 0,
+            })
+        });
+        let waits: Vec<Version> = waits.collect();
+        // Afterwards, so that one whose moment comes just now is in one of the two.
+        let there = RcBlock::new(move |all: NonNull<NSArray<UNNotification>>| {
+            // SAFETY: valid for the whole call.
+            let all = unsafe { all.as_ref() }.to_vec().into_iter();
+            let own = all.map(|one| one.request().content().userInfo());
+            let shown: Vec<Version> = own.filter_map(|own| shared::reminder(&own)).collect();
+            let waits = waits.clone();
+            on_main(move |_| {
+                app::tell(|client, now| client.system_has(&waits, &shown, now));
             });
         });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .getDeliveredNotificationsWithCompletionHandler(&there);
     });
     UNUserNotificationCenter::currentNotificationCenter()
-        .getPendingNotificationRequestsWithCompletionHandler(&there);
+        .getPendingNotificationRequestsWithCompletionHandler(&waiting);
 }
 
 /// Those that came with a push have a name of Apple's, and ours comes along with them.

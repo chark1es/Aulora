@@ -3,6 +3,9 @@
 //! first, also after a restart, and nothing is shown that it doesn't have. A list that is missing or
 //! can't be read has nothing.
 //!
+//! The app can end at any moment, also between this file and the system. So the list also says how
+//! far each one has come, see [`State`]. The next run then does the rest.
+//!
 //! It doesn't say what an event is called.
 
 use std::{
@@ -14,6 +17,34 @@ use std::{
 
 use aulora_client_notices::{Content, Cue, Notice};
 use serde::{Deserialize, Serialize};
+
+/// How far a reminder has come. Each step is in the file before the next one begins:
+///
+/// - nothing → `Wanted` → the system gets it → `Given`
+/// - `Wanted` or `Given` → `Gone` → the system loses it → nothing
+/// - `Wanted` or `Given` → `Quiet`, once its moment has come
+///
+/// One that says something else begins anew as `Wanted`, whatever there was before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum State {
+    /// The system is to have it, and hasn't said yet that it does. It may still have an older one.
+    #[default]
+    Wanted,
+    /// The system has this very one, or had it until its moment.
+    Given,
+    /// It may lie on the screen, and may not come any more: somebody wants quiet since.
+    Quiet,
+    /// Nobody may see it, and the system may still have it.
+    Gone,
+}
+
+impl State {
+    /// Whether it may still be shown.
+    fn may_come(self) -> bool {
+        matches!(self, Self::Wanted | Self::Given)
+    }
+}
 
 /// One of them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -27,6 +58,29 @@ pub(super) struct Given {
     pub cue: Option<Cue>,
     /// See [`mark`].
     pub mark: u32,
+    #[serde(default)]
+    pub state: State,
+}
+
+/// A reminder as the system has it, or is to have it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Version {
+    /// The one of its notice.
+    pub id: String,
+    /// The moment that [`Alert::Later`](super::Alert) had.
+    pub at: i64,
+    /// See [`mark`].
+    pub mark: u32,
+}
+
+impl Version {
+    pub fn of(at: i64, notice: &Notice) -> Self {
+        Self {
+            id: notice.id.clone(),
+            at,
+            mark: mark(notice),
+        }
+    }
 }
 
 /// By the IDs of their notices.
@@ -39,11 +93,16 @@ impl Reminders {
     /// had, and what [`mark`] said about it.
     pub fn allows(&self, id: &str, at: i64, mark: u32) -> bool {
         let own = self.0.get(id);
-        own.is_some_and(|own| (own.at, own.mark) == (at, mark))
+        own.is_some_and(|own| own.state.may_come() && (own.at, own.mark) == (at, mark))
     }
 
-    pub fn has(&self, id: &str) -> bool {
-        self.0.contains_key(id)
+    /// Whether both allow the same. Then it can wait to write one in place of the other.
+    pub(super) fn allows_as(&self, other: &Self) -> bool {
+        fn allowed(all: &Reminders) -> impl Iterator<Item = (&String, i64, u32)> {
+            let all = all.0.iter().filter(|(_, one)| one.state.may_come());
+            all.map(|(id, one)| (id, one.at, one.mark))
+        }
+        allowed(self).eq(allowed(other))
     }
 }
 
@@ -127,6 +186,7 @@ mod tests {
             shows: Content::Full,
             cue: None,
             mark: 7,
+            state: State::Given,
         };
         Reminders(BTreeMap::from([("own:x".to_owned(), own)]))
     }
@@ -143,9 +203,21 @@ mod tests {
         let text = serde_json::to_string(&list(5)).unwrap();
         assert!(file.write(&text));
         let read = file.read();
-        assert!(read.allows("own:x", 5, 7) && read.has("own:x"));
+        assert!(read.allows("own:x", 5, 7));
         for (id, at, mark) in [("own:y", 5, 7), ("own:x", 6, 7), ("own:x", 5, 8)] {
             assert!(!read.allows(id, at, mark), "{id} {at} {mark}");
+        }
+        for (state, comes) in [
+            (State::Wanted, true),
+            (State::Quiet, false),
+            (State::Gone, false),
+        ] {
+            let mut other = list(5);
+            other.0.values_mut().for_each(|one| one.state = state);
+            assert!(file.write(&serde_json::to_string(&other).unwrap()));
+            assert_eq!(file.read(), other);
+            assert_eq!(file.read().allows("own:x", 5, 7), comes, "{state:?}");
+            assert_eq!(other.allows_as(&list(5)), comes, "{state:?}");
         }
 
         // One that can't be replaced may have what nobody wants any more.
