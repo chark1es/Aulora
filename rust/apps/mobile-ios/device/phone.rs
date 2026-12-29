@@ -66,10 +66,12 @@ pub enum Held {
 /// Some time after a sign-in, iOS can ask by itself whether to save the password. It lies over the
 /// app with that, and is a sheet in the app's own tree. This says no to that one, and to nothing
 /// else: whatever else covers something still fails the check.
-fn save_no_password() {
+///
+/// Whether it has asked. Its sheet is on its way out then, and may not even have begun to move.
+fn save_no_password() -> bool {
     const QUESTION: &str = "Save Password?";
     let Some(app) = STARTED.with_borrow(Clone::clone) else {
-        return;
+        return false;
     };
     // SAFETY: a query that every app has, and one of what it finds, by its name.
     let object = unsafe {
@@ -81,7 +83,7 @@ fn save_no_password() {
         name: QUESTION.into(),
     };
     if !sheet.is_there() {
-        return;
+        return false;
     }
     eprintln!("checks: iOS asks whether to save the password, and hears “Not Now”");
     // SAFETY: the same for the buttons in that sheet, and a gesture on one of them.
@@ -94,6 +96,7 @@ fn save_no_password() {
     until("iOS has stopped asking for the password", || {
         !sheet.is_there()
     });
+    true
 }
 
 /// Opens an address as another app does, and says yes when iOS asks whether this one may open.
@@ -418,24 +421,29 @@ impl App {
         }
     }
 
+    /// The first list, once a finger reaches it. A swipe looks for nothing by itself, and one that
+    /// goes to a question of iOS moves no list.
+    fn list(&self) -> Element {
+        let all = self.all(Kind::List);
+        let list = Element {
+            // SAFETY: the first of what a query finds.
+            object: unsafe { msg_send![&*all, firstMatch] },
+            name: "a list".into(),
+        };
+        list.wait_for_a_finger();
+        list
+    }
+
     /// A finger goes across the list from right to left.
     pub fn swipe_left(&self) {
-        // SAFETY: the first table of the app, and a gesture on it.
-        unsafe {
-            let tables: Retained<AnyObject> = msg_send![&*self.0, tables];
-            let first: Retained<AnyObject> = msg_send![&*tables, firstMatch];
-            let () = msg_send![&*first, swipeLeft];
-        }
+        // SAFETY: a gesture that every element has.
+        let () = unsafe { msg_send![&*self.list().object, swipeLeft] };
     }
 
     /// The same upwards, to what is further down.
     fn swipe_up(&self) {
-        // SAFETY: the first table of the app, and a gesture on it.
-        unsafe {
-            let tables: Retained<AnyObject> = msg_send![&*self.0, tables];
-            let first: Retained<AnyObject> = msg_send![&*tables, firstMatch];
-            let () = msg_send![&*first, swipeUp];
-        }
+        // SAFETY: a gesture that every element has.
+        let () = unsafe { msg_send![&*self.list().object, swipeUp] };
     }
 
     /// A finger goes up over the middle of the screen, whatever is there.
@@ -444,21 +452,10 @@ impl App {
         let () = unsafe { msg_send![&*self.0, swipeUp] };
     }
 
-    /// Whether this reaches down to the line at the end of the screen, or below that. There a finger
-    /// belongs to iOS.
-    fn is_low(&self, what: &Element) -> bool {
-        const LINE: f64 = 34.;
-        // SAFETY: a property that every element has, and so has the app.
-        let all: NSRect = unsafe { msg_send![&*self.0, frame] };
-        let own = what.frame();
-        own.origin.y + own.size.height > all.origin.y + all.size.height - LINE
-    }
-
     /// Opens a row that can be below the screen, where a list has no cells yet.
     pub fn open_row(&self, name: &str) {
         let row = self.begins(Kind::Row, name);
-        let is_near = row.comes(3.) && !self.is_low(&row);
-        if !is_near {
+        if !row.comes(3.) {
             self.swipe_up();
         }
         row.tap();
@@ -703,10 +700,22 @@ impl Element {
     }
 
     /// Until it is there, and without that question of iOS on it.
+    ///
+    /// The question is out of the tree up to 0.2 s before its sheet begins to go. For the 0.5 s
+    /// that this takes, `UIKit` ignores every finger in the app. The runner waits for a movement
+    /// before each gesture, but only for one that has begun. So this waits until the sheet lets a
+    /// finger through, which it does once it goes, and leaves the rest to the runner.
     fn wait_for_a_finger(&self) {
+        const LONGEST: f64 = 5.;
         self.wait();
-        if !self.is_in_view() {
-            save_no_password();
+        if self.is_in_view() || !save_no_password() {
+            return;
+        }
+        // What is below the end of the screen doesn't come into view by waiting. The runner looks
+        // for that by itself, and says so if it can't reach it.
+        let start = Instant::now();
+        while !self.is_in_view() && start.elapsed().as_secs_f64() < LONGEST {
+            sleep(PAUSE);
         }
     }
 
