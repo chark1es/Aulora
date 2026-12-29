@@ -85,6 +85,43 @@ mod ios {
         window
     }
 
+    /// What the probe shows: the faults, or a call if the check asks for one.
+    fn shown(mtm: MainThreadMarker) -> Retained<UIWindow> {
+        #[cfg(feature = "trial")]
+        if let Ok(what) = std::env::var("AULORA_TRIAL") {
+            return trial(&what, mtm);
+        }
+        let label = UILabel::new(mtm);
+        label.setText(Some(fields(mtm)));
+        // Nearly as light as what is behind it.
+        let faint = UILabel::new(mtm);
+        faint.setText(Some(ns_string!("Hardly to be seen")));
+        let light = UIColor::colorWithWhite_alpha(0.9, 1.);
+        // SAFETY: the property accepts any color.
+        unsafe { faint.setTextColor(Some(&light)) };
+        // Without a name.
+        let button = UIButton::new(mtm);
+        button.setBackgroundColor(Some(&UIColor::blueColor()));
+        let root = UIView::new(mtm);
+        root.setBackgroundColor(Some(&UIColor::whiteColor()));
+        let parts: [(&UIView, f64, f64); 3] = [
+            (&label, 200., 300.),
+            (&faint, 300., 300.),
+            (&button, 400., 20.),
+        ];
+        for (part, top, width) in parts {
+            let size = NSSize::new(width, width.min(60.));
+            part.setFrame(NSRect::new(NSPoint::new(40., top), size));
+            root.addSubview(part);
+        }
+        let controller = UIViewController::new(mtm);
+        controller.setView(Some(&root));
+        let window = UIWindow::new(mtm);
+        window.setRootViewController(Some(&controller));
+        window.makeKeyAndVisible();
+        window
+    }
+
     define_class!(
         // SAFETY: UIResponder has no subclassing requirements, and no Drop here.
         #[unsafe(super(UIResponder))]
@@ -108,38 +145,7 @@ mod ios {
         unsafe impl UIApplicationDelegate for Delegate {
             #[unsafe(method(application:didFinishLaunchingWithOptions:))]
             fn launched(&self, _: &UIApplication, _: Option<&AnyObject>) -> bool {
-                let mtm = self.mtm();
-                #[cfg(feature = "trial")]
-                if let Ok(what) = std::env::var("AULORA_TRIAL") {
-                    let _ = self.ivars().set(trial(&what, mtm));
-                    return true;
-                }
-                let label = UILabel::new(mtm);
-                label.setText(Some(fields(mtm)));
-                // Nearly as light as what is behind it.
-                let faint = UILabel::new(mtm);
-                faint.setText(Some(ns_string!("Hardly to be seen")));
-                let light = UIColor::colorWithWhite_alpha(0.9, 1.);
-                // SAFETY: the property accepts any color.
-                unsafe { faint.setTextColor(Some(&light)) };
-                // Without a name.
-                let button = UIButton::new(mtm);
-                button.setBackgroundColor(Some(&UIColor::blueColor()));
-                let root = UIView::new(mtm);
-                root.setBackgroundColor(Some(&UIColor::whiteColor()));
-                let parts: [(&UIView, f64, f64); 3] =
-                    [(&label, 200., 300.), (&faint, 300., 300.), (&button, 400., 20.)];
-                for (part, top, width) in parts {
-                    let size = NSSize::new(width, width.min(60.));
-                    part.setFrame(NSRect::new(NSPoint::new(40., top), size));
-                    root.addSubview(part);
-                }
-                let controller = UIViewController::new(mtm);
-                controller.setView(Some(&root));
-                let window = UIWindow::new(mtm);
-                window.setRootViewController(Some(&controller));
-                window.makeKeyAndVisible();
-                let _ = self.ivars().set(window);
+                let _ = self.ivars().set(shown(self.mtm()));
                 true
             }
         }

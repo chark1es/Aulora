@@ -266,7 +266,7 @@ impl<K: KeyProvider + 'static> Stores<K> {
             place.mark(&owner);
         }
         let desk = self.desk.clone();
-        let done = move |cleared| {
+        let done = move |cleared: bool| {
             if !cleared {
                 desk.tell(Stored::Uncleared);
             }

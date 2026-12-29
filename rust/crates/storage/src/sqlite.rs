@@ -455,7 +455,7 @@ mod tests {
         drop(SqliteBackend::open(&root, &theo)?);
         SqliteBackend::mark(&root, &mira)?;
         let name = mira.storage_name();
-        assert_eq!(SqliteBackend::marked(&root), [name.clone()]);
+        assert_eq!(SqliteBackend::marked(&root), std::slice::from_ref(&name));
         assert!(!SqliteBackend::holds(&root, &name));
         // Whoever has it open is done first.
         let early = SqliteBackend::open_marked(&root, &name);

@@ -484,7 +484,7 @@ mod tests {
         *,
     };
     use crate::samples;
-    use std::{fs, thread, time::Duration};
+    use std::{fs, thread};
 
     #[test]
     fn what_somebody_waits_for_comes_first() {
