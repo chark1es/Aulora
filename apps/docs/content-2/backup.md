@@ -4,7 +4,7 @@ Aulora makes a backup every night at 3 o'clock UTC and keeps the last seven. A b
 
 ## Three things to do once
 
-- **Copy the key.** `AULORA_ENCRYPTION_KEY` from `aulora/.env` isn't in any backup, and no backup can be read without it. Keep it on another machine.
+- **Copy the settings.** `aulora/.env` has the key, `AULORA_ENCRYPTION_KEY`. It isn't in any backup, and no backup can be read without it. Keep the whole file on another machine. If you use the bundled Vault, keep `vault-unseal.json` too, in another place than `.env`.
 - **Set up a second place.** All backups are on the same disk as the server at first. If the disk breaks, they are gone too.
 - **Try a backup.** See below. Only then you know that it works.
 
@@ -60,7 +60,7 @@ If it was the wrong backup, `auloractl restore --undo` brings back what was ther
 
 ## On a new machine
 
-1. Install Aulora there with the old `aulora/.env`, and make no account in it.
+1. Put the old `.env` into a new folder `aulora`, with the bundled Vault also `vault-unseal.json`. Then run the installer, and make no account.
 2. `auloractl backup list` shows what is in the second place, and `auloractl backup fetch <name>` gets one.
 3. `auloractl restore <name> --replace`, look at it, and then `auloractl go-live`.
 
@@ -69,6 +69,7 @@ If it was the wrong backup, `auloractl restore --undo` brings back what was ther
 | What happens | What to do |
 | --- | --- |
 | `auloractl check` warns that all backups are on one disk | Set up a second place |
+| `auloractl check` warns about Vault in backups | The newest backup couldn't be read on another machine. Run `auloractl backup`. If it still warns, `docker compose logs vault-copy` says why |
 | There was no backup last night | Look into **Backups** in the settings of the server, and run `auloractl check`. Often the disk is full |
 | A restore stops and names lost files | Your server keeps the data that it had. Try another backup. `--force` goes on without those files, for good |
 | After a restore nobody gets mail | Run `auloractl go-live` |

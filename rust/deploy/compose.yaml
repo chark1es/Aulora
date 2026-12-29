@@ -103,6 +103,8 @@ x-backups: &backups
   BACKUP_S3_REGION: ${BACKUP_S3_REGION:-us-east-1}
   BACKUP_S3_ACCESS_KEY: ${BACKUP_S3_ACCESS_KEY:-}
   BACKUP_S3_SECRET_KEY: ${BACKUP_S3_SECRET_KEY:-}
+  # So that a backup knows whether Vault's storage belongs into it.
+  COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
 
 
 # Limits. `mem_limit` is where a service that went wrong stops, not what it needs, so
@@ -336,7 +338,7 @@ services:
     command: ["backup", "watch"]
     environment:
       <<: [*reading, *storage, *backups]
-    volumes: ["${BACKUP_PATH:-backup}:/backup"]
+    volumes: ["${BACKUP_PATH:-backup}:/backup", "vault-copy:/vault:ro"]
     networks: [data, out]
     depends_on:
       setup: { condition: service_completed_successfully }
@@ -356,7 +358,7 @@ services:
       # Only for the import from 1.x.
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
       AUDIT_LOG_RETENTION_DAYS: ${AUDIT_LOG_RETENTION_DAYS:-}
-    volumes: ["${BACKUP_PATH:-backup}:/backup"]
+    volumes: ["${BACKUP_PATH:-backup}:/backup", "vault-copy:/vault:ro"]
     networks: [data, out]
     depends_on:
       postgres: { condition: service_healthy }
@@ -575,6 +577,44 @@ services:
     volumes: ["vault:/vault/file"]
     networks: [data]
 
+  # Copies Vault's storage for the backups, closed as it is on the disk. Vault puts each entry
+  # in place with one step, so if the storage has the same digests before and after, the copy is
+  # what was there at one moment. It is root for nothing but reading: no other right, and no network.
+  vault-copy:
+    <<: *sealed
+    image: hashicorp/vault:1.21.4@sha256:4e33b126a59c0c333b76fb4e894722462659a6bec7c48c9ee8cea56fccfd2569
+    mem_limit: ${VAULT_MEMORY_LIMIT:-512m}
+    cpus: ${VAULT_CPUS:-1}
+    cpu_shares: 128
+    profiles: [vault]
+    init: true
+    user: "0:0"
+    cap_add: [DAC_READ_SEARCH]
+    network_mode: none
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        look() { (cd /vault/file && find . -type f -exec sha256sum {} + | sort); }
+        cd /copy || exit 1
+        while :; do
+          at=$$(date +%s)
+          # Nothing is in there before `auloractl vault setup`.
+          if [ -e /vault/file/core/_seal-config ]; then
+            before=$$(look)
+            if [ ! -e vault.tar ] || [ "$$before" != "$$(cat list 2>/dev/null)" ]; then
+              if tar -c -f new.tar -C /vault/file . && [ "$$before" = "$$(look)" ]; then
+                mv new.tar vault.tar && printf '%s' "$$before" > list || at=
+              else
+                at=
+              fi
+            fi
+            if [ -n "$$at" ]; then echo "$$at" > seen.new && mv seen.new seen; fi
+          fi
+          sleep 15
+        done
+    volumes: ["vault:/vault/file:ro", "vault-copy:/copy"]
+
 volumes:
   postgres:
   minio:
@@ -582,6 +622,7 @@ volumes:
   tls:
   certificates:
   vault:
+  vault-copy:
   transcriber:
   web:
 

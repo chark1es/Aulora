@@ -1018,7 +1018,21 @@ async fn an_update_through_coolify_ends_with_the_new_server_and_one_deployment()
     // The server stopped after it had asked Coolify, and before it noted the answer.
     request(UpdateAction::Check).await;
     work(&server.state).await;
+    // Somebody has asked for a backup, and it hasn't begun. It becomes the way back from the
+    // update, or retention could remove it. Whoever asks for one afterwards changes nothing.
+    let waiting = async || -> (String, String) {
+        sqlx::query_as("SELECT id, trigger FROM backup_runs WHERE state = 'requested'")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+    let by_hand = run(&server, "owner", &RequestBackup {}).await.unwrap();
+    assert_eq!(waiting().await, (by_hand.to_string(), "manual".into()));
     request(UpdateAction::Install).await;
+    assert_eq!(waiting().await, (by_hand.to_string(), "update".into()));
+    let again = run(&server, "owner", &RequestBackup {}).await.unwrap();
+    assert_eq!(again, by_hand);
+    assert_eq!(waiting().await.1, "update");
     backed_up("succeeded").await;
     sqlx::query("UPDATE host_updates SET deployment = '?'")
         .execute(pool)

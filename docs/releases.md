@@ -718,7 +718,6 @@ Not solved by 1.9.2, and why:
 | Somebody who installs 2.0 by hand on an old system | The page names the oldest systems. The Windows installer refuses, and macOS doesn't open the app |
 | Intel apps on a Mac with an Apple chip | They get the Intel app of 2.0. Its own updater can change that later, which isn't built yet |
 
-**Stores.** While 1.x servers exist, 2.0 must not replace the app on today's store listings: a store
-updates every phone, whatever its server runs. If it is published there later, set the Actions variable
-`STORES_SERVE_2=true` first. `release.yml` then sends no 1.x build to Google Play or TestFlight, which
-would replace 2.0. TestFlight builds expire after 90 days, so until then 1.x needs a new one in time.
+**Stores.** 2.0 never goes into the store channels of 1.x: a store updates every phone in a channel,
+whatever its server runs. It has channels of its own, and its release refuses those of 1.x. The Actions variable
+`STORES_SERVE_2=true` only stops `release.yml` from sending 1.x builds to Google Play and TestFlight. TestFlight builds expire after 90 days, so until then 1.x needs a new one in time.

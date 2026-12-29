@@ -287,13 +287,21 @@ only "$name" "$(newest)"
 name=$(newest)
 
 step 'damage in the second copy is repaired'
-elsewhere() {
-  local at secret
+# in_store <key or query> <curl options>...
+in_store() {
+  local at secret what=$1
+  shift
   secret=$(setting BACKUP_S3_SECRET_KEY)
   at=$(docker inspect -f '{{(index .NetworkSettings.Networks "aulora_out").IPAddress}}' aulora-test-store)
   curl -sS -f --aws-sigv4 'aws:amz:us-east-1:s3' --user "elsewhere:$secret" \
-    "$@" "http://$at:9000/aulora-backups/objects/${digest:0:2}/$digest"
+    "$@" "http://$at:9000/aulora-backups$what"
 }
+# Everything of this server is in its own place.
+in_store '?list-type=2' > "$work/store"
+place=$(grep -o 'servers/localhost-[0-9a-f]\{16\}' "$work/store" | sort -u)
+[[ $place =~ ^servers/localhost-[0-9a-f]{16}$ ]] || { cat "$work/store"; fail 'it has no place of its own'; }
+if grep -q '<Key>\(runs\|objects\)/' "$work/store"; then fail 'it writes where all servers are together'; fi
+elsewhere() { in_store "/$place/objects/${digest:0:2}/$digest" "$@"; }
 digest=$(sha256sum "$work/one" | cut -d' ' -f1)
 elsewhere | cmp - "$work/one"
 printf 'half' > "$work/half"

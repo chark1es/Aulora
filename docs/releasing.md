@@ -152,4 +152,4 @@ clients and deploy any required compatible backend before publishing bundles.
 Before rollout, verify the oldest supported server and the new backend, startup
 without network access, next-launch activation and rollback on Android and iOS.
 Desktop fixes continue through the signed package release pipeline, which shares
-one frontend build across platforms and caches Rust compilation.
+one frontend build across platforms.

@@ -5,7 +5,7 @@ use crate::{
     host::{Folder, Machine},
     import,
     limits::{self, Usage},
-    settings,
+    program, service, settings,
     update::Updater,
     vault,
 };
@@ -699,6 +699,15 @@ pub fn all(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<bool> {
         let why = "it is closed. The server goes on until its next start and then waits. Run \
                    auloractl vault unseal";
         tell("vault", Err(anyhow::anyhow!(why)), false);
+    }
+    if vault::is_on(&env) {
+        tell("vault in backups", vault::in_backups(machine), false);
+    }
+    if let Some(why) = service::warning(folder.path()) {
+        tell("updates from the app", Err(anyhow::anyhow!(why)), false);
+    }
+    if let Some(why) = program::behind(folder) {
+        tell("auloractl", Err(anyhow::anyhow!(why)), false);
     }
     if let Some(why) = wrong_address(machine, &env) {
         tell("calls", Err(anyhow::anyhow!(why)), false);

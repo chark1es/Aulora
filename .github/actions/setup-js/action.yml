@@ -1,15 +1,25 @@
 name: Set up JavaScript
 description: Install the pinned JavaScript runtimes and workspace dependencies.
+inputs:
+  cache:
+    description: >-
+      "false" in every job with a signing key. Whatever another run has put into a cache would
+      be executed beside that key.
+    default: "true"
 runs:
   using: composite
   steps:
-    - uses: actions/setup-node@v7
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: 22.23.4
+        package-manager-cache: false
     - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       with:
         bun-version: 1.4.4
-    - uses: actions/cache@v6
+        # It keeps Bun itself in a cache.
+        no-cache: ${{ inputs.cache != 'true' }}
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.cache == 'true'
       with:
         path: ~/.bun/install/cache
         key: bun-${{ runner.os }}-${{ runner.arch }}-1.4.4-${{ hashFiles('bun.lock') }}
