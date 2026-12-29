@@ -636,6 +636,50 @@ async fn signals_reach_the_others_and_only_readers() {
     server.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn all_sockets_of_an_account_share_its_signals() {
+    const SOCKETS: usize = 5;
+    const EACH: usize = 20;
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    for user in ["mira", "theo"] {
+        allow(&server, "a", user).await;
+    }
+    let follow = async |user: &str| {
+        let (_, token) = server.sign_in(user).await;
+        let mut socket = server.connect(&token).await;
+        socket.subscribe("list:a", None).await;
+        socket.next().await;
+        socket.next().await;
+        socket
+    };
+    let mut theo = follow("theo").await;
+    let mut mira = Vec::new();
+    for _ in 0..SOCKETS {
+        mira.push(follow("mira").await);
+    }
+    let typing = || Client::Signal {
+        stream: "list:a".into(),
+        kind: "typing".into(),
+        data: json!({}),
+    };
+    let typing: Vec<Client> = (0..EACH).map(|_| typing()).collect();
+    let started = Instant::now();
+    for socket in &mut mira {
+        socket.send_all(&typing).await;
+    }
+    let mut heard = 0;
+    while let Ok(frame) = tokio::time::timeout(Duration::from_secs(1), theo.next()).await {
+        assert!(matches!(frame, Some(Server::Signal { .. })), "{frame:?}");
+        heard += 1;
+    }
+    // 20 at once, and 20 more each second. Each socket for itself would have sent all of them.
+    let most = 20 + 20 * (started.elapsed().as_secs() as usize + 1);
+    assert!((20..=most).contains(&heard), "{heard} of at most {most}");
+    server.close().await;
+}
+
 async fn enqueue(server: &Fixture, name: &str, key: Option<&str>) {
     sqlx::query(
         "INSERT INTO jobs (id, kind, key, payload, run_at, created_at)
