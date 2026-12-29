@@ -203,6 +203,21 @@ pub(super) async fn person(db: &mut PgConnection, user: &Id, now: i64) -> Result
     })
 }
 
+/// The highest [`Person::rank`] among these.
+pub(super) async fn highest(db: &mut PgConnection, people: &[Id]) -> Result<i64> {
+    let people: Vec<&str> = people.iter().map(Id::as_str).collect();
+    let (owner, position): (bool, i32) = sqlx::query_as(
+        "SELECT
+            EXISTS (SELECT 1 FROM members WHERE user_id = ANY($1) AND owner),
+            coalesce((SELECT max(r.position) FROM member_roles h
+                JOIN roles r ON r.id = h.role_id WHERE h.user_id = ANY($1)), 0)",
+    )
+    .bind(people)
+    .fetch_one(db)
+    .await?;
+    Ok(if owner { i64::MAX } else { position.into() })
+}
+
 pub(super) async fn place(db: &mut PgConnection, channel: &Id, user: &Id) -> Result<Option<Place>> {
     let row = sqlx::query_as::<_, (String, Option<String>, bool, bool, bool)>(
         "SELECT c.kind, c.category_id, c.private, c.archived,
