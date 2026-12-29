@@ -596,8 +596,8 @@ async fn nothing_that_somebody_has_just_written_is_removed_unseen() {
     rig.world.server.close().await;
 }
 
-/// Everybody sees the same text, and it isn't certain any more which one is meant, or somebody
-/// has just given it another look or address.
+/// Somebody has just given the same words another address or look, and the text says nothing of
+/// it. Or the document is too new for Google to find a place, and there are two that look alike.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stale_edit_of_a_google_doc_needs_the_same_place_and_the_same_look() {
     let Some(rig) = Rig::new(&["one", "", "two", "end"]).await else {
@@ -624,10 +624,39 @@ async fn a_stale_edit_of_a_google_doc_needs_the_same_place_and_the_same_look() {
         rig.send(&rig.steps("b", &seen, link("https://example.org/old")))
             .await,
     );
-    // Another empty line: which of them was it?
+    let now = rig.read(None).await;
+    let links = &parts(&now).0[0].links;
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].target, "https://example.org/new");
+    let bold = |paragraph: usize, seen: &str, on: bool| {
+        vec![WordEdit::FormatText {
+            paragraph,
+            seen: seen.into(),
+            start: 0,
+            end: 3,
+            format: TextFormat {
+                bold: Some(on),
+                ..TextFormat::default()
+            },
+            clear: false,
+        }]
+    };
+    let seen = rig.revision().await;
+    let range = json!({"startIndex": 1, "endIndex": 4, "tabId": "t.0"});
+    rig.theirs(json!([{"updateTextStyle":
+        {"range": range, "textStyle": {"bold": true}, "fields": "bold"}}]));
+    moved(
+        rig.send(&rig.steps("c", &seen, bold(0, "one", false)))
+            .await,
+    );
+    // The look of other words is as it was, wherever they are now.
+    let answer = rig.send(&rig.steps("d", &seen, bold(2, "two", true))).await;
+    let answer = answer.unwrap();
+    assert!(matches!(answer, EditedGoogle::Saved { .. }), "{answer:?}");
+
     let seen = rig.revision().await;
     rig.theirs(json!([{"insertText": {"location": at(1), "text": "x"}}]));
-    let edit = rig.steps("c", &seen, vec![typed(1, "", 0, 0, "first")]);
+    let edit = rig.steps("e", &seen, vec![typed(1, "", 0, 0, "first")]);
     let answer = rig.send(&edit).await.unwrap();
     assert!(matches!(answer, EditedGoogle::Saved { .. }), "{answer:?}");
     assert!(
@@ -641,12 +670,14 @@ async fn a_stale_edit_of_a_google_doc_needs_the_same_place_and_the_same_look() {
         seen: "first".into(),
         at: 5,
     }];
-    alone(&rig.send(&rig.steps("d", &seen, steps)).await.unwrap());
+    alone(&rig.send(&rig.steps("f", &seen, steps)).await.unwrap());
     let seen = rig.revision().await;
     let before = "xone\nfirst\n\ntwo\n";
     assert!(rig.text().starts_with(before), "{}", rig.text());
+    // Google would still know where that empty line is. Without it: which of them was it?
+    rig.google.in_doc("plan", |doc| doc.reach = 0);
     rig.theirs(json!([{"insertText": {"location": at(12), "text": "\n"}}]));
-    let edit = rig.steps("e", &seen, vec![typed(2, "", 0, 0, "mine")]);
+    let edit = rig.steps("g", &seen, vec![typed(2, "", 0, 0, "mine")]);
     moved(rig.send(&edit).await);
     assert!(!rig.text().contains("mine"));
     rig.world.server.close().await;
