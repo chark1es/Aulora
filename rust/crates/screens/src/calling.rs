@@ -1037,6 +1037,7 @@ impl Client {
             shape: Shape {
                 title: "Sound and people".into(),
                 goes_back: true,
+                is_list: true,
                 ..Shape::default()
             },
             status: notice,
