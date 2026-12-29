@@ -169,6 +169,8 @@ pub struct Calling {
     written: Option<Written>,
     /// A meeting to go to, once they agree to leave the call that they are in.
     asks: Option<Asks>,
+    /// The app is about to end, so nobody joins anything.
+    held: bool,
     /// The small window that stays on top.
     above: Option<WindowHandle<Above>>,
     /// Where the settings are kept.
@@ -225,6 +227,7 @@ impl Calling {
                 guests: None,
                 written: None,
                 asks: None,
+                held: false,
                 above: None,
                 file,
                 cover,
@@ -575,8 +578,14 @@ impl Calling {
         cx.notify();
     }
 
+    /// Whoever calls right before the app ends finds nobody here. Another device rings on.
     pub fn rings(&self) -> &[Ring] {
-        &self.rings
+        if self.held { &[] } else { &self.rings }
+    }
+
+    pub fn hold(&mut self, held: bool, cx: &mut Context<Self>) {
+        self.held = held;
+        cx.notify();
     }
 
     /// What there is to show about calls with this account.
@@ -609,6 +618,10 @@ impl Calling {
         target: JoinTarget,
         cx: &mut Context<Self>,
     ) -> Result<(), Unsent> {
+        if self.held {
+            // A door can open just now. The windows show nothing of this.
+            return Err(Unsent::NoEngine);
+        }
         let joined = self
             .people
             .update(cx, |people, _| people.switch_call(number, target));

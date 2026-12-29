@@ -7,7 +7,7 @@ use super::{
 use crate::{
     desktop::{
         Desktop,
-        tests::{BUSY, settle, start, type_in, windows},
+        tests::{BUSY, compose, settle, start, type_in, windows},
     },
     people::id_of,
     update::tests as update,
@@ -1127,6 +1127,40 @@ fn a_link_to_a_reply_opens_its_thread(cx: &mut TestAppContext) {
     let there = stage.focused(cx);
     assert!(there.contains("At the boat house"), "{there}");
     assert_eq!(stage.within(cx), Some(vec!["m1".to_owned()]));
+
+    // A notice is about one that is further up in the thread that is open now.
+    let earlier = Message {
+        thread: Some(id("m1")),
+        ..message(7, "theo", "By the pier")
+    };
+    let place = aulora_client_notices::Place::Thread {
+        channel: id("general"),
+        thread: id("m1"),
+        message: Some(earlier.id.clone()),
+    };
+    let way = cx.update(|cx| {
+        let number = stage.people.read(cx).accounts().all()[0].number;
+        aulora_for_you::way(number, &place, cx)
+    });
+    let Some(aulora_for_you::Way::Here(link)) = way else {
+        panic!("{way:?}");
+    };
+    cx.update(|cx| stage.desktop.follow(&link.to_string(), cx));
+    let root = message(1, "theo", "Where do we meet?");
+    stage.locate(earlier.clone(), root.clone(), cx);
+    let thread = ThreadView {
+        root,
+        replies: Messages {
+            messages: vec![earlier],
+            older: false,
+            newer: true,
+        },
+        following: false,
+    };
+    stage.answer("chat.thread", &serde_json::to_value(thread).unwrap(), cx);
+    let there = stage.focused(cx);
+    assert!(there.contains("By the pier"), "{there}");
+    assert_eq!(stage.within(cx), Some(vec!["m1".to_owned()]));
 }
 
 #[gpui::test]
@@ -1206,6 +1240,73 @@ fn what_begins_during_an_update_keeps_the_app_open(cx: &mut TestAppContext) {
     settle(&stage.people, cx);
     assert_eq!(restarts.try_recv(), Ok(None));
     assert!(!crate::session::has_agreed());
+}
+
+/// On Windows the installer ends the app, so there is no second look after it has begun.
+#[gpui::test]
+fn an_installer_begins_only_once_nobody_can_write_any_more(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let updating = cx.update(|cx| update::offered(&stage.desktop, cx));
+    let phase = |cx: &mut TestAppContext| updating.read_with(cx, |it, _| it.phase());
+    let covered = |stage: &Stage, cx: &mut TestAppContext| {
+        stage
+            .window
+            .update(cx, |shell, _, _| shell.has_cover())
+            .unwrap()
+    };
+    // Something begins while the app waits for the disk.
+    let goes_on = hold_the_disk(&stage, cx);
+    cx.update(|cx| stage.desktop.request_restart(cx));
+    cx.run_until_parked();
+    assert!(covered(&stage, cx) && phase(cx) == Phase::Ready);
+    BUSY.set(Some("A card is still being moved."));
+    goes_on.send(()).unwrap();
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    assert!(!covered(&stage, cx) && phase(cx) == Phase::Ready);
+    BUSY.set(None);
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+
+    cx.update(|cx| stage.desktop.request_restart(cx));
+    stage.wait("the installer", cx, |_, cx| phase(cx) == Phase::Installing);
+    assert!(covered(&stage, cx));
+    assert!(stage.page(cx).contains("Installing"));
+    // It couldn't begin after all.
+    let refused =
+        aulora_client_update::Event::Installed(Err(aulora_client_update::Problem::Declined));
+    cx.update(|cx| updating.update(cx, |it, cx| it.hear(refused, true, cx)));
+    cx.run_until_parked();
+    assert!(!covered(&stage, cx) && !crate::session::has_agreed());
+
+    cx.update(|cx| stage.desktop.request_restart(cx));
+    stage.wait("the installer", cx, |_, cx| phase(cx) == Phase::Installing);
+    cx.update(|cx| update::installer_waits(&updating, cx));
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+}
+
+/// Version 2.0.2 arrives while somebody still looks at the question about 2.0.1.
+#[gpui::test]
+fn an_answer_about_one_version_installs_no_other(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let updating = cx.update(|cx| update::offered(&stage.desktop, cx));
+    cx.update(|cx| {
+        updating.update(cx, |updating, cx| {
+            updating.hear(update::found("2.0.2"), true, cx);
+            updating.hear(aulora_client_update::Event::Loaded(Ok(())), true, cx);
+        });
+        stage.desktop.request_restart_to("2.0.1".into(), cx);
+    });
+    settle(&stage.people, cx);
+    assert_eq!(updating.read_with(cx, |it, _| it.phase()), Phase::Ready);
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(question, "An update is ready");
+    assert!(detail.contains("Aulora 2.0.2 is here."), "{detail}");
+    cx.simulate_prompt_answer("Restart now");
+    settle(&stage.people, cx);
+    assert_eq!(
+        updating.read_with(cx, |it, _| it.phase()),
+        Phase::Installing
+    );
 }
 
 #[gpui::test]
@@ -1288,6 +1389,33 @@ fn the_app_ends_only_once_the_store_has_everything(cx: &mut TestAppContext) {
     assert_eq!(ended.get(), Some(true));
 }
 
+/// Whoever writes Japanese pauses while they choose a word, and another window has this draft too.
+#[gpui::test]
+fn a_word_goes_into_the_draft_only_once_it_is_chosen(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    let draft = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let people = stage.people.read(cx);
+            let number = people.accounts().all()[0].number;
+            let talk = people.conversation(number, &id("general")).unwrap();
+            talk.draft(&aulora_conversation::Slot::Channel).to_owned()
+        })
+    };
+    type_in(stage.window, "On ", cx);
+    compose(stage.window, Some("ろーぷ"), cx);
+    assert_eq!(draft(cx), "On ");
+    compose(stage.window, Some("ロープ"), cx);
+    assert_eq!(draft(cx), "On ");
+    compose(stage.window, None, cx);
+    assert_eq!(draft(cx), "On ロープ");
+    // The app ends in the middle of the next one.
+    compose(stage.window, Some("地"), cx);
+    cx.update(|cx| stage.desktop.request_quit(cx));
+    cx.run_until_parked();
+    assert_eq!(draft(cx), "On ロープ地");
+}
+
 /// Keeps the store busy until the test says something, or is over.
 fn hold_the_disk(stage: &Stage, cx: &mut TestAppContext) -> std::sync::mpsc::Sender<()> {
     let server = stage.server(cx);
@@ -1320,10 +1448,22 @@ fn quitting_waits_for_a_slow_disk_and_says_so(cx: &mut TestAppContext) {
         !page.contains("still saving"),
         "nobody has to read that yet"
     );
+    // Whatever somebody typed now would come too late.
+    let before = stage.window.update(cx, |shell, _, cx| shell.snapshot(cx));
+    type_in(stage.window, "Too late", cx);
+    stage.press("ctrl-t", cx);
+    assert!(
+        stage
+            .window
+            .update(cx, |shell, _, _| shell.has_cover())
+            .unwrap()
+    );
+    let after = stage.window.update(cx, |shell, _, cx| shell.snapshot(cx));
+    assert_eq!(after.unwrap(), before.unwrap());
     later(1, cx);
     let page = stage.page(cx);
     assert!(
-        page.contains("Aulora is still saving what you wrote."),
+        page.contains("Aulora is still saving what you wrote"),
         "{page}"
     );
     assert!(!page.contains(crate::saving::ANYWAY));

@@ -12,26 +12,41 @@ const SLOW: &str = "Aulora is still saving what you wrote, or signing you out. I
     that is done.";
 const LATE: &str = "This computer’s disk doesn’t answer, so the last of what you wrote may not be \
     saved. Aulora still closes by itself once it is.";
+const INSTALLING: &str =
+    "Aulora closes for a moment and opens again. Your messages and drafts stay.";
 pub const ANYWAY: &str = "Close without waiting";
+
+/// Why nobody can do anything in the windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waits {
+    /// The app ends in a moment. There is nothing to read yet.
+    Held,
+    /// The disk needs longer.
+    Slow,
+    /// It needs so long that somebody may want to give up.
+    Late,
+    /// The new version takes the place of this one.
+    Installing,
+}
 
 pub struct Saving {
     shell: WeakEntity<Shell>,
-    /// It has taken so long that somebody may want to give up.
-    late: bool,
-    gives_up: Sender<()>,
+    waits: Waits,
+    /// Nothing if nobody can end this.
+    gives_up: Option<Sender<()>>,
     focus: FocusHandle,
 }
 
 impl Saving {
     pub fn new(
         shell: WeakEntity<Shell>,
-        late: bool,
-        gives_up: Sender<()>,
+        waits: Waits,
+        gives_up: Option<Sender<()>>,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
             shell,
-            late,
+            waits,
             gives_up,
             focus: cx.focus_handle().tab_stop(true),
         }
@@ -48,19 +63,27 @@ impl Render for Saving {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.shell.read_with(cx, |shell, _| shell.cover_colors());
         let colors = colors.unwrap_or(aulora_tokens::Scheme::Dark.palette());
-        let words = if self.late { LATE } else { SLOW };
-        kit::page("saving", TITLE).track_focus(&self.focus).child(
+        let (title, words) = match self.waits {
+            Waits::Held => return kit::page("saving", TITLE).track_focus(&self.focus),
+            Waits::Slow => (TITLE, SLOW),
+            Waits::Late => (TITLE, LATE),
+            Waits::Installing => ("Installing", INSTALLING),
+        };
+        let is_late = self.waits == Waits::Late;
+        kit::page("saving", title).track_focus(&self.focus).child(
             kit::column()
-                .child(kit::title("saving.title", TITLE))
-                .child(kit::status(colors, "saving.status", words, self.late))
-                .when(self.late, |x| {
+                .child(kit::title("saving.title", title))
+                .child(kit::status(colors, "saving.status", words, is_late))
+                .when(is_late && self.gives_up.is_some(), |x| {
                     let anyway = kit::button(colors, "saving.anyway", ANYWAY, Kind::Other, true);
                     x.child(
                         div()
                             .flex()
                             .child(anyway.on_click(cx.listener(|this, _, _, _| {
                                 // It fails only if the app ends already.
-                                let _ = this.gives_up.try_send(());
+                                if let Some(gives_up) = &this.gives_up {
+                                    let _ = gives_up.try_send(());
+                                }
                             }))),
                     )
                 }),
