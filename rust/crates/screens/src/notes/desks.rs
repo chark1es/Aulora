@@ -620,7 +620,9 @@ impl Part for Desks {
     fn is_busy(&self) -> bool {
         self.desks.values().any(|desk| {
             let mut unsaved = desk.book().unsaved();
-            !desk.acts.is_empty() || unsaved.any(|(_, page)| !page.is_kept())
+            !desk.acts.is_empty()
+                || unsaved.any(|(_, page)| !page.is_kept())
+                || desk.book().has_undeleted()
         })
     }
 

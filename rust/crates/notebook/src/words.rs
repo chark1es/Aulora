@@ -106,6 +106,10 @@ pub fn skipped(many: usize) -> String {
     }
 }
 
+pub(crate) const UNDELETED: &str = "This device can’t delete the change to a note that you took \
+                                    back. If you close Aulora now, the change is saved after the \
+                                    next start.";
+
 pub(crate) fn refusal(why: Refusal) -> &'static str {
     match why {
         Refusal::Timeout(_) => TIMEOUT,
@@ -130,6 +134,7 @@ pub fn saving(saving: &Saving) -> Option<String> {
         Saving::Gone => "Not saved: someone has deleted this note. Copy what you need, or make a \
                          new note of it."
             .into(),
+        Saving::Undeleted => UNDELETED.into(),
         Saving::Unkept => "Not saved, and this device can’t keep it either. Copy what you need \
                            before you close Aulora."
             .into(),

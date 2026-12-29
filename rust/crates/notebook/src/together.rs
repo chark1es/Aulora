@@ -93,6 +93,8 @@ struct App {
     frames: Vec<Value>,
     /// Requests, with their tickets.
     asked: Vec<(u64, String)>,
+    /// The disk takes nothing now.
+    broken: bool,
 }
 
 impl App {
@@ -143,6 +145,7 @@ impl App {
             says: vec![],
             frames: vec![],
             asked: vec![],
+            broken: false,
         };
         this.carry(first);
         this.take(step);
@@ -239,7 +242,11 @@ impl App {
             let Some(job) = self.jobs.pop_front() else {
                 return;
             };
-            let backs = self.keeper.run(&mut self.store, job);
+            let backs = if self.broken {
+                job.without_store().into_iter().collect()
+            } else {
+                self.keeper.run(&mut self.store, job)
+            };
             let step = self.runner.back(&mut self.accounts, backs, now);
             self.take(step);
         }
@@ -502,6 +509,33 @@ fn what_someone_took_back_never_leaves_after_a_restart() {
         app.belongs(true);
         app.pass(5000);
         assert!(app.command("notes.update").is_none());
+    }
+}
+
+/// The disk is full in the moment in which the draft has to go. The next start would save it.
+#[test]
+fn a_change_that_could_not_be_thrown_away_says_so_before_the_app_ends() {
+    for closes in [true, false] {
+        let mut app = opened();
+        app.write("a", "one two");
+        app.pass(1000);
+        app.broken = true;
+        app.write("a", "one");
+        if closes {
+            app.call(|book, now| book.close(&id("a"), now));
+            let tells = |say: &Say| matches!(say, Say::Tell { why, .. } if why == words::UNDELETED);
+            assert_eq!(app.says.iter().filter(|say| tells(say)).count(), 1);
+        }
+        app.call(Notebook::pause);
+        assert!(app.says.contains(&Say::Rested), "nobody waits for ever");
+        assert!(app.book().has_undeleted() && has_unsaved(&app.store).unwrap());
+        assert_eq!(app.saving("a"), Saving::Undeleted);
+        // The next time that the app wants to end, it tries once more.
+        app.broken = false;
+        app.call(Notebook::pause);
+        assert!(!app.book().has_undeleted() && !has_unsaved(&app.store).unwrap());
+        app.restart();
+        assert_eq!(app.book().unsaved().count(), 0);
     }
 }
 
