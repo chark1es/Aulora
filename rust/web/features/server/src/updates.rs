@@ -63,7 +63,7 @@ fn draw(found: Updates) -> AnyView {
 pub fn page(shell: Shell) -> AnyView {
     let found = Asked::watching(shell, GetUpdates {}, busy);
     let sure = Sure::for_page();
-    let ask = move |action: UpdateAction| found.run(RequestUpdate { action });
+    let ask = move |action: UpdateAction| found.run(RequestUpdate::of(action));
     let phase = Memo::new(move |_| {
         let ready = found.with(|found| (found.connected && found.held.is_none(), found.phase));
         ready.and_then(|(can, phase)| can.then_some(phase))
@@ -74,11 +74,14 @@ pub fn page(shell: Shell) -> AnyView {
     let downloads = move || found.with(is_host) == Some(true);
     let ready = move || phase.get() == Some(UpdatePhase::Ready);
     let install = move |_| {
+        // The one on the screen now. Another can be offered before somebody says yes.
+        let version = found.now(|found| found.latest_version.clone()).flatten();
+        let name = version.clone().unwrap_or_else(|| "the new version".into());
         sure.ask(
-            "Install the new version?",
+            format!("Install {name}?"),
             "The server makes a backup first. Nobody can use it until it has started again.",
             "Install",
-            move || ask(UpdateAction::Install),
+            move || found.run(RequestUpdate::install(version.clone())),
         );
     };
     view! {

@@ -72,6 +72,11 @@ pub fn module() -> Module {
             "ways back",
             include_str!("../../migrations/1608_ways_back.sql"),
         )
+        .migration(
+            1609,
+            "approved versions",
+            include_str!("../../migrations/1609_approved_versions.sql"),
+        )
         .kept("host_updates")
         .query::<Backups>()
         .command::<RequestBackup>()
@@ -320,6 +325,13 @@ impl Handle for RequestUpdate {
         if row.busy() {
             return Err(Error::conflict("An update operation is already running."));
         }
+        // What was on the screen can be old by now, and this can't be undone without a loss.
+        let is_shown = self.version.is_some() && self.version == row.latest_version;
+        if self.action == UpdateAction::Install && !is_shown {
+            return Err(Error::conflict(
+                "Another version is offered now. Read what is new in it, and install it then.",
+            ));
+        }
         match coolify::Config::from_env(state.env()) {
             Some(config) => {
                 config.map_err(Error::conflict)?;
@@ -335,10 +347,13 @@ impl Handle for RequestUpdate {
                 if self.action == UpdateAction::Install && row.phase != "ready" {
                     return Err(Error::conflict("Download the update first."));
                 }
-                sqlx::query("UPDATE host_updates SET request = $1, error = NULL")
-                    .bind(action)
-                    .execute(ctx.db())
-                    .await?;
+                sqlx::query(
+                    "UPDATE host_updates SET request = $1, approved_version = $2, error = NULL",
+                )
+                .bind(action)
+                .bind(self.version.as_deref())
+                .execute(ctx.db())
+                .await?;
             }
         }
         let details = json!({"action": action});

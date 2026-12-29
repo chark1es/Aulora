@@ -1,10 +1,11 @@
 //! Against a real Postgres. Backups and restores need its tools, so
 //! `deploy/test` runs them in the real containers.
 use super::{
+    archive::Manifest,
     backup, coolify, database, host, jobs, may_delete_objects,
     replaced::set_aside,
     replaced_since,
-    restore::{Restore, exchange, quiet, renew_streams, returned, sealed_versions},
+    restore::{Restore, end_own_run, exchange, quiet, renew_streams, returned, sealed_versions},
     why_it_matters,
 };
 use crate::support::{Fixture, KEY, call, server_with};
@@ -19,6 +20,7 @@ use crate::{
 };
 use aulora_api::{
     Code, Command, Id, Query, SessionOver,
+    administration::GetOverview,
     operations::{
         BackupState, Backups, GetUpdates, RequestBackup, RequestUpdate, UpdateAction, UpdatePhase,
         UpdateProvider,
@@ -280,7 +282,11 @@ async fn a_replaced_database_keeps_every_object() {
     };
     let state = place.begin("https://team.example").await.unwrap();
     assert!(may_delete_objects(&state).await.unwrap());
-    assert_eq!(replaced_since(state.pool()).await.unwrap(), None);
+    let since = async || {
+        let mut db = state.pool().acquire().await.unwrap();
+        replaced_since(&mut db).await.unwrap()
+    };
+    assert_eq!(since().await, None);
     let old = format!("db_{}_before_20261228t030000z", place.suffix);
     let admin = async |sql: String| {
         sqlx::raw_sql(AssertSqlSafe(sql))
@@ -292,8 +298,7 @@ async fn a_replaced_database_keeps_every_object() {
     assert!(!may_delete_objects(&state).await.unwrap());
     // Every cleanup asks here, so none of them has to know.
     assert!(NoBackup::hold(&state).await.unwrap().is_none());
-    let since = replaced_since(state.pool()).await.unwrap();
-    assert_eq!(since, Some(1_798_426_800_000));
+    assert_eq!(since().await, Some(1_798_426_800_000));
     admin(format!("DROP DATABASE {old}")).await;
     assert!(may_delete_objects(&state).await.unwrap());
     let lock = NoBackup::hold(&state).await.unwrap().unwrap();
@@ -391,15 +396,19 @@ async fn two_restores_at_once_never_take_each_others_database() {
         let there = database::database_exists(&place.admin, name).await;
         there.unwrap()
     };
-    // Whoever tidies up leaves both alone, and what another installation has here.
-    let other = format!("other_{}_restore_20261228t030000z", place.suffix);
+    // Whoever tidies up leaves both alone, what another installation has here, and what somebody
+    // has made by hand under the name of a copy.
+    let others =
+        ["other", "db"].map(|live| format!("{live}_{}_restore_20261228t030000z", place.suffix));
     let owner = format!("owner_{}", place.suffix);
-    sqlx::raw_sql(AssertSqlSafe(format!(
-        "CREATE DATABASE {other} OWNER {owner}"
-    )))
-    .execute(&place.admin)
-    .await
-    .unwrap();
+    for other in &others {
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "CREATE DATABASE {other} OWNER {owner}"
+        )))
+        .execute(&place.admin)
+        .await
+        .unwrap();
+    }
     let forget = async || place.restore().await.forget().await.unwrap();
     assert!(forget().await.is_empty());
     assert!(there(&first.name).await && there(&second.name).await);
@@ -413,13 +422,16 @@ async fn two_restores_at_once_never_take_each_others_database() {
     };
     let gone = tokio::time::timeout(Duration::from_secs(20), gone).await;
     gone.expect("the rest of an interrupted restore stays");
-    assert!(!there(&left).await && there(&second.name).await && there(&other).await);
+    assert!(!there(&left).await && there(&second.name).await);
     two.discard(second).await.unwrap();
     assert!(forget().await.is_empty());
-    sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE {other}")))
-        .execute(&place.admin)
-        .await
-        .unwrap();
+    for other in &others {
+        assert!(there(other).await, "{other} isn't ours");
+        sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE {other}")))
+            .execute(&place.admin)
+            .await
+            .unwrap();
+    }
     place.remove().await;
 }
 
@@ -550,6 +562,92 @@ async fn a_restored_server_is_quiet_and_says_what_came_back() {
     assert_eq!(tokens, 0);
     let said = returned(pool).await.unwrap();
     assert!(said.len() == 2 && said[1].contains("Synthetic"), "{said:?}");
+    server.close().await;
+}
+
+/// What owners read after a restore about the backup that it came from.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_backup_is_as_old_and_as_good_as_it_was() {
+    let Some(server) = claimed().await else {
+        return;
+    };
+    let pool = server.state.pool();
+    let made = server.now() - 10 * 24 * 60 * 60 * 1000;
+    let sha = "ab".repeat(32);
+    let after = async |without_vault: bool, missing: &[&str], is_whole: Option<bool>| {
+        // The dump has its own run like this.
+        sqlx::raw_sql("DELETE FROM backup_runs")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO backup_runs (id, trigger, state, requested_at, beat_at)
+             VALUES ('own', 'scheduled', 'running', $1, $1)",
+        )
+        .bind(made - 1000)
+        .execute(pool)
+        .await
+        .unwrap();
+        let object = json!({"sha256": sha, "bytes": 5, "referenced": true});
+        let manifest: Manifest = serde_json::from_value(json!({
+            "format": 1, "name": "20261218T030000Z", "createdAt": made, "serverVersion": "2.0.0",
+            "origin": "https://team.example", "migration": 1, "keys": [], "missing": missing,
+            "dump": {"sha256": sha, "bytes": 100}, "withoutVault": without_vault,
+            "objects": {"a/1": object, "a/2": object},
+        }))
+        .unwrap();
+        end_own_run(pool, &manifest, is_whole).await.unwrap();
+        quiet(pool, &manifest.name).await.unwrap();
+        let seen = ask(&server, "owner", &GetOverview {}).await.unwrap();
+        let checks = seen
+            .checks
+            .into_iter()
+            .filter(|check| check.what == "backups");
+        let said: Vec<String> = checks.map(|check| check.detail).collect();
+        (seen.backups, said.join("\n"))
+    };
+
+    let (backups, said) = after(false, &[], Some(true)).await;
+    let last = backups.last.unwrap();
+    assert_eq!((last.at, last.state), (made, BackupState::Succeeded));
+    assert_eq!((last.bytes, last.message), (Some(105), None));
+    assert_eq!(backups.last_good_at, Some(made));
+    assert!(
+        said.contains("Backups have stopped") && said.contains("10 days ago"),
+        "{said}"
+    );
+
+    let (backups, said) = after(true, &[], Some(true)).await;
+    assert_eq!(backups.last_good_at, None);
+    assert!(
+        backups
+            .last
+            .unwrap()
+            .message
+            .unwrap()
+            .contains("Vault's storage")
+    );
+    assert!(said.contains("doesn't have Vault's storage"), "{said}");
+
+    let (backups, said) = after(false, &["a/3"], Some(false)).await;
+    let last = backups.last.unwrap();
+    assert_eq!((last.at, last.state), (made, BackupState::Incomplete));
+    assert_eq!(
+        (backups.last_good_at, backups.last_checked_at),
+        (None, None)
+    );
+    assert!(said.contains("lost 1 stored files"), "{said}");
+
+    // Damaged since, and put in place by force.
+    let (backups, said) = after(false, &[], Some(false)).await;
+    assert_eq!(backups.last_good_at, None);
+    assert!(said.contains("failed its trial restore"), "{said}");
+    // The way back from a failed update looks at no files, and says nothing about them.
+    let (backups, _) = after(false, &[], None).await;
+    assert_eq!(
+        (backups.last_good_at, backups.last_checked_at),
+        (Some(made), None)
+    );
     server.close().await;
 }
 
@@ -990,7 +1088,10 @@ async fn owners_ask_the_host_for_one_fixed_thing_at_a_time() {
         return;
     };
     let pool = server.state.pool().clone();
-    let request = |action| RequestUpdate { action };
+    let request = |action| RequestUpdate {
+        action,
+        version: (action == UpdateAction::Install).then(|| "2.1.0".into()),
+    };
     let code = async |user: &str, action| {
         let result = run(&server, user, &request(action)).await;
         result.err().map(|e| e.code())
@@ -1030,8 +1131,28 @@ async fn owners_ask_the_host_for_one_fixed_thing_at_a_time() {
     assert_eq!(updates.phase, UpdatePhase::Ready);
     assert_eq!(updates.latest_version.as_deref(), Some("2.1.0"));
     assert!(updates.connected && updates.automatic);
+    // Only the version that is offered, and only by its name.
+    for version in [None, Some("2.0.9".to_owned())] {
+        let refused = run(&server, "owner", &RequestUpdate::install(version)).await;
+        assert_eq!(refused.unwrap_err().code(), Code::Conflict);
+    }
     assert_eq!(code("owner", UpdateAction::Install).await, None);
     assert_eq!(phase().await, UpdatePhase::Installing);
+    let approved = async || host::approved(&pool).await.unwrap();
+    assert_eq!(approved().await.as_deref(), Some("2.1.0"));
+    // The host finds another one before it hears of the request. Then it never hears of it.
+    let newer = report.replace("2.1.0", "2.2.0");
+    host::report(&pool, &newer, server.now()).await.unwrap();
+    assert_eq!(host::poll(&pool, server.now()).await.unwrap(), None);
+    let updates = ask(&server, "owner", &GetUpdates {}).await.unwrap();
+    assert_eq!(updates.phase, UpdatePhase::Ready);
+    assert!(updates.error.unwrap().contains("Another version"));
+    host::report(&pool, report, server.now()).await.unwrap();
+    assert_eq!(code("owner", UpdateAction::Install).await, None);
+    let polled = host::poll(&pool, server.now()).await.unwrap();
+    assert_eq!(polled.as_deref(), Some("install"));
+    // The host asks which one, because what it reported last may never have arrived.
+    assert_eq!(approved().await.as_deref(), Some("2.1.0"));
     server.advance(31_000);
     let updates = ask(&server, "owner", &GetUpdates {}).await.unwrap();
     assert!(!updates.connected);
@@ -1117,7 +1238,8 @@ async fn an_update_through_coolify_ends_with_the_new_server_and_one_deployment()
         while run_next(state).await.unwrap() {}
     };
     let request = async |action| {
-        let asked = run(&server, "owner", &RequestUpdate { action }).await;
+        let version = (action == UpdateAction::Install).then(|| "2.1.0".into());
+        let asked = run(&server, "owner", &RequestUpdate { action, version }).await;
         asked.unwrap();
     };
     let shown = async || ask(&server, "owner", &GetUpdates {}).await.unwrap();
@@ -1236,6 +1358,46 @@ async fn an_update_through_coolify_ends_with_the_new_server_and_one_deployment()
     assert_eq!(deployed(), 1);
     // Only now the backup from before this one takes over as the way back.
     assert_eq!(accepted().await, [false, false, true]);
+
+    // The same after two hours in which Coolify never said that it was done.
+    let forget = async || {
+        sqlx::query("UPDATE backup_runs SET accepted_at = NULL")
+            .execute(pool)
+            .await
+            .unwrap();
+    };
+    forget().await;
+    *outside.status.lock().unwrap() = "in_progress";
+    let mut ctx = Ctx::begin(&new, None).await.unwrap();
+    sqlx::query("UPDATE host_updates SET phase = 'installing', started_at = $1")
+        .bind(server.now() - 2 * 60 * 60 * 1000)
+        .execute(ctx.db())
+        .await
+        .unwrap();
+    let watch = coolify::Step::Watch {
+        version: "2.1.0".into(),
+    };
+    ctx.enqueue(&watch, Some("coolify"), server.now())
+        .await
+        .unwrap();
+    ctx.commit().await.unwrap();
+    work(&new).await;
+    let updates = shown().await;
+    assert_eq!((updates.phase, updates.error), (UpdatePhase::Idle, None));
+    assert_eq!(accepted().await, [false, false, true]);
+
+    // And if nobody ever heard of it, the next update still finds out before it makes its own.
+    forget().await;
+    let mut db = pool.acquire().await.unwrap();
+    coolify::proved(&mut db, "2.0.0", 5).await.unwrap();
+    assert_eq!(
+        accepted().await,
+        [false, false, false],
+        "it isn't the way back from that"
+    );
+    coolify::proved(&mut db, "2.1.0", 5).await.unwrap();
+    assert_eq!(accepted().await, [false, false, true]);
+    drop(db);
     server.close().await;
 }
 
@@ -1286,7 +1448,7 @@ async fn a_restore_finds_every_file_and_key_by_itself() {
     .execute(pool)
     .await
     .unwrap();
-    // Two older keys. The proof of the one that was removed on purpose asks nobody for it.
+    // Two older keys that nothing needs, one of them removed. Their proofs ask nobody for them.
     sqlx::raw_sql(
         "INSERT INTO encryption_keys (version, provider, kek_id, status, key_check, retired_at,
             unused_since, removed_at) VALUES
@@ -1297,10 +1459,14 @@ async fn a_restore_finds_every_file_and_key_by_itself() {
     .await
     .unwrap();
     let versions = sealed_versions(pool).await.unwrap();
-    for version in ["4", "7", "8", "9"] {
+    for version in ["1", "7", "8", "9"] {
         assert!(versions.contains(version), "{version}: {versions:?}");
     }
-    assert!(!versions.contains("5") && !versions.contains("6"));
+    assert!(
+        !["4", "5", "6"]
+            .iter()
+            .any(|version| versions.contains(*version))
+    );
     let mut db = pool.acquire().await.unwrap();
     let found = backup::references(&mut db).await.unwrap();
     assert_eq!(found.len(), 2);

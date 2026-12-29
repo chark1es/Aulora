@@ -154,18 +154,6 @@ fn whole(env: &EnvFile, entry: &Value) -> anyhow::Result<Value> {
     Ok(Value::Object(whole))
 }
 
-/// Whether the file has the same key in it, so that nobody relies on one that opens nothing.
-fn is_saved(text: &[u8], version: &str, whole: &Value) -> bool {
-    let saved: Value = serde_json::from_slice(text).unwrap_or_default();
-    let saved = &saved[version];
-    let is_same = |(name, value): (&String, &Value)| match saved[name].as_str() {
-        Some(own) => value == own,
-        None => value == "",
-    };
-    let whole = whole.as_object();
-    saved.is_object() && whole.is_some_and(|whole| whole.iter().all(is_same))
-}
-
 fn is_local(provider: Option<&str>) -> bool {
     provider.is_none_or(|name| name.is_empty() || name == "local")
 }
@@ -222,12 +210,15 @@ pub fn remove(
     let entry = others.remove(version).unwrap_or(json!({}));
     let file = folder.path().join(format!("old-key-{version}.json"));
     let whole = whole(&env, &entry).with_context(|| format!("key version {version}"))?;
+    let export = json!({version: whole});
     let is_there = match std::fs::read(&file) {
         Ok(text) => {
+            let saved: Value = serde_json::from_slice(&text).unwrap_or_default();
             ensure!(
-                is_saved(&text, version, &whole),
-                "{} is there already, and what is in it isn't key version {version} of this \
-                 server. Nothing was changed. Look at it, and move it somewhere else first",
+                saved == export,
+                "{} is there already, and it has something else in it than key version {version} \
+                 alone, maybe secrets of today. Nothing was changed. Look at it, and move it \
+                 somewhere else first. Then this writes a new one",
                 file.display()
             );
             true
@@ -235,6 +226,28 @@ pub fn remove(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(e) => return Err(e).with_context(|| format!("{} can't be read", file.display())),
     };
+    // The settings here can have been changed since the server started, and then this is another
+    // key. Only the server knows, because it has something that the right one opens.
+    let prove = [
+        "compose",
+        "exec",
+        "-T",
+        "server",
+        "/aulora",
+        "prove-key",
+        version,
+    ];
+    let proven = machine.docker(&prove, Some(&export.to_string()));
+    proven.with_context(|| {
+        format!(
+            "what {} says about key version {version} doesn't open what that version sealed, so \
+             nothing was changed. The server may still have the right key: docker compose exec \
+             server /aulora keys. Put it into {RETIRED} first. If the version was removed before \
+             and only a restore brought it back, run docker compose exec server /aulora remove-key \
+             {version}",
+            folder.env().display()
+        )
+    })?;
     machine.say(&format!(
         "Nothing on this server needs key version {version} any more. BACKUPS FROM BEFORE STILL \
          DO: without this key none of them can be opened, and nobody can help with that."
@@ -259,8 +272,7 @@ pub fn remove(
 
     // First of all, so that no moment has the key in no place.
     if !is_there {
-        let saved = json!({version: whole});
-        write_private(&file, saved.to_string().as_bytes())?;
+        write_private(&file, export.to_string().as_bytes())?;
     }
     if key.is_some() {
         server(machine, &["remove-key", version])?;
@@ -398,10 +410,19 @@ mod tests {
         let good = r#"{"1":{"AULORA_EKM_PROVIDER":"local","AULORA_ENCRYPTION_KEY":"key-1"}}"#;
         for (text, is_good) in [
             (good, true),
-            // With more than it needs, as earlier previews wrote it.
+            // The right key with more, as earlier previews wrote it. That could be secrets of
+            // today, and a value that is no text would make the whole file useless.
             (
-                r#"{"1":{"AULORA_EKM_PROVIDER":"local","AULORA_ENCRYPTION_KEY":"key-1","VAULT_ADDR":""}}"#,
-                true,
+                r#"{"1":{"AULORA_EKM_PROVIDER":"local","AULORA_ENCRYPTION_KEY":"key-1","VAULT_TOKEN":"x"}}"#,
+                false,
+            ),
+            (
+                r#"{"1":{"AULORA_EKM_PROVIDER":"local","AULORA_ENCRYPTION_KEY":"key-1","x":7}}"#,
+                false,
+            ),
+            (
+                r#"{"0":{},"1":{"AULORA_EKM_PROVIDER":"local","AULORA_ENCRYPTION_KEY":"key-1"}}"#,
+                false,
             ),
             (r#"{"1":{"AULORA_ENCRYPTION_KEY":"another"}}"#, false),
             (r#"{"7":{"AULORA_ENCRYPTION_KEY":"key-1"}}"#, false),
@@ -422,6 +443,33 @@ mod tests {
                 assert_eq!(std::fs::read(place.0.env()).unwrap(), settings);
             }
         }
+    }
+
+    /// The server runs with the first key, and somebody has put an older `.env` back.
+    #[test]
+    fn a_key_that_opens_nothing_is_never_the_one_that_is_kept() {
+        let place = place(&[("AULORA_ENCRYPTION_KEY", "key-2"), (VERSION, "2")]);
+        let before = std::fs::read(place.0.env()).unwrap();
+        let fake = Fake::new(|call| {
+            ensure!(!call.contains("prove-key 1"), "it doesn't open version 1");
+            Ok(if call.contains("keys --json") {
+                KEYS.into()
+            } else {
+                String::new()
+            })
+        });
+        let error = remove(&fake, &place.0, "1", &|| panic!("it asks before it knows"));
+        let error = format!("{:#}", error.unwrap_err());
+        assert!(error.contains("doesn't open") && error.contains("nothing was changed"));
+        assert_eq!(fake.count("remove-key"), 0);
+        assert_eq!(fake.count("compose up"), 0);
+        assert_eq!(std::fs::read(place.0.env()).unwrap(), before);
+        assert!(!place.0.path().join("old-key-1.json").exists());
+        // What was asked about is what would have been in the file, and no argument shows it.
+        let asked: Value = serde_json::from_str(&fake.told.borrow()[0]).unwrap();
+        let entry = json!({PROVIDER: "local", "AULORA_ENCRYPTION_KEY": "key-2"});
+        assert_eq!(asked, json!({"1": entry}));
+        assert!(!fake.calls.borrow().join("\n").contains("key-2"));
     }
 
     #[test]

@@ -295,12 +295,20 @@ impl Updater<'_> {
         Ok(())
     }
 
+    /// What it says has to survive a power cut before anything relies on it. So nothing begins on
+    /// a disk that can't promise that.
     fn write(&self, journal: &Journal) -> anyhow::Result<()> {
+        if !self.journal_path().exists() {
+            env_file::lasts(&self.folder.state())?;
+        }
         write_private(&self.journal_path(), &serde_json::to_vec_pretty(journal)?)
     }
     fn note(&self, update: &Update) -> anyhow::Result<()> {
         self.write(&Journal::Update(Box::new(update.clone())))
     }
+    /// Only after the last step. On Windows the removal itself can get lost in a power cut. Then
+    /// the journal is there once more, and says what was done last. Doing that again changes
+    /// nothing: no stage from which a backup could still come back is ever the last one.
     fn done(&self) -> anyhow::Result<()> {
         env_file::remove(&self.journal_path())
     }
@@ -482,7 +490,9 @@ impl Updater<'_> {
             )));
         }
         update.stage = Stage::Accepted;
-        self.note(&update)?;
+        // Nobody is let in before this is on the disk.
+        self.note(&update)
+            .context("the server is still on trial. Run auloractl resume to go on")?;
         self.accept(update)
             .context("the new version is accepted. Run auloractl resume to finish the update")
     }
@@ -814,7 +824,11 @@ impl Updater<'_> {
         }
         let mut schema = None;
         if last.schema_changed {
-            let here = self.operator(&["backup", "list"])?;
+            // Without the store elsewhere, which may be away just now. An earlier version doesn't
+            // know the word.
+            let here = self
+                .operator(&["backup", "list", "--here"])
+                .or_else(|_| self.operator(&["backup", "list"]))?;
             ensure!(
                 here.lines().any(|name| name.trim() == last.backup),
                 "the backup {0} from before the update isn't on this machine any more, so nothing \
@@ -1055,6 +1069,8 @@ mod tests {
         migrates: bool,
         backup_fails: bool,
         restore_fails: bool,
+        /// The store with the second copies.
+        store_away: bool,
         /// Versions whose proxy reaches nothing.
         blocked: Vec<&'static str>,
         /// The version of the proxy that runs.
@@ -1106,6 +1122,10 @@ mod tests {
                 return Ok(format!("noise\n{name}"));
             }
             if call.contains("backup list") {
+                ensure!(
+                    !self.store_away || call.ends_with("--here"),
+                    "the store elsewhere doesn't answer"
+                );
                 let names: Vec<_> = self.backups.keys().cloned().collect();
                 return Ok(names.join("\n"));
             }
@@ -1582,6 +1602,73 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_journal_that_comes_back_after_its_end_changes_nothing() {
+        let migrates = Case {
+            migrates: true,
+            ..Case::default()
+        };
+        for case in [
+            migrates,
+            Case {
+                broken: true,
+                ..migrates
+            },
+            Case {
+                backup_fails: true,
+                ..migrates
+            },
+            Case {
+                back: true,
+                ..migrates
+            },
+        ] {
+            let last = play(case, &[]).len();
+            let world = Rc::new(RefCell::new(World {
+                migrates: true,
+                ..World::default()
+            }));
+            let (place, fake) = stage(world.clone());
+            let updater = updater(&place, &fake);
+            updater.download(offer("2.1.0")).unwrap();
+            if case.back {
+                updater.install().unwrap();
+            }
+            {
+                let mut world = world.borrow_mut();
+                world.broken = if case.broken { vec!["2.1.0"] } else { vec![] };
+                world.backup_fails = case.backup_fails;
+                (world.calls, world.cut) = (0, Some((last, true)));
+            }
+            // The power goes right before the journal would, so this is its last word.
+            let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = if case.back {
+                    updater.rollback(true, false)
+                } else {
+                    updater.install()
+                };
+            }));
+            assert!(cut.is_err_and(|cause| cause.is::<PowerCut>()), "{case:?}");
+            let text = std::fs::read(updater.journal_path()).unwrap();
+            world.borrow_mut().cut = None;
+            assert!(updater.resume().unwrap());
+            let version = updater.current().unwrap();
+            let written = {
+                let mut world = world.borrow_mut();
+                world.live();
+                world.writes
+            };
+            std::fs::write(updater.journal_path(), &text).unwrap();
+            assert!(updater.resume().unwrap());
+            assert!(updater.journal().unwrap().is_none());
+            assert_eq!(updater.current().unwrap(), version, "{case:?}");
+            let world = world.borrow();
+            assert!(world.writes >= written, "{case:?}");
+            assert!(!world.trial && !world.maintenance, "{case:?}");
+            assert_eq!(world.running.as_deref(), Some(version.as_str()));
+        }
+    }
+
     /// The old server is back and people write, and only then something goes wrong twice.
     #[test]
     fn a_way_back_that_is_resumed_never_loses_what_people_wrote_since() {
@@ -1694,6 +1781,22 @@ mod tests {
             "",
             "it doesn't have to stay any more"
         );
+    }
+
+    #[test]
+    fn a_way_back_does_not_wait_for_the_store_elsewhere() {
+        let world = Rc::new(RefCell::new(World {
+            migrates: true,
+            store_away: true,
+            ..World::default()
+        }));
+        let (place, fake) = stage(world.clone());
+        let updater = updater(&place, &fake);
+        updater.download(offer("2.1.0")).unwrap();
+        updater.install().unwrap();
+        updater.rollback(true, false).unwrap();
+        assert_eq!(updater.current().unwrap(), "2.0.0");
+        assert_eq!(world.borrow().schema, "1601:9");
     }
 
     #[test]
