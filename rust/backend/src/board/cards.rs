@@ -1,6 +1,7 @@
 //! Cards: their fields, their places and their end.
 use super::{
-    Board, activity, card_changed, check_people, column_changed, distinct, files, load_boards,
+    Board, activity, board_stream, card_changed, check_people, column_changed, distinct, files,
+    load_boards,
     notices::{self, Kind},
     purge::PurgeCard,
     see, texts_of, timer, viewer,
@@ -587,7 +588,7 @@ impl Handle for UpdateCard {
 }
 
 impl Handle for MoveCard {
-    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+    async fn run(self, ctx: &mut Ctx) -> Result<i64> {
         let (_, board, card) = edit(ctx, &self.card).await?;
         let mut cards: Vec<String> = order(ctx.db(), &board.id, &self.column)
             .await?
@@ -620,7 +621,15 @@ impl Handle for MoveCard {
             .find(|column| column.id == self.column)
             .map(|column| column.name)
             .unwrap_or_default();
-        activity(ctx, &card.id, &format!("Moved to {name}")).await
+        activity(ctx, &card.id, &format!("Moved to {name}")).await?;
+        // Nobody else can change an order before the commit, because the board is held.
+        Ok(sqlx::query_scalar(
+            "SELECT coalesce((SELECT head FROM stream_heads WHERE stream = $1), streams_from)
+             FROM installation",
+        )
+        .bind(board_stream(&board.id))
+        .fetch_one(ctx.db())
+        .await?)
     }
 }
 

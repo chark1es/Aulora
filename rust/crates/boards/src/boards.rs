@@ -718,7 +718,7 @@ impl Boards {
         let Some(open) = self.boards.get_mut(board) else {
             return;
         };
-        open.replace(found);
+        open.replace(found, as_of.1);
         (open.fresh, open.seq) = as_of;
         open.meet(now.ticks);
         self.out.say(Say::Board(board.clone()));
@@ -761,7 +761,7 @@ impl Boards {
                 ("column", Some(data)) => {
                     if let Ok(change) = ColumnOrder::deserialize(data) {
                         edit = Edit::Put(Piece::Order(change.clone()));
-                        live.column_changed(change);
+                        live.column_changed(change, seq);
                     }
                 }
                 _ => {}

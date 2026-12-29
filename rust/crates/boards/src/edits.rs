@@ -1191,7 +1191,9 @@ impl Boards {
             Doing::Move { board, sent } => {
                 if let Some(open) = self.boards.get_mut(&board) {
                     if let Some(live) = &mut open.live {
-                        live.answered(&sent, result.is_ok());
+                        // Without the number, the next order is taken for the one with it.
+                        let done = result.as_ref().ok().cloned();
+                        live.answered(&sent, done.map(|own| output(own).unwrap_or_default()));
                     }
                     open.answered(&sent.card);
                     self.out.say(Say::Board(board));

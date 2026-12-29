@@ -248,10 +248,10 @@ impl Open {
     }
 
     /// Everything as the server has it now.
-    pub(crate) fn replace(&mut self, snapshot: BoardSnapshot) {
+    pub(crate) fn replace(&mut self, snapshot: BoardSnapshot, head: i64) {
         match &mut self.live {
-            Some(live) => live.replace(snapshot),
-            None => self.live = Some(Live::new(snapshot)),
+            Some(live) => live.replace(snapshot, head),
+            None => self.live = Some(Live::new(snapshot, head)),
         }
         self.touch_all();
     }
