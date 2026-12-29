@@ -330,7 +330,13 @@ impl Seen<'_> {
         for file in &card.files {
             let key = format!("file {file}");
             let row = match sheet.file(file) {
-                None => list.row(&key, "Loading a file…", ""),
+                None => match sheet.file_problem() {
+                    Some(why) => {
+                        let act = Act::LookAgain(id.clone());
+                        list.tap(&key, "A file couldn’t be loaded", why, act, "Try again")
+                    }
+                    None => list.row(&key, "Loading a file…", ""),
+                },
                 Some(None) => list.row(&key, "This file isn’t here any more.", ""),
                 Some(Some(found)) => {
                     let name = clean(found.name.as_deref().unwrap_or_default());

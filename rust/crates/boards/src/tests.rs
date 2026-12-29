@@ -1921,6 +1921,41 @@ fn a_file_goes_up_and_then_onto_the_card() {
     assert_eq!(file.name.as_deref(), Some("plan.pdf"));
 }
 
+/// Nothing else happens on the card, and nobody closes it.
+#[test]
+fn what_a_file_is_is_asked_for_until_it_is_known() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    let mut now = card();
+    now.files = vec![id("u1")];
+    rig.event("card:c1", 2, "card", now);
+    let fails = |rig: &mut Rig| {
+        let (ask, question) = rig.asked();
+        assert_eq!(question.name(), "attachments.get");
+        let why = Err(failure(Code::Unavailable, "Not now."));
+        rig.call(|boards, now| boards.answered(ask, why, now));
+        assert_eq!(rig.sheet().file(&id("u1")), None);
+        assert_eq!(rig.sheet().file_problem(), Some("Not now."));
+        rig.sends_nothing();
+    };
+    fails(&mut rig);
+    rig.waits(5_000);
+    fails(&mut rig);
+    // It takes longer each time, but not for whoever asks for it, or with a new connection.
+    rig.waits(5_000);
+    rig.sends_nothing();
+    rig.call(|boards, now| boards.look_again(&id("c1"), now));
+    fails(&mut rig);
+    rig.cut();
+    rig.waits(60_000);
+    rig.sends_nothing();
+    rig.hear(News::Link(Link::Online));
+    let (ask, _) = rig.asked();
+    rig.answers(ask, json!([]));
+    assert_eq!(rig.sheet().file(&id("u1")), Some(None));
+    assert_eq!(rig.sheet().file_problem(), None);
+}
+
 #[test]
 fn nothing_of_a_file_leaves_before_someone_has_agreed() {
     let mut rig = Rig::ready();

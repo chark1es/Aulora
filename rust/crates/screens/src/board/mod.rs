@@ -210,6 +210,8 @@ pub enum Act {
     Archive(Id, bool),
     /// Loads the comments before those that are here.
     Older(Id),
+    /// Asks once more what the files of this card are.
+    LookAgain(Id),
     /// The app lets someone choose a photo or a file for this card, and hands it to
     /// [`Client::attach_to_card`](crate::Client::attach_to_card).
     AddFile(Id, Source),

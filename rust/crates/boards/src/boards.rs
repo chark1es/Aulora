@@ -38,6 +38,10 @@ const WORKSPACE: &str = "workspace";
 /// How long the store has after it failed for the first time. It is twice as long each time.
 const AGAIN: u64 = 1_000;
 
+/// The same for what a file is. After so many times only a person asks, or a new connection.
+const FILES_AGAIN: u64 = 5_000;
+const FILES_TRIES: u32 = 6;
+
 /// Whose answer it is.
 pub(crate) enum Asked {
     Search(u64),
@@ -506,6 +510,9 @@ impl Boards {
         if online {
             for upload in &mut self.uploads {
                 upload.go_on();
+            }
+            for sheet in self.cards.values_mut() {
+                sheet.ask_again(now.ticks);
             }
         } else {
             let current = self.current();
@@ -1134,6 +1141,27 @@ impl Boards {
         }
     }
 
+    /// Asks once more what the files of this card are.
+    pub fn look_again(&mut self, card: &Id, now: Now) -> Out {
+        if let Some(sheet) = self.cards.get_mut(card) {
+            sheet.ask_again(now.ticks);
+        }
+        self.finish(now)
+    }
+
+    fn files_due(&mut self, now: Now) {
+        let due = self.cards.values_mut().filter_map(|sheet| {
+            let at = sheet.files_at.filter(|_| sheet.holds > 0)?;
+            (at <= now.ticks).then(|| {
+                sheet.files_at = None;
+                sheet.id.clone()
+            })
+        });
+        for card in due.collect::<Vec<_>>() {
+            self.ask_files(&card);
+        }
+    }
+
     // Answers.
 
     /// The answer to a [`Want::Ask`].
@@ -1169,14 +1197,29 @@ impl Boards {
                 let found = parse::<Vec<Attachment>>(answer);
                 let sheet = self.cards.get_mut(&card);
                 let sheet = sheet.filter(|sheet| !sheet.fresh.is_gone());
-                if let (Some(sheet), Ok(found)) = (sheet, found) {
-                    let mut found: BTreeMap<Id, Attachment> =
-                        found.into_iter().map(|one| (one.id.clone(), one)).collect();
-                    for id in ids {
-                        let about = found.remove(&id).map(Into::into);
-                        sheet.files.insert(id, about);
+                if let Some(sheet) = sheet {
+                    match found {
+                        Ok(found) => {
+                            let found = found.into_iter().map(|one| (one.id.clone(), one));
+                            let mut found: BTreeMap<Id, Attachment> = found.collect();
+                            for id in ids {
+                                let about = found.remove(&id).map(Into::into);
+                                sheet.files.insert(id, about);
+                            }
+                            (sheet.unknown, sheet.files_tries) = (None, 0);
+                            sheet.touch(now.ticks);
+                            // One question has room for only so many.
+                            self.ask_files(&card);
+                        }
+                        Err(failure) => {
+                            let pause = FILES_AGAIN << sheet.files_tries;
+                            let pause = pause.max(failure.retry_after_ms.unwrap_or(0));
+                            sheet.files_tries += 1;
+                            let again = sheet.files_tries < FILES_TRIES;
+                            sheet.files_at = again.then_some(now.ticks + pause);
+                            sheet.unknown = Some(failure.message);
+                        }
                     }
-                    sheet.touch(now.ticks);
                     self.out.say(Say::Card(card));
                 }
             }
@@ -1437,6 +1480,9 @@ impl Boards {
     pub(crate) fn finish(&mut self, now: Now) -> Out {
         self.go_uploads(now);
         self.give_up_settings(now);
+        if self.online {
+            self.files_due(now);
+        }
         self.write_down(now, false);
         self.write_again(now, false);
         self.sweep(now);
@@ -1455,7 +1501,12 @@ impl Boards {
         let uploads = self.uploads.iter().filter(|_| self.online);
         let uploads = uploads.map(Sending::wake);
         let again = self.unkept.values().map(|own| own.again);
-        let next = boards.chain(cards).chain(uploads).chain(again);
+        let files = self
+            .cards
+            .values()
+            .filter(|own| self.online && own.holds > 0);
+        let files = files.map(|sheet| sheet.files_at);
+        let next = boards.chain(cards).chain(uploads).chain(again).chain(files);
         let next = next.flatten().min();
         let mut out = std::mem::take(&mut self.out);
         out.wake = next.map(|at| at.saturating_sub(now.ticks));
