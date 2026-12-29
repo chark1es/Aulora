@@ -1,10 +1,11 @@
 //! Notices of the system, and the pushes that bring them. `aulora-screens` decides which there
 //! are and what they say. This shows them, and finds out where a touch on one leads.
 
+#[cfg(unix)]
+use std::mem::MaybeUninit;
 use std::{
     collections::VecDeque,
     fs,
-    mem::MaybeUninit,
     path::{Path, PathBuf},
     sync::{
         Mutex, PoisonError,
@@ -221,6 +222,7 @@ pub fn allowed(env: &mut Env, context: &Context, files: &Files) -> Result<Allowe
 
 /// How many milliseconds the phone's clocks are ahead of UTC at a moment. Android's C library
 /// knows the same zones as its Java, follows someone who travels, and needs no `Env`.
+#[cfg(unix)]
 #[allow(
     clippy::useless_conversion,
     clippy::unnecessary_fallible_conversions,
@@ -238,6 +240,12 @@ pub fn offset(at: i64) -> i64 {
     // SAFETY: it has just been filled in, and began as zeros, which are valid for all of it.
     let there = unsafe { there.assume_init() };
     i64::from(there.tm_gmtoff) * 1000
+}
+
+/// The tests of this crate are compiled on Windows too, whose C library says it in another way.
+#[cfg(not(unix))]
+pub fn offset(_at: i64) -> i64 {
+    0
 }
 
 /// How many minutes the local time is ahead of UTC.
