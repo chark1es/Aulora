@@ -56,23 +56,28 @@ pub fn route(place: &Place) -> Option<Route> {
     })
 }
 
-/// What is in front of whoever has this address open.
-pub fn places(route: &Route) -> Vec<Place> {
-    let channel = |channel: &aulora_api::Id| Place::Channel {
-        channel: channel.clone(),
-        message: None,
+/// What is in front of whoever has this address open. `covered` says that the messages of the
+/// channel aren't on screen, because a thread or the list of people takes their place there.
+pub fn places(route: &Route, covered: bool) -> Vec<Place> {
+    let channel = |channel: &aulora_api::Id| {
+        (!covered).then(|| Place::Channel {
+            channel: channel.clone(),
+            message: None,
+        })
     };
     match route {
-        Route::Channel(id) | Route::Message { channel: id, .. } => vec![channel(id)],
-        // The thread is beside its channel.
-        Route::Thread { channel: id, root } => vec![
-            channel(id),
-            Place::Thread {
+        Route::Channel(id) | Route::Message { channel: id, .. } => {
+            channel(id).into_iter().collect()
+        }
+        // The thread is beside its channel, or in its place.
+        Route::Thread { channel: id, root } => {
+            let thread = Place::Thread {
                 channel: id.clone(),
                 thread: root.clone(),
                 message: None,
-            },
-        ],
+            };
+            channel(id).into_iter().chain([thread]).collect()
+        }
         Route::Call(call) => vec![Place::Call {
             call: call.clone(),
             channel: None,
@@ -179,10 +184,17 @@ mod tests {
 
     #[test]
     fn whoever_reads_a_thread_sees_its_channel_too() {
-        let seen = |path: &str| places(&Route::parse(path).unwrap());
+        let seen = |path: &str| places(&Route::parse(path).unwrap(), false);
         assert_eq!(seen("/chat/c1/thread/m1").len(), 2);
         assert_eq!(seen("/chat/c1/message/m1"), seen("/chat/c1"));
         assert!(seen("/settings").is_empty());
+        // On a narrow page the thread stands there alone.
+        let covered = |path: &str| places(&Route::parse(path).unwrap(), true);
+        assert!(matches!(
+            covered("/chat/c1/thread/m1")[..],
+            [Place::Thread { .. }]
+        ));
+        assert!(covered("/chat/c1").is_empty());
     }
 
     #[test]
