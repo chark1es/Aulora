@@ -9,13 +9,16 @@ use aulora_storage::{Result, Store};
 use crate::{
     Ctx, Part,
     cabinet::{Came, Job, stream},
-    letters::{KEPT, has_refused},
+    letters::{Wish, has_refused},
 };
 
 const PREFIX: &str = "connections.draft.";
+/// Comments are plain text. Everything else is a form.
+const COMMENT: &str = "connections.draft.comment.";
 /// The names of those that aren't empty, because the store finds a draft only by its name.
 const WRITTEN: &str = "connections.drafts";
 const UNKEPT: &str = "What you write here can’t be saved on this device. It’s gone when you quit.";
+const AGAIN: &str = "What you began here before is back.";
 
 /// Whether this device has a form or a comment that this person hasn't sent, or one that GitHub or
 /// Google has refused, also if nobody has looked at any since the start. Ask before all of it is deleted. Can wait for the disk.
@@ -25,16 +28,51 @@ const UNKEPT: &str = "What you write here can’t be saved on this device. It’
 /// The store can't be read. Then there can be some.
 pub fn has_unsaved(store: &Store, me: &Id) -> Result<bool> {
     let stream = stream(me);
-    let written = store.draft(&stream, WRITTEN)?;
-    Ok(!written.text.is_empty() || has_refused(&store.draft(&stream, KEPT)?.text))
+    let names = store.draft(&stream, WRITTEN)?.text;
+    if !names.is_empty() {
+        let Ok(names) = serde_json::from_str::<BTreeSet<String>>(&names) else {
+            return Ok(true);
+        };
+        for slot in names {
+            // The outbox can have taken it at the very end of the last run.
+            if !store.draft(&stream, &slot)?.text.is_empty() {
+                return Ok(true);
+            }
+        }
+    }
+    has_refused(store, &stream)
+}
+
+/// Words on their way into the outbox, which takes them out of the draft in the same step.
+struct Sending {
+    /// What the draft was.
+    text: String,
+    /// It waits until the device has all of the draft.
+    wish: Option<Wish>,
+    /// Its ID in the outbox.
+    op: Option<Id>,
 }
 
 #[derive(Default)]
 struct Draft {
     /// Nothing until the device has said what it has.
     text: Option<String>,
+    /// Somebody typed before that.
+    early: bool,
+    /// Of what the device has, once all of it is written. Nothing if nobody knows.
+    revision: Option<u64>,
     /// How many writes are on their way.
     writing: usize,
+    /// What is typed meanwhile is written afterwards.
+    sending: Option<Sending>,
+}
+
+/// A wish that can go to the outbox now, with the slot and revision that it takes with it.
+pub(crate) struct Ready {
+    pub wish: Wish,
+    /// Of the draft, for [`Drafts::left`].
+    pub slot: Option<String>,
+    pub draft: Option<(String, u64)>,
 }
 
 #[derive(Default)]
@@ -50,10 +88,27 @@ pub(crate) struct Drafts {
     said: bool,
 }
 
+/// Both of them, as nobody has seen them together.
+fn join(slot: &str, before: &str, now: &str) -> String {
+    if now.is_empty() || now == before {
+        before.to_owned()
+    } else if slot.starts_with(COMMENT) {
+        format!("{before}\n\n{now}")
+    } else {
+        // Two forms can't become one. What was typed in the first moment is less.
+        before.to_owned()
+    }
+}
+
 impl Drafts {
     /// Whether a slot in the store is one of these.
     pub fn is_own(slot: &str) -> bool {
-        slot.starts_with(PREFIX) || slot == WRITTEN
+        Self::is_words(slot) || slot == WRITTEN
+    }
+
+    /// Whether somebody wrote what is in it.
+    pub fn is_words(slot: &str) -> bool {
+        slot.starts_with(PREFIX)
     }
 
     pub fn begin(&self, ctx: &mut Ctx<'_>) {
@@ -69,17 +124,25 @@ impl Drafts {
         self.changes
     }
 
-    fn list(&self) -> Job {
+    /// The list has a draft for at least as long as it is there. Nobody writes over one that
+    /// wasn't read yet.
+    fn keep_list(&self, ctx: &mut Ctx<'_>) {
+        if !self.known {
+            return;
+        }
         let text = if self.written.is_empty() {
             String::new()
         } else {
             serde_json::to_string(&self.written).unwrap_or_default()
         };
-        Job::write(WRITTEN, text)
+        ctx.step.jobs.push(Job::write(WRITTEN, text));
     }
 
     pub fn open(&mut self, ctx: &mut Ctx<'_>, name: &str) {
-        let slot = format!("{PREFIX}{name}");
+        self.look(ctx, format!("{PREFIX}{name}"));
+    }
+
+    fn look(&mut self, ctx: &mut Ctx<'_>, slot: String) {
         if let Entry::Vacant(place) = self.all.entry(slot) {
             ctx.step.jobs.push(Job::read(place.key().clone()));
             place.insert(Draft::default());
@@ -92,7 +155,13 @@ impl Drafts {
 
     pub fn is_saved(&self, name: &str) -> bool {
         let draft = self.all.get(&format!("{PREFIX}{name}"));
-        draft.is_none_or(|draft| draft.writing == 0)
+        draft.is_none_or(|draft| draft.writing == 0 && draft.sending.is_none())
+    }
+
+    /// Whether what was in it is just going into the outbox.
+    pub fn is_sending(&self, name: &str) -> bool {
+        let draft = self.all.get(&format!("{PREFIX}{name}"));
+        draft.is_some_and(|draft| draft.sending.is_some())
     }
 
     /// Empty text forgets it.
@@ -103,49 +172,215 @@ impl Drafts {
             return;
         }
         self.changes += 1;
-        draft.writing += 1;
-        draft.text = Some(text.clone());
-        // The list has a draft for at least as long as it is there.
-        let gone = text.is_empty();
-        if !gone && self.written.insert(slot.clone()) {
-            ctx.step.jobs.push(self.list());
-        }
-        ctx.step.jobs.push(Job::write(slot.clone(), text));
-        if gone && self.written.remove(&slot) {
-            ctx.step.jobs.push(self.list());
+        draft.early |= draft.text.is_none();
+        draft.text = Some(text);
+        if draft.sending.is_none() {
+            self.write(ctx, &slot);
         }
         ctx.changed(Part::Drafts);
     }
 
-    pub fn came(&mut self, ctx: &mut Ctx<'_>, slot: &str, came: Came) {
+    /// Gives the device what the draft is now.
+    fn write(&mut self, ctx: &mut Ctx<'_>, slot: &str) {
+        let Some(draft) = self.all.get_mut(slot) else {
+            return;
+        };
+        let text = draft.text.clone().unwrap_or_default();
+        draft.writing += 1;
+        let gone = text.is_empty();
+        if !gone && self.written.insert(slot.to_owned()) {
+            self.keep_list(ctx);
+        }
+        ctx.step.jobs.push(Job::write(slot, text));
+        if gone && self.written.remove(slot) {
+            self.keep_list(ctx);
+        }
+    }
+
+    /// Takes the words out of a draft, for the outbox. Nothing if that has to wait until the device
+    /// has all of them: then [`Drafts::came`] hands it out.
+    pub fn send(&mut self, ctx: &mut Ctx<'_>, name: &str, wish: Wish) -> Option<Ready> {
+        let slot = format!("{PREFIX}{name}");
+        let draft = self.all.get_mut(&slot).filter(|draft| {
+            let has_words = draft.text.as_ref().is_some_and(|text| !text.is_empty());
+            has_words && draft.sending.is_none()
+        });
+        let Some(draft) = draft else {
+            return Some(Ready {
+                wish,
+                slot: None,
+                draft: None,
+            });
+        };
+        self.changes += 1;
+        ctx.changed(Part::Drafts);
+        let waits = draft.writing > 0;
+        let (now, later) = if waits {
+            (None, Some(wish))
+        } else {
+            (Some(wish), None)
+        };
+        draft.sending = Some(Sending {
+            text: draft.text.replace(String::new()).unwrap_or_default(),
+            wish: later,
+            op: None,
+        });
+        let revision = draft.revision;
+        now.map(|wish| Ready {
+            wish,
+            draft: revision.map(|revision| (slot.clone(), revision)),
+            slot: Some(slot),
+        })
+    }
+
+    /// It is on its way under this ID. Without one the words come back.
+    pub fn left(&mut self, ctx: &mut Ctx<'_>, slot: &str, op: Option<Id>) {
+        if op.is_none() {
+            self.end(ctx, slot, false);
+        } else if let Some(sending) = self.sending(slot) {
+            sending.op = op;
+        }
+    }
+
+    fn sending(&mut self, slot: &str) -> Option<&mut Sending> {
+        self.all.get_mut(slot)?.sending.as_mut()
+    }
+
+    /// Whether the outbox has it. Says whether the draft has the words again, or nothing if they
+    /// were never in one.
+    pub fn ended(&mut self, ctx: &mut Ctx<'_>, op: &Id, is_saved: bool) -> Option<bool> {
+        let own = self.all.iter().find(|(_, draft)| {
+            let sending = draft.sending.as_ref();
+            sending.is_some_and(|sending| sending.op.as_ref() == Some(op))
+        });
+        let slot = own?.0.clone();
+        Some(self.end(ctx, &slot, is_saved))
+    }
+
+    fn end(&mut self, ctx: &mut Ctx<'_>, slot: &str, is_saved: bool) -> bool {
+        let Some(draft) = self.all.get_mut(slot) else {
+            return false;
+        };
+        let Some(sending) = draft.sending.take() else {
+            return false;
+        };
+        let is_untouched = draft.text.as_deref() == Some("");
+        self.changes += 1;
+        ctx.changed(Part::Drafts);
+        if !is_saved && is_untouched {
+            // The device still has it.
+            draft.text = Some(sending.text);
+            return true;
+        }
+        self.write(ctx, slot);
+        false
+    }
+
+    /// Hands out a wish that waited for this.
+    pub fn came(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        slot: &str,
+        came: Came,
+        revision: u64,
+    ) -> Option<Ready> {
         if slot == WRITTEN {
             if let Came::Found(text) = came {
                 self.recall(ctx, &text);
             }
-            return;
+            return None;
         }
-        let Some(draft) = self.all.get_mut(slot) else {
-            return;
-        };
+        let draft = self.all.get_mut(slot)?;
+        ctx.changed(Part::Drafts);
         match came {
-            // Whoever typed before that has the newer text.
-            Came::Found(text) if draft.text.is_none() => draft.text = Some(text),
-            Came::Found(_) => {}
-            Came::Kept => draft.writing = draft.writing.saturating_sub(1),
+            Came::Found(text) if draft.text.is_none() => {
+                draft.revision = Some(revision);
+                let is_empty = text.is_empty();
+                draft.text = Some(text);
+                // The list can be older, or the outbox can have taken it.
+                let differs = match is_empty {
+                    true => self.written.remove(slot),
+                    false => self.written.insert(slot.to_owned()),
+                };
+                if differs {
+                    self.keep_list(ctx);
+                }
+                return None;
+            }
+            Came::Found(text) => {
+                if std::mem::take(&mut draft.early) && !text.is_empty() {
+                    self.both(ctx, slot, &text);
+                }
+                return None;
+            }
+            // It is read again.
+            Came::Unread => return None,
+            Came::Kept => {
+                draft.writing = draft.writing.saturating_sub(1);
+                draft.revision = Some(revision);
+                draft.early = false;
+            }
+            Came::Other(text) => {
+                draft.writing = draft.writing.saturating_sub(1);
+                // What is there isn't what is sent.
+                draft.revision = None;
+                draft.early = false;
+                self.both(ctx, slot, &text);
+            }
             Came::Lost => {
                 draft.writing = draft.writing.saturating_sub(1);
+                draft.revision = None;
                 if !self.said {
                     self.said = true;
                     ctx.tell(UNKEPT);
                 }
             }
         }
-        ctx.changed(Part::Drafts);
+        let draft = self.all.get_mut(slot)?;
+        if draft.writing > 0 {
+            return None;
+        }
+        let wish = draft.sending.as_mut()?.wish.take()?;
+        Some(Ready {
+            wish,
+            slot: Some(slot.to_owned()),
+            draft: draft.revision.map(|revision| (slot.to_owned(), revision)),
+        })
+    }
+
+    /// The device has had other words there all along.
+    fn both(&mut self, ctx: &mut Ctx<'_>, slot: &str, before: &str) {
+        let Some(draft) = self.all.get_mut(slot) else {
+            return;
+        };
+        let now = draft.text.clone().unwrap_or_default();
+        // Somebody wanted it gone, without having to read it.
+        if now.is_empty() && draft.sending.is_none() {
+            return;
+        }
+        let both = join(slot, before, &now);
+        if both == now {
+            return;
+        }
+        self.changes += 1;
+        draft.text = Some(both);
+        if draft.sending.is_none() {
+            self.write(ctx, slot);
+        }
+        if !slot.starts_with(COMMENT) {
+            ctx.tell(AGAIN);
+        }
     }
 
     /// Everything that was written goes, also what nobody has opened.
     pub fn forget(&mut self, ctx: &mut Ctx<'_>) {
         for slot in self.written.clone() {
+            if let Some(draft) = self.all.get_mut(&slot)
+                && draft.sending.take().is_some()
+            {
+                // Its text is empty already, and the device can still have the words.
+                draft.text = None;
+            }
             if let Some(name) = slot.strip_prefix(PREFIX) {
                 self.typed(ctx, name, String::new());
             }
@@ -161,11 +396,16 @@ impl Drafts {
         };
         let missing: Vec<_> = before.into_iter().filter(|slot| !empty(slot)).collect();
         let mine = !self.written.is_empty();
-        self.written.extend(missing);
+        self.written.extend(missing.iter().cloned());
         self.known = true;
         self.changes += 1;
         if mine {
-            ctx.step.jobs.push(self.list());
+            self.keep_list(ctx);
+        }
+        for slot in missing {
+            if Self::is_words(&slot) {
+                self.look(ctx, slot);
+            }
         }
         ctx.changed(Part::Drafts);
     }

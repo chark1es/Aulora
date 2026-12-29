@@ -1,5 +1,7 @@
 //! Everything of one account together.
 
+use std::collections::BTreeSet;
+
 use aulora_account::{Accounts, Now, Standing, Told};
 use aulora_api::{
     Command, Failure, Id,
@@ -14,20 +16,21 @@ use aulora_api::{
 };
 use aulora_api_client::{Link, News};
 use aulora_client_chat::outbox::Posted;
-use aulora_client_connections::{github::check, meeting::STREAM};
+use aulora_client_connections::{calendar::Key, github::check, meeting::STREAM};
 use serde_json::Value;
 
 use crate::{
     Agenda, Back, Ctx, GitHub, Goal, Guests, Letter, Linked, Links, Making, Meetings, Part, Say,
     Shown, Step, Subject, Transcripts, Wish,
-    cabinet::Came,
-    drafts::Drafts,
+    cabinet::{Came, Job},
+    drafts::{Drafts, Ready},
     github::Look,
-    letters::{End, KEPT, Letters},
+    letters::{End, Letters},
 };
 
 const WORKSPACE: &str = "workspace";
 const NO_ID: &str = "This device can’t do that right now. Try again.";
+const NO_GITHUB: &str = "Connect your GitHub account first. What you wrote stays here.";
 const NO_CALENDAR: &str =
     "There is no calendar to put it in. Connect Google Calendar and allow changes first.";
 
@@ -42,8 +45,8 @@ struct Act {
     part: Part,
     /// What to read again when it is done.
     then: Then,
-    /// The draft that it came from, which goes once the server has it.
-    draft: Option<String>,
+    /// The draft that it came from and what was in it. It goes once the server has that.
+    draft: Option<(String, String)>,
 }
 
 #[derive(PartialEq)]
@@ -84,6 +87,11 @@ pub struct Services {
     pub(crate) transcripts: Transcripts,
     letters: Letters,
     drafts: Drafts,
+    /// What the device couldn't say, until it can.
+    unread: BTreeSet<String>,
+    /// When to ask it again, and how often somebody has.
+    reread: Option<i64>,
+    tries: u32,
     acts: Vec<Act>,
     /// How changes of meetings ended, until their form has looked.
     ended: Vec<(Id, Result<Value, Failure>)>,
@@ -114,6 +122,9 @@ impl Services {
             transcripts: Transcripts::default(),
             letters: Letters::default(),
             drafts: Drafts::default(),
+            unread: BTreeSet::new(),
+            reread: None,
+            tries: 0,
             acts: vec![],
             ended: vec![],
         };
@@ -200,6 +211,8 @@ impl Services {
             self.meetings.wake(server),
             self.guests.wake(server),
             self.transcripts.wake(server),
+            self.letters.wake().filter(|_| self.online),
+            self.reread,
         ];
         let next = wakes.into_iter().flatten().min();
         // A bit later than the moment itself, so that it is over then.
@@ -221,6 +234,9 @@ impl Services {
         self.linked.online(ctx);
         self.agenda.refresh(ctx);
         self.letters.online(ctx);
+        // The server allows the store again now.
+        self.tries = 0;
+        self.read_again(ctx);
         self.guests.again(ctx);
         self.transcripts.online(ctx);
         ctx.changed(Part::Links);
@@ -397,7 +413,10 @@ impl Services {
         match (result, act.then) {
             (_, Then::Form) => {
                 // Also if the form is closed by now. Otherwise somebody would send it twice.
-                if let Some(draft) = act.draft.as_ref().filter(|_| result.is_ok()) {
+                // What was typed since then isn't there yet, so it stays.
+                if let Some((draft, sent)) = act.draft.as_ref().filter(|_| result.is_ok())
+                    && self.drafts.get(draft) == Some(sent.as_str())
+                {
                     self.drafts.typed(ctx, draft, String::new());
                 }
                 let result = result.cloned().map_err(Clone::clone);
@@ -448,18 +467,35 @@ impl Services {
     /// What came of jobs, in their order.
     pub fn back(&mut self, accounts: &mut Accounts, backs: Vec<Back>, now: Now) -> Step {
         self.act(accounts, now, |this, ctx| {
-            for Back { slot, came } in backs {
-                if matches!(came, Came::Found(_)) {
+            for Back {
+                slot,
+                came,
+                revision,
+            } in backs
+            {
+                if matches!(came, Came::Found(_) | Came::Unread) {
                     this.reads = this.reads.saturating_sub(1);
                 }
+                let is_own = Drafts::is_own(&slot) || Letters::is_own(&slot);
+                if came == Came::Unread && is_own {
+                    this.unread.insert(slot.clone());
+                    this.later(ctx);
+                }
                 if Drafts::is_own(&slot) {
-                    this.drafts.came(ctx, &slot, came);
+                    if let Some(ready) = this.drafts.came(ctx, &slot, came, revision) {
+                        this.post(ctx, ready);
+                    }
                     continue;
                 }
-                if slot == KEPT {
-                    this.letters.came(ctx, &came);
+                if Letters::is_own(&slot) {
+                    this.letters.came(ctx, &slot, &came);
                     continue;
                 }
+                // All the others only have what the server says again.
+                let came = match came {
+                    Came::Unread => Came::Found(String::new()),
+                    came => came,
+                };
                 if this.links.came(ctx, &slot, &came) {
                     this.spread(ctx);
                 }
@@ -478,6 +514,12 @@ impl Services {
             this.agenda.tick(ctx);
             this.meetings.tick(ctx);
             this.transcripts.tick(ctx);
+            if this.online {
+                this.letters.tick(ctx);
+            }
+            if this.reread.is_some_and(|at| at <= ctx.server) {
+                this.read_again(ctx);
+            }
             ctx.changed(Part::Guests);
         })
     }
@@ -493,7 +535,9 @@ impl Services {
         now: Now,
     ) -> Step {
         self.act(accounts, now, |this, ctx| {
-            this.letters.written(ctx, op, result)
+            let is_back = this.drafts.ended(ctx, op, result.is_ok());
+            this.letters
+                .written(ctx, op, result, is_back.unwrap_or_default());
         })
     }
 
@@ -502,9 +546,15 @@ impl Services {
         self.act(accounts, now, |this, ctx| this.letters.outbox(ctx, posted))
     }
 
-    /// Sends a refused comment or change once more.
+    /// Sends a refused comment or change once more. A comment goes out with the GitHub account that
+    /// is connected now.
     pub fn try_again(&mut self, accounts: &mut Accounts, op: &Id, now: Now) -> Step {
-        self.act(accounts, now, |this, ctx| this.letters.try_again(ctx, op))
+        self.act(accounts, now, |this, ctx| {
+            let account = this.links.active(Service::Github);
+            let account = account.and_then(|one| one.account.as_ref());
+            let account = account.map(|account| account.id.as_str());
+            this.letters.try_again(ctx, op, account);
+        })
     }
 
     /// Forgets a refused one.
@@ -783,7 +833,12 @@ impl Services {
                 Some(Err(words)) => return ctx.tell(words),
                 Some(Ok(body)) => body.to_owned(),
             };
+            let account = this.links.active(Service::Github);
+            let Some(account) = account.and_then(|one| one.account.as_ref()) else {
+                return ctx.tell(NO_GITHUB);
+            };
             let wish = Wish::Comment {
+                account: account.id.clone(),
                 repository: subject.repository.clone(),
                 number: subject.number,
                 body,
@@ -792,12 +847,45 @@ impl Services {
         })
     }
 
-    /// The order goes first, so that a crash can't lose the words.
+    /// The outbox takes the words out of the draft in one step, so that no crash and no full
+    /// outbox can lose them.
     fn send(&mut self, ctx: &mut Ctx<'_>, wish: Wish, draft: &str) {
-        match self.letters.post(ctx, wish) {
-            Some(_) if draft.is_empty() => {}
-            Some(_) => self.drafts.typed(ctx, draft, String::new()),
-            None => ctx.tell(NO_ID),
+        let ready = match draft {
+            "" => Some(Ready {
+                wish,
+                slot: None,
+                draft: None,
+            }),
+            draft => self.drafts.send(ctx, draft, wish),
+        };
+        if let Some(ready) = ready {
+            self.post(ctx, ready);
+        }
+    }
+
+    fn post(&mut self, ctx: &mut Ctx<'_>, ready: Ready) {
+        let op = self.letters.post(ctx, ready.wish, ready.draft);
+        if op.is_none() {
+            ctx.tell(NO_ID);
+        }
+        if let Some(slot) = ready.slot {
+            self.drafts.left(ctx, &slot, op);
+        }
+    }
+
+    /// Asks the device once more what it couldn't say.
+    fn read_again(&mut self, ctx: &mut Ctx<'_>) {
+        self.reread = None;
+        for slot in std::mem::take(&mut self.unread) {
+            ctx.step.jobs.push(Job::read(slot));
+        }
+    }
+
+    /// The store can be a moment behind the connection. Without one there is nothing to wait for.
+    fn later(&mut self, ctx: &Ctx<'_>) {
+        if self.online && self.reread.is_none() {
+            self.reread = Some(ctx.server + (500 << self.tries.min(9)));
+            self.tries += 1;
         }
     }
 
@@ -995,11 +1083,16 @@ impl Services {
         let step = self.act(accounts, now, |this, ctx| {
             // Without an ID, the form itself says that nothing was sent.
             sent = ctx.change(command);
-            this.acts.extend(sent.clone().map(|op| Act {
-                op,
-                part,
-                then: Then::Form,
-                draft: (!draft.is_empty()).then(|| draft.to_owned()),
+            this.acts.extend(sent.clone().map(|op| {
+                Act {
+                    op,
+                    part,
+                    then: Then::Form,
+                    draft: this
+                        .drafts
+                        .get(draft)
+                        .map(|text| (draft.to_owned(), text.to_owned())),
+                }
             }));
             ctx.changed(part);
         });
@@ -1062,6 +1155,13 @@ impl Services {
         (self.has_drafts() == Some(true)).then_some(changes)
     }
 
+    /// Whether what was written there is on its way, such as from another window. Then nobody may
+    /// send it a second time.
+    pub fn is_sending(&self, name: &str) -> bool {
+        let mut acts = self.acts.iter().filter_map(|act| act.draft.as_ref());
+        self.drafts.is_sending(name) || acts.any(|(draft, _)| draft == name)
+    }
+
     /// Whether everything of it is written down.
     pub fn is_draft_saved(&self, name: &str) -> bool {
         self.drafts.is_saved(name)
@@ -1077,6 +1177,11 @@ impl Services {
 
 fn look(again: bool) -> Look {
     if again { Look::Again } else { Look::Old }
+}
+
+/// The name of the draft for the answer to an invitation.
+pub fn reply_draft(key: &Key) -> String {
+    format!("reply.{}", key.mark())
 }
 
 /// The name of the draft for a comment there.

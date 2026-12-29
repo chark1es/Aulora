@@ -45,6 +45,17 @@ impl Handle for SendComment {
             )));
         }
         let connection = own(ctx).await?;
+        let account: Option<String> =
+            sqlx::query_scalar("SELECT account_id FROM connections WHERE id = $1")
+                .bind(connection.as_str())
+                .fetch_one(ctx.db())
+                .await?;
+        if account.as_ref() != Some(&self.account) {
+            return Err(Error::invalid(
+                "This was written with another GitHub account than the one that is connected now. \
+                 Send it again to use this one.",
+            ));
+        }
         limit::take(ctx.db(), now, &format!("github-comment:{user}"), 10, 20).await?;
         let id = ctx.new_id();
         let letter = Letter {
