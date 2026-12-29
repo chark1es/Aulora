@@ -74,14 +74,16 @@ fn code_letter(email: &str, proof: &[u8], number: i32, code: &str, expires_at: i
     })
 }
 
-/// Whether this code still opens anything. It doesn't once there is a newer one, or once somebody
-/// has used it.
+/// Whether this code still opens anything. It doesn't once there is a newer one, once somebody
+/// has used it, or after too many wrong ones.
 pub(crate) async fn code_counts(db: &mut PgConnection, proof: &str, number: i32) -> Result<bool> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM email_proofs WHERE id = decode($1, 'hex') AND sent = $2)",
+        "SELECT EXISTS (SELECT 1 FROM email_proofs
+            WHERE id = decode($1, 'hex') AND sent = $2 AND attempts < $3)",
     )
     .bind(proof)
     .bind(number)
+    .bind(MAX_ATTEMPTS)
     .fetch_one(db)
     .await?)
 }
@@ -235,7 +237,8 @@ pub(super) async fn verify(
     })
 }
 
-/// Mails a new code. The old one stops working, and wrong tries still count.
+/// Mails a new code. The old one stops working, and wrong tries still count. After too many of
+/// them no code would work, so there is no new one.
 pub(super) async fn resend(
     _: Client,
     Shared(state): Shared<State>,
@@ -246,13 +249,14 @@ pub(super) async fn resend(
     let row: Option<(String, bool, i64, i32)> = sqlx::query_as(
         "UPDATE email_proofs SET sent = sent + 1,
             code_hash = CASE WHEN code_hash IS NULL THEN NULL ELSE $3 END
-         WHERE id = $1 AND expires_at > $2 AND sent < $4
+         WHERE id = $1 AND expires_at > $2 AND sent < $4 AND attempts < $5
          RETURNING email, code_hash IS NOT NULL, expires_at, sent",
     )
     .bind(&id)
     .bind(now)
     .bind(digest_code(&state, &wire.proof, &code)?)
     .bind(MAX_SENT)
+    .bind(MAX_ATTEMPTS)
     .fetch_optional(ctx.db())
     .await?;
     let (email, real, expires_at, number) =
