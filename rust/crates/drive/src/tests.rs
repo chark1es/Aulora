@@ -665,10 +665,14 @@ fn a_file_that_the_device_has_found_first_is_not_read_twice() {
     app.passes(5_000);
     let mut app = app.restart();
     app.welcome(2);
+    // It looks by itself whether what it keeps is still there.
+    app.answer("Open", Ok(opened(file("a", 1))));
     app.slow = true;
     app.call(|drive, now| drive.open_file(&id("a"), now));
     app.answer("Open", Ok(opened(file("a", 1))));
+    // The disk hasn't said anything yet, so the content is asked for.
     assert_eq!(app.has("View"), 1);
+    assert!(app.sheet("a").content().is_none());
     app.slow = false;
     app.catch_up();
     assert_eq!(app.text("a"), "Hello");
