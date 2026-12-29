@@ -211,6 +211,8 @@ pub(crate) struct One {
     /// When to try to read the book again, and how often that failed.
     reopen: Option<u64>,
     tries: u8,
+    /// When this began to listen, by the server's clock.
+    begins: Option<i64>,
     /// Events of the person's own stream from before the book was here.
     early: Vec<(i64, String, Option<Value>)>,
     /// The same for what another process of the app left.
@@ -334,6 +336,7 @@ impl One {
             noted: None,
             reopen: None,
             tries: 0,
+            begins: None,
             early: vec![],
             left: None,
             takes_in: false,
@@ -605,7 +608,7 @@ impl One {
                 } else if stream == "calls" {
                     self.calls.clear();
                     self.rung.clear();
-                    self.hide(cx, |one| one.id.starts_with("ring:"));
+                    self.end_rings(cx, |_| true);
                 } else if stream == "meetings" {
                     self.meetings.clear();
                     self.knocks.clear();
@@ -784,14 +787,16 @@ impl One {
         self.known != known(account)
     }
 
-    /// A new device begins now, by the server's clock: this device's can be wrong.
+    /// A new device begins now, by the server's clock: this device's can be wrong. Its store can
+    /// take a while to open, and what happens until then is news all the same.
     fn start_at(&mut self, cx: &Cx<'_>) {
         let account = cx.accounts.account(self.number);
         let server = account.and_then(|account| account.server_time(cx.now.ticks));
-        if let (Some(book), Some(server)) = (&mut self.book, server)
+        self.begins = self.begins.or(server);
+        if let (Some(book), Some(begins)) = (&mut self.book, self.begins)
             && book.since == 0
         {
-            book.since = server;
+            book.since = begins;
             self.dirty = true;
         }
     }

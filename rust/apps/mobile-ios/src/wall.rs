@@ -27,6 +27,8 @@ use aulora_ui_uikit::theme::{color, fixed, string, text};
 use aulora_ui_uikit::turn;
 use block2::{RcBlock, StackBlock};
 use objc2::rc::{Retained, Weak};
+#[cfg(debug_assertions)]
+use objc2::runtime::AnyObject;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{
     AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
@@ -34,21 +36,22 @@ use objc2::{
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSIndexPath, NSInteger, NSItemProvider, NSMutableAttributedString,
-    NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
+    NSPoint, NSRange, NSRect, NSSize, ns_string,
 };
 use objc2_ui_kit::{
     NSForegroundColorAttributeName, NSIndexPathUIKitAdditions, NSLayoutConstraint,
     NSObjectUIAccessibility, UIAccessibilityTraitButton, UIAccessibilityTraitNone,
     UIAccessibilityTraitSelected, UIButton, UIButtonConfiguration, UIContextMenuConfiguration,
-    UIDragDropSession, UIDragItem, UIDragSession, UIDropOperation, UIDropSession,
-    UIFontTextStyleBody, UIFontTextStyleSubheadline, UIImage, UILayoutConstraintAxis,
-    UIListContentConfiguration, UIMenu, UIMenuElement, UIScrollView, UIScrollViewDelegate,
-    UISpringLoadedInteractionSupporting, UIStackView, UISwipeGestureRecognizer,
-    UISwipeGestureRecognizerDirection, UITableView, UITableViewCell, UITableViewDataSource,
-    UITableViewDelegate, UITableViewDragDelegate, UITableViewDropCoordinator,
-    UITableViewDropDelegate, UITableViewDropIntent, UITableViewDropItem, UITableViewDropProposal,
-    UITableViewRowAnimation, UITableViewScrollPosition, UITableViewStyle,
-    UIUserInterfaceLayoutDirection, UIView, UIViewController,
+    UIDragDropSession, UIDragItem, UIDragSession, UIDropOperation, UIDropSession, UIEvent,
+    UIEventType, UIFontTextStyleBody, UIFontTextStyleSubheadline, UIGestureRecognizer,
+    UIGestureRecognizerDelegate, UIImage, UILayoutConstraintAxis, UIListContentConfiguration,
+    UIMenu, UIMenuElement, UIScrollView, UIScrollViewDelegate, UISpringLoadedInteractionSupporting,
+    UIStackView, UISwipeGestureRecognizer, UISwipeGestureRecognizerDirection, UITableView,
+    UITableViewCell, UITableViewDataSource, UITableViewDelegate, UITableViewDragDelegate,
+    UITableViewDropCoordinator, UITableViewDropDelegate, UITableViewDropIntent,
+    UITableViewDropItem, UITableViewDropProposal, UITableViewRowAnimation,
+    UITableViewScrollPosition, UITableViewStyle, UIUserInterfaceLayoutDirection, UIView,
+    UIViewController,
 };
 
 use crate::app;
@@ -100,7 +103,9 @@ fn look_again(pause: u64) {
 /// Tells iOS's own log how far a drag is, for a check that finds a card elsewhere: nobody else sees
 /// what UIKit has asked. Only in a build for checks, and nothing about the card.
 #[cfg(debug_assertions)]
-fn trace(step: &'static str) {
+fn trace(step: &str) {
+    use objc2_foundation::NSString;
+
     unsafe extern "C-unwind" {
         fn NSLog(format: &NSString, ...);
     }
@@ -110,7 +115,23 @@ fn trace(step: &'static str) {
 }
 
 #[cfg(not(debug_assertions))]
-fn trace(_: &'static str) {}
+fn trace(_: &str) {}
+
+/// Who listens to a finger on the table and how far each is, by the numbers of UIKit's states. The
+/// names are those of classes.
+#[cfg(debug_assertions)]
+fn trace_listeners(table: &UITableView) {
+    let all = table.gestureRecognizers().map(|all| all.to_vec());
+    let each = all.unwrap_or_default().into_iter().map(|one| {
+        let state = touches::state(&one).0;
+        let object: &AnyObject = &one;
+        format!("{}={state}", object.class().name().to_string_lossy())
+    });
+    trace(&each.collect::<Vec<_>>().join(" "));
+}
+
+#[cfg(not(debug_assertions))]
+fn trace_listeners(_: &UITableView) {}
 
 pub struct WallIvars {
     account: u64,
@@ -156,6 +177,7 @@ define_class!(
 
         #[unsafe(method(swiped:))]
         fn swiped(&self, swipe: &UISwipeGestureRecognizer) {
+            trace("a swipe");
             let left = swipe.direction() == UISwipeGestureRecognizerDirection::Left;
             let view = self.view().expect("someone swiped on it");
             let mirrored = view.effectiveUserInterfaceLayoutDirection()
@@ -219,6 +241,14 @@ define_class!(
         }
     }
 
+    unsafe impl UIGestureRecognizerDelegate for Wall {
+        /// A card that somebody carries is no swipe.
+        #[unsafe(method(gestureRecognizer:shouldReceiveEvent:))]
+        fn hears(&self, _: &UIGestureRecognizer, event: &UIEvent) -> bool {
+            event.r#type() == UIEventType::Touches
+        }
+    }
+
     unsafe impl UITableViewDragDelegate for Wall {
         #[unsafe(method_id(tableView:itemsForBeginningDragSession:atIndexPath:))]
         fn lifted(
@@ -238,8 +268,9 @@ define_class!(
 
         /// Whatever came of it. The rows can be what they are again.
         #[unsafe(method(tableView:dragSessionDidEnd:))]
-        fn ended(&self, _: &UITableView, _: &ProtocolObject<dyn UIDragSession>) {
+        fn ended(&self, table: &UITableView, _: &ProtocolObject<dyn UIDragSession>) {
             trace("ended");
+            trace_listeners(table);
             self.is_near(None);
             self.has_gone();
             // UIKit can count the drag as active until this returns.
@@ -251,9 +282,15 @@ define_class!(
         /// UIKit asks this at the very start, and doesn't have to ask again before the drag ends.
         /// So it is always yes, and [`Self::goes_over`] decides with every movement.
         #[unsafe(method(tableView:canHandleDropSession:))]
-        fn takes(&self, _: &UITableView, _: &ProtocolObject<dyn UIDropSession>) -> bool {
+        fn takes(&self, table: &UITableView, _: &ProtocolObject<dyn UIDropSession>) -> bool {
             trace("asked");
+            trace_listeners(table);
             true
+        }
+
+        #[unsafe(method(tableView:dropSessionDidEnter:))]
+        fn enters(&self, _: &UITableView, _: &ProtocolObject<dyn UIDropSession>) {
+            trace("entered");
         }
 
         /// The finger is there now, and the table opens a gap. Nothing but a card of this table can
@@ -287,6 +324,7 @@ define_class!(
 
         #[unsafe(method(tableView:dropSessionDidExit:))]
         fn leaves(&self, _: &UITableView, _: &ProtocolObject<dyn UIDropSession>) {
+            trace("left");
             self.is_near(None);
         }
 
@@ -639,6 +677,7 @@ impl Wall {
                 )
             };
             swipe.setDirection(direction);
+            swipe.setDelegate(Some(ProtocolObject::from_ref(self)));
             table.addGestureRecognizer(&swipe);
         }
         let look = UIButtonConfiguration::plainButtonConfiguration(mtm);

@@ -134,7 +134,8 @@ pub fn with_env<T>(
     result.unwrap_or_else(|_| Err(Vec::new()))
 }
 
-fn thrown(env: &mut Env) -> Result<Vec<String>> {
+/// The names of the error that Java has thrown and of its causes, and takes it away.
+pub fn thrown(env: &mut Env) -> Result<Vec<String>> {
     let mut names = Vec::new();
     let mut next = env.exception_occurred();
     env.exception_clear();

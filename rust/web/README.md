@@ -361,7 +361,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Part | Limit, Brotli |
 | --- | --- |
 | First screen of the signed-in client, Wasm | 550 kB (now 546 kB) |
-| Guest page, Wasm | 69.5 kB (now 68 kB) |
+| Guest page, Wasm | 69.9 kB (now 69.4 kB) |
 | Guest page, later: the call | 93.6 kB (now 92 kB) |
 | Guest page, when chosen: what covers a room | 8.4 kB (now 8.2 kB) |
 | Fonts | 120 kB (now 118 kB) |
@@ -440,13 +440,18 @@ first screen. For a few entries, take a list.
 
 One card is the largest of them, because it opens beside its board. It grew by 17 kB when boards began to draw in
 steps and `--request-cost` went from 4 to 2 kB: the first screen stays small that way, and a card loads 29 files
-instead of 20. Its limit is 0.5 % above what is expected.
+instead of 20.
+
+The cutter can also move code out of the first screen into a file that many parts share. The first screen is smaller
+then, and each page that needs the file is larger. On 29 December 2026 that was 2 kB less there and 5 to 7 kB more for
+most pages, while all code together had grown by 7 kB, of which 1.7 kB were in the parts themselves. So the limits of
+signing in, one card, a call, a table, one bot and the dialogs of a channel are 0.5 % above what was measured then.
 
 | Opened first | Limit, Brotli |
 | --- | --- |
-| Signing in | 661.5 kB (now 652 kB) |
-| One card, by its link, with its board | 768.7 kB (now 765 kB) |
-| A call, by its link, with its stage and engine | 797.2 kB (now 785 kB) |
+| Signing in | 665 kB (now 662 kB) |
+| One card, by its link, with its board | 776.2 kB (now 772 kB) |
+| A call, by its link, with its stage and engine | 801.8 kB (now 798 kB) |
 | Something over the page of meetings, with that page | 750 kB (now at most 710 kB) |
 | Connected accounts, a group on the page of the settings | 763.9 kB (now 753 kB) |
 | An event in the calendar, over the days | 750 kB (now 729 kB) |
@@ -454,8 +459,10 @@ instead of 20. Its limit is 0.5 % above what is expected.
 | Administration | 713 kB (now 702 kB) |
 | Settings | 716.6 kB (now 706 kB) |
 | Calls, before one is open | 721.5 kB (now 711 kB) |
-| A table, by its link | 710.3 kB (now 700 kB) |
-| Any other page | 700 kB (now at most 691 kB, for the rules of notices) |
+| A table, by its link | 717 kB (now 713 kB) |
+| One bot, by its link | 705.5 kB (now 702 kB) |
+| A dialog of a channel or message | 703.5 kB (now 700 kB) |
+| Any other page | 700 kB (now at most 694 kB, for GitHub) |
 
 [`budget.mjs`](tests/budget.mjs) fails the job `size` above these. The build of the server's image is some bytes
 larger, and only names a part that is over. Near the limit, move something that the

@@ -130,11 +130,17 @@ impl App {
 
     /// The same, but nothing comes from the disk or the server before this file is gone.
     pub fn open_held(id: &str, file: &str) -> Self {
-        let names = [ns_string!("AULORA_HOLD")];
-        Self::open_with(
-            id,
-            &NSDictionary::from_slices(&names, &[&*NSString::from_str(file)]),
-        )
+        Self::open_naming(id, ns_string!("AULORA_HOLD"), file)
+    }
+
+    /// The same, and the app writes into this file how its player is.
+    pub fn open_telling(id: &str, file: &str) -> Self {
+        Self::open_naming(id, ns_string!("AULORA_PLAYS"), file)
+    }
+
+    fn open_naming(id: &str, name: &NSString, file: &str) -> Self {
+        let file = NSString::from_str(file);
+        Self::open_with(id, &NSDictionary::from_slices(&[name], &[&*file]))
     }
 
     /// The probe with the screen of a call, and with letters of this size if it isn't the usual one.
@@ -375,6 +381,17 @@ impl App {
         }
     }
 
+    /// A finger where this is now, without another look before it: for what hides by itself after a
+    /// moment. [`Element::tap`] looks several times.
+    pub fn touch_at_once(&self, what: &Element) {
+        // SAFETY: a property that every element has, and so has the app.
+        let all: NSRect = unsafe { msg_send![&*self.0, frame] };
+        let own = what.frame();
+        let across = (own.origin.x + own.size.width / 2. - all.origin.x) / all.size.width;
+        let down = (own.origin.y + own.size.height / 2. - all.origin.y) / all.size.height;
+        self.touch(across, down);
+    }
+
     pub fn element(&self, kind: Kind, name: &str) -> Element {
         let all = self.all(kind);
         // SAFETY: a query can be asked for one by its name.
@@ -427,10 +444,20 @@ impl App {
         let () = unsafe { msg_send![&*self.0, swipeUp] };
     }
 
+    /// Whether this reaches down to the line at the end of the screen, or below that. There a finger
+    /// belongs to iOS.
+    fn is_low(&self, what: &Element) -> bool {
+        const LINE: f64 = 34.;
+        // SAFETY: a property that every element has, and so has the app.
+        let all: NSRect = unsafe { msg_send![&*self.0, frame] };
+        let own = what.frame();
+        own.origin.y + own.size.height > all.origin.y + all.size.height - LINE
+    }
+
     /// Opens a row that can be below the screen, where a list has no cells yet.
     pub fn open_row(&self, name: &str) {
         let row = self.begins(Kind::Row, name);
-        let is_near = row.comes(3.);
+        let is_near = row.comes(3.) && !self.is_low(&row);
         if !is_near {
             self.swipe_up();
         }
@@ -656,6 +683,19 @@ impl Element {
     pub fn comes(&self, seconds: f64) -> bool {
         // SAFETY: takes seconds.
         unsafe { msg_send![&*self.object, waitForExistenceWithTimeout: seconds] }
+    }
+
+    /// The same, and looks more often. [`Self::comes`] looks once a second, and by then something
+    /// that hides by itself can be gone again.
+    pub fn comes_briefly(&self, seconds: f64) -> bool {
+        let start = Instant::now();
+        while !self.is_there() {
+            if start.elapsed().as_secs_f64() >= seconds {
+                return false;
+            }
+            sleep(PAUSE);
+        }
+        true
     }
 
     pub fn wait(&self) {

@@ -488,6 +488,18 @@ impl Client {
         self.after(out, now)
     }
 
+    /// A call rings while nobody looks at the app, and no notice was asked for. Says how things
+    /// stand, for the system's log, and names nobody.
+    pub fn unannounced_ring(&self) -> Option<String> {
+        let alerts = self.alerts.as_ref().filter(|_| !self.is_shown)?;
+        let all = self.calling.calls.as_ref()?;
+        let is_known = |call: &Id| alerts.rings.iter().any(|rang| rang.call == *call);
+        let mut all = all.ringing(&self.accounts, self.now).into_iter();
+        let (number, call) = all.find(|(_, call)| !is_known(&call.id))?;
+        let notices = &alerts.notices;
+        Some(notices.ring_state(&self.accounts, number, &call.id, self.now))
+    }
+
     /// Until when this phone is quiet, in Unix milliseconds.
     pub fn quiet_until(&self) -> Option<i64> {
         self.alerts.as_ref()?.notices.quiet_until(self.now)

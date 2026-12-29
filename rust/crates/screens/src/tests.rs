@@ -151,6 +151,14 @@ fn view(client: &mut Client) -> View {
     let top = open.stack.as_mut().and_then(|(_, screens)| screens.pop());
     let top = open.cover.or(top).unwrap_or(open.workspaces);
     assert_eq!(top, view);
+    // The phones draw the rows of nothing else.
+    let shape = &view.shape;
+    let has_rows = shape.is_list || shape.paper.is_some() || shape.day.is_some();
+    assert!(
+        view.rows.is_empty() || has_rows,
+        "{} shows no rows",
+        shape.title
+    );
     view
 }
 

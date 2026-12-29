@@ -464,6 +464,17 @@ impl Notices {
         (!is_silent).then_some(settings.sounds.volume)
     }
 
+    /// Why a call that rings may have no notice, for a log of the system. It says only whether
+    /// something is so, and nothing about anybody.
+    pub fn ring_state(&self, accounts: &dyn Host, number: u64, call: &Id, now: Now) -> String {
+        let Shared { settings, zone, .. } = &self.shared;
+        let is_quiet = settings.silences(Reason::Call, now.unix, *zone);
+        let one = self.ones.get(&number);
+        let state = one.map(|one| one.ring_state(call, server(accounts, number, now)));
+        let state = state.unwrap_or_else(|| "no account".to_owned());
+        format!("quiet={is_quiet} {state}")
+    }
+
     /// Nothing without the account.
     pub fn choices(&self, number: u64) -> Option<&Choices> {
         self.ones.get(&number).map(|one| &one.choices)

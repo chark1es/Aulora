@@ -656,6 +656,31 @@ fn a_file_comes_in_parts_and_can_be_read_offline_later() {
     assert!(app.sheet("a").content().is_none());
 }
 
+/// The server can be faster than the disk to say which version there is, and slower with what is
+/// in it.
+#[test]
+fn a_file_that_the_device_has_found_first_is_not_read_twice() {
+    let mut app = App::online();
+    app.open("a", 1, "Hello");
+    app.passes(5_000);
+    let mut app = app.restart();
+    app.welcome(2);
+    // It looks by itself whether what it keeps is still there.
+    app.answer("Open", Ok(opened(file("a", 1))));
+    app.slow = true;
+    app.call(|drive, now| drive.open_file(&id("a"), now));
+    app.answer("Open", Ok(opened(file("a", 1))));
+    // The disk hasn't said anything yet, so the content is asked for.
+    assert_eq!(app.has("View"), 1);
+    assert!(app.sheet("a").content().is_none());
+    app.slow = false;
+    app.catch_up();
+    assert_eq!(app.text("a"), "Hello");
+    app.answer("View", Ok(part(1, 1, "Hello")));
+    assert_eq!(app.text("a"), "Hello");
+    assert_eq!(app.sheet("a").problem(1), None);
+}
+
 #[test]
 fn what_is_typed_is_saved_after_a_pause_and_once_only() {
     let mut app = App::online();

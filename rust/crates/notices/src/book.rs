@@ -204,6 +204,19 @@ fn keep(store: &mut Store, stream: &str, slot: &str, what: &impl Serialize) -> b
 }
 
 impl Job {
+    /// What to hand to [`Notices::back`](crate::Notices::back) if there is no store to run it on.
+    /// It is tried again then, and in the end nothing is remembered.
+    pub fn lost(self) -> Option<Back> {
+        let what = Came::Opened {
+            book: None,
+            list: Box::default(),
+        };
+        matches!(self.work, Work::Open).then_some(Back {
+            account: self.account,
+            what,
+        })
+    }
+
     /// Hand what it returns to [`Notices::back`](crate::Notices::back).
     pub fn run(self, store: &mut Store) -> Option<Back> {
         let stream = format!("user:{}", self.me);

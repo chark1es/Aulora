@@ -149,7 +149,8 @@ pub fn push(from: &NSDictionary) -> Option<(String, String)> {
 
 /// What a push says that it is about, by the names in `PushKind`.
 pub fn push_kind(from: &NSDictionary) -> Option<String> {
-    text(&own(from)?, "kind")
+    let own = own(from)?;
+    text(&own, "kind")
 }
 
 /// Makes `content` say what the notice says.

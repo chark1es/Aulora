@@ -239,6 +239,10 @@ impl<K: KeyProvider + 'static> Stores<K> {
             Errand::Remember { account, job } => {
                 let owner = self.owners.get(&account).map(|(owner, _)| owner);
                 let Some(shelf) = owner.and_then(|owner| self.shelves.get(owner)) else {
+                    // Without any answer, this account would have no notices until the next start.
+                    if let Some(back) = job.lost() {
+                        self.desk.tell(Stored::Remembered(back));
+                    }
                     return;
                 };
                 let desk = self.desk.clone();

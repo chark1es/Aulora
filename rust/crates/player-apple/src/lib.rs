@@ -2,10 +2,10 @@
 //! and the iPhone's app both read with it. Elsewhere this crate is empty.
 #![cfg(target_vendor = "apple")]
 
-use std::{ops::Range, path::Path};
+use std::{ops::Range, path::Path, sync::Arc};
 
 use aulora_media_kind::{Feed, Kind, Question, Reader};
-use dispatch2::DispatchQueue;
+use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::{
     AnyThread as _, DefinedClass as _, Message as _, define_class, msg_send,
     rc::Retained,
@@ -38,8 +38,10 @@ fn system_name(ending: &str) -> Option<&'static str> {
 }
 
 pub struct Feeds {
-    feed: Feed<Asked>,
+    feed: Arc<Feed<Asked>>,
     name: &'static str,
+    /// The system asks on it, one question after the other.
+    queue: DispatchRetained<DispatchQueue>,
 }
 
 define_class!(
@@ -60,27 +62,13 @@ define_class!(
             _loader: &AVAssetResourceLoader,
             request: &AVAssetResourceLoadingRequest,
         ) -> bool {
-            let Feeds { feed, name } = self.ivars();
-            // SAFETY: plain answers to a live request, whose numbers are of this file.
-            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            unsafe {
-                if let Some(about) = request.contentInformationRequest() {
-                    about.setContentType(Some(&NSString::from_str(name)));
-                    about.setContentLength(feed.size().cast_signed());
-                    about.setByteRangeAccessSupported(true);
-                }
-                // Without `return`: the macro makes a `Bool` only of the last value.
-                match request.dataRequest() {
-                    Some(data) => feed.ask(Asked {
-                        request: request.retain(),
-                        data,
-                    }),
-                    None => {
-                        request.finishLoading();
-                        true
-                    }
-                }
-            }
+            let Feeds { feed, name, queue } = self.ivars();
+            let (feed, name) = (Arc::clone(feed), *name);
+            let taken = Taken(request.retain());
+            // Behind this call on the same queue. Otherwise the feed's thread could be done with
+            // the question before the system knows that anybody takes it.
+            queue.exec_async(move || taken.begin(&feed, name));
+            true
         }
 
         /// Such as when somebody has chosen another place meanwhile.
@@ -91,6 +79,42 @@ define_class!(
         }
     }
 );
+
+/// What the system wants to know, before anybody has looked at it.
+struct Taken(Retained<AVAssetResourceLoadingRequest>);
+
+// SAFETY: the system takes its answer from any thread, and only one has it at a time.
+// nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+unsafe impl Send for Taken {}
+
+impl Taken {
+    /// Says what kind of file it is, and passes on which piece is wanted.
+    fn begin(self, feed: &Feed<Asked>, name: &str) {
+        let Self(request) = self;
+        // SAFETY: plain answers to a live request, whose numbers are of this file.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe {
+            if request.isCancelled() {
+                return;
+            }
+            if let Some(about) = request.contentInformationRequest() {
+                about.setContentType(Some(&NSString::from_str(name)));
+                about.setContentLength(feed.size().cast_signed());
+                about.setByteRangeAccessSupported(true);
+            }
+            let Some(data) = request.dataRequest() else {
+                return request.finishLoading();
+            };
+            let asked = Asked {
+                request: request.clone(),
+                data,
+            };
+            if !feed.ask(asked) {
+                request.finishLoadingWithError(None);
+            }
+        }
+    }
+}
 
 /// A question of the player for a piece of the file.
 pub struct Asked {
@@ -181,8 +205,9 @@ pub fn asset(
             let address = format!("aulora-copy://file/Aulora.{}", kind.ending);
             let url = NSURL::URLWithString(&NSString::from_str(&address));
             let feeder = Feeder::alloc().set_ivars(Feeds {
-                feed: Feed::new(reader),
+                feed: Arc::new(Feed::new(reader)),
                 name,
+                queue: DispatchQueue::new("dev.spwnd.aulora.player-file", None),
             });
             // SAFETY: `init` of NSObject has this signature.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -200,11 +225,10 @@ pub fn asset(
         let options = NSDictionary::from_retained_objects(&[key], &[nothing_elsewhere]);
         let asset = AVURLAsset::URLAssetWithURL_options(&url, Some(&options));
         if let Some(feeder) = &feeder {
-            let queue = DispatchQueue::new("dev.spwnd.aulora.player-file", None);
             let own = ProtocolObject::from_ref(&**feeder);
             asset
                 .resourceLoader()
-                .setDelegate_queue(Some(own), Some(&queue));
+                .setDelegate_queue(Some(own), Some(&feeder.ivars().queue));
         }
         asset
     };
@@ -215,7 +239,22 @@ pub fn asset(
 mod tests {
     use super::*;
     use aulora_media_kind::{look_at, samples, while_it_comes};
+    use objc2_foundation::NSError;
     use std::io::Cursor;
+
+    /// How long it is, and what the system says about that: 2 is well, and 3 has an error.
+    fn length_of(asset: &AVURLAsset) -> (f64, String) {
+        let key = NSString::from_str("duration");
+        let mut error: Option<Retained<NSError>> = None;
+        // SAFETY: plain questions to a live asset, and the first one waits for the answer. The
+        // second one has these types in the documentation.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe {
+            let length = asset.duration().seconds();
+            let status: isize = msg_send![asset, statusOfValueForKey: &*key, error: &mut error];
+            (length, format!("status {status}, {error:?}"))
+        }
+    }
 
     /// The player itself needs the main thread, which belongs to the tests. What it reads the
     /// file with doesn't.
@@ -223,12 +262,15 @@ mod tests {
     fn avfoundation_reads_a_file_while_it_comes() {
         let sound = samples::silence();
         let kind = look_at(&mut Cursor::new(&sound)).unwrap();
-        let length = while_it_comes("avfoundation", &sound, 1_000, move |reader| {
-            let (asset, _feeder) = asset(Source::Parts(reader), &kind).unwrap();
-            // SAFETY: a plain question to a live asset, which waits for the answer.
-            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            unsafe { asset.duration().seconds() }
+        // In small pieces, and in one. If only one of them fails, that says where to look.
+        let found = [1_000, 64 * 1024].map(|part| {
+            let kind = kind.clone();
+            while_it_comes("avfoundation", &sound, part, move |reader| {
+                let (asset, _feeder) = asset(Source::Parts(reader), &kind).unwrap();
+                length_of(&asset)
+            })
         });
-        assert!((length - 0.25).abs() < 0.01, "{length}");
+        let is_right = |(length, _): &(f64, String)| (length - 0.25).abs() < 0.01;
+        assert!(found.iter().all(is_right), "{found:?}");
     }
 }

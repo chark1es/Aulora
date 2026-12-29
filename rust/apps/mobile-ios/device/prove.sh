@@ -190,6 +190,11 @@ explain() {
     > "$log" 2>&1 || true
   echo "--- the last lines of the simulator's log"
   tail -n 60 "$log" | cut -c 1-300
+  # What wall.rs says of a card that somebody carries.
+  if grep -q 'aulora drag: ' "$log"; then
+    echo "--- what became of the cards that were carried"
+    grep -E 'aulora drag: |takePotentialDrop' "$log" | tail -n 60 | cut -c 1-600
+  fi
   echo "--- crash reports"
   find ~/Library/Logs/DiagnosticReports \( -name 'aulora-mobile-ios*' -o -name 'Probe*' \
     -o -name 'XCTRunner*' -o -name 'xcodebuild*' \) -mmin "-$((minutes + 2))" -print -exec cp {} "$evidence" \; || true
