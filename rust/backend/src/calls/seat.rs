@@ -109,6 +109,9 @@ impl Handle for StayInCall {
             Ok((call, _)) => call,
             Err(state) => return Ok(state),
         };
+        if store::is_over(ctx, &mut call).await? {
+            return Ok(SeatState::Gone);
+        }
         let Some((_, before)) = call.alone else {
             return Ok(SeatState::Held);
         };
@@ -202,8 +205,10 @@ pub(super) async fn apply(
     if next == seat {
         return Ok(());
     }
+    let begins = next.media.sharing && !seat.media.sharing;
+    next.shares += i64::from(begins);
     store::put_seat(ctx.db(), &next).await?;
-    if next.media.sharing && !seat.media.sharing {
+    if begins {
         sqlx::query("UPDATE call_seats SET sharing = false WHERE call_id = $1 AND user_id <> $2")
             .bind(call.id.as_str())
             .bind(seat.user.as_str())

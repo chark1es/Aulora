@@ -7,7 +7,11 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
   server still has a seat for, it is tried again a few times.
 - **Only people of the newest [`Call`](../api/src/calls.rs) are heard.** `Allow` has their identities.
 - **An answer that comes too late** gives its seat back, and names it, so that it can't touch a newer one.
-- **When the call moves to another room,** the new connection comes first and the old one goes after it.
+- **When the call moves to another room,** the old connection ends first, and at once. It can move only to leave
+  somebody behind whom LiveKit doesn't put out, and nothing more may reach them. A grant for an older room
+  isn't used.
+- **A share** is claimed once, and never again with anything else that is said. The server counts the claims of a
+  seat in `shares`. Once it has counted ours, any other `sharer` ends it.
 - **A guest's visit** is in [`guest`](src/guest.rs): the link, the name, each way in which it can end with its words,
   and what a guest sees of a call as a `Call`. The `Session` then does the rest, as for everybody else.
 - **A voice on its way into a transcript** is in [`scribe`](src/scribe.rs): when a client may send what the person
@@ -33,7 +37,9 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
   client has to load it.
 - **Sound is held back for three seconds** for someone who enters a call that is being transcribed. When a transcript
   begins in the middle of a call, the call goes on: the server's rule is about the sound for the transcriber, which
-  always has to wait until its notice was on screen for that long.
+  always has to wait until its notice was on screen for that long. Only a notice that is drawn, on a screen that
+  shows it, counts, and without a break. Whoever runs the rules says so with `sees`.
+- **Calls that are over** are forgotten after five minutes, except the one that a notice is about.
 - **Asked before anything is taken:** the seat from another device, the way out of the present call, or the seats of
   people who aren't invited to a meeting.
 - **A planned meeting** is joined with `join(Target::Meeting { .. })`. Its answers go to `entered_meeting`. What one can

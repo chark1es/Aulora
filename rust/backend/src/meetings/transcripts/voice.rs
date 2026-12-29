@@ -90,22 +90,51 @@ pub(in crate::meetings) async fn guest_is_out(
     Ok(opted_out(db, transcript, &speaker(guest, true)).await? == Some(true))
 }
 
-/// The first time counts, so that saying it twice can't let anything back in.
+/// The first time counts, so that saying it twice can't let anything back in. What was said in
+/// between stays out after they have come back, too: it can still be on its way.
 async fn set_out(ctx: &mut Ctx, transcript: &Id, speaking: &str, out: bool) -> Result<bool> {
     let now = ctx.now;
-    let done = sqlx::query(
-        "UPDATE transcript_speakers s SET opted_out_at =
-            CASE WHEN $3 THEN coalesce(s.opted_out_at, $4) END
-         FROM transcripts t WHERE t.id = s.transcript_id AND t.id = $1 AND t.status <> 'ended'
-         AND s.speaker = $2",
+    let was: Option<bool> = sqlx::query_scalar(
+        "SELECT s.opted_out_at IS NOT NULL FROM transcript_speakers s
+         JOIN transcripts t ON t.id = s.transcript_id
+         WHERE t.id = $1 AND t.status <> 'ended' AND s.speaker = $2 FOR UPDATE OF s",
     )
     .bind(transcript.as_str())
     .bind(speaking)
-    .bind(out)
-    .bind(now)
+    .fetch_optional(ctx.db())
+    .await?;
+    let Some(was) = was else {
+        return Ok(false);
+    };
+    if was == out {
+        return Ok(true);
+    }
+    sqlx::query(
+        "UPDATE transcript_speakers SET opted_out_at = $3
+         WHERE transcript_id = $1 AND speaker = $2",
+    )
+    .bind(transcript.as_str())
+    .bind(speaking)
+    .bind(out.then_some(now))
     .execute(ctx.db())
     .await?;
-    Ok(done.rows_affected() > 0)
+    let silence = match out {
+        true => {
+            "INSERT INTO transcript_silences (transcript_id, speaker, from_at) VALUES ($1, $2, $3)
+             ON CONFLICT (transcript_id, speaker, from_at) DO UPDATE SET until_at = NULL"
+        }
+        false => {
+            "UPDATE transcript_silences SET until_at = $3
+             WHERE transcript_id = $1 AND speaker = $2 AND until_at IS NULL"
+        }
+    };
+    sqlx::query(silence)
+        .bind(transcript.as_str())
+        .bind(speaking)
+        .bind(now)
+        .execute(ctx.db())
+        .await?;
+    Ok(true)
 }
 
 impl Handle for OptOut {

@@ -10,7 +10,7 @@ use aulora_client_calls::{
     scribe::{Refusal, Scribing, Stopped},
     transcript::obstacle,
 };
-use aulora_web_call::Clerk;
+use aulora_web_call::{Clerk, notice_is_seen};
 use leptos::{prelude::*, task::spawn_local};
 use std::rc::Rc;
 use web_sys::MediaStream;
@@ -65,6 +65,33 @@ impl Desk {
         self.inside(|inside| (inside.writer)(self));
     }
 
+    pub(super) fn watch_notice(self) {
+        self.inside(|inside| (inside.notice)(self));
+    }
+
+    /// Nothing of a voice leaves before this person has had the notice in front of them for a
+    /// while. Only the page knows whether it is drawn and seen.
+    pub(super) fn watch_notice_now(self) {
+        let runs = self.session.with_value(|session| {
+            let session = session.as_ref();
+            session.and_then(Session::transcript).is_some()
+        });
+        if !runs {
+            return;
+        }
+        let (seen, now) = (notice_is_seen(), self.shell.live().clock());
+        let effects = self
+            .session
+            .try_update_value(|session| session.as_mut().map(|session| session.sees(seen, now)));
+        let effects = effects.flatten().unwrap_or_default();
+        if !effects.is_empty() {
+            self.act(|_, _| effects);
+        }
+        if let Some(writer) = self.writer.get_value() {
+            writer.sees(seen);
+        }
+    }
+
     /// Says what is to be written now. There is nothing to say before the first call
     /// with a transcript.
     pub(super) fn fit_writer_now(self) {
@@ -89,6 +116,10 @@ impl Desk {
             writer.look(transcript.as_ref(), heard);
             if self.kept_out.try_update_value(std::mem::take) == Some(true) {
                 writer.keep_out(true);
+            }
+            if transcript.is_some() {
+                // It is drawn by then, and its time begins.
+                request_animation_frame(move || self.watch_notice());
             }
         } else if transcript.is_none() {
             // It ended before anything of a voice was here.

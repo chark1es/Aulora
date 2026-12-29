@@ -24,7 +24,7 @@ use aulora_client_calls::{
 };
 use aulora_web_call::{
     Call, Clerk, Mine, Over, Page, Sound, Source, State, Status, Track, Trouble, Voice, Writer,
-    cameras, is_uncovered, relays,
+    cameras, is_uncovered, notice_is_seen, relays,
 };
 use aulora_web_client::Http;
 use js_sys::Array;
@@ -157,6 +157,8 @@ pub fn enter(entry: Entry, view: &Value) -> Option<Rc<dyn Running>> {
         put(&bar, &[&state, &mute, &camera, &leave]);
         let notice = node("p", "notice");
         attribute(&notice, "role", "status");
+        // It is hidden for as long as nothing is transcribed.
+        attribute(&notice, "data-transcribed", "");
         let out = button("Keep my voice out", "button", act(Room::toggle_opt_out));
         let again = button(
             "Try again",
@@ -267,13 +269,22 @@ pub fn enter(entry: Entry, view: &Value) -> Option<Rc<dyn Running>> {
     // Perhaps from before a reload.
     let out = made.room.borrow().opted_out;
     made.fit_opt_out(out);
+    made.watch_notice();
     let ticks = Rc::downgrade(&made);
     *made.clock.borrow_mut() = Some(every(SECOND, move || {
         if let Some(room) = ticks.upgrade() {
             room.act(Session::tick);
+            room.watch_notice();
             room.writer.tick();
         }
     }));
+    // Nobody reads anything in a page that is behind another one.
+    let covered = Rc::downgrade(&made);
+    on(&window(), "visibilitychange", move |_| {
+        if let Some(room) = covered.upgrade() {
+            room.watch_notice();
+        }
+    });
     // The seat is free at once then, and not after a while. A reload comes back.
     let closes = Rc::downgrade(&made);
     on(&window(), "pagehide", move |_| {
@@ -298,6 +309,7 @@ impl Running for Room {
         *self.room.borrow_mut() = room;
         self.fit_opt_out(out);
         self.draw();
+        self.watch_notice();
     }
 
     fn end(&self) {
@@ -326,6 +338,14 @@ impl Room {
             (session.transcript().cloned(), session.is_heard())
         };
         self.writer.look(transcript.as_ref(), heard);
+    }
+
+    /// Nothing of the guest's voice leaves before they have had the notice in front of them for
+    /// a while.
+    fn watch_notice(&self) {
+        let seen = notice_is_seen();
+        self.act(|session, now| session.sees(seen, now));
+        self.writer.sees(seen);
     }
 
     /// Only news count: an answer can be older than what the guest just chose.
@@ -380,6 +400,7 @@ impl Room {
                     line.leave();
                 }
                 self.drop_line(number);
+                self.writer.microphone(None);
             }
             Effect::Allow { line, identities } => {
                 if let Some(line) = self.line(line) {
@@ -935,7 +956,10 @@ impl Room {
                 .http
                 .call_as::<Value>(&self.token, path::GRANT, &())
                 .await;
-            match answer.map(|answer| aulora_client_calls::granted(&answer)) {
+            let answer = answer.map(|answer| aulora_client_calls::granted(&answer));
+            // One for a room that the call has left is no answer.
+            let present = |answer: &Granted| !self.session.borrow().is_behind(number, answer);
+            match answer.map(|answer| answer.filter(present)) {
                 Ok(Some(granted)) => {
                     if let Granted::Grant { grant } = &granted {
                         // Without a relay it works in most networks.

@@ -177,6 +177,23 @@ enum Line {
     Stopped(Stopped),
 }
 
+/// For how long a person has had the notice of a transcript in front of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Standing {
+    since: Option<u64>,
+}
+
+impl Standing {
+    /// Whether it has stood for long enough by now. It starts anew whenever it wasn't seen.
+    pub fn has_stood(&mut self, seen: bool, now: u64) -> bool {
+        if !seen {
+            self.since = None;
+            return false;
+        }
+        now >= *self.since.get_or_insert(now) + NOTICE_MS.unsigned_abs()
+    }
+}
+
 /// Why a connection ended.
 enum End {
     /// Nobody spoke for a minute.
@@ -191,8 +208,9 @@ enum End {
 pub struct Scribe {
     chance: fn() -> f64,
     transcript: Option<Id>,
-    /// Nothing is sent before.
-    notice_until: u64,
+    /// Nothing is sent before the notice has stood.
+    notice: Standing,
+    noticed: bool,
     /// The transcript is over for this person, although the call still names it.
     over: bool,
     kept_out: bool,
@@ -216,7 +234,8 @@ impl Scribe {
         Self {
             chance,
             transcript: None,
-            notice_until: 0,
+            notice: Standing::default(),
+            noticed: false,
             over: false,
             kept_out: false,
             returns: false,
@@ -231,14 +250,14 @@ impl Scribe {
     }
 
     #[must_use]
-    pub fn state(&self, now: u64) -> Scribing {
+    pub fn state(&self) -> Scribing {
         if self.transcript.is_none() || self.over {
             return Scribing::Off;
         }
         if self.kept_out {
             return Scribing::KeptOut;
         }
-        if now < self.notice_until {
+        if !self.noticed {
             return Scribing::Notice;
         }
         match self.line {
@@ -259,7 +278,7 @@ impl Scribe {
             // Another transcript has a notice of its own, and asks everybody again.
             acts = self.close();
             self.transcript = transcript.cloned();
-            self.notice_until = now + NOTICE_MS.unsigned_abs();
+            (self.notice, self.noticed) = (Standing::default(), false);
             (self.over, self.kept_out, self.returns) = (false, false, false);
             (self.failures, self.conflicts) = (0, 0);
         }
@@ -273,6 +292,16 @@ impl Scribe {
         }
         acts.extend(self.go_on(now));
         acts
+    }
+
+    /// The same as [`Session::sees`](crate::Session::sees). What goes to the transcriber
+    /// waits for the notice in every call, whenever its transcript began.
+    pub fn sees(&mut self, seen: bool, now: u64) -> Vec<Act> {
+        if self.transcript.is_none() || self.noticed || !self.notice.has_stood(seen, now) {
+            return vec![];
+        }
+        self.noticed = true;
+        self.go_on(now)
     }
 
     /// Call it about once a second.
@@ -451,7 +480,7 @@ impl Scribe {
     fn go_on(&mut self, now: u64) -> Vec<Act> {
         let mut acts = vec![];
         let transcript = self.transcript.as_ref().filter(|_| {
-            let is_wanted = !self.over && !self.kept_out && now >= self.notice_until;
+            let is_wanted = !self.over && !self.kept_out && self.noticed;
             is_wanted && self.heard && !matches!(self.line, Line::Stopped(_))
         });
         let transcript = transcript.cloned();
@@ -533,9 +562,10 @@ mod tests {
     fn heard() -> Scribe {
         let mut scribe = Scribe::new(|| 0.0);
         assert_eq!(scribe.look(Some(&id("t")), true, 0), []);
-        assert_eq!(scribe.state(0), Scribing::Notice);
-        assert_eq!(scribe.tick(NOTICE - 1), []);
-        assert_eq!(scribe.tick(NOTICE), [Act::Listen(true), ask(2)]);
+        assert_eq!(scribe.state(), Scribing::Notice);
+        assert_eq!(scribe.sees(true, 0), []);
+        assert_eq!(scribe.sees(true, NOTICE - 1), []);
+        assert_eq!(scribe.sees(true, NOTICE), [Act::Listen(true), ask(2)]);
         scribe
     }
 
@@ -549,14 +579,14 @@ mod tests {
         };
         assert_eq!(scribe.ticket(2, Ok(token), NOTICE), [open]);
         assert_eq!(scribe.message(2, r#"{"type":"ready"}"#, NOTICE), []);
-        assert_eq!(scribe.state(NOTICE), Scribing::Ready);
+        assert_eq!(scribe.state(), Scribing::Ready);
         scribe
     }
 
     #[test]
     fn nothing_is_taken_before_the_notice_has_stood() {
         let mut scribe = Scribe::new(|| 0.0);
-        assert_eq!(scribe.state(0), Scribing::Off);
+        assert_eq!(scribe.state(), Scribing::Off);
         scribe.look(Some(&id("t")), true, 0);
         assert_eq!(scribe.frame(sound(1)), None);
         // Whoever keeps out before that is never heard.
@@ -565,8 +595,29 @@ mod tests {
             out: true,
         };
         assert_eq!(scribe.keep_out(true), [tell]);
-        assert_eq!(scribe.tick(NOTICE), []);
-        assert_eq!(scribe.state(NOTICE), Scribing::KeptOut);
+        scribe.sees(true, 0);
+        assert_eq!(scribe.sees(true, NOTICE), []);
+        assert_eq!(scribe.state(), Scribing::KeptOut);
+    }
+
+    #[test]
+    fn only_a_notice_that_is_seen_without_a_break_counts() {
+        let mut scribe = Scribe::new(|| 0.0);
+        scribe.look(Some(&id("t")), true, 0);
+        // The page is behind another one, or the bar isn't drawn yet.
+        assert_eq!(scribe.tick(60_000), []);
+        assert_eq!(scribe.sees(false, 60_000), []);
+        assert_eq!(scribe.state(), Scribing::Notice);
+        assert_eq!(scribe.sees(true, 61_000), []);
+        // They look away just before it is over.
+        assert_eq!(scribe.sees(false, 61_000 + NOTICE - 1), []);
+        assert_eq!(scribe.sees(true, 61_000 + NOTICE), []);
+        assert_eq!(scribe.sees(true, 61_000 + 2 * NOTICE - 1), []);
+        let acts = scribe.sees(true, 61_000 + 2 * NOTICE);
+        assert_eq!(acts, [Act::Listen(true), ask(2)]);
+        // Once is enough for this transcript.
+        assert_eq!(scribe.sees(false, 90_000), []);
+        assert_ne!(scribe.state(), Scribing::Notice);
     }
 
     #[test]
@@ -607,8 +658,9 @@ mod tests {
     fn whoever_is_muted_needs_no_connection() {
         let mut scribe = Scribe::new(|| 0.0);
         scribe.look(Some(&id("t")), false, 0);
-        assert_eq!(scribe.tick(NOTICE), []);
-        assert_eq!(scribe.state(NOTICE), Scribing::Ready);
+        scribe.sees(true, 0);
+        assert_eq!(scribe.sees(true, NOTICE), []);
+        assert_eq!(scribe.state(), Scribing::Ready);
         let acts = scribe.look(Some(&id("t")), true, NOTICE + 1);
         assert_eq!(acts, [Act::Listen(true), ask(2)]);
     }
@@ -619,7 +671,7 @@ mod tests {
         let (mut now, mut line) = (NOTICE, 2);
         for pause in [500, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000] {
             assert_eq!(scribe.ticket(line, Err(Refusal::Failed), now), []);
-            assert_eq!(scribe.state(now), Scribing::Reconnecting);
+            assert_eq!(scribe.state(), Scribing::Reconnecting);
             assert_eq!(scribe.tick(now + pause - 1), []);
             now += pause;
             line += 2;
@@ -628,7 +680,7 @@ mod tests {
         let last = scribe.ticket(line, Err(Refusal::Failed), now);
         assert_eq!(last, [Act::Listen(false)]);
         let stopped = Scribing::Stopped(Stopped::Unreachable);
-        assert_eq!(scribe.state(now), stopped);
+        assert_eq!(scribe.state(), stopped);
         assert_eq!(scribe.tick(now + 60_000), []);
         let again = scribe.again(now + 60_000);
         assert!(matches!(again[..], [Act::Listen(true), Act::Ticket { .. }]));
@@ -645,7 +697,7 @@ mod tests {
         // The transcriber closes after a minute without a word.
         let later = now + 60_000;
         assert_eq!(scribe.closed(4, 1000, later), [ask(6)]);
-        assert_eq!(scribe.state(later), Scribing::Connecting);
+        assert_eq!(scribe.state(), Scribing::Connecting);
     }
 
     #[test]
@@ -653,7 +705,7 @@ mod tests {
         let mut scribe = ready();
         let stopped = Scribing::Stopped(Stopped::Elsewhere);
         assert_eq!(scribe.closed(2, 4410, NOTICE), [Act::Listen(false)]);
-        assert_eq!(scribe.state(NOTICE), stopped);
+        assert_eq!(scribe.state(), stopped);
         assert_eq!(scribe.tick(NOTICE + 60_000), []);
         // Muting alone is nothing, and unmuting takes it back.
         assert_eq!(scribe.look(Some(&id("t")), false, NOTICE), []);
@@ -673,7 +725,7 @@ mod tests {
         assert_eq!(scribe.frame(sound(1)), None);
         assert_eq!(scribe.closed(2, 1006, NOTICE), []);
         assert_eq!(scribe.keep_out(false), [tell(false)]);
-        assert_eq!(scribe.state(NOTICE), Scribing::KeptOut);
+        assert_eq!(scribe.state(), Scribing::KeptOut);
         assert_eq!(scribe.told(&id("t"), false, NOTICE), []);
         assert_eq!(scribe.keep_out(false), [tell(false)]);
         let back = scribe.told(&id("t"), true, NOTICE);
@@ -687,7 +739,7 @@ mod tests {
         scribe.keep_out(false);
         scribe.keep_out(true);
         assert_eq!(scribe.told(&id("t"), true, NOTICE), []);
-        assert_eq!(scribe.state(NOTICE), Scribing::KeptOut);
+        assert_eq!(scribe.state(), Scribing::KeptOut);
     }
 
     #[test]
@@ -695,14 +747,15 @@ mod tests {
         let mut scribe = heard();
         let out = scribe.ticket(2, Err(Refusal::KeptOut), NOTICE);
         assert_eq!(out, [Act::Listen(false)]);
-        assert_eq!(scribe.state(NOTICE), Scribing::KeptOut);
+        assert_eq!(scribe.state(), Scribing::KeptOut);
         let mut scribe = ready();
         assert_eq!(scribe.closed(2, 4411, NOTICE), [Act::Listen(false)]);
-        assert_eq!(scribe.state(NOTICE), Scribing::Off);
+        assert_eq!(scribe.state(), Scribing::Off);
         // The next one asks everybody again.
         assert_eq!(scribe.look(Some(&id("u")), true, 50_000), []);
-        assert_eq!(scribe.state(50_000), Scribing::Notice);
-        let acts = scribe.tick(50_000 + NOTICE);
+        assert_eq!(scribe.state(), Scribing::Notice);
+        scribe.sees(true, 50_000);
+        let acts = scribe.sees(true, 50_000 + NOTICE);
         assert!(matches!(acts[..], [Act::Listen(true), Act::Ticket { .. }]));
     }
 
@@ -712,7 +765,7 @@ mod tests {
         let acts = scribe.look(None, true, NOTICE);
         assert_eq!(acts, [Act::Listen(false), Act::Close]);
         assert_eq!(scribe.frame(sound(1)), None);
-        assert_eq!(scribe.state(NOTICE), Scribing::Off);
+        assert_eq!(scribe.state(), Scribing::Off);
     }
 
     #[test]

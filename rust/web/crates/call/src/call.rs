@@ -20,7 +20,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     DisplayMediaStreamConstraints, MediaDevices, MediaStream, MediaStreamConstraints,
-    MediaStreamTrack, RtcPeerConnection,
+    MediaStreamTrack, RtcPeerConnection, RtcRtpSender,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,7 +185,18 @@ impl Call {
         self.mail.push(Event::Refuse);
     }
 
+    /// Nothing goes out any more from this moment on, whatever the engine is in the middle of.
+    /// The rest ends as soon as it is done with that. Somebody can be in the room who has just
+    /// been put out of the call.
     pub fn leave(&self) {
+        for connection in &*self.open.borrow() {
+            for sender in connection.get_senders().iter() {
+                let sender: RtcRtpSender = sender.unchecked_into();
+                if let Some(track) = sender.track() {
+                    track.stop();
+                }
+            }
+        }
         self.mail.push(Event::Leave);
     }
 

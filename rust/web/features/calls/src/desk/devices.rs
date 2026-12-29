@@ -179,6 +179,9 @@ impl Desk {
             return;
         }
         self.arrived.set_value(Some(call.clone()));
+        // Whatever was held was for the people in the call before.
+        self.talk(false);
+        let unseen = self.unseen.try_update_value(std::mem::take) == Some(true);
         self.network.set_value(Network::default());
         self.saving.set(None);
         let (muted, camera) = self.devices.with_untracked(|devices| {
@@ -196,7 +199,7 @@ impl Desk {
                 .is_some_and(|session| session.rights().camera && !session.media().camera)
         });
         // Only for whoever wants that. Nobody else is seen before they turn it on.
-        if camera && can {
+        if camera && can && !unseen {
             self.open_camera();
         }
     }
@@ -230,6 +233,15 @@ impl Desk {
                 && !session.is_quiet()
         });
         may == Some(true) && self.has(Switch::PushToTalk)
+    }
+
+    /// Nothing is held any longer than it can be: not after the call, and not once this person
+    /// is muted, hears nothing or may not speak. Otherwise they would be heard later without
+    /// holding anything.
+    pub(super) fn let_go(self) {
+        if self.held.get_untracked() && !untrack(|| self.can_hold()) {
+            self.talk(false);
+        }
     }
 
     pub fn talk(self, on: bool) {

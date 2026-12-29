@@ -152,7 +152,9 @@ fn present(desk: Desk, small: Part) -> AnyView {
                 <span class="hint">{move || state(desk)}</span>
             </p>
             <Show when=runs>
-                <span class="tag">{move || desk.scribing.get().tag().to_owned()}</span>
+                <span class="tag" data-transcribed="">
+                    {move || desk.scribing.get().tag().to_owned()}
+                </span>
             </Show>
             <Show
                 when=move || is(|session| session.rights().speak && !session.is_silenced())
@@ -321,7 +323,7 @@ fn present(desk: Desk, small: Part) -> AnyView {
         <div role="status">{move || desk.scribing.get().sentence().map(|text| {
             let again = matches!(desk.scribing.get(), Scribing::Stopped(why) if why.can_try_again());
             view! {
-                <p class="notice">
+                <p class="notice" data-transcribed="">
                     {text}
                     {again.then(|| view! {
                         " "

@@ -104,6 +104,11 @@ pub struct Participant {
     /// Only on the viewer's own row. LiveKit applies changes to a running
     /// connection by itself.
     pub rights: Option<Rights>,
+    /// How often this seat has begun to share. It never goes back. Once it has counted a
+    /// client's share, only that client as [`Call::sharer`] means that the share still runs:
+    /// somebody else can have taken over before any state showed it.
+    #[serde(default)]
+    pub shares: i64,
 }
 
 /// A whole call as one account sees it. A higher `version` replaces a lower one.
@@ -117,8 +122,9 @@ pub struct Call {
     pub status: CallStatus,
     pub initiator: Id,
     pub version: i64,
-    /// Grows when the call moves to a new LiveKit room. Then get another
-    /// [`Grant`] and connect to it. The old room is closed soon after.
+    /// Grows when the call moves to a new LiveKit room, perhaps to leave somebody
+    /// behind. Then leave the old one at once, get another [`Grant`] and connect
+    /// to the new one. The old room is closed soon after.
     pub room: i64,
     pub started_at: i64,
     pub ringing: Vec<Id>,
@@ -360,7 +366,9 @@ requests! { Command:
         generation: i64,
     }
     /// Tells the others about the caller's own media. Fields left out stay as they
-    /// are. Sharing ends the share of anyone else.
+    /// are. Sharing ends the share of anyone else, so say it once for each share, and leave
+    /// it out of everything after that. Said again, it would take the share back from
+    /// whoever has replaced it.
     SetMedia("calls.set_media") -> SeatState {
         call: Id,
         generation: i64,

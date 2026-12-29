@@ -67,8 +67,8 @@ never opens by itself. The page offers to go back.
 the browser refuses. One can join without one, to listen. The answers `elsewhere`, `full`, `off`, `ended` and
 `inUse` each have their own text. `elsewhere` and `inUse` ask first.
 
-**2. Ringing.** A card over every view, with a sound, a focus that doesn't jump, Answer, Answer without camera,
-and Decline. Push wakes a closed page.
+**2. Ringing.** A card over every view, with a sound, a focus that doesn't jump, Answer and Decline. Whoever joins
+calls with their camera on also has Answer without camera, for this one call. Push wakes a closed page.
 
 **3. Call bar.** Above all views, for as long as the call lasts: where, how long, who speaks, mute, deafen,
 camera, share, leave, and back to the stage. It also has the countdown for someone alone, with Stay, and the
@@ -86,7 +86,9 @@ reader finds it in the person's name. It isn't announced.
 the browser lets a page choose them. If a device goes, the default takes over and a notice says so.
 
 **7. Sharing.** The browser's own picker. The button is missing where the browser can't share, as on phones.
-Sound is offered only where the browser gives it. One person shares at a time, and the server decides.
+Sound is offered only where the browser gives it. One person shares at a time, and the server decides. Whoever is
+replaced stops sending as soon as they hear of it, also if no state of the call ever showed them as the one
+who shares.
 
 **8. Guest page.** Name and company, device check, the lobby with its state, then the stage. It polls with
 `watch`, and shows only what `GuestRoom` has. It says `denied`, `removed`, `displaced`, `left` and `expired` in
@@ -98,14 +100,19 @@ links that are shown once, the calendar copy, and the lock. Times are in the rea
 **10. Transcripts.** The live text in the call, the list, one transcript with summary, corrections, search in
 parts, export, and the operator's settings. Each client sends its own microphone to the transcriber, once
 the notice has been on screen for 3 seconds, and only if the person doesn't keep their voice out. The call
-itself goes on. Whoever enters a call that is being transcribed is heard only after those 3 seconds.
+itself goes on. Whoever enters a call that is being transcribed is heard only after those 3 seconds. They count
+from when the notice is drawn, in a page that is in front, and begin anew if it goes behind another one.
 
 ## Rules for all of them
 
 - **Play only identities that are in the newest `Call`.** Everything else stays silent.
 - **A new grant for every connection.** The token that LiveKit offers for reconnecting isn't used, so that the
   server decides each time. The proxy's log leaves out the query, which has the token.
-- **When `room` grows,** connect to the new room, then leave the old one.
+- **When `room` grows,** leave the old room at once, and then connect to the new one. The call can move only to
+  leave somebody behind whom LiveKit doesn't put out, so nothing may be sent there any more, not even for the
+  second that the new connection takes. Everyone reads "Reconnecting…" meanwhile. Microphone and camera go on
+  by themselves in the new room. A share ends, and says why, because a browser gives a screen only after a click.
+  A grant for an older room isn't used.
 - **While `report` is set,** send `calls.report` each minute, but only with a connection that really works.
 - **One client ID for each tab,** held by a Web Lock. A duplicated tab gets a new one, or it would take the
   seat without a question.
