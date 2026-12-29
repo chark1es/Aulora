@@ -7,6 +7,9 @@ use aulora_storage::DraftSave;
 use aulora_web_client::Link;
 use leptos::prelude::*;
 
+/// How long something waits for the disk before it leaves all the same.
+const SETTLE_MS: u32 = 2_000;
+
 #[derive(Clone, Copy)]
 pub struct Draft {
     shell: Shell,
@@ -127,10 +130,24 @@ impl Draft {
         true
     }
 
+    /// Stores the text as it is now, and waits a moment until this browser has it. Call it before
+    /// something leaves that must not be sent twice after the page was closed.
+    pub async fn stored(self) {
+        self.save(&self.text.get_untracked());
+        settled(self.shell).await;
+    }
+
     /// Names the saved text for the outbox, which clears it when it takes over.
     pub fn with_source<T>(&self, work: impl FnOnce((&str, u64)) -> T) -> T {
         self.slot
             .with_value(|slot| work((slot.as_str(), self.revision.get_value())))
+    }
+}
+
+/// Waits a moment until this browser has everything that was written.
+pub async fn settled(shell: Shell) {
+    if let Some(local) = shell.local() {
+        local.settle(SETTLE_MS).await;
     }
 }
 

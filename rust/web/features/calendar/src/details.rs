@@ -190,6 +190,13 @@ fn of_event(face: Face, desk: Desk, event: Event, own: Own, open: RwSignal<bool>
         }
         own.doing.set(Doing::Reply(answer));
     };
+    // Whoever closes this, or the page, finds the note again.
+    Effect::new(move |_| {
+        let note = own.note.get();
+        if matches!(own.doing.get_untracked(), Doing::Reply(_)) {
+            event.with_value(|event| desk.noted(event, &note));
+        }
+    });
     let send = move |submit: leptos::ev::SubmitEvent| {
         submit.prevent_default();
         let Doing::Reply(answer) = own.doing.get_untracked() else {

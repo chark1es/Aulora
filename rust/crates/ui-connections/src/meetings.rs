@@ -9,7 +9,7 @@ use aulora_client_connections::{
     calendar::Span,
     day::{Date, Offset, clock as show_clock, local, read_clock},
     event::soon,
-    meeting::{Door, Form, NOTE_FOR_ALL, Note},
+    meeting::{Door, Form, NOTE_FOR_ALL, Note, invitees},
     words::length,
 };
 use aulora_connections::{Hosted, Loaded, Meetings, Say, Services};
@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     calendar::copy,
+    form::take_over,
     github::{clock, page},
     guests::{GuestsView, are_on, may_invite},
     library::library,
@@ -35,6 +36,9 @@ use crate::{
 };
 
 const DRAFT: &str = "meeting";
+const UNREAD: &str =
+    "Aulora doesn’t know yet whether you have begun a meeting here. Try again in a moment.";
+const NEWER: &str = "The meeting is saved. What you changed since then isn’t yet.";
 
 /// The form as the device keeps it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,6 +57,8 @@ struct Plan {
     /// Finds people to invite.
     find: Field,
     rough: Rough,
+    /// What the draft and this form both had last.
+    known: String,
     problem: Option<SharedString>,
     /// It is on its way to the server.
     sent: Option<Id>,
@@ -156,11 +162,29 @@ impl Plan {
             times,
             find,
             rough,
+            known: String::new(),
             problem: None,
             sent: None,
             window: None,
             _follows: follows,
         }
+    }
+
+    /// Takes over what somebody changed in another window.
+    fn follow(&mut self, text: &str, cx: &mut App) {
+        text.clone_into(&mut self.known);
+        let Ok(new) = serde_json::from_str::<Rough>(text) else {
+            return;
+        };
+        let (before, now) = (&self.rough.form, &new.form);
+        let texts = [
+            (&self.title, &before.title, &now.title),
+            (&self.description, &before.description, &now.description),
+        ];
+        let times = self.times.iter().zip(&self.rough.typed).zip(&new.typed);
+        let times = times.map(|((field, before), now)| (field, before, now));
+        take_over(texts.into_iter().chain(times), cx);
+        self.rough = new;
     }
 
     fn read(&mut self, cx: &App) {
@@ -272,11 +296,58 @@ impl MeetingsView {
         (!text.is_empty()).then(|| text.to_owned())
     }
 
+    /// Nobody knows yet whether somebody has begun something. Says so.
+    fn is_unread(&self, cx: &mut Context<Self>) -> bool {
+        let Some(model) = &self.model else {
+            return true;
+        };
+        let services = model.read(cx).services(cx);
+        let is_unread = services.is_some_and(|services| services.draft(DRAFT).is_none());
+        if is_unread {
+            model.update(cx, |model, cx| model.tell(UNREAD.to_owned(), cx));
+        }
+        is_unread
+    }
+
+    /// The draft may be another one, because somebody has changed, sent or discarded it in another
+    /// window.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let (Some(plan), Some(model)) = (&mut self.plan, &self.model) else {
+            return;
+        };
+        let services = model.read(cx).services(cx);
+        let draft = services.and_then(|services| services.draft(DRAFT));
+        let Some(draft) = draft.map(str::to_owned) else {
+            return;
+        };
+        if draft == plan.known {
+            return;
+        }
+        if draft.is_empty() {
+            self.plan = None;
+        } else {
+            plan.follow(&draft, cx);
+        }
+    }
+
     fn begin(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_unread(cx) {
+            return;
+        }
         let Some(model) = &self.model else { return };
         let (offset, now) = clock(model, cx);
         let kept = self.draft(cx);
+        let is_there = kept.is_some();
         let kept = kept.and_then(|text| serde_json::from_str::<Rough>(&text).ok());
+        if is_there && kept.is_none() {
+            // It is from another version of the app. The page says so then.
+            model.update(cx, |model, cx| {
+                model.drive(cx, |services, accounts, now| {
+                    services.odd_draft(accounts, DRAFT, now)
+                });
+            });
+            return cx.notify();
+        }
         let rough = kept.unwrap_or_else(|| {
             let (first, from) = soon(now, &offset);
             let form = Form::new(first, from);
@@ -290,6 +361,9 @@ impl MeetingsView {
     }
 
     fn change(&mut self, meeting: &Meeting, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_unread(cx) {
+            return;
+        }
         if self.draft(cx).is_some() {
             // Another one must not take its place.
             self.begin(w, cx);
@@ -308,7 +382,8 @@ impl MeetingsView {
 
     fn show(&mut self, rough: Rough, w: &mut Window, cx: &mut Context<Self>) {
         let look = Look::new(&self.host, "meetings", cx);
-        let plan = Plan::new(&look, rough, cx);
+        let mut plan = Plan::new(&look, rough, cx);
+        plan.known = self.draft(cx).unwrap_or_default();
         w.focus(&plan.title.focus_handle(cx), cx);
         self.plan = Some(Box::new(plan));
         cx.notify();
@@ -322,7 +397,7 @@ impl MeetingsView {
         plan.read(cx);
         if plan.rough != before {
             plan.problem = None;
-            keep(model, &plan.rough, cx);
+            keep(model, plan, cx);
         }
         cx.notify();
     }
@@ -335,7 +410,7 @@ impl MeetingsView {
         plan.read(cx);
         set(&mut plan.rough.form);
         plan.problem = None;
-        keep(model, &plan.rough, cx);
+        keep(model, plan, cx);
         cx.notify();
     }
 
@@ -355,7 +430,7 @@ impl MeetingsView {
         let (Some(plan), Some(model)) = (&mut self.plan, &self.model) else {
             return;
         };
-        if plan.sent.is_some() {
+        if plan.sent.is_some() || is_sending(model, cx) {
             return;
         }
         plan.read(cx);
@@ -422,6 +497,18 @@ impl MeetingsView {
             Some(Ok(made)) => {
                 // The page of a new one has the links for guests, among other things.
                 let new = made.as_str().and_then(Id::new);
+                let services = model.read(cx).services(cx);
+                let draft = services.and_then(|services| services.draft(DRAFT));
+                if draft.is_some_and(|draft| !draft.is_empty()) {
+                    // Somebody went on writing. That is a change of the meeting that is there now.
+                    plan.sent = None;
+                    if plan.rough.of.is_none() {
+                        plan.rough.of = new;
+                    }
+                    plan.problem = Some(NEWER.into());
+                    keep(model, plan, cx);
+                    return;
+                }
                 let route = new.filter(|_| plan.rough.of.is_none());
                 let route = route.as_ref().and_then(route_of).zip(plan.window);
                 let (this, host) = (cx.weak_entity(), self.host.clone());
@@ -527,6 +614,7 @@ impl MeetingsView {
                         .children(plans),
                 )
                 .children(age(look, meetings, now, &offset))
+                .children(look.unknown(model, services, DRAFT))
                 .children(look.notice(model, cx)),
             look.body("list")
                 .gap_1()
@@ -850,17 +938,9 @@ impl MeetingsView {
             look.choice("plan.only", "Only invited people", on, set)
         });
         let invited = form.names_people().then(|| {
-            let words = plan.find.value(cx).trim().to_lowercase();
             let people = lists.into_iter().flat_map(|lists| lists.people());
-            let mut people: Vec<_> = people
-                .filter(|(id, name)| {
-                    let found = !words.is_empty() && name.to_lowercase().contains(&words);
-                    found || form.people.contains(id)
-                })
-                .collect();
-            people.sort_by_key(|(id, name)| (!form.people.contains(id), name.to_lowercase()));
-            let people = people.into_iter().take(40).map(|(id, name)| {
-                let on = form.people.contains(id);
+            let all = invitees(people, &form.people, &plan.find.value(cx));
+            let person = |on: bool, id: &Id, name: &str| {
                 let own = id.clone();
                 let set = cx.listener(move |this: &mut Self, _, _, cx| {
                     this.set(|form| toggle(&mut form.people, &own), cx);
@@ -868,8 +948,11 @@ impl MeetingsView {
                 let kind = if on { Kind::Main } else { Kind::Other };
                 look.button(&format!("plan.person.{id}"), name.to_owned(), kind, set)
                     .aria_toggled(on.into())
-            });
-            let people: Vec<_> = people.collect();
+            };
+            let chosen = all.chosen.iter().map(|(id, name)| person(true, id, name));
+            let chosen: Vec<_> = chosen.collect();
+            let found = all.found.iter().map(|(id, name)| person(false, id, name));
+            let found: Vec<_> = found.collect();
             let roles = lists.map(|lists| lists.roles()).unwrap_or_default();
             let roles = roles.iter().map(|role| {
                 let on = form.roles.contains(&role.id);
@@ -888,8 +971,12 @@ impl MeetingsView {
             });
             let roles: Vec<_> = roles.collect();
             stack()
+                .when(!chosen.is_empty(), |x| x.child(line().children(chosen)))
                 .child(plan.find.show(colors, w, cx))
-                .child(line().children(people))
+                .child(line().children(found))
+                .when(all.more, |x| {
+                    x.child(look.note("plan.more", "There are more. Write more of the name."))
+                })
                 .child(look.note("plan.roles", "Or everyone with one of these roles"))
                 .child(line().children(roles))
         });
@@ -909,7 +996,7 @@ impl MeetingsView {
                 "The clocks skip that time on this day, so it will be a bit later.",
             )
         });
-        let sent = plan.sent.is_some();
+        let sent = plan.sent.is_some() || services.is_sending(DRAFT);
         let save = cx.listener(|this: &mut Self, _, w, cx| this.save(w, cx));
         let words = if is_new { "Plan it" } else { "Save" };
         let save = if sent {
@@ -958,12 +1045,10 @@ impl MeetingsView {
                 )
                 .children(guests)
                 .children(waits)
-                .child(line().child(save).child(look.button(
-                    "plan.discard",
-                    "Discard",
-                    Kind::Other,
-                    gone,
-                ))),
+                // What is on its way can't be taken back here.
+                .child(line().child(save).when(!sent, |x| {
+                    x.child(look.button("plan.discard", "Discard", Kind::Other, gone))
+                })),
         )
     }
 }
@@ -1010,8 +1095,15 @@ fn send(
         .ok_or("This device can’t do that right now. Try again.")
 }
 
-fn keep(model: &Entity<Model>, rough: &Rough, cx: &mut App) {
-    let text = serde_json::to_string(rough).unwrap_or_default();
+/// Whether it is on its way, also from another window.
+fn is_sending(model: &Entity<Model>, cx: &App) -> bool {
+    let services = model.read(cx).services(cx);
+    services.is_some_and(|services| services.is_sending(DRAFT))
+}
+
+fn keep(model: &Entity<Model>, plan: &mut Plan, cx: &mut App) {
+    let text = serde_json::to_string(&plan.rough).unwrap_or_default();
+    plan.known.clone_from(&text);
     model.update(cx, |model, cx| {
         model.drive(cx, |services, accounts, now| {
             services.typed(accounts, DRAFT, text, now)
@@ -1120,6 +1212,7 @@ impl OfAccount for MeetingsView {
     fn attach(&mut self, model: Entity<Model>, cx: &mut Context<Self>) {
         self._follows = Some(cx.observe(&model, |this, _, cx| {
             this.settle(cx);
+            this.follow(cx);
             this.show_note(cx);
             this.find_meeting(false, cx);
             this.find_guests(cx);

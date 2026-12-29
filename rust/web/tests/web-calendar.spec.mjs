@@ -88,6 +88,14 @@ class Hall {
     return own.at(-1)?.args;
   }
 
+  /** The IDs under which the client asked for this, each time. */
+  async operations(name) {
+    await this.sent(name);
+    const frames = this.log.map(({ frame }) => frame);
+    const own = frames.filter((frame) => frame?.type === "command" && frame.name === name);
+    return own.map((frame) => frame.op);
+  }
+
   tell(kind, data = {}) {
     const stream = "user:eli";
     return this.server("play", { stream, snapshot: personal, kind, data });
@@ -238,6 +246,43 @@ withHall("an event is written, and stays until Google has it", async ({ page, ha
   await expect(view(page)).not.toContainText("isn’t saved");
 });
 
+withHall("a page that closes before the answer doesn't save it twice", async ({ page, hall }) => {
+  await hall.opens();
+  await start(page, `/calendar/day/${DAY}`);
+  await button(page, "New event").click();
+  const form = dialog(page, "New event");
+  await form.getByRole("textbox", { name: "Title" }).fill("Survey");
+  // The server can have done it, and nobody hears of that.
+  const failure = { code: "unavailable", message: "Not now." };
+  await hall.answer("calendar.create", null, { failure });
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect.poll(async () => (await hall.operations("calendar.create")).length).toBe(1);
+  await expect(form.getByRole("button", { name: "Save" })).toBeDisabled();
+  await hall.answer("calendar.create", { id: "w1", event: "e9" });
+  await hall.answer("calendar.write", { state: "done" });
+  await hall.events([event("e9", "Survey", at("09:00"), at("10:00"))]);
+  await page.reload();
+  await expect(view(page).getByRole("button", { name: /^Survey, / })).toBeVisible();
+  await expect(view(page)).not.toContainText("on its way");
+  const operations = await hall.operations("calendar.create");
+  expect(operations.length).toBeGreaterThan(1);
+  expect(new Set(operations).size).toBe(1);
+});
+
+withHall("a question that fails once is asked again", async ({ page, hall }) => {
+  await hall.opens();
+  await start(page, `/calendar/day/${DAY}`);
+  await button(page, "New event").click();
+  const form = dialog(page, "New event");
+  await form.getByRole("textbox", { name: "Title" }).fill("Survey");
+  await hall.answer("calendar.create", { id: "w1", event: "e9" });
+  const failure = { code: "unavailable", message: "Not now." };
+  await hall.answer("calendar.write", null, { failure, once: true });
+  await hall.answer("calendar.write", { state: "done" });
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(form).toHaveCount(0, { timeout: 15_000 });
+});
+
 withHall("whoever deletes an event decides whether guests hear of it", async ({ page, hall }) => {
   await hall.opens();
   const guest = { email: "mira@example.com", name: "Mira", answer: "accepted" };
@@ -332,6 +377,11 @@ withHall("someone answers an invitation, and the others see the note", async ({ 
   await about.getByRole("button", { name: "Maybe" }).click();
   const note = about.getByRole("textbox", { name: "Note for everyone, optional" });
   await note.fill("I bring bread");
+  // Whoever closes the page finds it again.
+  await page.reload();
+  await entry.click();
+  await about.getByRole("button", { name: "Maybe" }).click();
+  await expect(note).toHaveValue("I bring bread");
   // Another answer keeps the note, and nobody gets a mail before somebody says so.
   await about.getByRole("button", { name: "Yes", exact: true }).click();
   await expect(note).toHaveValue("I bring bread");

@@ -510,6 +510,17 @@ impl ThreadView {
     /// Where someone writes.
     fn foot(&self, look: &Look, model: &Entity<Model>, w: &Window, cx: &Context<Self>) -> Div {
         let services = model.read(cx).services(cx);
+        let unknown = services
+            .and_then(|services| look.unknown(model, services, &comment_draft(&self.subject)));
+        if let Some(unknown) = unknown {
+            return div()
+                .flex_none()
+                .px_6()
+                .py_3()
+                .border_t_1()
+                .border_color(kit::color(look.colors.border))
+                .child(unknown);
+        }
         let online = services.is_some_and(Services::is_online);
         let empty = self.comment.field.value(cx).trim().is_empty();
         let send = if empty {

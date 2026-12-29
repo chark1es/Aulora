@@ -198,6 +198,8 @@ pub enum Act {
     Reply(Reply),
     SendReply,
     DropReply,
+    /// Goes on without this draft, which the phone can't read.
+    StartWithout(String),
     /// Opens the form for a meeting at the time of this event.
     MeetAt(Date, String),
     /// Offers what can be chosen for one line of the form for an event.
@@ -599,7 +601,9 @@ impl Client {
             Act::SendReply => {
                 self.with_services(|desks, accounts| desks.send_reply(accounts, account, now))
             }
-            Act::DropReply => self.with_services(|desks, _| desks.drop_reply(account)),
+            Act::DropReply => {
+                self.with_services(|desks, accounts| desks.drop_reply(accounts, account, now))
+            }
             Act::SaveEvent => {
                 let offset = self.zone.offset;
                 self.with_services(|desks, accounts| {
@@ -628,6 +632,7 @@ impl Client {
             | Act::TryAgain(_)
             | Act::GiveUp(_)
             | Act::SelectCalendar(..)
+            | Act::StartWithout(_)
             | Act::Remind(_) => {
                 let act = act.clone();
                 let zone = self.zone.name.clone();
@@ -671,6 +676,9 @@ impl Client {
                                 services.select_calendar(accounts, id, on, now)
                             }
                             Act::Remind(minutes) => services.set_reminder(accounts, minutes, now),
+                            Act::StartWithout(draft) => {
+                                services.start_without_draft(accounts, &draft, now)
+                            }
                             // The others are above.
                             _ => Step::default(),
                         },
@@ -687,7 +695,11 @@ impl Client {
         let Some(desk) = self.sections.services.of_mut(account) else {
             return vec![];
         };
-        let is_other = desk.change(meeting, &offset);
+        let Some(is_other) = desk.change(meeting, &offset) else {
+            let words = desk.no_chance(plan::DRAFT);
+            self.tell(words);
+            return vec![];
+        };
         self.panes.push(account, crate::Pane::Services(Pane::Plan));
         if is_other {
             self.tell(DRAFTED);
@@ -745,9 +757,10 @@ impl Client {
         };
         let zone = &self.zone;
         let desk = self.sections.services.of_mut(account);
-        let is_other = desk.and_then(|desk| desk.change_event((day, mark), today, zone));
-        let Some(is_other) = is_other else {
-            return self.tell(NO_CHANCE);
+        let Some(desk) = desk else { return };
+        let Some(is_other) = desk.change_event((day, mark), today, zone) else {
+            let words = desk.no_chance(event::DRAFT);
+            return self.tell(words);
         };
         let form = crate::Pane::Services(Pane::EventForm);
         self.panes.push(account, form);
@@ -778,9 +791,10 @@ impl Client {
         };
         let offset = self.zone.offset;
         let desk = self.sections.services.of_mut(account);
-        let is_other = desk.and_then(|desk| desk.meet_at((day, mark), today, &offset));
-        let Some(is_other) = is_other else {
-            return self.tell(NO_CHANCE);
+        let Some(desk) = desk else { return };
+        let Some(is_other) = desk.meet_at((day, mark), today, &offset) else {
+            let words = desk.no_chance(plan::DRAFT);
+            return self.tell(words);
         };
         self.panes.push(account, crate::Pane::Services(Pane::Plan));
         if is_other {

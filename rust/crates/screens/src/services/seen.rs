@@ -8,9 +8,13 @@ use aulora_client_connections::{
     day::{Date, Offset, local},
     words::as_of,
 };
+use aulora_connections::UNREADABLE;
 use aulora_people::{People, name};
 
-use super::{Act, action, desks::Desk};
+use super::{
+    Act, action,
+    desks::{Desk, WITHOUT},
+};
 use crate::{
     Numbers,
     alerts::Allowed,
@@ -64,6 +68,19 @@ pub(super) fn unread(title: &str) -> View {
 }
 
 impl<'a> Seen<'a> {
+    /// In place of a form whose draft the phone can't read. Nothing if it can.
+    pub fn unknown(&self, title: &str, draft: &str, numbers: &mut Numbers) -> Option<View> {
+        if !self.desk.services.is_draft_unknown(draft) {
+            return None;
+        }
+        let mut list = self.list(numbers, "unknown draft");
+        let start = self.act(Act::StartWithout(draft.to_owned()));
+        list.tap("without", WITHOUT, "", start, "Start");
+        let mut view = listed(title, None, list);
+        view.status = Some(UNREADABLE.into());
+        Some(view)
+    }
+
     pub fn list<'n>(&self, numbers: &'n mut Numbers, screen: impl Into<String>) -> List<'n>
     where
         'a: 'n,

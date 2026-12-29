@@ -238,7 +238,9 @@ fn a_comment_is_kept_until_github_has_it() {
     phone.button(&paper, "Comment");
     assert_eq!(phone.title(), "maps#7");
     let args = phone.args("github.comment");
-    let wanted = json!({"repository": "ridgeline/maps", "number": 7, "body": "Looks **good**"});
+    let wanted = json!({
+        "account": "7", "repository": "ridgeline/maps", "number": 7, "body": "Looks **good**",
+    });
     assert_eq!(args, wanted);
     // Nobody may think that it is there already.
     assert_eq!(phone.row("Your comment").detail, "Not sent yet");

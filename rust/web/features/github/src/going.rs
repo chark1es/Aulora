@@ -1,16 +1,23 @@
 //! Comments that the server has and GitHub may still refuse. Nobody else has their words then, so
 //! this browser keeps them until GitHub has them, also when their page is closed or loaded again.
 use aulora_api::{Id, github::Kind};
+use aulora_web_identity::Once;
 use aulora_web_shell::Shell;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 const SLOT: &str = "github.going";
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Going {
-    /// The server's name for it.
+    /// Names it here.
     pub id: Id,
+    /// It is on its way to the server, which can have it already.
+    #[serde(default)]
+    pub once: Option<Once>,
+    /// The server's name for it.
+    #[serde(default)]
+    pub sent: Option<Id>,
     pub repository: String,
     pub kind: Kind,
     pub number: u64,

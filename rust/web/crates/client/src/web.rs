@@ -549,7 +549,22 @@ impl Live {
     /// The same for code that is there once for every command, and for the outbox, which has its
     /// own IDs.
     pub async fn send(&self, op: Id, order: Order, args: Value) -> Result<Value, Failure> {
-        let Order { name, large } = order;
+        self.wait_for(op, order.name, order.large, args).await
+    }
+
+    /// The same for a command that was stored by its name. None of those may be large, see
+    /// [`Command::LARGE`].
+    pub async fn send_stored(&self, op: Id, name: &str, args: Value) -> Result<Value, Failure> {
+        self.wait_for(op, name, false, args).await
+    }
+
+    async fn wait_for(
+        &self,
+        op: Id,
+        name: &str,
+        large: bool,
+        args: Value,
+    ) -> Result<Value, Failure> {
         let (answer, answered) = oneshot::channel();
         // Only the last one who asks about an operation waits for its answer.
         drop(self.waiting(&op));

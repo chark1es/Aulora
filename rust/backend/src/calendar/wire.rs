@@ -211,20 +211,25 @@ pub(super) fn body(draft: &Draft, patch: bool) -> Result<Value> {
     }))
 }
 
+/// Whether both are the same moment or day.
+pub(super) fn same_time(a: &When, b: &When) -> bool {
+    match (a, b) {
+        (When::Day { date: a }, When::Day { date: b }) => a == b,
+        // Google keeps whole seconds.
+        (When::Time { at: a, .. }, When::Time { at: b, .. }) => a / 1000 == b / 1000,
+        _ => false,
+    }
+}
+
 impl Stored {
     /// Whether it already is as someone wanted it.
     pub(super) fn is(&self, draft: &Draft) -> bool {
         let same = |have: &Option<String>, want: &str| have.as_deref().unwrap_or_default() == want;
-        let at = |when: &When| match when {
-            When::Day { date } => (Some(date.clone()), None),
-            // Google keeps whole seconds.
-            When::Time { at, .. } => (None, Some(at / 1000)),
-        };
         same(&self.title, &draft.title)
             && same(&self.description, &draft.description)
             && same(&self.location, &draft.location)
-            && at(&self.start) == at(&draft.start)
-            && at(&self.end) == at(&draft.end)
+            && same_time(&self.start, &draft.start)
+            && same_time(&self.end, &draft.end)
     }
 }
 

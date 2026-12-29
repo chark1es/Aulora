@@ -443,7 +443,9 @@ async fn a_late_word_of_a_revocation_does_not_end_a_new_grant() {
 }
 
 async fn comment(world: &World, person: &Person, body: &str) -> aulora_api::Id {
+    let own = world.connection(person, Service::Github).await.account;
     let command = SendComment {
+        account: own.unwrap().id,
         repository: "octo/app".into(),
         number: 1,
         body: body.into(),
@@ -572,6 +574,7 @@ async fn a_refused_comment_says_why_and_a_disconnect_stops_it() {
         return;
     };
     let command = SendComment {
+        account: "2".into(),
         repository: "octo/secret".into(),
         number: 3,
         body: "Hello".into(),
@@ -582,6 +585,7 @@ async fn a_refused_comment_says_why_and_a_disconnect_stops_it() {
     assert!(matches!(failed, Sent::Failed { .. }), "{failed:?}");
     for body in ["", "  ", &"x".repeat(65_537)] {
         let command = SendComment {
+            account: "1".into(),
             body: body.into(),
             repository: "octo/app".into(),
             number: 1,
@@ -602,11 +606,40 @@ async fn a_refused_comment_says_why_and_a_disconnect_stops_it() {
         .sql(&format!("UPDATE members SET timeout_until = {until}"))
         .await;
     let command = SendComment {
+        account: "2".into(),
         repository: "octo/app".into(),
         number: 1,
         body: "Hello".into(),
     };
     world.command(&theo, &command).await.refused("denied");
+    world.server.close().await;
+}
+
+/// It was written without a connection, and meanwhile another device has changed the account.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comment_never_goes_out_with_another_account() {
+    let Some((world, mira, _)) = world().await else {
+        return;
+    };
+    let command = |account: &str| SendComment {
+        account: account.into(),
+        repository: "octo/app".into(),
+        number: 1,
+        body: "From work".into(),
+    };
+    world.net.octo.lock().unwrap().person(4, "mira-at-home");
+    world.disconnect(&mira, Service::Github).await;
+    world
+        .connect(&mira, Service::Github, Access::Write, "4")
+        .await;
+    let other = world.command(&mira, &command("1")).await;
+    other.refused("invalid");
+    world.drain().await;
+    assert!(on_issue(&world).is_empty());
+    // Whoever has looked at it sends it with the new one.
+    world.command(&mira, &command("4")).await.ok();
+    world.drain().await;
+    assert_eq!(on_issue(&world), ["From work"]);
     world.server.close().await;
 }
 
@@ -663,6 +696,7 @@ async fn turned_off_github_waits_and_loses_nothing() {
         .await
         .refused(refused);
     let command = SendComment {
+        account: "2".into(),
         repository: "octo/app".into(),
         number: 1,
         body: "Hello".into(),
