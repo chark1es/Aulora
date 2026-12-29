@@ -407,13 +407,14 @@ impl Accounts {
                 }
                 vec![keep]
             }
-            Outcome::Done(session) => self.signed_in(*session, now),
+            Outcome::Done(session) => self.arrived_with(*session, now),
         };
         out.extend(self.end_visit());
         out
     }
 
-    fn signed_in(&mut self, session: Session, now: Now) -> Vec<Do> {
+    /// Someone has just signed in.
+    fn arrived_with(&mut self, session: Session, now: Now) -> Vec<Do> {
         self.enter = None;
         self.visit = None;
         let removed = session.removed.clone();

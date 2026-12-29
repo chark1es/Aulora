@@ -851,8 +851,8 @@ impl Client {
             .reach
             .look(&mut self.accounts, on, platform, now, &mut alerts.out);
         // Right after a start nothing is known yet, and that isn't zero.
-        let mut all = self.accounts.signed_in().peekable();
-        if all.peek().is_none() || all.any(Account::is_online) {
+        let is_empty = self.accounts.signed_in().next().is_none();
+        if is_empty || self.accounts.signed_in().any(Account::is_online) {
             let badge = alerts.notices.badge(&self.accounts, now);
             if alerts.badge.replace(badge) != Some(badge) {
                 alerts.out.push(Alert::Badge(badge));

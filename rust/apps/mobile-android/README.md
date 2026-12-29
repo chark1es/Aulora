@@ -18,7 +18,7 @@ M7](#the-trial-of-m7) showed. The preview installs as
 
 - Targeting Android 17 (API 37), with the checks on it. The app targets API 36 now.
 - With calls: the owner's yes, and [the forms for Google
-  Play](../../../docs/rust-redesign/phone-packages.md#googles-forms-for-calls) with three videos.
+  Play](../../../docs/rust-redesign/phone-packages.md#forms-at-google-for-calls) with three videos.
 - Notices, and what [the packages for phones](../../../docs/rust-redesign/phone-packages.md) still wait for.
 
 ## Servers and certificates
@@ -302,7 +302,7 @@ on an ordinary phone.
 ## What Google Play asks
 
 The answers for the Play Console are in [the packages for
-phones](../../../docs/rust-redesign/phone-packages.md#googles-forms-for-calls): why the service runs in the foreground,
+phones](../../../docs/rust-redesign/phone-packages.md#forms-at-google-for-calls): why the service runs in the foreground,
 what each of its types is for, and which videos Google wants. They are for a package with calls only.
 
 ## Packaging

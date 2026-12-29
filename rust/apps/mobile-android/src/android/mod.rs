@@ -75,6 +75,7 @@ macro_rules! bind {
                 SecretKey => "javax.crypto.SecretKey",
                 SeekBar => "android.widget.SeekBar",
                 Surface => "android.view.Surface",
+                StatusBarNotification => "android.service.notification.StatusBarNotification",
                 SurfaceHolder => "android.view.SurfaceHolder",
                 SurfaceHolderCallback => "android.view.SurfaceHolder$Callback",
                 SurfaceView => "android.view.SurfaceView",
