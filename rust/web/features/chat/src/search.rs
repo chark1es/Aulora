@@ -8,8 +8,11 @@ use aulora_api::{
     chat::{Archive, ChannelSnapshot, Heads, MAX_MESSAGES, Message, MessagesById},
     read,
 };
-use aulora_client_chat::{ById, track::searchable};
-use aulora_storage::{ArchivePage, matches};
+use aulora_client_chat::{
+    ById,
+    track::{is_newer, searchable},
+};
+use aulora_storage::{ArchivePage, Hit, matches};
 use aulora_web_client::{Link, StreamUpdate};
 use aulora_web_shell::{Route, Shell, pause, piece};
 use aulora_web_storage::BrowserUnicode;
@@ -45,6 +48,10 @@ pub struct Index {
     visited: StoredValue<ById<Mark>>,
     /// Grows when something new came into the index, so that a search looks again.
     news: RwSignal<u32>,
+    /// The messages that the open search has asked the server about.
+    asked: StoredValue<Vec<Id>>,
+    /// Those of them that a stream has told of since.
+    changed: RwSignal<ById<Message>>,
     /// Channels that are searched in full, and all of them.
     progress: RwSignal<(usize, usize)>,
 }
@@ -65,6 +72,8 @@ pub(crate) fn begin(shell: Shell) {
         heads: StoredValue::new(ById::new()),
         visited: StoredValue::new(ById::new()),
         news: RwSignal::new(0),
+        asked: StoredValue::new(vec![]),
+        changed: RwSignal::new(ById::new()),
         progress: RwSignal::new((0, 0)),
     };
     INDEX.set(Some(index));
@@ -95,6 +104,38 @@ impl Index {
         });
         channels.sort_by_key(|id| std::cmp::Reverse(last(id)));
         channels
+    }
+
+    /// A stream tells of this message. It can be among the results.
+    pub(crate) fn heard(&self, message: &Message) {
+        if !self.asked.with_value(|asked| asked.contains(&message.id)) {
+            return;
+        }
+        self.changed.update(|changed| {
+            let known = changed.get(&message.id);
+            if known.is_none_or(|known| is_newer(message, known)) {
+                changed.insert(message.id.clone(), message.clone());
+            }
+        });
+    }
+
+    /// The results as they are now, without what is in a channel that can't be read any more.
+    fn refresh(&self, found: &mut Found) {
+        self.changed.with(|changed| {
+            for message in &mut found.messages {
+                let new = changed.get(&message.id);
+                if let Some(new) = new.filter(|new| is_newer(new, message)) {
+                    message.clone_from(new);
+                }
+            }
+        });
+        let letters = BrowserUnicode::default();
+        let words = &found.words;
+        found.messages.retain(|message| {
+            let channel = self.workspace.channel(&message.channel);
+            channel.is_some_and(|own| own.permissions.has(Permission::ReadHistory))
+                && shows(&letters, message, words)
+        });
     }
 
     /// Brings the index up to date.
@@ -210,11 +251,15 @@ impl Index {
         let done = Rc::new(Cell::new(false));
         let ready = done.clone();
         let name = stream.clone();
+        let index = *self;
         let cursor = shelf::cursor(&local, &stream);
         let subscription = live.subscribe_from(&stream, cursor, move |update| match update {
             StreamUpdate::Snapshot { head, data } => {
                 if let Some(found) = read::<ChannelSnapshot>(data) {
                     shelf::snapshot(&local, &name, *head, &found);
+                    for message in &found.window.messages {
+                        index.heard(message);
+                    }
                 }
             }
             StreamUpdate::Event {
@@ -225,6 +270,9 @@ impl Index {
                     .filter(|_| kind == "message")
                     .and_then(read::<Message>);
                 shelf::event(&local, &name, *seq, message.as_ref());
+                if let Some(message) = message {
+                    index.heard(&message);
+                }
             }
             StreamUpdate::Ready | StreamUpdate::Closed(_) => ready.set(true),
             StreamUpdate::Signal { .. } | StreamUpdate::Delayed => {}
@@ -304,38 +352,56 @@ impl Index {
         let channels = channel.map_or_else(|| self.channels(), |channel| vec![channel]);
         let streams: Vec<String> = channels.iter().map(chat_stream).collect();
         let names: Vec<&str> = streams.iter().map(String::as_str).collect();
-        let results = local
-            .with(|store| store.search(text, &names, None, HITS))
-            .map_err(|_| "The search doesn't work right now. Try again.".to_owned())?;
-        let messages: Vec<Id> = results
-            .hits
-            .iter()
-            .filter_map(|hit| Id::new(hit.id.clone()))
-            .take(MAX_MESSAGES)
-            .collect();
-        if messages.is_empty() {
-            return Ok(Found::default());
+        let mut last: Option<Hit> = None;
+        loop {
+            let results = local
+                .with(|store| store.search(text, &names, last.as_ref(), HITS))
+                .map_err(|_| "The search doesn't work right now. Try again.".to_owned())?;
+            let mut found = Found {
+                words: text.to_owned(),
+                messages: vec![],
+                more: results.hits.len() >= HITS,
+                cut_short: results.cut_short,
+            };
+            let ids = results.hits.iter().map(|hit| Id::new(hit.id.clone()));
+            let messages: Vec<Id> = ids.flatten().take(MAX_MESSAGES).collect();
+            if !messages.is_empty() {
+                self.asked.update_value(|asked| {
+                    let new = messages.iter().filter(|id| !asked.contains(id));
+                    let new: Vec<Id> = new.cloned().collect();
+                    asked.extend(new);
+                });
+                let answer = shell.http().ask(&MessagesById { messages }).await;
+                found.messages = answer.map_err(|failure| match failure.code {
+                    Code::Unavailable => {
+                        "Search needs a connection to show what it found.".to_owned()
+                    }
+                    _ => failure.message,
+                })?;
+                // Someone can have changed one since the index took it in.
+                let letters = BrowserUnicode::default();
+                found.messages.retain(|one| shows(&letters, one, text));
+            }
+            // Older ones can be left where all of these have changed.
+            if !found.messages.is_empty() || !found.more {
+                return Ok(found);
+            }
+            last = results.hits.last().cloned();
         }
-        let found = shell.http().ask(&MessagesById { messages }).await;
-        let mut messages = found.map_err(|failure| match failure.code {
-            Code::Unavailable => "Search needs a connection to show what it found.".to_owned(),
-            _ => failure.message,
-        })?;
-        // Someone can have changed one since the index took it in.
-        let letters = BrowserUnicode::default();
-        messages.retain(|message| {
-            searchable(message).is_some_and(|words| matches(&letters, words, text))
-        });
-        Ok(Found {
-            messages,
-            cut_short: results.cut_short,
-        })
     }
+}
+
+fn shows(letters: &BrowserUnicode, message: &Message, words: &str) -> bool {
+    searchable(message).is_some_and(|text| matches(letters, text, words))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Found {
+    /// What was looked for.
+    words: String,
     messages: Vec<Message>,
+    /// Older ones have the words too, or had them.
+    more: bool,
     cut_short: bool,
 }
 
@@ -406,6 +472,10 @@ pub(crate) fn Hits(hunt: Hunt) -> impl IntoView {
     let shell = workspace().shell();
     let found = RwSignal::new(None::<Result<Found, String>>);
     let round = StoredValue::new(0_u32);
+    on_cleanup(|| {
+        index().asked.set_value(vec![]);
+        index().changed.set(ById::new());
+    });
     // Whether the index goes on. A search can come before that is known, and waits for it.
     let goes_on = RwSignal::new(None::<bool>);
     spawn_local(async move {
@@ -446,19 +516,28 @@ pub(crate) fn Hits(hunt: Hunt) -> impl IntoView {
         }
     });
     let results = move || {
-        let found = found.get()?;
+        let mut found = found.get()?;
+        if let Ok(found) = &mut found {
+            index().refresh(found);
+        }
         Some(match found {
             Err(problem) => view! { <p class="problem">{problem}</p> }.into_any(),
+            // All that were shown are deleted by now.
+            Ok(found) if found.messages.is_empty() && found.more => {
+                view! { <p>"Search again to find older messages."</p> }.into_any()
+            }
             Ok(found) if found.messages.is_empty() => view! { <p>"Nothing found."</p> }.into_any(),
             Ok(found) => {
                 let count = found.messages.len();
-                let count = if count == 1 {
+                let count = if found.more {
+                    format!("The newest {count} messages")
+                } else if count == 1 {
                     "1 message".to_owned()
                 } else {
                     format!("{count} messages")
                 };
                 view! {
-                    <p>{count} {found.cut_short.then_some(". Add a word to find more")}</p>
+                    <p>{count} {(found.cut_short || found.more).then_some(". Add a word to find more")}</p>
                     <ul role="list" class="rows">
                         {found
                             .messages

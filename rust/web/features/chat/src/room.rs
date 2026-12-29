@@ -1,6 +1,6 @@
 //! One open channel or conversation: its stream, its messages, who is typing
 //! and what was read. It lives as long as its view.
-use crate::{counts::counts, line::Line, linked, parcel::Parcels, shelf, when};
+use crate::{counts::counts, line::Line, linked, parcel::Parcels, search, shelf, when};
 use aulora_api::{
     Id,
     access::Channel,
@@ -211,6 +211,9 @@ impl Room {
                 if let Some(local) = self.shell.local() {
                     shelf::snapshot(&local, &stream, *head, &found);
                 }
+                for message in &found.window.messages {
+                    search::index().heard(message);
+                }
                 let known = self.read.with_untracked(Option::is_some);
                 if !(known && self.main.loaded.get_untracked()) {
                     self.main.mark.set(Some(found.read));
@@ -229,6 +232,7 @@ impl Room {
                     shelf::event(&local, &stream, *seq, message.as_ref());
                 }
                 if let Some(message) = message {
+                    search::index().heard(&message);
                     self.receive(&message);
                 }
                 if let ("github", Some(data)) = (kind.as_str(), data)
