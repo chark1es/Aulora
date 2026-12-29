@@ -599,7 +599,9 @@ impl Client {
             Act::SendReply => {
                 self.with_services(|desks, accounts| desks.send_reply(accounts, account, now))
             }
-            Act::DropReply => self.with_services(|desks, _| desks.drop_reply(account)),
+            Act::DropReply => {
+                self.with_services(|desks, accounts| desks.drop_reply(accounts, account, now))
+            }
             Act::SaveEvent => {
                 let offset = self.zone.offset;
                 self.with_services(|desks, accounts| {
@@ -687,7 +689,10 @@ impl Client {
         let Some(desk) = self.sections.services.of_mut(account) else {
             return vec![];
         };
-        let is_other = desk.change(meeting, &offset);
+        let Some(is_other) = desk.change(meeting, &offset) else {
+            self.tell(NO_CHANCE);
+            return vec![];
+        };
         self.panes.push(account, crate::Pane::Services(Pane::Plan));
         if is_other {
             self.tell(DRAFTED);

@@ -276,6 +276,11 @@ impl Drafts {
             draft.text = Some(sending.text);
             return true;
         }
+        if is_untouched && draft.early {
+            // Nobody has read yet what the device has there.
+            draft.text = None;
+            return false;
+        }
         self.write(ctx, slot);
         false
     }

@@ -362,8 +362,18 @@ fn someone_answers_an_invitation_with_a_note() {
     phone.press("Yes");
     phone.put(&REPLY, 0, &"x".repeat(1001));
     let labels = phone.sheet(&REPLY).buttons.into_iter();
-    assert_eq!(labels.map(|one| one.label).collect::<Vec<_>>(), ["Cancel"]);
+    assert_eq!(labels.map(|one| one.label).collect::<Vec<_>>(), ["Discard"]);
     phone.put(&REPLY, 0, "I bring bread");
+    // Whoever leaves the page finds the note again, also after the app has ended.
+    phone.act(&Action::Back);
+    phone.is_left();
+    let mut phone = phone.again().with_events("write", &[dinner()]);
+    phone.press("Calendar");
+    phone.answer(EVENTS, events(&[dinner()]));
+    phone.press("Standup");
+    phone.press("Yes");
+    let fill = phone.sheet(&REPLY).fields.remove(0).fill.unwrap();
+    assert_eq!(fill.text, "I bring bread");
     assert_eq!(
         phone.row("Let Google mail the organizer").check,
         Some(false)
@@ -378,6 +388,10 @@ fn someone_answers_an_invitation_with_a_note() {
     );
     assert_eq!(phone.title(), "Standup");
     assert_eq!(phone.row("Answering “Standup”").detail, "Not sent yet");
+    // The note is on its way, so it isn't there a second time.
+    phone.press("Maybe");
+    let fill = phone.sheet(&REPLY).fields.remove(0).fill.unwrap();
+    assert_eq!(fill.text, "");
 }
 
 #[test]

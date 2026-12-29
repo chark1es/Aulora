@@ -19,7 +19,7 @@ use aulora_client_connections::{
     meeting::Form,
 };
 use aulora_connections::{
-    Back, Part as About, Say, Services, Shown, Step, Subject, Wish, comment_draft,
+    Back, Part as About, Say, Services, Shown, Step, Subject, Wish, comment_draft, reply_draft,
 };
 
 use super::{
@@ -109,7 +109,8 @@ pub(crate) struct Desk {
     front: Option<Pane>,
     /// What was typed to find a repository.
     pub find: String,
-    /// Comments that the services don't have yet, by the names of their drafts.
+    /// Comments, and notes of answers, that the services don't have yet, by the names of their
+    /// drafts.
     comments: BTreeMap<String, String>,
     /// They were asked whose account came back from the browser.
     pub asks: bool,
@@ -363,21 +364,30 @@ impl Desk {
         }
     }
 
+    /// Whether the phone has said what is in the form for a meeting. Nobody writes over that before.
+    fn knows_plan(&self) -> bool {
+        self.plan.is_some() || self.services.draft(DRAFT).is_some()
+    }
+
     /// Fills the form with what this meeting has. True if there is another draft, which stays.
-    pub fn change(&mut self, meeting: &Id, offset: Offset) -> bool {
+    /// Nothing if nobody knows yet whether there is one.
+    pub fn change(&mut self, meeting: &Id, offset: Offset) -> Option<bool> {
+        if !self.knows_plan() {
+            return None;
+        }
         if self.has_draft() {
             let of = match &self.plan {
                 Some(plan) => plan.of.clone(),
                 None => self.kept().and_then(|plan| plan.of),
             };
-            return of.as_ref() != Some(meeting);
+            return Some(of.as_ref() != Some(meeting));
         }
         if let Some(one) = self.services.meetings().get(meeting) {
             let plan = Plan::new(Form::of(one, offset), Some(one.id.clone()));
             self.leave_fields(&Text::Meeting);
             self.plan = Some(plan);
         }
-        false
+        Some(false)
     }
 
     // The calendar.
@@ -430,6 +440,10 @@ impl Desk {
         zone: &Zone,
     ) -> Option<bool> {
         let event = self.entry(day, mark, today, &zone.offset)?.event?;
+        if self.event.is_none() {
+            // Nobody writes over a draft that the phone hasn't read yet.
+            self.services.draft(EVENT)?;
+        }
         if self.has_event() {
             let kept = || Writing::read(self.services.draft(EVENT)?)?.rough.of;
             let of = match &self.event {
@@ -455,14 +469,18 @@ impl Desk {
         today: Date,
         offset: Offset,
     ) -> bool {
-        let event = self.entry(day, mark, today, offset);
-        let event = event.and_then(|one| one.event);
+        let Some(entry) = self.entry(day, mark, today, offset) else {
+            return false;
+        };
+        let draft = reply_draft(&entry.key);
+        let event = entry.event;
         let can = |event: &Event| Invite::of(event, access(&self.services)) == Invite::Yes;
         let Some(event) = event.filter(can) else {
             return false;
         };
         self.leave_fields(&Text::Reply);
-        self.reply = Some(Replying::new(event, answer));
+        let kept = self.written(&draft).to_owned();
+        self.reply = Some(Replying::new(event, answer, draft, &kept));
         true
     }
 
@@ -484,6 +502,9 @@ impl Desk {
         let Span::Time(from, to) = entry.span else {
             return None;
         };
+        if !self.knows_plan() {
+            return None;
+        }
         if self.has_draft() {
             return Some(true);
         }
@@ -640,7 +661,10 @@ impl Desk {
             let send = action(account, Act::SendReply);
             buttons.push(Button::main(send, "Send the answer"));
         }
-        buttons.push(Button::other(action(account, Act::DropReply), "Cancel"));
+        buttons.push(match own.is_touched() {
+            true => discarding(account, true, Act::DropReply),
+            false => Button::other(action(account, Act::DropReply), "Cancel"),
+        });
         Some(paper::Page {
             fields,
             buttons,
@@ -1087,19 +1111,36 @@ impl Desks {
     pub fn send_reply(&mut self, accounts: &mut Accounts, account: u64, now: Now) -> Outcome {
         let reply = self.of(account).and_then(|desk| desk.reply.as_ref());
         // The button isn't there with a note that is too long.
-        let Some(wish) = reply.and_then(Replying::wish) else {
+        let wish = reply.and_then(|reply| Some((reply.wish()?, reply.draft.clone())));
+        let Some((wish, draft)) = wish else {
             return Outcome::default();
         };
-        let mut out = self.drop_reply(account);
+        let mut out = self.write_down(accounts, account, now);
+        out.join(self.close_reply(account));
         out.join(
             self.call(accounts, account, now, |services, accounts, now| {
-                services.change_event(accounts, wish, "", now)
+                services.change_event(accounts, wish, &draft, now)
             }),
         );
         out
     }
 
-    pub fn drop_reply(&mut self, account: u64) -> Outcome {
+    /// Gives the answer up, and closes it. Whoever only leaves its page finds the note again.
+    pub fn drop_reply(&mut self, accounts: &mut Accounts, account: u64, now: Now) -> Outcome {
+        let mut out = self.write_down(accounts, account, now);
+        let reply = self.of(account).and_then(|desk| desk.reply.as_ref());
+        if let Some(draft) = reply.map(|reply| reply.draft.clone()) {
+            out.join(
+                self.call(accounts, account, now, |services, accounts, now| {
+                    services.typed(accounts, &draft, String::new(), now)
+                }),
+            );
+        }
+        out.join(self.close_reply(account));
+        out
+    }
+
+    fn close_reply(&mut self, account: u64) -> Outcome {
         if let Some(desk) = self.of_mut(account) {
             desk.reply = None;
             desk.leave_fields(&Text::Reply);
@@ -1404,6 +1445,9 @@ impl Part for Desks {
         } else if *text == Text::Reply {
             if let Some(reply) = &mut desk.reply {
                 reply.note = both;
+                let (draft, note) = (reply.draft.clone(), reply.kept().to_owned());
+                desk.comments.insert(draft, note);
+                desk.keep_at.get_or_insert(now.ticks + SOON);
             }
         } else if *text == Text::Event {
             if let Some(event) = &mut desk.event {
