@@ -46,9 +46,12 @@ pub struct Model {
     is_open: bool,
     /// Asks the store again after it couldn't do something.
     again: Option<Task<()>>,
+    /// This itself, while a note is written that the store doesn't have. So it stays until then,
+    /// also after the last view has gone.
+    holds: Option<Entity<Self>>,
     notice: Option<SharedString>,
     wake: Option<Task<()>>,
-    _hears: [Subscription; 2],
+    _hears: [Subscription; 3],
 }
 
 impl EventEmitter<Say> for Model {}
@@ -90,6 +93,7 @@ impl Model {
                     // Nothing of an account outlives it.
                     this.wake = None;
                     this.again = None;
+                    this.holds = None;
                     this.faces.clear(cx);
                     // The store has the notes of somebody who only has to sign in again.
                     if !this.access.is_lapsed(cx) {
@@ -101,6 +105,8 @@ impl Model {
                 this.load_faces(cx);
                 cx.notify();
             }),
+            // One more try for what the store couldn't take. The app waits for it.
+            access.on_rest(cx, |this, cx| this.keep_notes(cx)),
         ];
         let is_there = access.workspace(cx).is_some();
         let this = Self {
@@ -114,6 +120,7 @@ impl Model {
             writes: 0,
             is_open: false,
             again: None,
+            holds: None,
             notice: None,
             wake: None,
             _hears: hears,
@@ -160,6 +167,7 @@ impl Model {
                 if matches!(found, Some(None)) {
                     if this.people().is_some_and(|people| people.keep().is_some()) {
                         this.warn(cx);
+                        this.holds = Some(cx.entity());
                     }
                     this.try_again(cx, |this, cx| this.open_notes(cx));
                     return;
@@ -185,6 +193,9 @@ impl Model {
         };
         let text = people.keep().unwrap_or_default();
         if self.sent.as_ref().or(self.kept.as_ref()) == Some(&text) {
+            if self.sent.is_none() {
+                self.holds = None;
+            }
             return;
         }
         let Some(stream) = self.stream(cx) else {
@@ -194,6 +205,7 @@ impl Model {
         self.sent = Some(text.clone());
         // Nobody knows which one it has until it answers.
         self.kept = None;
+        self.holds = Some(cx.entity());
         let number = self.writes;
         let write = move |store: &mut Store| {
             let saved = read(store, &stream)
@@ -218,6 +230,7 @@ impl Model {
         match is_saved {
             Some(true) => {
                 self.kept = text;
+                self.holds = None;
                 if self.notice.as_deref() == Some(UNKEPT) {
                     self.notice = None;
                     cx.notify();
@@ -227,7 +240,7 @@ impl Model {
                 self.warn(cx);
                 self.try_again(cx, Self::keep_notes);
             }
-            None => {}
+            None => self.holds = None,
         }
     }
 
