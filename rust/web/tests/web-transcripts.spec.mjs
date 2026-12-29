@@ -123,12 +123,27 @@ test("a transcript grows while people speak, and is corrected", async ({ page, s
   await button(form, "Save").click();
   await expect(form).toHaveCount(0);
   // Only what was changed is sent.
-  const changed = { line: "l2", text: "We need new tiles." };
+  const changed = { line: "l2", text: "We need new tiles.", before: LINES[1].text };
   expect(await hall.sent("transcripts.edit_line")).toEqual([changed]);
   const corrected = { ...LINES[1], text: changed.text, edited: true };
   await hall.says([LINES[0], corrected, LINES[2]], corrected);
   await expect(turns(page).first()).toContainText("new tiles.");
   await expect(turns(page).first()).toContainText("Corrected");
+
+  // Two people correct the same. The second one sees that before anything is sent.
+  await button(view(page), "Correct what Mira Solen said at 0:00").click();
+  await form.getByRole("textbox", { name: "Part 1" }).fill("The north side is leaking.");
+  const theirs = { ...LINES[0], text: "The north side has a leak.", edited: true };
+  await hall.says([theirs, corrected, LINES[2]], theirs);
+  await expect(form.getByText("Somebody else has changed this meanwhile.")).toBeVisible();
+  await expect(form.getByRole("textbox", { name: "Part 1" })).toHaveValue("The north side is leaking.");
+  await button(form, "Save").click();
+  await button(form, "Keep mine").click();
+  await button(form, "Save").click();
+  await expect(form).toHaveCount(0);
+  expect((await hall.sent("transcripts.edit_line")).slice(1)).toEqual([
+    { line: "l1", text: "The north side is leaking.", before: theirs.text },
+  ]);
 
   await hall.answer("transcripts.stop", null);
   await button(view(page), "Stop the transcript").click();

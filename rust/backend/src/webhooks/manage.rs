@@ -127,18 +127,34 @@ impl Handle for CreateWebhook {
     }
 }
 
+/// Fails if somebody else has made something else of it since the caller looked. Whoever wants
+/// what is there already changes nothing.
+fn check_seen<T: PartialEq>(seen: Option<&T>, now: &T, wanted: &T) -> Result<()> {
+    if seen.is_some_and(|seen| seen != now) && wanted != now {
+        return Err(Error::conflict(
+            "Someone else has just changed this webhook. Look at it again.",
+        ));
+    }
+    Ok(())
+}
+
 impl Handle for UpdateWebhook {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
+        // Locked, so what the caller saw can be compared.
         let (old, from) = open(ctx, &self.webhook).await?;
         let mut changed = Vec::new();
         let mut next = old.clone();
         if let Some(wanted) = &self.name {
             next = name(wanted, MAX_NAME)?;
+            check_seen(self.before_name.as_ref(), &old, &next)?;
             if next != old {
                 changed.push("name");
             }
         }
         let mut channel = from.clone();
+        if let Some(to) = &self.channel {
+            check_seen(self.before_channel.as_ref(), &from, to)?;
+        }
         if let Some(to) = self.channel.filter(|to| *to != from) {
             check_target(ctx, &to).await?;
             channel = to;

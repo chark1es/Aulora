@@ -6,13 +6,14 @@ use aulora_api::{
     webhooks::{CreateWebhook, DeleteWebhook, SetWebhookToken, UpdateWebhook, Webhook, Webhooks},
 };
 use aulora_client_settings::secret;
+use aulora_web_identity::act;
 use aulora_web_shell::{Place, Shell};
-use aulora_web_ui::{Dialog, Show, TextField, empties};
+use aulora_web_ui::{Dialog, Show, Text, TextField, empties};
 use aulora_web_workspace::{
     asked::{Asked, NO_CHANCE, Once, Pick, Sure, button, list, origin, random, row},
     places_with, workspace,
 };
-use leptos::prelude::*;
+use leptos::{prelude::*, task::spawn_local};
 
 #[derive(Clone, Copy)]
 struct Page {
@@ -25,8 +26,12 @@ struct Page {
     /// The one that is being changed.
     changing: RwSignal<Option<Webhook>>,
     open: RwSignal<bool>,
-    name: RwSignal<String>,
+    name: Text,
     channel: Pick,
+    /// The channel that it had when they changed it.
+    seen: RwSignal<String>,
+    /// Somebody else has moved it too.
+    moved: RwSignal<bool>,
 }
 
 impl Page {
@@ -74,8 +79,10 @@ impl Page {
             );
         });
         let change = button("Change", name.clone(), move || {
-            self.name.set(changed.name.clone());
+            self.name.reset(changed.name.clone());
             self.channel.set(changed.channel.to_string());
+            self.seen.set(changed.channel.to_string());
+            self.moved.set(false);
             self.changing.set(Some(changed.clone()));
             self.open.set(true);
         });
@@ -95,29 +102,80 @@ impl Page {
         row(name, detail, buttons.into_any())
     }
 
+    /// Somebody else can change the same one meanwhile.
+    fn follow(self) {
+        let own = self
+            .changing
+            .with(|own| own.as_ref().map(|own| own.id.clone()));
+        let now = self.found.with(|all| {
+            let now = all.iter().find(|one| Some(&one.id) == own.as_ref());
+            now.map(|now| (now.name.clone(), now.channel.to_string()))
+        });
+        let Some((name, channel)) = now.flatten() else {
+            return;
+        };
+        self.name.follow(name);
+        let (seen, own) = (self.seen.get_untracked(), self.channel.now());
+        if channel == seen {
+            return;
+        }
+        if own == seen {
+            self.channel.set(channel.clone());
+        } else if own != channel {
+            self.moved.set(true);
+        }
+        self.seen.set(channel);
+    }
+
     fn editor(self) -> AnyView {
+        Effect::new(move |_| self.follow());
+        let changed = move || self.open.get() && self.name.is_changed();
+        self.shell.protect(Signal::derive(changed));
         let save = move |event: leptos::ev::SubmitEvent| {
             event.prevent_default();
-            let Some(before) = self.changing.get_untracked() else {
+            // Both names stand there while somebody has to choose.
+            let (Some(own), Some(_)) = (self.changing.get_untracked(), self.name.ready()) else {
                 return;
             };
-            let name = self.name.get_untracked();
-            let channel = Id::new(self.channel.now()).filter(|id| *id != before.channel);
-            // Only what is different, so that nobody else's change is lost.
+            // Only what is different, and what it was, so that nobody else's change is lost.
+            let (name, seen) = (self.name.change(), Id::new(self.seen.get_untracked()));
+            let channel = Id::new(self.channel.now()).filter(|id| Some(id) != seen.as_ref());
             let command = UpdateWebhook {
-                webhook: before.id,
-                name: (name != before.name).then_some(name),
+                webhook: own.id,
+                before_name: name.as_ref().map(|_| self.name.seen()),
+                name,
+                before_channel: seen.filter(|_| channel.is_some()),
                 channel,
             };
-            self.found.then(command, move |()| {
-                self.open.try_set(false);
+            self.moved.set(false);
+            spawn_local(async move {
+                if act(self.shell, &command).await.is_some() {
+                    self.open.try_set(false);
+                }
+                // No stream announces them. After a refusal it shows what the other one did.
+                self.found.load();
             });
+        };
+        let places = self.places;
+        let elsewhere = move || {
+            let place = self.moved.get().then(|| self.seen.get())?;
+            let name = places.with(|places| {
+                let place = places.iter().find(|(id, _)| *id == place);
+                place.map_or("another channel".to_owned(), |(_, name)| name.clone())
+            });
+            Some(format!(
+                "Somebody else has moved it to {name} meanwhile. Save again to put yours in its place."
+            ))
         };
         view! {
             <Dialog open=self.open title="Change the webhook">
                 <form on:submit=save>
-                    <TextField label="Name" value=self.name />
+                    <TextField label="Name" value=self.name.value />
+                    {self.name.meanwhile()}
                     {self.channel.field("Posts in")}
+                    <p class="problem" role="alert">
+                        {elsewhere}
+                    </p>
                     <button class="button primary" type="submit">
                         "Save"
                     </button>
@@ -143,8 +201,10 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
         places,
         changing: RwSignal::new(None),
         open: RwSignal::new(false),
-        name: RwSignal::new(String::new()),
+        name: Text::new(""),
         channel: Pick::new(places),
+        seen: RwSignal::new(String::new()),
+        moved: RwSignal::new(false),
     };
     let (name, channel) = (RwSignal::new(String::new()), Pick::new(places));
     let make = move |event: leptos::ev::SubmitEvent| {

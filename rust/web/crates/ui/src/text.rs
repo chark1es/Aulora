@@ -66,6 +66,11 @@ impl Text {
         (!waits).then(|| self.value.get_untracked())
     }
 
+    /// What the server had when they changed it, for a server that compares that.
+    pub fn seen(self) -> String {
+        self.base.get_untracked()
+    }
+
     /// The server took this. The page can have heard of it before the answer, and then it isn't
     /// somebody else's.
     pub fn saved(self, text: String) {

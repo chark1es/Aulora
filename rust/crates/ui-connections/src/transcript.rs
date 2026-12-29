@@ -1,7 +1,10 @@
 //! One transcript: what was said, also while the call goes on, its summary, and what can be
 //! corrected in both.
 
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 use aulora_api::{
     Failure, Id,
@@ -336,8 +339,23 @@ impl TranscriptView {
         self.begin(Work::Lines(turn.name.to_owned(), fields), w, cx);
     }
 
+    /// The text of each part by now, while some are being corrected.
+    fn parts_now(&self, cx: &App) -> BTreeMap<Id, String> {
+        let work = self.doing.as_ref().map(|doing| &doing.work);
+        let Some(Work::Lines(_, all)) = work else {
+            return BTreeMap::new();
+        };
+        let turns = self.sheet(cx).map(|sheet| sheet.reading().turns());
+        let lines = turns.into_iter().flatten().flat_map(|turn| turn.lines);
+        lines
+            .filter(|line| all.iter().any(|(id, ..)| *id == line.id))
+            .map(|line| (line.id.clone(), line.text.clone()))
+            .collect()
+    }
+
     /// Sends what is written, or what was asked about.
     fn go(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let now = self.parts_now(cx);
         let (Some(doing), Some(model)) = (&mut self.doing, &self.model) else {
             return;
         };
@@ -347,8 +365,32 @@ impl TranscriptView {
         doing.problem = None;
         let id = self.id.clone();
         let mut sent = vec![];
-        match &doing.work {
+        match &mut doing.work {
             Work::Lines(_, all) => {
+                // Somebody else can have corrected the same since. Theirs is taken over where
+                // nothing is written here, and otherwise the person decides.
+                let mut theirs = vec![];
+                for (line, old, field) in all.iter_mut() {
+                    let Some(new) = now.get(line).filter(|new| new.as_str() != old.as_str()) else {
+                        continue;
+                    };
+                    let typed = field.value(cx);
+                    if typed.trim() == old.trim() {
+                        field.set_value(new.clone(), cx);
+                    } else if typed.trim() != new.trim() {
+                        theirs.push(format!("“{}”", new.trim()));
+                    }
+                    old.clone_from(new);
+                }
+                if !theirs.is_empty() {
+                    let theirs = theirs.join(", ");
+                    let why = format!(
+                        "Somebody else has corrected this meanwhile. It says {theirs} now. Save again to put yours in its place."
+                    );
+                    doing.problem = Some(why.into());
+                    cx.notify();
+                    return;
+                }
                 for (line, old, field) in all {
                     let text = field.value(cx);
                     if text.trim() == old.trim() {
@@ -356,7 +398,7 @@ impl TranscriptView {
                     }
                     sent.push(model.update(cx, |model, cx| {
                         model.fill_in(cx, |services, accounts, now| {
-                            services.correct_line(accounts, line.clone(), &text, now)
+                            services.correct_line(accounts, line.clone(), old, &text, now)
                         })
                     }));
                 }
