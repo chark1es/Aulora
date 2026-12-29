@@ -119,6 +119,9 @@ pub struct People {
     arrived: Option<(WindowId, SharedString)>,
     /// To say once.
     said: Vec<String>,
+    /// The same about accounts whose person has to sign in again, by their servers. The page of
+    /// each says it too.
+    lapsed: Vec<(SharedString, String)>,
     /// This computer has data and battery to spare. Not known at first.
     spare: bool,
     talking: BTreeMap<u64, Talking>,
@@ -386,6 +389,7 @@ impl People {
             lifted: vec![],
             arrived: None,
             said: vec![],
+            lapsed: vec![],
             spare: false,
             talking: BTreeMap::new(),
             calls,
@@ -1330,8 +1334,10 @@ impl People {
                 self.follow_calls(cx, Calls::follow_accounts);
                 self.forget_plays(cx);
                 // It can come again with a better reason, which stands on the page.
-                if is_new {
-                    self.say(&format!("{name}: {}", why.message()), cx);
+                let id = self.accounts().account(*number).and_then(id_of);
+                if let Some(id) = id.filter(|_| is_new) {
+                    let words = format!("{name}: {}", why.message());
+                    self.lapsed.push((id, words));
                 }
             }
             // The server takes the account, so it can also say who that is.
@@ -1391,9 +1397,14 @@ impl People {
         there
     }
 
-    /// What to say in a notice, once.
-    pub fn take_said(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.said)
+    /// What to say in a notice, once. Nothing about the account of the server that is `shown`: its
+    /// own page is there already.
+    pub fn take_said(&mut self, shown: Option<&SharedString>) -> Vec<String> {
+        let mut said = std::mem::take(&mut self.said);
+        let lapsed = std::mem::take(&mut self.lapsed).into_iter();
+        let elsewhere = lapsed.filter(|(server, _)| Some(server) != shown);
+        said.extend(elsewhere.map(|(_, words)| words));
+        said
     }
 
     /// The window that has to show this server now, because someone signed in there.

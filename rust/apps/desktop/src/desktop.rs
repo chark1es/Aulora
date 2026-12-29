@@ -14,7 +14,7 @@ use crate::{
     tray, unsaved,
     update::{UpdatesFeature, Updating, Wish},
     window::Windows,
-    workspace::WorkspaceFeature,
+    workspace::{self, WorkspaceFeature},
 };
 use async_channel::Sender;
 use aulora_account::{Accounts, Standing};
@@ -650,6 +650,7 @@ impl Desktop {
         aulora_desktop_notes::register(rescue, cx);
         let desktop = Rc::downgrade(self);
         let mut kept: Vec<u64> = vec![];
+        let mut away: Vec<u64> = vec![];
         cx.observe(&people, move |people, cx| {
             // This runs often, and the accounts are mostly the same.
             let all = people.read(cx).accounts().all();
@@ -665,9 +666,14 @@ impl Desktop {
             }
             let all = people.read(cx).accounts().all().iter();
             let outside = all.filter(|own| own.lists.standing() == Standing::Outside);
-            for account in outside.map(|own| own.number).collect::<Vec<_>>() {
+            let outside: Vec<u64> = outside.map(|own| own.number).collect();
+            for &account in &outside {
                 aulora_drive_gpui::left(account, cx);
+                if !away.contains(&account) {
+                    workspace::left(account, cx);
+                }
             }
+            away = outside;
             if let Some(desktop) = desktop.upgrade() {
                 desktop.follow_people(cx);
             }
@@ -884,7 +890,9 @@ impl Desktop {
                 }
             });
         }
-        let said = people.update(cx, |people, _| people.take_said());
+        let front = self.front(cx);
+        let shown = front.and_then(|front| front.read(cx).ok()?.shown_server(cx));
+        let said = people.update(cx, |people, _| people.take_said(shown.as_ref()));
         if !said.is_empty() {
             let said = said.into_iter().map(Notice::Account);
             self.notices.borrow_mut().extend(said);

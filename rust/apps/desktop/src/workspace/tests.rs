@@ -82,6 +82,65 @@ fn a_row_has_a_menu_for_the_keyboard(cx: &mut TestAppContext) {
     assert_eq!(args, json!({"channel": "general", "hidden": true}));
 }
 
+/// What `work` finds in Mira's store, which does everything in its order.
+fn in_store<R: Send + 'static>(
+    stage: &Stage,
+    work: impl FnOnce(&mut Store) -> R + Send + 'static,
+    cx: &mut TestAppContext,
+) -> R {
+    let (tell, found) = mpsc::channel();
+    let work = move |store: &mut Store| tell.send(work(store)).unwrap();
+    cx.update(|cx| {
+        let number = stage.people.read(cx).accounts().all()[0].number;
+        let access = aulora_feature::numbered(number, cx).unwrap();
+        access.store(work, cx).detach();
+    });
+    found.recv_timeout(Duration::from_secs(20)).unwrap()
+}
+
+fn closed_groups(store: &Store) -> String {
+    store.draft("user:mira", "chat.closed").unwrap().text
+}
+
+/// The server puts Mira out of the workspace.
+fn is_out(stage: &Stage, cx: &mut TestAppContext) {
+    let outside = fixtures::user(false, &[], false);
+    stage.snapshot("user:mira", 2, outside, cx);
+}
+
+#[gpui::test]
+fn whoever_is_out_of_the_workspace_leaves_none_of_its_groups_here(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    stage.tab_to("Channels", cx);
+    stage.press("enter", cx);
+    let kept = in_store(&stage, |store| closed_groups(store), cx);
+    assert!(kept.contains("channels"), "{kept}");
+    is_out(&stage, cx);
+    assert_eq!(in_store(&stage, |store| closed_groups(store), cx), "");
+}
+
+#[gpui::test]
+fn the_same_counts_if_it_happened_while_the_app_was_closed(cx: &mut TestAppContext) {
+    let stage = Stage::offline(cx);
+    let write = |store: &mut Store| {
+        let text = r#"["category.c1","hidden"]"#;
+        store
+            .save_draft("user:mira", "chat.closed", 0, text)
+            .is_ok()
+    };
+    assert!(in_store(&stage, write, cx));
+    let welcome = Server::Welcome {
+        epoch: 1_800_000_000_000,
+        user: id("mira"),
+        session: id("s1"),
+    };
+    stage.hear(welcome, cx);
+    // Nobody has the list of channels open.
+    is_out(&stage, cx);
+    assert_eq!(in_store(&stage, |store| closed_groups(store), cx), "");
+}
+
 #[gpui::test]
 fn what_someone_closed_is_kept(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
@@ -98,18 +157,7 @@ fn what_someone_closed_is_kept(cx: &mut TestAppContext) {
             .collect()
     };
     let closed = rows(&stage, cx).len();
-    let number = cx.update(|cx| stage.people.read(cx).accounts().all()[0].number);
-    let (tell, kept) = mpsc::channel();
-    let read = move |store: &mut Store| {
-        let kept = store.draft("user:mira", "chat.closed").unwrap();
-        tell.send(kept.text).unwrap();
-    };
-    cx.update(|cx| {
-        let access = aulora_feature::numbered(number, cx).unwrap();
-        access.store(read, cx).detach();
-    });
-    // The store does everything in its order.
-    let kept = kept.recv_timeout(Duration::from_secs(20)).unwrap();
+    let kept = in_store(&stage, |store| closed_groups(store), cx);
     assert_eq!(kept, r#"["channels","hidden"]"#);
     // Another press opens it again.
     stage.press("enter", cx);

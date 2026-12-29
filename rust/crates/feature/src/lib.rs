@@ -437,6 +437,16 @@ impl Access {
         self.workspace(cx).is_some_and(Account::is_online)
     }
 
+    /// Whether the person only has to sign in again. The store keeps what they wrote until then,
+    /// so don't offer it for copying: nobody may read it now.
+    pub fn is_lapsed(&self, cx: &App) -> bool {
+        let backend = self.backend(cx);
+        let own = backend
+            .accounts(cx)
+            .and_then(|all| all.account(self.number));
+        own.is_some_and(|own| own.lapse().is_some())
+    }
+
     /// Who this is, once the server said so.
     pub fn me<'a>(&self, cx: &'a App) -> Option<&'a Me> {
         self.backend(cx).me(self.number, cx)

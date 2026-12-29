@@ -74,13 +74,28 @@ impl Closed {
         self.keys.retain(|key| is_there(key));
         self.changed = true;
         cx.notify();
-        let text = serde_json::to_string(&self.keys).ok();
-        let Some((stream, text)) = self.stream(cx).zip(text) else {
+        if let Ok(text) = serde_json::to_string(&self.keys) {
+            self.write(text, cx);
+        }
+    }
+
+    /// This person isn't in the workspace any more, so nothing about its groups stays.
+    pub fn forget(&mut self, cx: &mut Context<Self>) {
+        self.keys = at_first();
+        self.changed = true;
+        cx.notify();
+        self.write(String::new(), cx);
+    }
+
+    fn write(&self, text: String, cx: &mut Context<Self>) {
+        let Some(stream) = self.stream(cx) else {
             return;
         };
         let write = move |store: &mut Store| {
             // Without the store, this lasts until the app ends.
-            if let Some((revision, _)) = read(store, &stream) {
+            if let Some((revision, kept)) = read(store, &stream)
+                && kept != text
+            {
                 let _ = store.save_draft(&stream, SLOT, revision, &text);
             }
         };

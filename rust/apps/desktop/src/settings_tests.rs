@@ -1,12 +1,17 @@
 //! The settings as whole screens, with real accounts. The test plays the server, and nothing
 //! here ever reaches a network.
-use crate::{chat::tests::Stage, desktop::tests::type_in, people_tests::answer_later};
+use crate::{
+    chat::tests::{ELSEWHERE, Stage, kept},
+    desktop::tests::type_in,
+    people::id_of,
+    people_tests::answer_later,
+};
 use aulora_account::{Event, fixtures};
 use aulora_api::{
-    Code, Failure, Server, SessionOver,
+    Code, Config, Failure, Server, SessionOver,
     access::{Permission, Permissions},
 };
-use aulora_api_client::Reply;
+use aulora_api_client::{Gate, Reply};
 use aulora_conversation::{Shelf, Slot};
 use aulora_storage::Store;
 use aulora_ui_gpui::{AccountRequest, Shell};
@@ -434,6 +439,7 @@ fn whoever_has_to_sign_in_again_keeps_what_they_wrote(cx: &mut TestAppContext) {
     let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
     ends(&stage, Some(SessionOver::PasswordChanged), cx);
     assert!(is_signed_in(&stage, cx), "it waits for them");
+    assert!(!cx.has_pending_prompt(), "the page says it");
     let page = stage.page(cx);
     for words in [
         "The password of this account was changed or removed.",
@@ -466,6 +472,157 @@ fn whoever_has_to_sign_in_again_keeps_what_they_wrote(cx: &mut TestAppContext) {
         cx.update(|cx| stage.people.read(cx).accounts().enter().is_some())
     };
     assert!(enters(&stage, cx) && !stage.page(cx).contains("Remove from this computer"));
+}
+
+/// Goes from the page in the place of Mira's account through the whole sign-in, as this person.
+/// Nothing of what she has there can be read on the way.
+fn signs_in_as(user: &str, stage: &mut Stage, cx: &mut TestAppContext) {
+    // What was asked before is about something else.
+    stage.wait("nothing", cx, |_, _| true);
+    stage.checks.clear();
+    shows_nothing(stage, cx);
+    stage.tab_to("Sign in again", cx);
+    stage.press("enter", cx);
+    stage.wait("the server's version", cx, |this, _| {
+        !this.checks.is_empty()
+    });
+    shows_nothing(stage, cx);
+    let config = Config {
+        api_version: 2,
+        version: "2.0.0".into(),
+        min_client_version: "2.0.0".into(),
+        recommended_client_version: None,
+        capabilities: vec![],
+    };
+    let open = Event::Checked {
+        ticket: stage.checks.remove(0),
+        gate: Gate::Open(Box::new(config)),
+        refused: None,
+    };
+    stage.happens(open, cx);
+    let setup = json!({"claimed": true, "complete": true});
+    stage.answer("setup", &setup, cx);
+    let methods = json!({"local": true, "register": false, "minPasswordLength": 12,
+        "providers": []});
+    stage.answer("auth/methods", &methods, cx);
+    shows_nothing(stage, cx);
+    stage.tab_to("Email", cx);
+    type_in(stage.window, "someone@example.org", cx);
+    stage.tab_to("Password", cx);
+    type_in(stage.window, "not a real one", cx);
+    stage.press("enter", cx);
+    let session = json!({"type": "session", "user": user, "session": "s2", "token": "newer"});
+    stage.answer("auth/sign-in", &session, cx);
+}
+
+/// What Mira's workspace has, and what she wrote there.
+const HERS: [&str; 3] = ["general", "On my way", "Half a thought"];
+
+fn shows_nothing(stage: &Stage, cx: &mut TestAppContext) {
+    let page = stage.page(cx);
+    for words in HERS {
+        assert!(!page.contains(words), "{words}: {page}");
+    }
+}
+
+/// Mira has sent one message that the server never took, and is writing the next one.
+fn writes_and_is_signed_out(stage: &mut Stage, cx: &mut TestAppContext) {
+    stage.has(vec![], 0, cx);
+    type_in(stage.window, "On my way", cx);
+    stage.press("enter", cx);
+    stage.wait("the message", cx, |this, _| {
+        !this.left("chat.send").is_empty()
+    });
+    type_in(stage.window, "Half a thought", cx);
+    let page = stage.page(cx);
+    for words in HERS {
+        assert!(page.contains(words), "{words}: {page}");
+    }
+    ends(stage, Some(SessionOver::PasswordChanged), cx);
+}
+
+/// The tabs of the window, and what is open in them.
+fn layout(stage: &Stage, cx: &mut TestAppContext) -> String {
+    let layout = stage.window.update(cx, |shell, _, cx| shell.snapshot(cx));
+    layout.unwrap().expect("the window can be kept")
+}
+
+#[gpui::test]
+fn whoever_signs_in_again_goes_on_where_they_were(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    writes_and_is_signed_out(&mut stage, cx);
+    let before = layout(&stage, cx);
+    let socket = stage.socket;
+    signs_in_as("mira", &mut stage, cx);
+    stage.wait("the new connection", cx, |this, _| this.socket != socket);
+    stage.frames.clear();
+    stage.arrives("s2", cx);
+    // Nobody opened anything: the tab is still there, and has its conversation again.
+    stage.follows_general(cx);
+    stage.has(vec![], 0, cx);
+    stage.wait("what she wrote", cx, |this, cx| {
+        let page = this.page(cx);
+        HERS.iter().all(|words| page.contains(words))
+    });
+    assert_eq!(layout(&stage, cx), before);
+    assert!(!stage.page(cx).contains("Remove from this computer"));
+    // The message leaves by itself, once.
+    stage.wait("the message", cx, |this, _| {
+        !this.left("chat.send").is_empty()
+    });
+    let sent = stage.left("chat.send");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["args"]["body"], "On my way");
+}
+
+#[gpui::test]
+fn somebody_else_who_signs_in_there_reads_nothing(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    writes_and_is_signed_out(&mut stage, cx);
+    signs_in_as("theo", &mut stage, cx);
+    let all = cx.update(|cx| stage.people.read(cx).accounts().all().len());
+    assert_eq!(all, 2, "one of them still has to sign in");
+    assert!(!stage.page(cx).contains("Remove from this computer"));
+    shows_nothing(&stage, cx);
+    // A link to her conversation leads to the page, and no further.
+    stage.go("chat/channel/general", cx);
+    cx.run_until_parked();
+    assert!(stage.page(cx).contains("Remove from this computer"));
+    shows_nothing(&stage, cx);
+}
+
+#[gpui::test]
+fn another_account_goes_on_while_one_waits_for_its_password(cx: &mut TestAppContext) {
+    let mut stage = Stage::beside(vec![kept(ELSEWHERE, "mira")], cx);
+    stage.has(vec![], 0, cx);
+    type_in(stage.window, "Half a thought", cx);
+    let before = layout(&stage, cx);
+    stage.ends_elsewhere(cx);
+    // Its own page isn't on screen, so a notice says it.
+    let (title, words) = cx.pending_prompt().unwrap();
+    assert_eq!(title, "About your account");
+    let why = "The password of this account was changed or removed.";
+    assert!(words.contains(why), "{words}");
+    cx.simulate_prompt_answer("Continue");
+    cx.run_until_parked();
+    assert_eq!(layout(&stage, cx), before);
+    let shows = |stage: &Stage, at: usize, cx: &mut TestAppContext| {
+        let server = cx.update(|cx| id_of(&stage.people.read(cx).accounts().all()[at]).unwrap());
+        let shows = |shell: &mut Shell, w: &mut Window, cx: &mut Context<Shell>| {
+            shell.show_server_of(&server, w, cx);
+        };
+        stage.window.update(cx, shows).unwrap();
+        cx.run_until_parked();
+    };
+    let asks = "Remove from this computer";
+    let page = stage.page(cx);
+    assert!(page.contains("Half a thought") && !page.contains(asks));
+    shows(&stage, 1, cx);
+    let page = stage.page(cx);
+    assert!(!page.contains("Half a thought") && page.contains(asks));
+    shows(&stage, 0, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Half a thought") && !page.contains(asks));
 }
 
 #[gpui::test]

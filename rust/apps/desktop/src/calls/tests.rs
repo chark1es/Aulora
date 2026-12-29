@@ -1,13 +1,16 @@
 //! The whole app in a window, with a real engine in a room that isn't there. The test plays
 //! the server, and nothing here reaches a network, a microphone or a screen.
 use super::*;
-use crate::desktop::{
-    Desktop,
-    tests::{settle, start, windows},
+use crate::{
+    chat::tests::{ELSEWHERE, HOME, kept},
+    desktop::{
+        Desktop,
+        tests::{settle, start, windows},
+    },
 };
 use aulora_account::{Do, Event, Kept, Saved, fixtures};
-use aulora_api::{Failure, Server, access::Permission};
-use aulora_api_client::{Origin, Reply, Secret};
+use aulora_api::{Failure, Server, SessionOver, access::Permission};
+use aulora_api_client::Reply;
 use aulora_calls::{
     MakeHosts,
     fixtures::{Limit, Room, call, hosts},
@@ -111,6 +114,8 @@ struct Stage {
     frames: Vec<Value>,
     /// Questions that wait for an answer: ticket and path.
     asked: Vec<(u64, String)>,
+    /// Connections to other servers.
+    others: Vec<u64>,
     _events: async_channel::Receiver<crate::Event>,
 }
 
@@ -139,6 +144,11 @@ impl Stage {
 
     /// The same, before it is known what 1.x has left.
     fn starts(cx: &mut TestAppContext) -> Self {
+        Self::beside(vec![], cx)
+    }
+
+    /// The same if somebody is signed in to these servers too.
+    fn beside(others: Vec<Kept>, cx: &mut TestAppContext) -> Self {
         let limit = Limit::new(Duration::from_secs(180));
         let (desktop, events) = start(cx);
         // The store and the engine have threads of their own.
@@ -165,18 +175,13 @@ impl Stage {
             socket: 0,
             frames: vec![],
             asked: vec![],
+            others: vec![],
             _events: events,
         };
-        let mira = Kept {
-            origin: Origin::parse("https://chat.example.org").unwrap(),
-            user: fixtures::id("mira"),
-            session: fixtures::id("s1"),
-            token: Secret::new("t0ken"),
-            deleting: false,
-            lapsed: None,
-        };
+        let mut accounts = vec![kept(HOME, "mira")];
+        accounts.extend(others);
         let saved = Saved {
-            accounts: vec![mira],
+            accounts,
             visit: None,
         };
         this.happens(Event::Recalled(Ok(saved)), cx);
@@ -222,7 +227,10 @@ impl Stage {
             cx.run_until_parked();
             for order in cx.update(|cx| self.people.read(cx).orders()) {
                 match order {
-                    Do::Open { socket, .. } => self.socket = socket,
+                    Do::Open { socket, origin, .. } if origin.as_str() == HOME => {
+                        self.socket = socket;
+                    }
+                    Do::Open { socket, .. } => self.others.push(socket),
                     Do::Frame { text, .. } => {
                         self.frames.push(serde_json::from_str(&text).unwrap());
                     }
@@ -467,6 +475,27 @@ fn someone_joins_with_the_keyboard_and_leaves_again(cx: &mut TestAppContext) {
     let (_, args) = stage.command("calls.leave", cx);
     assert_eq!(args["generation"], 4);
     stage.sees("Join the call in voice", cx);
+}
+
+#[gpui::test]
+fn a_call_goes_on_while_another_account_waits_for_its_password(cx: &mut TestAppContext) {
+    let mut stage = Stage::beside(vec![kept(ELSEWHERE, "mira")], cx);
+    stage.finds(None, cx);
+    stage.join(None, cx);
+    let refusal = Event::Unauthorized {
+        socket: stage.others[0],
+        reason: Some(SessionOver::PasswordChanged),
+    };
+    stage.happens(refusal, cx);
+    let other = cx.update(|cx| id_of(&stage.people.read(cx).accounts().all()[1]).unwrap());
+    let window = stage.window;
+    let shown = window.update(cx, |shell, w, cx| shell.show_server_of(&other, w, cx));
+    shown.unwrap();
+    stage.sees("Remove from this computer", cx);
+    let view = stage.view(cx).expect("the call goes on");
+    assert_eq!(view.phase, Phase::Connected);
+    let leaves = |frame: &Value| frame["name"] == "calls.leave";
+    assert!(!stage.frames.iter().any(leaves));
 }
 
 #[gpui::test]
@@ -1492,16 +1521,8 @@ fn a_build_without_an_engine_says_so(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let people = cx.update(|cx| People::played_with(None, cx));
     cx.update(|cx| desktop.connect(people.clone(), cx));
-    let mira = Kept {
-        origin: Origin::parse("https://chat.example.org").unwrap(),
-        user: fixtures::id("mira"),
-        session: fixtures::id("s1"),
-        token: Secret::new("t0ken"),
-        deleting: false,
-        lapsed: None,
-    };
     let saved = Saved {
-        accounts: vec![mira],
+        accounts: vec![kept(HOME, "mira")],
         visit: None,
     };
     cx.update(|cx| {
