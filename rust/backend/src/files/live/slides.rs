@@ -7,6 +7,7 @@
 use super::{
     KEPT, KEPT_MS, MARK, READ_MS, Trip, VIEW_MS, WRITE_MS, call,
     deck::{self, Deck, Shape, Slide},
+    doc::Par,
     expired,
     journal::Known,
     on_its_way,
@@ -19,7 +20,7 @@ use crate::{
     Caller, Error, Result, State,
     files::{
         edit::Refusal,
-        engines::{align, nearly, split},
+        engines::{align, certain, nearly, says, split},
         native::Entry,
     },
 };
@@ -44,6 +45,7 @@ const NEAR: i64 = 1270;
 const SLIDE: &str = "somebody changed or removed that slide";
 const SHAPE: &str = "somebody removed that shape";
 const PARAGRAPH: &str = "somebody changed or removed that paragraph";
+const LOOK: &str = "somebody changed the look of that too";
 
 /// One reading that is kept in memory.
 pub(in crate::files) struct Kept {
@@ -213,7 +215,7 @@ impl Decks<'_> {
         let same = theirs.shapes.iter().position(|it| it.id == own.id);
         let same = same.and_then(|at| Some((at, theirs.text_of(at)?)));
         let (at, place) = same.ok_or(Refusal::Moved(SHAPE.into()))?;
-        let map = align(&own.texts(), &theirs.shapes[at].texts());
+        let map = certain(&own.texts(), &theirs.shapes[at].texts(), |text| says(text));
         let find = |at: usize| match map.get(at) {
             Some(Some(found)) => Ok(*found),
             _ => moved(PARAGRAPH),
@@ -226,12 +228,36 @@ impl Decks<'_> {
         Ok(())
     }
 
+    /// Whether two paragraphs, by slide, text and place, agree in what a change would put
+    /// something else in place of.
+    fn agree<T: PartialEq>(
+        &self,
+        own: (usize, usize, usize),
+        theirs: (usize, usize, usize),
+        look: impl Fn(&Deck, &Par) -> T,
+    ) -> Result<(), Refusal> {
+        let read = |deck: &Deck, (slide, text, paragraph): (usize, usize, usize)| {
+            let slide = deck.slides.get(slide)?;
+            let text = slide.shapes[slide.text(text)?].text.as_ref()?;
+            Some(look(deck, text.get(paragraph)?))
+        };
+        match read(self.own, own) == read(self.theirs, theirs) {
+            true => Ok(()),
+            false => moved(LOOK),
+        }
+    }
+
     fn fit(&self, edit: &mut SlideEdit) -> Result<(), Refusal> {
         let count = self.theirs.slides.len();
         match edit {
-            SlideEdit::MoveSlide { seen, from, to } => {
-                (*from, *to) = (self.slide(*from)?, self.slide(*to)?);
-                *seen = count;
+            // A slide that somebody else has moved would go back.
+            SlideEdit::MoveSlide { .. } => {
+                let ids = |deck: &Deck| -> Vec<String> {
+                    deck.slides.iter().map(|slide| slide.id.clone()).collect()
+                };
+                if ids(self.own) != ids(self.theirs) {
+                    return moved("somebody added, moved or removed slides");
+                }
             }
             SlideEdit::AddSlide { seen, at, layout } => {
                 let own = self.own.layouts.get(*layout);
@@ -253,30 +279,83 @@ impl Decks<'_> {
                 }
                 (*seen, *slide) = (count, there);
             }
-            SlideEdit::PlaceShape { slide, shape, .. }
-            | SlideEdit::StyleShape { slide, shape, .. } => {
+            // It says where the shape was.
+            SlideEdit::PlaceShape { slide, shape, .. } => {
                 let there = self.slide(*slide)?;
                 (*shape, *slide) = (self.shape(*slide, *shape)?, there);
+            }
+            SlideEdit::StyleShape {
+                slide,
+                shape,
+                fill,
+                line,
+            } => {
+                let (at, there) = (self.slide(*slide)?, self.shape(*slide, *shape)?);
+                let find = |deck: &Deck, slide: usize, shape: u32| {
+                    let slide = &deck.slides[slide];
+                    let shape = &slide.shapes[slide.shape(shape)?];
+                    let line = line.as_ref();
+                    let paint = line.filter(|line| line.paint.is_some());
+                    let width = line.filter(|line| line.width.is_some());
+                    Some((
+                        fill.as_ref().map(|_| shape.fill.clone()),
+                        paint.map(|_| shape.line.paint.clone()),
+                        width.map(|_| shape.line.width),
+                    ))
+                };
+                if find(self.own, *slide, *shape) != find(self.theirs, at, there) {
+                    return moved(LOOK);
+                }
+                (*shape, *slide) = (there, at);
             }
             SlideEdit::JoinParagraphs {
                 slide,
                 text,
                 paragraph,
                 ..
-            } => self.text(slide, text, paragraph, true)?,
+            } => {
+                let was = (*slide, *text, *paragraph + 1);
+                self.text(slide, text, paragraph, true)?;
+                let now = (*slide, *text, *paragraph + 1);
+                // The look of the second goes, and its text stays.
+                self.agree(was, now, |_, par| (par.align, par.list, par.right_to_left))?;
+            }
+            SlideEdit::FormatText {
+                slide,
+                text,
+                paragraph,
+                start,
+                end,
+                ..
+            } => {
+                let was = (*slide, *text, *paragraph);
+                self.text(slide, text, paragraph, false)?;
+                let range = *start..*end;
+                self.agree(was, (*slide, *text, *paragraph), |deck, par| {
+                    let units = par.units.get(range.clone()).unwrap_or_default().iter();
+                    let looks = units.map(|unit| deck.looks.get(unit.look as usize).cloned());
+                    looks.collect::<Vec<_>>()
+                })?;
+            }
+            SlideEdit::FormatParagraph {
+                slide,
+                text,
+                paragraph,
+                align,
+                level,
+                list,
+                no_list,
+                ..
+            } => {
+                let was = (*slide, *text, *paragraph);
+                self.text(slide, text, paragraph, false)?;
+                let lists = level.is_some() || list.is_some() || *no_list;
+                let align = align.is_some();
+                self.agree(was, (*slide, *text, *paragraph), |_, par| {
+                    (align.then_some(par.align), lists.then_some(par.list))
+                })?;
+            }
             SlideEdit::Type {
-                slide,
-                text,
-                paragraph,
-                ..
-            }
-            | SlideEdit::FormatText {
-                slide,
-                text,
-                paragraph,
-                ..
-            }
-            | SlideEdit::FormatParagraph {
                 slide,
                 text,
                 paragraph,

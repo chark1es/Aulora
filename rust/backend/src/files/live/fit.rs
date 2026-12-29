@@ -3,27 +3,26 @@
 //! somewhere similar.
 use super::super::{
     edit::Refusal,
-    engines::{align, nearly},
+    engines::{align, follow, nearly},
 };
 use super::{doc::Tab, plan::Plan};
 use aulora_api::{
     documents::WordEdit,
     files::{Place, Review},
 };
+use std::collections::HashMap;
 
 const PARAGRAPH: &str = "somebody changed or removed that paragraph";
 const TABLE: &str = "somebody changed that table";
 pub(super) const LOST: &str = "somebody changed what would be removed";
+const LOOK: &str = "somebody changed the look or a link of that too";
 
 fn moved<T>(why: &'static str) -> Result<T, Refusal> {
     Err(Refusal::Moved(why.into()))
 }
 
-fn placed(map: &[Option<usize>], at: usize, why: &'static str) -> Result<usize, Refusal> {
-    match map.get(at) {
-        Some(Some(found)) => Ok(*found),
-        _ => moved(why),
-    }
+fn placed(map: &HashMap<usize, usize>, at: usize, why: &'static str) -> Result<usize, Refusal> {
+    map.get(&at).copied().map_or_else(|| moved(why), Ok)
 }
 
 fn texts(tab: &Tab) -> Vec<String> {
@@ -33,18 +32,17 @@ fn texts(tab: &Tab) -> Vec<String> {
 /// The same edit with the places that it has in `theirs`.
 fn place(own: &Tab, theirs: &Tab, edit: &WordEdit) -> Result<WordEdit, Refusal> {
     let mut edit = edit.clone();
+    let found = follow(&own.parts(), &theirs.parts());
     match &mut edit {
         WordEdit::InsertRow { table, .. }
         | WordEdit::RemoveRow { table, .. }
         | WordEdit::InsertColumn { table, .. }
         | WordEdit::RemoveColumn { table, .. } => {
-            let map = align(&own.tables(), &theirs.tables());
-            *table = placed(&map, *table, TABLE)?;
+            *table = placed(&found.tables, *table, TABLE)?;
         }
         WordEdit::JoinParagraphs { paragraph, .. } => {
-            let map = align(&texts(own), &texts(theirs));
-            let next = placed(&map, *paragraph + 1, PARAGRAPH)?;
-            *paragraph = placed(&map, *paragraph, PARAGRAPH)?;
+            let next = placed(&found.paragraphs, *paragraph + 1, PARAGRAPH)?;
+            *paragraph = placed(&found.paragraphs, *paragraph, PARAGRAPH)?;
             if next != *paragraph + 1 {
                 return moved(PARAGRAPH);
             }
@@ -56,8 +54,7 @@ fn place(own: &Tab, theirs: &Tab, edit: &WordEdit) -> Result<WordEdit, Refusal> 
         | WordEdit::SplitParagraph { paragraph, .. }
         | WordEdit::RemoveParagraph { paragraph, .. }
         | WordEdit::InsertTable { paragraph, .. } => {
-            let map = align(&texts(own), &texts(theirs));
-            *paragraph = placed(&map, *paragraph, PARAGRAPH)?;
+            *paragraph = placed(&found.paragraphs, *paragraph, PARAGRAPH)?;
         }
     }
     Ok(edit)
@@ -71,10 +68,16 @@ pub(super) fn refit(own: &Tab, theirs: &Tab, steps: &[WordEdit]) -> Result<Vec<W
     for step in steps {
         let there = place(&own, &theirs, step)?;
         let same = own.loses(step) == theirs.loses(&there);
+        let removes = matches!(
+            step,
+            WordEdit::RemoveParagraph { .. }
+                | WordEdit::RemoveRow { .. }
+                | WordEdit::RemoveColumn { .. }
+        );
         // Wrong already where it was seen: that is for the plan to say.
         Plan::new(&mut own)?.step(step)?;
         if !same {
-            return moved(LOST);
+            return moved(if removes { LOST } else { LOOK });
         }
         let done = Plan::new(&mut theirs).and_then(|mut plan| plan.step(&there));
         done.map_err(|why| match why {

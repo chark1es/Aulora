@@ -92,6 +92,30 @@ impl World {
     }
 }
 
+/// There is room for one process with a PDF and one engine, or for two engines. A PDF stays open
+/// for a minute after its last page, and nobody waits that long for its memory.
+#[tokio::test(flavor = "multi_thread")]
+async fn drawing_and_editing_share_the_memory_of_a_small_server() {
+    let Some(world) = drawing(&[("DOCUMENT_MEMORY_MB", "520")]).await else {
+        return;
+    };
+    let head = world.pdf(1, &simple("")).await;
+    let pages = world.pages("theo", 1, head).await.unwrap();
+    let begun = std::time::Instant::now();
+    for (round, widths) in [(0, [160, 320]), (1, [640, 960])] {
+        let _ = world.drawn(&pages, 0, widths[0]).await;
+        let (one, two, _) = tokio::join!(
+            world.document(10 + 2 * round, &["one"]),
+            world.document(11 + 2 * round, &["two"]),
+            world.drawn(&pages, 0, widths[1])
+        );
+        assert_eq!(world.paragraphs(10 + 2 * round, one.head).await, ["one"]);
+        assert_eq!(world.paragraphs(11 + 2 * round, two.head).await, ["two"]);
+    }
+    assert!(begun.elapsed() < std::time::Duration::from_secs(50));
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_without_a_renderer_gets_pictures_and_text() {
     let Some(world) = drawing(&[]).await else {

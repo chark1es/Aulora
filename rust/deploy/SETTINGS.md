@@ -131,7 +131,7 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `UPLOAD_MAX_BYTES` | 26214400 | The largest upload, until an owner saves a limit in the app. |
 | `UPLOAD_RATE_LIMIT` | 300 | How many uploads somebody can begin in a burst. If only the next one is set, 30. |
 | `UPLOAD_RATE_WINDOW_MS` | 30000 | In how many milliseconds that many can begin again. If only the one before is set, 60000. |
-| `DOCUMENT_MEMORY_MB` | half of the machine's | Memory for reading documents, all together, from 128 to 2048. |
+| `DOCUMENT_MEMORY_MB` | half of the machine's | Memory for reading and changing documents and for drawing pages of PDFs, all together, from 128 to 2048. A PDF whose pages are drawn takes 256 and twice its size. |
 | `DOCUMENT_SECONDS` | 30 | How long reading or changing one document may take. |
 | `DOCUMENT_WORKER` | the server itself | The program that reads documents. Only for tests and special builds. |
 | `PDF_PREVIEWS` | true | `false` draws no pages of a PDF for the web and phones. They then offer to save the file. |

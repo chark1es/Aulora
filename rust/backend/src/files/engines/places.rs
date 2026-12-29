@@ -1,11 +1,15 @@
-//! Memory for the workers. All of them together get at most half of the machine's, and
-//! 2 GiB. Where that is enough for two of the largest, two run at once. On a smaller
-//! machine two share it, and a file that needs more waits until it has everything.
+//! Memory for the processes that open files. All of them together get at most half of the
+//! machine's, and 2 GiB. Where that is enough for two of the largest, two run at once. On a
+//! smaller machine two share it, and a file that needs more waits until it has everything.
+//!
+//! The engines give theirs back after each request. A process that draws pages keeps its own
+//! while its file is open, and gives it back early if somebody waits.
 use super::super::hold;
+use crate::Env;
 use std::{
     collections::VecDeque,
-    sync::{Condvar, Mutex, PoisonError},
-    time::Duration,
+    sync::{Arc, Condvar, Mutex, OnceLock, PoisonError},
+    time::{Duration, Instant},
 };
 
 /// The most that one worker is given, in MiB. Nothing the engines accept should need more.
@@ -16,44 +20,57 @@ pub(super) const LEAST: u64 = 128;
 /// file is unpacked, parsed and written again.
 const SWELLS: u64 = 16;
 const MIB: u64 = 1 << 20;
+/// How soon somebody who waits asks again for what isn't used.
+const ASK: Duration = Duration::from_millis(500);
 
-pub(super) struct Places {
-    /// What a worker gets next to another one, and what it gets alone.
+pub(in crate::files) struct Places {
+    /// All of it, what a worker gets next to another one, and what it gets alone. In MiB.
+    total: u64,
     share: u64,
     most: u64,
     line: Mutex<Line>,
     freed: Condvar,
+    /// Ends processes that have memory and do nothing.
+    lent: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 struct Line {
-    /// Of two halves.
-    free: u8,
+    /// In MiB.
+    free: u64,
     next: u64,
     waiting: VecDeque<u64>,
 }
 
-/// Memory that a worker may use until this is dropped.
-pub(super) struct Place<'a> {
-    places: &'a Places,
-    halves: u8,
+/// Memory that a process may use until this is dropped.
+pub(in crate::files) struct Place {
+    places: Arc<Places>,
     /// In MiB.
     pub memory: u64,
 }
 
 impl Places {
-    /// `total` is for all workers together, in MiB.
-    pub(super) fn new(total: u64) -> Self {
+    /// What `DOCUMENT_MEMORY_MB` says, or half of the machine's.
+    pub(in crate::files) fn of(env: &Env) -> Arc<Self> {
+        let said = env.get("DOCUMENT_MEMORY_MB");
+        let said = said.and_then(|value| value.parse().ok());
+        Self::new(said.unwrap_or_else(half))
+    }
+
+    /// `total` is for all processes together, in MiB.
+    pub(in crate::files) fn new(total: u64) -> Arc<Self> {
         let total = total.clamp(LEAST, 2 * MOST);
-        Self {
+        Arc::new(Self {
+            total,
             share: total / 2,
             most: total.min(MOST),
             line: Mutex::new(Line {
-                free: 2,
+                free: total,
                 next: 0,
                 waiting: VecDeque::new(),
             }),
             freed: Condvar::new(),
-        }
+            lent: OnceLock::new(),
+        })
     }
 
     /// Whether files of so many bytes should have everything from the start.
@@ -61,49 +78,81 @@ impl Places {
         bytes as u64 > self.share * MIB / SWELLS
     }
 
+    /// A place for a worker. `None` if that takes too long.
+    pub(super) fn take(self: &Arc<Self>, whole: bool, patience: Duration) -> Option<Place> {
+        self.wait(if whole { self.most } else { self.share }, patience)
+    }
+
+    /// A place for a process that takes this much, or everything if there is less.
+    pub(in crate::files) fn take_some(
+        self: &Arc<Self>,
+        memory: u64,
+        patience: Duration,
+    ) -> Option<Place> {
+        self.wait(memory.min(self.total), patience)
+    }
+
+    /// `end` ends every process that has a place here and does nothing. It is called on the
+    /// thread of whoever waits, and may take a moment.
+    pub(in crate::files) fn lend(&self, end: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.lent.set(end);
+    }
+
+    /// Whether somebody waits. Whoever has a place and nothing to do then gives it back.
+    pub(in crate::files) fn is_wanted(&self) -> bool {
+        !hold(&self.line).waiting.is_empty()
+    }
+
     /// Waits for its turn, first come, first served, so that small files can't keep a
-    /// large one waiting for ever. `None` if that takes too long.
-    pub(super) fn take(&self, whole: bool, patience: Duration) -> Option<Place<'_>> {
-        let (halves, memory) = if whole && self.most > self.share {
-            (2, self.most)
-        } else {
-            (1, self.share)
-        };
+    /// large one waiting for ever.
+    fn wait(self: &Arc<Self>, memory: u64, patience: Duration) -> Option<Place> {
+        let until = Instant::now() + patience;
         let mut line = hold(&self.line);
         let ticket = line.next;
         line.next += 1;
         line.waiting.push_back(ticket);
-        let ready = |line: &Line| line.waiting.front() == Some(&ticket) && line.free >= halves;
-        let waited = self
-            .freed
-            .wait_timeout_while(line, patience, |line| !ready(line));
-        let mut line = waited.unwrap_or_else(PoisonError::into_inner).0;
+        let ready = |line: &Line| line.waiting.front() == Some(&ticket) && line.free >= memory;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if ready(&line) || left.is_zero() {
+                break;
+            }
+            if let Some(end) = self.lent.get() {
+                // Whoever gives something back needs this lock.
+                drop(line);
+                end();
+                line = hold(&self.line);
+            }
+            let waited = self
+                .freed
+                .wait_timeout_while(line, left.min(ASK), |line| !ready(line));
+            line = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
         let ready = ready(&line);
         line.waiting.retain(|other| *other != ticket);
         if ready {
-            line.free -= halves;
+            line.free -= memory;
         }
         drop(line);
         // The next one may be ready too, or was only behind this one.
         self.freed.notify_all();
         ready.then(|| Place {
-            places: self,
-            halves,
+            places: self.clone(),
             memory,
         })
     }
 }
 
-impl Place<'_> {
+impl Place {
     /// Whether waiting would give it more.
     pub(super) fn shared(&self) -> bool {
         self.memory < self.places.most
     }
 }
 
-impl Drop for Place<'_> {
+impl Drop for Place {
     fn drop(&mut self) {
-        hold(&self.places.line).free += self.halves;
+        hold(&self.places.line).free += self.memory;
         self.places.freed.notify_all();
     }
 }
@@ -188,6 +237,31 @@ mod tests {
             drop(small);
             assert_eq!(large.join().unwrap(), Some(1000));
         });
-        assert_eq!(hold(&places.line).free, 2);
+        assert_eq!(hold(&places.line).free, 1000);
+    }
+
+    /// A small server with a page open beside the editors. Together they never have more than
+    /// the setting says.
+    #[test]
+    fn a_page_that_nobody_looks_at_makes_room_for_an_editor() {
+        let places = Places::new(1000);
+        let open = Arc::new(Mutex::new(places.take_some(300, NOW)));
+        assert_eq!(hold(&places.line).free, 700);
+        let own = open.clone();
+        places.lend(Box::new(move || drop(hold(&own).take())));
+        let first = places.take(false, LONG).unwrap();
+        assert!(hold(&open).is_some(), "there is room for both");
+        assert!(!places.is_wanted());
+        // A second editor has none beside the page, and a page none beside two editors.
+        let second = places.take(false, LONG).unwrap();
+        assert!(hold(&open).is_none());
+        assert_eq!((first.memory, second.memory), (500, 500));
+        assert!(places.take_some(300, NOW).is_none());
+        drop(first);
+        assert_eq!(places.take_some(300, NOW).unwrap().memory, 300);
+        // One that needs more than there is gets everything.
+        drop(second);
+        assert_eq!(Places::new(128).take_some(300, NOW).unwrap().memory, 128);
+        assert_eq!(hold(&places.line).free, 1000);
     }
 }

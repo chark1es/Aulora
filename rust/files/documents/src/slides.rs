@@ -196,6 +196,19 @@ pub(crate) fn order(parts: &Parts, main: usize) -> Result<(Vec<usize>, bool), Re
     Ok((slides, guarded))
 }
 
+/// The number that each slide has in the presentation's list. It stays with the slide.
+pub(crate) fn ids(parts: &Parts, main: usize) -> Result<Vec<String>, Refusal> {
+    // Finds out whether the list can be read at all.
+    order(parts, main)?;
+    let source = parts.text(main)?;
+    let xml = Xml::parse(&source, parts)?;
+    let list = xml.child(0, Ns::Slide, "sldIdLst");
+    let slides = list.into_iter().flat_map(|l| xml.children(l));
+    let slides = slides.filter(|&n| xml.is(n, Ns::Slide, "sldId"));
+    let ids = slides.map(|n| xml.attribute(n, "id").unwrap_or_default().to_owned());
+    Ok(ids.collect())
+}
+
 fn slide(found: &[Found]) -> Slide {
     let shapes = found.iter().map(|shape| Shape {
         name: shape.name.clone(),

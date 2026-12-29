@@ -165,3 +165,71 @@ fn rows_go_with_their_looks_and_a_sheet_with_all_that_is_on_it() {
     let small = aulora_documents::Document::open(Format::Xlsx, &bytes, limits).unwrap();
     assert!(small.loses(&whole).is_err());
 }
+
+/// They tell two slides apart that look the same, and a sheet from another one that has got its
+/// name.
+#[test]
+fn slides_and_sheets_keep_their_numbers() {
+    let ids = |format, bytes: &[u8]| open(format, bytes).ids().unwrap();
+    let show = show::show();
+    let before = ids(Format::Pptx, &show);
+    let edit = |edit| {
+        let edit = Edit::SlideStructure(edit);
+        common::apply(Format::Pptx, &show, &[edit]).unwrap().bytes
+    };
+    let seen = before.len();
+    let after = ids(
+        Format::Pptx,
+        &edit(SlideEdit::DuplicateSlide { seen, slide: 0 }),
+    );
+    assert_eq!((&after[0], &after[2..]), (&before[0], &before[1..]));
+    assert!(!before.contains(&after[1]));
+    let mut turned = before.clone();
+    turned.swap(0, 1);
+    let (from, to) = (0, 1);
+    let after = ids(Format::Pptx, &edit(SlideEdit::MoveSlide { seen, from, to }));
+    assert_eq!(after, turned);
+
+    let budget = workbook::budget();
+    let renamed = Edit::SheetStructure(SheetEdit::RenameSheet {
+        sheet: "Costs".into(),
+        name: "Money".into(),
+    });
+    let renamed = common::apply(Format::Xlsx, &budget, &[renamed]).unwrap();
+    let before = ids(Format::Xlsx, &budget);
+    assert_eq!(before.len(), 2);
+    assert_eq!(ids(Format::Xlsx, &renamed.bytes), before);
+    let letter = letter::letter();
+    assert!(open(Format::Docx, &letter).ids().is_err());
+}
+
+#[test]
+fn what_a_formula_reads_is_told_by_its_sheets_and_cells() {
+    let budget = workbook::budget();
+    let reads = |bytes: &[u8], sheet: &str, formula: &str| {
+        let found = open(Format::Xlsx, bytes).reads(&[(sheet, formula)]);
+        found.unwrap().remove(0)
+    };
+    let sheets = |formula: &str| reads(&budget, "Summary", formula).unwrap().sheets;
+    assert_eq!(sheets("Costs!B7*5+A1"), ["Costs", "Summary"]);
+    assert_eq!(sheets("SUM(FixedCosts)"), ["Costs"]);
+    assert!(sheets("1+1").is_empty());
+    // It could be any.
+    assert_eq!(sheets("INDIRECT(\"B2\")"), ["Costs", "Summary"]);
+    assert_eq!(reads(&budget, "Other", "1+1"), None);
+    // The name stands for other cells after rows come in front of them.
+    let shifted = Edit::SheetStructure(SheetEdit::InsertRows {
+        sheet: "Costs".into(),
+        rows: "2".into(),
+    });
+    let shifted = common::apply(Format::Xlsx, &budget, &[shifted])
+        .unwrap()
+        .bytes;
+    let same =
+        |formula: &str| reads(&budget, "Summary", formula) == reads(&shifted, "Summary", formula);
+    assert!(!same("SUM(FixedCosts)") && !same("INDIRECT(\"B2\")"));
+    assert!(
+        same("Costs!B7*5"),
+        "its rows are for somebody else to compare"
+    );
+}

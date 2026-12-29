@@ -144,6 +144,17 @@ pub(super) fn sheets(parts: &Parts, main: &str, xml: &Xml) -> Result<Vec<Source>
     Ok(found)
 }
 
+/// The number that each sheet has in the workbook's list. It stays with the sheet, whatever its
+/// name becomes.
+pub(crate) fn ids(parts: &Parts, main: usize) -> Result<Vec<String>, Refusal> {
+    let name = parts.name(main);
+    let source = parts.text(main)?;
+    let xml = Xml::parse(&source, parts)?;
+    whole(&xml, "sheets", "sheet")?;
+    let sheets = sheets(parts, &name, &xml)?.into_iter();
+    Ok(sheets.map(|sheet| sheet.id).collect())
+}
+
 fn names(xml: &Xml) -> Vec<Name> {
     let list = xml.child(0, Ns::Sheet, "definedNames");
     let names = list.into_iter().flat_map(|l| xml.children(l));

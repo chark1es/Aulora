@@ -61,13 +61,21 @@ fonts. It doesn't open font programs. **What it can't tell it says:** the
 character reads U+FFFD and `complete` is false. Text in a picture, as in a scan
 without a text layer, isn't there to be read.
 
+## Marks for an earlier version
+
+`Seen` makes sure that a mark goes onto the page that the person saw: the same object, of the same size. Another
+version of a file can have the same pages with other words on them. `Document::shows_same` compares what two versions
+of a page show, by its contents, its fonts and pictures and everything they use, but for the marks. Ask it before marks
+that were placed on one version are added to a later one.
+
 ## Annotated copies
 
 `flatten` draws annotations into the pages with their own appearances, and takes
-them off the list. Links, form fields, hidden annotations, any without an
-appearance, and comments stay annotations; `Flatten::comments` draws comments
-too, after which their text can't be opened. The result counts what was drawn
-and kept.
+them off the list. Links, form fields, hidden annotations and any without an
+appearance stay annotations. So do comments, and marks that somebody has written
+something to or answered: their words aren't in the picture, and nobody could
+open them any more. `Flatten::comments` draws these too. The result counts what
+was drawn and kept.
 
 **It is an update like any other, so the original can still be got out of the
 copy.** It is not redaction.

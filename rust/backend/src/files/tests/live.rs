@@ -596,6 +596,62 @@ async fn nothing_that_somebody_has_just_written_is_removed_unseen() {
     rig.world.server.close().await;
 }
 
+/// Everybody sees the same text, and it isn't certain any more which one is meant, or somebody
+/// has just given it another look or address.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_edit_of_a_google_doc_needs_the_same_place_and_the_same_look() {
+    let Some(rig) = Rig::new(&["one", "", "two", "end"]).await else {
+        return;
+    };
+    let at = |index: u32| json!({"index": index, "tabId": "t.0"});
+    let moved = |answer: Result<EditedGoogle, Failure>| {
+        let answer = answer.unwrap();
+        assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+    };
+    let link = |target: &str| {
+        vec![WordEdit::Link {
+            paragraph: 0,
+            seen: "one".into(),
+            start: 0,
+            end: 3,
+            target: target.into(),
+        }]
+    };
+    let seen = rig.revision().await;
+    let theirs = rig.steps("a", &seen, link("https://example.org/new"));
+    alone(&rig.send(&theirs).await.unwrap());
+    moved(
+        rig.send(&rig.steps("b", &seen, link("https://example.org/old")))
+            .await,
+    );
+    // Another empty line: which of them was it?
+    let seen = rig.revision().await;
+    rig.theirs(json!([{"insertText": {"location": at(1), "text": "x"}}]));
+    let edit = rig.steps("c", &seen, vec![typed(1, "", 0, 0, "first")]);
+    let answer = rig.send(&edit).await.unwrap();
+    assert!(matches!(answer, EditedGoogle::Saved { .. }), "{answer:?}");
+    assert!(
+        rig.text().starts_with("xone\nfirst\ntwo\n"),
+        "{}",
+        rig.text()
+    );
+    let seen = rig.revision().await;
+    let steps = vec![WordEdit::SplitParagraph {
+        paragraph: 1,
+        seen: "first".into(),
+        at: 5,
+    }];
+    alone(&rig.send(&rig.steps("d", &seen, steps)).await.unwrap());
+    let seen = rig.revision().await;
+    let before = "xone\nfirst\n\ntwo\n";
+    assert!(rig.text().starts_with(before), "{}", rig.text());
+    rig.theirs(json!([{"insertText": {"location": at(12), "text": "\n"}}]));
+    let edit = rig.steps("e", &seen, vec![typed(2, "", 0, 0, "mine")]);
+    moved(rig.send(&edit).await);
+    assert!(!rig.text().contains("mine"));
+    rig.world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edit_is_made_once_also_when_google_s_answer_is_lost() {
     let Some(rig) = Rig::new(&["one"]).await else {

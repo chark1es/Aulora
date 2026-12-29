@@ -3,7 +3,7 @@
 //! it is right at all, and to the current one, where its place has moved to.
 use super::super::edit::{Changed, Refusal};
 use super::{
-    fit::{self, Drift},
+    fit::{Drift, Fit},
     from_wire,
     view::limits,
 };
@@ -13,8 +13,8 @@ use aulora_api::{
 };
 use aulora_documents::{CellEdit, Document, Edit, Format as Office, TextChange};
 use aulora_pdf::Date;
-use aulora_plain::{CsvEdit, CsvLimits, ImageEdit, ImageLimits, TextFile, TextLimits};
-use std::collections::HashSet;
+use aulora_plain::{CsvEdit, CsvLimits, Grid, ImageEdit, ImageLimits, TextFile, TextLimits};
+use std::collections::{BTreeSet, HashSet};
 
 /// Each step writes the file anew and checks it. Cells and paragraphs that are only set
 /// or typed in count as one, however many there are.
@@ -152,13 +152,16 @@ fn office(
     if steps.len() > STEPS {
         return Err(MANY);
     }
-    let (mut own, mut theirs) = (base.to_vec(), head.map(<[u8]>::to_vec));
+    let (mut own, mut theirs) = (base.to_vec(), None);
+    if let Some(head) = head {
+        theirs = Some((head.to_vec(), Fit::new(format, base, head).map_err(moved)?));
+    }
     let mut stale_charts = false;
     for step in steps {
         let done = apply(format, &own, &step)?;
         match &mut theirs {
-            Some(theirs) => {
-                let step = fit::office(format, &own, theirs, &step)?;
+            Some((theirs, fit)) => {
+                let step = fit.step(&own, theirs, &step)?;
                 let done = apply(format, theirs, &step).map_err(moved)?;
                 stale_charts |= done.stale_charts;
                 *theirs = done.bytes;
@@ -168,7 +171,7 @@ fn office(
         own = done.bytes;
     }
     Ok(Changed {
-        bytes: theirs.unwrap_or(own),
+        bytes: theirs.map_or(own, |theirs| theirs.0),
         stale_charts,
     })
 }
@@ -285,6 +288,13 @@ fn pdf(
     let mut done = document.change(&seen, &marks, &gone)?;
     if let Some(head) = head {
         let current = aulora_pdf::Document::open(head, limits).map_err(moved)?;
+        // What somebody takes off is known by its name and its text. What is new belongs to
+        // what is under it.
+        let pages: BTreeSet<usize> = marks.iter().map(aulora_pdf::Mark::page).collect();
+        let pages: Vec<usize> = pages.into_iter().collect();
+        if !current.shows_same(&document, &pages).map_err(moved)? {
+            return Err(Refusal::Moved("somebody changed that page".into()));
+        }
         done = current.change(&seen, &marks, &gone).map_err(moved)?;
     }
     Ok(Changed {
@@ -399,11 +409,49 @@ fn text(base: &[u8], head: Option<&[u8]>, edits: Vec<TextEdit>) -> Result<Change
     Ok(texts.done())
 }
 
+const COLUMNS: &str = "somebody changed the columns";
+
+/// Whether an edit that counts columns means the same ones in a table that isn't the same any
+/// more. The text around a place says which row it is, and nothing of its columns.
+fn same_columns(edit: &CsvEdit, own: &Grid, theirs: &Grid) -> Result<(), Refusal> {
+    match edit {
+        // The field is in a row that nobody changed, or it isn't found.
+        CsvEdit::Set { .. } | CsvEdit::RemoveRow { .. } => Ok(()),
+        CsvEdit::InsertRow { .. } => {
+            let first = |grid: &Grid| -> Vec<String> {
+                let fields = grid.row(0).into_iter().flatten();
+                fields.map(|field| field.value.clone()).collect()
+            };
+            let same = own.column_count() == theirs.column_count() && first(own) == first(theirs);
+            if same {
+                Ok(())
+            } else {
+                Err(Refusal::Moved(COLUMNS.into()))
+            }
+        }
+        // It goes through every row, also those that whoever made it hasn't seen.
+        CsvEdit::InsertColumn { .. } | CsvEdit::RemoveColumn { .. } => {
+            let why = "somebody changed other rows, and a column goes through all of them";
+            Err(Refusal::Moved(why.into()))
+        }
+    }
+}
+
 fn grid(base: &[u8], head: Option<&[u8]>, edits: Vec<GridEdit>) -> Result<Changed, Refusal> {
     if edits.len() > STEPS {
         return Err(MANY);
     }
     let mut texts = Texts::open(base, head)?;
+    let read = |file: &TextFile, delimiter| {
+        Grid::read(file.text(), delimiter, CsvLimits::default()).map_err(Refusal::from)
+    };
+    // It is told from the file as it was. In the middle of these edits nobody could tell.
+    let delimiter = Some(read(&texts.own, None)?.delimiter);
+    if let Some((theirs, _)) = &texts.theirs
+        && Some(read(theirs, None).map_err(moved)?.delimiter) != delimiter
+    {
+        return Err(Refusal::Moved(COLUMNS.into()));
+    }
     for edit in edits {
         let edit = match edit {
             GridEdit::Set {
@@ -422,9 +470,22 @@ fn grid(base: &[u8], head: Option<&[u8]>, edits: Vec<GridEdit>) -> Result<Change
             GridEdit::InsertColumn { column } => CsvEdit::InsertColumn { column },
             GridEdit::RemoveColumn { column } => CsvEdit::RemoveColumn { column },
         };
-        let read = aulora_plain::Grid::read(texts.own.text(), None, CsvLimits::default())?;
-        let plan = read.plan(texts.own.text(), &edit)?;
+        let own = read(&texts.own, delimiter)?;
+        let plan = own.plan(texts.own.text(), &edit)?;
+        if let Some((theirs, drift)) = &texts.theirs
+            && !drift.is_none()
+        {
+            let theirs = read(theirs, delimiter).map_err(moved)?;
+            same_columns(&edit, &own, &theirs)?;
+        }
         texts.apply(&plan)?;
+    }
+    if let Some((theirs, _)) = &texts.theirs
+        && !read(theirs, delimiter)
+            .map_err(moved)?
+            .is_clear(theirs.text())
+    {
+        return Err(Refusal::Moved(COLUMNS.into()));
     }
     Ok(texts.done())
 }

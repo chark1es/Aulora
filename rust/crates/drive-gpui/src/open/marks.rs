@@ -982,7 +982,14 @@ impl FileView {
         let pages = marks.about.as_ref()?.pages.iter();
         let is_drawn = |own: &Annotation| {
             let stays = ["Text", "Link", "Popup", "Widget"].contains(&own.kind.as_str());
-            !own.hidden && !stays
+            // One with words of its own stays a mark, or nobody could read them in the copy.
+            let shows = own.kind == "FreeText";
+            let speaks = !shows
+                && own
+                    .text
+                    .as_ref()
+                    .is_some_and(|text| !text.trim().is_empty());
+            !own.hidden && !stays && !speaks
         };
         let has = pages.flat_map(|page| &page.annotations).any(is_drawn);
         has.then(|| !marks.has_work(cx) && marks.sent.is_empty())

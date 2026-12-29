@@ -36,7 +36,7 @@ pub use pages::{PAGE_WORKER, examine_pages, page_worker};
 pub(crate) use restore::{Checked, mark_restored, measure, verify_restore};
 
 use crate::{
-    Error, Inner, Module, Result, Settings, State,
+    Env, Error, Inner, Module, Result, Settings, State,
     attachments::{
         GRACE_MS,
         storage::{Fault, Storage},
@@ -176,6 +176,8 @@ pub(crate) struct Cache {
     windows: Mutex<VecDeque<live::KeptWindow>>,
     decks: Mutex<VecDeque<live::KeptDeck>>,
     pages: OnceLock<Arc<pages::Desk>>,
+    /// Memory for all processes that open files.
+    places: OnceLock<Arc<engines::Places>>,
 }
 
 /// A version, and how its name says that it is shown.
@@ -199,6 +201,11 @@ fn busy() -> Error {
 }
 
 impl Cache {
+    fn places(&self, env: &Env) -> Arc<engines::Places> {
+        let own = || engines::Places::of(env);
+        self.places.get_or_init(own).clone()
+    }
+
     /// Who gives tokens for Drive, for the tests of the connections package.
     #[cfg(test)]
     pub(crate) fn grants(&self) -> Option<&Arc<dyn Grants>> {

@@ -18,8 +18,9 @@ use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Flatten {
-    /// Draw the pictures of comments too. Their text can then no longer be
-    /// opened, so they are left as they are unless this is set.
+    /// Draw the pictures of comments too, and marks that somebody has written
+    /// something to or answered. Those words can then no longer be opened, so
+    /// all of these are left as they are unless this is set.
     pub comments: bool,
 }
 
@@ -29,7 +30,8 @@ pub struct Flattened {
     /// Annotations drawn into the pages.
     pub drawn: usize,
     /// Annotations left as they were: links, form fields, hidden ones, comments
-    /// unless asked for, and any that say nothing of how they look.
+    /// and marks with words of their own unless asked for, and any that say
+    /// nothing of how they look.
     pub kept: usize,
 }
 
@@ -86,11 +88,27 @@ fn normal(reader: &Reader, dict: &Dict) -> Option<ObjectId> {
     }
 }
 
+/// Whether an annotation has words that its picture doesn't show, or is an
+/// answer to another one.
+fn speaks(reader: &Reader, dict: &Dict) -> bool {
+    match dict.name(b"Subtype") {
+        Some(b"Text") => true,
+        // Its words are what it shows.
+        Some(b"FreeText") => dict.has(b"IRT"),
+        _ => {
+            let words = listed::text(reader, dict, b"Contents");
+            let said = words.is_some_and(|words| !words.trim().is_empty());
+            said || dict.has(b"RC") || dict.has(b"IRT")
+        }
+    }
+}
+
 /// How to draw an annotation as readers do (the specification's algorithm for
 /// appearance streams), or None to leave it.
 fn drawing(reader: &Reader, page: &Page, dict: &Dict, asked: Flatten) -> Option<Drawing> {
     let kind = dict.name(b"Subtype")?;
-    let left = matches!(kind, b"Widget" | b"Popup" | b"Link") || kind == b"Text" && !asked.comments;
+    let left = matches!(kind, b"Widget" | b"Popup" | b"Link");
+    let left = left || (!asked.comments && speaks(reader, dict));
     let turned = flags(dict) & NO_ROTATE != 0 && page.rotate != 0;
     if left || turned || flags(dict) & UNSEEN != 0 || dict.has(b"OC") {
         return None;
@@ -384,8 +402,20 @@ fn sorted(
         Resolved::Object(own) => reader.source(own),
         Resolved::Direct(_) => reader.source(object),
     };
+    // What somebody has answered stays, or nobody would know what the answer is to.
+    let mut answered = HashSet::new();
+    for item in array.items.iter().filter(|_| !asked.comments) {
+        if let Value::Dict(own) = reader.resolve(&item.value)?.value()
+            && let Some(&Value::Ref(to)) = own.get(b"IRT")
+        {
+            answered.insert(to);
+        }
+    }
     let (mut drawings, mut gone) = (Vec::new(), HashSet::new());
     for (at, item) in array.items.iter().enumerate() {
+        if matches!(&item.value, Value::Ref(id) if answered.contains(id)) {
+            continue;
+        }
         let annotation = reader.resolve(&item.value)?;
         let Value::Dict(annotation) = annotation.value() else {
             continue;

@@ -164,7 +164,9 @@ pub(super) fn drawn(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
     let document = aulora_pdf::Document::open(bytes, aulora_pdf::Limits::default())?;
     let made = document.flatten(aulora_pdf::Flatten::default())?;
     if made.drawn == 0 {
-        return Err(Refusal::No("no highlight and no drawing is in it".into()));
+        return Err(Refusal::No(
+            "no highlight and no drawing without a note is in it".into(),
+        ));
     }
     Ok(made.bytes)
 }

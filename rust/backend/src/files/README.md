@@ -124,7 +124,9 @@ of what: a version of a file, or a PDF that a message or a card carries. Notes c
   page is drawn: that needs seccomp filters.
   Nothing it gives back is saved in a file: the server makes the picture from bare pixels.
 - **Two processes at most**, and one on a machine with less than 2 GB. Each has 256 MiB and twice the size of
-  its file. It stays for a minute after the last page, so that the next one doesn't load the file again.
+  its file, out of [the memory that the document engines have too](engines/README.md#memory), so `DOCUMENT_MEMORY_MB`
+  is the limit for all of it. It stays for a minute after the last page, so that the next one doesn't load the file
+  again, or until an engine waits for that memory.
 - **Nobody holds up everybody else.** One person has one process at a time, and only while it works: their other
   requests wait before that, and so does reading the file. A turn begins nothing new after 15 seconds, so whoever waits
   gets the next one. Each person has 240 answers at once and 600 a minute. A page or a file that a process failed at
@@ -230,7 +232,7 @@ here, the server does, so that no client has to fetch it for a question:
   can't say such things, such as an archive, brings no question.
 
 `CopyDrawn` makes a file in the same way out of one version of a PDF, with its highlights and drawings as a part of the
-pages. Comments stay comments. It is always the caller's own, and they share it like any other file.
+pages. Comments stay comments, and so does a mark that somebody has written something to. It is always the caller's own, and they share it like any other file.
 
 [`client-clean`](../../../crates/client-clean/README.md) looks and cleans. It is safe Rust without dependencies, reads at most
 256 KiB at once, and decodes nothing, so it runs in this process, away from the requests. At most 100 versions and

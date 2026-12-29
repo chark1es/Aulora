@@ -5,7 +5,7 @@ mod fixtures;
 #[path = "fixtures/marks.rs"]
 mod marks;
 
-use aulora_pdf::{Flatten, Gone, Limits, Mark, Point, Session};
+use aulora_pdf::{Flatten, Gone, Highlight, Limits, Mark, Point, Session};
 use common::*;
 use fixtures::document::{Sheet, file, mixed, simple};
 use fixtures::{FORMS, Form};
@@ -217,10 +217,14 @@ fn flattening_draws_what_shows_and_leaves_the_rest() {
             Sheet::default(),
         ];
         let before = file(&sheets).build(form);
+        let bare = Highlight {
+            note: None,
+            ..highlight(0, [100.0, 100.0, 200.0, 120.0], "mark")
+        };
         let asked = [
             Mark::Ink(ink(0, "line")),
             Mark::Comment(comment(0, "note")),
-            Mark::Highlight(highlight(0, [100.0, 100.0, 200.0, 120.0], "mark")),
+            Mark::Highlight(bare),
         ];
         let marked = annotate(&before, &asked).unwrap();
         let document = open(&marked);
@@ -244,6 +248,72 @@ fn flattening_draws_what_shows_and_leaves_the_rest() {
         // Nothing to draw gives the file back.
         let again = after.flatten(Flatten::default()).unwrap();
         assert!(again.drawn == 0 && again.bytes == flat.bytes);
+    }
+}
+
+#[test]
+fn a_mark_with_words_or_an_answer_is_not_drawn_away() {
+    let look = "/Type /Annot /Rect [10 10 90 30] /AP << /N 50 0 R >>";
+    let sheet = Sheet {
+        extra: "/Annots [41 0 R 42 0 R 43 0 R 44 0 R 45 0 R 46 0 R]".into(),
+        ..Sheet::default()
+    };
+    let mut made = file(&[sheet]);
+    made.stream(50, "/Type /XObject /Subtype /Form /BBox [0 0 80 20]", b"");
+    made.set(
+        41,
+        format!("<< {look} /Subtype /Highlight /Contents (Too much?) /Popup 42 0 R >>"),
+    );
+    let window = "/Type /Annot /Subtype /Popup /Rect [40 40 90 90]";
+    made.set(42, format!("<< {window} /Parent 41 0 R >>"));
+    // Somebody has answered the first of these. The next says nothing, and the last shows its
+    // words.
+    made.set(43, format!("<< {look} /Subtype /Square >>"));
+    made.set(44, format!("<< {look} /Subtype /Square /Contents ( ) >>"));
+    made.set(
+        45,
+        format!("<< {look} /Subtype /FreeText /Contents (Seen) >>"),
+    );
+    made.set(
+        46,
+        format!("<< {look} /Subtype /Text /Contents (No.) /IRT 43 0 R >>"),
+    );
+    for form in FORMS {
+        let before = made.build(form);
+        let flat = open(&before).flatten(Flatten::default()).unwrap();
+        assert_eq!((flat.drawn, flat.kept), (2, 4), "{form:?}");
+        let after = open(&flat.bytes);
+        let left = after.annotations(0).unwrap();
+        let kinds: Vec<&str> = left.iter().map(|own| own.kind.as_str()).collect();
+        assert_eq!(kinds, ["Highlight", "Popup", "Square", "Text"]);
+        assert_eq!(left[0].text.as_deref(), Some("Too much?"));
+        let all = open(&before).flatten(Flatten { comments: true }).unwrap();
+        assert_eq!((all.drawn, all.kept), (5, 0), "{form:?}");
+    }
+}
+
+/// The objects and sizes of the pages are the same each time.
+#[test]
+fn a_page_shows_the_same_until_something_but_a_mark_changes_it() {
+    for form in FORMS {
+        let made = || file(&[Sheet::default(), Sheet::default()]);
+        let before = made().build(form);
+        let same = |after: &[u8], page: usize| {
+            let (after, before) = (open(after), open(&before));
+            after.shows_same(&before, &[page]).unwrap()
+        };
+        let marks = [Mark::Ink(ink(0, "line")), Mark::Comment(comment(0, "note"))];
+        let marked = annotate(&before, &marks).unwrap();
+        assert!(same(&marked, 0) && same(&marked, 1), "{form:?}");
+        assert!(!same(&marked, 2), "there is no such page");
+        let mut other = made();
+        other.stream(5, "", b"BT /F 14 Tf 20 732 Td (Another page 1) Tj ET");
+        let other = other.build(form);
+        assert!(!same(&other, 0) && same(&other, 1), "{form:?}");
+        // The same content in another font.
+        let mut other = made();
+        other.set(3, "<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>");
+        assert!(!same(&other.build(form), 0), "{form:?}");
     }
 }
 

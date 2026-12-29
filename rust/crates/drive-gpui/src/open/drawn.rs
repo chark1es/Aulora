@@ -3,8 +3,8 @@
 
 use super::*;
 
-const COPY: &str = "Every program shows and prints what is drawn into the pages. Comments stay comments, and the file here \
-                    stays as it is. Whoever has the copy can still get the pages without the marks out of it.";
+const COPY: &str = "Every program shows and prints what is drawn into the pages. Comments stay as they are, and so \
+                    does a mark that has a note, so that it can still be read. The file here stays as it is. Whoever has the copy can still get the pages without the marks out of it.";
 const MADE: &str = "The copy is in My files.";
 
 /// The copy that is being made, and the one that was made last.

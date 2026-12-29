@@ -524,6 +524,179 @@ async fn two_people_at_once_keep_what_both_typed() {
     world.server.close().await;
 }
 
+/// A PDF of one page with this line. Whatever it says, its objects and its size are the same.
+fn printed(words: &str) -> Vec<u8> {
+    let content = format!("BT /F 14 Tf 50 700 Td ({words}) Tj ET");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R \
+         /Resources << /Font << /F 5 0 R >> >> >>"
+            .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    let mut made = String::from("%PDF-1.7\n");
+    let mut entries = String::from("0000000000 65535 f \n");
+    for (number, object) in (1..).zip(&objects) {
+        entries += &format!("{:010} 00000 n \n", made.len());
+        made += &format!("{number} 0 obj\n{object}\nendobj\n");
+    }
+    let start = made.len();
+    made += &format!(
+        "xref\n0 6\n{entries}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
+    );
+    made.into_bytes()
+}
+
+/// Theo saves first, and then Mira what she began on the version before. Each time her change
+/// would still fit by its place and its text, and would mean something else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_that_would_mean_something_else_now_is_not_saved() {
+    let Some(world) = world(&[]).await else {
+        return;
+    };
+    // `None` for a version that Theo's own program has made.
+    let late = async |n: u32, start: i64, theirs: Option<Edits>, mine: Edits| {
+        let head = match theirs {
+            Some(theirs) => world.edit("theo", n, "theirs", start, theirs).await.head,
+            None => world.stands(n).await.0,
+        };
+        let before = world.count().await;
+        let edit = world.change(n, "mine", start, mine);
+        let answer = world.act("mira", &edit).await.unwrap();
+        let Edited::Moved { head: now, why } = answer else {
+            panic!("{n}: {answer:?}");
+        };
+        assert_eq!((now, world.count().await), (head, before), "{n}");
+        why
+    };
+    let fresh = async |n: u32, name: &str, format: Format, steps: Edits| {
+        let new = world.new_file(n, name, format);
+        let made = world.act("mira", &new).await.unwrap();
+        world.edit("mira", n, "fill", made.head, steps).await.head
+    };
+
+    // A formula for a sheet whose rows have shifted.
+    let costs = |cell: &str, content| SheetEdit::Set {
+        sheet: "Costs".into(),
+        cell: cell.into(),
+        seen: CellContent::Empty,
+        content,
+    };
+    let steps = vec![
+        SheetEdit::AddSheet {
+            name: "Costs".into(),
+            at: 1,
+        },
+        costs("A7", CellContent::Text("Rent".into())),
+        costs("B7", number(900.0)),
+    ];
+    let base = fresh(1, "a.xlsx", Format::Xlsx, Edits::Workbook(steps)).await;
+    let rows = SheetEdit::InsertRows {
+        sheet: "Costs".into(),
+        rows: "5:6".into(),
+    };
+    let formula = CellContent::Formula("Costs!B7*5".into());
+    let mine = Edits::Workbook(vec![set("A1", CellContent::Empty, formula)]);
+    let why = late(1, base, Some(Edits::Workbook(vec![rows])), mine).await;
+    assert!(why.contains("the formula"), "{why}");
+
+    // An empty cell of a table that has got another column in front of it.
+    let base = world.document(2, &["t"]).await.head;
+    let steps = vec![
+        WordEdit::InsertTable {
+            paragraph: 0,
+            seen: "t".into(),
+            rows: 2,
+            columns: 2,
+        },
+        typing(1, "", "Alice"),
+        typing(3, "", "Bob"),
+    ];
+    let base = world.edit("mira", 2, "table", base, Edits::Word(steps));
+    let base = base.await.head;
+    let column = WordEdit::InsertColumn {
+        table: 0,
+        seen: 2,
+        column: 1,
+    };
+    let theirs = Some(Edits::Word(vec![column]));
+    let mine = Edits::Word(vec![typing(2, "", "5")]);
+    let why = late(2, base, theirs, mine).await;
+    assert!(why.contains("that paragraph"), "{why}");
+
+    // Another address for the same link.
+    let link = |target: &str| {
+        Edits::Word(vec![WordEdit::Link {
+            paragraph: 0,
+            seen: "Budget".into(),
+            start: 0,
+            end: 6,
+            target: target.into(),
+        }])
+    };
+    let base = world.document(3, &["Budget"]).await.head;
+    let first = link("https://example.org/old");
+    let base = world.edit("mira", 3, "link", base, first).await.head;
+    let theirs = Some(link("https://example.org/new"));
+    let why = late(3, base, theirs, link("https://example.org/mine")).await;
+    assert!(why.contains("that link"), "{why}");
+
+    // A column for rows that somebody hasn't seen.
+    let table = b"Name,Amount\na,1\nb,2\n";
+    let base = world.create(4, "a.csv", Format::Text, table).await.head;
+    let row = GridEdit::InsertRow {
+        row: 2,
+        values: vec!["new".into(), "3".into()],
+    };
+    let mine = Edits::Grid(vec![GridEdit::InsertColumn { column: 1 }]);
+    let why = late(4, base, Some(Edits::Grid(vec![row])), mine).await;
+    assert!(why.contains("other rows"), "{why}");
+
+    // A mark on a page that says something else.
+    let base = world.create(5, "a.pdf", Format::Pdf, &printed("Pay 10 on Monday"));
+    let base = base.await.head;
+    let revised = printed("Pay 99 on Sunday");
+    world.save("theo", 5, "theirs", base, &revised).await;
+    let mine = Edits::Pdf(vec![Mark::Comment {
+        page: 0,
+        at: Point { x: 60.0, y: 700.0 },
+        text: "Too much".into(),
+        color: [1.0, 0.8, 0.0],
+        name: "mine".into(),
+    }]);
+    let why = late(5, base, None, mine).await;
+    assert!(why.contains("that page"), "{why}");
+
+    // The second of two slides that look the same goes to that one, wherever it is now.
+    let copy = |seen| Edits::Deck(vec![SlideEdit::DuplicateSlide { seen, slide: 0 }]);
+    let base = fresh(6, "a.pptx", Format::Pptx, copy(1)).await;
+    world.edit("theo", 6, "theirs", base, copy(2)).await;
+    let write = SlideEdit::Type {
+        slide: 1,
+        text: 0,
+        paragraph: 0,
+        seen: String::new(),
+        start: 0,
+        end: 0,
+        new: "Second".into(),
+    };
+    let done = world.edit("mira", 6, "mine", base, Edits::Deck(vec![write]));
+    let Content::Deck(deck) = world.view("mira", 6, done.await.head).await else {
+        panic!("not a deck");
+    };
+    let titles = deck
+        .slides
+        .iter()
+        .map(|slide| &slide.shapes[0].paragraphs[0].text);
+    assert_eq!(titles.collect::<Vec<_>>(), ["", "", "Second"]);
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_large_workbook_comes_in_parts_and_says_what_it_cannot_tell() {
     let Some(world) = world(&[]).await else {

@@ -18,7 +18,7 @@ use crate::{
     Caller, Error, Result, State,
     files::{
         edit::Refusal,
-        engines::{align, nearly},
+        engines::{certain, nearly, says},
         native::{Entry, look},
     },
 };
@@ -260,7 +260,8 @@ fn stayed(old: &Window, new: &Window, columns: bool, line: u32) -> Option<bool> 
     }
     let (was, now) = (old.lines(columns), new.lines(columns));
     let place = (line - from) as usize;
-    Some(nearly(&align(&was, &now), now.len())[place] == Some(place))
+    let found = certain(&was, &now, |line| says(line));
+    Some(nearly(&found, now.len())[place] == Some(place))
 }
 
 /// Each window that they saw of a sheet, and the same part of it now.

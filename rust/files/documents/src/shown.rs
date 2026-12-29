@@ -80,11 +80,23 @@ impl Shown {
     pub fn link(&mut self, range: &Range<usize>, target: &str, look: &TextFormat) {
         let touches = |link: &TextLink| link.start < range.end && range.start < link.end;
         if target.is_empty() {
-            for link in self.links.extract_if(.., |link| touches(link)) {
-                let inside = link.start..link.end;
-                let cut = self.runs.iter().flat_map(|run| pieces(run, &inside, plain));
-                self.runs = joined(cut);
-            }
+            // In order, and none in another.
+            let gone = self.links.extract_if(.., |link| touches(link));
+            let gone: Vec<Range<usize>> = gone.map(|link| link.start..link.end).collect();
+            let cut = self.runs.iter().flat_map(|run| {
+                let from = gone.partition_point(|link| link.end <= run.start);
+                let inside = gone[from..].iter();
+                let inside = inside.take_while(|link| link.start < run.end);
+                let (mut parts, mut rest) = (Vec::new(), run.clone());
+                for link in inside {
+                    let [before, within, after] = pieces(&rest, link, plain);
+                    parts.extend([before, within]);
+                    rest = after;
+                }
+                parts.push(rest);
+                parts
+            });
+            self.runs = joined(cut);
         } else if let Some(link) = self.links.iter_mut().find(|link| touches(link)) {
             link.target = target.to_owned();
         } else {

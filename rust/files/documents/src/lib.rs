@@ -36,7 +36,7 @@ pub use session::{Done, Session};
 pub use sheet::RowModel as SheetRow;
 pub use sheet::{
     BookModel, Calculated, Cell, CellContent, CellEdit, CellFormat, ColumnModel, Horizontal,
-    Outcome, Scope, Sheet, SheetEdit, SheetModel,
+    Outcome, Reads, Scope, Sheet, SheetEdit, SheetModel,
 };
 pub use slides::{Shape, Slide};
 pub use text::{Locked, Paragraph, TextChange};
@@ -265,6 +265,29 @@ impl<'a> Document<'a> {
     pub fn loses(&self, edit: &Edit) -> Result<Option<Loss>, Refusal> {
         self.parts.reset();
         loss::of(&self.parts, self.main, self.format, edit)
+    }
+
+    /// The number that a presentation gives each slide, or a workbook each sheet, in their order.
+    /// It stays when the slide or the sheet is moved, renamed or changed, and a copy gets a new
+    /// one. **Two versions of a file are compared by it**: slides can look the same and be two.
+    pub fn ids(&self) -> Result<Vec<String>, Refusal> {
+        self.parts.reset();
+        match self.format {
+            Format::Pptx => slides::ids(&self.parts, self.main),
+            Format::Docx => Err(Refusal("a Word document has no slides or sheets")),
+            _ => sheet::ids(&self.parts, self.main),
+        }
+    }
+
+    /// What new formulas would read: a sheet and a formula in it, without its `=`. **Compare that
+    /// before a formula that was written for one version is put into another.** None for a sheet
+    /// that isn't there.
+    pub fn reads(&self, formulas: &[(&str, &str)]) -> Result<Vec<Option<Reads>>, Refusal> {
+        self.parts.reset();
+        if matches!(self.format, Format::Docx | Format::Pptx) {
+            return Err(Refusal("not a workbook"));
+        }
+        sheet::reads(&self.parts, self.main, formulas)
     }
 
     /// All the edits or none. Addresses and what was seen refer to the file as
