@@ -50,6 +50,8 @@ first installation or this page. **They haven't passed yet**, so "Proved ◦" me
 | A changed release is refused, a broken download is repeated | Proved: stack `update` |
 | A version that doesn't start, or fails on trial, is undone with its migration. Nobody got in, and nothing was sent | Proved: stack `update` |
 | A version whose proxy answers nobody is undone too | Proved ◆: stack `update`; crate `update.rs` |
+| Only the version that an owner approved is installed, also if a newer one is found right then | Proved ◆: crate `watch.rs` and `operations/tests.rs`; stack `update` |
+| A disk that can't promise to keep a journal is refused before anything begins | Proved ◆: crate `env_file.rs`. **Nothing** on a real network disk |
 | A download counts only as long as the key that signed it | Proved ◆: crate `update.rs` and `watch.rs` |
 | A power cut at any step of an update or a rollback, and a second one while resuming | Proved ◦: crate `update.rs`, `a_power_cut_at_any_step_loses_nothing`; stack `update` kills both once |
 | Going back later says what it costs, and its backup is still there | Proved ◦: stack `update`, also with one backup to keep |
@@ -76,6 +78,9 @@ first installation or this page. **They haven't passed yet**, so "Proved ◦" me
 | Many files | Proved ◦: 300,000 in the crate, for the memory. **Nothing** for the time |
 | Another root key, an older one, and Vault | Proved: stack `vault` |
 | Several changes of the root key, then Vault, an old key removed, no copies of Vault's storage with one backup to keep, and a machine that is lost | Proved ◆: stack `keys` |
+| An old key is saved only after it has opened something of its version | Proved ◆: crate `key.rs` and `keys.rs`; stack `keys` |
+| A file that was repaired in the storage gets into the next backup | Proved ◆: crate `backup.rs`; stack `backup` |
+| Owners read about a restored backup how old it is and what it lacks | Proved ◆: crate `operations/tests.rs`; stack `backup` for the time |
 | Two restores at once, and a fetched backup with the name of another one | Proved ◆: crate `operations/tests.rs` and `off_site.rs`; stack `backup` |
 | Damage that keeps the length of a file stops the way back | Proved ◆: stack `backup` |
 | A database and a storage on another machine | Proved ◆: stack `outside` |

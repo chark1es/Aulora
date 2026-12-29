@@ -69,12 +69,13 @@ def code(secret):
     return f"{number % 1_000_000:06}"
 
 
-def updated(client, action, done, minutes=8):
+def updated(client, action, done, version=None, minutes=8):
     """Asks for one operation and waits for its end, as the app does."""
+    request = {"action": action, **({"version": version} if version else {})}
     until = time.time() + minutes * 60
     while True:
         try:
-            client.command("operations.request_update", {"action": action})
+            client.command("operations.request_update", request)
             break
         except Refused as error:
             # The watcher may be looking for a release by itself right now.
@@ -153,7 +154,13 @@ def main():
         client.token, version = rest
         updated(client, "check", lambda s: s["latestVersion"] == version and s["phase"] == "idle")
         updated(client, "download", lambda s: s["phase"] == "ready")
-        updated(client, "install", lambda s: s["currentVersion"] == version and s["phase"] == "idle")
+        try:
+            client.command("operations.request_update", {"action": "install", "version": "0.0.1"})
+            sys.exit("it installs a version that nobody was shown")
+        except Refused as error:
+            assert error.status == 409, error
+        installed = lambda s: s["currentVersion"] == version and s["phase"] == "idle"
+        updated(client, "install", installed, version)
     else:
         sys.exit(f"unknown: {what}")
 
