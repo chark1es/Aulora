@@ -306,6 +306,7 @@ fn person(shell: Shell, id: Id) -> AnyView {
         let command = SetNickname {
             user: user(),
             nickname: (!text.is_empty()).then_some(text),
+            before: Some(nickname.seen()),
         };
         run(shell, command, move |()| {
             nickname.saved(typed);

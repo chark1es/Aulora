@@ -323,6 +323,14 @@ pub struct Events {
 }
 
 // All of these need `ManageBots`.
+/// What a bot may do, and where. `None` is every channel that the grants reach.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Granted {
+    pub grants: Permissions,
+    pub channels: Option<Vec<Id>>,
+}
+
 requests! { Command:
     /// It starts switched off and without any permission.
     CreateBot("bots.create") -> Id {
@@ -338,8 +346,15 @@ requests! { Command:
         bot: Id,
         #[serde(default)]
         name: Option<String>,
+        /// What the person saw when they changed it. See
+        /// [`UpdateWorkspace`](crate::access::UpdateWorkspace).
+        #[serde(default)]
+        before_name: Option<String>,
         #[serde(default)]
         description: Option<String>,
+        /// Empty if there was none.
+        #[serde(default)]
+        before_description: Option<String>,
     }
     /// Switching off ends its sessions at once and stops the hosted program.
     SwitchBot("bots.switch") -> () {
@@ -353,6 +368,11 @@ requests! { Command:
         grants: Permissions,
         /// `None` is every channel that the grants reach.
         channels: Option<Vec<Id>>,
+        /// What it had when the person changed it. If somebody else has changed that since, it is a
+        /// [`Conflict`](crate::Code::Conflict): an old set would give back what they took away.
+        /// Clients always send it.
+        #[serde(default)]
+        before: Option<Granted>,
     }
     /// Makes a new revision and returns its number. It doesn't run before
     /// [`Deploy`]. Saving what is there already changes nothing.

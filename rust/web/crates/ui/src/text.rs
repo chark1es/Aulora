@@ -86,6 +86,14 @@ impl Text {
         self.base.get_untracked()
     }
 
+    /// The same two together, for a command with a field for each. Both are nothing without a
+    /// change.
+    pub fn sends(self) -> (Option<String>, Option<String>) {
+        let change = self.change();
+        let seen = change.is_some().then(|| self.seen());
+        (change, seen)
+    }
+
     /// The server took this. The page can have heard of it before the answer, and then it isn't
     /// somebody else's.
     pub fn saved(self, text: String) {

@@ -109,6 +109,8 @@ pub(crate) fn logo(shell: Shell) -> AnyView {
             name: None,
             description: None,
             icon_seed: Some(invite_code(&random)),
+            before_name: None,
+            before_description: None,
         };
         run(shell, command, |()| {});
     };

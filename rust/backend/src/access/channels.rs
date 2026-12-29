@@ -7,7 +7,10 @@ use super::{
     store::{self, bits},
     text, views,
 };
-use crate::{Answer, Ctx, Error, Handle, Result, View, calls, notifications};
+use crate::{
+    Answer, Ctx, Error, Handle, Result, View, calls, notifications,
+    seen::{changed, check_text},
+};
 use aulora_api::{
     Id,
     access::{
@@ -235,13 +238,13 @@ fn subject(scope: &Scope) -> Result<(&'static str, &Id)> {
 async fn replace_overrides(
     ctx: &mut Ctx,
     scope: &Scope,
-    edit: impl FnOnce(&[Override]) -> Vec<Override> + Send,
+    edit: impl FnOnce(&[Override]) -> Result<Vec<Override>> + Send,
 ) -> Result<()> {
     let (kind, id) = subject(scope)?;
     let actor = manage(ctx, Permission::ManageChannels, scope).await?;
     not_direct(&actor)?;
     let before = store::overrides(ctx.db(), scope).await?;
-    let after = edit(&before);
+    let after = edit(&before)?;
     check_overrides(ctx.db(), &actor, &before, &after).await?;
     if before == after {
         return Ok(());
@@ -256,8 +259,21 @@ impl Handle for SetOverrides {
     const REVOKES: bool = true;
 
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
-        let Self { scope, overrides } = self;
-        replace_overrides(ctx, &scope, |_| overrides).await
+        let Self {
+            scope,
+            overrides,
+            before,
+        } = self;
+        replace_overrides(ctx, &scope, |now| {
+            let differs = |list: &[Override]| {
+                list.len() != now.len() || list.iter().any(|one| !now.contains(one))
+            };
+            if before.as_deref().is_some_and(differs) && differs(&overrides) {
+                return Err(changed());
+            }
+            Ok(overrides)
+        })
+        .await
     }
 }
 
@@ -269,7 +285,7 @@ impl Handle for ClearOverride {
         replace_overrides(ctx, &scope, |before| {
             let mut left = before.to_vec();
             left.retain(|entry| entry.target != target);
-            left
+            Ok(left)
         })
         .await
     }
@@ -326,6 +342,11 @@ impl Handle for RenameCategory {
         let scope = Scope::Category(self.category.clone());
         manage(ctx, Permission::ManageChannels, &scope).await?;
         let name = text(&self.name, "The name", MAX_NAME, false)?;
+        let now: Option<String> = sqlx::query_scalar("SELECT name FROM categories WHERE id = $1")
+            .bind(self.category.as_str())
+            .fetch_optional(ctx.db())
+            .await?;
+        check_text(self.before.as_deref(), &now.unwrap_or_default(), &name)?;
         sqlx::query("UPDATE categories SET name = $2 WHERE id = $1")
             .bind(self.category.as_str())
             .bind(&name)
@@ -530,8 +551,18 @@ impl Handle for UpdateChannel {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         manage_channel(ctx, &self.channel).await?;
         let state = ctx.state.clone();
+        let (old, old_topic): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT name, topic FROM channels WHERE id = $1")
+                .bind(self.channel.as_str())
+                .fetch_one(ctx.db())
+                .await?;
+        let opened = |scope, sealed: Option<String>| {
+            let text = sealed.and_then(|sealed| seal::open(&state, scope, &sealed));
+            text.unwrap_or_default()
+        };
         if let Some(name) = &self.name {
             let name = text(name, "The name", MAX_NAME, false)?;
+            check_text(self.before_name.as_deref(), &opened(seal::NAME, old), &name)?;
             sqlx::query("UPDATE channels SET name = $2 WHERE id = $1")
                 .bind(self.channel.as_str())
                 .bind(seal::seal(&state, seal::NAME, &name)?)
@@ -541,6 +572,9 @@ impl Handle for UpdateChannel {
         }
         if let Some(topic) = &self.topic {
             let topic = maybe(Some(topic), "The topic", MAX_TOPIC, true)?;
+            let wanted = topic.as_deref().unwrap_or_default();
+            let now = opened(seal::TOPIC, old_topic);
+            check_text(self.before_topic.as_deref(), &now, wanted)?;
             sqlx::query("UPDATE channels SET topic = $2 WHERE id = $1")
                 .bind(self.channel.as_str())
                 .bind(

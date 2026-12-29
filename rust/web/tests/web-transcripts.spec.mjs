@@ -187,7 +187,9 @@ test("a summary is asked for with the name of the host that gets the text", asyn
   expect(await hall.sent("transcripts.edit_summary")).toEqual([]);
   await button(form, "Save").click();
   await expect(form).toHaveCount(0);
-  const [{ summary: sent }] = await hall.sent("transcripts.edit_summary");
+  const [{ summary: sent, before }] = await hall.sent("transcripts.edit_summary");
+  // The server compares that with what it has.
+  expect(before).toEqual({ ...summary, overview: theirs });
   expect(sent).toEqual({ ...summary, decisions: ["Ada repairs it", "Eli pays"] });
 });
 

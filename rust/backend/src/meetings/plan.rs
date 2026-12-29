@@ -9,6 +9,7 @@ use crate::{
     Ctx, Error, Handle, Result, State,
     access::{self, Member, Permission, Scope},
     calls,
+    seen::{check_list, check_text},
 };
 use aulora_api::{
     Code, Id,
@@ -412,11 +413,18 @@ impl Handle for UpdateMeeting {
             fields.push("leadMinutes");
         }
         if let Some(name) = &self.title {
-            meeting.title = store::seal(&state, &meeting.id, &title(name)?)?;
+            let name = title(name)?;
+            let now = store::open(&state, &meeting.id, &meeting.title);
+            check_text(self.before_title.as_deref(), &now, &name)?;
+            meeting.title = store::seal(&state, &meeting.id, &name)?;
             fields.push("title");
         }
         if let Some(description) = &self.description {
             let description = text(description, "The description", MAX_DESCRIPTION)?;
+            let now = meeting.description.as_deref();
+            let now = now.map(|sealed| store::open(&state, &meeting.id, sealed));
+            let now = now.unwrap_or_default();
+            check_text(self.before_description.as_deref(), &now, &description)?;
             meeting.description = match description.is_empty() {
                 true => None,
                 false => Some(store::seal(&state, &meeting.id, &description)?),
@@ -427,6 +435,15 @@ impl Handle for UpdateMeeting {
         let mut invited = listed.clone();
         if meeting.channel.is_some() {
             meeting.invite_only = self.invite_only.unwrap_or(meeting.invite_only);
+        }
+        // A whole list takes the place of the other. An old one would invite somebody again.
+        for (wanted, seen, now) in [
+            (&self.people, &self.before_people, &listed.people),
+            (&self.roles, &self.before_roles, &listed.roles),
+        ] {
+            if let Some(wanted) = wanted {
+                check_list(seen.as_deref(), now, wanted)?;
+            }
         }
         if meeting.invite_only {
             invited = list(

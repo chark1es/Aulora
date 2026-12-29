@@ -118,6 +118,10 @@ fn rename(meeting: &Id, title: &str) -> UpdateMeeting {
         people: None,
         roles: None,
         invite_only: None,
+        before_title: None,
+        before_description: None,
+        before_people: None,
+        before_roles: None,
     }
 }
 

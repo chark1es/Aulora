@@ -314,12 +314,24 @@ fn actions(sheet: Sheet, transcript: Shown) -> AnyView {
     };
     let edits = move || transcript.with(|one| one.as_ref().is_some_and(|one| one.can_edit));
     let (renaming, deleting) = (RwSignal::new(false), RwSignal::new(false));
-    let new = RwSignal::new(String::new());
+    let new = Text::new("");
+    // Somebody else can rename it while the dialog is open.
+    on_change(move || {
+        let now = transcript.with(|one| Some(one.as_ref()?.title.clone().unwrap_or_default()));
+        if let Some(now) = now
+            && renaming.get()
+        {
+            new.follow(now);
+        }
+    });
     let rename = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
+        // Both titles stand there while somebody has to choose.
+        let Some(title) = new.ready() else { return };
         let command = RenameTranscript {
             transcript: sheet.id.get_value(),
-            title: new.get_untracked().trim().into(),
+            title: title.trim().into(),
+            before: Some(new.seen()),
         };
         run(shell, command, move |()| {
             renaming.try_set(false);
@@ -354,7 +366,7 @@ fn actions(sheet: Sheet, transcript: Shown) -> AnyView {
                     type="button"
                     on:click=move |_| {
                         let title = transcript.with_untracked(|one| one.as_ref()?.title.clone());
-                        new.set(title.unwrap_or_default());
+                        new.reset(title.unwrap_or_default());
                         renaming.set(true);
                     }
                 >
@@ -380,10 +392,11 @@ fn actions(sheet: Sheet, transcript: Shown) -> AnyView {
             <form on:submit=rename>
                 <TextField
                     label="Title"
-                    value=new
+                    value=new.value
                     required=false
                     hint="Without one, the next summary chooses it."
                 />
+                {new.meanwhile()}
                 <button class="button primary" type="submit">
                     "Save"
                 </button>

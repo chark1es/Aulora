@@ -15,7 +15,7 @@ use aulora_api::{
     Code, Id,
     bots::{
         Bot, File, Language, MAX_DESCRIPTION, MAX_ENV, MAX_ENV_BYTES, MAX_FILE_BYTES, MAX_FILES,
-        MAX_LOG_LINES, MAX_NAME, MAX_TOTAL_BYTES, McpScope, Setting, Template,
+        MAX_LOG_LINES, MAX_NAME, MAX_TOTAL_BYTES, McpScope, Setting, Template, UpdateBot,
     },
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -453,8 +453,14 @@ async fn write(state: &State, hash: &[u8], name: &str, given: Value) -> Result<V
                 };
                 source::save(&mut ctx, &actor, &bot.id, change).await?;
             }
-            let (id, name, description) = (&bot.id, wanted.name, wanted.description);
-            manage::update(&mut ctx, &actor, id, name, description).await?;
+            let change = UpdateBot {
+                bot: bot.id.clone(),
+                name: wanted.name,
+                before_name: None,
+                description: wanted.description,
+                before_description: None,
+            };
+            manage::update(&mut ctx, &actor, change).await?;
             if wanted.enabled == Some(false) {
                 manage::switch(&mut ctx, &actor, &bot.id, false).await?;
                 revoked = true;

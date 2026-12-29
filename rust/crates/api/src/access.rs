@@ -724,11 +724,19 @@ macro_rules! requests {
 
 requests! { Command:
     /// Fields left out stay as they are.
+    ///
+    /// Here and in every command below, a field that begins with `before` is what the person saw
+    /// when they made this change. If somebody else has made something else of it since, it is a
+    /// [`Conflict`](crate::Code::Conflict), and nothing is changed. Without it nobody compares.
     UpdateWorkspace("access.update_workspace") -> () {
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
+        before_name: Option<String>,
+        #[serde(default)]
         description: Option<String>,
+        #[serde(default)]
+        before_description: Option<String>,
         #[serde(default)]
         icon_seed: Option<String>,
     }
@@ -740,6 +748,8 @@ requests! { Command:
         invite_only: Option<bool>,
         #[serde(default)]
         allowed_email_domains: Option<Vec<String>>,
+        #[serde(default)]
+        before_email_domains: Option<Vec<String>>,
         #[serde(default)]
         voice_enabled: Option<bool>,
         #[serde(default)]
@@ -789,15 +799,24 @@ requests! { Command:
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
+        before_name: Option<String>,
+        #[serde(default)]
         color: Option<String>,
+        /// Empty if it had none.
+        #[serde(default)]
+        before_color: Option<String>,
         #[serde(default)]
         hoisted: Option<bool>,
         #[serde(default)]
         mentionable: Option<bool>,
     }
+    /// Replaces all of them, so an old set would give back what somebody has just taken away.
+    /// Clients always send `before`.
     SetRolePermissions("access.set_role_permissions") -> () {
         role: Id,
         permissions: Permissions,
+        #[serde(default)]
+        before: Option<Permissions>,
     }
     /// Every role below the caller's highest, highest first.
     ArrangeRoles("access.arrange_roles") -> () {
@@ -819,6 +838,9 @@ requests! { Command:
     SetNickname("access.set_nickname") -> () {
         user: Id,
         nickname: Option<String>,
+        /// Empty if there was none.
+        #[serde(default)]
+        before: Option<String>,
     }
     /// Someone in a timeout can read and do nothing else. Without a duration
     /// the timeout ends.
@@ -847,6 +869,8 @@ requests! { Command:
     RenameCategory("access.rename_category") -> () {
         category: Id,
         name: String,
+        #[serde(default)]
+        before: Option<String>,
     }
     /// The named categories change places among themselves, first to last.
     ArrangeCategories("access.arrange_categories") -> () {
@@ -860,6 +884,10 @@ requests! { Command:
     SetOverrides("access.set_overrides") -> () {
         scope: Scope,
         overrides: Vec<Override>,
+        /// All that there were. Clients always send it: an old list would give back what somebody
+        /// has just taken away.
+        #[serde(default)]
+        before: Option<Vec<Override>>,
     }
     ClearOverride("access.clear_override") -> () {
         scope: Scope,
@@ -891,7 +919,12 @@ requests! { Command:
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
+        before_name: Option<String>,
+        #[serde(default)]
         topic: Option<String>,
+        /// Empty if there was none.
+        #[serde(default)]
+        before_topic: Option<String>,
     }
     ArchiveChannel("access.archive_channel") -> () {
         channel: Id,

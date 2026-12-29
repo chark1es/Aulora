@@ -3,7 +3,7 @@ use crate::{bot::Page, may};
 use aulora_api::{
     Id,
     access::{Permission, Permissions},
-    bots::{BLOCKED, SetGrants},
+    bots::{BLOCKED, Granted, SetGrants},
 };
 use aulora_client_settings::{Grants, bot::caution, words::RIGHTS};
 use aulora_web_ui::{Show, Toggle};
@@ -127,10 +127,15 @@ impl Scope {
             self.my_rights.get_untracked(),
             self.my_places.get_untracked(),
         );
+        let list = |places: Places| places.map(|places| places.into_iter().collect());
         let command = SetGrants {
             bot: self.page.id(),
             grants,
-            channels: places.clone().map(|places| places.into_iter().collect()),
+            channels: list(places.clone()),
+            before: Some(Granted {
+                grants: self.rights.get_untracked(),
+                channels: list(self.places.get_untracked()),
+            }),
         };
         self.page.all.then(command, move |()| {
             self.rights.try_set(grants);

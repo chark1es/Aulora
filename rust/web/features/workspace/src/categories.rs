@@ -43,6 +43,7 @@ pub fn CategorySettings(
         let command = RenameCategory {
             category: id.get_value(),
             name,
+            before: Some(title.seen()),
         };
         run(shell, command, move |()| {
             open.try_set(false);

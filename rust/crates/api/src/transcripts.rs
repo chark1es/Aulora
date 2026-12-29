@@ -343,6 +343,10 @@ requests! { Command:
     RenameTranscript("transcripts.rename") -> () {
         transcript: Id,
         title: String,
+        /// What it was called when the person changed that, or nothing. If somebody else has called
+        /// it something else since, it is a [`Conflict`](crate::Code::Conflict).
+        #[serde(default)]
+        before: Option<String>,
     }
     /// `before` is the text that the person corrects. If somebody else has made another one of it
     /// since, it is a [`Conflict`](crate::Code::Conflict).
@@ -356,6 +360,10 @@ requests! { Command:
     EditSummary("transcripts.edit_summary") -> () {
         transcript: Id,
         summary: Summary,
+        /// The one that the person corrected, as it came. If there is another one by now, it is a
+        /// [`Conflict`](crate::Code::Conflict).
+        #[serde(default)]
+        before: Option<Summary>,
     }
     /// Sends the text to [`TranscriptDetail::summaries_go_to`].
     Summarize("transcripts.summarize") -> () {

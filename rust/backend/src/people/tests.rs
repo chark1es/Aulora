@@ -257,6 +257,7 @@ async fn the_directory_has_everyone_once_and_finds_them() {
     let nickname = SetNickname {
         user: id("theo"),
         nickname: Some("Ämil".into()),
+        before: None,
     };
     run(&server, "theo", nickname).await.unwrap();
     // The highest of the roles that are shown, and only while online.

@@ -165,10 +165,14 @@ fn RoleEditor(shell: Shell, role: Role, open: RwSignal<bool>) -> impl IntoView {
         if name.ready().is_none() || color.ready().is_none() {
             return;
         }
+        let (new_name, before_name) = name.sends();
+        let (new_color, before_color) = color.sends();
         let look = UpdateRole {
             role: id.get_value(),
-            name: name.change(),
-            color: color.change(),
+            name: new_name,
+            before_name,
+            color: new_color,
+            before_color,
             hoisted: hoisted.change(),
             mentionable: mentionable.change(),
         };
@@ -177,14 +181,19 @@ fn RoleEditor(shell: Shell, role: Role, open: RwSignal<bool>) -> impl IntoView {
             || look.hoisted.is_some()
             || look.mentionable.is_some();
         let permissions = rights.get_untracked();
-        let allows = permissions != before.get_untracked();
+        let seen = before.get_untracked();
+        let allows = permissions != seen;
         // Before anything is waited for: the dialog can be closed by then.
         let role = id.get_value();
         spawn_local(async move {
             if !everyone && looks && act(shell, &look).await.is_none() {
                 return;
             }
-            let command = SetRolePermissions { role, permissions };
+            let command = SetRolePermissions {
+                role,
+                permissions,
+                before: Some(seen),
+            };
             if !allows || act(shell, &command).await.is_some() {
                 open.try_set(false);
             }

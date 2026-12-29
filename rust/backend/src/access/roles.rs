@@ -7,7 +7,10 @@ use super::{
     store::{self, bits, mask},
     text, views,
 };
-use crate::{Ctx, Error, Handle, Result};
+use crate::{
+    Ctx, Error, Handle, Result,
+    seen::{check_seen, check_text},
+};
 use aulora_api::{
     Code, Id,
     access::{
@@ -131,6 +134,20 @@ impl Handle for UpdateRole {
             None => None,
         };
         let new_color = self.color.as_deref().map(color).transpose()?;
+        let (old, old_color): (String, String) =
+            sqlx::query_as("SELECT name, coalesce(color, '') FROM roles WHERE id = $1")
+                .bind(self.role.as_str())
+                .fetch_one(ctx.db())
+                .await?;
+        if let Some(name) = &name {
+            check_text(self.before_name.as_deref(), &old, name)?;
+        }
+        if let Some(color) = &new_color {
+            let seen = self.before_color.as_ref();
+            let seen = seen.map(|color| color.to_ascii_lowercase());
+            let wanted = color.as_deref().unwrap_or_default();
+            check_text(seen.as_deref(), &old_color, wanted)?;
+        }
         sqlx::query(
             "UPDATE roles SET name = coalesce($2, name),
                 color = CASE WHEN $3 THEN $4 ELSE color END,
@@ -167,6 +184,7 @@ impl Handle for SetRolePermissions {
                 "Only an owner can change what everyone may do.",
             ));
         }
+        check_seen(self.before.as_ref(), &before, &self.permissions)?;
         check_added(self.permissions, before)?;
         // Keeping a bit isn't granting it.
         actor.may_grant(self.permissions.without(before))?;

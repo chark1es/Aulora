@@ -46,6 +46,7 @@ fn rename(transcript: &Id, title: &str) -> RenameTranscript {
     RenameTranscript {
         transcript: transcript.clone(),
         title: title.into(),
+        before: None,
     }
 }
 
@@ -135,6 +136,12 @@ async fn whoever_started_it_may_correct_it() {
         .unwrap();
     let change: Transcript = event(&mut socket, "transcript").await;
     assert_eq!(change.title.as_deref(), Some("Plan B"));
+    // It had no title when they began.
+    let late = RenameTranscript {
+        before: Some(String::new()),
+        ..rename(&transcript, "Plan C")
+    };
+    assert_eq!(code(hall.run(&mira, &late).await), Code::Conflict);
     assert!(!change.can_edit);
     let line = hall
         .ask(&theo, &page(&transcript, None))

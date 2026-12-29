@@ -191,7 +191,9 @@ fn two_windows_share_what_is_typed_until_it_is_saved() {
     assert!(app.settings.is_saving(&page, &Field::Name));
     let (_, args) = app.last("access.update_workspace");
     assert_eq!(args["name"], "Ridge");
+    assert!(args["beforeName"].is_string());
     assert_eq!(args["description"], Value::Null);
+    assert_eq!(args["beforeDescription"], Value::Null);
     app.done("access.update_workspace", Value::Null);
     assert!(!app.settings.is_changed(&page));
     assert_eq!(app.field(&page, &Field::Name).text, "Ridge");
@@ -228,7 +230,9 @@ fn going_back_to_the_old_text_while_it_is_saved_is_a_change_too() {
         assert_eq!((name.text.as_str(), name.changed), (old.as_str(), true));
         assert_eq!(name.meanwhile, None);
         app.save(&page);
-        assert_eq!(app.last("access.update_workspace").1["name"], old.as_str());
+        let (_, args) = app.last("access.update_workspace");
+        assert_eq!(args["name"], old.as_str());
+        assert_eq!(args["beforeName"], "Ridge");
     }
 }
 
@@ -288,6 +292,7 @@ fn two_people_can_change_different_rights_of_a_role() {
     app.save(&page);
     let (_, args) = app.last("access.set_role_permissions");
     assert_eq!(args["permissions"], rights(&[P::Speak, P::Connect]));
+    assert_eq!(args["before"], rights(&[P::Connect]));
 }
 
 #[test]
@@ -316,6 +321,7 @@ fn a_change_in_a_channel_leaves_every_other_override_alone() {
     let (_, args) = app.last("access.set_overrides");
     assert_eq!(args["scope"], json!({"type": "channel", "id": "c"}));
     assert_eq!(args["overrides"], json!([theo]));
+    assert_eq!(args["before"], json!([theo, guest]));
     assert_eq!(app.last("access.update_channel").1["topic"], "All about it");
     assert_eq!(app.count("access.set_overrides"), 1);
     let scope = Scope::Channel(id("c"));

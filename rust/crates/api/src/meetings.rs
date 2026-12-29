@@ -235,8 +235,15 @@ requests! { Command:
         meeting: Id,
         #[serde(default)]
         title: Option<String>,
+        /// What the person saw when they changed it. See
+        /// [`UpdateWorkspace`](crate::access::UpdateWorkspace).
+        #[serde(default)]
+        before_title: Option<String>,
         #[serde(default)]
         description: Option<String>,
+        /// Empty if there was none.
+        #[serde(default)]
+        before_description: Option<String>,
         #[serde(default)]
         starts_at: Option<i64>,
         #[serde(default)]
@@ -246,7 +253,11 @@ requests! { Command:
         #[serde(default)]
         people: Option<Vec<Id>>,
         #[serde(default)]
+        before_people: Option<Vec<Id>>,
+        #[serde(default)]
         roles: Option<Vec<Id>>,
+        #[serde(default)]
+        before_roles: Option<Vec<Id>>,
         /// Turning it off drops the list.
         #[serde(default)]
         invite_only: Option<bool>,

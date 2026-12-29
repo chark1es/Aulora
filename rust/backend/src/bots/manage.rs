@@ -10,6 +10,7 @@ use crate::{
     access::{self, Permission, Permissions, visible_channels},
     identity::end_for_bot,
     people::set_bot_name,
+    seen::{check_seen, check_text},
     stored_id,
 };
 use aulora_api::{
@@ -22,7 +23,7 @@ use aulora_api::{
 };
 use serde_json::json;
 use sqlx::PgConnection;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// One line of up to `max` UTF-16 units, as 1.x counted them.
 pub(crate) fn line(value: &str, what: &str, max: usize) -> Result<String> {
@@ -119,18 +120,13 @@ pub(super) async fn create(ctx: &mut Ctx, actor: &Actor, new: New) -> Result<Id>
     Ok(id)
 }
 
-pub(super) async fn update(
-    ctx: &mut Ctx,
-    actor: &Actor,
-    bot: &Id,
-    wanted: Option<String>,
-    description: Option<String>,
-) -> Result<()> {
+pub(super) async fn update(ctx: &mut Ctx, actor: &Actor, change: UpdateBot) -> Result<()> {
     actor.changes(ctx).await?;
-    let bot = store::lock(ctx.db(), bot).await?;
+    let bot = store::lock(ctx.db(), &change.bot).await?;
     let mut fields = Vec::new();
-    if let Some(wanted) = wanted {
+    if let Some(wanted) = change.name {
         let name = name(&wanted, MAX_NAME)?;
+        check_text(change.before_name.as_deref(), &bot.name, &name)?;
         if name != bot.name {
             check_free(ctx.db(), &name, Some(&bot.id)).await?;
             sqlx::query("UPDATE bots SET name = $2 WHERE id = $1")
@@ -142,9 +138,11 @@ pub(super) async fn update(
             fields.push("name");
         }
     }
-    if let Some(description) = description {
+    if let Some(description) = change.description {
         let description = line(&description, "A description", MAX_DESCRIPTION)?;
-        if description != bot.description.as_deref().unwrap_or("") {
+        let old = bot.description.as_deref().unwrap_or("");
+        check_text(change.before_description.as_deref(), old, &description)?;
+        if description != old {
             sqlx::query("UPDATE bots SET description = nullif($2, '') WHERE id = $1")
                 .bind(bot.id.as_str())
                 .bind(description)
@@ -208,7 +206,7 @@ impl Handle for CreateBot {
 impl Handle for UpdateBot {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let actor = Actor::caller(ctx)?;
-        update(ctx, &actor, &self.bot, self.name, self.description).await
+        update(ctx, &actor, self).await
     }
 }
 
@@ -228,6 +226,15 @@ impl Handle for SetGrants {
         let actor = Actor::caller(ctx)?;
         let member = actor.changes(ctx).await?;
         let bot = store::lock(ctx.db(), &self.bot).await?;
+        if let Some(seen) = &self.before {
+            check_seen(Some(&seen.grants), &bot.grants, &self.grants)?;
+            // Everywhere, or in a list whose order says nothing.
+            let set = |channels: &Option<Vec<Id>>| -> Option<BTreeSet<Id>> {
+                channels.as_ref().map(|all| all.iter().cloned().collect())
+            };
+            let (now, wanted) = (set(&bot.channels), set(&self.channels));
+            check_seen(Some(&set(&seen.channels)), &now, &wanted)?;
+        }
         if !self.grants.both(BLOCKED).is_empty() {
             return Err(Error::invalid("A bot can't have that permission."));
         }

@@ -76,10 +76,14 @@ impl Page {
             let (Some(called), Some(described)) = (name.ready(), about.ready()) else {
                 return self.shell.tell("Choose first which text to keep.");
             };
+            let (new_name, before_name) = name.sends();
+            let (new_about, before_description) = about.sends();
             let command = UpdateBot {
                 bot: self.id(),
-                name: name.change(),
-                description: about.change(),
+                name: new_name,
+                before_name,
+                description: new_about,
+                before_description,
             };
             self.all.then(command, move |()| {
                 name.saved(called);
