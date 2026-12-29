@@ -311,7 +311,8 @@ const OUT_OF_REACH: [&str; 7] = [
 
 /// At the end of a history, with time and rereads behind it: whatever Drive showed
 /// is in the log, or a gap says why it is not. Only the head may wait, for a pull,
-/// and a late completion of Aulora's own, for its review.
+/// and a late completion of Aulora's own, for its review. A listing that gives a revision other
+/// bytes than any session had says that it is no such completion.
 pub async fn recovered(world: &World) -> Check {
     let judged = match nothing_left(world).await {
         Ok(()) => super::nobody_sees_more(world, true).await,
@@ -335,10 +336,15 @@ async fn nothing_left(world: &World) -> Check {
         world,
         "SELECT r.revision_id FROM drive_revisions r WHERE r.link_id=$1 AND r.imported IS NULL
            AND r.held IS NULL AND r.lost IS NULL AND r.attributed_to IS NULL AND NOT r.linked
-           AND r.annotation IS NULL AND EXISTS (SELECT FROM drive_owed o WHERE o.link_id=$1
+           AND (r.annotation IS NULL OR EXISTS (SELECT FROM drive_observations b
+             WHERE b.link_id=$1 AND b.revision_id=r.revision_id AND b.source='snapshot'
+             AND b.version IS NULL AND NOT EXISTS (SELECT FROM drive_sessions s
+               WHERE s.link_id=$1 AND s.md5=b.md5 AND s.size=b.size)))
+           AND EXISTS (SELECT FROM drive_owed o WHERE o.link_id=$1
              AND o.closed_at IS NULL AND (o.subject=r.revision_id OR o.subject=r.candidate_of))
            AND r.revision_id<>(SELECT revision_id FROM drive_observations WHERE link_id=$1
-             AND version IS NOT NULL ORDER BY version DESC, seq LIMIT 1)",
+             AND version IS NOT NULL ORDER BY version DESC,
+             source IN ('upload_response','status_query'), seq LIMIT 1)",
     )
     .await;
     ensure!(left.is_empty(), "never recovered nor given up: {left:?}");

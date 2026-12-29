@@ -8,7 +8,10 @@ use crate::{
         capture::{Loss, again_after, near_a_write},
         place::precedes,
     },
-    store,
+    store::{
+        self,
+        ledger::{bytes_read, may_be_ours},
+    },
 };
 use sqlx::{AssertSqlSafe, PgConnection, Row, postgres::PgRow};
 
@@ -51,10 +54,13 @@ impl Wanted {
 }
 
 /// Bytes are verified against what `revisions.get` said last: an earlier reply
-/// may have been wrong about the revision.
-const WANTED: &str = "SELECT r.revision_id, coalesce(m.md5, r.md5) AS md5,
+/// may have been wrong about the revision. See `bytes_read`.
+const WANTED: &str = concat!(
+    "SELECT r.revision_id, coalesce(m.md5, r.md5) AS md5,
       coalesce(m.size, r.size) AS size, r.first_seq, r.modified_time,
-      r.candidate_of, r.annotation IS NOT NULL AS matched, r.checked, r.look_at,
+      r.candidate_of, ",
+    may_be_ours!(),
+    " AS matched, r.checked, r.look_at,
       r.seen_over, w.settled,
       ARRAY(SELECT DISTINCT o.version FROM drive_observations o WHERE o.link_id=$1
         AND o.revision_id=r.revision_id AND o.version IS NOT NULL ORDER BY 1) AS versions,
@@ -65,10 +71,12 @@ const WANTED: &str = "SELECT r.revision_id, coalesce(m.md5, r.md5) AS md5,
       drive_state($1)='stopped' AS stopped
     FROM drive_revisions r LEFT JOIN drive_owed w ON w.link_id=$1 AND w.kind='revision'
       AND w.subject=r.revision_id AND w.closed_at IS NULL
-    LEFT JOIN LATERAL (SELECT o.md5, o.size FROM drive_observations o WHERE o.link_id=$1
-      AND o.revision_id=r.revision_id AND o.source='revision' ORDER BY o.seq DESC LIMIT 1) m ON true
+    LEFT JOIN LATERAL (",
+    bytes_read!(),
+    ") m ON true
     WHERE r.link_id=$1 AND r.imported IS NULL AND r.held IS NULL AND r.lost IS NULL
-      AND r.attributed_to IS NULL AND NOT r.linked";
+      AND r.attributed_to IS NULL AND NOT r.linked"
+);
 
 fn wanted_of(row: &PgRow) -> Result<Wanted, sqlx::Error> {
     let settled: Option<bool> = row.try_get("settled")?;

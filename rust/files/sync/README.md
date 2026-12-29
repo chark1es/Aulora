@@ -93,6 +93,13 @@ capture does clear it: going over a revision whose bytes are in the log loses
 nothing. So does Drive no longer having it, since a head is never deleted. A
 failed pin or download does not.
 
+**The reply to an upload is a claim.** It says which revision the upload became, and could name
+another one. Then somebody else's version has the upload's bytes in the ledger, and is the one
+that the upload displaced. So a revision counts as ours, and its bytes as kept, only once a
+listing, a head read or `revisions.get` gives it the bytes of a session. Until then it is asked
+about like any other. A reply's version still counts against a stale read, but at the same
+version a reading goes before it.
+
 ## Recovering what a push displaced
 
 ```text

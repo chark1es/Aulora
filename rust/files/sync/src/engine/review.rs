@@ -100,8 +100,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.commit(db, "review an uncertain write").await
     }
 
-    /// Its session gets no more queries, and stays watched. What matched it holds
-    /// the very bytes the save has.
+    /// Its session gets no more queries, and stays watched. What matched it may count as
+    /// held from here on, which `account` sees to.
     async fn settle_reviewed(
         &self,
         db: &mut PgConnection,
@@ -120,7 +120,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             let hold = aulora_files::Hold::PendingDelivery;
             aulora_files::release_in(db, &link.file, hold, operation).await?;
         }
-        store::hold_matches(db, &link.id, session, push.queued_revision).await
+        Ok(())
     }
 
     /// An editor accepts that a version is lost. The gap stays on record.

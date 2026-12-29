@@ -75,6 +75,35 @@ impl Obs {
     }
 }
 
+/// The bytes of revision `r`, as Drive stated them where it was read itself: by
+/// `revisions.get` if it was asked, or else in the last listing or head read. The reply to an
+/// upload is left out. It says which revision the upload became, and if it names another one, it
+/// gives that one the upload's bytes.
+macro_rules! bytes_read {
+    () => {
+        "SELECT o.md5, o.size FROM drive_observations o WHERE o.link_id=$1
+           AND o.revision_id=r.revision_id AND o.md5 IS NOT NULL
+           AND o.source NOT IN ('upload_response','status_query')
+         ORDER BY o.source='revision' DESC, o.seq DESC LIMIT 1"
+    };
+}
+
+/// Whether revision `r` may be one of our own uploads: it was matched to a session, and what was
+/// read of it bears that out. A match may rest on a wrong reply, and then `r` is somebody else's
+/// version that our write displaced.
+macro_rules! may_be_ours {
+    () => {
+        concat!(
+            "(r.annotation IS NOT NULL AND EXISTS (SELECT FROM (",
+            bytes_read!(),
+            ") b JOIN drive_sessions s ON s.link_id=$1 AND s.md5=b.md5
+               AND s.size=coalesce(b.size,s.size)))"
+        )
+    };
+}
+
+pub(super) use {bytes_read, may_be_ours};
+
 /// Where an observation belongs.
 #[derive(Clone, Copy)]
 pub(crate) struct Entry<'a> {
@@ -164,7 +193,8 @@ pub(crate) async fn last_seq(db: &mut PgConnection, link: &str) -> Result<i64, E
     )
 }
 
-/// Whether any observation says the head at `version` or later is not this one.
+/// Whether any observation says the head at `version` or later is not this one. The caller has
+/// read this one at that version, so a reply to an upload that names another there is wrong.
 pub(crate) async fn head_moved(
     db: &mut PgConnection,
     link: &str,
@@ -174,7 +204,8 @@ pub(crate) async fn head_moved(
 ) -> Result<bool, Error> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM drive_observations WHERE link_id=$1 AND version>=$2
-         AND (revision_id<>$3 OR md5 IS DISTINCT FROM $4))",
+         AND (revision_id<>$3 OR md5 IS DISTINCT FROM $4)
+         AND (version>$2 OR source NOT IN ('upload_response','status_query')))",
     )
     .bind(link)
     .bind(version)
@@ -258,7 +289,9 @@ pub(crate) async fn sightings(db: &mut PgConnection, link: &str) -> Result<Vec<S
         .collect())
 }
 
-/// The head observation with the highest version, of those before `before`.
+/// The head observation with the highest version, of those before `before`. The reply to an upload
+/// counts, or a stale read after it would pass for the newest. At one version a reading goes
+/// before it: the reply may name the revision that the upload displaced.
 pub(crate) async fn newest_head(
     db: &mut PgConnection,
     link: &str,
@@ -266,7 +299,8 @@ pub(crate) async fn newest_head(
 ) -> Result<Option<Seen>, Error> {
     let row = sqlx::query_as::<_, (i64, String, Option<String>)>(
         "SELECT version,revision_id,md5 FROM drive_observations
-         WHERE link_id=$1 AND version IS NOT NULL AND seq<$2 ORDER BY version DESC, seq LIMIT 1",
+         WHERE link_id=$1 AND version IS NOT NULL AND seq<$2
+         ORDER BY version DESC, source IN ('upload_response','status_query'), seq LIMIT 1",
     )
     .bind(link)
     .bind(before)

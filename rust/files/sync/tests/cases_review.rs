@@ -138,6 +138,81 @@ both!(supplied_bytes_go_where_the_capture_would_have, |shared| {
     world.check().await;
 });
 
+/// Somebody writes B between the last look and the commit, and the answer to the upload names B
+/// with the upload's bytes, though the upload displaced it. Gives the common revision.
+async fn misnamed(shared: bool, listed: bool) -> (World, i64) {
+    let world = World::single(shared).await;
+    let p = world.status().await.revision;
+    let file = world.drive_file.clone();
+    world.when(Kind::Final, Side::Before, move |fake| {
+        let b = fake.edit(&file, &pdf(B));
+        if !listed {
+            fake.hide(&b);
+        }
+    });
+    let wrong = Effect::Body(Lie::OldHead);
+    world.fake.fault(Kind::Final, 0, wrong);
+    (world, p)
+}
+
+/// B is in the log as what it is.
+async fn has_b(world: &World, p: i64) {
+    let capture = world.capture_of(&world.revision_of(B)).await;
+    assert_eq!(world.bytes(capture.revision).await, pdf(B));
+    assert_eq!(world.parents_of(capture.revision).await, [p]);
+    world.check().await;
+}
+
+// Seed 2206 of the simulation. B was taken for the upload, whose bytes the log has.
+both!(
+    a_reply_that_names_what_it_displaced_costs_no_version,
+    |shared| {
+        let (world, p) = misnamed(shared, true).await;
+        let queued = world.push(U).await;
+        has_b(&world, p).await;
+        review(&world).await;
+        let status = world.status().await;
+        assert_eq!((status.state, status.revision), (LinkState::Active, queued));
+        // The reply named B at the version that has the upload as its head.
+        let next = world.push("synthetic-U2").await;
+        let status = world.status().await;
+        assert_eq!((status.state, status.revision), (LinkState::Active, next));
+        world.check().await;
+    }
+);
+
+both!(
+    a_version_that_only_a_wrong_reply_names_is_asked_about,
+    |shared| {
+        let (world, p) = misnamed(shared, false).await;
+        world.push(U).await;
+        has_b(&world, p).await;
+        let left_out = "G1 a listing left it out".to_owned();
+        let gaps = world.gaps_of(&world.revision_of(B)).await;
+        assert!(gaps.contains(&left_out), "{gaps:?}");
+    }
+);
+
+// Which bytes are missing is what was read of the version, not what the reply said.
+both!(
+    a_version_with_a_wrong_reply_is_supplied_by_its_own_bytes,
+    |shared| {
+        let (world, p) = misnamed(shared, true).await;
+        let refused = Effect::Fail(Failure::Refused);
+        world.fake.fault(Kind::Pin, 0, refused);
+        world.push(U).await;
+        let (engine, gap) = (&world.engine, world.gap("G3").await);
+        let supply = async |text| {
+            let bytes = pdf(text);
+            engine.supply(&world.mira, &world.link, gap, &bytes).await
+        };
+        assert!(supply(U).await.is_err(), "the upload's bytes are not B's");
+        let kept = supply(B).await.unwrap();
+        assert_eq!(world.parents_of(kept.revision).await, [p]);
+        world.check().await;
+    }
+);
+
 both!(an_accepted_loss_stays_on_record, |shared| {
     let (world, _, b, gap) = lost(shared).await;
     let engine = &world.engine;

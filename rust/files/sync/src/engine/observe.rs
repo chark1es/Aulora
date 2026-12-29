@@ -350,7 +350,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             .to_string();
             let subject = format!("{} {revision}", session.id);
             if *matched == Match::Late {
-                note = Some("suspected late completion");
+                note = Some(store::LATE);
                 self.late(db, link, session, &detail).await?;
             } else {
                 note = note.or(Some(match matched {
@@ -358,10 +358,6 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                     _ => "possible late completion (retired session)",
                 }));
                 let kind = "retired_inspection";
-                // The log holds these very bytes, as the save that session carried,
-                // so no pin is spent on them.
-                let queued = store::load_push(db, &session.operation).await?;
-                store::set_held(db, &link.id, revision, queued.queued_revision).await?;
                 store::mark_wrote(db, &session.operation, Wrote::Sometime).await?;
                 store::owe(db, &link.id, kind, &subject, &detail, at).await?;
             }
@@ -383,11 +379,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let at = self.now();
         store::mark_wrote(db, &session.operation, Wrote::Sometime).await?;
         if !store::under_review(db, &session.operation).await? {
-            let (operation, late) = (
-                Some(session.operation.as_str()),
-                "suspected late completion",
-            );
-            store::record_gap(db, Gap::of(&link.id, operation, "G8", late), at).await?;
+            let operation = Some(session.operation.as_str());
+            store::record_gap(db, Gap::of(&link.id, operation, "G8", store::LATE), at).await?;
             let why = "G8: suspected late completion";
             store::halt(db, &link.id, LinkState::Stopped, why, at).await?;
         }

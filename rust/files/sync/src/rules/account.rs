@@ -19,7 +19,7 @@ pub struct Unheld {
     pub in_interval: bool,
     /// The gap that ended the attempts to capture it.
     pub lost: Option<String>,
-    /// It matches a session's digest, so it may be our own.
+    /// It was read with a session's bytes, so it may be our own.
     pub matched: bool,
 }
 

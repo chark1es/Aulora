@@ -9,7 +9,10 @@ use crate::{
         GRACE_MS,
         account::{self, Base, Item, Standing, Unheld, Window},
     },
-    store::{self, LinkState},
+    store::{
+        self, LinkState,
+        ledger::{bytes_read, may_be_ours},
+    },
 };
 use sqlx::{PgConnection, Row, postgres::PgRow};
 
@@ -57,16 +60,20 @@ impl Facts {
     }
 }
 
-const UNHELD: &str = "SELECT r.revision_id,
+const UNHELD: &str = concat!(
+    "SELECT r.revision_id,
       ARRAY(SELECT DISTINCT o.version FROM drive_observations o WHERE o.link_id=$1
         AND o.revision_id=r.revision_id AND o.version IS NOT NULL) AS versions,
-      r.modified_time, w.settled, r.candidate_of, r.lost, r.annotation IS NOT NULL AS matched,
+      r.modified_time, w.settled, r.candidate_of, r.lost, ",
+    may_be_ours!(),
+    " AS matched,
       EXISTS (SELECT FROM drive_owed i WHERE i.link_id=$1 AND i.kind='interval'
         AND i.subject=r.candidate_of AND i.closed_at IS NULL) AS in_interval
     FROM drive_revisions r LEFT JOIN drive_owed w ON w.link_id=$1 AND w.kind='revision'
       AND w.subject=r.revision_id AND w.closed_at IS NULL
     WHERE r.link_id=$1 AND r.imported IS NULL AND r.held IS NULL AND r.attributed_to IS NULL
-      AND NOT r.linked ORDER BY r.first_seq";
+      AND NOT r.linked ORDER BY r.first_seq"
+);
 
 fn unheld_of(row: &PgRow) -> Result<Unheld, sqlx::Error> {
     let settled: Option<bool> = row.try_get("settled")?;
@@ -119,6 +126,7 @@ async fn facts(db: &mut PgConnection, link: &str) -> Result<Facts, Error> {
 /// that something accounts for by now, and block pushes while one that a pull
 /// left behind may be newer than the pair.
 pub(crate) async fn account(db: &mut PgConnection, link: &str, at: i64) -> Result<(), Error> {
+    store::hold_matches(db, link).await?;
     close_held(db, link, at).await?;
     let mut facts = facts(db, link).await?;
     release_candidates(db, link, &mut facts).await?;
