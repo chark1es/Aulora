@@ -1376,7 +1376,13 @@ impl Client {
             }
             Pane::Room(room) => {
                 let status = account.status();
-                let status = status.map(|status| state(status, self.authority).to_owned());
+                // It comes by itself then, and nothing of it is here until that.
+                let is_away = matches!(status, Some(Status::Connecting | Status::Offline));
+                let status = if is_away && self.is_missing(room) {
+                    Some(chat::MISSING.to_owned())
+                } else {
+                    status.map(|status| state(status, self.authority).to_owned())
+                };
                 // What someone writes here would be gone with the app.
                 let trouble = self.rooms.talks(account.number).and_then(Talks::trouble);
                 let status = trouble.map(str::to_owned).or(status);

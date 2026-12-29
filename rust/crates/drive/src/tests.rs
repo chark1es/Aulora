@@ -2382,7 +2382,7 @@ fn the_device_says_when_it_has_looked() {
     app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
     app.call(|drive, now| drive.open_list(&Shelf::Deleted, now));
     app.call(|drive, now| drive.open_file(&id("a"), now));
-    let is_reading = |app: &App, shelf| app.drive.list(shelf).unwrap().is_reading();
+    let is_reading = |app: &App, shelf: &Shelf| app.drive.list(shelf).unwrap().is_reading();
     assert!(is_reading(&app, &Shelf::Mine) && app.sheet("a").is_reading());
     // The device never keeps what was deleted.
     assert!(!is_reading(&app, &Shelf::Deleted));

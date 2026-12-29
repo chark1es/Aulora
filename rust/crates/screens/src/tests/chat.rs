@@ -678,6 +678,16 @@ fn only_what_someone_sees_counts_as_read() {
 }
 
 #[test]
+fn a_conversation_is_missing_only_once_the_phone_has_looked() {
+    let mut phone = Phone::new();
+    phone.cut();
+    let open = Action::OpenChannel(phone.account, id("general"));
+    let [first, then] = phone.says(&open);
+    assert_ne!(first, crate::chat::MISSING);
+    assert_eq!(then, crate::chat::MISSING);
+}
+
+#[test]
 fn an_open_channel_is_open_again_in_the_next_run() {
     let mut phone = Phone::with(vec![message(1, "theo")]);
     phone.does("m1", Does::Choose);

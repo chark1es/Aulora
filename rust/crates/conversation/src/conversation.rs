@@ -83,6 +83,8 @@ pub struct Conversation {
     channel: Id,
     me: Id,
     main: Line,
+    /// The device has said what it kept.
+    looked: bool,
     threads: BTreeMap<Id, Thread>,
     pinned: Pinned,
     /// Up to where this account has read. Nothing until that is known: messages of this
@@ -162,6 +164,7 @@ impl Conversation {
             channel,
             me,
             main: Line::default(),
+            looked: false,
             threads: BTreeMap::new(),
             pinned: Pinned::default(),
             read: None,
@@ -204,6 +207,12 @@ impl Conversation {
 
     pub fn messages(&self) -> &Line {
         &self.main
+    }
+
+    /// The device has looked and kept nothing of it, and the server hasn't said anything yet. So
+    /// it needs a connection. It asks by itself as soon as there is one.
+    pub fn is_missing(&self) -> bool {
+        self.looked && !self.closed && !self.main.is_loaded()
     }
 
     pub fn thread(&self, root: &Id) -> Option<&Thread> {
@@ -303,6 +312,7 @@ impl Conversation {
     /// that they know.
     pub fn opened(&mut self, kept: Option<(i64, Window)>, now: Now) -> Out {
         let mut out = Out::default();
+        self.looked = true;
         // Access can be gone by now, and the server's own list can't come before `Follow`.
         if !self.closed {
             if let Some((cursor, window)) = kept {
@@ -498,6 +508,7 @@ impl Conversation {
                 self.caught_up = true;
                 self.delayed = false;
                 self.find_awaited(&mut out);
+                self.ask_threads_again(&mut out);
                 if let Some(message) = self.target.take() {
                     self.seek(message, &mut out);
                 }
@@ -993,6 +1004,21 @@ impl Conversation {
         let question = self.window(&Place::Thread(root.clone()), from);
         let target = target.map(|message| message.id);
         self.ask(Purpose::Thread(root, target), question, out);
+    }
+
+    /// Those that couldn't be loaded, such as without a connection.
+    fn ask_threads_again(&mut self, out: &mut Out) {
+        let lost = self.threads.iter_mut().filter_map(|(root, thread)| {
+            let is_lost = !thread.line.is_loaded() && thread.problem.take().is_some();
+            is_lost.then(|| root.clone())
+        });
+        for root in lost.collect::<Vec<_>>() {
+            // A snapshot can just have asked for it.
+            let mut asks = self.asks.values();
+            if !asks.any(|own| matches!(own, Purpose::Thread(asked, _) if *asked == root)) {
+                self.load_thread(root, None, out);
+            }
+        }
     }
 
     /// No view shows this thread any more. What someone wrote in it stays.

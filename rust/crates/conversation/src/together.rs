@@ -1956,3 +1956,28 @@ fn a_message_that_the_server_refused_for_another_reason_waits_for_the_person() {
     assert!(app.waits().is_empty());
     assert_eq!(app.frees, ["copy-1"]);
 }
+
+#[test]
+fn a_conversation_that_isnt_on_this_device_says_so_and_comes_with_the_connection() {
+    let mut app = App::new();
+    // Until the disk has answered, nobody knows.
+    app.slow = true;
+    app.open("c");
+    assert!(!app.talk("c").is_missing());
+    app.slow = false;
+    app.settle();
+    assert!(app.talk("c").is_missing() && !app.talk("c").messages().is_loaded());
+
+    app.welcome(START);
+    let asks = app.frames.iter().any(|frame| frame["stream"] == "chat:c");
+    assert!(asks, "{:?}", app.frames);
+    app.has("c", 1, window(1..=2, false, false));
+    assert!(!app.talk("c").is_missing());
+    assert_eq!(app.talk("c").messages().len(), 2);
+
+    // The next start finds it on the disk, also without a connection.
+    app.cut();
+    app.restart();
+    app.open("c");
+    assert!(!app.talk("c").is_missing() && app.talk("c").messages().is_loaded());
+}

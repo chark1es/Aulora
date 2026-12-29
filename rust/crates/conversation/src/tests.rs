@@ -883,3 +883,24 @@ fn pins_come_newest_first_and_stay_current() {
     screen.hear(&event(102, &message(3, "theo")), 0);
     assert_eq!(ids(&screen), [2_i64]);
 }
+
+#[test]
+fn a_thread_that_couldnt_be_loaded_is_asked_for_again_with_the_connection() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    screen.hear(&News::Link(Link::Offline), 0);
+    screen.run(|talk| talk.open_thread(id("m1"), at(0)));
+    let (ask, _) = screen.asked();
+    screen.run(|talk| talk.answered(ask, Err(failure(Code::Unavailable)), at(0)));
+    let problem = |screen: &Screen| screen.talk.thread(&id("m1")).unwrap().problem.is_some();
+    assert!(problem(&screen));
+    screen.wants.clear();
+    // The stream goes on from where it was, so no snapshot asks for it.
+    screen.hear(&ready(), 0);
+    assert!(!problem(&screen));
+    let (again, question) = screen.asked();
+    assert!(again != ask && matches!(question, Question::GetThread(_)));
+    // Only once, as long as it is on its way.
+    screen.wants.clear();
+    screen.hear(&ready(), 0);
+    assert!(screen.wants.is_empty(), "{:?}", screen.wants);
+}
