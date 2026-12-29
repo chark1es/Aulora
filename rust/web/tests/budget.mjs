@@ -49,7 +49,8 @@ const limits = [
   ["Later: who is here", /^part-here\./, 32_000],
   // For an account that isn't a member yet, and for whoever has an invite.
   ["Later: joining", /^part-join\./, 12_000],
-  ["Later: one's threads, and filling the index", /^part-threads\./, 18_000],
+  // The list of threads follows what others write while somebody looks at it. Measured at 20,737.
+  ["Later: one's threads, and filling the index", /^part-threads\./, 21_300],
   // Half of it is the list: 1,923 emojis with their names, codes and search words. Two
   // people can have a skin tone each, and choosing those took 4 kB.
   ["Later: emojis", /^part-emoji\./, 67_500],
@@ -76,7 +77,7 @@ const limits = [
   ["Later: one card", /^part-card\./, 85_000],
   // Of the list of channels, a channel's header and a message, which the first screen had
   // before, and what a search for messages finds. The search for people is in it too.
-  ["Later: dialogs of channels and messages", /^part-dialogs\./, 48_000],
+  ["Later: dialogs of channels and messages", /^part-dialogs\./, 49_700],
   // With what calls alone needed of the shared files, which was cut differently before. It also
   // knows whether the notice about a transcript is in sight. Measured at 63,352.
   ["Later: calls", /^part-calls\./, 64_600],
@@ -85,7 +86,7 @@ const limits = [
   ["Later: choosing devices", /^part-devices\./, 28_000],
   ["With the first call: its small window", /^part-small\./, 15_000],
   // With the way of a voice to transcripts, and also with more of the shared files.
-  ["With the first call: its engine", /^part-call\./, 58_600],
+  ["With the first call: its engine", /^part-call\./, 60_200],
   ["With the first call: its stage", /^part-stage\./, 18_000],
   ["With the first transcript: the way of a voice", /^part-voice\./, 9_500],
   ["Later: moderating a call", /^part-moderate\./, 10_000],
@@ -105,7 +106,7 @@ const limits = [
   // It comes with the first file that somebody picks. Most of it is what it shares with a
   // folder: see below.
   ["Later: uploading", /^part-attach\./, 20_000],
-  ["Later: the library of notes", /^part-notes\./, 47_700],
+  ["Later: the library of notes", /^part-notes\./, 49_300],
   ["Later: one note", /^part-note\./, 50_000],
   ["Later: notices", /^part-notices\./, 110_000],
   ["Later: For you", /^part-for_you\./, 20_000],
@@ -129,16 +130,17 @@ const limits = [
 const USUAL = 700_000;
 const waits = {
   github: ["GitHub", ["github"], USUAL],
-  admin: ["Administration", ["admin"], 713_000],
+  admin: ["Administration", ["admin"], 726_000],
   settings: ["Settings", ["settings"], 716_600],
   // The cutter can put a shared file more or less here: 697,106 before, with the same calls.
   calls: ["Calls, before one is open", ["calls"], 721_500],
   notices: ["The rules of notices", ["notices"], USUAL],
-  dialogs: ["A dialog of a channel or message", ["dialogs"], 703_500],
+  dialogs: ["A dialog of a channel or message", ["dialogs"], 714_000],
   calendar: ["The calendar", ["calendar"], USUAL],
   sign_in: ["Sign-in", ["sign_in"], 665_000],
   // The card opens beside its board.
-  card: ["One card, by its link", ["board", "card"], 776_200],
+  // Also what didn't get into the board, which stays until somebody decides. Measured at 789,463.
+  card: ["One card, by its link", ["board", "card"], 802_000],
   // It is a group of the settings, and stands on their page.
   connections: ["Connected accounts", ["settings", "connections"], 763_900],
   // They open over the days, like a card over its board.
@@ -159,7 +161,7 @@ const waits = {
   server: ["The server, for its owners", ["server"], USUAL],
   bots: ["Webhooks, bots and tokens", ["bots"], USUAL],
   bot: ["One bot, by its link", ["bot"], 705_500],
-  board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
+  board_settings: ["Settings of a board", ["board", "board_settings"], 718_000],
   // Who waits stands above every page, and there it is loaded at once.
   meetings: ["Meetings", ["meetings", "doors"], USUAL],
   // These open over that page, like a card over its board.

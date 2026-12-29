@@ -440,7 +440,7 @@ async fn limits_hold_when_two_people_act_at_once() {
             run(&server, "theo", to(&two, "doing", None))
         );
         let refused = match (a, b) {
-            (Ok(()), Err(e)) | (Err(e), Ok(())) => e.code(),
+            (Ok(_), Err(e)) | (Err(e), Ok(_)) => e.code(),
             other => panic!("{other:?}"),
         };
         assert_eq!(refused, Code::Conflict);

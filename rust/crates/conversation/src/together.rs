@@ -832,7 +832,7 @@ fn an_open_search_shows_by_itself_what_comes_into_the_index() {
     };
     app.says.clear();
     app.answer("chat.archive", &json!({"messages": [old], "before": null}));
-    assert_eq!(app.talks.search().messages, [old.clone()]);
+    assert_eq!(app.talks.search().messages, std::slice::from_ref(&old));
     assert!(app.says.iter().any(|say| matches!(say, Say::Found)));
 
     // Someone edits another one, on another device. That is seen within a minute.

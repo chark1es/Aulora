@@ -390,7 +390,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: who is here | 32 kB (now 26 kB) |
 | Later: emojis, of which the list is 31 kB | 67.5 kB (now 65 kB) |
 | Later: joining | 12 kB (now 9.5 kB) |
-| Later: one's threads, and filling the index | 18 kB (now 15.5 kB) |
+| Later: one's threads, and filling the index | 21.3 kB (now 20.7 kB) |
 | Later: administration | 49.7 kB (now 42 kB) |
 | Later: invites, bans and the audit log | 45 kB (now 35 kB) |
 | Later: the server, for its owners | 54.1 kB (now 46 kB) |
@@ -406,11 +406,11 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: the list of boards, and the search in it | 25 kB (now 21 kB) |
 | Later: changing a card, and the filter's choices | 27 kB (now 25 kB) |
 | Later: settings of a board | 21.7 kB (now 21 kB) |
-| Later: the library of notes | 47.7 kB (now 47 kB) |
+| Later: the library of notes | 49.3 kB (now 48.1 kB) |
 | Later: one note | 50 kB (now 39 kB) |
 | Later: calls | 64.6 kB (now 63 kB) |
 | Later: choosing devices | 28 kB (now 28 kB) |
-| With the first call: its engine | 58.6 kB (now 57 kB) |
+| With the first call: its engine | 60.2 kB (now 58.8 kB) |
 | With the first call: its small window | 15 kB (now 14.5 kB) |
 | With the first call: its stage | 18 kB (now 13.5 kB) |
 | With the first transcript: the way of a voice | 9.5 kB (now 9 kB) |
@@ -440,7 +440,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: notices | 110 kB (now 103 kB) |
 | Later: For you | 20 kB (now 15 kB) |
 | Later: settings of notices | 40 kB (now 25 kB) |
-| Later: dialogs of channels and messages | 48 kB (now 44 kB) |
+| Later: dialogs of channels and messages | 49.7 kB (now 48.5 kB) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
 what someone waits for who opens a page first: the first screen, its part, and what that shares with others.
@@ -464,18 +464,18 @@ signing in, one card, a call, a table, one bot and the dialogs of a channel are 
 | Opened first | Limit, Brotli |
 | --- | --- |
 | Signing in | 665 kB (now 662 kB) |
-| One card, by its link, with its board | 776.2 kB (now 772 kB) |
+| One card, by its link, with its board | 802 kB (now 789 kB) |
 | A call, by its link, with its stage and engine | 801.8 kB (now 798 kB) |
 | Something over the page of meetings, with that page | 750 kB (now at most 710 kB) |
 | Connected accounts, a group on the page of the settings | 763.9 kB (now 753 kB) |
 | An event in the calendar, over the days | 750 kB (now 729 kB) |
 | Settings of notices, a group on the page of the settings | 765.5 kB (now 754 kB) |
-| Administration | 713 kB (now 702 kB) |
+| Administration | 726 kB (now 714 kB) |
 | Settings | 716.6 kB (now 706 kB) |
 | Calls, before one is open | 721.5 kB (now 711 kB) |
 | A table, by its link | 724 kB (now 717 kB) |
 | One bot, by its link | 705.5 kB (now 702 kB) |
-| A dialog of a channel or message | 703.5 kB (now 700 kB) |
+| A dialog of a channel or message | 714 kB (now 704 kB) |
 | Any other page | 700 kB (now at most 694 kB, for GitHub) |
 
 [`budget.mjs`](tests/budget.mjs) fails the job `size` above these. The build of the server's image is some bytes

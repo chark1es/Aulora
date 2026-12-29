@@ -887,7 +887,8 @@ impl Phone {
     /// Carries out no more than `most` steps, as the apps do: they say what the system has taken
     /// and lost once nothing else is left to do. Returns how many there were.
     fn carries(&mut self, outside: &mut Outside, most: usize) -> usize {
-        let (mut steps, mut alerts, mut done) = (0, VecDeque::new(), vec![]);
+        let (mut steps, mut alerts) = (0, VecDeque::new());
+        let mut done: Vec<(String, Option<Version>)> = vec![];
         loop {
             alerts.extend(self.client.alerts());
             let now = self.now();
