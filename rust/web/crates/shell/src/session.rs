@@ -7,10 +7,10 @@
 //! and outlives the page. It holds no name and no ID.
 use crate::{
     Shell, own,
-    shell::{Phase, Storage},
+    shell::{Opening, Phase, Storage},
 };
 use aulora_api::{
-    Code, Failure,
+    Code, Failure, Id,
     identity::{DeleteAccount, GetMe, path},
 };
 use aulora_storage::Error;
@@ -34,6 +34,8 @@ const DELETING: &str = "aulora.deleting";
 const SIGNED_IN: &str = "aulora.signed-in";
 const AGAIN: Duration = Duration::from_secs(5);
 const SOON: Duration = Duration::from_millis(100);
+/// How often a store that opened too late is deleted before that is given up.
+const LATE_TRIES: usize = 5;
 const REMAINS: &str = "Aulora couldn't confirm that everything stored in this browser is gone. On a \
                        shared computer, clear this site's data in the browser's settings.";
 
@@ -223,19 +225,22 @@ impl Shell {
         if name.is_empty() {
             return true;
         }
+        // Whatever this page still opens goes as soon as that is over, also if it isn't there yet.
         let opens = || {
-            self.opening
-                .with_value(|all| all.iter().any(|own| own == name))
+            let mut is_there = false;
+            self.opening.update_value(|all| {
+                for own in all.iter_mut().filter(|own| own.name == name) {
+                    own.owed = true;
+                    is_there = true;
+                }
+            });
+            is_there
         };
         loop {
             let before = opens();
             match Local::forget(name).await {
                 Ok(()) => return true,
-                Err(Error::InUse) if before && opens() => {
-                    // This page still opens it. It goes as soon as that is over.
-                    self.owed.set_value(Some(name.to_owned()));
-                    return false;
-                }
+                Err(Error::InUse) if before && opens() => return false,
                 Err(Error::InUse) if before => {}
                 Err(Error::InUse) => return self.marked.get_untracked(),
                 Err(_) => return false,
@@ -243,17 +248,32 @@ impl Shell {
         }
     }
 
-    /// This store has opened too late, or not at all. Whoever has signed out since wants it gone.
-    pub(crate) async fn opened_late(&self, store: Result<Local, Error>) {
-        let Some(name) = self.owed.try_update_value(Option::take).flatten() else {
-            return;
+    /// `user` has signed out while this store of theirs was opening. Now it is open, or it can't
+    /// be opened, and it goes. `name` is what it is called.
+    pub(crate) async fn clear_late(&self, user: &Id, name: &str, store: Result<Local, Error>) {
+        let mut cleared = match store {
+            Ok(local) => local.sign_out().await,
+            Err(_) => false,
         };
-        if let Ok(local) = store {
-            local.sign_out().await;
+        for _ in 0..LATE_TRIES {
+            // They are here again. What is stored now is theirs, and new.
+            if self.user().with_untracked(|now| now.as_ref() == Some(user)) {
+                break;
+            }
+            match Local::forget(name).await {
+                Ok(()) => {
+                    cleared = true;
+                    break;
+                }
+                // It is empty by now, and its lock is free in a moment, unless another tab has it.
+                Err(Error::InUse) if cleared => pause(SOON).await,
+                Err(_) => pause(AGAIN).await,
+            }
         }
+        let owes = |all: &Vec<Opening>| all.iter().any(|own| own.owed);
         let is_said =
             |told: &Option<String>| told.as_ref().is_some_and(|told| told.ends_with(REMAINS));
-        if Local::forget(&name).await.is_ok() && self.told().with_untracked(is_said) {
+        if cleared && !self.opening.with_value(owes) && self.told().with_untracked(is_said) {
             self.told().set(None);
         }
     }

@@ -279,6 +279,82 @@ test("signing out deletes what this browser can't read any more", async ({ membe
   expect((await kept(page)).databases).toEqual([]);
 });
 
+test("a store that opens after signing out takes only itself along", async ({ member, newChannel }) => {
+  const [theo, nora, ivy] = [
+    await member("Theo Park"),
+    await member("Nora Finch"),
+    await member("Ivy Quill"),
+  ];
+  const place = `/chat/${await newChannel("slow-disk")}`;
+  const databases = async (page) => (await kept(page)).databases;
+  // Both have a draft in this browser.
+  const page = await theo.open(place);
+  await composer(page).fill("of Theo");
+  await expect.poll(async () => (await databases(page)).length).toBe(1);
+  const [his] = await databases(page);
+  await page.waitForTimeout(1_000);
+  await page.goto("/licences.html");
+  await become(theo, nora);
+  await page.goto(place);
+  await expect(composer(page)).toHaveValue("", { timeout: 30_000 });
+  await composer(page).fill("of Nora");
+  await expect.poll(async () => (await databases(page)).length).toBe(2);
+  const hers = (await databases(page)).find((name) => name !== his);
+  await page.waitForTimeout(1_000);
+  await page.goto("/licences.html");
+
+  // A slow disk: another page of the browser is writing to both, so nobody can read them.
+  const disk = await theo.context.newPage();
+  await disk.goto("/licences.html");
+  await disk.evaluate(async (names) => {
+    window.busy = {};
+    for (const name of names) {
+      const database = await new Promise((done, fail) => {
+        const request = indexedDB.open(name);
+        request.onsuccess = () => done(request.result);
+        request.onerror = () => fail(request.error);
+      });
+      const keys = database.transaction(["cells", "keys"], "readwrite").objectStore("keys");
+      const go = () => {
+        if (window.busy[name]) keys.get("nothing").onsuccess = go;
+        else database.close();
+      };
+      window.busy[name] = true;
+      go();
+    }
+  }, [his, hers]);
+  const free = (name) => disk.evaluate((name) => (window.busy[name] = false), name);
+  /** Whether the page has begun to open this one, and isn't done with it. */
+  const opens = (name) =>
+    disk.evaluate(async (name) => {
+      const { held } = await navigator.locks.query();
+      return held.some((one) => one.name === name);
+    }, name);
+  /** Says it as another tab does. */
+  const say = (key, value) =>
+    disk.evaluate(([key, value]) => localStorage.setItem(key, value), [key, value]);
+
+  await become(theo, theo);
+  await page.goto(place);
+  await expect.poll(() => opens(his)).toBe(true);
+  await say("aulora.leaving", his.replace("aulora-", ""));
+  await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
+  await signIn(page, nora);
+  await expect.poll(() => opens(hers)).toBe(true);
+  // Nora's is late as well, because somebody else has the session by then.
+  await become(theo, ivy);
+  await say("aulora.signed-in", "another");
+  await expect(title(page)).toHaveText("Someone else is signed in now", { timeout: 30_000 });
+  await free(hers);
+  await expect.poll(() => opens(hers)).toBe(false);
+  await free(his);
+  // His goes, as he was told. Hers is still there, with what she wrote.
+  await expect.poll(() => databases(disk)).toEqual([hers]);
+  await become(theo, nora);
+  await page.goto(place);
+  await expect(composer(page)).toHaveValue("of Nora", { timeout: 30_000 });
+});
+
 test("a deleted account leaves nothing in the browser", async ({ member, newChannel }) => {
   const theo = await member("Theo Park");
   const page = await theo.open(`/chat/${await newChannel("last-words")}`);

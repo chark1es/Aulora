@@ -69,6 +69,14 @@ pub enum Storage {
     Unreadable,
 }
 
+/// A store on its way. The same account can have two of them, if it signs in again meanwhile.
+pub(crate) struct Opening {
+    number: u32,
+    pub name: String,
+    /// Whoever it belongs to has signed out. It has to go as soon as it is open.
+    pub owed: bool,
+}
+
 /// The whole shell. It is cheap to copy, and every copy is the same shell.
 #[derive(Clone, Copy)]
 pub struct Shell {
@@ -84,10 +92,9 @@ pub struct Shell {
     pub(crate) stuck: RwSignal<bool>,
     /// This browser remembers that, also when the page is gone.
     pub(crate) marked: RwSignal<bool>,
-    /// The names of the stores that this page is opening.
-    pub(crate) opening: StoredValue<Vec<String>>,
-    /// One of them that has to go as soon as it is open.
-    pub(crate) owed: StoredValue<Option<String>>,
+    /// The stores that this page is opening, and how many it has opened so far.
+    pub(crate) opening: StoredValue<Vec<Opening>>,
+    openings: StoredValue<u32>,
     /// For [`Phase::SomeoneElse`]: the address of whoever is signed in now, and
     /// whether the last account's unsent work is stored.
     pub(crate) newcomer: RwSignal<Option<String>>,
@@ -141,7 +148,7 @@ impl Shell {
             stuck: RwSignal::new(false),
             marked: RwSignal::new(true),
             opening: StoredValue::new(vec![]),
-            owed: StoredValue::new(None),
+            openings: StoredValue::new(0),
             newcomer: RwSignal::new(None),
             stays: RwSignal::new(true),
             config: Shared::new(None),
@@ -590,11 +597,16 @@ impl Shell {
 
     fn open_storage(&self, user: Id) {
         let shell = *self;
-        let waiting = user.clone();
+        let number = self.openings.with_value(|count| count.wrapping_add(1));
+        self.openings.set_value(number);
         set_timeout(
             move || {
-                let same = shell.user.with_untracked(|u| u.as_ref() == Some(&waiting));
-                if same && shell.storage.get_untracked() == Storage::Opening {
+                // Not for one that was given up since.
+                let same = shell.openings.get_value() == number;
+                if same
+                    && shell.user.with_untracked(Option::is_some)
+                    && shell.storage.get_untracked() == Storage::Opening
+                {
                     shell.storage.set(Storage::MemoryOnly);
                 }
             },
@@ -606,19 +618,29 @@ impl Shell {
                 return;
             };
             let name = account.storage_name();
-            shell.opening.update_value(|all| all.push(name.clone()));
-            let opened = Local::open(account).await;
             shell.opening.update_value(|all| {
-                if let Some(at) = all.iter().position(|own| *own == name) {
-                    all.swap_remove(at);
-                }
+                all.push(Opening {
+                    number,
+                    name: name.clone(),
+                    owed: false,
+                });
             });
-            // The views are in use without it, or it is about somebody who has signed out.
-            // Dropping it frees the account.
-            if shell.storage.get_untracked() == Storage::MemoryOnly
-                || shell.user.with_untracked(|u| u.as_ref() != Some(&user))
-            {
-                shell.opened_late(opened).await;
+            let opened = Local::open(account).await;
+            let own = shell.opening.try_update_value(|all| {
+                let at = all.iter().position(|own| own.number == number)?;
+                Some(all.swap_remove(at))
+            });
+            if own.flatten().is_some_and(|own| own.owed) {
+                shell.clear_late(&user, &name, opened).await;
+                return;
+            }
+            // The views are in use without it, it is about somebody who isn't here any more, or
+            // another opening was quicker. Dropping it frees the account.
+            let waits = matches!(
+                shell.storage.get_untracked(),
+                Storage::Opening | Storage::Unreadable
+            );
+            if !waits || shell.user.with_untracked(|u| u.as_ref() != Some(&user)) {
                 return;
             }
             let Ok(local) = opened else {
