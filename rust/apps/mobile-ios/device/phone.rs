@@ -375,6 +375,17 @@ impl App {
         }
     }
 
+    /// A finger where this is now, without another look before it: for what hides by itself after a
+    /// moment. [`Element::tap`] looks several times.
+    pub fn touch_at_once(&self, what: &Element) {
+        // SAFETY: a property that every element has, and so has the app.
+        let all: NSRect = unsafe { msg_send![&*self.0, frame] };
+        let own = what.frame();
+        let across = (own.origin.x + own.size.width / 2. - all.origin.x) / all.size.width;
+        let down = (own.origin.y + own.size.height / 2. - all.origin.y) / all.size.height;
+        self.touch(across, down);
+    }
+
     pub fn element(&self, kind: Kind, name: &str) -> Element {
         let all = self.all(kind);
         // SAFETY: a query can be asked for one by its name.
@@ -656,6 +667,19 @@ impl Element {
     pub fn comes(&self, seconds: f64) -> bool {
         // SAFETY: takes seconds.
         unsafe { msg_send![&*self.object, waitForExistenceWithTimeout: seconds] }
+    }
+
+    /// The same, and looks more often. [`Self::comes`] looks once a second, and by then something
+    /// that hides by itself can be gone again.
+    pub fn comes_briefly(&self, seconds: f64) -> bool {
+        let start = Instant::now();
+        while !self.is_there() {
+            if start.elapsed().as_secs_f64() >= seconds {
+                return false;
+            }
+            sleep(PAUSE);
+        }
+        true
     }
 
     pub fn wait(&self) {

@@ -574,7 +574,7 @@ pub fn answers(phone: &Phone) -> Outcome {
 
 /// The notice of a call that rings, as Android has it: its line, and the ID that the app gave it.
 fn ring(phone: &Phone) -> Outcome<(String, String)> {
-    phone.until("the notice of a call that rings", 20, || {
+    let found = phone.until("the notice of a call that rings", 20, || {
         let dump = phone.shell("dumpsys notification --noredact")?;
         let mut lines = dump.lines();
         let line = lines.find(|line| {
@@ -584,6 +584,17 @@ fn ring(phone: &Phone) -> Outcome<(String, String)> {
             let (_, rest) = line.split_once("tag=")?;
             Some((line.to_owned(), rest.split(' ').next()?.to_owned()))
         }))
+    });
+    found.map_err(|error| {
+        // The app makes the channel right before the notice.
+        let dump = phone.shell("dumpsys notification --noredact");
+        let asked = dump.is_ok_and(|dump| dump.contains("mId='incoming-call'"));
+        let who = if asked {
+            "it has a channel, so Android refused it"
+        } else {
+            "it has no channel either, so the app never asked"
+        };
+        format!("{who}: {error}")
     })
 }
 

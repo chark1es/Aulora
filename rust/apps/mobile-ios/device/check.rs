@@ -294,7 +294,16 @@ fn what_plays_stops_with_its_screen() {
             })
         };
         assert!(controls(), "{file} doesn't play");
-        pause.tap();
+        // The buttons of a film are iOS's, and nobody knows how long they still stay. Those that a
+        // touch has just brought stay for long enough. A sound has buttons that never hide.
+        let is_fresh = kind == "Sound"
+            || (0..5).any(|_| {
+                until("the film hides its buttons", || !pause.is_there());
+                app.touch(0.5, 0.3);
+                pause.comes_briefly(2.)
+            });
+        assert!(is_fresh, "{file} has no button for a pause");
+        app.touch_at_once(&pause);
         assert!(play.comes(5.), "{file} can't be paused");
         assert!(!pause.comes(2.), "{file} goes on by itself after a pause");
         play.tap();
