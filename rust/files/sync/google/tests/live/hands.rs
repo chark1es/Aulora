@@ -223,6 +223,7 @@ impl Hands {
             offset: 0,
             total,
             bytes,
+            leave_ms: None,
         };
         match self.drive.send_chunk(&call, "", &uri, chunk).await {
             Ok(UploadReply::Done(Some(done))) => Ok(done.revision),

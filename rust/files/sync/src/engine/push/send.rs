@@ -8,7 +8,7 @@ use super::super::{
 };
 use super::prepare::Stop;
 use crate::{
-    Chunk, Drive, Error, Head, Reply, SessionUri, UploadReply,
+    Chunk, Drive, DriveError, Error, Head, Reply, SessionUri, UploadReply,
     rules::{
         LEASE_MS, PUSH_DEADLINE_MS, WINDOW_MS, send_timeout,
         session::{self, Fence, Request, Verdict},
@@ -32,7 +32,7 @@ pub(super) enum Sent {
     Answered(Reply<UploadReply>),
     /// Something was recorded that forbids it. Nothing left.
     Refused(Stop),
-    /// More than R24's window went by since the pre-check. Nothing left.
+    /// More than R24's window went by since the pre-check, here or in the adapter. Nothing left.
     TooLate,
 }
 
@@ -157,18 +157,17 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if let Err(why) = fenced.await? {
             return Ok(Sent::Refused(why));
         }
-        if self.now() - passed.at > WINDOW_MS {
-            // Only this worker could have sent it, and it did not.
-            let (mut db, _) = self.fenced(claim).await?;
-            store::mark_unsent(&mut db, operation).await?;
-            self.commit(db, "take back an unsent chunk").await?;
-            return Ok(Sent::TooLate);
+        let gone = self.now() - passed.at;
+        if gone > WINDOW_MS {
+            return self.too_late(claim, operation).await;
         }
         let call = context(link, timeout);
         let chunk = Chunk {
             offset: last.offset,
             total,
             bytes: &last.bytes[last.offset as usize..],
+            // The adapter has waits of its own.
+            leave_ms: Some(WINDOW_MS - gone),
         };
         let send = self.once(
             point!("final chunk"),
@@ -187,12 +186,23 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 },
             }
         };
+        if matches!(reply, Err(DriveError::Unsent)) {
+            return self.too_late(claim, operation).await;
+        }
         // A lost answer has no time, and neither has a chunk of which Drive holds a part.
         if matches!(reply, Ok(UploadReply::Done(_))) {
             let mut db = self.pool.acquire().await?;
             store::record_answered(&mut db, operation, self.now()).await?;
         }
         Ok(Sent::Answered(reply))
+    }
+
+    /// Only this worker could have sent it, and it did not.
+    async fn too_late(&self, claim: &Claim, operation: &str) -> Result<Sent, Error> {
+        let (mut db, _) = self.fenced(claim).await?;
+        store::mark_unsent(&mut db, operation).await?;
+        self.commit(db, "take back an unsent chunk").await?;
+        Ok(Sent::TooLate)
     }
 
     /// One best-effort read, a second after the last. It draws no retry and is

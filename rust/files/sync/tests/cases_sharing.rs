@@ -388,6 +388,7 @@ async fn an_app_made_file_is_the_grants_that_made_it_once_it_is_made() {
         offset: 0,
         total: 11,
         bytes: b"synthetic-U",
+        leave_ms: None,
     };
     let lost = fake.send_chunk(&mine, &id, &uri, chunk).await;
     assert_eq!(lost, Err(DriveError::Transport));

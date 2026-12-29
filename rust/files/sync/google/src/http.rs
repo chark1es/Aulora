@@ -188,6 +188,7 @@ impl GoogleDrive {
             status,
             outcome: outcome(&reply),
             took: started.elapsed(),
+            left: None,
         });
         reply
     }

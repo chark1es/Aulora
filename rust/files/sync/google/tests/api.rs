@@ -12,7 +12,7 @@ use aulora_google_drive::{
 };
 use google::{Does, Google};
 use std::{
-    sync::{Arc, Mutex, atomic::AtomicU32, atomic::Ordering::SeqCst},
+    sync::{Arc, Mutex, atomic::AtomicU32, atomic::AtomicU64, atomic::Ordering::SeqCst},
     time::{Duration, Instant},
 };
 
@@ -25,11 +25,14 @@ const SECRET: &str = "token-1";
 struct Grants {
     refreshed: AtomicU32,
     revoked: bool,
+    /// How long each token takes.
+    slow_ms: AtomicU64,
 }
 
 impl Tokens for Grants {
     fn access<'a>(&'a self, _: &'a str, rejected: Option<&'a AccessToken>) -> TokenReply<'a> {
         Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(self.slow_ms.load(SeqCst))).await;
             if self.revoked {
                 return Err(TokenError::Revoked);
             }
@@ -111,6 +114,7 @@ impl Rig {
             offset,
             total,
             bytes,
+            leave_ms: None,
         };
         self.drive.send_chunk(&self.call(), "s", uri, chunk).await
     }
@@ -434,6 +438,49 @@ async fn a_completion_that_lacks_a_field_names_nothing() {
     assert_eq!(reply, Err(DriveError::Unreadable));
 }
 
+/// R24: waiting for a token or for the end of a pause comes out of the time in which the last
+/// chunk may leave, and Google never hears of one that is too late.
+#[tokio::test]
+async fn a_final_chunk_leaves_in_time_or_not_at_all() {
+    let rig = Rig::new(false).await;
+    let uri = rig.session(11).await;
+    let put = async |leave_ms: i64| {
+        let chunk = Chunk {
+            offset: 0,
+            total: 11,
+            bytes: b"synthetic-U",
+            leave_ms: Some(leave_ms),
+        };
+        rig.drive.send_chunk(&rig.call(), "s", &uri, chunk).await
+    };
+    rig.grants.slow_ms.store(400, SeqCst);
+    assert_eq!(put(100).await, Err(DriveError::Unsent), "no token yet");
+    let sent = put(5_000).await;
+    assert!(matches!(sent, Ok(UploadReply::Done(Some(_)))), "{sent:?}");
+    let left = rig.trace.0.lock().unwrap().last().unwrap().left;
+    let waited = left.expect("it left");
+    assert!(waited >= Duration::from_millis(400), "{waited:?}");
+
+    let uri = rig.session(11).await;
+    let limit = Does::Limit(429, "rateLimitExceeded", 5);
+    rig.google.fault("GET", "/files/", limit);
+    let read = rig.drive.head(&rig.call(), FILE, false).await;
+    assert_eq!(read, Err(DriveError::RateLimited));
+    let chunk = Chunk {
+        offset: 0,
+        total: 11,
+        bytes: b"synthetic-V",
+        leave_ms: Some(1_000),
+    };
+    let start = Instant::now();
+    let sent = rig.drive.send_chunk(&rig.call(), "s", &uri, chunk).await;
+    assert_eq!(sent, Err(DriveError::Unsent), "a pause of five seconds");
+    assert!(start.elapsed() < Duration::from_secs(4));
+    let state = rig.google.state();
+    let puts = state.seen.iter().filter(|seen| seen.method == "PUT");
+    assert_eq!(puts.count(), 1, "the one that was in time");
+}
+
 /// The connection is closed when a deadline passes, so nothing arrives later.
 #[tokio::test]
 async fn a_deadline_closes_the_connection() {
@@ -444,6 +491,7 @@ async fn a_deadline_closes_the_connection() {
         offset: 0,
         total: 11,
         bytes: b"synthetic-U",
+        leave_ms: None,
     };
     let start = Instant::now();
     let sent = rig

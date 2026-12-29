@@ -8,6 +8,8 @@ publish = false
 # Google's HTTP API only: see README.md for what a live account still has to show.
 [dependencies]
 aulora-drive-sync = { path = "..", default-features = false }
+bytes = "1"
+http-body = "1"
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }
@@ -20,7 +22,6 @@ tokio = { version = "1", features = ["rt", "time", "macros", "sync"] }
 aulora-files = { path = "../.." }
 aulora-drive-sync = { path = "..", features = ["planted", "synthetic"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
-http-body = "1"
 md-5 = "0.10"
 rand_chacha = "0.9"
 rusty-s3 = "0.12"
