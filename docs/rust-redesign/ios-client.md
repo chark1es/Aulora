@@ -40,9 +40,14 @@ reports what a person did. Everything that is the same on both phones is written
   in place of another, and other buttons on a call's page. The window decides that when the finger comes down, in `gate`.
   What a tap has asked for waits for nothing, and neither does a screen reader, which has read the button out.
 - **Lost access removes** what it showed at once, on every stack. Only `News::Closed` means that.
-- **Signing out** ends the connection first and asks before unsent work would go. If the server ends the session
-  instead, the sealed store and its drafts stay for the next sign-in, on every phone and computer. The server doesn't say
-  yet whether somebody ended it or its time was over.
+- **Signing out** ends the connection first and asks before unsent work would go. Then everything of the account is
+  deleted. The same happens without a question once the server says that somebody signed this phone out from another
+  device, or that the account is deleted or has no place in the workspace any more. An app that ends meanwhile finishes
+  it at the next start.
+- **A session that only ran out**, or that ended because of a new password, costs nobody a draft. The account stays in the
+  list with "Sign in again" and "Remove from this phone", and shows nothing else. If the server gives no reason, it is
+  the same. So whoever has lost a phone signs it out in the list of devices: a new password deletes nothing there, and the
+  page for it says so. Whenever the app is opened, it asks whether such an account is gone for good meanwhile.
 - **What waits, says so.** Offline, sending and refused are words on the screen, and VoiceOver hears each
   change once.
 - **A check has to be able to fail.** Each check in the simulator is also run once against a planted fault.

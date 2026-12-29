@@ -433,8 +433,9 @@ The [checks](device/checks/server.rs) then do what a person does, also [on board
   frame longer in 500 paragraphs than in a few words, and beside such a long text it still says "Saved". The log says
   what a letter is made of: the way between the test and the app, the app's own work, and for each picture its layout,
   recording and drawing. The wait for the next picture is in the whole time too.
-- After signing out nothing is left, also after a restart. That is so for whoever signs out here. If the server ends the
-  session, such as from another device, the sealed store and its drafts stay for the next sign-in.
+- After signing out nothing is left, also after a restart. Host tests cover that the same goes for a sign-out from
+  another device, and that drafts stay after a new password: see
+  [the rules](../../../docs/rust-redesign/ios-client.md).
 - Someone outside the workspace pastes an invite, and the channels appear.
 - [People and channels](device/checks/people.rs): someone finds a member, keeps a private note about them, whose draft is
   there after a restart, and starts a conversation. A long press hides a channel, and its button brings it back. The

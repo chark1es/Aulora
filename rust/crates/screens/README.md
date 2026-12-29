@@ -175,6 +175,11 @@ keeps one `aulora-settings` for each account, for these screens and for every ot
   conversations know that, and the store is asked about all others when the account's screen opens. Boards know it
   about their own texts, changes and files (`Boards::has_unsaved`). If nobody knows, such as before all channels are
   here, or if there is something of both, it says that whatever isn't sent or saved will be lost.
+- **An account whose session is over** has a `Lapse` and one screen, `lapsed` in `lib.rs`. Whatever leads into it ends
+  there. Its sections write down what was typed and then rest, as without a network, so that the next sign-in finds it.
+  Notices, reminders and calls treat it as gone. A section that asks for all accounts takes `Accounts::signed_in`.
+- **Someone without a place in the workspace** keeps nothing of it on the phone, also if that happened while the app was
+  closed. A part that keeps words in the person's own stream clears them when `is_outside` says so.
 - **An account that is deleted** leaves nothing on the phone, also if the server ends the session before it answers.
 
 The page for notifications draws what [`alerts`](src/alerts.rs) knows. A switch there is an `Act::Turn` for this phone or
