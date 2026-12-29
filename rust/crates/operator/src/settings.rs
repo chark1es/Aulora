@@ -683,7 +683,7 @@ pub const SETTINGS: &[Setting] = &[
         "DOCUMENT_MEMORY_MB",
         "half of the machine's",
         SERVER,
-        "Memory for reading documents, all together, from 128 to 2048.",
+        "Memory for reading and changing documents and for drawing pages of PDFs, all together, from 128 to 2048. A PDF whose pages are drawn takes 256 and twice its size.",
     ),
     set(
         OBJECTS,

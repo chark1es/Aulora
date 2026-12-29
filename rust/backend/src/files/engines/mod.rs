@@ -10,7 +10,7 @@ mod worker;
 
 pub(super) use fit::{Part, align, certain, follow, nearly, says};
 pub use guard::WorkerHealth;
-pub(super) use places::half;
+pub(super) use places::{Place, Places, half};
 pub(super) use view::split;
 pub use worker::document_worker;
 
@@ -21,10 +21,9 @@ use aulora_api::{
     files::Format,
 };
 use guard::Guard;
-use places::Places;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use std::{io::ErrorKind, path::PathBuf, time::Duration};
+use std::{io::ErrorKind, path::PathBuf, sync::Arc, time::Duration};
 
 /// The argument that makes this program the worker.
 pub const WORKER: &str = "document-worker";
@@ -36,12 +35,12 @@ const PATIENCE: Duration = Duration::from_secs(30);
 /// Runs the engines in a worker process and passes on what they say.
 pub(super) struct Engines {
     program: PathBuf,
-    places: Places,
+    places: Arc<Places>,
     time: Duration,
 }
 
 impl Engines {
-    pub(super) fn of(env: &Env) -> Self {
+    pub(super) fn of(env: &Env, places: Arc<Places>) -> Self {
         let number = |name: &str| env.get(name).and_then(|value| value.parse::<u64>().ok());
         let program = env.get("DOCUMENT_WORKER").map(PathBuf::from);
         Self {
@@ -49,7 +48,7 @@ impl Engines {
             program: program
                 .or_else(|| std::env::current_exe().ok())
                 .unwrap_or_else(|| "aulora".into()),
-            places: Places::new(number("DOCUMENT_MEMORY_MB").unwrap_or_else(places::half)),
+            places,
             time: Duration::from_secs(number("DOCUMENT_SECONDS").unwrap_or(SECONDS).max(1)),
         }
     }
@@ -158,7 +157,7 @@ impl Engines {
 
 /// Starts a worker and says what keeps it in, for `aulora doctor`.
 pub async fn examine_workers(state: &State) -> (WorkerHealth, String) {
-    let engines = Engines::of(state.env());
+    let engines = Engines::of(state.env(), state.files().places(state.env()));
     let guard = tokio::task::spawn_blocking(move || engines.guard()).await;
     guard::health(guard.ok().flatten())
 }

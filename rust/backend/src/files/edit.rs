@@ -70,7 +70,10 @@ pub(crate) fn use_editors(state: &State, editors: Vec<Arc<dyn Editor>>) {
 }
 
 pub(super) fn editor(state: &State, format: Format) -> Option<Arc<dyn Editor>> {
-    let own = || -> Vec<Arc<dyn Editor>> { vec![Arc::new(Engines::of(state.env()))] };
+    let own = || -> Vec<Arc<dyn Editor>> {
+        let places = state.files().places(state.env());
+        vec![Arc::new(Engines::of(state.env(), places))]
+    };
     let editors = state.files().editors.get_or_init(own);
     editors.iter().find(|editor| editor.edits(format)).cloned()
 }
