@@ -22,7 +22,7 @@ have been through several rounds with the real server. The web client still has 
 | [`nameable`, `named`](src/naming.rs) | Whom and what someone can name in a conversation, and what the names in a message stand for |
 | [`offering::Naming`](src/offering.rs) | What a field offers while someone writes a name. Comments on cards and notes use it too |
 | [`Added`, `Going`, `Picked`, `About`](src/files.rs) | Files in messages: on their way to the server, what is known of them there, and their bytes on the way back |
-| [`Search`](src/search.rs) | One search field. The server is asked about every hit before it is shown |
+| [`Search`](src/search.rs) | One search field. The server is asked about every hit before it is shown, and what is deleted or changed after that is so in the results too |
 
 ## Use it
 

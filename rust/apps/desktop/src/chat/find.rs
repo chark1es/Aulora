@@ -41,6 +41,8 @@ fn count(found: usize, more: bool) -> String {
     match (found, more) {
         (0, false) => "No message has all of these words.".into(),
         (1, false) => "1 message".into(),
+        // All that were shown are deleted by now.
+        (0, true) => "Older messages can have these words.".into(),
         (found, false) => format!("{found} messages"),
         (found, true) => format!("The newest {found} messages"),
     }
@@ -279,7 +281,11 @@ impl Render for FindView {
             .collect();
         let more = search.has_more().then(|| {
             let ready = !search.is_busy;
-            kit::button(colors, self.id("more"), "Show more", Kind::Other, ready).when(ready, |x| {
+            let label = match search.problem {
+                Some(_) => "Try again",
+                None => "Show more",
+            };
+            kit::button(colors, self.id("more"), label, Kind::Other, ready).when(ready, |x| {
                 x.on_click(cx.listener(move |this, _, _, cx| {
                     this.people
                         .update(cx, |people, cx| people.more_results(number, cx));
@@ -334,6 +340,7 @@ mod tests {
         assert_eq!(count(1, false), "1 message");
         assert_eq!(count(12, false), "12 messages");
         assert_eq!(count(50, true), "The newest 50 messages");
+        assert_eq!(count(0, true), "Older messages can have these words.");
         assert_eq!(missing((3, 3)), None);
         assert_eq!(missing((0, 0)), None);
         assert!(missing((2, 9)).unwrap().starts_with("2 of 9 "));
