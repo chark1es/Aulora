@@ -7,7 +7,7 @@ use crate::{
 };
 use aulora_web_client::{Gate, Link, OLD_SERVER, Owner, Route};
 use aulora_web_storage::Saving;
-use aulora_web_ui::{Icon, icon, icons};
+use aulora_web_ui::{For, Icon, Show, icon, icons};
 use leptos::prelude::*;
 use std::time::Duration;
 

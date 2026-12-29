@@ -3,7 +3,7 @@
 use crate::desk::Desk;
 use aulora_api::{Id, calls::Call};
 use aulora_client_calls::{Target, devices::Switch};
-use aulora_web_ui::For;
+use aulora_web_ui::{For, Show};
 use leptos::prelude::*;
 
 fn sentence(desk: Desk, call: &Call) -> String {

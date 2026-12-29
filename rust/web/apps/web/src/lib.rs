@@ -32,7 +32,7 @@ fn features() -> Vec<Box<dyn View>> {
 /// Each part finds the ones before it.
 fn begin(shell: Shell) {
     aulora_web_ui::begin_faces(parts::PAINTER);
-    aulora_web_identity::begin(shell, parts::VISIT);
+    aulora_web_identity::begin(shell, parts::VISIT, parts::PROOF);
     aulora_web_workspace::begin(shell, parts::DIALOGS, parts::JOIN, parts::EMOJIS);
     aulora_web_attachments::begin(shell, parts::ATTACHMENTS);
     aulora_web_connections::begin(shell);

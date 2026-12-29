@@ -233,13 +233,13 @@ impl Devices {
     pub fn level(&self, level: Level) -> f64 {
         let (field, most, usual) = level.field();
         let kept = self.0.get(field).and_then(Value::as_f64);
-        kept.map_or(usual, |kept| kept.clamp(0.0, most))
+        kept.map_or(usual, |kept| within(kept, most))
     }
 
     pub fn set_level(&mut self, level: Level, value: f64) {
         let (field, most, _) = level.field();
         if value.is_finite() {
-            let value = value.clamp(0.0, most);
+            let value = within(value, most);
             self.0.insert(field.into(), json!(value));
         }
     }
@@ -373,6 +373,12 @@ impl Devices {
             network,
         })
     }
+}
+
+/// From 0 to `most`. `clamp` can panic, and its words for that bring all of the code that writes
+/// decimals into a web page.
+fn within(value: f64, most: f64) -> f64 {
+    value.max(0.0).min(most)
 }
 
 /// The height of the wave that opens a gate which stands at `gate`.

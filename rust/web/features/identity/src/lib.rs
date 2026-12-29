@@ -16,7 +16,7 @@ mod sign_in;
 mod status;
 mod visits;
 pub use account::{Account, account};
-pub use act::{End, Once, act, run, with_proof};
+pub use act::{End, Once, act, proof, run, with_proof};
 pub use error_log::error_log;
 pub use preferences::{Group, Preferences};
 pub use server::{MailPage, SignInPage, unfinished};
@@ -30,10 +30,11 @@ use aulora_web_shell::{Part, Shell};
 use leptos::prelude::*;
 
 /// Once, before anything is drawn. `visit` is the part that calls
-/// [`finish_visit`]. Few need it, and it brings all rules for addresses.
-pub fn begin(shell: Shell, visit: Part) {
+/// [`finish_visit`]. Few need it, and it brings all rules for addresses. `ask` is the one that
+/// draws [`proof`].
+pub fn begin(shell: Shell, visit: Part, ask: Part) {
     account::begin(shell);
-    act::begin(shell);
+    act::begin(shell, ask);
     server::begin(shell);
     let user = shell.account();
     let user = Memo::new(move |_| user.get());
@@ -46,5 +47,5 @@ pub fn begin(shell: Shell, visit: Part) {
 
 /// Above every view.
 pub fn above(shell: Shell) -> AnyView {
-    view! { <act::Prove shell /> }.into_any()
+    act::above(shell)
 }

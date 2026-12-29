@@ -5,7 +5,7 @@ use aulora_api::{
     identity::{Confirm, GetMe, Me, path},
 };
 use aulora_web_client::{Order, new_id};
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Part, Shell, on_first_use};
 use aulora_web_ui::{Dialog, TextField, follow, set_back};
 use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
@@ -16,6 +16,8 @@ use std::{cell::Cell, time::Duration};
 /// The page's one dialog for a proof.
 #[derive(Clone, Copy)]
 struct Prover {
+    /// Draws [`proof`]. Few visits need it.
+    part: Part,
     open: RwSignal<bool>,
     /// Tells whoever waits. Dropping it means no.
     waiting: StoredValue<Option<oneshot::Sender<()>>, LocalStorage>,
@@ -25,8 +27,9 @@ thread_local! {
     static PROVER: Cell<Option<Prover>> = const { Cell::new(None) };
 }
 
-pub(crate) fn begin(shell: Shell) {
+pub(crate) fn begin(shell: Shell, part: Part) {
     let prover = Prover {
+        part,
         open: RwSignal::new(false),
         waiting: StoredValue::new_local(None),
     };
@@ -218,8 +221,21 @@ pub(crate) fn delete_account(shell: Shell) {
     });
 }
 
+/// Above every view: nothing until the server wants a proof for the first time. If the dialog
+/// can't be loaded, whatever waits for the proof is refused as if somebody had closed it, and the
+/// next click tries again.
+pub(crate) fn above(shell: Shell) -> AnyView {
+    let prover = PROVER.get().expect("begin ran first");
+    on_first_use(shell, prover.part, vec![prover.open], Box::new(|| {}))
+}
+
+/// The dialog. Only for the part.
+pub fn proof(shell: Shell) -> AnyView {
+    view! { <Prove shell /> }.into_any()
+}
+
 #[component]
-pub(crate) fn Prove(shell: Shell) -> impl IntoView {
+fn Prove(shell: Shell) -> impl IntoView {
     let prover = PROVER.get().expect("begin ran first");
     let me = RwSignal::new(None::<Me>);
     let (secret, problem) = (RwSignal::new(String::new()), RwSignal::new(None::<String>));

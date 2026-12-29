@@ -9,7 +9,7 @@ use aulora_client_calls::devices::{
     Uncovered, loudness,
 };
 use aulora_web_call::{Meter, Preview, Trouble, devices_of, is_uncovered, named};
-use aulora_web_ui::{Choice, Show, Toggle, fresh_id};
+use aulora_web_ui::{Choice, Show, Toggle, decimal, fresh_id};
 use js_sys::Reflect;
 use leptos::{html, prelude::*, task::spawn_local};
 use std::{rc::Rc, time::Duration};
@@ -79,7 +79,7 @@ fn slider(
     let id = fresh_id("level");
     let described = format!("{id}-hint");
     let value = move || desk.devices.with(|devices| devices.level(level));
-    let percent = move || format!("{} %", (value() * 100.0).round());
+    let percent = move || format!("{} %", (value() * 100.0).round() as u32);
     view! {
         <div class="field">
             <label for=id.clone()>
@@ -91,7 +91,7 @@ fn slider(
                 min="0"
                 max=most
                 step="0.01"
-                prop:value=move || value().to_string()
+                prop:value=move || decimal(value())
                 aria-valuetext=percent
                 aria-describedby=described.clone()
                 on:input=move |event| {

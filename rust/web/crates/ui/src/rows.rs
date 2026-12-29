@@ -17,7 +17,7 @@
 //!
 //! The rows aren't a Leptos `<For>`. That moves rows that were already there
 //! when others come before them, and a moved element loses focus and selection.
-use crate::{Heights, Menu};
+use crate::{Heights, Menu, px};
 use leptos::{
     ev::{KeyboardEvent, MouseEvent},
     html::{Div, Ol},
@@ -249,7 +249,7 @@ impl Rows {
         let total = self.inner.with_value(|i| i.heights.total() + i.slack);
         if let Some(list) = self.list.get_untracked() {
             let list: &HtmlElement = &list;
-            let _ = list.style().set_property("--height", &format!("{total}px"));
+            let _ = list.style().set_property("--height", &px(total));
         }
     }
 
@@ -655,7 +655,7 @@ pub fn Timeline(
                 tabindex=move || if rows.tab_stop() == Some(number) { "0" } else { "-1" }
                 aria-posinset=move || position().0.to_string()
                 aria-setsize=move || position().1.to_string()
-                style=("--gap", move || format!("{}px", rows.gap(number)))
+                style=("--gap", move || px(rows.gap(number)))
                 on:focusin=move |_| {
                     rows.inner.update_value(|i| i.focused = Some(number));
                     rows.active.set(Some(number));

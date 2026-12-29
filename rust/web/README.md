@@ -351,7 +351,9 @@ where it was taken.
 
 Most of a view's weight is generic code that the compiler writes again for each use. So take
 [`Show` and `For`](crates/ui/src/once.rs) from `aulora-web-ui`, commands through `act` and `run`, and no
-`parse::<f64>()`, which brings 13 kB of tables. Read
+`parse::<f64>()`, which brings 13 kB of tables. Write an `f64` with [`px` or `decimal`](crates/ui/src/lib.rs) and
+never with `{}` or `to_string()`: that brings 20 kB, about 7 kB of what is downloaded. So does an `f64::clamp` whose
+limits the compiler doesn't know, because its panic writes them. Read
 JSON only with `read` and `decode` from [`aulora-api`](../crates/api/src/plain.rs). The readers of `serde_json` write
 code for each type to take a struct from a list too, and to say in words what is wrong. The first screen lost 30 kB
 without that and with [the facts of calls](apps/web/src/lib.rs) in their part. A single call of one brings all of it back:

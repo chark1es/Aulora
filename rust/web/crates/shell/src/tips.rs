@@ -5,7 +5,7 @@
 //! mouse or the focus is there, and Escape takes them away. A finger brings none. Screen
 //! readers have the control's own label, so they don't hear these.
 use aulora_api::Id;
-use aulora_web_ui::follow;
+use aulora_web_ui::{follow, px};
 use leptos::{html, prelude::*};
 use std::time::Duration;
 use wasm_bindgen::{JsCast, JsValue};
@@ -34,7 +34,7 @@ fn measure(anchor: &Element) -> Option<Tip> {
         size(window().inner_height())?,
     );
     let own = anchor.get_bounding_client_rect();
-    let px = |value: f64| format!("{value:.0}px");
+    let px = |value: f64| px(value.round());
     let auto = String::from("auto");
     // Beside a rail that stands, and below everything else.
     let rail = anchor.closest(".rail").ok().flatten();

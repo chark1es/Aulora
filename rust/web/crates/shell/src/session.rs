@@ -367,7 +367,7 @@ impl Shell {
     pub fn signed_in(&self) {
         write(LEAVING, None);
         // Any value that differs from the last one.
-        let now = js_sys::Date::now().to_string();
+        let now = (js_sys::Date::now() as u64).to_string();
         write(SIGNED_IN, Some(&now));
         self.live().signed_in();
     }

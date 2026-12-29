@@ -11,6 +11,7 @@ use aulora_web_client::{
     owner,
 };
 use aulora_web_storage::{Local, Saving};
+use aulora_web_ui::px;
 use leptos::{prelude::*, task::spawn_local};
 use std::{
     cell::{Cell, RefCell},
@@ -802,7 +803,7 @@ fn fit() {
     let covered = whole.is_some_and(|whole| whole - visible.height() > 1.);
     let style = page.style();
     let _ = if covered && !zoomed {
-        style.set_property("--viewport", &format!("{}px", visible.height()))
+        style.set_property("--viewport", &px(visible.height()))
     } else {
         style.remove_property("--viewport").map(drop)
     };

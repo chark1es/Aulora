@@ -22,7 +22,7 @@ use aulora_web_attachments::{Arrived, Pick, Tray, attached};
 use aulora_web_connections::Picks;
 use aulora_web_identity::run;
 use aulora_web_shell::{Part, Route, Shell, piece};
-use aulora_web_ui::{Choice, Dialog, For, Show, TextField, Toggle, empties, fresh_id};
+use aulora_web_ui::{Choice, Dialog, For, Show, TextField, Toggle, decimal, empties, fresh_id};
 use aulora_web_workspace::{choose_people, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use std::{collections::BTreeSet, time::Duration};
@@ -81,7 +81,7 @@ pub fn Facts(whole: Whole) -> impl IntoView {
     });
     let minutes = Signal::derive(move || {
         let now = estimate.get();
-        now.map(|minutes| minutes.to_string()).unwrap_or_default()
+        now.map(decimal).unwrap_or_default()
     });
     // Someone who types a year passes through years like 202.
     let set = move |day: &str, at: Option<i64>, change: fn(Option<i64>) -> Change| {

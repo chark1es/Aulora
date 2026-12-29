@@ -9,7 +9,7 @@ use aulora_client_notices::{Kind, Notice, Place as Goal};
 use aulora_web_identity::moment;
 use aulora_web_shell::{Place, Route, Shared, Shell, push};
 use aulora_web_storage::Turn;
-use aulora_web_ui::{For, Show, fresh_id};
+use aulora_web_ui::{For, Show, decimal, fresh_id};
 use js_sys::{Array, Object, Reflect};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{Value, json};
@@ -65,7 +65,9 @@ impl Stage {
     pub fn new(shell: Shell) -> Self {
         Self {
             shell,
-            me: format!("{}-{}", js_sys::Date::now(), js_sys::Math::random()),
+            me: [js_sys::Date::now(), js_sys::Math::random()]
+                .map(decimal)
+                .join("-"),
             turn: RefCell::new(None),
             asking: Cell::new(false),
             others: BroadcastChannel::new(NAME).ok(),
