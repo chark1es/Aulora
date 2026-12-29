@@ -437,7 +437,8 @@ The [checks](device/checks/server.rs) then do what a person does, also [on board
 - Somebody else changes the title that this person is writing, and both titles are there to choose from.
 - Somebody takes a board away while this person writes on it. The board goes, and the words stay for copying.
 - In a note, "Undo" takes back a mark for Markdown and leaves the words before it. A letter takes at most one
-  frame longer in 500 paragraphs than in a few words, and beside such a long text it still says "Saved". The log says
+  frame longer in 500 paragraphs than in a few words, as a whole and on the app's main thread, and beside such a long
+  text it still says "Saved". The two texts take turns three times, and the best of each counts. The log says
   what a letter is made of: the way between the test and the app, the app's own work, and for each picture its layout,
   recording and drawing. The wait for the next picture is in the whole time too.
 - After signing out nothing is left, also after a restart. Host tests cover that the same goes for a sign-out from
