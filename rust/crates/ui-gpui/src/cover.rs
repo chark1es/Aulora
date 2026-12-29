@@ -80,7 +80,8 @@ impl Shell {
 
     /// Shows this page in the place of all panes of a server, such as while someone has to sign
     /// in there again. `focus` gets the keyboard. The tabs stay as they are and come back with
-    /// `None`, and nobody sees or changes them meanwhile.
+    /// `None`, and nobody sees or changes them meanwhile. The search, the features of the rail and
+    /// an open menu are away as long, because they name tabs or open others.
     pub fn set_stand_in(
         &mut self,
         server: &SharedString,
@@ -257,19 +258,36 @@ mod tests {
     #[test]
     fn a_page_stands_in_for_the_tabs_of_one_server() {
         let (mut v, s) = shell();
-        let before = v.update(|_, cx| s.read(cx).snapshot(cx));
-        let server = v.update(|_, cx| s.read(cx).shown_server(cx).unwrap());
+        // The rail names the place of a call, which can be that of another server.
         v.update(|_, cx| {
-            let page = cx.new(|cx| Page(cx.focus_handle()));
-            let focus = page.read(cx).0.clone();
             s.update(cx, |s, cx| {
-                s.set_stand_in(&server, Some((page.into(), focus)), cx);
+                s.change_call(|call| *call = CallState::default(), cx);
             });
         });
-        v.run_until_parked();
+        let before = v.update(|_, cx| s.read(cx).snapshot(cx));
+        let server = v.update(|_, cx| s.read(cx).shown_server(cx).unwrap());
+        let stands_in = |v: &mut VisualTestContext| {
+            v.update(|_, cx| {
+                let page = cx.new(|cx| Page(cx.focus_handle()));
+                let focus = page.read(cx).0.clone();
+                s.update(cx, |s, cx| {
+                    s.set_stand_in(&server, Some((page.into(), focus)), cx);
+                });
+            });
+            v.run_until_parked();
+        };
         let text = |v: &mut VisualTestContext| tree(v).to_string();
+        // Somebody is just looking for something.
+        v.update(|w, cx| s.update(cx, |s, cx| s.run_command("search", w, cx)));
+        v.simulate_input("design");
+        v.run_until_parked();
+        assert!(text(&mut v).contains("Search results"));
+        stands_in(&mut v);
         let page = text(&mut v);
         assert!(page.contains("Nobody is here") && !page.contains("design-review"));
+        for closed in ["Search results", "Chat & Calls"] {
+            assert!(!page.contains(closed), "{closed}: {page}");
+        }
         // Nobody closes or moves a tab that they don't see.
         for key in ["ctrl-w", "ctrl-t", "ctrl-tab", "ctrl-k"] {
             press(&mut v, key);
@@ -295,6 +313,14 @@ mod tests {
         v.run_until_parked();
         let page = text(&mut v);
         assert!(!page.contains("Nobody is here") && page.contains("design-review"));
+        assert!(page.contains("Chat & Calls") && !page.contains("Search results"));
+        // A list of what could be opened goes as well.
+        v.update(|w, cx| s.update(cx, |s, cx| s.run_command("jump", w, cx)));
+        v.run_until_parked();
+        assert!(v.update(|_, cx| s.read(cx).popup.is_some()));
+        stands_in(&mut v);
+        assert!(v.update(|_, cx| s.read(cx).popup.is_none()));
+        assert!(!text(&mut v).contains("design-review"));
     }
 
     #[test]

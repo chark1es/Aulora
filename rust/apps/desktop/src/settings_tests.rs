@@ -17,6 +17,7 @@ use aulora_storage::Store;
 use aulora_ui_gpui::{AccountRequest, Shell};
 use gpui::{Context, TestAppContext, Window};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 /// Mira's workspace, with these rights in it.
 fn workspace(owner: bool, rights: &[Permission]) -> Value {
@@ -525,20 +526,23 @@ fn shows_nothing(stage: &Stage, cx: &mut TestAppContext) {
     }
 }
 
-/// Mira has sent one message that the server never took, and is writing the next one.
-fn writes_and_is_signed_out(stage: &mut Stage, cx: &mut TestAppContext) {
+/// Mira has sent one message that the server never answered, and is writing the next one. Returns
+/// the ID of the operation.
+fn writes_and_is_signed_out(stage: &mut Stage, cx: &mut TestAppContext) -> Value {
     stage.has(vec![], 0, cx);
     type_in(stage.window, "On my way", cx);
     stage.press("enter", cx);
     stage.wait("the message", cx, |this, _| {
         !this.left("chat.send").is_empty()
     });
+    let op = stage.left("chat.send")[0]["op"].clone();
     type_in(stage.window, "Half a thought", cx);
     let page = stage.page(cx);
     for words in HERS {
         assert!(page.contains(words), "{words}: {page}");
     }
     ends(stage, Some(SessionOver::PasswordChanged), cx);
+    op
 }
 
 /// The tabs of the window, and what is open in them.
@@ -550,7 +554,7 @@ fn layout(stage: &Stage, cx: &mut TestAppContext) -> String {
 #[gpui::test]
 fn whoever_signs_in_again_goes_on_where_they_were(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
-    writes_and_is_signed_out(&mut stage, cx);
+    let op = writes_and_is_signed_out(&mut stage, cx);
     let before = layout(&stage, cx);
     let socket = stage.socket;
     signs_in_as("mira", &mut stage, cx);
@@ -566,13 +570,17 @@ fn whoever_signs_in_again_goes_on_where_they_were(cx: &mut TestAppContext) {
     });
     assert_eq!(layout(&stage, cx), before);
     assert!(!stage.page(cx).contains("Remove from this computer"));
-    // The message leaves by itself, once.
-    stage.wait("the message", cx, |this, _| {
+    // The message leaves by itself. It has just been sent over the old connection, so the outbox
+    // waits a moment for an answer, on the clock of the test.
+    stage.wait("the message", cx, |this, cx| {
+        cx.executor().advance_clock(Duration::from_millis(50));
         !this.left("chat.send").is_empty()
     });
     let sent = stage.left("chat.send");
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["args"]["body"], "On my way");
+    // The server knows it by this, if it had taken it after all.
+    assert_eq!(sent[0]["op"], op);
 }
 
 #[gpui::test]
@@ -647,7 +655,7 @@ fn whoever_does_not_come_back_removes_the_account_from_this_computer(cx: &mut Te
 
 #[gpui::test]
 fn a_device_that_is_signed_out_from_elsewhere_keeps_nothing(cx: &mut TestAppContext) {
-    let mut stage = Stage::new(cx);
+    let stage = Stage::new(cx);
     stage.has(vec![], 0, cx);
     type_in(stage.window, "Half a thought", cx);
     ends(&stage, Some(SessionOver::Ended), cx);

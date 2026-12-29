@@ -1816,7 +1816,8 @@ fn a_word_is_saved_in_a_file_only_once_it_is_chosen(cx: &mut TestAppContext) {
         this.question("files/edit").is_some()
     });
     let edits = stage.question("files/edit").unwrap()["edits"].clone();
-    let step = json!({"start": 0, "end": 0, "seen": "", "new": "青い"});
+    // The caret was behind "tiles" all the time, and there the word is.
+    let step = json!({"start": 5, "end": 5, "seen": "", "new": "青い"});
     assert_eq!(edits, json!({"kind": "text", "steps": [step]}));
 }
 
