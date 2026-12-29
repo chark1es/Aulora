@@ -74,6 +74,7 @@ impl Server {
             media: MediaFlags::default(),
             silenced: false,
             rights: None,
+            shares: 0,
         };
         CallSnapshot {
             id: "c1".into(),
@@ -188,14 +189,15 @@ impl CallControl for Control {
         &self,
         _: CallId,
         _: Generation,
-        flags: MediaFlags,
+        news: MediaNews,
     ) -> BoxFuture<'static, Result<(), Refusal>> {
         let mut deaf = self.0.deaf.lock().unwrap();
         if *deaf > 0 {
             *deaf -= 1;
             return Box::pin(async { Err(Refusal::Unreachable) });
         }
-        self.0.note(format!("muted {}", flags.muted));
+        self.0.note(format!("muted {}", news.muted));
+        self.0.note(format!("sharing {:?}", news.sharing));
         Box::pin(async { Ok(()) })
     }
     fn audio_ticket(
@@ -1205,6 +1207,60 @@ fn the_newest_share_wins() {
         rig.server.tell(sharer(&rig.server, 5, "ana"));
         let view = rig.until("losing it", |view| !view.media.sharing).await;
         assert_eq!(view.problems, [Problem::Share(ShareError::Replaced)]);
+    });
+}
+
+#[test]
+fn a_share_ends_even_if_nobody_saw_that_it_was_replaced() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        rig.join().await;
+        let server = Arc::clone(&rig.server);
+        let tell = |version, shares, sharer: Option<&str>| {
+            let mut call = server.call(version);
+            call.participants[0].shares = shares;
+            call.sharer = sharer.map(Into::into);
+            server.tell(call);
+        };
+        let replaced = |view: &CallView| {
+            !view.media.sharing && view.problems == [Problem::Share(ShareError::Replaced)]
+        };
+        rig.engine.send(Command::Share(SourceId::Screen(1)));
+        rig.until("sharing", |view| view.sharing_sound.is_some())
+            .await;
+        // Ana began a moment later, and the state in between never came.
+        tell(2, 1, Some("ana"));
+        rig.until("the end", replaced).await;
+        rig.seen("the server knowing", || {
+            server.count("sharing Some(false)") == 2
+        })
+        .await;
+
+        rig.engine.send(Command::Share(SourceId::Screen(1)));
+        rig.until("sharing again", |view| view.sharing_sound.is_some())
+            .await;
+        let said = "sharing Some(true)";
+        rig.seen("both claims", || server.count(said) == 2).await;
+        // This is still about the first one.
+        tell(3, 1, Some("ana"));
+        // The server may not know it yet, so it hears it again with everything else.
+        rig.engine.send(Command::Mute(true));
+        rig.seen("the claim again", || server.count(said) == 3)
+            .await;
+        tell(4, 2, Some("me"));
+        rig.until("the server's answer", |view| {
+            let call = view.call.as_ref();
+            call.is_some_and(|call| call.version == 4)
+        })
+        .await;
+        rig.engine.send(Command::Mute(false));
+        rig.seen("news without a claim", || server.count("sharing None") == 1)
+            .await;
+        assert_eq!(server.count(said), 3);
+        assert!(rig.view.borrow().media.sharing);
+        // Ana has shared and stopped, and all that comes is that nobody shares.
+        tell(5, 2, None);
+        rig.until("the other end", replaced).await;
     });
 }
 

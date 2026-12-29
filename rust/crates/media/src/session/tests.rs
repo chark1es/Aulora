@@ -19,6 +19,7 @@ fn row(user: &str, generation: Generation, client: Option<&str>) -> Participant 
         media: MediaFlags::default(),
         silenced: false,
         rights: None,
+        shares: 0,
     }
 }
 
@@ -399,7 +400,11 @@ fn calls_that_ended_long_ago_are_forgotten() {
     session.server(ServerEvent::Call(call(1, vec![row("ana", 1, None)])), 0);
     session.tick(0);
     session.tick(ENDED_MS - 1);
-    assert_eq!(session.calls.len(), 51, "older news can still be on its way");
+    assert_eq!(
+        session.calls.len(),
+        51,
+        "older news can still be on its way"
+    );
     session.tick(ENDED_MS);
     assert_eq!(session.calls.len(), 1, "the one that goes on");
     assert!(session.ended.is_empty());

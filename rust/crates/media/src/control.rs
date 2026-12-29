@@ -180,6 +180,17 @@ pub struct MediaFlags {
     pub sharing: bool,
 }
 
+/// What the server hears of our own media.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MediaNews {
+    pub muted: bool,
+    pub deafened: bool,
+    pub camera: bool,
+    /// Nothing once the server has counted the share that runs. Said again, it would take the
+    /// share back from whoever has replaced it.
+    pub sharing: Option<bool>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Participant {
     /// The account, or for a guest their session.
@@ -199,6 +210,8 @@ pub struct Participant {
     pub silenced: bool,
     /// Only on the viewer's own row. It can change during a call.
     pub rights: Option<Rights>,
+    /// How often this seat has begun to share. It never goes back.
+    pub shares: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,12 +351,13 @@ pub trait CallControl: Send + Sync + 'static {
     /// [`CallSnapshot::report`] is set.
     fn connected(&self, call: CallId, seat: Generation) -> BoxFuture<'static, Result<(), Refusal>>;
     /// Tells the others about our own media. One at a time, and only the newest
-    /// state is tried again after [`Refusal::Unreachable`].
+    /// state is tried again after [`Refusal::Unreachable`]. What is nothing in it
+    /// stays as it is.
     fn media(
         &self,
         call: CallId,
         seat: Generation,
-        flags: MediaFlags,
+        news: MediaNews,
     ) -> BoxFuture<'static, Result<(), Refusal>>;
     /// A ticket for the person's own voice. Every connection asks for a new one.
     /// [`Refusal::Forbidden`] if they keep it out of this transcript, and

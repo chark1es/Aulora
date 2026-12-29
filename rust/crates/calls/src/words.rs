@@ -205,7 +205,7 @@ pub fn share(why: &ShareError) -> &'static str {
             "Aulora may not record the screen. Allow it in the system’s settings, and try again."
         }
         ShareError::Cancelled => "Nothing is shared.",
-        ShareError::Replaced => "Someone else shares their screen now.",
+        ShareError::Replaced => "Someone else shared their screen, so yours isn’t shared any more.",
         ShareError::Disconnected => {
             "Your screen isn’t shared any more, because the call is connected anew. Share it again."
         }

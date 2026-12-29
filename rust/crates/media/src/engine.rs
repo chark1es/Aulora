@@ -29,8 +29,8 @@ use crate::{
     camera::{CameraHost, CameraPath, EffectProvider, OpenCamera, SelfView},
     control::{
         CallControl, CallId, CallKind, CallSnapshot, ChannelId, ClientId, Generation, Grant,
-        JoinTarget, Joined, MediaFlags, Participant, PutOut, Refusal, Rights, SeatIdentity,
-        ServerEvent, TranscriptId, UserId, VideoCodec,
+        JoinTarget, Joined, MediaFlags, MediaNews, Participant, PutOut, Refusal, Rights,
+        SeatIdentity, ServerEvent, TranscriptId, UserId, VideoCodec,
     },
     quality::{Governor, LinkMeter, LinkSample, Quality, SAMPLE_MS, Stage},
     session::{
@@ -432,7 +432,7 @@ struct Sharing {
 }
 
 /// Our media as the server should know it, for the seat that it belongs to.
-type Report = Option<(CallId, Generation, MediaFlags)>;
+type Report = Option<(CallId, Generation, MediaNews)>;
 
 /// Sends one report at a time, so that an old one can't arrive last. What
 /// changed meanwhile is sent once, in its newest state.
@@ -440,10 +440,10 @@ async fn report_media(control: Arc<dyn CallControl>, mut newest: watch::Receiver
     while newest.changed().await.is_ok() {
         loop {
             let report = newest.borrow_and_update().clone();
-            let Some((call, seat, flags)) = report else {
+            let Some((call, seat, news)) = report else {
                 break;
             };
-            let answer = tokio::time::timeout(ATTEMPT, control.media(call, seat, flags)).await;
+            let answer = tokio::time::timeout(ATTEMPT, control.media(call, seat, news)).await;
             if !matches!(answer, Err(_) | Ok(Err(Refusal::Unreachable))) {
                 break;
             }
@@ -558,7 +558,7 @@ struct Driver {
     let_in: Option<TranscriptId>,
     choices: watch::Sender<Choice>,
     media: MediaFlags,
-    reported: Option<MediaFlags>,
+    reported: Option<MediaNews>,
     reports: watch::Sender<Report>,
     speaking: bool,
 
@@ -568,8 +568,10 @@ struct Driver {
     camera_path: CameraPath,
     share_request: u64,
     share_source: Option<SourceId>,
-    /// The server has named us as the one who shares.
+    /// The server has counted the share that runs, or has named us as the one who shares.
     share_known: bool,
+    /// How many shares the server has counted for our seat once it knows of the one that runs.
+    share_claims: u64,
     share_slot: ShareSlot,
     /// Nothing of the sound of this share may leave any more.
     share_over: Arc<AtomicBool>,
@@ -644,6 +646,7 @@ impl Driver {
             share_request: 0,
             share_source: None,
             share_known: false,
+            share_claims: 0,
             share_slot: ShareSlot::default(),
             share_over: Arc::default(),
             share_codec: VideoCodec::Vp8,
@@ -1297,13 +1300,18 @@ impl Driver {
         if let Some(rights) = self.session.own().and_then(|row| row.rights) {
             self.apply_rights(rights);
         }
-        let sharer = self.session.call().and_then(|call| call.sharer.clone());
-        match sharer {
-            Some(user) if user == self.user => self.share_known = self.media.sharing,
-            // Only after the server knew about our share. Before that, this is
-            // the one that ours is about to replace.
-            Some(_) if self.share_known => self.share_failed(ShareError::Replaced),
-            _ => {}
+        if !self.media.sharing {
+            return;
+        }
+        let sharer = self.session.call().and_then(|call| call.sharer.as_ref());
+        let is_ours = sharer == Some(&self.user);
+        let shares = self.session.own().map_or(0, |row| row.shares);
+        self.share_known |= is_ours || shares >= self.share_claims;
+        // Only after the server knew about our share. Before that, this is the one that ours is
+        // about to replace. The stream leaves out states in between, so we may never see
+        // ourselves there, and whoever replaced us can have stopped again.
+        if self.share_known && !is_ours {
+            self.share_failed(ShareError::Replaced);
         }
     }
 
@@ -1455,6 +1463,7 @@ impl Driver {
         self.governor = Governor::default();
         self.problems.clear();
         self.reported = None;
+        self.share_claims = 0;
         self.talking = false;
         self.hold = Arc::default();
         // The first grant says it for certain.
@@ -1782,6 +1791,8 @@ impl Driver {
         self.solve(4);
         self.share_request += 1;
         self.share_known = false;
+        let shares = self.session.own().map_or(0, |row| row.shares);
+        self.share_claims = self.share_claims.max(shares) + 1;
         self.share_over = Arc::default();
         self.media.sharing = true;
         self.share_source = Some(source);
@@ -1947,15 +1958,30 @@ impl Driver {
             // The check was left open for the call that nothing came of.
             self.test_camera(false);
         }
-        let told = MediaFlags {
+        let told = MediaNews {
             muted: self.media.muted || self.interrupted,
-            ..self.media
+            deafened: self.media.deafened,
+            camera: self.media.camera,
+            sharing: (!self.media.sharing || !self.share_known).then_some(self.media.sharing),
         };
         if let Some((call, seat)) = self.session.seat()
             && self.reported != Some(told)
         {
+            // That the server knows of the share is no news to it. One that is just being sent
+            // again must not claim the share once more, though.
+            let knows = |old: MediaNews| {
+                let old = MediaNews {
+                    sharing: None,
+                    ..old
+                };
+                old == told
+            };
+            let is_news = !self.reported.is_some_and(knows);
             self.reported = Some(told);
-            self.reports.send_replace(Some((call, seat, told)));
+            self.reports.send_if_modified(|report| {
+                *report = Some((call, seat, told));
+                is_news
+            });
         }
         let view = self.view();
         self.publish.send_if_modified(|current| {
