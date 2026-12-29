@@ -66,6 +66,8 @@ impl Work {
     fn lost(&self) -> Option<Backs> {
         match self {
             Self::Drive(job) => Some(Backs::Drive(job.lost())),
+            Self::Boards(job) => Some(Backs::Boards(job.without_store().map(Box::new))),
+            Self::BoardsRest => Some(Backs::BoardsRest),
             _ => None,
         }
     }

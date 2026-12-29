@@ -593,12 +593,19 @@ impl Boards {
                 rights.change_comment(one, own)
             })
         })?;
-        // If it isn't what someone began from, the text is contested and doesn't come here.
         let revision = found.map_or(0, |one| one.revision);
+        let theirs = found.and_then(|one| one.body.clone()).unwrap_or_default();
         fits(&text)?;
         let board = self.board_of(card).ok_or(words::NOT_HERE)?;
         let spot = Spot::EditComment(comment.clone());
         if let Some(sheet) = self.cards.get_mut(card) {
+            // It isn't what someone began from, so they have to see it first.
+            let form = sheet.forms.get(&spot);
+            if form.is_some_and(|form| form.writing.is_contested(&theirs)) {
+                sheet.forms.set(&spot, FormState::Contested, now.ticks);
+                self.out.say(Say::Card(card.clone()));
+                return Ok(());
+            }
             sheet.forms.sends(&spot, now.ticks);
         }
         let command = EditComment {

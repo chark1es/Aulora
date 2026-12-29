@@ -4,13 +4,14 @@
 
 use aulora_api::{
     Command, Id,
-    board::{AddComment, CreateCard, github_link},
+    board::{AddComment, Board, CreateCard, github_link},
 };
 use aulora_client_chat::outbox::{Posted, Posting};
 use serde::de::DeserializeOwned;
 
 use crate::{
-    BoardSpot, Boards, NewCard, NewComment, Now, Out, Rescued, Say, Spot, Want, board_stream, words,
+    BoardSpot, Boards, Fresh, NewCard, NewComment, Now, Out, Rescued, Say, Spot, Want,
+    board_stream, words,
 };
 
 /// What to do with the outbox, for [`Want::Post`]. It is the one of the account's messages.
@@ -173,6 +174,7 @@ impl Boards {
                 self.mail.push(mail);
             }
         }
+        self.hand_back_homeless();
         self.deliver();
         self.finish(now)
     }
@@ -261,6 +263,27 @@ impl Boards {
         let posts = ids.map(|mail| Want::Post(Post::GiveUp(mail.id)));
         self.out.wants.extend(posts);
         self.deliver();
+    }
+
+    /// New cards that the server didn't take, and whose column has gone since. They would stand
+    /// nowhere.
+    pub(crate) fn hand_back_homeless(&mut self) {
+        let is_homeless = |mail: &&Mail| {
+            let What::Card(card) = &mail.what else {
+                return false;
+            };
+            // A board from before can lack a column that is new.
+            let open = self.boards.get(&mail.board);
+            let open = open.filter(|open| open.fresh == Fresh::Now);
+            let board = open.and_then(|open| open.board());
+            let there = |board: &Board| board.columns.iter().any(|own| own.id == card.column);
+            mail.problem.is_some() && board.is_some_and(|board| !there(board))
+        };
+        let homeless = self.mail.iter().filter(is_homeless);
+        let homeless: Vec<u64> = homeless.map(|mail| mail.number).collect();
+        if !homeless.is_empty() {
+            self.hand_back(|mail| homeless.contains(&mail.number));
+        }
     }
 
     pub(crate) fn hand_back_board(&mut self, board: &Id) {

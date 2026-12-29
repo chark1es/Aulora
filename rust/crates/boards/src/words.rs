@@ -16,6 +16,8 @@ pub(crate) const CONTESTED: &str =
     "Someone else changed this at the same moment. You see theirs now.";
 pub(crate) const BUSY: &str = "Others are changing this right now. Try again.";
 pub(crate) const UNSAVED: &str = "This wasn’t saved. Try again.";
+pub(crate) const NOT_KEPT: &str =
+    "This device can’t keep what you write. Save it before you close Aulora.";
 pub(crate) const FULL: &str = "That column is full.";
 pub(crate) const NO_FURTHER: &str = "It can’t go any further that way.";
 pub(crate) const NOT_A_LINK: &str =
