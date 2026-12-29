@@ -15,6 +15,9 @@ out=$(cd "$2" && pwd)
 work=$(mktemp -d)
 chmod +x "$server"
 
+# An outgoing connection of the machine can have any port from 32768 on, unless it is kept free.
+if [[ ${CI:-} ]]; then sudo sysctl -qw net.ipv4.ip_local_reserved_ports=55432,55433,59000; fi
+
 # Where the server keeps files, as in the tests of rust/files. Public test credentials for a
 # container that lives for this job only.
 image=sourcemation/minio@sha256:49161f4220ddb9326484ec86f167b61cacb16b7e7cb5293da2ebc0a4bfef6982

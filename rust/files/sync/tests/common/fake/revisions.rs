@@ -3,9 +3,10 @@
 //! and a download may come from an old copy.
 
 use super::{
-    Effect, Fake, Kind,
-    state::{File, PinRequest, Rev, md5_hex},
+    Effect, Failure, Fake, Kind,
+    state::{Fate, File, PinRequest, Rev, md5_hex},
 };
+use crate::common::runner;
 use aulora_drive_sync::{Call, DriveError, Reply, RevisionMeta, SyntheticDrive};
 
 impl Rev {
@@ -81,11 +82,36 @@ impl Fake {
 
     fn read_revision(&self, call: &Call, file: &str, id: &str) -> Reply<RevisionMeta> {
         let effect = self.enter(Kind::Revision)?;
+        self.befall(file, id);
         let entry = self.known(call, file, id)?.entry(self.clock.now());
         let entry = self.leave(Kind::Revision, effect, entry)?;
         self.state().unread_pins.remove(id);
         self.disclose(id);
         Ok(entry)
+    }
+
+    fn befall(&self, file: &str, id: &str) {
+        let mut state = self.state();
+        let Some(found) = state.files.get(file) else {
+            return;
+        };
+        let there = found.revisions.iter().any(|r| r.id == id && !r.gone);
+        if !there || found.head_rev().id == id {
+            return;
+        }
+        let Some(fate) = state.fate.take() else {
+            return;
+        };
+        drop(state);
+        runner::tell(|| format!("  Drive has {id}: {fate:?}"));
+        match fate {
+            Fate::Purged => self.purge(file, id),
+            Fate::Unheard => {
+                self.hide(id);
+                self.change(file, id, |r| r.unknown_left = 3);
+            }
+            Fate::Unpinned => self.fault(Kind::Pin, 0, Effect::Fail(Failure::Refused)),
+        }
     }
 
     pub(super) fn pin_now(&self, call: &Call, file: &str, id: &str) -> Reply<RevisionMeta> {

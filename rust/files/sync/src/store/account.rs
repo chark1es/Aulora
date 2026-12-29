@@ -9,7 +9,10 @@ use crate::{
         GRACE_MS,
         account::{self, Base, Item, Standing, Unheld, Window},
     },
-    store::{self, LinkState},
+    store::{
+        self, LinkState,
+        ledger::{bytes_read, carried, may_be_ours},
+    },
 };
 use sqlx::{PgConnection, Row, postgres::PgRow};
 
@@ -57,16 +60,20 @@ impl Facts {
     }
 }
 
-const UNHELD: &str = "SELECT r.revision_id,
+const UNHELD: &str = concat!(
+    "SELECT r.revision_id,
       ARRAY(SELECT DISTINCT o.version FROM drive_observations o WHERE o.link_id=$1
         AND o.revision_id=r.revision_id AND o.version IS NOT NULL) AS versions,
-      r.modified_time, w.settled, r.candidate_of, r.lost, r.annotation IS NOT NULL AS matched,
+      r.modified_time, w.settled, r.candidate_of, r.lost, ",
+    may_be_ours!(),
+    " AS matched,
       EXISTS (SELECT FROM drive_owed i WHERE i.link_id=$1 AND i.kind='interval'
         AND i.subject=r.candidate_of AND i.closed_at IS NULL) AS in_interval
     FROM drive_revisions r LEFT JOIN drive_owed w ON w.link_id=$1 AND w.kind='revision'
       AND w.subject=r.revision_id AND w.closed_at IS NULL
     WHERE r.link_id=$1 AND r.imported IS NULL AND r.held IS NULL AND r.attributed_to IS NULL
-      AND NOT r.linked ORDER BY r.first_seq";
+      AND NOT r.linked ORDER BY r.first_seq"
+);
 
 fn unheld_of(row: &PgRow) -> Result<Unheld, sqlx::Error> {
     let settled: Option<bool> = row.try_get("settled")?;
@@ -119,9 +126,27 @@ async fn facts(db: &mut PgConnection, link: &str) -> Result<Facts, Error> {
 /// that something accounts for by now, and block pushes while one that a pull
 /// left behind may be newer than the pair.
 pub(crate) async fn account(db: &mut PgConnection, link: &str, at: i64) -> Result<(), Error> {
+    store::hold_matches(db, link).await?;
     close_held(db, link, at).await?;
-    let mut facts = facts(db, link).await?;
-    release_candidates(db, link, &mut facts).await?;
+    let doubt = loop {
+        let mut facts = facts(db, link).await?;
+        release_candidates(db, link, &mut facts).await?;
+        let doubt = items(db, link, &facts, at).await?;
+        // What an interval named needs an item of its own once that is over.
+        if !close_groups(db, link, &facts, at).await? {
+            break doubt;
+        }
+    };
+    if doubt {
+        store::halt(db, link, LinkState::Blocked, DOUBT, at).await
+    } else {
+        store::lift(db, link, DOUBT, at).await.map(drop)
+    }
+}
+
+/// Open or close each revision's own item. Says whether one that was left behind may be newer than
+/// the pair.
+async fn items(db: &mut PgConnection, link: &str, facts: &Facts, at: i64) -> Result<bool, Error> {
     let mut doubt = false;
     for revision in &facts.unheld {
         let doubtful = facts.doubtful(revision);
@@ -136,16 +161,17 @@ pub(crate) async fn account(db: &mut PgConnection, link: &str, at: i64) -> Resul
         match (standing, revision.item) {
             (Standing::Closed, Some(_)) => close_item(db, link, &revision.id, at).await?,
             (Standing::Closed, None) => {}
-            (_, None) => open_item(db, link, revision, at).await?,
+            (_, None) => {
+                // A candidate that could not be captured blocks pushes as before, and no pull has
+                // to run first for that.
+                let settled = standing == Standing::Doubted && revision.candidate_of.is_some();
+                open_item(db, link, revision, settled, at).await?;
+                doubt |= settled;
+            }
             (_, Some(item)) => doubt |= item.settled && doubtful,
         }
     }
-    close_groups(db, link, &facts, at).await?;
-    if doubt {
-        store::halt(db, link, LinkState::Blocked, DOUBT, at).await
-    } else {
-        store::lift(db, link, DOUBT, at).await.map(drop)
-    }
+    Ok(doubt)
 }
 
 /// E2 has since shown a candidate to be older than the pair, or later than the
@@ -275,7 +301,7 @@ pub(crate) async fn owe_since(
     at: i64,
 ) -> Result<(), Error> {
     for revision in unexplained(db, link, floor).await? {
-        open_item(db, link, &revision, at).await?;
+        open_item(db, link, &revision, false, at).await?;
     }
     // No pull settles them under that rule.
     sqlx::query("UPDATE drive_owed SET settled=true WHERE link_id=$1 AND kind='revision'")
@@ -345,13 +371,13 @@ async fn close_held(db: &mut PgConnection, link: &str, at: i64) -> Result<(), Er
 /// about has its bytes in the log or a gap that says why not. What it leaves is
 /// evidence, and stops nothing (G1 to G7). For a late completion that is every
 /// revision nothing accounts for, but the matching one itself and the head,
-/// which is a pull's.
+/// which is a pull's. Says whether an interval was closed.
 async fn close_groups(
     db: &mut PgConnection,
     link: &str,
     facts: &Facts,
     at: i64,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let open = sqlx::query_as::<_, (i64, String, String)>(
         "SELECT id,kind,subject FROM drive_owed WHERE link_id=$1 AND closed_at IS NULL
          AND inspected AND kind NOT IN ('revision','delivery') ORDER BY id",
@@ -360,8 +386,9 @@ async fn close_groups(
     .fetch_all(&mut *db)
     .await?;
     if open.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
+    let mut ended = false;
     let wanted: Vec<&Unheld> = facts.unheld.iter().filter(|r| r.lost.is_none()).collect();
     for (id, kind, subject) in open {
         let waits = wanted.iter().any(|r| match kind.as_str() {
@@ -370,6 +397,7 @@ async fn close_groups(
             _ => !r.matched && !facts.is_head(r) && !facts.explained(r),
         });
         if !waits {
+            ended |= kind == "interval";
             sqlx::query("UPDATE drive_owed SET closed_at=$2 WHERE id=$1")
                 .bind(id)
                 .bind(at)
@@ -390,7 +418,7 @@ async fn close_groups(
             store::lift(db, link, reason, at).await?;
         }
     }
-    Ok(())
+    Ok(ended)
 }
 
 async fn close_item(
@@ -414,20 +442,22 @@ async fn open_item(
     db: &mut PgConnection,
     link: &str,
     revision: &Unheld,
+    settled: bool,
     at: i64,
 ) -> Result<(), Error> {
     let detail = serde_json::json!({
         "revision": revision.id, "versions": revision.versions, "modified": revision.modified,
     });
     sqlx::query(
-        "INSERT INTO drive_owed(link_id,kind,subject,detail,at)
-         VALUES ($1,'revision',$2,$3,$4) ON CONFLICT (link_id,kind,subject)
-         DO UPDATE SET closed_at=NULL, settled=false",
+        "INSERT INTO drive_owed(link_id,kind,subject,detail,at,settled)
+         VALUES ($1,'revision',$2,$3,$4,$5) ON CONFLICT (link_id,kind,subject)
+         DO UPDATE SET closed_at=NULL, settled=excluded.settled",
     )
     .bind(link)
     .bind(&revision.id)
     .bind(detail.to_string())
     .bind(at)
+    .bind(settled)
     .execute(db)
     .await?;
     Ok(())

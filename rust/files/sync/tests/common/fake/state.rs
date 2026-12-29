@@ -206,6 +206,18 @@ pub struct Pending {
     pub bytes: Vec<u8>,
 }
 
+/// What becomes of a replaced revision just when Aulora first asks for it by its ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Fate {
+    /// Somebody deletes it, or Drive purges it, for good.
+    Purged,
+    /// It is there, but three requests in a row meet a copy that has not heard of it, and
+    /// listings leave it out until they show everything.
+    Unheard,
+    /// Drive refuses to pin it.
+    Unpinned,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct State {
     pub files: BTreeMap<String, File>,
@@ -265,6 +277,8 @@ pub struct State {
     pub pin_lag_ms: i64,
     /// The most requests by ID in a row that do not know a new revision.
     pub unknown_reads: u32,
+    /// For the first revision that is asked for and is not the head.
+    pub fate: Option<Fate>,
     /// The most downloads in a row of one revision that serve another's bytes.
     pub old_copies: u32,
     /// Whether a download of the head may lag as head reads do.
@@ -372,6 +386,7 @@ impl Default for State {
             shown_heads: BTreeSet::new(),
             pin_lag_ms: 0,
             unknown_reads: 0,
+            fate: None,
             old_copies: 0,
             stale_downloads: false,
             pins_touch: false,

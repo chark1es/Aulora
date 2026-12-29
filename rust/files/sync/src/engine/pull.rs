@@ -221,6 +221,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             self.stop(claim, &why).await?;
             return Ok(Pulled::Finished);
         }
+        // The pair has to move to the resolution first, and that queues the pull which brings this
+        // one. Until then its bytes would be loaded for nothing.
+        let divergence = link.divergence.as_ref();
+        if divergence.is_some_and(|d| d.delivered.is_some()) {
+            return Ok(Pulled::Finished);
+        }
         let Some(remote) = self.stable_bytes(claim, first).await? else {
             return Ok(Pulled::Again("the Drive file kept changing"));
         };

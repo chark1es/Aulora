@@ -219,6 +219,85 @@ both!(
     }
 );
 
+// Seed 3390 of the simulation on 29 December 2026. Somebody in Drive writes what was decided, and
+// saves once more: the list has that already, and the head is slow to show it. So the resolution is
+// on Drive, and something may be newer. Only a pull brings that, and it comes after the end of the
+// delivery.
+const LATER: &str = "synthetic-later";
+
+/// The resolutions that Drive has, with the rest of their delivery still to come.
+const DELIVERED: &str = "SELECT delivered_drive FROM drive_divergences
+    WHERE link_id=$1 AND closed_at IS NULL AND delivered IS NOT NULL";
+
+async fn delivered_under_a_newer_edit(shared: bool) -> World {
+    let world = diverged(shared).await;
+    // On My Drive the copy is in the same log, and would have the first pull.
+    world.sync().await;
+    world.resolve(Choice::Head).await;
+    world.fake.edit(&world.drive_file, &pdf(A));
+    let file = world.drive_file.clone();
+    world.when(Kind::List, Side::Before, move |fake| {
+        fake.edit(&file, &pdf(LATER));
+        for kind in [Kind::Head, Kind::Download] {
+            fake.fault(kind, 0, Effect::Stale(1));
+        }
+    });
+    world.engine.poll().await.unwrap();
+    // Without the schedule, so that no delivery comes before the pull.
+    while world.texts(DELIVERED).await.is_empty() {
+        let ran = world.engine.run_next("worker-a").await.unwrap();
+        ran.expect("the pull that finds the resolution");
+    }
+    world.fake.clear_hook();
+    assert_eq!(world.texts(DELIVERED).await, [world.revision_of(A)]);
+    let reasons = world.status().await.reasons;
+    let newer = reasons.iter().any(|r| r.contains("may be newer"));
+    assert!(newer, "{reasons:?}");
+    world
+}
+
+both!(
+    a_newer_edit_waits_for_the_end_of_a_delivery_and_not_the_other_way,
+    |shared| {
+        let world = delivered_under_a_newer_edit(shared).await;
+        let loaded = world.fake.calls(Kind::Download);
+        world.run().await;
+        converged(&world, LATER).await;
+        assert_eq!(
+            world.fake.calls(Kind::Download),
+            loaded + 1,
+            "once it could be taken in"
+        );
+        let files = &world.base.files;
+        let open = files.conflicts(&world.mira, &world.file).await.unwrap();
+        assert!(open.is_empty(), "nobody has to decide again: {open:?}");
+    }
+);
+
+// The rest of the delivery failed for good, until somebody tries again. Nothing asks Drive about
+// the newer edit meanwhile: no pull could bring it.
+both!(a_paused_delivery_asks_drive_nothing, |shared| {
+    let world = delivered_under_a_newer_edit(shared).await;
+    for _ in 0..30 {
+        let failed = Effect::Fail(Failure::Server);
+        world.fake.fault(Kind::Rename, 0, failed);
+    }
+    world.run().await;
+    assert_eq!(world.texts(DELIVERED).await, [world.revision_of(A)]);
+    let asked = |world: &World| {
+        let kinds = [Kind::Metadata, Kind::Head, Kind::List, Kind::Download];
+        kinds.map(|kind| world.fake.calls(kind))
+    };
+    let before = asked(&world);
+    world.clock.advance(10 * MINUTE);
+    world.run().await;
+    assert_eq!(asked(&world), before, "ten quiet minutes");
+    world.fake.state().faults.clear();
+    world.engine.retry(&world.mira, &world.link).await.unwrap();
+    world.run().await;
+    converged(&world, LATER).await;
+});
+
 // The same between the pre-check and the commit: D16 recovers it.
 both!(an_edit_during_the_delivery_is_captured, |shared| {
     let world = diverged(shared).await;

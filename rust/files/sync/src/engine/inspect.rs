@@ -24,6 +24,9 @@ use aulora_files::{Hold, ObjectStore};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 
+/// On the gap of a revision whose attempts ended with "not found", though not each of them did.
+const UNCLEAR: &str = "Drive gave no clear answer about it";
+
 /// What one run is for.
 struct Work {
     /// Every inspection that still waits for a listing.
@@ -217,7 +220,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let seen = json!({ "error": error.to_string() });
         if let Some(wanted) = &work.wanted {
             let id = wanted.id();
-            if store::failed_try(&mut db, &link.id, id, now)
+            if store::failed_try(&mut db, &link.id, id, now, false)
                 .await?
                 .is_none()
             {
@@ -451,7 +454,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.commit(db, "record a missing revision").await
     }
 
-    /// Count an answer that a revision does not exist.
+    /// Count an answer that a revision does not exist. Only that answer at every attempt says
+    /// that it is gone.
     pub(crate) async fn not_found(
         &self,
         db: &mut Transaction<'static, Postgres>,
@@ -460,13 +464,17 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         seen: Value,
     ) -> Result<(), Error> {
         let now = self.now();
-        let next = store::failed_try(db, &link.id, id, now).await?;
-        if next.is_none() {
+        let next = store::failed_try(db, &link.id, id, now, true).await?;
+        if next.is_some() {
+            return Ok(());
+        }
+        if store::is_gone(db, &link.id, id, now).await? {
             let why = "Drive no longer has it";
             self.lose(db, &link.id, id, Loss::Gone, why, seen).await?;
-            store::mark_pin_gone(db, &link.drive_file, id, now).await?;
+            return store::mark_pin_gone(db, &link.drive_file, id, now).await;
         }
-        Ok(())
+        // It may be there, and even be the head. So the doubt stays.
+        self.lose(db, &link.id, id, Loss::Pin, UNCLEAR, seen).await
     }
 }
 

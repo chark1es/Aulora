@@ -12,7 +12,7 @@ mod upload;
 mod world;
 
 pub use faults::{Effect, Failure, Kind, Lie, Side};
-pub use state::{PinRequest, Rev, State, Write, Writer};
+pub use state::{Fate, PinRequest, Rev, State, Write, Writer};
 pub use world::rfc3339;
 
 use super::Clock;

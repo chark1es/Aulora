@@ -95,6 +95,55 @@ both!(f4_a_refused_download_is_g4_and_keeps_the_pin, |shared| {
     went_on_without(&world, &b).await;
 });
 
+// Somebody brings an old text back in Drive, and the next save displaces it. An upload carried that
+// text once, but retention has taken its bytes from the log since.
+both!(bytes_that_retention_took_are_fetched_again, |shared| {
+    let world = World::new(shared).await;
+    let old = world.push(B).await;
+    let base = world.push("synthetic-Y").await;
+    world.after_the_watch().await;
+    let expired = world.base.aged().await.expire().await.unwrap();
+    assert!(expired.revisions.contains(&old), "{expired:?}");
+    world.edit_when(Kind::Final, Side::Before, B);
+    world.push(U).await;
+    world.fake.clear_hook();
+    // The newer of the two that have it.
+    let ids = world.fake.revisions_of(&world.drive_file);
+    let has_b = |id: &&String| world.fake.bytes_of(&world.drive_file, id) == pdf(B);
+    let b = ids.iter().rev().find(has_b).unwrap();
+    let capture = world.capture_of(b).await;
+    assert_eq!(world.bytes(capture.revision).await, pdf(B));
+    assert_eq!(world.parents_of(capture.revision).await, [base]);
+    let status = world.status().await;
+    assert_eq!(status.state, LinkState::Active, "{status:?}");
+    assert!(status.owed.is_empty(), "{status:?}");
+});
+
+// Seed 1906 of the interleaved simulation on 29 December 2026. The last failure ends the interval,
+// and with it the only thing that named B. C came by a head read alone, so its time doesn't show
+// that B is older.
+both!(
+    a_lost_version_blocks_under_its_own_name_after_the_interval,
+    |shared| {
+        let world = World::new(shared).await;
+        let (_, b) = displaced(&world).await;
+        let c = world.fake.edit(&world.drive_file, &pdf("synthetic-C"));
+        world.fake.hide(&c);
+        keep_failing(&world, Kind::Media, Effect::Fail(Failure::Refused));
+        world.sync().await;
+        assert_eq!(world.gaps_of(&b).await, ["G4 download denied or failed"]);
+        assert_eq!(world.owed().await, ["revision"]);
+        let status = world.status().await;
+        assert_eq!(status.state, LinkState::Blocked, "{status:?}");
+        let doubt = "Drive lists a revision";
+        assert!(status.reasons[0].starts_with(doubt), "{status:?}");
+        world.check().await;
+        world.push("synthetic-U2").await;
+        let sent = world.fake.aulora_writes(&world.drive_file).len();
+        assert_eq!(sent, 1, "U alone, and nothing over B");
+    }
+);
+
 async fn unverified(shared: bool, effect: Effect) {
     let world = World::new(shared).await;
     let (_, b) = displaced(&world).await;

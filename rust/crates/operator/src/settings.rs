@@ -655,7 +655,7 @@ pub const SETTINGS: &[Setting] = &[
         "FILE_RETENTION_DAYS",
         "",
         SERVER,
-        "For how many days replaced versions of a file keep their content, at least 30. Without it they stay.",
+        "For how many days replaced versions of a file keep their content, at least 30. Without it they stay. A version that somebody brings back in Google Drive can go together with the older one that has the same content.",
     ),
     set(
         OBJECTS,

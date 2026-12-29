@@ -34,6 +34,15 @@ pub fn again_after(tries: i32) -> Option<i64> {
     LOOK_AGAIN_MS.get(nth).copied()
 }
 
+/// Whether Drive has said often enough, and over long enough, that it does not have a revision:
+/// at every attempt, `since` the first of them. One such answer may come from a copy that has not
+/// heard of the revision yet, whatever the other attempts failed of.
+pub fn is_gone(missed: i32, since: Option<i64>, now: i64) -> bool {
+    let over: i64 = LOOK_AGAIN_MS.iter().sum();
+    let often = usize::try_from(missed).is_ok_and(|n| n > LOOK_AGAIN_MS.len());
+    often && since.is_some_and(|since| now - since >= over)
+}
+
 /// The pinned revisions known of a file: those of a complete listing, and those
 /// Aulora saw pinned that the listing leaves out or does not show as pinned yet.
 /// Both may miss some, so this is a lower bound.

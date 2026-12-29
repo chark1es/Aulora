@@ -235,12 +235,16 @@ async fn copies_match(world: &World) -> Result<(), String> {
 
 async fn step(world: &mut World, rng: &mut ChaCha8Rng) {
     if rng.random_bool(0.12) {
+        runner::tell(|| "decide".into());
         return decide(world, rng).await;
     }
     if rng.random_bool(0.06) {
+        runner::tell(|| "share".into());
         return share(world, rng);
     }
-    match rng.random_range(0..100) {
+    let what = rng.random_range(0..100);
+    runner::tell(|| format!("step {what} at {}", world.clock.now()));
+    match what {
         0..18 => save(world, rng).await,
         18..24 => edit(world, rng).await,
         24..28 => die_discovering(world, rng).await,
@@ -274,6 +278,7 @@ async fn step(world: &mut World, rng: &mut ChaCha8Rng) {
 /// With no more faults or edits, a link that is active and says nothing has
 /// both sides equal.
 pub async fn settled(world: &World) -> Result<(), String> {
+    runner::tell(|| "no more faults or edits".into());
     world.fake.state().faults.clear();
     world.fake.clear_hook();
     world.fake.settle();
@@ -316,9 +321,32 @@ pub async fn after_the_watches(world: &World) -> Result<(), String> {
     check::matched(world).await
 }
 
+/// An editor tries once more for what Drive said was gone. Says whether there was such a version.
+async fn ask_again(world: &World) -> Result<bool, String> {
+    let gaps = world.status().await.gaps;
+    if !gaps.iter().any(|g| g.reason == "G2") {
+        return Ok(false);
+    }
+    runner::tell(|| "ask again for what is gone".into());
+    // Refused if this editor has lost their access.
+    let asked = world.engine.retry(&world.mira, &world.link).await.is_ok();
+    world.run().await;
+    check::invariants(world).await?;
+    Ok(asked)
+}
+
 pub async fn run(base: Base, seed: u64, bug: Option<Planted>) -> Result<(), String> {
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    // Of its own, so that a history goes as it would without, up to where this befalls it.
+    let mut fates = ChaCha8Rng::seed_from_u64(seed);
+    fates.set_stream(1);
     let mut world = start(base, seed, bug, &mut rng).await;
+    world.fake.state().fate = match fates.random_range(0..9) {
+        0 => Some(Fate::Purged),
+        1 => Some(Fate::Unheard),
+        2 => Some(Fate::Unpinned),
+        _ => None,
+    };
     for _ in 0..rng.random_range(6..16) {
         step(&mut world, &mut rng).await;
         if rng.random_bool(0.1) {
@@ -327,12 +355,14 @@ pub async fn run(base: Base, seed: u64, bug: Option<Planted>) -> Result<(), Stri
     }
     // Most histories end by pushing through whatever was set up.
     if rng.random_bool(0.5) {
+        runner::tell(|| "a last race".into());
         faults::race(&mut world, &mut rng).await;
     }
     settled(&world).await?;
+    let again = fates.random_bool(0.5) && ask_again(&world).await?;
     after_the_watches(&world).await?;
     if bug.is_none() {
-        tally::count(&world).await;
+        tally::count(&world, again).await;
     }
     Ok(())
 }

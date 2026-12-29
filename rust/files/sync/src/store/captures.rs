@@ -5,10 +5,13 @@ use crate::{
     Error,
     rules::{
         account::{Item, Unheld},
-        capture::{Loss, again_after, near_a_write},
+        capture::{self, Loss, again_after, near_a_write},
         place::precedes,
     },
-    store,
+    store::{
+        self,
+        ledger::{bytes_read, carried, may_be_ours},
+    },
 };
 use sqlx::{AssertSqlSafe, PgConnection, Row, postgres::PgRow};
 
@@ -51,10 +54,12 @@ impl Wanted {
 }
 
 /// Bytes are verified against what `revisions.get` said last: an earlier reply
-/// may have been wrong about the revision.
-const WANTED: &str = "SELECT r.revision_id, coalesce(m.md5, r.md5) AS md5,
-      coalesce(m.size, r.size) AS size, r.first_seq, r.modified_time,
-      r.candidate_of, r.annotation IS NOT NULL AS matched, r.checked, r.look_at,
+/// may have been wrong about the revision. See `bytes_read`.
+const WANTED: &str = concat!(
+    "SELECT r.revision_id, m.md5, m.size, r.first_seq, r.modified_time,
+      r.candidate_of, ",
+    may_be_ours!(),
+    " AS matched, r.checked, r.look_at,
       r.seen_over, w.settled,
       ARRAY(SELECT DISTINCT o.version FROM drive_observations o WHERE o.link_id=$1
         AND o.revision_id=r.revision_id AND o.version IS NOT NULL ORDER BY 1) AS versions,
@@ -65,10 +70,12 @@ const WANTED: &str = "SELECT r.revision_id, coalesce(m.md5, r.md5) AS md5,
       drive_state($1)='stopped' AS stopped
     FROM drive_revisions r LEFT JOIN drive_owed w ON w.link_id=$1 AND w.kind='revision'
       AND w.subject=r.revision_id AND w.closed_at IS NULL
-    LEFT JOIN LATERAL (SELECT o.md5, o.size FROM drive_observations o WHERE o.link_id=$1
-      AND o.revision_id=r.revision_id AND o.source='revision' ORDER BY o.seq DESC LIMIT 1) m ON true
+    LEFT JOIN LATERAL (",
+    bytes_read!(),
+    ") m ON true
     WHERE r.link_id=$1 AND r.imported IS NULL AND r.held IS NULL AND r.lost IS NULL
-      AND r.attributed_to IS NULL AND NOT r.linked";
+      AND r.attributed_to IS NULL AND NOT r.linked"
+);
 
 fn wanted_of(row: &PgRow) -> Result<Wanted, sqlx::Error> {
     let settled: Option<bool> = row.try_get("settled")?;
@@ -112,15 +119,26 @@ async fn all_wanted(db: &mut PgConnection, link: &str) -> Result<Vec<Wanted>, Er
 /// it is wanted all the same. And while the sides differ, a write is still to
 /// come: a person's decision goes over whatever Drive has. That may take them
 /// longer than Drive keeps a revision, so nothing waits for it.
+///
+/// The head is a pull's, and never pinned. While a resolution that Drive has waits for the rest of
+/// its delivery, no pull brings the head, however often it is asked for. The end of the delivery
+/// queues that pull, and another head makes this one wanted.
 async fn needed(
     db: &mut PgConnection,
     link: &str,
     rows: Vec<Wanted>,
 ) -> Result<Vec<Wanted>, Error> {
-    let open: Vec<Wanted> = rows.into_iter().filter(Wanted::open).collect();
-    let all = open.is_empty()
-        || store::has_written(db, link).await?
-        || store::divergence(db, link).await?.is_some();
+    let mut open: Vec<Wanted> = rows.into_iter().filter(Wanted::open).collect();
+    if open.is_empty() {
+        return Ok(open);
+    }
+    let divergence = store::divergence(db, link).await?;
+    if divergence.as_ref().is_some_and(|d| d.delivered.is_some())
+        && let Some(head) = store::newest_head(db, link, i64::MAX).await?
+    {
+        open.retain(|w| w.id() != head.revision);
+    }
+    let all = store::has_written(db, link).await? || divergence.is_some();
     if all {
         return Ok(open);
     }
@@ -307,20 +325,25 @@ pub(crate) async fn put_off(
     Ok(())
 }
 
-/// An attempt at a revision failed. Says when the next one starts, or that this
-/// was the last.
+/// An attempt at a revision failed, perhaps because Drive says that it is `missing`. Says when the
+/// next one starts, or that this was the last.
 pub(crate) async fn failed_try(
     db: &mut PgConnection,
     link: &str,
     revision: &str,
     now: i64,
+    missing: bool,
 ) -> Result<Option<i64>, Error> {
     let tries: i32 = sqlx::query_scalar(
-        "UPDATE drive_revisions SET tries=tries+1 WHERE link_id=$1 AND revision_id=$2
-         RETURNING tries",
+        "UPDATE drive_revisions SET tries=tries+1,
+           missed_from=CASE WHEN $4 AND missed=0 THEN $3 ELSE missed_from END,
+           missed=missed+CASE WHEN $4 THEN 1 ELSE 0 END
+         WHERE link_id=$1 AND revision_id=$2 RETURNING tries",
     )
     .bind(link)
     .bind(revision)
+    .bind(now)
+    .bind(missing)
     .fetch_one(&mut *db)
     .await?;
     let next = again_after(tries).map(|wait| now + wait);
@@ -343,6 +366,23 @@ pub(crate) async fn failed_group(
         .execute(db)
         .await?;
     Ok(next.is_some())
+}
+
+/// Whether the attempts so far prove that Drive no longer has the revision.
+pub(crate) async fn is_gone(
+    db: &mut PgConnection,
+    link: &str,
+    revision: &str,
+    now: i64,
+) -> Result<bool, Error> {
+    let (missed, since) = sqlx::query_as::<_, (i32, Option<i64>)>(
+        "SELECT missed, missed_from FROM drive_revisions WHERE link_id=$1 AND revision_id=$2",
+    )
+    .bind(link)
+    .bind(revision)
+    .fetch_one(db)
+    .await?;
+    Ok(capture::is_gone(missed, since, now))
 }
 
 /// The attempts are over: a durable gap says why the bytes are not here.
@@ -428,7 +468,7 @@ pub(crate) async fn insert_capture(
 /// An editor asks for what could not be fetched to be tried again. The gaps stay.
 pub(crate) async fn reopen_lost(db: &mut PgConnection, link: &str, now: i64) -> Result<u64, Error> {
     let reopened = sqlx::query(
-        "UPDATE drive_revisions SET lost=NULL, tries=0, look_at=$2
+        "UPDATE drive_revisions SET lost=NULL, tries=0, missed=0, look_at=$2
          WHERE link_id=$1 AND lost IS NOT NULL AND held IS NULL AND imported IS NULL",
     )
     .bind(link)

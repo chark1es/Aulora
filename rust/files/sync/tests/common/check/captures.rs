@@ -263,6 +263,7 @@ async fn gaps_are_true(world: &World) -> Check {
                     |r: &crate::common::fake::Rev| r.pinned && state.was_wrong("left out", &r.id);
                 is("not pinned") && (pins < 200 || file.revisions.iter().any(hidden))
             }
+            ("G3", "Drive gave no clear answer about it") => gone(id) || is("denied"),
             ("G4", "download denied or failed") => is("not served"),
             ("G5", "pin-headroom") => pins >= 180,
             ("G5", "pin-reserve") => pins >= 120,
@@ -311,7 +312,9 @@ const OUT_OF_REACH: [&str; 7] = [
 
 /// At the end of a history, with time and rereads behind it: whatever Drive showed
 /// is in the log, or a gap says why it is not. Only the head may wait, for a pull,
-/// and a late completion of Aulora's own, for its review.
+/// and a late completion of Aulora's own, for its review. A listing that gives a revision other
+/// bytes than any session had says that it is no such completion, and with no review left to wait
+/// for there is none.
 pub async fn recovered(world: &World) -> Check {
     let judged = match nothing_left(world).await {
         Ok(()) => super::nobody_sees_more(world, true).await,
@@ -335,10 +338,17 @@ async fn nothing_left(world: &World) -> Check {
         world,
         "SELECT r.revision_id FROM drive_revisions r WHERE r.link_id=$1 AND r.imported IS NULL
            AND r.held IS NULL AND r.lost IS NULL AND r.attributed_to IS NULL AND NOT r.linked
-           AND r.annotation IS NULL AND EXISTS (SELECT FROM drive_owed o WHERE o.link_id=$1
+           AND (r.annotation IS NULL OR EXISTS (SELECT FROM drive_observations b
+             WHERE b.link_id=$1 AND b.revision_id=r.revision_id AND b.source='snapshot'
+             AND b.version IS NULL AND NOT EXISTS (SELECT FROM drive_sessions s
+               WHERE s.link_id=$1 AND s.md5=b.md5 AND s.size=b.size))
+             OR NOT EXISTS (SELECT FROM drive_gaps g WHERE g.link_id=$1 AND g.reason='G8'
+               AND NOT EXISTS (SELECT FROM drive_reviews v WHERE v.gap_id=g.id)))
+           AND EXISTS (SELECT FROM drive_owed o WHERE o.link_id=$1
              AND o.closed_at IS NULL AND (o.subject=r.revision_id OR o.subject=r.candidate_of))
            AND r.revision_id<>(SELECT revision_id FROM drive_observations WHERE link_id=$1
-             AND version IS NOT NULL ORDER BY version DESC, seq LIMIT 1)",
+             AND version IS NOT NULL ORDER BY version DESC,
+             source IN ('upload_response','status_query'), seq LIMIT 1)",
     )
     .await;
     ensure!(left.is_empty(), "never recovered nor given up: {left:?}");

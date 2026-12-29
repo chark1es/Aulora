@@ -93,6 +93,17 @@ capture does clear it: going over a revision whose bytes are in the log loses
 nothing. So does Drive no longer having it, since a head is never deleted. A
 failed pin or download does not.
 
+**The reply to an upload is a claim.** It says which revision the upload became, and could name
+another one. Then somebody else's version has the upload's bytes in the ledger, and is the one
+that the upload displaced. So a revision counts as ours, and its bytes as kept, only once a
+listing, a head read or `revisions.get` gives it the bytes of a session, and only as long as
+retention has left the log the save of that session. Until then it is asked about like any other.
+A reply's version still counts against a stale read, but at the same version a reading goes
+before it.
+
+A version that somebody brings back in Drive can expire together with the older save that has the
+same content: it is kept as that save, and gets no time of its own.
+
 ## Recovering what a push displaced
 
 ```text
@@ -105,7 +116,7 @@ failed pin or download does not.
  is it the head? ── yes ─▶ leave it to a pull, pin nothing
       │ no
       ▼
- revisions.get ── omitted from the listing? G1 ── three 404s over 11 min: G2
+ revisions.get ── omitted from the listing? G1 ── three 404s over 11 min: G2, any other mixture: G3
       ▼
  pinned already? ── no ─▶ at least 180 pins? ── yes ─▶ G5
       │ yes                    │ no
@@ -215,6 +226,9 @@ candidates.
 - **A delivery** checks under the link's lock, before each send, that the resolved
   branch still ends at the Drive revision the person saw. Its receipt is stored
   first. The pair moves only after the copy has been dealt with.
+- **After the receipt nothing more is sent,** so a revision that may be newer doesn't keep the
+  rest of a delivery waiting. It is the other way round: a pull takes in nothing newer before the
+  pair has moved, and the end of the delivery queues that pull.
 
 ### Who may see the copy
 
@@ -281,7 +295,8 @@ ID replaces it, which makes a replay after a crash harmless.
   replaced is still being recovered. When the reviewed upload then shows up in Drive
   that is a record, not a second G8. Its bytes in one more revision are a new doubt.
 - `supply` puts bytes that a person has where the capture would have hung, if their
-  MD5 and size are the lost revision's.
+  MD5 and size are the lost revision's. That takes a reading of it, and is looked at
+  once more under the link's lock.
 - `acknowledge` accepts a loss. The gap itself never changes.
 
 ### Disconnecting
@@ -450,7 +465,8 @@ failed captures again. Their gaps stay.
 
 ## Schema
 
-[The migration](migrations/0001_sync.sql) applies on top of the log's.
+[The first migration](migrations/0001_sync.sql) applies on top of the log's, and the
+others in that folder after it.
 
 | Table | Holds |
 | --- | --- |
@@ -579,8 +595,11 @@ What an attacker could try against linked files, and what stops them, is in
   a time; a long run of one test alone may set `SIM_THREADS=10`.
 - **Simulation** ([`tests/simulation.rs`](tests/simulation.rs)): 1,000 seeded
   histories by default. `SIM_HISTORIES=10000` runs more, `SIM_FIRST` says from where, `SIM_SEED=n` replays one
-  and prints its evidence. A full run must also have reached each outcome in
-  `REQUIRED`.
+  and prints each step, each call to Drive, and at a failure the state. A seed's number
+  means something only as long as the histories stay as they are, so a fault that one has
+  found gets a case of its own. In up to one history of three the first replaced version
+  that Aulora asks for is purged, unknown to three requests in a row, or can't be pinned.
+  A full run must also have reached each outcome in `REQUIRED`.
 - **Planted bugs** (`planted` feature, test builds only): the simulation fails
   for each of accepting U by content, resending after a lost reply, trusting a
   pull's first head read, committing a capture nobody verified, ordering captures by
@@ -627,7 +646,9 @@ Each takes the side that cannot lose a version or write to Drive on a guess.
 - **Interval not inspected** blocks pushes but not pulls, so that fixture (d)'s
   import of C off U still happens.
 - **One 404 proves nothing.** G2 needs three, over at least 11 minutes, with the
-  file in reach each time. If the revision is seen again, it is wanted again.
+  file in reach each time and with no other failure and no sighting among them. Any
+  other mixture is G3, which keeps the doubt. If the revision is seen again, it is
+  wanted again.
 - **A minute's grace** before a pin is spent on a revision that was only listed.
 - **G3** also covers a pin state that cannot be read, **G4** a file too large for
   the log, and **G6** bytes that the log refuses.

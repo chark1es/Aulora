@@ -72,6 +72,12 @@ pub enum Stage {
     Checking,
 }
 
+/// The decisions of a burst in which something may happen beside the workers. While somebody keeps
+/// writing to a file with a long history, listed page by page, the work never ends. Once it is
+/// quiet it has to, within as many again. Seeds 1285 and 1565 had 39 such writes in one burst on 29
+/// December 2026, and looked like a loop.
+const BUSY: u32 = 6_000;
+
 struct Run {
     rig: Rig,
     worlds: [World; 2],
@@ -116,6 +122,7 @@ impl Run {
                     Ok(()) => engine.run_next(WORKERS[nth]).await,
                     Err(error) => Err(error),
                 };
+                runner::tell(|| format!("  {} job {ran:?}", WORKERS[nth]));
                 next = match ran {
                     Ok(Some(_)) => "ready",
                     // Stays about: another may queue a job at any moment.
@@ -188,9 +195,15 @@ impl Run {
     async fn disturb(&mut self, slots: &mut Vec<Slot>, next: usize, env: bool) {
         let bytes = pdf(&text(&mut self.rng));
         let fake = &self.worlds[0].fake;
-        let session = fake.state().sessions.values().next_back().cloned();
-        if let Some(session) = session {
-            fake.edit(&session.file, &bytes);
+        // A copy that is still being made is no file yet that anybody could write to, as seed 1254
+        // tried on 29 December 2026.
+        let file = {
+            let state = fake.state();
+            let mut files = state.sessions.values().rev().map(|s| &s.file);
+            files.find(|f| state.files.contains_key(*f)).cloned()
+        };
+        if let Some(file) = file {
+            fake.edit(&file, &bytes);
         }
         if !env {
             let beside = self.beside_with(false).await;
@@ -332,9 +345,10 @@ impl Run {
         for nth in 0..count {
             slots.push(self.worker(nth).await);
         }
+        runner::tell(|| format!("a burst of {count} workers"));
         let mut last = 0;
         let mut order = Order::default();
-        for _ in 0..6_000 {
+        for decision in 0..2 * BUSY {
             quiesce(&self.rig.base, &mut slots, &mut order).await;
             self.seen
                 .note(!order.holders.is_empty(), &slots, &self.push);
@@ -353,15 +367,29 @@ impl Run {
                 *pick(&mut self.rng, &standing)
             };
             let at = slots[next].park.standing().unwrap();
-            if self.happen(&mut slots, next, at).await {
+            if decision < BUSY && self.happen(&mut slots, next, at).await {
                 // Let it settle on its own, and choose again.
                 self.news = [true; 3];
                 continue;
             }
+            runner::tell(|| format!("{next} goes on from {at}"));
             self.trace.push((next, at));
             self.follow(next, at);
             slots[next].release();
             last = next;
+        }
+        if std::env::var_os("SIM_SEED").is_some() {
+            for slot in &slots {
+                eprintln!(
+                    "{} lives: {}, at {:?}",
+                    slot.app,
+                    slot.live(),
+                    slot.park.standing()
+                );
+            }
+            for world in &self.worlds {
+                check::dump(world).await;
+            }
         }
         panic!("a burst never ended");
     }

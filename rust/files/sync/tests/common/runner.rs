@@ -9,6 +9,13 @@ pub fn setting(name: &str) -> Option<u64> {
     std::env::var(name).ok().map(|v| v.parse().expect(name))
 }
 
+/// Say what happens, if this is the replay of one seed.
+pub fn tell(what: impl FnOnce() -> String) {
+    if std::env::var_os("SIM_SEED").is_some() {
+        eprintln!("{}", what());
+    }
+}
+
 /// Run `history` on the seeds from `first`, with whatever `prepare` makes for
 /// each thread. Returns the failures. With `looking_for`, only a failure that
 /// says so counts, and the first one ends the run. `most` caps the threads: a

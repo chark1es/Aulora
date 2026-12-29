@@ -100,8 +100,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.commit(db, "review an uncertain write").await
     }
 
-    /// Its session gets no more queries, and stays watched. What matched it holds
-    /// the very bytes the save has.
+    /// Its session gets no more queries, and stays watched. What matched it may count as
+    /// held from here on, which `account` sees to.
     async fn settle_reviewed(
         &self,
         db: &mut PgConnection,
@@ -120,7 +120,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             let hold = aulora_files::Hold::PendingDelivery;
             aulora_files::release_in(db, &link.file, hold, operation).await?;
         }
-        store::hold_matches(db, &link.id, session, push.queued_revision).await
+        Ok(())
     }
 
     /// An editor accepts that a version is lost. The gap stays on record.
@@ -164,9 +164,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let lost = store::lost_revision(&mut db, &found.id, &revision).await?;
         drop(db);
         let lost = lost.ok_or(Error::Invalid("this version is not missing"))?;
-        let same = lost.md5.as_deref() == Some(&self.drive.of(bytes))
-            && lost.size == Some(bytes.len() as u64);
-        if !same {
+        if lost.md5.is_none() {
+            let why = "Drive has not said yet which bytes this version has";
+            return Err(Error::Invalid(why));
+        }
+        let supplied = (self.drive.of(bytes), bytes.len() as u64);
+        if !lost.has(&supplied) {
             return Err(Error::Invalid("these are not that version's bytes"));
         }
         let command = Capture {
@@ -185,13 +188,19 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let attach = Supplied {
             link: &found.id,
             revision: &revision,
+            bytes: supplied,
             gap: gap.id,
             member: &actor.member,
             at: self.now(),
         };
         // As the editor themselves: their membership and grant are checked again.
         let editor = Holder::new(&actor.member);
-        Ok(self.files.capture(&editor, command, bytes, &attach).await?)
+        match self.files.capture(&editor, command, bytes, &attach).await {
+            Err(aulora_files::Error::Moved) => Err(Error::Invalid(
+                "this version is not missing any more, or Drive says that it has other bytes",
+            )),
+            done => Ok(done?),
+        }
     }
 }
 
@@ -199,12 +208,25 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
 struct Supplied<'a> {
     link: &'a str,
     revision: &'a str,
+    /// Their MD5 and size.
+    bytes: (String, u64),
     gap: i64,
     member: &'a str,
     at: i64,
 }
 
 impl Supplied<'_> {
+    /// Under the link's lock the version is still missing, and these are still its bytes. Drive
+    /// may have said something else since they were looked at.
+    async fn check(&self, db: &mut PgConnection) -> Result<(), Error> {
+        store::lock_ledger(db, self.link).await?;
+        let lost = store::lost_revision(db, self.link, self.revision).await?;
+        match lost.is_some_and(|lost| lost.has(&self.bytes)) {
+            true => Ok(()),
+            false => Err(Error::Stale),
+        }
+    }
+
     async fn write(&self, db: &mut PgConnection, receipt: &Receipt) -> Result<(), Error> {
         store::set_held(db, self.link, self.revision, receipt.revision).await?;
         let kept = Some(receipt.revision);
@@ -215,11 +237,7 @@ impl Supplied<'_> {
 
 impl Attach for Supplied<'_> {
     fn lock<'a>(&'a self, db: &'a mut PgConnection) -> Step<'a> {
-        Box::pin(async move {
-            store::lock_ledger(db, self.link)
-                .await
-                .map_err(super::pull::log_error)
-        })
+        Box::pin(async move { self.check(db).await.map_err(super::pull::log_error) })
     }
 
     fn record<'a>(&'a self, db: &'a mut PgConnection, receipt: &'a Receipt) -> Step<'a> {

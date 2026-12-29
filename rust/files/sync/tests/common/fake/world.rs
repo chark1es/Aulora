@@ -4,6 +4,7 @@ use super::{
     Fake,
     state::{Entry, File, Grant, Rev, Write, Writer},
 };
+use crate::common::runner;
 use aulora_drive_sync::{Account, Grantee, Role};
 
 /// `grant-mira`, and `grant-mira-2` after she connects again, are Mira's.
@@ -150,6 +151,7 @@ impl Fake {
         entry.version += 2;
         entry.past.push((id.clone(), entry.version));
         entry.lag(missed);
+        runner::tell(|| format!("  Drive has {id} by {writer:?}, for {missed} reads unseen"));
         state.history.push(Write {
             file: file.into(),
             revision: id.clone(),

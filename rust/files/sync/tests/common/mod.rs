@@ -13,7 +13,9 @@ mod story;
 #[allow(unused_imports)]
 pub use conflict::{copied, delivered, reaches_copy, user};
 #[allow(unused_imports)]
-pub use fake::{Effect, Failure, Fake, Kind, Lie, PinRequest, Side, State, Write, Writer, rfc3339};
+pub use fake::{
+    Effect, Failure, Fake, Fate, Kind, Lie, PinRequest, Side, State, Write, Writer, rfc3339,
+};
 #[allow(unused_imports)]
 pub use hold::Hold;
 #[allow(unused_imports)]
@@ -431,7 +433,9 @@ impl World {
             base,
         };
         let files = &self.base.files;
-        files.save(&self.mira, save, bytes).await.unwrap().revision
+        let revision = files.save(&self.mira, save, bytes).await.unwrap().revision;
+        runner::tell(|| format!("  Aulora has {revision}, saved over {base}"));
+        revision
     }
 
     /// Run queued jobs, waiting on the virtual clock for those due within
@@ -441,6 +445,7 @@ impl World {
         for _ in 0..400 {
             self.engine.schedule().await.unwrap();
             if let Some(step) = self.engine.run_next("worker-a").await.unwrap() {
+                runner::tell(|| format!("  job {step:?} at {}", self.clock.now()));
                 ran.push(step);
                 continue;
             }
@@ -450,6 +455,9 @@ impl World {
                 }
                 _ => return ran,
             }
+        }
+        if std::env::var_os("SIM_SEED").is_some() {
+            check::dump(self).await;
         }
         panic!("the jobs never settled: {ran:?}");
     }

@@ -1,5 +1,6 @@
 //! What can be scripted to go wrong, on the n-th call of a kind.
 
+use crate::common::runner;
 use aulora_drive_sync::DriveError;
 use serde::{Deserialize, Serialize};
 
@@ -119,6 +120,15 @@ impl super::Fake {
 
     /// The fault for this call, if one is due. Calls are counted either way.
     pub(super) fn due(&self, kind: Kind) -> Option<Effect> {
+        let effect = self.next(kind);
+        runner::tell(|| match effect {
+            Some(effect) => format!("    {kind:?}, {effect:?}"),
+            None => format!("    {kind:?}"),
+        });
+        effect
+    }
+
+    fn next(&self, kind: Kind) -> Option<Effect> {
         let mut state = self.state();
         *state.calls.entry(format!("{kind:?}")).or_default() += 1;
         let at = state.faults.iter().position(|f| f.kind == kind)?;

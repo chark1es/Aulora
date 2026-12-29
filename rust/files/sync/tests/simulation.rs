@@ -12,7 +12,7 @@ use aulora_drive_sync::Planted;
 use common::{runner::setting, *};
 
 /// What any full run must have been through.
-const REQUIRED: [&str; 21] = [
+const REQUIRED: [&str; 23] = [
     "Aulora committed",
     "resumed",
     "ended Active",
@@ -26,6 +26,8 @@ const REQUIRED: [&str; 21] = [
     "pin acked-unproven",
     "G1 a listing left it out",
     "G2 Drive no longer has it",
+    "G2, then asked for again",
+    "G2, then seen again",
     "G3 pin denied or failed",
     "G7 ambiguous placement",
     "G7 baseline omission not excluded",
@@ -98,40 +100,40 @@ fn caught(bug: Planted, from: u64, looking_for: &str) {
 
 #[test]
 fn catches_accepting_u_by_content() {
-    caught(Planted::AcceptByContent, 57, "");
+    caught(Planted::AcceptByContent, 96, "");
 }
 
 #[test]
 fn catches_resending_after_a_lost_reply() {
-    caught(Planted::ResendAfterLost, 29, "");
+    caught(Planted::ResendAfterLost, 38, "");
 }
 
 #[test]
 fn catches_trusting_the_first_read_of_a_pull() {
-    caught(Planted::TrustFirstRead, 92, "");
+    caught(Planted::TrustFirstRead, 171, "");
 }
 
 /// A1: the revision was in the ledger, by a listing or a slow page, while every
 /// head read before the send missed it.
 #[test]
 fn catches_taking_an_earlier_row_for_an_older_revision() {
-    caught(Planted::OlderBySeq, 86, "first seen before the send");
+    caught(Planted::OlderBySeq, 115, "first seen before the send");
 }
 
 /// A2: nothing showed it until the watch had retired.
 #[test]
 fn catches_looking_for_nothing_after_the_watch() {
-    caught(Planted::OlderBySeq, 999, "first seen after the watch");
+    caught(Planted::OlderBySeq, 1489, "first seen after the watch");
 }
 
 #[test]
 fn catches_a_capture_that_nobody_verified() {
-    caught(Planted::UnverifiedCapture, 21, "other bytes than Drive");
+    caught(Planted::UnverifiedCapture, 51, "other bytes than Drive");
 }
 
 #[test]
 fn catches_an_order_taken_from_the_times() {
-    caught(Planted::ChainByTime, 54, "no proof of their order");
+    caught(Planted::ChainByTime, 356, "no proof of their order");
 }
 
 #[test]
@@ -145,5 +147,5 @@ fn catches_a_pin_spent_on_the_head() {
 
 #[test]
 fn catches_a_pin_asked_for_twice_unread() {
-    caught(Planted::AskAgainUnread, 155, "its flag not read since");
+    caught(Planted::AskAgainUnread, 164, "its flag not read since");
 }
