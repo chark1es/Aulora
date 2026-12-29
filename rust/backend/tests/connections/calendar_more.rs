@@ -3,7 +3,7 @@ use super::{
     calendar::{BOSS, MAIN, at, calendar, draft, events, hour, refresh, titles, world, written},
     google::Mail,
     net::{Answer as Reply, Fault},
-    world::{HOUR, MINUTE, Person, World},
+    world::{DAY, HOUR, MINUTE, Person, World},
 };
 use aulora_api::{
     calendar::*,
@@ -568,6 +568,92 @@ async fn a_calendar_that_only_says_when_somebody_is_busy_shows_that() {
     let team = calendar(&world, &mira, "Team").await;
     let kept = format!("calendar_events WHERE calendar_id <> '{}'", team.id);
     assert_eq!(world.count(&kept).await, 1);
+    world.server.close().await;
+}
+
+/// What is shared can change between any two questions to Google, and nobody may see an empty
+/// calendar until somebody turns it on again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_access_is_read_at_once_whichever_question_comes_first() {
+    let Some((world, mira)) = world(Access::Read).await else {
+        return;
+    };
+    let mut lunch = hour("Lunch", "2027-01-18T12:00:00Z");
+    lunch["recurrence"] = json!(["RRULE:FREQ=WEEKLY"]);
+    put(&world, BOSS, "lunch", lunch);
+    refresh(&world, &mira).await;
+    let share = |role: &str| {
+        let entry = json!({"summary": "Boss", "timeZone": "Europe/Berlin", "accessRole": role,
+            "selected": true});
+        world.net.google.lock().unwrap().share(BOSS, entry);
+    };
+    // Only the list is due, and no calendar is before tomorrow.
+    let list = async || {
+        let later = world.server.now() + DAY;
+        let wait = format!("UPDATE calendars SET due_at = {later}");
+        world.sql(&wait).await;
+        world.sql("UPDATE calendar_lists SET due_at = 0").await;
+        world.advance(2 * MINUTE);
+        world.drain().await;
+    };
+    // How many busy times and events there are.
+    let seen = async || {
+        let all = events(&world, &mira).await;
+        let busy = all.iter().filter(|event| event.busy).count();
+        (busy, of(&all, "Lunch").len())
+    };
+    let is_on = async || calendar(&world, &mira, "Boss").await.selected;
+    assert_eq!(seen().await, (2, 0));
+
+    // The list alone brings the change, in both directions.
+    share("reader");
+    list().await;
+    assert_eq!(seen().await, (0, 2));
+    share("freeBusyReader");
+    list().await;
+    assert_eq!((seen().await, is_on().await), ((2, 0), true));
+
+    // The events are asked for first. Less is refused, and more is only noticed by the list.
+    share("reader");
+    refresh(&world, &mira).await;
+    assert_eq!(seen().await, (2, 0));
+    list().await;
+    assert_eq!(seen().await, (0, 2));
+    share("freeBusyReader");
+    refresh(&world, &mira).await;
+    assert_eq!((seen().await, is_on().await), ((2, 0), true));
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_calendar_that_google_refuses_is_turned_off_and_not_asked_for_ever() {
+    let Some((world, mira)) = world(Access::Read).await else {
+        return;
+    };
+    let asked = || world.net.count("calendars/team");
+    let before = asked();
+    let gone = json!({"error": {"code": 404, "errors": [{"reason": "notFound"}]}});
+    world
+        .net
+        .fail("calendars/team", Fault::Instead(Reply::new(404, gone)));
+    refresh(&world, &mira).await;
+    // The list still has it in the same way, so there is nothing to wait for.
+    let team = calendar(&world, &mira, "Team").await;
+    assert!(!team.selected);
+    assert_eq!(titles(&events(&world, &mira).await), ["Planning"]);
+    assert_eq!(asked(), before + 1);
+    // Whoever turns it on again gets it.
+    let select = Select {
+        calendar: team.id,
+        selected: true,
+    };
+    world.command(&mira, &select).await.ok();
+    world.drain().await;
+    world.advance(2 * HOUR);
+    world.drain().await;
+    let now = events(&world, &mira).await;
+    assert_eq!(titles(&now), ["Planning", "Team lunch"]);
+    assert!(calendar(&world, &mira, "Team").await.selected);
     world.server.close().await;
 }
 

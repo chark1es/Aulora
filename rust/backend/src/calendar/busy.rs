@@ -8,7 +8,7 @@ use crate::{
     Request, Result, Run,
     connections::{Access, GOOGLE_API, Trouble, personal},
 };
-use aulora_api::Id;
+use aulora_api::{Id, calendar::Role};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
@@ -89,7 +89,8 @@ pub(super) async fn read(run: &Run, pull: &Pull, of: Of<'_>) -> Result<()> {
         match found {
             Ok(found) => all.extend(found),
             Err(Trouble::Refused(403 | 404)) => {
-                return unshared(run, &pull.calendar, of.connection, of.owner).await;
+                let role = Role::FreeBusy;
+                return unshared(run, &pull.calendar, of.connection, of.owner, role).await;
             }
             Err(trouble) => return trouble.for_job(),
         }
@@ -132,8 +133,8 @@ pub(super) async fn read(run: &Run, pull: &Pull, of: Of<'_>) -> Result<()> {
         .await?;
     }
     sqlx::query(
-        "UPDATE calendars SET since = $2, busy_until = $3, synced_at = $4, due_at = $5
-         WHERE id = $1",
+        "UPDATE calendars SET since = $2, busy_until = $3, synced_at = $4, due_at = $5,
+            refused_role = NULL WHERE id = $1",
     )
     .bind(id)
     .bind(since)
