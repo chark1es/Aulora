@@ -96,9 +96,10 @@ refused edit leaves its ID free.
 upload or an older version, and an upload is gone a day after its last use. A device that comes back after that
 still gets its answer, because the request is looked up before the bytes are.
 
-**One version of two.** `Decision::Edited` ends a conflict with one of the two versions and steps over it. The server's
-own editor writes the file, as for an edit, and a repeat gets the same answer. Both versions have to be the ones that
-the client names. If either has moved on, nothing is written.
+**One version of two.** `Decision::Edited` ends a conflict with one of the two versions and steps over it. The editor
+gets both, and refuses a step that would mean something else there, such as a formula that reads cells which are
+elsewhere in the other one. The server's own editor writes the file, as for an edit, and a repeat gets the same
+answer. Both versions have to be the ones that the client names. If either has moved on, nothing is written.
 
 **Results of formulas** say with `differs` that LibreOffice may show something else, and with `unknown`
 that and why the result can't be told here. `staleCharts` says after an edit that charts or pivot
