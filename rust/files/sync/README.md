@@ -608,7 +608,8 @@ What an attacker could try against linked files, and what stops them, is in
   has its shortest history: saving the cursor before its jobs
   (`changes::catches_…`: the link says that all is well for up to an hour while Drive
   is ahead), and taking a gap for the end of the doubt (`evidence::catches_…`: a push
-  goes over an edit it knew of, once Drive's listing leaves that out). Both simulations fail for R12's
+  goes over an edit it knew of, once Drive's listing leaves that out). `StillGone`, which goes on
+  taking a version for gone after Drive has shown it again, has one there too. Both simulations fail for R12's
   first rule, which took whatever was recorded before the send for older:
   once with an edit seen before the send, once with one first seen after the
   watch. The interleaved one also finds the edit lost without (a) and (b).

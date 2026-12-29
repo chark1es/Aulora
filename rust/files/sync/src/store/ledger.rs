@@ -129,6 +129,8 @@ pub(crate) struct Entry<'a> {
     pub ordered: bool,
     /// True only for a planted bug.
     pub by_seq: bool,
+    /// True only for a planted bug.
+    pub still_gone: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -309,8 +311,8 @@ pub(crate) async fn observe(
          ON CONFLICT (link_id,revision_id) DO UPDATE SET
          md5=coalesce(r.md5, excluded.md5), size=coalesce(r.size, excluded.size),
          modified_time=coalesce(r.modified_time, excluded.modified_time),
-         lost=CASE WHEN r.lost='G2' OR (r.lost IN ('G3','G5') AND $7)
-           OR (r.lost IS NOT NULL AND r.missed>0 AND $8) THEN NULL ELSE r.lost END,
+         lost=CASE WHEN (r.lost='G2' AND NOT $9) OR (r.lost IN ('G3','G5') AND $7)
+           OR (r.lost IS NOT NULL AND r.missed>0 AND $8 AND NOT $9) THEN NULL ELSE r.lost END,
          tries=CASE WHEN r.lost='G2' OR (r.lost IN ('G3','G5') AND $7)
            OR (r.lost IS NOT NULL AND r.missed>0 AND $8) THEN 0 ELSE r.tries END,
          missed=CASE WHEN $8 THEN 0 ELSE r.missed END
@@ -324,6 +326,7 @@ pub(crate) async fn observe(
     .bind(&obs.modified_time)
     .bind(obs.keep_forever.unwrap_or(false))
     .bind(read)
+    .bind(entry.still_gone)
     .fetch_one(db)
     .await?;
     Ok(Recorded {
