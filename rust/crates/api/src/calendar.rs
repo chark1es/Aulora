@@ -228,6 +228,7 @@ impl Command for Create {
     type Output = Write;
 }
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Update {
     pub calendar: Id,
     pub event: String,
@@ -253,6 +254,7 @@ impl Command for Update {
     type Output = Write;
 }
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Delete {
     pub calendar: Id,
     pub event: String,
@@ -274,6 +276,7 @@ impl Command for Delete {
 
 /// Answers an invitation, or changes the answer. Everybody who sees the guests sees it.
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Respond {
     pub calendar: Id,
     pub event: String,

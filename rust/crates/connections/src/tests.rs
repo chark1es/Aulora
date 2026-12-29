@@ -1504,6 +1504,38 @@ fn an_answer_and_a_change_of_a_series_go_out_with_the_time_that_was_meant() {
         sent.args["at"],
         json!({"at": START + HOUR, "zone": "Etc/UTC"})
     );
+    // Every change of an event has this version under the same name, and the server reads it there.
+    let delete = Wish::Delete {
+        calendar: id("work"),
+        event: "dinner".into(),
+        version: "v1".into(),
+        series_version: Some("s1".into()),
+        title: "Dinner".into(),
+        notify: false,
+        reach: Reach::All,
+        at: Some(start.clone()),
+    };
+    let update = Wish::Update {
+        calendar: id("work"),
+        event: "dinner".into(),
+        version: "v1".into(),
+        series_version: Some("s1".into()),
+        draft: Draft {
+            title: "Dinner".into(),
+            description: String::new(),
+            location: String::new(),
+            start: start.clone(),
+            end: start.clone(),
+        },
+        notify: false,
+        reach: Reach::All,
+        at: Some(start.clone()),
+    };
+    for wish in [delete, update] {
+        let mut app = App::connected();
+        app.call(|services, accounts, now| services.change_event(accounts, wish, "", now));
+        assert_eq!(app.outbox[0].args["seriesVersion"], "s1");
+    }
     // Whatever is refused can be copied, also after a restart.
     app.deliver(json!({"id": "w1", "event": "dinner"}));
     app.answer(
