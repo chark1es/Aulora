@@ -1082,6 +1082,8 @@ test("whoever loses a channel can copy what they hadn't sent", async ({
   member,
   newChannel,
 }) => {
+  // Somewhere else to go, at the end.
+  await owner.run("access.set_addon", { addon: "notes", enabled: true });
   const theo = await member("Theo Park");
   const id = await newChannel("lost-plans", [theo]);
   await owner.say(id, "The hut is behind the ridge");

@@ -238,8 +238,7 @@ test.describe("without a service worker", () => {
   }
   /**
    * No part of a file gets through until `open` is called. The first ones wait for that, and then
-   * they fail. Only then, and the route stays: Playwright's WebKit may never answer what else a
-   * test asks for, such as the choice of the files, while requests fail or a route is taken away.
+   * they fail. The route stays, because Playwright's WebKit may never say that it is taken away.
    */
   async function blocked(page) {
     let release;
@@ -338,6 +337,10 @@ test.describe("without a service worker", () => {
     owner,
     browserName,
   }) => {
+    test.skip(
+      browserName === "webkit",
+      "Playwright's WebKit sometimes never says that a folder was chosen while its large file is held up.",
+    );
     const page = await owner.open("/drive");
     const mark = randomUUID().slice(0, 8);
     const way = await blocked(page);

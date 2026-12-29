@@ -56,7 +56,7 @@ const PAGES = [
   ["an address that leads nowhere", () => "/nowhere"],
 ];
 
-/** What `furnished` has made and switched on, and the next tests shouldn't find. */
+/** What a test here has made and switched on, and the next ones shouldn't find. */
 let made = null;
 test.afterEach(async ({ owner }) => {
   if (!made) return;
@@ -66,14 +66,18 @@ test.afterEach(async ({ owner }) => {
   for (const addon of addons) await owner.run("access.set_addon", { addon, enabled: false });
 });
 
+async function switchOn(owner, addons) {
+  const { addons: on } = await owner.ask("access.settings");
+  made = { addons: addons.filter((addon) => !on.includes(addon)) };
+  for (const addon of addons) await owner.run("access.set_addon", { addon, enabled: true });
+}
+
 /** One of everything, with names as long as people make them. */
 async function furnished(owner, newChannel) {
   const long = "Wettersteinhüttenverwaltungsgemeinschaft";
   const id = randomUUID().slice(0, 8);
   const addons = ["kanban", "notes", "scheduledCalls", "guestCalls", "github", "calendar"];
-  const { addons: on } = await owner.ask("access.settings");
-  made = { addons: addons.filter((addon) => !on.includes(addon)) };
-  for (const addon of addons) await owner.run("access.set_addon", { addon, enabled: true });
+  await switchOn(owner, addons);
   // Without LiveKit nobody can join, and the pages are all there.
   await stage(owner.context, "calls", { on: true });
   const channel = await newChannel("every-page");
@@ -230,6 +234,7 @@ test("an input method writes in the composer, and its Enter neither sends nor ch
 });
 
 test("nothing moves for somebody who wants less motion", async ({ browser, contextOptions, owner }) => {
+  await switchOn(owner, ["kanban"]);
   const context = await browser.newContext({
     ...contextOptions,
     reducedMotion: "reduce",
@@ -237,6 +242,7 @@ test("nothing moves for somebody who wants less motion", async ({ browser, conte
   });
   const page = await context.newPage();
   await arrive(page, "/board");
+  await expect(heading(page)).toHaveText("Boards");
   const moving = await page.evaluate(() =>
     [...document.querySelectorAll("*")]
       .map((one) => getComputedStyle(one))
