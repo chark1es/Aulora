@@ -656,27 +656,43 @@ fn a_reminder_that_may_have_come_is_not_given_again_after_a_start() {
     }
 }
 
+/// The phone has kept the old words. What the server says now can come before the notices look at
+/// them, or after.
 #[test]
 fn a_reminder_that_says_something_else_after_a_start_takes_the_place_of_the_old_one() {
-    let mut all = [standup_at(NOW.unix + 15 * MINUTE)];
-    let mut phone = Phone::new().with_events("read", &all).reminding();
-    let (id, list) = the_only_one(&mut phone);
-    all[0]["title"] = json!("Retro");
-    let phone = phone.again().with_events("read", &all);
-    let mut phone = phone.reminding_after(Some(&list));
-    let (alerts, list) = phone.carried(true);
-    let given = alerts.iter().find_map(|alert| match alert {
-        Alert::Later(at, notice) => Some((*at, notice)),
-        _ => None,
-    });
-    let (at, notice) = given.expect("the new words");
-    assert_eq!((&notice.id, notice.title.as_str()), (&id, "Retro"));
-    // Whatever Android still has of the old one isn't in the list any more.
-    let list: Reminders = serde_json::from_str(&list.unwrap()).unwrap();
-    assert!(list.allows(&id, at, mark(notice)));
-    let old = Notice {
-        title: "Standup".into(),
-        ..(**notice).clone()
-    };
-    assert!(!list.allows(&id, at, mark(&old)));
+    for is_first in [true, false] {
+        let mut all = [standup_at(NOW.unix + 15 * MINUTE)];
+        let mut phone = Phone::new().with_events("read", &all).reminding();
+        let (id, list) = the_only_one(&mut phone);
+        let mut phone = phone.again().with_events("read", &all);
+        all[0]["title"] = json!("Retro");
+        let changes = |phone: &mut Phone| {
+            phone.tell("user:mira", "calendar", json!({}));
+            assert!(phone.answer(CALENDARS, work()));
+            assert!(phone.answer(EVENTS, events(&all)));
+        };
+        if is_first {
+            changes(&mut phone);
+        }
+        let mut phone = phone.reminding_after(Some(&list));
+        if !is_first {
+            assert!(phone.given().is_empty(), "it may have been shown already");
+            changes(&mut phone);
+        }
+        let (alerts, list) = phone.carried(true);
+        let given = alerts.iter().find_map(|alert| match alert {
+            Alert::Later(at, notice) => Some((*at, notice)),
+            _ => None,
+        });
+        let (at, notice) = given.expect("the new words");
+        assert_eq!((&notice.id, notice.title.as_str()), (&id, "Retro"));
+        // Whatever Android still has of the old one isn't in the list any more.
+        let list: Reminders = serde_json::from_str(&list.unwrap()).unwrap();
+        assert!(list.allows(&id, at, mark(notice)));
+        let old = Notice {
+            title: "Standup".into(),
+            ..(**notice).clone()
+        };
+        assert!(!list.allows(&id, at, mark(&old)));
+    }
 }
