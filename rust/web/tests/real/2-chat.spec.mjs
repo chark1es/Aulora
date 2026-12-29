@@ -1172,7 +1172,9 @@ test("going to the newest message twice loses none that comes meanwhile", async 
   const theo = await member("Theo Park");
   const id = await newChannel("twice");
   const sent = [];
-  for (let n = 1; n <= 60; n++) sent.push(await owner.say(id, `entry ${n}.`));
+  // A channel comes with its newest 100, and the page before them can come before the link's
+  // message is found. With entry 5 in either, all would be here, and nothing offers to go on.
+  for (let n = 1; n <= 230; n++) sent.push(await owner.say(id, `entry ${n}.`));
   // Both answers are read before the next message, and come after it.
   const held = [];
   await theo.context.route("**/v2/query/chat.history", async (route) => {
@@ -1203,7 +1205,7 @@ test("going to the newest message twice loses none that comes meanwhile", async 
   await expect(newest).toHaveCount(0);
   await owner.say(id, "after that");
   await expect(row(page, "after that")).toBeVisible();
-  await expect(row(page, "entry 60.")).toHaveCount(1);
+  await expect(row(page, "entry 230.")).toHaveCount(1);
   await expect(row(page, "meanwhile")).toHaveCount(1);
 });
 

@@ -706,6 +706,8 @@ withBoard("an open board and its card come back with the right", async ({ owner,
   await share(1, [owner.user, theo.user]);
   await expect(heading(page)).toHaveText("Trail work", { timeout: 40_000 });
   await expect(sheet(page, "Buy tar")).toBeVisible();
+  // On a phone the card takes the place of the board.
+  await press(sheet(page, "Buy tar"), "Close card");
   await expect.poll(() => titles(page, "To do")).toContain("Repair the roof");
 });
 
