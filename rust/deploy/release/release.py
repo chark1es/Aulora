@@ -8,6 +8,9 @@ writes the files that people download. It never publishes anything.
     release.py images <archives> <out>    one image for both processors
     release.py assemble <in> <out>        every file of the release
     release.py sums <folder> [--check]    SHA256SUMS
+    release.py sign <file>                signs it with AULORA_RELEASE_PRIVATE_KEY
+    release.py verify <file>              looks at that with AULORA_RELEASE_KEYS
+    release.py back <ours> <back>         whether GitHub gave back exactly our files
     release.py out <tag>                  is it public already? For GITHUB_OUTPUT
     release.py same <approved> <public>   whether a public version is the approved one
 
@@ -25,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 RUST = HERE.parent.parent
@@ -68,6 +72,22 @@ STORES = {
 }
 # The invitation that is built into every 1.x app.
 OLD_INVITATION = "https://testflight.apple.com/join/YUp4ugyv"
+# Where 1.x is: the setting of 2.x that has to differ, the variable that says it, and how the
+# owner finds out. Nobody else can.
+OLD_STORES = {
+    "android": (
+        "AULORA_ANDROID_TRACK", "AULORA_1X_ANDROID_TRACK",
+        "In the Google Play Console, open Aulora and look at Production and at every kind of testing. Write "
+        "down each track that has a release of 1.x, such as alpha for the first closed test",
+    ),
+    "ios": (
+        "AULORA_IOS_GROUP", "AULORA_1X_IOS_GROUP",
+        "In App Store Connect, open Aulora, then TestFlight, and each group that has a build of 1.x. The ID is "
+        "the last part of the page's address",
+    ),
+}
+# The ID of a group in TestFlight. Two groups can have the same name, and one several invitations.
+GROUP = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 # What a program contains beside crates. Pictures that the import draws have text.
 ASSETS = {
     "aulora-backend": {"DM Sans": "crates/ui-gpui/assets/fonts/dmsans-OFL.txt"},
@@ -181,6 +201,48 @@ def no_calls(apps):
     return f"**No calls in the apps for {', '.join(apps)}.** People can join calls in a browser."
 
 
+def same_channel(text):
+    """One name, however somebody wrote it."""
+    return " ".join(text.split()).casefold()
+
+
+def channels(stores, old):
+    """What speaks against the channels of 2.x. Whoever is in one of 1.x would get 2.x by itself,
+    also where the server hasn't moved. If nobody has said where 1.x is, that isn't known."""
+    why, shared = [], []
+    for name, (setting, before, how) in OLD_STORES.items():
+        own = same_channel(stores.get(setting, ""))
+        theirs = {same_channel(one) for one in old.get(before, "").split(",")} - {""}
+        if not theirs:
+            why.append(
+                f"{before} is empty, so nobody knows whether {name} would reach people with 1.x. {how}. Put it "
+                "into that variable, several with commas between them, or `none` if there is none"
+            )
+        if name == "ios":
+            wrong = sorted(one for one in {own, *theirs} - {"", "none"} if not GROUP.fullmatch(one))
+            if own == "none" or wrong:
+                why.append(f"{setting} and {before} need the IDs of groups, and not {', '.join(wrong) or own}. {how}")
+        if theirs <= {"none"}:
+            continue
+        # The setting that uploads 1.x says one more of its tracks.
+        if name == "android":
+            theirs.add(same_channel(old.get("PLAY_TRACK", "")))
+            # Google Play gives a phone the highest version of all tracks that it may have.
+            if own == "production":
+                why.append("android would get 2.x in production, and people in every test of 1.x get that too")
+        if own and own in theirs:
+            shared.append(name)
+    code = lambda url: url.strip().partition("?")[0].rstrip("/").rpartition("/")[2]
+    if "ios" not in shared and code(stores.get("AULORA_IOS_PAGE", "")) == code(OLD_INVITATION):
+        shared.append("ios")
+    if shared:
+        why.append(
+            f"{', '.join(shared)} would get 2.x in the channel of 1.x, also where the server hasn't "
+            "moved. 2.x needs a channel of its own"
+        )
+    return why
+
+
 def offered(text):
     """Whether the owner has read the offer to send the source, and filled in where to ask."""
     return "TO BE READ BY THE OWNER" not in text and "[" not in text
@@ -272,17 +334,7 @@ def decide(facts):
             empty = [setting for setting in settings if not facts["stores"].get(setting)]
             if empty:
                 why.append(f"nobody has said where {name} gets 2.x: {', '.join(empty)} is empty")
-        shared = [
-            name for name, own, old in (
-                ("android", "AULORA_ANDROID_TRACK", facts["old_track"]),
-                ("ios", "AULORA_IOS_PAGE", OLD_INVITATION),
-            ) if old and facts["stores"].get(own, "").rstrip("/") == old
-        ]
-        if shared:
-            why.append(
-                f"{', '.join(shared)} would get 2.x in the channel of 1.x, also where the server hasn't "
-                "moved. 2.x needs a channel of its own"
-            )
+        why += channels(facts["stores"], facts["old_stores"])
     publish = bool(facts["confirmed"])
     if publish and why:
         raise Refused("nothing is published:\n- " + "\n- ".join(why))
@@ -305,10 +357,20 @@ def gh(path, missing=None):
     return json.loads(done.stdout)
 
 
-def published(repo):
-    """The versions of 2.x that everybody can see."""
-    releases = gh(f"repos/{repo}/releases?per_page=100", [])
-    return versions(r["tag_name"] for r in releases if not r["draft"])
+def published(repo, tag):
+    """The versions of 2.x that everybody can see. GitHub gives a hundred releases at a time, and
+    those of 1.x, the feeds and the drafts count too. So `tag` is asked for by itself as well."""
+    found, page = [], 1
+    while True:
+        part = gh(f"repos/{repo}/releases?per_page=100&page={page}", [])
+        found += part
+        if len(part) < 100:
+            break
+        page += 1
+    exact = gh(f"repos/{repo}/releases/tags/{tag}")
+    if exact:
+        found.append(exact)
+    return sorted({*versions(r["tag_name"] for r in found if not r["draft"])})
 
 
 def git(*args):
@@ -343,6 +405,7 @@ def plan():
     if tags is None:
         raise Refused("the tags of the repository can't be read")
     stores = {name: env.get(name, "").strip() for both in STORES.values() for name in both}
+    old = {name: env.get(name, "").strip() for name in ("PLAY_TRACK", *(old[1] for old in OLD_STORES.values()))}
     tag = TAG + version
     decided, why = decide({
         "version": version,
@@ -350,10 +413,10 @@ def plan():
         "ref": ref,
         "confirmed": confirmed,
         "on_main": git("merge-base", "--is-ancestor", commit, "origin/main") is not None,
-        "published": published(repo),
+        "published": published(repo, tag),
         "strays": strays(re.findall(r"refs/tags/(\S+)", tags)),
         "stores": stores,
-        "old_track": env.get("PLAY_TRACK", "").strip(),
+        "old_stores": old,
         "notes": (ROOT / f"docs/release-notes-{tag}.md").is_file(),
         "checks": checks,
         "offer": offered(OFFER.read_text()),
@@ -379,7 +442,7 @@ def plan():
             out.writelines(f"- {reason}\n" for reason in why)
         # Whoever approves this has to see whom it reaches.
         out.write("\n## Where phones get it\n\n")
-        out.writelines(f"- `{name}`: {value or 'empty'}\n" for name, value in stores.items())
+        out.writelines(f"- `{name}`: {value or 'empty'}\n" for name, value in {**stores, **old}.items())
     print(json.dumps(decided, indent=2))
 
 
@@ -844,13 +907,85 @@ def sums(folder, check=False):
         raise Refused("these aren't the files that were assembled")
 
 
+def differing(one, other):
+    """The names of all files that aren't the same in both folders."""
+    one, other = ({path.name: digest(path) for path in pathlib.Path(folder).iterdir()} for folder in (one, other))
+    return {name for name in one.keys() | other.keys() if one.get(name) != other.get(name)}
+
+
+def back(ours, given):
+    """Whether what GitHub gives back is what is here. Its own list of checksums isn't asked: a
+    changed file with a changed list would pass."""
+    wrong = differing(ours, given)
+    if wrong:
+        raise Refused(f"GitHub gives back something else than was approved: {', '.join(sorted(wrong))}. "
+                      "Delete that draft, and run this job again")
+
+
+# The openssl of the machine. No build of ours has made it or can change it.
+OPENSSL = "/usr/bin/openssl"
+# What `auloractl release new-key` writes, and the older form of the same: the private half comes
+# after these bytes. Openssl reads only the older one.
+PRIVATE = re.compile(rb"\x30.\x02\x01[\x00\x01]\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20(.{32})", re.S)
+PRIVATE_FORM = bytes.fromhex("302e020100300506032b657004220420")
+PUBLIC_FORM = bytes.fromhex("302a300506032b6570032100")
+
+
+def openssl(*args, **files):
+    """What it writes into `out`, or None if it says no. Its files are gone afterwards, and it
+    sees nothing of our environment."""
+    with tempfile.TemporaryDirectory() as place:
+        place = pathlib.Path(place)
+        for name, content in files.items():
+            (place / name).write_bytes(content)
+        done = subprocess.run([OPENSSL, "pkeyutl", "-rawin", "-keyform", "DER", *args],
+                              cwd=place, env={}, capture_output=True)
+        if done.returncode != 0:
+            return None
+        out = place / "out"
+        return out.read_bytes() if out.exists() else b""
+
+
+def sign(file, key):
+    """Signs exactly these bytes. Nothing that was built in this run has to see the key."""
+    try:
+        found = PRIVATE.match(base64.b64decode(key.strip(), validate=True))
+    except (binascii.Error, ValueError):
+        found = None
+    if not found:
+        raise Refused("AULORA_RELEASE_PRIVATE_KEY isn't a key that `auloractl release new-key` has made")
+    file = pathlib.Path(file)
+    made = openssl("-sign", "-inkey", "key", "-in", "data", "-out", "out",
+                   key=PRIVATE_FORM + found[1], data=file.read_bytes())
+    if made is None or len(made) != 64:
+        raise Refused(f"openssl couldn't sign {file.name}")
+    pathlib.Path(f"{file}.sig").write_text(base64.b64encode(made).decode() + "\n")
+
+
+def verify(file, keys):
+    """Whether one of the keys that are built into every program signed exactly these bytes."""
+    if wrong := bad_keys(keys):
+        raise Refused(f"AULORA_RELEASE_KEYS {wrong}")
+    file = pathlib.Path(file)
+    try:
+        signature = base64.b64decode(pathlib.Path(f"{file}.sig").read_text().strip(), validate=True)
+    except (OSError, binascii.Error, ValueError):
+        signature = b""
+    data = file.read_bytes()
+    if len(signature) != 64 or not any(
+        openssl("-verify", "-pubin", "-inkey", "key", "-in", "data", "-sigfile", "signature",
+                key=PUBLIC_FORM + base64.b64decode(key), data=data, signature=signature) is not None
+        for key in re.split("[, ]", keys) if key
+    ):
+        raise Refused(f"{file.name} isn't signed with one of the keys in AULORA_RELEASE_KEYS")
+
+
 def same(approved, public):
     """A version that is out must have the approved files, and only the signature beside them."""
     approved, public = pathlib.Path(approved), pathlib.Path(public)
-    before, now = ({path.name: digest(path) for path in folder.iterdir()} for folder in (approved, public))
     added = {SIGNATURE, "SHA256SUMS"}
-    wrong = {name for name in (before.keys() | now.keys()) - added if before.get(name) != now.get(name)}
-    wrong |= added - now.keys()
+    wrong = differing(approved, public) - added
+    wrong |= {name for name in added if not (public / name).is_file()}
     if wrong:
         raise Refused(f"what is public isn't what was approved: {', '.join(sorted(wrong))}")
     sums(public, check=True)
@@ -884,8 +1019,14 @@ def main(args):
             sums(folder)
         case ["sums", folder, "--check"]:
             sums(folder, check=True)
+        case ["sign", file]:
+            sign(file, env.get("AULORA_RELEASE_PRIVATE_KEY", ""))
+        case ["verify", file]:
+            verify(file, env.get("AULORA_RELEASE_KEYS", ""))
+        case ["back", ours, given]:
+            back(ours, given)
         case ["out", tag]:
-            found = is_out(tag, published(env["GITHUB_REPOSITORY"]))
+            found = is_out(tag, published(env["GITHUB_REPOSITORY"], tag))
             with open(env["GITHUB_OUTPUT"], "a") as file:
                 file.writelines(f"{name}={json.dumps(value)}\n" for name, value in found.items())
         case ["same", approved, public]:

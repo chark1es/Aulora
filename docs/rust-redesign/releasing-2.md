@@ -42,7 +42,7 @@ previews hear of it.
    the run, and then agree.
 11. **The first time it stops after the push of the images,** because GitHub makes new packages private. Make
    all five public: `aulora-server`, `aulora-tools`, `aulora-proxy`, `aulora-push` and `aulora-speech`. Then run the failed
-   job again, and agree again.
+   job again. It doesn't ask once more.
 12. **Install it like a stranger,** on a fresh machine, with `install.sh` from the page `server-beta` and
     `--set AULORA_UPDATE_CHANNEL=beta`. Without that setting it looks for a finished version, and there is none yet. Then
     go through [the checks for a first server](first-server-checks.md).
@@ -74,7 +74,9 @@ gh workflow run rust-release.yml --ref aulora-2.0.0 -f publish=aulora-2.0.0 # th
 | `assemble` | Both processors in one image, the manifest, the filled-in scripts, checksums |
 | `try` | Installs exactly these files on both processors |
 | `packages` | Installs [the desktop packages](desktop-packages.md) on systems that never had Aulora, and starts the app. Only if `desktop` is ready. That the newest 1.x app can replace itself with them is tried too, and only warns |
-| `publish` | Waits for a person. Signs, pushes, says where it comes from, publishes |
+| `sign` | Waits for a person. Signs the manifest with [`release.py`](../../rust/deploy/release/release.py) and the `openssl` of the machine. Only this job has the key, it runs no program that the same run has built, and it can change nothing on GitHub |
+| `signed` | Checks the signature with the public keys: once with `openssl`, and once with the new `auloractl`, as servers will |
+| `publish` | Has the rights to publish, and no key. Checks the signature again, pushes, says where it comes from, publishes |
 
 The job `android` does the same with the APK on two emulators, and `rust-ios.yml` starts the app on an empty simulator.
 **The signed package for iPhones is installed by no workflow**, because that needs a real one.
@@ -87,7 +89,8 @@ repository's variable `AULORA_RELEASE_CALLS` is `true`.
 never been green. **Once it has been, add it** to `WORKFLOWS` in `release.py`.
 
 A dry run signs the desktop apps with a key of its own, unless somebody ticks `signed`.
-It ends before `publish` and keeps `release-files` and `release-images` for 30 days.
+It ends before `sign` and keeps `release-files` and `release-images` for 30 days. That `auloractl` believes what
+`release.py` signs is tried in every dry run, by `try` and with a key of that job.
 
 ## Why nothing goes out by accident
 
@@ -99,16 +102,19 @@ It ends before `publish` and keeps `release-files` and `release-images` for 30 d
    nightly "Rust tests" don't count, nor does a run with only a part of the tests, or one of a pull request. `plan` prints the command for each. Start them all once the tag exists,
 4. the environment `rust-release` **has a reviewer**. GitHub makes a missing environment by itself and lets
    everything pass, so `plan` asks for the reviewer first,
-5. that person **agrees**, after they have seen the files. Only then does a job see the signing key.
+5. that person **agrees**, after they have seen the files. Only then does a job see the signing key, and only after that
+   and a check of the signature does another one get the rights to publish.
 
 What is approved is what goes out. The digests of the images are known before anything is pushed, and
-`publish` compares every file before and after GitHub had it.
+`publish` compares every file with what GitHub gives back, before the draft becomes public. It never uploads to a
+version that is public.
 
 A version such as `2.0.0-rc.1` is a preview. It may lack platforms, and no app finds it by itself. **Every server
 with `AULORA_UPDATE_CHANNEL=beta` is offered it**, also one that took this setting along from 1.x. The first version
 without an ending needs all platforms, because [2.0 goes out for everyone at once](architecture.md).
 
-If `publish` fails halfway, **run that job again** ("Re-run failed jobs"), and approve it again. The release stays a
+If `publish` fails halfway, **run that job again** ("Re-run failed jobs"). It goes on with what was approved and signed, and
+doesn't ask again. The release stays a
 draft until everything is there. If the version is public already and only a feed is missing, the job compares its
 files with the approved ones and goes on with the feeds. It changes nothing in a public version, and it refuses when a
 newer final one is out. A newer preview is no hindrance: `server-beta` then stays with that. Don't start the whole workflow again: that refuses a version that is out. GitHub keeps the approved
@@ -178,13 +184,17 @@ the channels of 1.x, people whose server hasn't moved are locked out. So these a
 
 | Variable | What it is |
 | --- | --- |
-| `AULORA_ANDROID_TRACK` | The track on Google Play that gets 2.x. That of 1.x is `PLAY_TRACK` |
-| `AULORA_ANDROID_PAGE` | Where people join it. It goes onto the page |
-| `AULORA_IOS_GROUP` | The group in TestFlight that gets 2.x |
-| `AULORA_IOS_PAGE` | Its invitation. It goes onto the page |
+| `AULORA_ANDROID_TRACK` | The track on Google Play that gets 2.x |
+| `AULORA_1X_ANDROID_TRACK` | Every track that has a release of 1.x, with commas between them. In the Google Play Console, open Aulora and look at *Production* and at every kind of testing |
+| `AULORA_ANDROID_PAGE` | Where people join that of 2.x. It goes onto the page |
+| `AULORA_IOS_GROUP` | The ID of the group in TestFlight that gets 2.x. In App Store Connect, open Aulora, *TestFlight* and the group: it is the last part of the page's address |
+| `AULORA_1X_IOS_GROUP` | The IDs of all groups that have a build of 1.x, with commas between them. A name isn't enough, and an invitation neither: one group can have several |
+| `AULORA_IOS_PAGE` | The invitation to that of 2.x. It goes onto the page |
 
-A final version needs all four, and the run shows them to whoever approves it. It refuses a channel of 1.x, and nothing
-changes that.
+A final version needs all six, and the run shows them to whoever approves it. **If nobody has said where 1.x is, it refuses,**
+because it can't look that up. Is 1.x in none, write `none`. It refuses a channel of 1.x, also the track in `PLAY_TRACK`,
+to which 1.x is uploaded, and nothing changes that. While 1.x is in any track, it refuses `production` too: Google Play gives
+that to everybody in a test as well.
 
 The upload itself is part of the Android and iOS work: a job after `publish` that reads these variables. **Version
 codes and build numbers have to be above every one that 1.x will still use**, because Google Play gives a phone the highest
@@ -283,7 +293,8 @@ gh variable list
 - [ ] That these five names on ghcr.io and the releases `server-stable`, `server-beta` and `apps-stable` are the right ones.
       1.x has other names on ghcr.io, so its images aren't touched
 - [ ] Channels for 2.x in the stores: a second group in TestFlight with an invitation, a second closed test on
-      Google Play with a group of testers, and [their variables](#the-channels-in-the-stores)
+      Google Play with a group of testers, and [their variables](#the-channels-in-the-stores). Two of those say where 1.x is,
+      and only you can look that up
 - [ ] For people on servers of 1.x: a new 1.x build in TestFlight before the old one is 90 days old. Otherwise their
       app stops on every iPhone. Put the date into your calendar
 - [ ] The Apple, Google and update keys of 1.x for the apps, as [listed there](../release-credentials.md)

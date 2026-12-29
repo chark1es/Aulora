@@ -18,7 +18,18 @@ import release
 from release import Refused
 
 DATE = "2026-12-28T00:00:00Z"
-STORES = {name: f"https://example.com/{name}" for both in release.STORES.values() for name in both}
+STORES = {
+    "AULORA_ANDROID_PAGE": "https://example.com/AULORA_ANDROID_PAGE",
+    "AULORA_ANDROID_TRACK": "2.x",
+    "AULORA_IOS_PAGE": "https://example.com/AULORA_IOS_PAGE",
+    "AULORA_IOS_GROUP": "00000000-0000-4000-8000-000000000002",
+}
+# Where 1.x is.
+OLD = {
+    "PLAY_TRACK": "alpha",
+    "AULORA_1X_ANDROID_TRACK": "alpha, internal",
+    "AULORA_1X_IOS_GROUP": "00000000-0000-4000-8000-000000000001",
+}
 
 
 # Two public keys that nobody has the private halves of.
@@ -36,7 +47,7 @@ def facts(**changes):
     return {
         "version": "2.0.0", "tag": "aulora-2.0.0", "ref": "refs/tags/aulora-2.0.0",
         "confirmed": "aulora-2.0.0", "strays": [], "stores": STORES,
-        "old_track": "alpha",
+        "old_stores": OLD,
         "on_main": True, "published": ["aulora-2.0.0-rc.1"], "notes": True, "offer": True,
         "checks": dict.fromkeys(release.WORKFLOWS, "success"), "reviewers": [1], "keys": KEYS,
         "parts": parts_with(*release.APPS), **changes,
@@ -57,6 +68,7 @@ class Plan(unittest.TestCase):
             ({"published": ["aulora-2.0.0"]}, "nobody may change"),
             ({"stores": {**STORES, "AULORA_ANDROID_TRACK": "alpha"}}, "android would get 2.x"),
             ({"stores": {**STORES, "AULORA_IOS_PAGE": release.OLD_INVITATION + "/"}}, "ios would get"),
+            ({"old_stores": {}}, "AULORA_1X_ANDROID_TRACK is empty, so nobody knows"),
             ({"notes": False}, "release-notes-aulora-2.0.0.md"),
             ({"confirmed": "2.0.0"}, "typed out"),
             ({"strays": ["v2.0.0"]}, "delete it first"),
@@ -85,6 +97,56 @@ class Plan(unittest.TestCase):
             release.decide(facts(stores=stores, stores_serve_2=True))
         workflow = (release.ROOT / ".github/workflows/rust-release.yml").read_text()
         self.assertNotIn("STORES_SERVE_2", workflow + (release.HERE / "release.py").read_text())
+
+    def test_the_channels_of_1x_have_to_be_known_and_others(self):
+        self.assertEqual(release.channels(STORES, OLD), [])
+        group = OLD["AULORA_1X_IOS_GROUP"]
+        for new, old, word in [
+            # Nobody has looked them up. The invitation alone doesn't say which group it is.
+            ({}, {"AULORA_1X_ANDROID_TRACK": ""}, "Google Play Console"),
+            ({}, {"AULORA_1X_IOS_GROUP": " , "}, "App Store Connect"),
+            ({"AULORA_IOS_PAGE": "https://testflight.apple.com/join/another", "AULORA_IOS_GROUP": group}, {},
+             "ios would get 2.x in the channel of 1.x"),
+            # The same ones, written in another way.
+            ({"AULORA_IOS_GROUP": f" {group.upper()} "}, {}, "ios would get"),
+            ({"AULORA_IOS_PAGE": f"{release.OLD_INVITATION}?from=here"}, {}, "ios would get"),
+            ({"AULORA_ANDROID_TRACK": " Internal"}, {}, "android would get"),
+            ({"AULORA_ANDROID_TRACK": "closed  Two"}, {"AULORA_1X_ANDROID_TRACK": "alpha,Closed two"}, "android would get"),
+            # What uploads 1.x says another track than the owner.
+            ({"AULORA_ANDROID_TRACK": "beta"}, {"PLAY_TRACK": "beta"}, "android would get"),
+            ({"AULORA_ANDROID_TRACK": "production"}, {}, "in production"),
+            # A name says nothing.
+            ({"AULORA_IOS_GROUP": "Testers"}, {}, "need the IDs of groups, and not testers"),
+            ({}, {"AULORA_1X_IOS_GROUP": "Friends"}, "need the IDs of groups, and not friends"),
+            ({"AULORA_IOS_GROUP": "none"}, {}, "need the IDs of groups, and not none"),
+        ]:
+            with self.subTest(word=word, new=new, old=old):
+                why = release.channels({**STORES, **new}, {**OLD, **old})
+                self.assertEqual(len(why), 1, why)
+                self.assertIn(word, why[0])
+        # An answer, and not only something left out.
+        nowhere = {"AULORA_1X_ANDROID_TRACK": "none", "AULORA_1X_IOS_GROUP": "none"}
+        self.assertEqual(release.channels({**STORES, "AULORA_ANDROID_TRACK": "production"}, nowhere), [])
+
+    def test_no_release_is_overlooked_behind_the_first_hundred(self):
+        many = [{"tag_name": f"v1.0.{number}", "draft": False} for number in range(250)]
+        many[249]["tag_name"] = "aulora-2.0.1"
+        many[120] = {"tag_name": "aulora-2.0.2", "draft": True}
+        asked = []
+
+        def gh(path, missing=None):
+            asked.append(path)
+            if "/releases/tags/" in path:
+                return {"tag_name": "aulora-2.0.0", "draft": False} if path.endswith("/aulora-2.0.0") else missing
+            page = int(re.search(r"[?&]page=(\d+)", path)[1])
+            return many[(page - 1) * 100:page * 100]
+
+        with mock.patch.object(release, "gh", gh):
+            self.assertEqual(release.published("o/r", "aulora-2.0.0"), ["aulora-2.0.0", "aulora-2.0.1"])
+            self.assertEqual(release.published("o/r", "aulora-2.0.3"), ["aulora-2.0.1"])
+            many = many[:200]
+            self.assertEqual(release.published("o/r", "aulora-2.0.3"), [])
+        self.assertEqual(len(asked), 12)
 
     def test_a_preview_may_lack_parts_and_a_final_version_none(self):
         tag = "aulora-2.0.0-rc.2"
@@ -257,9 +319,27 @@ class Keys(unittest.TestCase):
         # The apps of 1.x trust the same key as those of 2.x.
         for one in [("rust-release-desktop.yml", "signed"), ("rust-release-desktop.yml", "mac-signed"),
                     ("rust-release-android.yml", "sign"), ("rust-release-ios.yml", "sign"),
-                    ("rust-release.yml", "publish"), ("desktop-release.yml", "build"),
+                    ("rust-release.yml", "sign"), ("desktop-release.yml", "build"),
                     ("mobile-release.yml", "android"), ("mobile-release.yml", "ios")]:
             self.assertIn(one, guarded)
+
+    def test_who_has_the_release_key_can_publish_nothing(self):
+        """And who may publish has no key, and runs nothing that was built in the same run."""
+        ours = {name: re.sub("(?m)^ *#.*", "", job) for file, name, job in jobs() if file == "rust-release.yml"}
+        self.assertEqual([name for name in ours if "secrets.AULORA_RELEASE_PRIVATE_KEY" in ours[name]], ["sign"])
+        self.assertEqual([name for name in ours if re.search(r": write\b", ours[name])], ["publish"])
+        for name in ("sign", "signed"):
+            self.assertRegex(ours[name], r"\n    permissions:\n      contents: read\n    \w")
+        for name in ("sign", "publish"):
+            self.assertEqual(list(untrusted(ours[name])), [])
+            # The programs are only files there.
+            self.assertNotRegex(ours[name], r"auloractl|chmod|install -m")
+        for name in ("signed", "publish"):
+            self.assertNotIn("secrets.", ours[name])
+        # The signature is looked at before anybody has a right.
+        self.assertIn("    needs: [plan, sign]\n", ours["signed"])
+        self.assertIn("    needs: [plan, sign, signed]\n", ours["publish"])
+        self.assertIn("needs.signed.result == 'success'", ours["publish"])
 
     def test_a_cache_or_a_moving_action_is_found(self):
         pinned = "a" * 40
@@ -285,6 +365,61 @@ class Keys(unittest.TestCase):
         # Anything fetched later would run with the key.
         script = (release.RUST / "apps/desktop/packaging/signatures.sh").read_text()
         self.assertNotRegex(re.sub("(?m)^ *#.*", "", script), r"\b(bunx|npx|curl)\b")
+
+
+def key_pair(number):
+    """A key that is made up for a test, as `auloractl release new-key` writes it."""
+    seed = bytes([number]) * 32
+    done = subprocess.run([release.OPENSSL, "pkey", "-inform", "DER", "-pubout", "-outform", "DER"],
+                          input=release.PRIVATE_FORM + seed, capture_output=True, check=True)
+    public = done.stdout[-32:]
+    private = bytes.fromhex("3051020101300506032b657004220420") + seed + bytes.fromhex("812100") + public
+    return base64.b64encode(private).decode(), base64.b64encode(public).decode()
+
+
+class Signature(unittest.TestCase):
+    def setUp(self):
+        place = tempfile.TemporaryDirectory()
+        self.addCleanup(place.cleanup)
+        self.file = pathlib.Path(place.name) / "aulora-server.json"
+        self.file.write_text("{}")
+        self.signature = pathlib.Path(f"{self.file}.sig")
+
+    def test_only_the_signed_bytes_and_a_known_key_pass(self):
+        (private, public), (_, spare), (_, other) = (key_pair(number) for number in (3, 4, 5))
+        release.sign(self.file, private)
+        release.verify(self.file, f"{public},{spare}")
+        release.verify(self.file, f"{spare} {public}")
+        with self.assertRaisesRegex(Refused, "isn't signed"):
+            release.verify(self.file, f"{spare},{other}")
+        with self.assertRaisesRegex(Refused, "needs two different keys"):
+            release.verify(self.file, public)
+        good = self.signature.read_text()
+        for bad in ("", "x", good[:-8], base64.b64encode(bytes(64)).decode()):
+            self.signature.write_text(bad)
+            with self.assertRaisesRegex(Refused, "isn't signed"):
+                release.verify(self.file, f"{public},{spare}")
+        self.signature.unlink()
+        with self.assertRaisesRegex(Refused, "isn't signed"):
+            release.verify(self.file, f"{public},{spare}")
+        self.signature.write_text(good)
+        self.file.write_text("{ }")
+        with self.assertRaisesRegex(Refused, "isn't signed"):
+            release.verify(self.file, f"{public},{spare}")
+
+    def test_the_older_form_of_a_key_signs_the_same(self):
+        private, _ = key_pair(3)
+        release.sign(self.file, private)
+        first = self.signature.read_text()
+        release.sign(self.file, base64.b64encode(release.PRIVATE_FORM + bytes([3]) * 32).decode())
+        self.assertEqual(self.signature.read_text(), first)
+
+    def test_something_else_than_a_key_is_never_repeated(self):
+        for wrong in ("", "synthetic", base64.b64encode(b"synthetic" * 9).decode()):
+            with self.assertRaises(Refused) as refused:
+                release.sign(self.file, wrong)
+            self.assertNotIn(wrong or "no key", str(refused.exception))
+            self.assertFalse(self.signature.exists())
 
 
 def blob(content):
@@ -315,7 +450,7 @@ def archive(path, arch):
 TAG = "aulora-2.0.0"
 # Stand-ins for the tools of the job `publish`. Releases are folders in $STORE/releases.
 GH = """#!/usr/bin/env python3
-import json, os, pathlib, shutil, sys
+import hashlib, json, os, pathlib, shutil, sys
 store, args = pathlib.Path(os.environ["STORE"]), sys.argv[1:]
 with open(store / "log", "a") as log:
     print(*args, file=log)
@@ -325,8 +460,15 @@ if args[0] == "api":
     elif "/commits/" in args[1]:
         print(os.environ["GITHUB_SHA"])
     else:
-        print(json.dumps([{"tag_name": one.name, "draft": (store / "drafts" / one.name).exists()}
-                          for one in (store / "releases").iterdir()]))
+        # With HIDDEN nobody finds out that a version is public, except from the release itself.
+        about = [{"tag_name": one.name, "draft": (store / "drafts" / one.name).exists()}
+                 for one in (store / "releases").iterdir() if not os.environ["HIDDEN"]]
+        if "/releases/tags/" in args[1]:
+            about = [one for one in about if one["tag_name"] == args[1].split("/")[-1] and not one["draft"]]
+            if not about:
+                sys.exit("gh: Not Found (HTTP 404)")
+            about = about[0]
+        print(json.dumps(about))
     sys.exit()
 what, tag = args[1:3]
 here, draft = store / "releases" / tag, store / "drafts" / tag
@@ -334,13 +476,24 @@ if what == "create":
     here.mkdir()
     if "--draft" in args:
         draft.touch()
-elif not here.is_dir() or (what == "upload" and tag == os.environ["BROKEN"]):
+elif not here.is_dir():
+    sys.exit("release not found")
+elif what == "upload" and tag == os.environ["BROKEN"]:
     sys.exit(1)
+elif what == "view" and "isDraft" in args:
+    print(json.dumps(draft.exists()))
 elif what == "upload":
     for file in filter(os.path.isfile, args[3:]):
         shutil.copy(file, here)
 elif what == "download":
-    shutil.copytree(here, args[args.index("--dir") + 1])
+    to = pathlib.Path(args[args.index("--dir") + 1])
+    shutil.copytree(here, to)
+    if os.environ["SWAPPED"]:
+        # Another package, and a list of checksums that fits it.
+        (to / "Aulora.deb").write_text("Another package")
+        files = sorted(file for file in to.iterdir() if file.name != "SHA256SUMS")
+        (to / "SHA256SUMS").write_text("".join(
+            f"{hashlib.sha256(file.read_bytes()).hexdigest()}  {file.name}\\n" for file in files))
 elif what == "edit" and "--draft=false" in args:
     draft.unlink()
 """
@@ -357,10 +510,7 @@ if file and out != "/dev/null":
     shutil.copyfile(source, out)
 """
 OPERATOR = """#!/bin/sh
-case $2 in
-  sign) sha256sum < "$3" > "$3.sig" ;;
-  show) echo AULORA_VERSION=2.0.0 ;;
-esac
+if [ "$2" = show ]; then echo AULORA_VERSION=2.0.0; else exit 1; fi
 """
 # Those that the steps have, each with what it means here.
 CONDITIONS = {
@@ -372,10 +522,10 @@ CONDITIONS = {
 }
 
 
-def scripts():
-    """The steps of the job `publish` that run a script: name, condition and script."""
-    text = (release.ROOT / ".github/workflows/rust-release.yml").read_text()
-    job = text.partition("\n  publish:\n")[2].partition("\n    steps:\n")[2]
+def scripts(job="publish"):
+    """The steps of a job of the release that run a script: name, condition and script."""
+    text = next(text for file, name, text in jobs() if (file, name) == ("rust-release.yml", job))
+    job = text.partition("\n    steps:\n")[2]
     for step in re.split(r"^      - ", job, flags=re.M)[1:]:
         run = re.search(r"^        run: \|\n((?:          .*\n|\n)+)", step + "\n", re.M)
         if run:
@@ -384,7 +534,7 @@ def scripts():
 
 
 class Publish(unittest.TestCase):
-    """Runs the scripts of the job `publish` against a GitHub made of folders."""
+    """Runs the scripts of `sign`, `signed` and `publish` against a GitHub made of folders."""
 
     def setUp(self):
         place = tempfile.TemporaryDirectory()
@@ -410,6 +560,8 @@ class Publish(unittest.TestCase):
         }.items():
             (self.approved / name).write_text(text)
         release.sums(self.approved)
+        self.private, public = key_pair(3)
+        self.public = f"{public},{key_pair(4)[1]}"
         digests = json.dumps(dict.fromkeys(release.IMAGES, "sha256:0")).encode()
         with tarfile.open(self.place / "images.tar", "w") as tar:
             entry = tarfile.TarInfo("digests.json")
@@ -423,42 +575,55 @@ class Publish(unittest.TestCase):
         shutil.rmtree(self.store, ignore_errors=True)
         for name in ("releases", "drafts"):
             (self.store / name).mkdir(parents=True)
+        # What the job `sign` hands on. Whoever repeats what failed gets it once more.
+        shutil.rmtree(self.place / "signature", ignore_errors=True)
 
     def files(self, tag):
         folder = self.store / "releases" / tag
         return {path.name: path.read_bytes() for path in folder.iterdir()} if folder.exists() else {}
 
-    def attempt(self, broken=""):
-        """Runs the job once. Uploads to the release `broken` fail."""
+    def attempt(self, broken="", hidden="", swapped=""):
+        """Runs the jobs once, and those that worked not again. Uploads to the release `broken`
+        fail."""
         temp = self.place / "temp"
         shutil.rmtree(temp, ignore_errors=True)
         shutil.copytree(self.approved, temp / "release")
         shutil.copy(self.place / "images.tar", temp)
+        signature = self.place / "signature"
+        if signature.exists():
+            shutil.copytree(signature, temp / "signature")
         (self.store / "log").write_text("")
         output = temp / "output"
         output.touch()
         env = {
             **os.environ, "PATH": f"{self.place / 'tools'}:{os.environ['PATH']}",
             "STORE": str(self.store), "BROKEN": broken, "RUNNER_TEMP": str(temp),
+            "HIDDEN": hidden, "SWAPPED": swapped, "AULORA_RELEASE_KEYS": self.public,
             "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(release.ROOT),
             "GITHUB_REPOSITORY": "owner/Aulora", "GH_REPO": "owner/Aulora",
             "GITHUB_REPOSITORY_OWNER": "owner", "GITHUB_ACTOR": "owner", "GITHUB_SHA": "c" * 40,
-            "GH_TOKEN": "none", "AULORA_RELEASE_PRIVATE_KEY": "none",
+            "GH_TOKEN": "none",
             "VERSION": "2.0.0", "TAG": TAG, "PRERELEASE": "false",
         }
         ran, failed, said = [], False, ""
-        for name, condition, script in scripts():
+        steps = [("publish", *step) for step in scripts()]
+        if not signature.exists():
+            steps = [(job, *step) for job in ("sign", "signed") for step in scripts(job)] + steps
+        for job, name, condition, script in steps:
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             if not CONDITIONS[condition](failed, outputs):
                 continue
             done = subprocess.run(
                 ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
                 cwd=release.ROOT,
-                env={**env, "BEFORE": outputs.get("latest", ""), "BETA": outputs.get("beta", "")},
+                env={**env, "BEFORE": outputs.get("latest", ""), "BETA": outputs.get("beta", ""),
+                     **({"AULORA_RELEASE_PRIVATE_KEY": self.private} if job == "sign" else {})},
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             ran.append(name)
             failed = failed or done.returncode != 0
             said += f"{name}: {done.returncode}\n{done.stdout}"
+            if job == "sign" and not failed:
+                shutil.copytree(temp / "signature", signature)
         return ran, failed, said
 
     def test_a_feed_that_failed_is_finished_by_a_second_attempt(self):
@@ -483,6 +648,7 @@ class Publish(unittest.TestCase):
                 self.assertEqual(self.files(TAG), public)
                 self.assertNotRegex((self.store / "log").read_text(), f"(upload|edit|create) {TAG}")
                 self.assertFalse({"Publish", "Push the images", "Sign what servers look at"} & {*ran})
+                self.assertIn("Check the signature again", ran)
 
     def test_a_newer_preview_stops_no_feed_of_a_final_version(self):
         for broken in ("apps-stable", "server-stable", "server-beta"):
@@ -548,6 +714,43 @@ class Publish(unittest.TestCase):
                 self.assertTrue(failed)
                 self.assertIn(f"isn't what was approved: {name}", said)
                 self.assertEqual((self.files("apps-stable"), self.files("server-stable")), ({}, {}))
+
+    def test_a_draft_that_changed_with_its_checksums_stays_a_draft(self):
+        ran, failed, said = self.attempt(swapped="yes")
+        self.assertTrue(failed)
+        self.assertIn("GitHub gives back something else than was approved: Aulora.deb, SHA256SUMS", said)
+        self.assertTrue((self.store / "drafts" / TAG).exists())
+        self.assertEqual((self.files("apps-stable"), self.files("server-stable")), ({}, {}))
+        ran, failed, said = self.attempt()
+        self.assertFalse(failed, said)
+
+    def test_nothing_is_uploaded_over_a_public_version(self):
+        there = self.store / "releases" / TAG
+        there.mkdir()
+        (there / "Aulora.deb").write_text("What people have")
+        # Whatever the list of releases said.
+        ran, failed, said = self.attempt(hidden="yes")
+        self.assertTrue(failed)
+        self.assertIn(f"{TAG} is public already", said)
+        self.assertEqual(self.files(TAG), {"Aulora.deb": b"What people have"})
+        self.assertNotRegex((self.store / "log").read_text(), f"(upload|edit|create) {TAG}")
+        self.assertEqual((self.files("apps-stable"), self.files("server-stable")), ({}, {}))
+
+    def test_a_signature_of_another_key_or_manifest_stops_it(self):
+        for change in ("key", "manifest"):
+            with self.subTest(change):
+                self.fresh()
+                folder = self.place / "signature"
+                folder.mkdir()
+                file = folder / "aulora-server.json"
+                file.write_text("{}" if change == "key" else "{ }")
+                release.sign(file, key_pair(9)[0] if change == "key" else self.private)
+                file.unlink()
+                ran, failed, said = self.attempt()
+                self.assertTrue(failed)
+                self.assertIn("isn't signed with one of the keys", said)
+                self.assertNotIn("Publish", ran)
+                self.assertEqual(self.files(TAG), {})
 
     def test_the_feeds_never_go_back(self):
         self.attempt("server-stable")
