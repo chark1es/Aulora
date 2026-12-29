@@ -81,7 +81,7 @@ fn kind(format: Option<&str>) -> Kind {
 
 /// What a format writes around the digits, with everything else that isn't a condition or a
 /// colour. `[$€-407]` is a sign with a language, and `[$-407]` only a language.
-fn said(format: &str) -> String {
+fn beside(format: &str) -> String {
     let mut said = String::new();
     let mut rest = format;
     while let Some((front, behind)) = rest.split_once('[') {
@@ -102,7 +102,7 @@ fn said(format: &str) -> String {
 
 /// Whether a format shows an amount in the money that somebody has typed.
 fn is_in(format: &str, money: &str) -> bool {
-    let said = said(format);
+    let said = beside(format);
     let has = |signs: &[&str]| signs.iter().any(|sign| said.contains(sign));
     match money {
         "€" | "EUR" => has(&["€", "EUR"]),
