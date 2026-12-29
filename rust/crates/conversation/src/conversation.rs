@@ -12,6 +12,7 @@ use aulora_api::{
 use aulora_api_client::{Link, News};
 use aulora_client_chat::{
     Announcer, Names, Typists, Unsent,
+    mentions::READERS_STAY,
     text::{Unsendable, check},
 };
 use serde::de::DeserializeOwned;
@@ -119,6 +120,8 @@ pub struct Conversation {
     unsent: Vec<Unsent>,
     /// Who can read this, for the names to choose from.
     readers: Option<Vec<Id>>,
+    /// When that was asked for last, in ticks. Nothing after a failure or a break.
+    readers_at: Option<u64>,
 }
 
 fn parse<Q: Query>(answer: &str) -> Option<Q::Output> {
@@ -186,6 +189,7 @@ impl Conversation {
             saving: BTreeMap::new(),
             unsent: vec![],
             readers: None,
+            readers_at: None,
         };
         let out = Out {
             wants: vec![Want::Draft(Slot::Channel), Want::Open, Want::Unfinished],
@@ -228,7 +232,14 @@ impl Conversation {
         &self.pinned
     }
 
-    /// Everyone who can read this, once [`Conversation::ask_readers`] has the answer.
+    /// Whether an answer to [`Conversation::ask_readers`] is on its way.
+    pub fn awaits_readers(&self) -> bool {
+        let mut asks = self.asks.values();
+        asks.any(|purpose| matches!(purpose, Purpose::Readers))
+    }
+
+    /// Everyone who can read this, once [`Conversation::ask_readers`] has the answer. The last
+    /// one stays while another is on its way.
     pub fn readers(&self) -> Option<&[Id]> {
         self.readers.as_deref()
     }
@@ -462,7 +473,10 @@ impl Conversation {
         let own = self.stream();
         match news {
             // What comes after a break was missed.
-            News::Link(link) if *link != Link::Online => self.caught_up = false,
+            News::Link(link) if *link != Link::Online => {
+                self.caught_up = false;
+                self.readers_at = None;
+            }
             News::Snapshot { stream, head, data } if *stream == own => {
                 if let Some(found) = take::<ChannelSnapshot>(data) {
                     self.snapshot(*head, found, &mut out);
@@ -781,7 +795,11 @@ impl Conversation {
                     self.rows(&Place::Channel, changes, out);
                 }
             }
-            Purpose::Readers => self.readers = read::<Readers>(answer).ok(),
+            Purpose::Readers => match read::<Readers>(answer) {
+                Ok(found) => self.readers = Some(found),
+                // What is known stays.
+                Err(_) => self.readers_at = None,
+            },
             Purpose::Pins(anew) => match read::<Pins>(answer) {
                 Ok(page) => {
                     if anew {
@@ -1199,12 +1217,14 @@ impl Conversation {
         }
     }
 
-    /// Asks who can read this, once, for the names to choose from while someone writes.
+    /// Asks who can read this, for the names to choose from while someone writes. Call it whenever
+    /// they write one: it only asks if the last answer is older than [`READERS_STAY`].
     pub fn ask_readers(&mut self, now: Now) -> Out {
         let mut out = Out::default();
-        let mut asks = self.asks.values();
-        let asked = asks.any(|purpose| matches!(purpose, Purpose::Readers));
-        if !self.closed && self.readers.is_none() && !asked {
+        let at = self.readers_at;
+        let is_new = at.is_some_and(|at| now.ticks.saturating_sub(at) < READERS_STAY);
+        if !self.closed && !is_new && !self.awaits_readers() {
+            self.readers_at = Some(now.ticks);
             let channel = self.channel.clone();
             let question = Question::Readers(Readers { channel });
             self.ask(Purpose::Readers, question, &mut out);

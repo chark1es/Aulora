@@ -21,6 +21,8 @@ pub struct Open {
     live: RwSignal<Option<Live>>,
     /// Deleted, or not for this person any more.
     pub gone: RwSignal<bool>,
+    /// The card that the focus goes to. Its column is drawn as far as there.
+    pub near: RwSignal<Option<Id>>,
     /// The server can't serve it now, so it may be out of date.
     pub behind: RwSignal<bool>,
     subscription: StoredValue<Option<Subscription>, LocalStorage>,
@@ -33,6 +35,7 @@ impl Open {
             tools,
             live: RwSignal::new(None),
             gone: RwSignal::new(false),
+            near: RwSignal::new(None),
             behind: RwSignal::new(false),
             subscription: StoredValue::new_local(None),
         };

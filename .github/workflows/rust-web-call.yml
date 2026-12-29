@@ -165,8 +165,18 @@ jobs:
     needs: build
     strategy:
       fail-fast: false
+      # Firefox alone is the slowest, so two jobs share its scenarios. Each is still done as
+      # often as everywhere else.
       matrix:
-        browsers: [chromium, firefox, chromium+firefox, chromium-picker, firefox-silent, firefox-share, chromium-share]
+        include:
+          - { browsers: chromium }
+          - { browsers: firefox, half: 1 }
+          - { browsers: firefox, half: 2 }
+          - { browsers: chromium+firefox }
+          - { browsers: chromium-picker }
+          - { browsers: firefox-silent }
+          - { browsers: firefox-share }
+          - { browsers: chromium-share }
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     # These only measure, and the report names what is missing.
@@ -220,11 +230,12 @@ jobs:
         working-directory: rust/web
         env:
           BROWSERS: ${{ matrix.browsers }}
+          HALF: ${{ matrix.half }}
         run: xvfb-run -a node tests/call/trial.mjs dist/call "$RUNNER_TEMP/livekit-server" results/call "$BROWSERS"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: call-${{ matrix.browsers }}
+          name: call-${{ matrix.browsers }}${{ matrix.half }}
           path: rust/web/results/call/
           retention-days: 7
 

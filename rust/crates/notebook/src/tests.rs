@@ -305,6 +305,112 @@ fn typing_is_saved_after_a_pause_and_one_at_a_time() {
 }
 
 #[test]
+fn whoever_undoes_a_change_during_its_save_has_the_old_text_in_the_end() {
+    let mut hand = Hand::new(library(vec![summary("a", 1)]));
+    hand.open(&note("a", 1, "one"));
+    hand.write("a", "one two");
+    hand.pass(1500);
+    let (act, update) = hand.update();
+    assert_eq!(update.body.as_deref(), Some("one two"));
+    hand.write("a", "one");
+    hand.call(|book, now| book.end_writing(&id("a"), now));
+    // The server hasn't said anything, so nobody may take it for saved.
+    assert!(hand.page("a").is_unsaved() && hand.book.unsaved_mark().is_some());
+    assert_eq!(hand.saving("a"), Saving::Sending);
+    hand.pass(1000);
+    assert!(hand.change().is_none());
+    hand.done(act, Ok(json!(2)));
+    let (act, update) = hand.update();
+    assert_eq!((update.revision, update.body.as_deref()), (2, Some("one")));
+    hand.done(act, Ok(json!(3)));
+    assert!(!hand.page("a").is_unsaved() && !hand.page("a").is_writing());
+    assert_eq!(hand.page("a").body(), "one");
+}
+
+/// The server broke off, and nobody knows whether it has the change.
+#[test]
+fn an_undone_change_that_got_there_all_the_same_is_taken_back() {
+    for got_there in [true, false] {
+        let mut hand = Hand::new(library(vec![summary("a", 1)]));
+        hand.open(&note("a", 1, "one"));
+        hand.write("a", "one two");
+        hand.pass(1500);
+        let (act, _) = hand.update();
+        hand.write("a", "one");
+        hand.call(|book, now| book.end_writing(&id("a"), now));
+        hand.done(act, Err(failure(Code::Unavailable, "Not now.")));
+        let now = if got_there {
+            note("a", 2, "one two")
+        } else {
+            note("a", 1, "one")
+        };
+        hand.answer(&now);
+        hand.pass(60_000);
+        if got_there {
+            let (act, update) = hand.update();
+            assert_eq!((update.revision, update.body.as_deref()), (2, Some("one")));
+            hand.done(act, Ok(json!(3)));
+        } else {
+            assert!(hand.change().is_none());
+        }
+        assert!(!hand.page("a").is_unsaved());
+        assert_eq!(hand.page("a").body(), "one");
+    }
+}
+
+/// Someone writes Japanese, and thinks about which signs to choose.
+#[test]
+fn half_a_word_stays_on_the_device() {
+    let composing = |hand: &mut Hand, is: bool| {
+        hand.call(|book, now| book.composes(&id("a"), is, now));
+    };
+    let mut hand = Hand::new(library(vec![summary("a", 1)]));
+    hand.open(&note("a", 1, "one"));
+    composing(&mut hand, true);
+    hand.write("a", "one か");
+    hand.pass(20_000);
+    assert!(hand.change().is_none() && hand.page("a").is_unsaved());
+    let kept = |want: &Want| matches!(want, Want::Keep(Job(Work::Draft { .. })));
+    assert!(hand.wants.iter().any(kept));
+    // It ends as it was.
+    composing(&mut hand, false);
+    hand.pass(1499);
+    assert!(hand.change().is_none());
+    hand.pass(1);
+    let (act, update) = hand.update();
+    assert_eq!(update.body.as_deref(), Some("one か"));
+    // The next word begins during that save.
+    composing(&mut hand, true);
+    hand.write("a", "one か k");
+    hand.done(act, Ok(json!(2)));
+    hand.pass(20_000);
+    assert!(hand.change().is_none());
+    // Whoever leaves is done with it.
+    hand.call(|book, now| book.end_writing(&id("a"), now));
+    let (act, update) = hand.update();
+    assert_eq!(update.body.as_deref(), Some("one か k"));
+    hand.done(act, Ok(json!(3)));
+
+    // So is whoever closes the app.
+    hand.call(|book, now| book.begin_writing(&id("a"), now));
+    composing(&mut hand, true);
+    hand.write("a", "one か ka");
+    hand.call(Notebook::pause);
+    let (act, update) = hand.update();
+    assert_eq!(update.body.as_deref(), Some("one か ka"));
+    hand.done(act, Ok(json!(4)));
+
+    // A keyboard that never ends a word doesn't keep it from the others for good.
+    hand.call(|book, now| book.begin_writing(&id("a"), now));
+    composing(&mut hand, true);
+    hand.write("a", "rope");
+    hand.pass(29_999);
+    assert!(hand.change().is_none());
+    hand.pass(1);
+    assert!(hand.change().is_some());
+}
+
+#[test]
 fn a_change_goes_on_over_a_faster_one() {
     let mut hand = Hand::new(library(vec![summary("a", 1)]));
     hand.open(&note("a", 1, "one\ntwo"));

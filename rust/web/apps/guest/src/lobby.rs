@@ -1,6 +1,6 @@
 //! Asking to be let in, and waiting for it.
 use crate::{
-    choices::Choices,
+    choices::{self, Choices},
     dom::{self, Bell, Screen, attribute, button, moment, node, pause, put, say, text},
     part::{self, Entry, Running},
     store,
@@ -28,6 +28,11 @@ const RETRY: i32 = 3_000;
 thread_local! {
     /// They hold for the call too, and for another try.
     static CHOICES: Rc<Choices> = Rc::default();
+}
+
+/// For a visit that goes on after the page was loaded again.
+pub fn come_back() {
+    CHOICES.with(|choices| choices.come_back(store::background()));
 }
 
 fn is_gone(failure: &Failure) -> bool {
@@ -233,6 +238,7 @@ pub async fn ask(http: Http, code: &str) -> Result<String, End> {
                     decodes: aulora_web_call::decodes(),
                 };
                 store::keep_token(&secret);
+                CHOICES.with(|all| store::keep_background(choices::id(&all.background.borrow())));
                 let answer = http.call_as::<()>(&secret, path::KNOCK, &knock).await;
                 match answer {
                     Ok(()) => {

@@ -149,6 +149,40 @@ test("many pages one after the other leave nothing behind", async ({ owner, newC
   await owner.run("board.delete", { board });
 });
 
+test("something that isn't sent keeps only its own page", async ({ owner, newChannel }) => {
+  const channels = [];
+  for (let n = 0; n < 12; n++) channels.push(await newChannel("passing"));
+  const page = await owner.open(`/chat/${channels[0]}`);
+  await expect(composer(page)).toBeVisible();
+  const file = { name: "map.txt", mimeType: "text/plain", buffer: Buffer.from("Up") };
+  await view(page).getByLabel("Attach files").setInputFiles([file]);
+  await expect(view(page).getByText("Ready")).toBeVisible();
+  const go = async (path) => {
+    // Without loading the page again.
+    await view(page).evaluate((shown, path) => {
+      const link = Object.assign(document.createElement("a"), { href: path });
+      shown.append(link);
+      link.click();
+      link.remove();
+    }, path);
+    await expect(page).toHaveURL(new RegExp(`${path}$`));
+    await expect(composer(page)).toBeVisible();
+  };
+  const kept = page.locator("[data-view]");
+  for (const id of channels.slice(1)) await go(`/chat/${id}`);
+  await expect(kept).toHaveCount(5);
+  // The file is still there.
+  await go(`/chat/${channels[0]}`);
+  await expect(view(page).getByText("Ready")).toBeVisible();
+  // Once it is sent, its page goes like any other.
+  await write(page, "The map");
+  await expect(view(page).getByText("Ready")).toHaveCount(0);
+  await view(page).evaluate((shown) => (shown.dataset.first = "yes"));
+  for (const id of channels.slice(1, 8)) await go(`/chat/${id}`);
+  await expect(kept).toHaveCount(5);
+  await expect(page.locator("[data-first]")).toHaveCount(0);
+});
+
 test("a workspace with 300 channels opens, and one of them is found", async ({ owner }) => {
   test.setTimeout(180_000);
   const COUNT = 300;

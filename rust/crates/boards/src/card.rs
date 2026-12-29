@@ -212,12 +212,13 @@ impl Sheet {
 
     /// What was written over something that has another text now, or that is gone.
     pub(crate) fn meet(&mut self, now: u64) {
+        let is_fresh = self.fresh == Fresh::Now;
         let spots: Vec<Spot> = self.forms.iter().map(|(spot, _)| spot.clone()).collect();
         for spot in spots {
             let Some(theirs) = self.saved(&spot).map(str::to_owned) else {
                 continue;
             };
-            self.forms.meet(&spot, &theirs, now);
+            self.forms.meet(&spot, &theirs, is_fresh, now);
         }
     }
 

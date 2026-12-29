@@ -25,22 +25,49 @@ pub fn LineForm(
     let text = RwSignal::new(begun);
     let problem = RwSignal::new(None::<String>);
     let base = move || writing.with_value(|writing| writing.base.clone());
+    let saving = RwSignal::new(false);
+    // Something was written after what was saved last.
+    let left = RwSignal::new(false);
+    let said = move || {
+        if saving.get() {
+            "Saving…"
+        } else if left.get() {
+            "That is saved. What you wrote since then isn't."
+        } else {
+            ""
+        }
+    };
     whole
         .open
         .shell
         .protect(Signal::derive(move || text.with(|text| *text != base())));
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
+        // One after the other. What is typed meanwhile stays in the field.
+        if saving.get_untracked() {
+            return;
+        }
         writing.update_value(|writing| writing.text = text.get_untracked());
         problem.set(None);
-        let change = change.run(writing.get_value());
+        left.set(false);
+        saving.set(true);
+        let mine = writing.get_value();
+        let change = change.run(mine.clone());
         spawn_local(async move {
             let done = whole.change(change).await;
             if text.is_disposed() {
                 return;
             }
+            saving.set(false);
             match done {
-                Ok(()) => close.run(()),
+                Ok(()) if text.with_untracked(|text| *text == mine.text) => close.run(()),
+                Ok(()) => {
+                    // The server takes blanks around it away.
+                    let now = now.get_untracked();
+                    let now = now.filter(|now| now.trim() == mine.text.trim());
+                    writing.update_value(|writing| writing.accept(&now.unwrap_or(mine.text)));
+                    left.set(true);
+                }
                 Err(Unsaved::Refused(why)) => problem.set(Some(why)),
                 Err(Unsaved::Contested) => problem.set(Some(match now.get_untracked() {
                     Some(theirs) => {
@@ -59,6 +86,9 @@ pub fn LineForm(
             <TextField label value=text />
             <p class="problem" role="alert">
                 {move || problem.get()}
+            </p>
+            <p class="hint" role="status">
+                {said}
             </p>
             <div class="actions">
                 <button class="button primary" type="submit">
@@ -79,8 +109,12 @@ pub fn Description(whole: Whole) -> impl IntoView {
     // The words in a stored `Writing`.
     let draft = whole.draft("notes", "Description of", Some("text"));
     let writing = RwSignal::new(Writing::restored(&draft.text.get_untracked()));
+    let sent = RwSignal::new(None::<String>);
     Effect::new(move |_| {
-        let kept = writing.with(|w| w.as_ref().map(Writing::stored).unwrap_or_default());
+        let kept = sent.with(|sent| {
+            let stored = |own: &Writing| own.stored_over(sent.as_deref());
+            writing.with(|own| own.as_ref().map(stored).unwrap_or_default())
+        });
         if draft.text.with_untracked(|text| *text != kept) {
             draft.text.set(kept);
         }
@@ -132,6 +166,7 @@ pub fn Description(whole: Whole) -> impl IntoView {
                     Tool::Notes {
                         whole,
                         writing,
+                        sent,
                         notes,
                         may,
                         node,
@@ -147,6 +182,8 @@ pub fn Description(whole: Whole) -> impl IntoView {
 pub fn NotesForm(
     whole: Whole,
     writing: RwSignal<Option<Writing>>,
+    /// What is on its way. It is shown as the card's already, and isn't theirs.
+    sent: RwSignal<Option<String>>,
     notes: Memo<String>,
     may: Memo<bool>,
     node: NodeRef<Textarea>,
@@ -154,8 +191,6 @@ pub fn NotesForm(
     let problem = RwSignal::new(None::<String>);
     let id = aulora_web_ui::fresh_id("notes");
     let text = move || writing.with(|w| w.as_ref().map(|w| w.text.clone()).unwrap_or_default());
-    // What is on its way is shown as the card's already, and isn't theirs.
-    let sent = RwSignal::new(None::<String>);
     // Shown as soon as the other one has saved, and not only after a refusal.
     let contested = Memo::new(move |_| {
         writing.with(|w| {
@@ -165,6 +200,10 @@ pub fn NotesForm(
         })
     });
     let save = move || {
+        // One after the other. What is typed meanwhile stays in the field.
+        if sent.with_untracked(Option::is_some) {
+            return;
+        }
         let Some(mine) = writing.get_untracked() else {
             return;
         };
@@ -172,10 +211,10 @@ pub fn NotesForm(
         sent.set(Some(mine.text.clone()));
         spawn_local(async move {
             let done = whole.change(Change::Notes(mine.clone())).await;
+            sent.try_set(None);
             if problem.is_disposed() {
                 return;
             }
-            sent.set(None);
             match done {
                 // Someone can have written on meanwhile.
                 Ok(()) => writing.update(|writing| {

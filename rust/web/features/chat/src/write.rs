@@ -14,6 +14,7 @@ use aulora_api::{
 };
 use aulora_client_chat::{
     Announcer, Names, Refusal, Unsent,
+    mentions::READERS_STAY,
     text::{Unsendable, check, trimmed},
     typing::line,
 };
@@ -114,19 +115,25 @@ pub fn Writer(
 
     // Names.
     let readers = RwSignal::new(None::<Vec<Id>>);
-    let asked = StoredValue::new(false);
+    let asking = StoredValue::new(false);
+    // When the question was asked whose answer is here.
+    let asked = StoredValue::new(None::<i64>);
     let ask_readers = move || {
-        if asked.get_value() {
+        let now = when::now();
+        let is_new = |at: i64| now.abs_diff(at) < READERS_STAY;
+        if asking.get_value() || asked.get_value().is_some_and(is_new) {
             return;
         }
-        asked.set_value(true);
+        asking.set_value(true);
         let channel = room.id();
         spawn_local(async move {
-            let found = shell.http().ask(&Readers { channel }).await.ok();
-            if found.is_none() {
-                asked.try_set_value(false);
+            let found = shell.http().ask(&Readers { channel }).await;
+            asking.try_set_value(false);
+            // Without an answer, the last one stays.
+            if let Ok(found) = found {
+                asked.try_set_value(Some(now));
+                readers.try_set(Some(found));
             }
-            readers.try_set(found);
         });
     };
     let known = Memo::new(move |_| {

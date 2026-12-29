@@ -164,8 +164,9 @@ pub(crate) fn badge(count: u32) {
 pub(crate) fn begin(shell: Shell, user: Option<Id>) {
     let own = here();
     if user.is_none() && own.user.with_value(Option::is_some) {
-        // The server's entry goes with the session. Whoever comes back wants it again, and that
-        // isn't the same as if someone had taken this device off the list.
+        // The server's entry goes with the session. Whoever comes back after it ended wants it
+        // again, and that isn't the same as if someone had taken this device off the list.
+        // Whoever signed out has nothing here any more.
         let saved = read(DEVICE).unwrap_or_default();
         if let Some((who, _)) = saved.split_once(' ') {
             write(DEVICE, Some(&format!("{who} ")));

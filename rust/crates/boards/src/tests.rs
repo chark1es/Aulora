@@ -947,6 +947,42 @@ fn what_someone_wrote_is_there_after_a_restart() {
     assert_eq!(rig.state(&Spot::Notes), Some(&FormState::Contested));
 }
 
+/// The app ends before the answer to a save, and what was typed since is the text from before.
+#[test]
+fn a_change_undone_during_its_save_survives_the_end_of_the_app() {
+    for got_there in [true, false] {
+        let mut rig = Rig::ready();
+        rig.open_card();
+        rig.write(Spot::Notes, "Bring tar");
+        rig.save(Spot::Notes);
+        let (_, act) = rig.sent();
+        assert!(matches!(act, Act::UpdateCard(_)));
+        rig.write(Spot::Notes, "Bring nails");
+        assert_eq!(rig.boards.has_unsaved(), Some(true));
+        rig.waits(500);
+        rig.restart();
+        rig.open();
+        rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+        // This device has the card from before the save, which decides nothing.
+        rig.save(Spot::Notes);
+        assert_eq!(rig.sheet().text(&Spot::Notes), "Bring nails");
+        assert_eq!(rig.boards.has_unsaved(), Some(true));
+
+        let mut now = card();
+        if got_there {
+            now.notes = "Bring tar".into();
+            now.summary.revision = 2;
+        }
+        rig.arrives("card:c1", 9, whole(now));
+        assert_eq!(rig.sheet().text(&Spot::Notes), "Bring nails");
+        // What the store still has from before counts too, until it is written down anew.
+        rig.waits(500);
+        assert_eq!(rig.boards.has_unsaved(), Some(got_there));
+        let state = got_there.then_some(&FormState::Writing);
+        assert_eq!(rig.state(&Spot::Notes), state);
+    }
+}
+
 #[test]
 fn whoever_signs_out_loses_what_the_server_lacks() {
     let (boards, _) = Boards::new();

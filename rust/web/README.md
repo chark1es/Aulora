@@ -417,7 +417,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: lists of files | 30 kB (now 27 kB) |
 | Later: the pages of a PDF | 26 kB (now 24 kB) |
 | Later: documents and slides | 22 kB (now 20 kB) |
-| Later: tables | 31 kB (now 30.6 kB, and 27 kB before it wrote numbers as their format says) |
+| Later: tables | 31.9 kB (now 31.3 kB, and 27 kB before it wrote numbers as their format says) |
 | Later: the versions of a file | 15.5 kB (now 13.5 kB) |
 | Later: name, place and people of a file | 22.5 kB (now 21 kB) |
 | Later: what a search for files finds | 9 kB (now 8 kB) |
@@ -435,11 +435,17 @@ what someone waits for who opens a page first: the first screen, its part, and w
 So a single call can cost much more than itself: a button on a card only asked whether an account is connected, and
 the card then loaded a shared file of 14 kB for it. Leave such things to the part that opens later. A type that only
 bigger parts use costs as much: a signal of `Option<&'static str>` brought 16 kB, and a `NodeRef` for a heading 6 kB.
+A map with a new kind of value brings its own copy of the code for maps: one from numbers to routes was 4.5 kB of the
+first screen. For a few entries, take a list.
+
+One card is the largest of them, because it opens beside its board. It grew by 17 kB when boards began to draw in
+steps and `--request-cost` went from 4 to 2 kB: the first screen stays small that way, and a card loads 29 files
+instead of 20. Its limit is 0.5 % above what is expected.
 
 | Opened first | Limit, Brotli |
 | --- | --- |
 | Signing in | 661.5 kB (now 652 kB) |
-| One card, by its link, with its board | 750 kB (now 743 kB) |
+| One card, by its link, with its board | 768.7 kB (now 765 kB) |
 | A call, by its link, with its stage and engine | 797.2 kB (now 785 kB) |
 | Something over the page of meetings, with that page | 750 kB (now at most 710 kB) |
 | Connected accounts, a group on the page of the settings | 763.9 kB (now 753 kB) |

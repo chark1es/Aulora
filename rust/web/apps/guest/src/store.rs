@@ -1,11 +1,18 @@
 //! What this tab keeps, and only until it is closed: a computer that others use too
 //! must not remember a guest. Without storage, a reload asks to join again.
 use crate::dom::window;
-use aulora_api::{Id, guests::TOKEN_PREFIX, guests::well_formed};
+use aulora_api::{
+    Id,
+    guests::{LINK_PREFIX, TOKEN_PREFIX, well_formed},
+};
 use aulora_web_client::new_id;
 use web_sys::Storage;
 
 const TOKEN: &str = "aulora.guest";
+/// Only until somebody has asked to be let in with it.
+const CODE: &str = "aulora.guest.code";
+/// What is behind them, or a reload would show their room.
+const BACKGROUND: &str = "aulora.guest.background";
 const BROWSER: &str = "aulora.guest.browser";
 
 fn storage() -> Option<Storage> {
@@ -22,6 +29,25 @@ fn set(key: &str, value: &str) {
     }
 }
 
+fn forget(key: &str) {
+    if let Some(storage) = storage() {
+        let _ = storage.remove_item(key);
+    }
+}
+
+/// The code of a link that was opened here and not used yet. The address has lost it by then.
+pub fn code() -> Option<String> {
+    get(CODE).filter(|code| well_formed(code, LINK_PREFIX))
+}
+
+pub fn keep_code(code: &str) {
+    set(CODE, code);
+}
+
+pub fn forget_code() {
+    forget(CODE);
+}
+
 /// The secret of a visit that goes on.
 pub fn token() -> Option<String> {
     get(TOKEN).filter(|token| well_formed(token, TOKEN_PREFIX))
@@ -31,10 +57,18 @@ pub fn keep_token(token: &str) {
     set(TOKEN, token);
 }
 
+pub fn background() -> Option<String> {
+    get(BACKGROUND)
+}
+
+pub fn keep_background(background: &str) {
+    set(BACKGROUND, background);
+}
+
+/// With everything that was only for this visit.
 pub fn forget_token() {
-    if let Some(storage) = storage() {
-        let _ = storage.remove_item(TOKEN);
-    }
+    forget(TOKEN);
+    forget(BACKGROUND);
 }
 
 /// A random name for this browser, which says nothing about anybody.

@@ -33,8 +33,10 @@ pub fn date(at: i64) -> String {
     String::from(date.to_locale_date_string("default", &options))
 }
 
-fn focus(id: &Id, part: &'static str) {
+fn focus(open: Open, id: &Id, part: &'static str) {
     let id = id.clone();
+    // It can be further down than its column is drawn.
+    open.near.set(Some(id.clone()));
     once_drawn(move || {
         // An ID has only letters, digits, dashes and underscores.
         let place = format!("[data-view]:not([inert]) [data-card=\"{id}\"] {part}");
@@ -46,17 +48,26 @@ fn focus(id: &Id, part: &'static str) {
 }
 
 /// Puts the focus on the card's button for moving, wherever it is now.
-pub fn focus_move(id: &Id) {
-    focus(id, ".move");
+pub fn focus_move(open: Open, id: &Id) {
+    focus(open, id, ".move");
 }
 
 /// The same for the card's title, which opens it.
-pub fn focus_card(id: &Id) {
-    focus(id, "a");
+pub fn focus_card(open: Open, id: &Id) {
+    focus(open, id, "a");
 }
 
 #[component]
-pub fn Tile(open: Open, board: Id, card: Id, drag: Drag, moving: RwSignal<Option<Id>>) -> AnyView {
+pub fn Tile(
+    open: Open,
+    board: Id,
+    card: Id,
+    /// How many there are in its list, if they aren't all drawn. A screen reader says it.
+    all: Memo<Option<usize>>,
+    may_move: Memo<bool>,
+    drag: Drag,
+    moving: RwSignal<Option<Id>>,
+) -> AnyView {
     let id = StoredValue::new(card.clone());
     let summary = Memo::new(move |_| id.with_value(|id| open.card(id)));
     let part = move |read: fn(&CardSummary) -> String| {
@@ -112,7 +123,6 @@ pub fn Tile(open: Open, board: Id, card: Id, drag: Drag, moving: RwSignal<Option
             })
             .collect_view()
     };
-    let may_move = Memo::new(move |_| open.may(|rights| rights.arrange().is_ok()));
     let keys = move |event: KeyboardEvent| {
         let step = match event.key().as_str() {
             "ArrowUp" => Step::Up,
@@ -127,7 +137,7 @@ pub fn Tile(open: Open, board: Id, card: Id, drag: Drag, moving: RwSignal<Option
         event.prevent_default();
         id.with_value(|id| {
             open.step(id, step);
-            focus_move(id);
+            focus_move(open, id);
         });
     };
     let mark = move |text: Memo<String>| {
@@ -145,6 +155,7 @@ pub fn Tile(open: Open, board: Id, card: Id, drag: Drag, moving: RwSignal<Option
         <li
             class="tile"
             data-card=card.to_string()
+            aria-setsize=move || all.get().map(|all| all.to_string())
             class:dragged=move || id.with_value(|id| drag.holds(id))
             class:drop-before=move || id.with_value(|id| drag.is_before(id))
             style=("left", move || id.with_value(|id| drag.left(id)))

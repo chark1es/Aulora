@@ -113,6 +113,61 @@ pub fn changes<'a>(runs: Option<&'a Source>, next: &'a Source) -> Vec<FileChange
     all.filter(|one| one.before != one.after).collect()
 }
 
+/// Letters that nobody sees, or that change the order in which others are read. Code can do
+/// something else with them than it seems to.
+fn hides(letter: char, before: Option<char>) -> bool {
+    match letter {
+        '\t' | '\n' => false,
+        // It only gives a sign its colors. Anywhere else it can carry something.
+        '\u{fe0f}' => !before.is_some_and(|sign| sign >= '\u{2000}' && !hides(sign, None)),
+        '\u{ad}'
+        | '\u{34f}'
+        | '\u{61c}'
+        | '\u{115f}'
+        | '\u{1160}'
+        | '\u{17b4}'
+        | '\u{17b5}'
+        | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}'
+        | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}'
+        | '\u{2800}'
+        | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0e}'
+        | '\u{feff}'
+        | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}'
+        | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0000}'..='\u{e0fff}' => true,
+        other => other.is_control(),
+    }
+}
+
+/// Text of a bot as somebody has to read it who lets it run: each letter that hides something
+/// stands there as a mark, such as `[U+202E]`. Also says whether there was one. Lines that end
+/// as those of Windows do are no surprise.
+#[must_use]
+pub fn plain(text: &str) -> (String, bool) {
+    let mut out = String::with_capacity(text.len());
+    let (mut found, mut before) = (false, None);
+    let mut letters = text.chars().peekable();
+    while let Some(letter) = letters.next() {
+        let ends = letter == '\r' && matches!(letters.peek(), None | Some('\n'));
+        if ends {
+            continue;
+        }
+        if hides(letter, before) {
+            found = true;
+            out.push_str(&format!("[U+{:04X}]", u32::from(letter)));
+        } else {
+            out.push(letter);
+        }
+        before = Some(letter);
+    }
+    (out, found)
+}
+
 /// What is different about the variables, in words. Nobody can read their values.
 pub fn variables(runs: Option<&Source>, next: &Source) -> Vec<String> {
     let changed = next.env.iter().filter(|one| one.changed);
@@ -129,6 +184,29 @@ pub fn variables(runs: Option<&Source>, next: &Source) -> Vec<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn letters_that_hide_something_are_marked() {
+        let marked = |text: &str| plain(text).0;
+        assert_eq!(
+            marked("a \u{202e}} \u{2066}if (is) \u{2069}{"),
+            "a [U+202E]} [U+2066]if (is) [U+2069]{"
+        );
+        assert_eq!(marked("na\u{200b}me\u{feff}"), "na[U+200B]me[U+FEFF]");
+        assert_eq!(marked("// \u{2028}run()"), "// [U+2028]run()");
+        assert_eq!(marked("a\rb\u{7}"), "a[U+000D]b[U+0007]");
+        assert_eq!(marked("x\u{e0041}"), "x[U+E0041]");
+        // A sign with its colors is one, and what hangs on a letter isn't.
+        assert_eq!(
+            plain("\u{2764}\u{fe0f}"),
+            ("\u{2764}\u{fe0f}".into(), false)
+        );
+        assert_eq!(marked("a\u{fe0f}\u{fe0f}"), "a[U+FE0F][U+FE0F]");
+        for text in ["let a = 1;\n\tb\r\n", "Grüße, שלום, 日本語 🎉", ""] {
+            assert!(!plain(text).1, "{text}");
+        }
+        assert_eq!(marked("a\r\nb"), "a\nb");
+    }
 
     fn source(files: &[(&str, &str)]) -> Source {
         let files: Vec<_> = files

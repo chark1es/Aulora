@@ -376,7 +376,7 @@ fn preview(desk: Desk) -> AnyView {
         }
         now
     });
-    let films = Memo::new(move |_| desk.read(|session| session.media().camera) == Some(true));
+    let films = Memo::new(move |_| desk.wants_camera());
     on_change(move || {
         if films.get() && runs.get_untracked() {
             stop();

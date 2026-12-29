@@ -158,6 +158,11 @@ mod page {
             self.own.signal()
         }
 
+        /// The list goes with whoever made it.
+        pub(crate) fn look_again(&self) {
+            self.others.set(load());
+        }
+
         pub fn call_own(&self, name: &str) {
             let name = tidy_name(name);
             if !name.is_empty() {
