@@ -364,7 +364,7 @@ impl Notices {
             Alert::OpenSettings => {
                 // SAFETY: a constant since iOS 16.
                 let page = unsafe { UIApplicationOpenNotificationSettingsURLString };
-                app::open_page(&page.to_string(), mtm);
+                app::open_settings(&page.to_string(), mtm);
             }
             // The app's delegate hears the answer.
             Alert::FindAddress => {

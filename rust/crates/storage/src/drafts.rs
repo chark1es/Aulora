@@ -206,8 +206,58 @@ impl Store {
         };
         let write = self.draft_write(stream, slot, &empty)?;
         self.commit(vec![write])?;
-        self.forget_draft(stream, slot);
+        self.forget_risk(stream, slot);
         Ok(())
+    }
+
+    /// Forgets a slot with its revision, for a name that is never used again. An old view could
+    /// bring back any other: clear those with [`Store::save_draft`].
+    pub fn forget_draft(&mut self, stream: &str, slot: &str) -> Result<()> {
+        self.readable()?;
+        let at = self.address(DRAFT, self.scope("drafts", stream)?, slot)?;
+        // Something may still wait to be written there.
+        if !self.carried.is_empty() {
+            self.commit(vec![])?;
+        }
+        self.commit(vec![Write::Delete(at)])?;
+        self.forget_risk(stream, slot);
+        Ok(())
+    }
+
+    /// Takes a draft that is still at this revision out of its slot, and writes `text` into another
+    /// one in the same step. For words that [`Store::enqueue`] had no room for, so that the next ones
+    /// don't take their place.
+    pub fn set_aside(
+        &mut self,
+        (from, old, revision): (&str, &str, u64),
+        (to, new): (&str, &str),
+        text: &str,
+    ) -> Result<()> {
+        self.readable()?;
+        let cleared = self.submitted_draft(from, old, revision)?;
+        let cleared = cleared.ok_or(Error::Invalid("draft"))?;
+        let kept = self.kept_write(to, new, text);
+        let kept = kept.ok_or(Error::Invalid("draft"))?;
+        self.commit(vec![cleared, kept])?;
+        self.forget_risk(from, old);
+        self.note_draft(to, new, text, &Ok(DraftSave::Saved(0)));
+        Ok(())
+    }
+
+    /// The write for [`Store::settle`]. Nothing if the slot can't have this.
+    pub(crate) fn kept_write(&mut self, stream: &str, slot: &str, text: &str) -> Option<Write> {
+        if text.len() > MAX_DRAFT || slot.len() > 256 {
+            return None;
+        }
+        self.known_stream(stream).ok()?;
+        let revision = self
+            .stored_draft(stream, slot)
+            .map_or(0, |old| old.revision);
+        let next = Draft {
+            revision: revision + 1,
+            text: text.into(),
+        };
+        self.draft_write(stream, slot, &next).ok()
     }
 
     /// The write that clears a submitted draft, if no other view changed it.

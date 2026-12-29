@@ -18,6 +18,7 @@ use std::{
 
 use aulora_account::{Chance, Do, Now, thread::Net};
 use aulora_api::{Id, identity::Device, notifications::PushTarget};
+use aulora_api_client::{is_authenticator, is_link};
 use aulora_calls::MakeHosts;
 use aulora_from_1x_phone::Store as OldStore;
 use aulora_media::{engine::TileKey, video::Planes};
@@ -760,8 +761,7 @@ impl App {
         let Some(window) = self.newest() else {
             return;
         };
-        if open_page(env, window.host.activity.as_ref(), page).is_err() {
-            env.exception_clear();
+        if !open_page(env, window.host.activity.as_ref(), page) {
             let todo = self.client.borrow_mut().no_browser();
             for one in todo {
                 self.net.order(one);
@@ -919,7 +919,10 @@ impl App {
                     NOT_SHARED.to_owned()
                 }
                 Hint::Authenticator(address) => {
-                    if open_page(env, activity.as_ref(), address.expose()).is_ok() {
+                    let address = address.expose();
+                    if is_authenticator(address)
+                        && open_address(env, activity.as_ref(), address).is_ok()
+                    {
                         continue;
                     }
                     env.exception_clear();
@@ -935,10 +938,9 @@ impl App {
                     continue;
                 }
                 Hint::Open(address) => {
-                    if open_page(env, activity.as_ref(), &address).is_ok() {
+                    if open_page(env, activity.as_ref(), &address) {
                         continue;
                     }
-                    env.exception_clear();
                     NO_BROWSER.to_owned()
                 }
                 Hint::KeepHiding(text) => {
@@ -978,10 +980,9 @@ impl App {
                     continue;
                 }
                 Hint::Store => {
-                    if open_page(env, activity.as_ref(), STORE).is_ok() {
+                    if open_page(env, activity.as_ref(), STORE) {
                         continue;
                     }
-                    env.exception_clear();
                     NO_BROWSER.to_owned()
                 }
                 Hint::Save {
@@ -2241,7 +2242,21 @@ fn open_saved(env: &mut Env, context: &Context, saved: &Saved) -> Result<()> {
     context.start_activity(env, &intent)
 }
 
-fn open_page(env: &mut Env, context: &Context, page: &str) -> Result<()> {
+/// Opens a web page or a mail, and nothing else: any other scheme is the way into some app. Says
+/// whether it did.
+fn open_page(env: &mut Env, context: &Context, page: &str) -> bool {
+    if !is_link(page) {
+        return false;
+    }
+    let is_open = open_address(env, context, page).is_ok();
+    if !is_open {
+        env.exception_clear();
+    }
+    is_open
+}
+
+/// Opens it in whichever app takes it. Check the address first.
+fn open_address(env: &mut Env, context: &Context, page: &str) -> Result<()> {
     let page = env.new_string(page)?;
     let address = Uri::parse(env, &page)?;
     let action = env.new_string(ACTION_VIEW)?;

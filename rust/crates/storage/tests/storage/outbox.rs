@@ -275,6 +275,31 @@ fn what_follows_an_operation_takes_its_place_in_one_step() -> Result<()> {
     Ok(())
 }
 
+/// Somebody else can still refuse it, so its words stay on the device.
+#[test]
+fn what_the_server_takes_goes_from_the_outbox_to_its_draft_in_one_step() -> Result<()> {
+    let device = Device::new();
+    let mut store = queue(&device, &["a", "later"])?;
+    let answer = store.settle("a", 7, ("letters", "a"), "words");
+    assert_eq!(answer, Some(Outcome::Acknowledged(7)));
+    // The answer can come twice, and what became of it since then stays.
+    let _ = store.save_draft("letters", "a", 1, "refused")?;
+    assert_eq!(store.settle("a", 7, ("letters", "a"), "words"), None);
+    drop(store);
+    let mut store = device.open()?;
+    assert_eq!(operation_ids(&store), ["later"]);
+    assert_eq!(store.drafts("letters")?.texts, ["refused"]);
+    // Words that find no place hold nothing up: the server has them.
+    let long = "a".repeat(MAX_DRAFT + 1);
+    let answer = store.settle("later", 8, ("letters", "later"), &long);
+    assert_eq!(answer, Some(Outcome::Acknowledged(8)));
+    assert!(operation_ids(&store).is_empty());
+    // Nobody uses that name again, so nothing has to stay of it.
+    store.forget_draft("letters", "a")?;
+    assert_eq!(store.draft("letters", "a")?, Draft::default());
+    Ok(())
+}
+
 #[test]
 fn limits_and_ids_are_checked() -> Result<()> {
     let device = Device::new();

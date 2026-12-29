@@ -29,6 +29,9 @@ struct Rough {
     calendar: Id,
     /// Which event it changes, and the version that the person saw.
     of: Option<(String, String)>,
+    /// The version of its series, if it was changed on its own.
+    #[serde(default)]
+    series_version: Option<String>,
     /// Others are invited.
     guests: bool,
     notify: bool,
@@ -193,6 +196,7 @@ impl Desk {
             form: Form::new(day, from, &zone()),
             calendar,
             of: None,
+            series_version: None,
             guests: false,
             notify: false,
             once: None,
@@ -214,6 +218,7 @@ impl Desk {
             form,
             calendar: event.calendar.clone(),
             of: Some((event.event.clone(), event.version.clone())),
+            series_version: event.series_version.clone(),
             guests: invite::has_guests(event),
             // Nobody gets a mail before somebody says so.
             notify: false,
@@ -257,6 +262,7 @@ impl Desk {
                     calendar,
                     event,
                     version,
+                    series_version: rough.series_version,
                     draft,
                     notify: rough.notify,
                     reach: rough.reach,
@@ -349,6 +355,7 @@ impl Desk {
             calendar: event.calendar.clone(),
             event: event.event.clone(),
             version: event.version.clone(),
+            series_version: event.series_version.clone(),
             notify,
             reach,
             at: invite::at(event),
@@ -412,6 +419,7 @@ impl Desk {
             calendar: event.calendar.clone(),
             event: event.event.clone(),
             version: event.version.clone(),
+            series_version: event.series_version.clone(),
             reach,
             at: invite::at(event),
             answer,

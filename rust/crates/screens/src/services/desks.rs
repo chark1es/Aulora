@@ -1168,6 +1168,7 @@ impl Desks {
             calendar: event.calendar,
             event: event.event,
             version: event.version,
+            series_version: event.series_version,
             notify,
             reach,
         };

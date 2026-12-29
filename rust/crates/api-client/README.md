@@ -9,6 +9,7 @@ phone. It has no network code, no views and no storage, and it never reads a clo
 | [`Connection`](src/connection.rs) | What to say on the socket: when to connect again, when a quiet connection counts as lost, which streams to ask for again, and sending an operation again under the same ID |
 | [`Again`](src/again.rs) | When to ask again for a stream that the server has ended, because access can come back |
 | [`Origin`](src/origin.rs) | Which server someone means by the address that they typed. HTTPS, except on this device |
+| [`address`](src/address.rs) | What a client opens outside of itself. **Every address from a server or a person passes `may_lead`, `is_link`, `is_page` or `is_authenticator` first,** because the opener of a system also starts files, programs and other apps |
 | [`SignIn`](src/sign_in.rs) | Each step of signing in, registering and visiting a provider |
 | [`Route`](src/route.rs) | Where every channel, card, note and page is, so that a link means the same in every client |
 

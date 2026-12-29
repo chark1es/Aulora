@@ -113,6 +113,12 @@ pub struct Google {
     pub mails: Vec<Mail>,
 }
 
+/// Its ID in other calendars, which a single change shares with its series.
+fn uid(id: &str, event: &Value) -> String {
+    let series = event["recurringEventId"].as_str();
+    format!("{}@google.com", series.unwrap_or(id))
+}
+
 fn problem(status: u16, reason: &str) -> Answer {
     let error = json!({"code": status, "errors": [{"reason": reason}], "message": reason});
     Answer::new(status, json!({ "error": error }))
@@ -163,6 +169,7 @@ impl Google {
         if value["status"].is_null() {
             value["status"] = "confirmed".into();
         }
+        value["iCalUID"] = uid(id, &value).into();
         if value["organizer"].is_null() {
             value["organizer"] = json!({"self": true, "email": calendar});
         }
@@ -409,6 +416,9 @@ impl Google {
         {
             return problem(400, "invalid");
         }
+        // Only the master of a series and its single changes share one.
+        let own = get("iCalUID");
+        assert!(own.is_none() || sync.is_none());
         let after: u64 = match sync {
             Some(token) => match token.strip_prefix("sync=").and_then(|n| n.parse().ok()) {
                 Some(seq) if seq >= self.oldest => seq,
@@ -421,6 +431,10 @@ impl Google {
             .events
             .values()
             .filter(|event| event.seq > after)
+            .filter(|event| {
+                let id = event.value["id"].as_str().unwrap();
+                own.is_none_or(|own| uid(id, &event.value) == own)
+            })
             .filter(|event| {
                 // Cancelled times of a series are always there, other deleted
                 // events only with a sync token.

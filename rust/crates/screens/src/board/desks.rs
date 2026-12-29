@@ -644,7 +644,7 @@ impl Client {
                 return vec![];
             }
             Act::Browse(url) => {
-                self.hints.push(Hint::Open(url.clone()));
+                self.open_address(url);
                 return vec![];
             }
             Act::Channel(channel) => {

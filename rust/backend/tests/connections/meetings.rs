@@ -1,5 +1,6 @@
 //! Meetings of Aulora in people's own calendars, from the command to Google.
 use super::{
+    net::Fault,
     support::call,
     world::{HOUR, MINUTE, Person, World},
 };
@@ -226,6 +227,66 @@ async fn a_copy_that_someone_deleted_does_not_come_back() {
     // Unless they ask for it.
     assert!(world.copy(&mira, &meeting).await);
     assert_eq!(world.titles(MIRA), ["Review"]);
+    world.server.close().await;
+}
+
+/// Whatever somebody writes into their own copy at Google is theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_someone_writes_into_their_copy_stays() {
+    let Some((world, mira, theo)) = prepared().await else {
+        return;
+    };
+    let meeting = world.plan(&mira).await;
+    world.copy(&mira, &meeting).await;
+    world.copy(&theo, &meeting).await;
+    let event: String =
+        sqlx::query_scalar("SELECT event_id FROM calendar_meetings WHERE user_id = 'mira'")
+            .fetch_one(world.server.state.pool())
+            .await
+            .unwrap();
+    let there = || {
+        world
+            .net
+            .google
+            .lock()
+            .unwrap()
+            .event(MIRA, &event)
+            .unwrap()
+    };
+    let write = |name: &str, text: &str| {
+        let mut own = there();
+        own[name] = text.into();
+        world.net.google.lock().unwrap().put(MIRA, &event, own);
+    };
+    write("description", "Take the blue folder");
+    write("colorId", "7");
+    // The time and the title still follow, also if an answer gets lost and more comes after it.
+    world.net.fail("PATCH ", Fault::AnswerLost);
+    world.rename(&mira, &meeting, "Review").await;
+    let later = UpdateMeeting {
+        starts_at: Some(world.server.now() + 12 * HOUR),
+        ..rename(&meeting, "Retro")
+    };
+    world.command(&mira, &later).await.ok();
+    for _ in 0..3 {
+        world.drain().await;
+        world.advance(5 * MINUTE);
+    }
+    let now = there();
+    assert_eq!(now["summary"], "Retro");
+    assert_eq!(now["description"], "Take the blue folder");
+    assert_eq!(now["colorId"], "7");
+    let start = jiff::Timestamp::from_millisecond(later.starts_at.unwrap()).unwrap();
+    let there_at: jiff::Timestamp = now["start"]["dateTime"].as_str().unwrap().parse().unwrap();
+    assert_eq!(there_at.as_second(), start.as_second());
+    assert_eq!(world.titles(THEO), ["Retro"]);
+
+    // The meeting goes, and only the copy in which nobody has written goes with it.
+    world.command(&mira, &CancelMeeting { meeting }).await.ok();
+    world.drain().await;
+    assert_eq!(there()["description"], "Take the blue folder");
+    assert!(world.titles(THEO).is_empty());
+    assert_eq!(world.count("calendar_meetings").await, 0);
     world.server.close().await;
 }
 

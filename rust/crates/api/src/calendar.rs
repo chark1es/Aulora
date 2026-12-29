@@ -161,6 +161,10 @@ pub struct Event {
     pub busy: bool,
     /// Send it back with a change.
     pub version: String,
+    /// The version of the series, for one of its times that was changed on its own. Send it back
+    /// with a change of more than this one.
+    #[serde(default)]
+    pub series_version: Option<String>,
     /// This is the copy of an Aulora meeting. Show only one of the two.
     pub meeting: Option<Id>,
     /// Its rule of repetition isn't understood, so other times are missing here.
@@ -229,6 +233,10 @@ pub struct Update {
     pub event: String,
     /// From the [`Event`] that the person changed.
     pub version: String,
+    /// [`Event::series_version`]. Without it, only this one time can be changed from a time that was
+    /// changed on its own.
+    #[serde(default)]
+    pub series_version: Option<String>,
     /// Of the time that the person changed, whatever `reach` is. The others move along.
     pub draft: Draft,
     /// Let Google mail the guests about it. Show [`MAIL_NOTICE`] beside a no.
@@ -249,6 +257,10 @@ pub struct Delete {
     pub calendar: Id,
     pub event: String,
     pub version: String,
+    /// [`Event::series_version`]. Without it, only this one time can be changed from a time that was
+    /// changed on its own.
+    #[serde(default)]
+    pub series_version: Option<String>,
     pub notify: bool,
     #[serde(default)]
     pub reach: Reach,
@@ -267,6 +279,10 @@ pub struct Respond {
     pub event: String,
     /// From the [`Event`] that the person saw.
     pub version: String,
+    /// [`Event::series_version`]. Without it, only this one time can be changed from a time that was
+    /// changed on its own.
+    #[serde(default)]
+    pub series_version: Option<String>,
     /// For one time of a series, or for all of them.
     #[serde(default)]
     pub reach: Reach,

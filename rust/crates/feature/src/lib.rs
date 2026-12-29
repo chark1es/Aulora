@@ -614,6 +614,8 @@ impl Access {
             name: C::NAME.into(),
             args,
             draft,
+            words: None,
+            keeps: None,
         };
         let stored = self.order(posting, cx);
         cx.spawn(async move |_| stored.await.map(|()| id))

@@ -10,11 +10,12 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicI64, Ordering},
     },
     time::Duration,
 };
+use tokio::sync::Notify;
 
 /// One answer of a service.
 #[derive(Clone, Debug)]
@@ -50,6 +51,9 @@ pub enum Fault {
     /// Something else answers.
     Instead(Answer),
 }
+
+/// What somebody does in Google Calendar.
+pub type Change = Box<dyn FnOnce(&mut Google) + Send>;
 
 /// A request as a service sees it.
 pub struct Call {
@@ -111,9 +115,34 @@ pub struct Net {
     pub bucket: Bucket,
     /// Applied to the first request whose `METHOD path` contains the text.
     faults: Mutex<Vec<(String, Fault)>>,
+    /// Somebody else does this right before Google gets one of the next requests about events.
+    meanwhile: Mutex<Option<(usize, Change)>>,
+    /// The request right before which that was.
+    broke_in: Mutex<Option<String>>,
     log: Mutex<Vec<String>>,
     /// Makes every token request slow, so that others arrive meanwhile.
     pub slow_tokens: Mutex<Option<Duration>>,
+    held: Mutex<Option<Held>>,
+}
+
+/// A request that is on its way until the test lets it arrive.
+#[derive(Clone)]
+pub struct Held {
+    place: String,
+    /// How many of the same go through before it.
+    before: usize,
+    left: Arc<Notify>,
+    goes: Arc<Notify>,
+}
+
+impl Held {
+    /// Until it has left.
+    pub async fn has_left(&self) {
+        self.left.notified().await;
+    }
+    pub fn arrives(&self) {
+        self.goes.notify_one();
+    }
 }
 
 impl Net {
@@ -125,6 +154,58 @@ impl Net {
     }
     pub fn fail(&self, place: &str, fault: Fault) {
         self.faults.lock().unwrap().push((place.into(), fault));
+    }
+    /// Holds one request whose address contains the text, after so many others of them.
+    pub fn hold(&self, place: &str, before: usize) -> Held {
+        let held = Held {
+            place: place.into(),
+            before,
+            left: Arc::default(),
+            goes: Arc::default(),
+        };
+        *self.held.lock().unwrap() = Some(held.clone());
+        held
+    }
+    fn holds(&self, url: &str) -> Option<Held> {
+        let mut held = self.held.lock().unwrap();
+        let one = held.as_mut().filter(|one| url.contains(&one.place))?;
+        if one.before > 0 {
+            one.before -= 1;
+            return None;
+        }
+        held.take()
+    }
+    /// Somebody else changes something before the next request, or after as many as this.
+    pub fn meanwhile(&self, after: usize, change: Change) {
+        *self.meanwhile.lock().unwrap() = Some((after, change));
+        *self.broke_in.lock().unwrap() = None;
+    }
+    /// The request before which that happened. If there was none, it never happens.
+    pub fn broke_in(&self) -> Option<String> {
+        *self.meanwhile.lock().unwrap() = None;
+        self.broke_in.lock().unwrap().take()
+    }
+    /// Nothing goes wrong any more.
+    pub fn calm(&self) {
+        self.faults.lock().unwrap().clear();
+    }
+    fn others(&self, line: &str) {
+        // What only reads what is new is no step of a change.
+        let reads = ["syncToken=", "timeMin=", "/watch"];
+        let is_step = line.contains("www.googleapis.com/calendar/v3/calendars/");
+        if !is_step || reads.iter().any(|part| line.contains(part)) {
+            return;
+        }
+        let mut meanwhile = self.meanwhile.lock().unwrap();
+        let Some((after, _)) = meanwhile.as_mut() else {
+            return;
+        };
+        if *after > 0 {
+            *after -= 1;
+        } else if let Some((_, change)) = meanwhile.take() {
+            change(&mut self.google.lock().unwrap());
+            *self.broke_in.lock().unwrap() = Some(line.to_owned());
+        }
     }
     /// How many requests so far had this in their `METHOD path?query`.
     pub fn count(&self, place: &str) -> usize {
@@ -143,6 +224,7 @@ impl Net {
         let query = request.url.split_once('?').map_or("", |(_, query)| query);
         let line = format!("{} {host}{}?{query}", call.method, call.path);
         self.log.lock().unwrap().push(line.clone());
+        self.others(&line);
         let fault = {
             let mut faults = self.faults.lock().unwrap();
             let at = faults.iter().position(|(place, _)| line.contains(place));
@@ -204,6 +286,10 @@ impl HttpClient for Net {
                 && (request.url.ends_with("/token") || request.url.ends_with("/access_token"))
             {
                 tokio::time::sleep(time).await;
+            }
+            if let Some(held) = self.holds(&request.url) {
+                held.left.notify_one();
+                held.goes.notified().await;
             }
             if let Some(inside) = self.stored(&request) {
                 return Ok((self.bucket.answer(inside)?, HeaderMap::new()));

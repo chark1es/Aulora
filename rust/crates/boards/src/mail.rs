@@ -100,6 +100,8 @@ impl Mail {
             name: name.to_owned(),
             args,
             draft: None,
+            words: None,
+            keeps: None,
         })
     }
 }

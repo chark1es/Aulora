@@ -21,7 +21,7 @@ use aulora_client_connections::{
     patch::{self, lines},
     words::ago,
 };
-use aulora_web_client::Name;
+use aulora_web_client::{Name, page_of};
 use aulora_web_connections::{hides, links, offset};
 use aulora_web_identity::Once;
 use aulora_web_shell::{Draft, Place, Shell};
@@ -580,7 +580,7 @@ pub fn thread(
     let url = move || {
         thread
             .detail
-            .with(|one| one.as_ref().map(|one| one.item.url.clone()))
+            .with(|one| page_of(one.as_ref()?.item.url.clone()))
     };
     let body = move || {
         thread.detail.with(|detail| {

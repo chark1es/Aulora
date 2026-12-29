@@ -115,6 +115,17 @@ fn a_store_in_memory_lists_all_that_is_in_it() -> Result<()> {
     assert_eq!(whys(&store), [draft("thread"), sent.clone()]);
     let _ = store.save_draft("design", "thread", 1, "")?;
     assert_eq!(whys(&store), [sent]);
+
+    // Words that go elsewhere in the store are still there, in one place and not in two.
+    let answer = store.settle("op-1", 1, ("letters", "op-1"), "one");
+    assert!(answer.is_some());
+    assert_eq!(whys(&store), [draft("op-1")]);
+    let _ = store.save_draft("design", "thread", 2, "three")?;
+    store.set_aside(("design", "thread", 3), ("letters", "op-2"), "three")?;
+    assert_eq!(whys(&store), [draft("op-1"), draft("op-2")]);
+    store.forget_draft("letters", "op-1")?;
+    store.forget_draft("letters", "op-2")?;
+    assert!(whys(&store).is_empty());
     Ok(())
 }
 

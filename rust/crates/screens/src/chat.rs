@@ -1348,7 +1348,7 @@ impl Client {
                 vec![]
             }
             Does::Open(address) => {
-                self.hints.push(Hint::Open(address.clone()));
+                self.open_address(address);
                 vec![]
             }
             Does::Follow(tap) => self.decide(tap, &Typed::default(), now),

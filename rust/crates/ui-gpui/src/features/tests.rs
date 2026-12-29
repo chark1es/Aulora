@@ -844,9 +844,54 @@ fn only_web_and_mail_links_leave_the_app() {
         "smb://x",
         "https:/\n/x",
         "example.com",
+        "",
+        "file://host/share/a.exe",
+        r"\\host\share\a.exe",
+        "//host/share/a.exe",
+        r"C:\Windows\System32\calc.exe",
+        "tel:+491234",
+        "ms-msdt:/id",
+        "aulora://open/x",
+        r"https:\\host\share",
+        "https:example.com",
+        "https:///example.com",
+        "https://example.com/\"--flag",
     ] {
         assert!(!external(url), "{url}");
     }
+}
+
+/// Reads the code of the desktop. Whoever adds another opener uses `open_external`.
+#[test]
+fn nothing_goes_around_the_last_gate() {
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
+    fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() && path.file_name().is_none_or(|name| name != "target") {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = vec![];
+    for folder in ["..", "../../apps/desktop/src"] {
+        sources(&here.join(folder), &mut files);
+    }
+    // Written in two parts, so that this line isn't one of them.
+    let opener = concat!(".open_", "url(");
+    let mut uses = vec![];
+    for file in files {
+        let text = fs::read_to_string(&file).unwrap();
+        uses.extend(text.matches(opener).map(|_| file.clone()));
+    }
+    assert_eq!(uses.len(), 1, "{uses:?}");
+    assert!(uses[0].ends_with("ui-gpui/src/features.rs"), "{uses:?}");
 }
 
 #[test]

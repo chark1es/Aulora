@@ -26,6 +26,8 @@ pub struct Model {
     posted: Vec<Posted>,
     /// What was said last. It stays until something else happens.
     notice: Option<SharedString>,
+    /// The refused comment that somebody may send under this other name, until they say so.
+    question: Option<(Id, String)>,
     /// The event that it reminds of.
     soon: Option<Key>,
     zone: TimeZone,
@@ -78,6 +80,7 @@ impl Model {
             cabinet: me.as_ref().map(|me| Arc::new(Mutex::new(Cabinet::new(me)))),
             posted: vec![],
             notice: None,
+            question: None,
             soon: None,
             zone: TimeZone::system(),
             wake: None,
@@ -252,6 +255,20 @@ impl Model {
         cx.notify();
     }
 
+    pub fn question(&self) -> Option<&(Id, String)> {
+        self.question.as_ref()
+    }
+
+    pub fn ask(&mut self, op: Id, name: String, cx: &mut Context<Self>) {
+        self.question = Some((op, name));
+        cx.notify();
+    }
+
+    pub fn stop_asking(&mut self, cx: &mut Context<Self>) {
+        self.question = None;
+        cx.notify();
+    }
+
     pub fn hush(&mut self, cx: &mut Context<Self>) {
         self.notice = None;
         cx.notify();
@@ -266,8 +283,9 @@ pub fn press(
     let model = model.clone();
     move |_, _, cx| {
         model.update(cx, |model, cx| {
-            model.notice = None;
+            (model.notice, model.question) = (None, None);
             model.drive(cx, &call);
+            cx.notify();
         });
     }
 }

@@ -1,7 +1,7 @@
 //! The durable, ordered outbox. Its rules are the ones in
 //! `rust/crates/sync/README.md`, over opaque operations.
 use crate::{
-    Error, Result, Store,
+    DraftSave, Error, Result, Store,
     backend::{CommitError, Write},
     cipher::jitter,
     codec::{Reader, Writer},
@@ -398,7 +398,7 @@ impl Store {
             && !matches!(result, Err(CommitError::Rejected(_)))
         {
             // The operation has its words now.
-            self.forget_draft(stream, slot);
+            self.forget_risk(stream, slot);
         }
         match result {
             Ok(()) if !self.backend.durable() => Ok(Saved::MemoryOnly),
@@ -555,6 +555,31 @@ impl Store {
                 .insert(index, Entry::new(next, old.ordinal));
         }
         let _ = self.commit(vec![]);
+        Some(Outcome::Acknowledged(sequence))
+    }
+
+    /// Like [`Self::resolve`] with `Acknowledged`, and writes a text into a draft slot in the same
+    /// step. For work that the server has taken and somebody else can still refuse: a restart finds
+    /// it here or there, and never in neither.
+    pub fn settle(
+        &mut self,
+        id: &str,
+        sequence: i64,
+        (stream, slot): (&str, &str),
+        text: &str,
+    ) -> Option<Outcome> {
+        let index = self.outbox.find(id)?;
+        let kept = self.kept_write(stream, slot, text);
+        self.outbox.remove(index);
+        let is_kept = kept.is_some();
+        let writes: Vec<_> = kept.into_iter().collect();
+        if self.commit(writes.clone()).is_err() {
+            // The two still go together, with whatever is stored next. Until then the disk has the
+            // operation, so nothing is lost.
+            self.carried.extend(writes);
+        } else if is_kept {
+            self.note_draft(stream, slot, text, &Ok(DraftSave::Saved(0)));
+        }
         Some(Outcome::Acknowledged(sequence))
     }
 

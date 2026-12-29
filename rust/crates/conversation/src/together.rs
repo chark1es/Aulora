@@ -1243,6 +1243,8 @@ fn a_change_of_another_feature_survives_a_restart_too() {
         name: "boards.rename".into(),
         args: json!({"name": "Launch"}),
         draft: None,
+        words: None,
+        keeps: None,
     };
     app.call(|talks, _, now| talks.post(posting("p1"), now));
     let result = Ok(());

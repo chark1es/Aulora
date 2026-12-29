@@ -70,6 +70,7 @@ impl Replying {
             calendar: event.calendar.clone(),
             event: event.event.clone(),
             version: event.version.clone(),
+            series_version: event.series_version.clone(),
             title: title(event).to_owned(),
             reach: self.reach,
             at: invite::at(event),

@@ -5,6 +5,7 @@ use crate::{
 };
 use aulora_api::connections::{GetSetup, RemoveGithubApp, Service, Setup, SetupLevel, Source};
 use aulora_client_connections::connect::name;
+use aulora_web_client::page_of;
 use aulora_web_identity::run;
 use aulora_web_ui::{Confirm, Show, TextField};
 use leptos::{prelude::*, task::spawn_local};
@@ -17,7 +18,7 @@ fn row(one: Setup, forget: RwSignal<bool>) -> AnyView {
     };
     let missing = (!one.missing.is_empty())
         .then(|| view! { <p class="hint">{format!("Not set: {}", one.missing.join(", "))}</p> });
-    let manage = one.manage_url.map(|url| {
+    let manage = one.manage_url.and_then(page_of).map(|url| {
         view! {
             <a class="button" href=url target="_blank" rel="noreferrer">
                 "Open its settings at GitHub"

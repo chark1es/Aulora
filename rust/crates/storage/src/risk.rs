@@ -64,14 +64,14 @@ impl Store {
         }
     }
 
-    /// An empty draft is there now, whatever was before.
-    pub(crate) fn forget_draft(&mut self, stream: &str, slot: &str) {
+    /// Nothing is left in this slot, or an empty draft, whatever was before.
+    pub(crate) fn forget_risk(&mut self, stream: &str, slot: &str) {
         let place = (stream.to_owned(), slot.to_owned());
         self.refused.remove(&place);
         self.held.remove(&place);
     }
 
-    pub(crate) fn forget_drafts(&mut self, stream: &str) {
+    pub(crate) fn forget_risks(&mut self, stream: &str) {
         self.refused.retain(|(of, _), _| of != stream);
         self.held.retain(|(of, _), _| of != stream);
     }

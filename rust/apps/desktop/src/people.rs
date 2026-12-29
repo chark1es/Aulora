@@ -17,7 +17,7 @@ use aulora_api::{
     Id,
     identity::{Device, GetMe, Me},
 };
-use aulora_api_client::News;
+use aulora_api_client::{NOT_A_PAGE, News};
 use aulora_calls::{Calls, Unsent, concerns};
 use aulora_client_chat::{Names, text::Unsendable, unread::Total};
 use aulora_client_emoji::{Recent, Tone};
@@ -32,6 +32,7 @@ use aulora_storage::{
 };
 use aulora_ui_gpui::{
     diagnostics::{Level, record},
+    features::open_external,
     profile::{self, Presence, Profile, Server},
 };
 use gpui::{App, AppContext, Context, Entity, EventEmitter, SharedString, Task, WindowId};
@@ -1364,7 +1365,10 @@ impl People {
             }
         }
         if let Some(page) = step.browse {
-            cx.open_url(&page);
+            // It was checked where it came from. This is the last gate.
+            if !open_external(&page, cx) {
+                self.say(NOT_A_PAGE, cx);
+            }
         }
     }
 
