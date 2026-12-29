@@ -83,7 +83,7 @@ out an app with libwebrtc in it. Then nothing else is missing in the packages:
 | Checks it | `check.py --calls` | `check-apk.sh --ships --calls` and `check-aab.sh --ships --calls` |
 | Tries it for each change to calls | [`rust-ios-calls.yml`](../../.github/workflows/rust-ios-calls.yml) builds the package | [`rust-android-calls.yml`](../../.github/workflows/rust-android-calls.yml) builds the package, and an emulator calls someone with one like it |
 
-Before Android's goes to Google Play, fill in [Google's forms for calls](#googles-forms-for-calls).
+Before Android's goes to Google Play, fill in [Google's forms for calls](#forms-at-google-for-calls).
 
 [LiveKit's archives for phones](../../rust/crates/media/webrtc-without-h264.md#what-brings-them-in) are built without H.264,
 so they need no build of ours. The checks look for its codecs in the finished packages all the same. What a phone itself
@@ -131,7 +131,7 @@ iOS starts for a push, and iPhones show "New Aulora message" for each one
 - [ ] Apple, a question of its own: may Aulora leave out a push that has nothing new
       (`com.apple.developer.usernotifications.filtering`)? Apple gives that to apps for messages who ask. Without it,
       an iPhone shows a silent "Open Aulora to see what is new." for something that was read already, and during a pause
-- [ ] Google, only with calls: [the forms](#googles-forms-for-calls) with three videos, and a privacy policy that names
+- [ ] Google, only with calls: [the forms](#forms-at-google-for-calls) with three videos, and a privacy policy that names
       the voice, the camera and the screen
 - [ ] Google: the data safety form below, and the address where people ask for their account to be deleted
 
@@ -215,7 +215,7 @@ app. There are no ads and no analytics. Firebase only delivers notices, and stay
 Google asks for each kind whether it is only processed for a moment ("ephemerally"). For voice, camera and screen that
 is right as long as the server only passes them on. If it writes transcripts, the answer for the voice is no.
 
-## Google's forms for calls
+## Forms at Google for calls
 
 An app for Android 14 or newer has to say in the Play Console, under **App content**, why its service runs in the
 [foreground][play-services]. Each type of service has a form of its own. **Fill them in only for a package with calls,**
