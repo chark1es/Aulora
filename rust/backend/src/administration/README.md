@@ -53,7 +53,8 @@ server process.
   their own. `operations::Queue` reads the queue, also for `doctor`.
 - **Counting stops at 5,000 rows.** Larger tables show the checkup's last number, and jobs stop at 10,000.
 - **Owners hear about backups by mail:** at once when one fails or none was made for two days, then weekly
-  until it works. If an owner has turned the nightly ones off, or the deployment has with
+  until it works. The week begins once the relay has taken a letter, so an outage of it silences nothing.
+  "Last good" is the last one that lacks no files and no storage of Vault and failed no trial restore. If an owner has turned the nightly ones off, or the deployment has with
   `BACKUP_ENABLED=false`, it only shows a warning. The deployment's word is the last one:
   `operations.switch_nights` is refused then, and `backups.canSwitch` in the overview says so.
 - **A restored copy leaves everyone alone.** It sends no such mail, and it tries the services that it depends

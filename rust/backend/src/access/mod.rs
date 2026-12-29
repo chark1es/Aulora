@@ -37,7 +37,7 @@ pub(crate) use channels::join_to_hear;
 #[allow(unused_imports)]
 pub(crate) use codes::CodeKey;
 pub(crate) use directs::{bot_leaves, bot_left};
-pub(crate) use invites::mailed as invite_mailed;
+pub(crate) use invites::{counts as invite_counts, mailed as invite_mailed};
 pub(crate) use marks::{Way, keep_out, refuse_banned};
 #[allow(unused_imports)]
 pub(crate) use settings::{

@@ -981,7 +981,7 @@ async fn backups(state: &State) -> Finding {
         return finding(
             "backups",
             Level::Broken,
-            format!("the last good one is {days} days old. See the log of the backup service"),
+            format!("the last one is {days} days old. See the log of the backup service"),
         );
     }
     if passed == Some(false) {

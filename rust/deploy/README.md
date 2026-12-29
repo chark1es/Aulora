@@ -242,7 +242,7 @@ auloractl go-live
   key version in use can be opened. Owners see its result. Run one now and then.
 - **`BACKUP_RETENTION` never deletes the last whole backup.** It counts only backups without lost files, and
   keeps the last one of each day for itself, so that many on one day don't push out the days before. A
-  file that the storage lost is taken over from an earlier backup into each new one. Owners get mail then,
+  file that the storage lost is taken over from an earlier backup into each new one. Owners get mail then, unless the nightly backups are off,
   and restoring the newest backup puts it back. **A file that no backup has** makes every later backup
   incomplete, and owners read that in the overview, until somebody gives it up: `auloractl restore
   <the last backup> --replace --force` and then `auloractl go-live`. Backups after that are whole again. If the file

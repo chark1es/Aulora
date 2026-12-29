@@ -2,7 +2,7 @@ use super::{
     Letter, mime,
     settings::{Config, Relay},
 };
-use crate::{Request, State};
+use crate::{Reply, Request, State};
 use aulora_api::identity::Tls as Encryption;
 use lettre::{
     AsyncSmtpTransport, AsyncTransport, Tokio1Executor,
@@ -101,7 +101,7 @@ pub(super) async fn deliver(
             .header("idempotency-key", id);
             request.timeout = WHOLE;
             match state.outbound().send(request).await {
-                Ok(reply) if reply.ok() => Ok(()),
+                Ok(reply) if reply.ok() || taken_before(&reply) => Ok(()),
                 Ok(reply) => Err(match reply.status {
                     401 | 403 => Undelivered::SignIn,
                     400..=499 if reply.status != 429 => Undelivered::Refused,
@@ -111,6 +111,13 @@ pub(super) async fn deliver(
             }
         }
     }
+}
+
+/// Resend took an earlier try, whose answer got lost. That one said another number of minutes, so
+/// it doesn't count as the same letter there.
+fn taken_before(reply: &Reply) -> bool {
+    let body = || serde_json::from_slice::<serde_json::Value>(&reply.body);
+    reply.status == 409 && body().is_ok_and(|body| body["name"] == "invalid_idempotent_request")
 }
 
 fn connect(
@@ -270,6 +277,19 @@ mod tests {
             }
         });
         port
+    }
+
+    #[test]
+    fn a_letter_that_resend_took_before_is_sent() {
+        let reply = |status, name: &str| Reply {
+            status,
+            location: None,
+            body: serde_json::json!({"name": name}).to_string().into_bytes(),
+        };
+        assert!(taken_before(&reply(409, "invalid_idempotent_request")));
+        // Another try is still under way, so nobody knows yet.
+        assert!(!taken_before(&reply(409, "concurrent_idempotent_requests")));
+        assert!(!taken_before(&reply(422, "invalid_idempotent_request")));
     }
 
     #[tokio::test]

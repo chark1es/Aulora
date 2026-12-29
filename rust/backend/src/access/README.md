@@ -80,7 +80,8 @@ passed on as stored, so send only IDs.
   would tell strangers who is banned. If the secret can't be opened, nobody is let in by mistake.
 - **The mail of an invite** is `waiting`, `sent` or `failed`, with a reason in words for people. The job
   in [`mail`](../mail/mod.rs) reports each change through `invite_mailed`. `sent` means that the relay
-  took it. A relay that sends it back later can't tell the server.
+  took it. A relay that sends it back later can't tell the server. A revoked, used or deleted invite is no
+  longer mailed.
 - **Kicked people keep their conversations.** They can't read them until they return. In 1.x they
   got the same conversation back without being in it.
 - **Before anybody signs in,** `GET /v2/setup` says the workspace's name, its description and the text behind

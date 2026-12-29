@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     Answer, Ctx, Error, Guesses, Handle, Result, State, View, limit,
-    mail::{self, Letter},
+    mail::{self, About, Letter},
     stored_id,
 };
 use aulora_api::{
@@ -194,17 +194,35 @@ async fn send(
              The invite works once, for an account with this address."
         ),
     )
-    .until(expires_at);
-    mail::enqueue_invite(ctx, &letter, invite).await?;
-    mailed(ctx, invite, &InviteMail::Waiting { reason: None }).await
+    .until(expires_at)
+    .about(About::Invite(invite.clone()));
+    mail::enqueue(ctx, &letter).await?;
+    mailed(ctx, invite, Some(&InviteMail::Waiting { reason: None })).await
 }
 
-/// Notes what became of the mail, and tells everyone who has the list open.
-pub(crate) async fn mailed(ctx: &mut Ctx, invite: &Id, mail: &InviteMail) -> Result<()> {
+/// Whether somebody could still join with it, as far as nobody ended it or used it up. When it
+/// ends by itself is in the letter.
+pub(crate) async fn counts(db: &mut PgConnection, invite: &Id, now: i64) -> Result<bool> {
+    let row = sqlx::query_as::<_, (Option<i64>, Option<i64>, i32, i32)>(
+        "SELECT revoked_at, expires_at, max_uses, uses FROM invites WHERE id = $1",
+    )
+    .bind(invite.as_str())
+    .fetch_optional(db)
+    .await?;
+    Ok(row.is_some_and(|(revoked_at, expires_at, max_uses, uses)| {
+        let status = status(revoked_at, expires_at, max_uses, uses, now);
+        matches!(status, InviteStatus::Active | InviteStatus::Expired)
+    }))
+}
+
+/// Notes what became of the mail, and tells everyone who has the list open. `None` if it wasn't
+/// sent because the invite was over first.
+pub(crate) async fn mailed(ctx: &mut Ctx, invite: &Id, mail: Option<&InviteMail>) -> Result<()> {
     let (state, reason) = match mail {
-        InviteMail::Waiting { reason } => ("waiting", reason.as_deref()),
-        InviteMail::Sent => ("sent", None),
-        InviteMail::Failed { reason } => ("failed", Some(reason.as_str())),
+        None => (None, None),
+        Some(InviteMail::Waiting { reason }) => (Some("waiting"), reason.as_deref()),
+        Some(InviteMail::Sent) => (Some("sent"), None),
+        Some(InviteMail::Failed { reason }) => (Some("failed"), Some(reason.as_str())),
     };
     let changed = sqlx::query(
         "UPDATE invites SET mail_state = $2, mail_error = $3
@@ -334,11 +352,16 @@ impl Handle for RevokeInvite {
         if revoked.is_some() {
             return Ok(());
         }
-        sqlx::query("UPDATE invites SET revoked_at = $2 WHERE id = $1")
-            .bind(self.invite.as_str())
-            .bind(now)
-            .execute(ctx.db())
-            .await?;
+        // A letter that still waits won't go out.
+        sqlx::query(
+            "UPDATE invites SET revoked_at = $2, mail_state = nullif(mail_state, 'waiting'),
+                mail_error = CASE WHEN mail_state = 'waiting' THEN NULL ELSE mail_error END
+             WHERE id = $1",
+        )
+        .bind(self.invite.as_str())
+        .bind(now)
+        .execute(ctx.db())
+        .await?;
         told(ctx, &self.invite);
         audit(ctx, "invite.revoke", Some(&self.invite), json!({})).await
     }
