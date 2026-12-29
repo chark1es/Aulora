@@ -45,7 +45,7 @@ pub enum Sure {
     /// Throws away what someone wrote in a note that is gone.
     Discard(Id),
     TakeTheirs(Id),
-    /// Brings back this version of a note.
+    /// Brings back the version of a note that someone looks at, over this revision of the note.
     Restore(Id, i64),
 }
 

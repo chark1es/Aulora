@@ -1309,6 +1309,15 @@ impl Desktop {
     /// GPUI waits for only 200 ms when it quits, also for a restart. After a second the windows
     /// say what it waits for, and after ten somebody can go on without.
     fn once_saved(self: &Rc<Self>, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+        if self.people.get().is_none() {
+            return then(cx);
+        }
+        let desktop = self.clone();
+        // First what the models still have, and then the disk.
+        aulora_feature::rest(cx, move |cx| desktop.once_written(cx, then));
+    }
+
+    fn once_written(self: &Rc<Self>, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
         let Some(people) = self.people.get() else {
             return then(cx);
         };

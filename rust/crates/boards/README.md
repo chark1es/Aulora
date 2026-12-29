@@ -24,7 +24,7 @@ thread, clock, network, file or view. The rules for cards, columns and rights ar
 
 1. `dos` go where those of `Accounts` go.
 2. `jobs` go to `Cabinet::run`, in the store's thread and in their order. What that returns goes to
-   `Carrier::back`.
+   `Carrier::back`. Without a store, pass on what `Job::without_store` says.
 3. `says` is for the views, in order.
 4. `wake` says when to call `Carrier::tick`. It replaces the last one, also with none.
 5. `reads` are parts of files to read away from the main thread, for `Boards::read`. `frees` are files that
@@ -49,8 +49,9 @@ another one whenever the row looks different, except for the names of people and
 with the reason. Show the time of `Old`. With `Loading` and no connection (`is_online`), say that it isn't on this
 device.
 
-**Texts.** `write` on every keystroke, and show `text(spot)`. It is kept on the device after half a second. `save`
-sends it. Then `form(spot)` is there until the server has it, with its state:
+**Texts.** `write` on every keystroke, and show `text(spot)`. It is kept on the device after half a second. If the
+store can't take it, `Say::Tell` says so, and it is tried again until the store has it. `save` sends it. Then
+`form(spot)` is there until the server has it, with its state:
 
 | State | Show |
 | --- | --- |
@@ -78,7 +79,8 @@ call asks them again by itself. The server has the last word.
 **Before someone signs out,** `Boards::unsaved_mark` stands for what they wrote and the server doesn't have, and
 another number means that they wrote on. `has_unsaved` asks the store, for an app that has opened no boards.
 
-**Before the app ends,** ask if `is_busy`. **When the system stops it,** call `pause`.
+**When the app ends or the system stops it,** call `pause`, do its jobs, and wait for the store to be done with
+them. Then `is_busy` says whether something would still be lost.
 
 **Adding a file.** Others on the board get it as the app hands it over. So take the place and the camera out of a
 photo, a film or a voice before `attach`, and say with `asks` if that couldn't be done. Then the file is
@@ -98,8 +100,10 @@ Each of these has a test:
   people has to be decided, and nothing is written over unseen.
 - A conflict that isn't about the revision gives the server's reason, and isn't tried forever.
 - One change of a card is on its way at a time. It goes on if its view closes.
+- Words count as kept only once the store has said so. Until then they are here, also if their view closes.
 - What was typed is there after a restart, and what was typed while the last text was on its way isn't lost.
-- Words come back whatever ended the access: also those on cards that nobody has open, and those in the outbox.
+- Words come back whatever ended the access: also those on cards that nobody has open, and those in the outbox. So
+  does a new card that the server refused and whose column is gone.
 - An event that comes twice counts once, and the answer to an earlier search doesn't show.
 
 ## In the store

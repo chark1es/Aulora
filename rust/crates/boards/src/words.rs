@@ -16,10 +16,22 @@ pub(crate) const CONTESTED: &str =
     "Someone else changed this at the same moment. You see theirs now.";
 pub(crate) const BUSY: &str = "Others are changing this right now. Try again.";
 pub(crate) const UNSAVED: &str = "This wasn’t saved. Try again.";
+pub(crate) const NOT_KEPT: &str =
+    "This device can’t keep what you write. Save it before you close Aulora.";
 pub(crate) const FULL: &str = "That column is full.";
 pub(crate) const NO_FURTHER: &str = "It can’t go any further that way.";
 pub(crate) const NOT_A_LINK: &str =
     "Use the address of a repository, an issue or a pull request on github.com.";
+
+/// Beside a small field, such as a date: somebody else has put this there while someone typed.
+/// Whoever saves after that has seen it.
+pub fn meanwhile(now: &str) -> String {
+    let now = match now {
+        "" => "This was emptied meanwhile.".to_owned(),
+        now => format!("This was changed to {now} meanwhile."),
+    };
+    format!("{now} Save yours to put it in its place.")
+}
 
 /// Why someone can't do this now.
 pub fn refusal(why: Refusal) -> &'static str {

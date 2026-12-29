@@ -34,6 +34,7 @@ let Some(access) = host.account(cx) else { /* nobody is signed in there any more
 | `take_back(route, cx)` | Takes that notice away again, for example when access to its place has ended |
 | `share(object, cx, make)` | One model for all tabs and windows that show the same object |
 | `hear_all`, `decide`, `accounts(cx)`, `now(cx)`, `numbered(number, cx)`, `access.server(cx)` | For what belongs to the app and not to one account, such as notices |
+| `on_rest(cx, f)` | The app is about to end. Hand the store at once what still waits for a pause in the typing. The app waits for that, and for nothing later |
 | `run(cx, decide)`, `hear(cx, f)` | `Accounts` itself, for a crate that the phones use too |
 
 ## A model of its own

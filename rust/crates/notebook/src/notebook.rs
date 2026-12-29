@@ -492,7 +492,9 @@ impl Notebook {
                 }
                 Came::Library(kept) => self.unpacked(kept.map(|kept| *kept), &mut out),
                 Came::Read(note, kept) => self.recalled(&note, kept.map(|kept| *kept), &mut out),
-                Came::Drafted { note, mark, kept } => self.drafted(&note, mark, kept, &mut out),
+                Came::Drafted { note, mark, kept } => {
+                    self.drafted(&note, mark, kept, now, &mut out)
+                }
             }
         }
         self.go_all(now, &mut out);
@@ -659,15 +661,16 @@ impl Notebook {
     }
 
     /// The app goes out of sight, or ends. Everything that isn't saved is written down, and
-    /// leaves if it can. [`Say::Rested`] says when the device has it.
+    /// leaves if it can. What somebody took back is deleted there. [`Say::Rested`] says when the
+    /// device has done that, or can't.
     pub fn pause(&mut self, now: Now) -> Out {
         let mut out = Out::default();
         if self.online && self.fresh {
             self.at = Some(now.server);
             self.about(&mut out);
         }
-        for page in self.pages.values_mut().filter(|page| page.is_unsaved()) {
-            if page.kept != Some(true) || page.write_at.is_some() {
+        for page in self.pages.values_mut() {
+            if page.write_at.is_some() || (page.is_unsaved() && page.kept != Some(true)) {
                 page.write_at = Some(now.ticks);
             }
             // Nobody goes on with a word that the keyboard was composing.
@@ -700,13 +703,9 @@ impl Notebook {
             self.ask(Asked::Search(round), question, &mut out);
             out.say(Say::Found);
         }
-        let known = |page: &Page| page.write_at.is_none() && page.kept.is_some();
-        if self.resting
-            && self
-                .pages
-                .values()
-                .all(|page| !page.is_unsaved() || known(page))
-        {
+        // Nobody waits for a device that can't keep it.
+        let is_known = |page: &Page| page.is_written_down() || page.kept == Some(false);
+        if self.resting && self.pages.values().all(is_known) {
             self.resting = false;
             out.say(Say::Rested);
         }

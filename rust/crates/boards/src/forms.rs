@@ -37,7 +37,8 @@ pub(crate) struct Forms<S> {
     /// What is on its way to take the place of a text, while nobody knows whether the server has
     /// it. Then the text from before is a change, too.
     going: BTreeMap<S, String>,
-    /// As the store has it.
+    /// As it was handed to the store last. [`Boards`](crate::Boards) sees to it that the store
+    /// takes it.
     kept: String,
     /// When to write it down.
     due: Option<u64>,

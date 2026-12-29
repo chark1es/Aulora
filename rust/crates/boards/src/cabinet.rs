@@ -170,6 +170,13 @@ impl Job {
                 card: card.clone(),
                 board: None,
             },
+            Work::Words {
+                board, of, mark, ..
+            } => Came::Words {
+                place: (board.clone(), of.clone()),
+                mark: *mark,
+                kept: false,
+            },
             _ => return None,
         };
         Some(Back(came))
@@ -207,10 +214,12 @@ pub(crate) enum Work {
         at: i64,
     },
     KeepCard(Box<KeptCard>),
+    /// [`Came::Words`] says under the same mark whether they are kept.
     Words {
         board: Id,
         of: Words,
         text: String,
+        mark: u64,
     },
     /// Only these boards are for this person.
     Retain(Vec<Id>),
@@ -244,6 +253,12 @@ pub(crate) enum Came {
         card: Id,
         /// Nothing if none of them has it.
         board: Option<Id>,
+    },
+    Words {
+        place: (Id, Words),
+        mark: u64,
+        /// The store has them, or has thrown them away if they were empty.
+        kept: bool,
     },
 }
 
@@ -444,6 +459,21 @@ impl Cabinet {
                 let board = boards.into_iter().find(has);
                 Came::Found { card, board }
             }
+            Work::Words {
+                board,
+                of,
+                text,
+                mark,
+            } => {
+                let place = (board, of);
+                let kept = match self.keep_words(store, &place, &text) {
+                    Ok(()) => true,
+                    // Access to it has ended, and so nothing is left there.
+                    Err(Error::Denied) => text.is_empty(),
+                    Err(_) => false,
+                };
+                Came::Words { place, mark, kept }
+            }
             work => {
                 // Without it, the next start asks the server for more.
                 let _ = self.keep(store, work);
@@ -479,20 +509,6 @@ impl Cabinet {
                 let key = kept.card.summary.id.to_string();
                 store.history(&stream, i64::MAX, &[put(CARDS, key, kept.at, &kept)])
             }
-            Work::Words { board, of, text } => {
-                self.write(store, board_stream(&board), of.slot(), &text)?;
-                let place = (board, of);
-                let changed = if text.is_empty() {
-                    self.places.remove(&place)
-                } else {
-                    self.places.insert(place)
-                };
-                if !changed {
-                    return Ok(());
-                }
-                let places = serde_json::to_string(&self.places).unwrap_or_default();
-                self.write(store, LIST.to_owned(), PLACES.to_owned(), &places)
-            }
             Work::Retain(boards) => {
                 let streams: Vec<String> = boards.iter().map(board_stream).collect();
                 let streams: BTreeSet<&str> = streams.iter().map(String::as_str).collect();
@@ -500,22 +516,62 @@ impl Cabinet {
                 let _ = store.retain("board:", &streams);
                 self.words
                     .retain(|(stream, _), _| streams.contains(stream.as_str()));
+                self.places.retain(|(board, _)| boards.contains(board));
                 Ok(())
             }
             Work::Purge(board) => {
                 let stream = board_stream(&board);
                 let _ = store.purge(&[&stream]);
                 self.words.retain(|(own, _), _| *own != stream);
+                self.places.retain(|(own, _)| *own != board);
                 Ok(())
             }
             Work::PurgeAll => {
                 let _ = store.purge(&[LIST]);
                 let _ = store.retain("board:", &BTreeSet::new());
                 self.words.clear();
+                self.places.clear();
                 Ok(())
             }
-            Work::OpenList | Work::Open(_) | Work::OpenCard { .. } | Work::Find { .. } => Ok(()),
+            Work::OpenList
+            | Work::Open(_)
+            | Work::OpenCard { .. }
+            | Work::Find { .. }
+            | Work::Words { .. } => Ok(()),
         }
+    }
+
+    /// The list comes first, so that a text is in it also if the app ends in between.
+    fn keep_words(&mut self, store: &mut Store, place: &(Id, Words), text: &str) -> Result<()> {
+        let (board, of) = place;
+        let there = !text.is_empty();
+        let listed = if there {
+            self.list(store, place, true)
+        } else {
+            Ok(())
+        };
+        self.write(store, board_stream(board), of.slot(), text)?;
+        if there {
+            listed
+        } else {
+            self.list(store, place, false)
+        }
+    }
+
+    fn list(&mut self, store: &mut Store, place: &(Id, Words), there: bool) -> Result<()> {
+        if self.places.contains(place) == there {
+            return Ok(());
+        }
+        let mut places = self.places.clone();
+        if there {
+            places.insert(place.clone());
+        } else {
+            places.remove(place);
+        }
+        let text = serde_json::to_string(&places).unwrap_or_default();
+        self.write(store, LIST.to_owned(), PLACES.to_owned(), &text)?;
+        self.places = places;
+        Ok(())
     }
 
     fn unfinished(&mut self, store: &Store) -> Vec<(Id, Words, String)> {
@@ -547,10 +603,13 @@ impl Cabinet {
             // What is being typed wins.
             saved = store.save_draft(&key.0, &key.1, other.revision, text)?;
         }
-        if let DraftSave::Saved(revision) = saved {
-            self.words.insert(key, revision);
+        match saved {
+            DraftSave::Saved(revision) => {
+                self.words.insert(key, revision);
+                Ok(())
+            }
+            DraftSave::Conflict(_) => Err(Error::Storage("a draft changed twice".to_owned())),
         }
-        Ok(())
     }
 }
 

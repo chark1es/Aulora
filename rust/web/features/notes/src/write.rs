@@ -13,7 +13,7 @@ use aulora_client_chat::{
     text::{from_utf16, to_utf16},
 };
 use aulora_client_notes::{
-    Editing, Kind, Mark, Next, Part,
+    Editing, Kind, Mark, Next, Part, Text,
     edit::{COMPOSING_MS, PAUSE_MS, applied, draft_slot},
     folded, lines, mark,
 };
@@ -183,10 +183,12 @@ impl Writer {
         Err(TOO_BUSY.into())
     }
 
-    fn type_in(self, change: impl FnOnce(&mut Editing)) {
+    fn type_in(self, change: impl FnOnce(&mut Text)) {
         self.editing.update(|own| {
             if let Some(own) = own {
-                change(own);
+                self.page.note.with_untracked(|note| {
+                    own.typed(note.as_ref(), change);
+                });
             }
         });
         self.state.set(State::Waiting);
@@ -501,7 +503,7 @@ pub fn Form(writer: Writer, edits: Memo<bool>) -> impl IntoView {
         let typed = title.get();
         let differs = |own: &Option<Editing>| own.as_ref().is_some_and(|o| o.text.title != typed);
         if editing.with_untracked(differs) {
-            writer.type_in(|own| own.text.title = typed);
+            writer.type_in(|text| text.title = typed);
         }
     });
     Effect::new(move |_| {
@@ -632,7 +634,7 @@ pub fn Form(writer: Writer, edits: Memo<bool>) -> impl IntoView {
                     on:keydown=keys
                     on:input=move |event| {
                         let text = event_target_value(&event);
-                        writer.type_in(|own| own.text.body = text);
+                        writer.type_in(|own| own.body = text);
                     }
                 ></textarea>
             </div>

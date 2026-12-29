@@ -428,6 +428,30 @@ fn a_limit_that_someone_types_on_after_saving_it_stays(cx: &mut TestAppContext) 
     assert_eq!(second["args"]["columns"][1]["wipLimit"], 30);
 }
 
+#[gpui::test]
+fn a_limit_that_somebody_else_sets_meanwhile_is_seen_first(cx: &mut TestAppContext) {
+    let mut stage = stage("board/settings/b1", cx);
+    follows(&mut stage, "board:b1", cx);
+    stage.snapshot("board:b1", 1, board(&three()), cx);
+    tab_to(&stage, "Cards at most in In progress", cx);
+    type_in(stage.window, "3", cx);
+    let mut theirs = board(&three())["board"].clone();
+    theirs["columns"][1]["wipLimit"] = json!(5);
+    theirs["revision"] = json!(2);
+    let event = Server::Event {
+        stream: "board:b1".into(),
+        seq: 2,
+        kind: "board".into(),
+        data: Some(theirs),
+    };
+    stage.hear(event, cx);
+    reads(&stage, &["This was changed to 5 meanwhile."], cx);
+    stage.press("enter", cx);
+    let mine = sent(&mut stage, "board.update", cx);
+    assert_eq!(mine["args"]["columns"][1]["wipLimit"], 3);
+    assert_eq!(mine["args"]["revision"], 2);
+}
+
 /// Finds each of these where a screen reader does. Text without an ID isn't there.
 fn reads(stage: &Stage, all: &[&str], cx: &mut TestAppContext) {
     let page = stage.page(cx);

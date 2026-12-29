@@ -202,6 +202,26 @@ withNotes("two people write in one note, and nothing is lost", async ({ owner, m
   await expect(words(theirs)).toHaveCount(0);
 });
 
+withNotes("whoever takes their change back sees what the other one wrote", async ({ owner, member, write }) => {
+  const theo = await writer(owner, member);
+  const { id } = await write("Undone", "one");
+  const page = await theo.open(`/notes/${id}`);
+  await press(view(page), "Edit");
+  await stage(owner.context, "mute", { on: true });
+  await words(page).fill("mine");
+  await page.waitForTimeout(2_000);
+  await stage(owner.context, "mute", { on: false });
+  const { summary } = await owner.ask("notes.note", { note: id });
+  await owner.run("notes.update", { note: id, revision: summary.revision, body: "theirs" });
+  const asks = view(page).getByText(/^Someone else has changed this meanwhile/);
+  await expect(asks).toBeVisible();
+  await words(page).fill("one");
+  await expect(words(page)).toHaveValue("theirs");
+  await expect(asks).toHaveCount(0);
+  await words(page).fill("theirs and mine");
+  await expect.poll(() => text(owner, id)).toBe("theirs and mine");
+});
+
 withNotes("the same note in two tabs of one person loses nothing of either", async ({ owner, write }) => {
   const { id, title } = await write("Two tabs", "one\ntwo\nthree");
   const [first, second] = [await owner.open(`/notes/${id}`), await owner.open(`/notes/${id}`)];

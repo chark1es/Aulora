@@ -317,13 +317,18 @@ impl Notebook {
 
     /// Makes the version that someone looks at the note's title and text again. What the note
     /// has now stays in its history. [`Say::Restored`] says that it worked, and
-    /// [`Say::Acted`] with the number too, or why not. Ask first.
-    pub fn restore(&mut self, note: &Id, now: Now) -> (u64, Out) {
+    /// [`Say::Acted`] with the number too, or why not. Ask first. `seen` is the revision that
+    /// the note had at that question: if it has another one since, they have to look again.
+    pub fn restore(&mut self, note: &Id, seen: i64, now: Now) -> (u64, Out) {
         let page = self.pages.get(note);
+        let own = page.and_then(Page::note).map(|note| note.summary.revision);
+        let listed = self.summary(note).map(|note| note.revision);
+        let is_newer = own.max(listed) != Some(seen);
         let version = page.and_then(|page| page.history()?.version().cloned());
         let shown = page.and_then(Page::note).map(Text::of);
         let why = match (&version, &shown) {
             (Some(_), Some(_)) if page.is_some_and(Page::is_unsaved) => words::SAVE_FIRST,
+            (Some(_), Some(_)) if is_newer => words::CHANGED,
             (Some(version), Some(shown))
                 if version.title == shown.title && version.body == shown.body =>
             {

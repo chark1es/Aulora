@@ -63,7 +63,8 @@ pub enum Setting {
     RemoveLabel {
         id: String,
     },
-    /// Who can see it: whether it is private, and who joins or leaves its members.
+    /// Who can see it: whether it is private, and who joins or leaves its members. Say what it
+    /// is for the first if only people change.
     Share {
         private: bool,
         people: BTreeMap<Id, bool>,
@@ -76,8 +77,17 @@ pub(crate) enum Next {
     Send(Box<Act>),
     /// It is that way already.
     Nothing,
-    /// Somebody else changed the same text, or it is gone.
+    /// Somebody else changed the same thing, or it is gone.
     Contested,
+}
+
+/// For what one picks: it has to be as it was seen, unless it is that way already.
+fn pick<T: Clone + PartialEq>(place: &mut T, seen: Option<&T>, wanted: &T) -> Result<(), ()> {
+    if *place != *wanted && seen.is_some_and(|seen| *seen != *place) {
+        return Err(());
+    }
+    place.clone_from(wanted);
+    Ok(())
 }
 
 /// The list after a change of one of its parts. `Err` if that is gone, or somebody else has
@@ -111,7 +121,9 @@ fn color(labels: &[Label]) -> String {
 }
 
 impl Setting {
-    pub(crate) fn over(&self, board: &Board) -> Next {
+    /// What to do about it over the board as it is now. `seen` is the one that the person was
+    /// looking at.
+    pub(crate) fn over(&self, seen: &Board, board: &Board) -> Next {
         let mut next = UpdateBoard {
             board: board.id.clone(),
             revision: board.revision,
@@ -122,6 +134,8 @@ impl Setting {
         };
         let columns = &board.columns;
         let labels = &board.labels;
+        let seen_column = |id: &str| seen.columns.iter().find(|own| own.id == id);
+        let seen_label = |id: &str| seen.labels.iter().find(|own| own.id == id);
         let column = |id: &str, change: &dyn Fn(&mut Column) -> Result<(), ()>| {
             changed(columns, |own| own.id == id, change).map(Some)
         };
@@ -153,13 +167,21 @@ impl Setting {
                 column(id, &|own| write(&mut own.name, name)).map(|all| next.columns = all)
             }
             Self::Limit { id, limit } => column(id, &|own| {
-                own.wip_limit = *limit;
-                Ok(())
+                let was = seen_column(id).map(|seen| &seen.wip_limit);
+                pick(&mut own.wip_limit, was, limit)
             })
             .map(|all| next.columns = all),
             Self::MoveColumn { id, before } => {
                 next.columns = reordered(columns, id, before.as_deref());
                 Ok(())
+            }
+            // Whoever removes one means what it was called.
+            Self::RemoveColumn { id }
+                if columns.iter().any(|own| {
+                    own.id == *id && seen_column(id).is_some_and(|seen| seen.name != own.name)
+                }) =>
+            {
+                Err(())
             }
             Self::RemoveColumn { id } => {
                 let mut all = columns.clone();
@@ -187,15 +209,31 @@ impl Setting {
                 label(id, &|own| write(&mut own.name, name)).map(|all| next.labels = all)
             }
             Self::ColorLabel { id, color } => label(id, &|own| {
-                own.color.clone_from(color);
-                Ok(())
+                let was = seen_label(id).map(|seen| &seen.color);
+                pick(&mut own.color, was, color)
             })
             .map(|all| next.labels = all),
+            Self::RemoveLabel { id }
+                if labels.iter().any(|own| {
+                    own.id == *id && seen_label(id).is_some_and(|seen| seen.name != own.name)
+                }) =>
+            {
+                Err(())
+            }
             Self::RemoveLabel { id } => {
                 let mut all = labels.clone();
                 all.retain(|own| own.id != *id);
                 next.labels = Some(all);
                 Ok(())
+            }
+            // Members are chosen for a private board. On one that everyone may see now, they
+            // would mean something else, and nobody hides it by choosing them.
+            Self::Share { private, people }
+                if !people.is_empty()
+                    && *private == seen.private
+                    && seen.private != board.private =>
+            {
+                Err(())
             }
             Self::Share { private, people } => {
                 let mut members = board.members.clone();
@@ -234,6 +272,28 @@ impl Setting {
             Next::Send(Box::new(Act::UpdateBoard(next)))
         }
     }
+
+    /// The board once the server has carried this out. It has the old revision.
+    pub(crate) fn after(&self, board: Board) -> Board {
+        let Next::Send(act) = self.over(&board, &board) else {
+            return board;
+        };
+        match *act {
+            Act::UpdateBoard(change) => Board {
+                name: change.name.unwrap_or(board.name),
+                description: change.description.unwrap_or(board.description),
+                columns: change.columns.unwrap_or(board.columns),
+                labels: change.labels.unwrap_or(board.labels),
+                ..board
+            },
+            Act::ShareBoard(change) => Board {
+                private: change.private,
+                members: change.members,
+                ..board
+            },
+            _ => board,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -242,7 +302,7 @@ mod tests {
     use crate::tests::{board, id};
 
     fn sent(setting: &Setting, over: &Board) -> UpdateBoard {
-        match setting.over(over) {
+        match setting.over(over, over) {
             Next::Send(act) => match *act {
                 Act::UpdateBoard(change) => change,
                 other => panic!("{other:?}"),
@@ -282,17 +342,17 @@ mod tests {
         let mut now = board();
         now.name = "Theirs".into();
         let name = Setting::Name(writing("Trail", "Mine"));
-        assert_eq!(name.over(&now), Next::Contested);
+        assert_eq!(name.over(&now, &now), Next::Contested);
         let gone = Setting::Limit {
             id: "x".into(),
             limit: Some(2),
         };
-        assert_eq!(gone.over(&now), Next::Contested);
+        assert_eq!(gone.over(&now, &now), Next::Contested);
         // Twice the same is no change.
         let same = Setting::Name(writing("Trail", "Theirs"));
-        assert_eq!(same.over(&now), Next::Nothing);
+        assert_eq!(same.over(&now, &now), Next::Nothing);
         let gone = Setting::RemoveColumn { id: "x".into() };
-        assert_eq!(gone.over(&now), Next::Nothing);
+        assert_eq!(gone.over(&now, &now), Next::Nothing);
     }
 
     #[test]
@@ -305,7 +365,7 @@ mod tests {
             private: true,
             people,
         };
-        let Next::Send(act) = share.over(&now) else {
+        let Next::Send(act) = share.over(&now, &now) else {
             panic!();
         };
         let Act::ShareBoard(change) = *act else {
@@ -313,7 +373,48 @@ mod tests {
         };
         assert_eq!(change.members, [id("mira"), id("tam"), id("jun")]);
         now.members = change.members;
-        assert_eq!(share.over(&now), Next::Nothing);
+        assert_eq!(share.over(&now, &now), Next::Nothing);
+        // Somebody else has opened it to everyone meanwhile. Choosing people doesn't hide it.
+        let mut open = now.clone();
+        open.private = false;
+        let people = [(id("theo"), true)].into();
+        let share = Setting::Share {
+            private: true,
+            people,
+        };
+        assert_eq!(share.over(&now, &open), Next::Contested);
+        assert!(share.after(now).members.contains(&id("theo")));
+    }
+
+    #[test]
+    fn what_somebody_else_has_just_picked_is_never_replaced_unseen() {
+        let (seen, mut now) = (board(), board());
+        now.columns[0].wip_limit = Some(5);
+        now.columns[1].name = "Their column".into();
+        now.labels[0].color = COLORS[5].into();
+        let limit = |limit| Setting::Limit {
+            id: "todo".into(),
+            limit,
+        };
+        let color = |color: &str| Setting::ColorLabel {
+            id: "wood".into(),
+            color: color.into(),
+        };
+        let remove = Setting::RemoveColumn { id: "doing".into() };
+        for setting in [limit(Some(3)), color(COLORS[0]), remove.clone()] {
+            assert_eq!(setting.over(&seen, &now), Next::Contested, "{setting:?}");
+            // Whoever has seen it means it.
+            assert!(matches!(setting.over(&now, &now), Next::Send(_)));
+        }
+        // Both picked the same.
+        assert_eq!(limit(Some(5)).over(&seen, &now), Next::Nothing);
+        assert_eq!(color(COLORS[5]).over(&seen, &now), Next::Nothing);
+        // One's own change before it was seen too.
+        let seen = limit(Some(5)).after(seen);
+        let change = limit(Some(3)).over(&seen, &now);
+        assert!(matches!(change, Next::Send(_)));
+        let left = remove.after(seen).columns;
+        assert_eq!(left.len(), 1);
     }
 
     #[test]

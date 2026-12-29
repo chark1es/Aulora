@@ -36,7 +36,8 @@ struct Move {
     to: Slot,
     /// The server has carried it out.
     done: bool,
-    /// The order of its column has come since. It comes with each move.
+    /// An order of its column has come since. One comes with each move, but this one can be of
+    /// somebody else's.
     heard: bool,
 }
 
@@ -46,6 +47,8 @@ pub struct Live {
     cards: BTreeMap<Id, CardSummary>,
     /// From top to bottom, as the server has it.
     order: BTreeMap<String, Vec<Id>>,
+    /// Those that aren't in that order yet, as they were made. Each goes over what the ones
+    /// before it left, as on the server. A card can be in it more than once.
     moves: Vec<Move>,
 }
 
@@ -126,11 +129,27 @@ impl Live {
     }
 
     pub fn column_changed(&mut self, order: ColumnOrder) {
-        for own in &mut self.moves {
-            own.heard |= own.to.column == order.column;
+        // The server carries out one after the other, so this can only be about the first.
+        let first = self.moves.iter();
+        let first = first
+            .enumerate()
+            .find(|(_, own)| own.to.column == order.column);
+        if let Some((at, own)) = first {
+            if own.done || self.has(&order, own) {
+                self.moves.remove(at);
+            } else {
+                self.moves[at].heard = true;
+            }
         }
-        self.moves.retain(|own| !(own.done && own.heard));
         self.order.insert(order.column, order.cards);
+    }
+
+    /// Whether this order is the one that the move made.
+    fn has(&self, order: &ColumnOrder, own: &Move) -> bool {
+        let card = self.cards.get(&own.card);
+        let at = order.cards.iter().position(|card| *card == own.card);
+        let next = at.map(|at| order.cards.get(at + 1));
+        card.is_some_and(|card| card.column == order.column) && next == Some(own.to.before.as_ref())
     }
 
     /// A card that is deleted or archived doesn't move any more.
@@ -142,26 +161,27 @@ impl Live {
 
     /// Where a card is on screen.
     fn place<'a>(&'a self, card: &'a CardSummary) -> &'a str {
-        let own = self.moves.iter().find(|own| own.card == card.id);
+        // The last one counts.
+        let own = self.moves.iter().rfind(|own| own.card == card.id);
         own.map_or(&card.column, |own| &own.to.column)
     }
 
     /// The cards of a column from top to bottom, as they are on screen.
     pub fn column(&self, column: &str) -> Vec<&CardSummary> {
         let known = self.order.get(column).map_or(&[][..], Vec::as_slice);
-        let here = |card: &&CardSummary| !card.archived && self.place(card) == column;
-        let moves = |id: &Id| self.moves.iter().any(|own| own.card == *id);
+        let here = |card: &&CardSummary| !card.archived && card.column == column;
         let mut found: Vec<&CardSummary> = known
             .iter()
-            .filter(|id| !moves(id))
             .filter_map(|id| self.cards.get(id))
             .filter(here)
             .collect();
         // One whose place hasn't arrived yet.
         let late = self.cards.values().filter(here);
-        found.extend(late.filter(|card| !moves(&card.id) && !known.contains(&card.id)));
-        for own in self.moves.iter().filter(|own| own.to.column == column) {
-            let Some(card) = self.cards.get(&own.card) else {
+        found.extend(late.filter(|card| !known.contains(&card.id)));
+        for own in &self.moves {
+            found.retain(|card| card.id != own.card);
+            let card = self.cards.get(&own.card);
+            let Some(card) = card.filter(|_| own.to.column == column) else {
                 continue;
             };
             let before = own.to.before.as_ref();
@@ -240,7 +260,6 @@ impl Live {
                 return None;
             }
         }
-        self.moves.retain(|own| own.card != *card);
         self.moves.push(Move {
             card: card.clone(),
             to: to.clone(),
@@ -256,14 +275,17 @@ impl Live {
 
     /// The server's answer to this move. A refused one goes back.
     pub fn answered(&mut self, sent: &MoveCard, done: bool) {
-        let same = |own: &Move| {
-            own.card == sent.card && own.to.column == sent.column && own.to.before == sent.before
-        };
-        // Not for an earlier move of a card that has moved on since.
-        for own in self.moves.iter_mut().filter(|own| same(own)) {
-            own.done = done;
+        let at = self.moves.iter().position(|own| {
+            let to = (&own.to.column, &own.to.before);
+            !own.done && own.card == sent.card && to == (&sent.column, &sent.before)
+        });
+        // Nothing if the order that came with it was here first.
+        let Some(at) = at else { return };
+        if done && !self.moves[at].heard {
+            self.moves[at].done = true;
+        } else {
+            self.moves.remove(at);
         }
-        self.moves.retain(|own| !same(own) || (done && !own.heard));
     }
 }
 
@@ -469,6 +491,74 @@ pub(crate) mod tests {
             (on(&live, "doing"), on(&live, "done")),
             ("da".into(), String::new())
         );
+    }
+
+    #[test]
+    fn moves_that_wait_go_one_over_the_other() {
+        // For each: whether the answer is there before the order.
+        for answers in [[true, true], [true, false], [false, true], [false, false]] {
+            let mut live = Live::new(snapshot(&[
+                ("a", "todo"),
+                ("b", "todo"),
+                ("c", "todo"),
+                ("e", "todo"),
+            ]));
+            let first = live.go(&id("a"), slot("todo", Some("c"))).unwrap();
+            assert_eq!(on(&live, "todo"), "bace");
+            let second = live.go(&id("c"), slot("todo", Some("b"))).unwrap();
+            assert_eq!(on(&live, "todo"), "cbae");
+            for (sent, order_after, answer_first) in [
+                (first, ["b", "a", "c", "e"], answers[0]),
+                (second, ["c", "b", "a", "e"], answers[1]),
+            ] {
+                if answer_first {
+                    live.answered(&sent, true);
+                    assert_eq!(on(&live, "todo"), "cbae", "{answers:?}");
+                }
+                live.column_changed(order("todo", &order_after));
+                assert_eq!(on(&live, "todo"), "cbae", "{answers:?}");
+                if !answer_first {
+                    live.answered(&sent, true);
+                    assert_eq!(on(&live, "todo"), "cbae", "{answers:?}");
+                }
+            }
+            // Nothing is left over the server's order.
+            live.column_changed(order("todo", &["a", "b", "c", "e"]));
+            assert_eq!(on(&live, "todo"), "abce", "{answers:?}");
+        }
+    }
+
+    #[test]
+    fn both_answers_can_come_before_or_after_both_orders() {
+        for answers_first in [true, false] {
+            let mut live = live();
+            let first = live.go(&id("a"), slot("todo", None)).unwrap();
+            let second = live.go(&id("b"), slot("todo", Some("a"))).unwrap();
+            let third = live.go(&id("a"), slot("todo", Some("c"))).unwrap();
+            let there = |live: &Live| assert_eq!(on(live, "todo"), "acb", "{answers_first}");
+            there(&live);
+            let answers = |live: &mut Live| {
+                for sent in [&first, &second, &third] {
+                    live.answered(sent, true);
+                    there(live);
+                }
+            };
+            if answers_first {
+                answers(&mut live);
+            }
+            for now in [["b", "c", "a"], ["c", "b", "a"], ["a", "c", "b"]] {
+                live.column_changed(order("todo", &now));
+                there(&live);
+            }
+            if !answers_first {
+                answers(&mut live);
+            }
+            // The first of them is refused, and the others go over the rest.
+            let first = live.go(&id("b"), slot("done", None)).unwrap();
+            live.go(&id("c"), slot("todo", Some("a"))).unwrap();
+            live.answered(&first, false);
+            assert_eq!(on(&live, "todo"), "cab");
+        }
     }
 
     #[test]

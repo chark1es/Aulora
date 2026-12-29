@@ -682,12 +682,12 @@ fn an_earlier_version_is_compared_and_comes_back() {
     // Not over what isn't saved.
     hand.write("a", "mine");
     let now = hand.now();
-    let (_, out) = hand.book.restore(&id("a"), now);
+    let (_, out) = hand.book.restore(&id("a"), 3, now);
     let refused =
         |say: &Say| matches!(say, Say::Acted { result: Err(why), .. } if why == words::SAVE_FIRST);
     assert!(out.says.iter().any(refused));
     hand.call(|book, now| book.discard(&id("a"), now));
-    let (act, out) = hand.book.restore(&id("a"), now);
+    let (act, out) = hand.book.restore(&id("a"), 3, now);
     hand.take(out);
     let (_, update) = hand.update();
     assert_eq!((update.revision, update.folder), (3, None));
@@ -845,6 +845,106 @@ fn notes_that_nobody_may_see_are_never_followed_twice() {
     hand.may(&ALL);
     assert_eq!(hand.wants, [Want::Follow(None)]);
     assert_eq!(hand.book.state(), State::Loading);
+}
+
+/// Somebody else saves between the question and the answer, or between that and the server.
+#[test]
+fn an_earlier_version_never_goes_over_what_nobody_has_seen() {
+    let refused = |hand: &Hand, act| {
+        let result = Err(words::CHANGED.to_owned());
+        assert!(hand.says.contains(&Say::Acted { act, result }));
+        assert!(!hand.says.contains(&Say::Restored(id("a"))));
+    };
+    for is_heard in [true, false] {
+        let mut hand = Hand::new(library(vec![summary("a", 3)]));
+        hand.open(&note("a", 3, "one\nthree"));
+        hand.call(|book, now| book.look_back(&id("a"), now));
+        hand.answer(&[entry(3), entry(2), entry(1)]);
+        hand.call(|book, now| book.compare(&id("a"), 2, Against::Now, now));
+        hand.answer(&Revision {
+            entry: entry(2),
+            before: Some(text("one")),
+            after: Some(text("one\ntwo")),
+        });
+        if is_heard {
+            let change = NoteChange {
+                id: id("a"),
+                note: Some(summary("a", 4)),
+            };
+            hand.event(11, change);
+        }
+        let now = hand.now();
+        let (act, out) = hand.book.restore(&id("a"), 3, now);
+        hand.take(out);
+        if !is_heard {
+            let (sent, update) = hand.update();
+            assert_eq!(update.revision, 3);
+            hand.done(sent, Err(failure(Code::Conflict, "Changed.")));
+        }
+        refused(&hand, act);
+        // It is loaded, so that they can look again, and nothing goes over it by itself.
+        hand.answer(&note("a", 4, "four"));
+        assert_eq!(hand.page("a").body(), "four");
+        assert!(hand.change().is_none());
+    }
+}
+
+/// While two people change the same text, one of them takes their change back.
+#[test]
+fn an_undone_change_leaves_what_the_other_one_wrote() {
+    let mut hand = Hand::new(library(vec![summary("a", 1)]));
+    hand.open(&note("a", 1, "one"));
+    hand.write("a", "mine");
+    let change = NoteChange {
+        id: id("a"),
+        note: Some(summary("a", 2)),
+    };
+    hand.event(11, change);
+    hand.answer(&note("a", 2, "theirs"));
+    assert!(hand.page("a").is_contested());
+    let version = hand.page("a").version();
+    hand.write("a", "one");
+    let page = hand.page("a");
+    assert_eq!((page.body(), page.is_contested()), ("theirs", false));
+    // The field that has "one" hears that there is more than what it typed.
+    assert_eq!(page.version(), version + 2);
+    assert_eq!(hand.saving("a"), Saving::Saved);
+    hand.pass(5_000);
+    assert!(hand.change().is_none());
+}
+
+/// What the device was given and hasn't answered yet can come back with the next start.
+#[test]
+fn a_note_stays_until_the_device_has_thrown_its_draft_away() {
+    let mut hand = Hand::new(library(vec![summary("a", 1)]));
+    hand.open(&note("a", 1, "one"));
+    let drafted = |hand: &mut Hand, kept| {
+        let drafts = hand.wants.iter().filter_map(|want| match want {
+            Want::Keep(Job(Work::Draft { text, mark, .. })) => Some((text.clone(), *mark)),
+            _ => None,
+        });
+        let (text, mark) = drafts.last().unwrap();
+        let note = id("a");
+        let came = Came::Drafted { note, mark, kept };
+        hand.call(|book, now| book.back(vec![Back(came)], now));
+        text
+    };
+    let rests = |hand: &Hand| hand.says.contains(&Say::Rested);
+    hand.write("a", "mine");
+    hand.pass(500);
+    assert!(!drafted(&mut hand, true).is_empty());
+    hand.write("a", "one");
+    hand.call(|book, now| book.close(&id("a"), now));
+    hand.call(Notebook::pause);
+    assert!(!rests(&hand) && hand.book.page(&id("a")).is_some());
+    // It can't, and that is no reason to wait. It tries again.
+    assert_eq!(drafted(&mut hand, false), "");
+    assert!(rests(&hand) && hand.book.page(&id("a")).is_some());
+    hand.wants.clear();
+    hand.pass(30_000);
+    assert_eq!(drafted(&mut hand, true), "");
+    assert!(hand.book.page(&id("a")).is_none());
+    assert!(hand.change().is_none());
 }
 
 /// The start costs nothing but a look into the store, and what isn't saved is all that leaves.
