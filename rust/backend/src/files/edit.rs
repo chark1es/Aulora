@@ -36,6 +36,9 @@ pub(crate) struct Change {
     pub base: Vec<u8>,
     /// The current one, if it is another. The edits go into this one if they still fit.
     pub head: Option<Vec<u8>>,
+    /// The other version of a conflict, if the edits take over what it has. Then there is no
+    /// `head`.
+    pub other: Option<Vec<u8>>,
     pub edits: Edits,
     pub by: Author,
 }

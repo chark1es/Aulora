@@ -1,101 +1,96 @@
-//! Presentations. A slide is known by the number that the presentation keeps for it: two that
+//! Presentations. A slide is known by what the presentation keeps for it, see [`Names`]: two that
 //! look the same are still two.
 use super::super::super::edit::Refusal;
-use super::{LOOK, LOST, PARAGRAPH, certain, look, moved, open, placed, says, stand};
+use super::{LOOK, LOST, Names, PARAGRAPH, certain, look, moved, open, placed, says, stand};
 use aulora_documents::{
-    DeckModel, Edit, Format as Office, ShapeKind, ShapeModel, SlideEdit, SlideModel, SlideParagraph,
+    DeckModel, Edit, Format as Office, ShapeKind, ShapeModel, SlideEdit, SlideModel,
+    SlideParagraph, TextChange, TextFormat,
 };
+use std::collections::HashSet;
 
 const SLIDE: &str = "somebody changed or removed that slide";
 const SLIDES: &str = "somebody added, moved or removed slides";
 const SHAPE: &str = "somebody changed or removed that shape";
 
-/// The slides of both versions, each by its name here. One that is in both has the same in both.
-///
-/// The names are the numbers in the files only at first. A slide that an edit adds is added to
-/// both, and gets a number of its own in each, which another slide can have in the other.
-pub(super) struct Slides {
-    own: Vec<String>,
-    theirs: Vec<String>,
-    added: usize,
+pub(super) fn fit(
+    names: &mut Names,
+    own: &[u8],
+    theirs: &[u8],
+    edits: &[Edit],
+) -> Result<Vec<Edit>, Refusal> {
+    let read = |bytes: &[u8]| Ok::<_, Refusal>(open(Office::Pptx, bytes)?.deck()?);
+    let (own, theirs) = (read(own)?, read(theirs)?);
+    if (own.slides.len(), theirs.slides.len()) != names.count() {
+        return moved(SLIDES);
+    }
+    let mut found = Vec::with_capacity(edits.len());
+    for edit in edits {
+        let mut edit = edit.clone();
+        let decks = Decks {
+            names: &*names,
+            own: &own,
+            theirs: &theirs,
+        };
+        match &mut edit {
+            Edit::Slide {
+                slide,
+                shape,
+                paragraph,
+                change,
+            } => decks.typed(slide, shape, paragraph, change)?,
+            Edit::SlideStructure(change) => decks.fit(change)?,
+            _ => return moved(SLIDE),
+        }
+        found.push(edit);
+    }
+    for (edit, there) in edits.iter().zip(&found) {
+        if let (Edit::SlideStructure(edit), Edit::SlideStructure(there)) = (edit, there) {
+            follow(names, edit, there);
+        }
+    }
+    Ok(found)
 }
 
-impl Slides {
-    pub(super) fn read(own: &[u8], theirs: &[u8]) -> Result<Self, Refusal> {
-        let ids = |bytes: &[u8]| Ok::<_, Refusal>(open(Office::Pptx, bytes)?.ids()?);
-        Ok(Self {
-            own: ids(own)?,
-            theirs: ids(theirs)?,
-            added: 0,
-        })
+/// The slides after the edit is made to both.
+fn follow(names: &mut Names, edit: &SlideEdit, there: &SlideEdit) {
+    match (edit, there) {
+        (SlideEdit::AddSlide { at: own, .. }, SlideEdit::AddSlide { at: theirs, .. }) => {
+            names.add(*own, *theirs);
+        }
+        (
+            SlideEdit::DuplicateSlide { slide: own, .. },
+            SlideEdit::DuplicateSlide { slide: theirs, .. },
+        ) => names.add(own + 1, theirs + 1),
+        (
+            SlideEdit::RemoveSlide { slide: own, .. },
+            SlideEdit::RemoveSlide { slide: theirs, .. },
+        ) => names.remove(*own, *theirs),
+        (
+            SlideEdit::MoveSlide { from, to, .. },
+            SlideEdit::MoveSlide {
+                from: other,
+                to: there,
+                ..
+            },
+        ) => names.shift((*from, *other), (*to, *there)),
+        _ => {}
     }
+}
 
-    pub(super) fn fit(
-        &mut self,
-        own: &[u8],
-        theirs: &[u8],
-        edits: &[Edit],
-    ) -> Result<Vec<Edit>, Refusal> {
-        let read = |bytes: &[u8]| Ok::<_, Refusal>(open(Office::Pptx, bytes)?.deck()?);
-        let (own, theirs) = (read(own)?, read(theirs)?);
-        if (own.slides.len(), theirs.slides.len()) != (self.own.len(), self.theirs.len()) {
-            return moved(SLIDES);
-        }
-        let mut found = Vec::with_capacity(edits.len());
-        for edit in edits {
-            let mut edit = edit.clone();
-            let decks = Decks {
-                slides: self,
-                own: &own,
-                theirs: &theirs,
-            };
-            match &mut edit {
-                Edit::Slide {
-                    slide,
-                    shape,
-                    paragraph,
-                    ..
-                } => decks.text(slide, shape, paragraph).map(|_| ())?,
-                Edit::SlideStructure(change) => decks.fit(change)?,
-                _ => return moved(SLIDE),
-            }
-            found.push(edit);
-        }
-        for (edit, there) in edits.iter().zip(&found) {
-            if let (Edit::SlideStructure(edit), Edit::SlideStructure(there)) = (edit, there) {
-                self.follow(edit, there);
-            }
-        }
-        Ok(found)
-    }
-
-    /// The slides after the edit is made to both.
-    fn follow(&mut self, edit: &SlideEdit, there: &SlideEdit) {
-        let new = format!("new {}", self.added);
-        self.added += 1;
-        for (slides, edit) in [(&mut self.own, edit), (&mut self.theirs, there)] {
-            // A place that isn't there is refused when the edit is made.
-            let count = slides.len();
-            match *edit {
-                SlideEdit::AddSlide { at, .. } if at <= count => slides.insert(at, new.clone()),
-                SlideEdit::DuplicateSlide { slide, .. } if slide < count => {
-                    slides.insert(slide + 1, new.clone());
-                }
-                SlideEdit::RemoveSlide { slide, .. } if slide < count => {
-                    slides.remove(slide);
-                }
-                SlideEdit::MoveSlide { from, to, .. } if from < count && to < count => {
-                    let slide = slides.remove(from);
-                    slides.insert(to, slide);
-                }
-                _ => {}
-            }
-        }
-    }
+/// Whether a slide still has any of what it said. Other programs give a number again, or count
+/// all slides anew.
+fn is_same(own: &SlideModel, theirs: &SlideModel) -> bool {
+    let words = |slide: &SlideModel| -> HashSet<String> {
+        let texts = slide.shapes.iter().flat_map(|shape| &shape.paragraphs);
+        let texts = texts.filter(|text| says(&text.text));
+        texts.map(|text| text.text.clone()).collect()
+    };
+    let (own, theirs) = (words(own), words(theirs));
+    own.is_empty() || !own.is_disjoint(&theirs)
 }
 
 struct Decks<'a> {
-    slides: &'a Slides,
+    names: &'a Names,
     own: &'a DeckModel,
     theirs: &'a DeckModel,
 }
@@ -110,15 +105,8 @@ fn only<T>(mut all: impl Iterator<Item = T>) -> Option<T> {
 
 impl<'a> Decks<'a> {
     fn slide(&self, at: usize) -> Result<usize, Refusal> {
-        let Some(name) = self.slides.own.get(at).filter(|name| !name.is_empty()) else {
-            return moved(SLIDE);
-        };
-        let place = |slides: &[String]| {
-            let named = slides.iter().enumerate().filter(|(_, own)| *own == name);
-            only(named.map(|(at, _)| at))
-        };
-        match (place(&self.slides.own), place(&self.slides.theirs)) {
-            (Some(_), Some(there)) => Ok(there),
+        match self.names.place(at) {
+            Some(there) if is_same(&self.own.slides[at], &self.theirs.slides[there]) => Ok(there),
             _ => moved(SLIDE),
         }
     }
@@ -190,12 +178,29 @@ impl<'a> Decks<'a> {
         Ok((own, next))
     }
 
+    /// Letters that are typed over go with their look.
+    fn typed(
+        &self,
+        slide: &mut usize,
+        text: &mut usize,
+        paragraph: &mut usize,
+        change: &TextChange,
+    ) -> Result<(), Refusal> {
+        let ((own, theirs), _) = self.text(slide, text, paragraph)?;
+        let range = change.start..change.end;
+        let all = (&TextFormat::default(), true);
+        if look(&own.runs, &range, all) != look(&theirs.runs, &range, all) {
+            return moved(LOOK);
+        }
+        Ok(())
+    }
+
     fn fit(&self, edit: &mut SlideEdit) -> Result<(), Refusal> {
         let count = self.theirs.slides.len();
         match edit {
             // A slide that somebody else has moved would go back.
             SlideEdit::MoveSlide { .. } => {
-                if self.slides.own != self.slides.theirs {
+                if !self.names.agree() {
                     return moved(SLIDES);
                 }
             }

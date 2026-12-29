@@ -3,7 +3,7 @@
 //! it is right at all, and to the current one, where its place has moved to.
 use super::super::edit::{Changed, Refusal};
 use super::{
-    fit::{Drift, Fit},
+    fit::{self, Drift, Fit, numbered},
     from_wire,
     view::limits,
 };
@@ -78,6 +78,14 @@ fn sheet(edit: SheetEdit) -> Result<Edit, Refusal> {
     })
 }
 
+/// The format of numbers that the cell had for whoever typed this one.
+fn read_with(edit: &SheetEdit) -> Option<String> {
+    match edit {
+        SheetEdit::Set { number, .. } => number.clone(),
+        _ => None,
+    }
+}
+
 fn slide(edit: SlideEdit) -> Result<Edit, Refusal> {
     Ok(match edit {
         SlideEdit::Type {
@@ -148,6 +156,8 @@ fn office(
     base: &[u8],
     head: Option<&[u8]>,
     edits: Vec<Edit>,
+    // The format of numbers that each was read with, if that says what it means.
+    read: &[Option<String>],
 ) -> Result<Changed, Refusal> {
     let steps = steps(edits);
     if steps.len() > STEPS {
@@ -157,12 +167,17 @@ fn office(
     if let Some(head) = head {
         theirs = Some((head.to_vec(), Fit::new(format, base, head).map_err(moved)?));
     }
-    let mut stale_charts = false;
+    let (mut stale_charts, mut next) = (false, 0);
     for step in steps {
+        let from = next;
+        next += step.len();
+        let read = read.get(from..next).unwrap_or_default();
+        // Steps before it can have given the cell another one, so this comes in between.
+        numbered(&own, &step, read)?;
         let done = apply(format, &own, &step)?;
         match &mut theirs {
             Some((theirs, fit)) => {
-                let step = fit.step(&own, theirs, &step)?;
+                let step = fit.step(&own, theirs, &step, read)?;
                 let done = apply(format, theirs, &step).map_err(moved)?;
                 stale_charts |= done.stale_charts;
                 *theirs = done.bytes;
@@ -361,19 +376,24 @@ impl Texts {
     /// Makes edits that all count from the text as it is now.
     fn apply(&mut self, edits: &[aulora_plain::TextEdit]) -> Result<(), Refusal> {
         let before = self.own.text().len();
+        // Places count in the text as it is before them.
+        let there = self.theirs.as_ref().map(|(_, drift)| {
+            let there = edits.iter().map(|edit| {
+                let start = drift.place(self.own.text(), edit)?;
+                Ok(aulora_plain::TextEdit {
+                    start,
+                    end: start + edit.end - edit.start,
+                    ..edit.clone()
+                })
+            });
+            there.collect::<Result<Vec<_>, Refusal>>()
+        });
+        // What is wrong where it was written comes first.
         self.own.apply(0, edits)?;
-        let Some((theirs, drift)) = &mut self.theirs else {
+        let (Some((theirs, drift)), Some(there)) = (&mut self.theirs, there) else {
             return Ok(());
         };
-        let there = edits.iter().map(|edit| {
-            let start = drift.place(&(edit.start..edit.end))?;
-            Ok(aulora_plain::TextEdit {
-                start,
-                end: start + edit.end - edit.start,
-                ..edit.clone()
-            })
-        });
-        let there = there.collect::<Result<Vec<_>, Refusal>>()?;
+        let there = there?;
         let was = theirs.text().len();
         theirs.apply(0, &there).map_err(moved)?;
         match edits {
@@ -412,28 +432,41 @@ fn text(base: &[u8], head: Option<&[u8]>, edits: Vec<TextEdit>) -> Result<Change
 
 const COLUMNS: &str = "somebody changed the columns";
 
-/// Whether an edit that counts columns means the same ones in a table that isn't the same any
-/// more. The text around a place says which row it is, and nothing of its columns.
-fn same_columns(edit: &CsvEdit, own: &Grid, theirs: &Grid) -> Result<(), Refusal> {
+/// Whether an edit of a table means the same in one that isn't the same any more. The lines around
+/// a place say nothing of its columns, and a row can be on several of them.
+fn same_rows(edit: &CsvEdit, own: &Grid, theirs: &Grid, drift: &Drift) -> Result<(), Refusal> {
+    let no = |why: &'static str| Err(Refusal::Moved(why.into()));
+    // All of the row is there as it was, and it is a row there too.
+    let kept = |row: usize| {
+        let stretch = own.stretch(row).filter(|stretch| !stretch.is_empty());
+        stretch.is_some_and(|stretch| {
+            let there = drift.find(&stretch);
+            there.is_ok_and(|at| theirs.is_row(&(at..at + stretch.len())))
+        })
+    };
     match edit {
-        // The field is in a row that nobody changed, or it isn't found.
+        CsvEdit::Set { row, .. } | CsvEdit::RemoveRow { row } if !kept(*row) => {
+            no("somebody changed or removed that row")
+        }
         CsvEdit::Set { .. } | CsvEdit::RemoveRow { .. } => Ok(()),
-        CsvEdit::InsertRow { .. } => {
+        CsvEdit::InsertRow { row, .. } => {
             let first = |grid: &Grid| -> Vec<String> {
                 let fields = grid.row(0).into_iter().flatten();
                 fields.map(|field| field.value.clone()).collect()
             };
-            let same = own.column_count() == theirs.column_count() && first(own) == first(theirs);
-            if same {
-                Ok(())
-            } else {
-                Err(Refusal::Moved(COLUMNS.into()))
+            if own.column_count() != theirs.column_count() || first(own) != first(theirs) {
+                return no(COLUMNS);
             }
+            // It goes in front of that one, or behind the last.
+            let last = own.row_count().checked_sub(1);
+            if !last.is_some_and(|last| kept(*row.min(&last))) {
+                return no("somebody changed the rows there");
+            }
+            Ok(())
         }
         // It goes through every row, also those that whoever made it hasn't seen.
         CsvEdit::InsertColumn { .. } | CsvEdit::RemoveColumn { .. } => {
-            let why = "somebody changed other rows, and a column goes through all of them";
-            Err(Refusal::Moved(why.into()))
+            no("somebody changed other rows, and a column goes through all of them")
         }
     }
 }
@@ -477,7 +510,7 @@ fn grid(base: &[u8], head: Option<&[u8]>, edits: Vec<GridEdit>) -> Result<Change
             && !drift.is_none()
         {
             let theirs = read(theirs, delimiter).map_err(moved)?;
-            same_columns(&edit, &own, &theirs)?;
+            same_rows(&edit, &own, &theirs, drift)?;
         }
         texts.apply(&plan)?;
     }
@@ -495,6 +528,23 @@ fn all<T, U>(edits: Vec<T>, one: fn(T) -> Result<U, Refusal>) -> Result<Vec<U>, 
     edits.into_iter().map(one).collect()
 }
 
+/// Whether these edits may make one version of two: they were made for `side`, and take over what
+/// `other` has. Whatever says something about other places has to say the same in both.
+pub(super) fn mixed(
+    format: Format,
+    side: &[u8],
+    other: &[u8],
+    edits: &Edits,
+) -> Result<(), Refusal> {
+    match (format, edits) {
+        (Format::Xlsx, Edits::Workbook(edits)) => {
+            fit::mixed(side, other, &all(edits.clone(), sheet)?)
+        }
+        // Texts, slides and marks bring everything along that they are.
+        _ => Ok(()),
+    }
+}
+
 /// Makes the edits, all of them or none.
 pub(super) fn change(
     format: Format,
@@ -505,11 +555,16 @@ pub(super) fn change(
     at: i64,
 ) -> Result<Changed, Refusal> {
     match (format, edits) {
-        (Format::Docx, Edits::Word(edits)) => office(Office::Docx, base, head, all(edits, word)?),
-        (Format::Xlsx, Edits::Workbook(edits)) => {
-            office(Office::Xlsx, base, head, all(edits, sheet)?)
+        (Format::Docx, Edits::Word(edits)) => {
+            office(Office::Docx, base, head, all(edits, word)?, &[])
         }
-        (Format::Pptx, Edits::Deck(edits)) => office(Office::Pptx, base, head, all(edits, slide)?),
+        (Format::Xlsx, Edits::Workbook(edits)) => {
+            let read: Vec<Option<String>> = edits.iter().map(read_with).collect();
+            office(Office::Xlsx, base, head, all(edits, sheet)?, &read)
+        }
+        (Format::Pptx, Edits::Deck(edits)) => {
+            office(Office::Pptx, base, head, all(edits, slide)?, &[])
+        }
         (Format::Pdf, Edits::Pdf(marks)) => pdf(base, head, marks, by, at),
         (Format::Png | Format::Jpeg | Format::Webp, Edits::Picture(edits)) => {
             picture(base, head, edits)

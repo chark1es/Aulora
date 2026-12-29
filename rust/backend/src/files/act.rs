@@ -326,13 +326,22 @@ fn digest(edit: &api::Edit, log: &super::Log, caller: &Caller) -> Result<Vec<u8>
 /// The bytes that the edits were made to, and what came of them.
 type Made = (Vec<u8>, Result<Changed, Refusal>);
 
-/// Makes the edits to the version they were written for, or to `head` if that is given.
+/// A version beside the one that edits were written for.
+#[derive(Clone, Copy)]
+enum Beside {
+    /// The current one. The edits go into this one if they still fit.
+    Head(i64),
+    /// The other one of a conflict, from which they take over something.
+    Other(i64),
+}
+
+/// Makes the edits to the version they were written for, or to a newer one.
 async fn make(
     state: &State,
     actor: &Actor,
     caller: &Caller,
     edit: &api::Edit,
-    head: Option<i64>,
+    beside: Option<Beside>,
 ) -> Result<Made> {
     let base = version(state, actor, &edit.file, edit.base).await?;
     let Edits {
@@ -340,10 +349,16 @@ async fn make(
         kind,
         editor,
     } = editor(state, &edit.file).await?;
-    let current = match head {
-        Some(head) => Some(version(state, actor, &edit.file, head).await?),
-        None => None,
-    };
+    let (mut current, mut other) = (None, None);
+    match beside {
+        Some(Beside::Head(head)) => {
+            current = Some(version(state, actor, &edit.file, head).await?);
+        }
+        Some(Beside::Other(tip)) => {
+            other = Some(version(state, actor, &edit.file, tip).await?);
+        }
+        None => {}
+    }
     let name: Option<String> = sqlx::query_scalar("SELECT name FROM accounts WHERE user_id = $1")
         .bind(caller.user.as_str())
         .fetch_optional(state.pool())
@@ -353,6 +368,7 @@ async fn make(
         kind,
         base,
         head: current,
+        other,
         edits: edit.edits.clone(),
         by: Author {
             name: name.unwrap_or_else(|| caller.user.to_string()),
@@ -398,7 +414,8 @@ impl Act for api::Edit {
         let head = head.map_err(from_log)?.id;
         let newer = (head != self.base).then_some(head);
         let (mut on, mut merged) = (head, newer.is_some());
-        let (mut before, mut done) = make(state, &actor, caller, &self, newer).await?;
+        let (mut before, mut done) =
+            make(state, &actor, caller, &self, newer.map(Beside::Head)).await?;
         if let Err(Refusal::Moved(why)) = &done {
             if !self.beside {
                 return Ok(Edited::Moved {
@@ -528,7 +545,11 @@ async fn made_of_both(
         beside: false,
     };
     let _room = state.files().room(&caller.user).await?;
-    let (_, made) = make(state, actor, caller, &edit, None).await?;
+    let other = Beside::Other(match side {
+        Side::Current => resolve.tip,
+        Side::Other => resolve.head,
+    });
+    let (_, made) = make(state, actor, caller, &edit, Some(other)).await?;
     let made = made.map_err(refused)?;
     let noted = Noted {
         file: resolve.file.clone(),

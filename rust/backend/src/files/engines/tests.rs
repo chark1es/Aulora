@@ -1488,6 +1488,575 @@ fn an_old_mark_goes_only_onto_the_page_that_it_was_made_for() {
     )));
 }
 
+fn costs(cell: &str, seen: CellContent, content: CellContent) -> SheetEdit {
+    SheetEdit::Set {
+        sheet: "Costs".into(),
+        cell: cell.into(),
+        seen,
+        content,
+        number: None,
+    }
+}
+
+/// `Sheet1`, and `Costs` with these.
+fn with_costs(held: Vec<(&str, CellContent)>) -> Vec<u8> {
+    let mut steps = vec![SheetEdit::AddSheet {
+        name: "Costs".into(),
+        at: 1,
+    }];
+    let held = held.into_iter();
+    steps.extend(held.map(|(cell, content)| costs(cell, CellContent::Empty, content)));
+    let blank = blank(Format::Xlsx).unwrap();
+    made(Format::Xlsx, &blank, None, Edits::Workbook(steps)).unwrap()
+}
+
+fn rows_in_costs(rows: &str) -> SheetEdit {
+    SheetEdit::InsertRows {
+        sheet: "Costs".into(),
+        rows: rows.into(),
+    }
+}
+
+/// All formulas look the same to whoever looks for the rows, and one more came in front of them.
+#[test]
+fn an_old_formula_stays_out_of_rows_that_look_alike() {
+    let base = with_costs(vec![("A1", formula("10*1")), ("A2", formula("20*1"))]);
+    let theirs = vec![
+        rows_in_costs("1"),
+        costs("A1", CellContent::Empty, formula("5*1")),
+        costs("B1", CellContent::Empty, CellContent::Text("new".into())),
+    ];
+    let head = made(Format::Xlsx, &base, None, Edits::Workbook(theirs)).unwrap();
+    let mine = set("A1", CellContent::Empty, formula("Costs!A2"));
+    let mine = Edits::Workbook(vec![mine]);
+    assert!(is_moved(&made(Format::Xlsx, &base, Some(&head), mine)));
+}
+
+/// Both add a sheet, and each file gives it a number by chance. The steps after that still know
+/// which one is meant.
+#[test]
+fn a_sheet_that_an_old_edit_adds_is_known_to_its_next_steps() {
+    let base = with_costs(vec![("A1", number(1.0))]);
+    let theirs = Edits::Workbook(vec![costs("A2", CellContent::Empty, number(2.0))]);
+    let head = made(Format::Xlsx, &base, None, theirs).unwrap();
+    let new = |cell: &str, content| SheetEdit::Set {
+        sheet: "New".into(),
+        cell: cell.into(),
+        seen: CellContent::Empty,
+        content,
+        number: None,
+    };
+    let mine = vec![
+        SheetEdit::AddSheet {
+            name: "New".into(),
+            at: 0,
+        },
+        new("A1", number(3.0)),
+        SheetEdit::MoveSheet {
+            sheet: "New".into(),
+            to: 2,
+        },
+        new("A2", number(4.0)),
+        costs("A3", CellContent::Empty, number(5.0)),
+    ];
+    let done = made(Format::Xlsx, &base, Some(&head), Edits::Workbook(mine)).unwrap();
+    let held: Vec<_> = cells(&done).into_iter().map(|cell| cell.1).collect();
+    assert_eq!(held, [1.0, 2.0, 5.0, 3.0, 4.0].map(number));
+}
+
+/// `20` in a cell for dollars is something else than in one for euros.
+#[test]
+fn a_typed_number_goes_only_into_a_cell_that_shows_it_as_it_was_read() {
+    let format = |number: &str| SheetEdit::FormatCells {
+        sheet: "Costs".into(),
+        range: "A1".into(),
+        format: CellFormat {
+            number: Some(number.into()),
+            ..CellFormat::default()
+        },
+    };
+    let twenty = |read: Option<&str>| SheetEdit::Set {
+        sheet: "Costs".into(),
+        cell: "A1".into(),
+        seen: number(10.0),
+        content: number(20.0),
+        number: read.map(Into::into),
+    };
+    let (dollars, euros) = ("\"$\"0.00", "0.00 \"€\"");
+    let plain = with_costs(vec![("A1", number(10.0)), ("B1", number(1.0))]);
+    let base = made(
+        Format::Xlsx,
+        &plain,
+        None,
+        Edits::Workbook(vec![format(dollars)]),
+    )
+    .unwrap();
+    let head = made(
+        Format::Xlsx,
+        &base,
+        None,
+        Edits::Workbook(vec![format(euros)]),
+    )
+    .unwrap();
+    let mine = |head: Option<&[u8]>, steps| made(Format::Xlsx, &base, head, Edits::Workbook(steps));
+    assert!(is_moved(&mine(Some(&head), vec![twenty(Some(dollars))])));
+    // An app that doesn't say how it read the number is asked all the same.
+    assert!(is_moved(&mine(Some(&head), vec![twenty(None)])));
+    assert!(mine(None, vec![twenty(Some(dollars))]).is_ok());
+    assert!(is_moved(&mine(None, vec![twenty(Some(euros))])));
+    // After a step of the same edit the cell has that one.
+    assert!(mine(None, vec![format("0%"), twenty(Some("0%"))]).is_ok());
+    let without = |steps| made(Format::Xlsx, &plain, None, Edits::Workbook(steps));
+    assert!(without(vec![twenty(Some("General"))]).is_ok());
+    assert!(is_moved(&without(vec![twenty(Some(dollars))])));
+    // Nobody has changed that cell, but another one.
+    let other = Edits::Workbook(vec![costs("B1", number(1.0), number(2.0))]);
+    let other = made(Format::Xlsx, &base, None, other).unwrap();
+    assert!(mine(Some(&other), vec![twenty(Some(dollars))]).is_ok());
+}
+
+/// One version made of both, as somebody decides between two. The amounts are two rows lower in
+/// the current one.
+#[test]
+fn a_solution_of_both_versions_takes_no_formula_that_reads_other_cells() {
+    let word = |text: &str| CellContent::Text(text.into());
+    let base = with_costs(vec![
+        ("A1", word("Rent")),
+        ("B1", number(900.0)),
+        ("A2", word("Food")),
+        ("B2", number(80.0)),
+    ]);
+    let change = |steps| made(Format::Xlsx, &base, None, Edits::Workbook(steps)).unwrap();
+    let mine = change(vec![set("C3", CellContent::Empty, formula("Costs!B2*5"))]);
+    let shifted = change(vec![rows_in_costs("1:2")]);
+    let solve = |side: &[u8], other: &[u8], step: SheetEdit| {
+        change::mixed(Format::Xlsx, side, other, &Edits::Workbook(vec![step]))
+    };
+    let refused = |answer: Result<(), Refusal>, words: [&str; 2]| match answer {
+        Err(Refusal::Moved(why)) => {
+            assert!(words.iter().all(|word| why.contains(word)), "{why}");
+        }
+        other => panic!("{other:?}"),
+    };
+    let taken = || set("C3", CellContent::Empty, formula("Costs!B2*5"));
+    refused(solve(&shifted, &mine, taken()), ["Sheet1", "C3"]);
+    // The other way round: the amounts come into the version with the formula.
+    let amounts = costs("B4", CellContent::Empty, number(80.0));
+    refused(
+        solve(&mine, &shifted, amounts),
+        ["Costs", "rows or columns"],
+    );
+    // Neither is a problem where only a value was changed.
+    let dearer = change(vec![costs("B2", number(80.0), number(90.0))]);
+    solve(&dearer, &mine, taken()).unwrap();
+    solve(&mine, &dearer, costs("B2", number(80.0), number(90.0))).unwrap();
+    // What isn't read by it doesn't count.
+    solve(&shifted, &mine, set("D1", CellContent::Empty, number(1.0))).unwrap();
+}
+
+/// Somebody took a slide away and copied another one. Its number isn't given to the copy.
+#[test]
+fn an_old_edit_knows_a_slide_that_was_removed_from_the_next_one() {
+    let blank = blank(Format::Pptx).unwrap();
+    let copy = |seen| SlideEdit::DuplicateSlide { seen, slide: 0 };
+    let base = made(Format::Pptx, &blank, None, Edits::Deck(vec![copy(1)])).unwrap();
+    let theirs = vec![SlideEdit::RemoveSlide { seen: 2, slide: 1 }, copy(1)];
+    let head = made(Format::Pptx, &base, None, Edits::Deck(theirs)).unwrap();
+    let write = |slide| SlideEdit::Type {
+        slide,
+        text: 0,
+        paragraph: 0,
+        seen: String::new(),
+        start: 0,
+        end: 0,
+        new: "Mine".into(),
+    };
+    let mine = |slide| {
+        let edits = Edits::Deck(vec![write(slide)]);
+        made(Format::Pptx, &base, Some(&head), edits)
+    };
+    assert!(is_moved(&mine(1)));
+    assert!(mine(0).is_ok());
+}
+
+#[test]
+fn letters_that_somebody_linked_are_not_typed_over() {
+    let base = document(&["one two", "end"]);
+    let theirs = vec![WordEdit::Link {
+        paragraph: 0,
+        seen: "one two".into(),
+        start: 0,
+        end: 3,
+        target: "https://example.org/".into(),
+    }];
+    let head = made(Format::Docx, &base, None, Edits::Word(theirs)).unwrap();
+    let mine = |start: usize, end: usize| {
+        let step = WordEdit::Type {
+            paragraph: 0,
+            seen: "one two".into(),
+            start,
+            end,
+            new: "x".into(),
+        };
+        made(Format::Docx, &base, Some(&head), Edits::Word(vec![step]))
+    };
+    assert!(is_moved(&mine(0, 7)) && is_moved(&mine(1, 2)));
+    // Other letters, and none.
+    assert!(mine(4, 7).is_ok() && mine(7, 7).is_ok());
+}
+
+#[test]
+fn two_who_fill_the_same_empty_field_do_not_write_it_together() {
+    let put = |row, column, value: &str| {
+        Edits::Grid(vec![GridEdit::Set {
+            row,
+            column,
+            seen: String::new(),
+            value: value.into(),
+        }])
+    };
+    let base = b"Name,Amount\n,10\nb,2\n";
+    let head = made(Format::Text, base, None, put(1, 0, "Bob")).unwrap();
+    assert_eq!(head, b"Name,Amount\nBob,10\nb,2\n");
+    let mine = |head: &[u8], edits| made(Format::Text, base, Some(head), edits);
+    assert!(is_moved(&mine(&head, put(1, 0, "Alice"))));
+    let head = b"Name,Amount\n,10\nb,3\n";
+    assert_eq!(
+        mine(head, put(1, 0, "Alice")).unwrap(),
+        b"Name,Amount\nAlice,10\nb,3\n"
+    );
+    // A row on two lines, of which somebody changed one.
+    let base = b"Name,Note\na,\"one\ntwo\"\nb,\n";
+    let head = b"Name,Note\na,\"one\n2\"\nb,\n";
+    let edits = Edits::Grid(vec![GridEdit::Set {
+        row: 1,
+        column: 0,
+        seen: "a".into(),
+        value: "x".into(),
+    }]);
+    assert!(is_moved(&made(Format::Text, base, Some(head), edits)));
+}
+
+/// Chance that is the same in every run.
+fn dice(seed: u64) -> impl FnMut(usize) -> usize {
+    let mut number = seed;
+    move |most| {
+        number ^= number << 13;
+        number ^= number >> 7;
+        number ^= number << 17;
+        (number % most as u64) as usize
+    }
+}
+
+/// How many rounds a test with chance goes. `AULORA_ORACLE_ROUNDS` makes it longer, by hand.
+fn rounds(usual: usize) -> usize {
+    let asked = std::env::var("AULORA_ORACLE_ROUNDS").ok();
+    asked
+        .and_then(|rounds| rounds.parse().ok())
+        .unwrap_or(usual)
+}
+
+/// A sheet whose rows and columns have names, which no file has.
+#[derive(Clone, Debug)]
+struct Named {
+    rows: Vec<usize>,
+    columns: Vec<usize>,
+    held: std::collections::BTreeMap<(usize, usize), char>,
+}
+
+impl Named {
+    fn cell(row: usize, column: usize) -> String {
+        format!("{}{}", char::from(b'A' + column as u8), row + 1)
+    }
+
+    fn at(&self, row: usize, column: usize) -> Option<char> {
+        let name = (self.rows[row], self.columns[column]);
+        self.held.get(&name).copied()
+    }
+
+    fn put(&mut self, row: usize, column: usize, letter: Option<char>) {
+        let name = (self.rows[row], self.columns[column]);
+        match letter {
+            Some(letter) => self.held.insert(name, letter),
+            None => self.held.remove(&name),
+        };
+    }
+
+    /// Behind the last row that holds something, and behind the last column.
+    fn ends(&self) -> (usize, usize) {
+        let holds = |row: usize, column: usize| self.at(row, column).is_some();
+        let (rows, columns) = (self.rows.len(), self.columns.len());
+        let row = (0..rows).rfind(|row| (0..columns).any(|column| holds(*row, column)));
+        let column = (0..columns).rfind(|column| (0..rows).any(|row| holds(row, *column)));
+        (row.map_or(0, |at| at + 1), column.map_or(0, |at| at + 1))
+    }
+
+    /// All that it holds, by the names of cells as they are now.
+    fn shown(&self) -> Vec<(String, CellContent)> {
+        let mut found = Vec::new();
+        for row in 0..self.rows.len() {
+            for column in 0..self.columns.len() {
+                if let Some(letter) = self.at(row, column) {
+                    found.push((Self::cell(row, column), content(Some(letter))));
+                }
+            }
+        }
+        found
+    }
+}
+
+fn content(letter: Option<char>) -> CellContent {
+    letter.map_or(CellContent::Empty, |letter| match letter {
+        // Formulas look alike to whoever compares rows.
+        '1'..='9' => CellContent::Formula(format!("{letter}*1")),
+        letter => CellContent::Text(letter.into()),
+    })
+}
+
+/// Somebody changes a sheet at random, and somebody else has begun one change before that. It has
+/// to come to what the second would have done by hand in the newer version, in the very cell that
+/// they meant, or be `Moved`.
+#[test]
+fn whatever_happens_to_a_sheet_an_old_edit_gets_into_its_own_cell_or_nowhere() {
+    let mut dice = dice(0x5eed_0101);
+    let letters = [
+        None,
+        None,
+        Some('x'),
+        Some('x'),
+        Some('1'),
+        Some('2'),
+        Some('a'),
+        Some('b'),
+    ];
+    let blank = blank(Format::Xlsx).unwrap();
+    let second = SheetEdit::AddSheet {
+        name: "Two".into(),
+        at: 1,
+    };
+    let blank = made(Format::Xlsx, &blank, None, Edits::Workbook(vec![second])).unwrap();
+    let (mut kept, mut refused) = (0, 0);
+    for round in 0..rounds(60) {
+        let (rows, columns) = (2 + dice(3), 1 + dice(3));
+        let mut old = Named {
+            rows: (0..rows + 1).collect(),
+            columns: (0..columns + 1).collect(),
+            held: Default::default(),
+        };
+        let mut steps = Vec::new();
+        for row in 0..rows {
+            for column in 0..columns {
+                let letter = letters[dice(8)];
+                old.put(row, column, letter);
+                if letter.is_some() {
+                    let cell = Named::cell(row, column);
+                    steps.push(set(&cell, CellContent::Empty, content(letter)));
+                }
+            }
+        }
+        if steps.is_empty() {
+            continue;
+        }
+        let base = made(Format::Xlsx, &blank, None, Edits::Workbook(steps)).unwrap();
+
+        // Rows and columns come, or they go. Both at once can't be seen in a file.
+        let (mut new, mut theirs) = (old.clone(), Vec::new());
+        let comes = dice(2) == 0;
+        for nth in 0..=dice(2) {
+            let (last_row, last_column) = new.ends();
+            let sheet = || String::from("Sheet1");
+            match dice(4) {
+                0 if last_row > 0 => {
+                    let at = dice(last_row);
+                    let rows = (at + 1).to_string();
+                    let sheet = sheet();
+                    if comes {
+                        new.rows.insert(at, 100 + nth);
+                        theirs.push(SheetEdit::InsertRows { sheet, rows });
+                    } else {
+                        new.rows.remove(at);
+                        theirs.push(SheetEdit::RemoveRows { sheet, rows });
+                    }
+                }
+                1 if last_column > 0 => {
+                    let at = dice(last_column);
+                    let columns = char::from(b'A' + at as u8).to_string();
+                    let sheet = sheet();
+                    if comes {
+                        new.columns.insert(at, 100 + nth);
+                        theirs.push(SheetEdit::InsertColumns { sheet, columns });
+                    } else {
+                        new.columns.remove(at);
+                        theirs.push(SheetEdit::RemoveColumns { sheet, columns });
+                    }
+                }
+                _ => {
+                    let (row, column) = (dice(new.rows.len()), dice(new.columns.len()));
+                    let (was, letter) = (new.at(row, column), letters[dice(8)]);
+                    let stays = new.rows[row] == row && new.columns[column] == column;
+                    // Where some go, nothing new may take the place of one.
+                    if comes || (stays && was.is_some()) {
+                        let cell = Named::cell(row, column);
+                        theirs.push(set(&cell, content(was), content(letter)));
+                        new.put(row, column, letter);
+                    }
+                }
+            }
+        }
+        // What only holds something in rows that went is gone.
+        let (left, across) = (new.rows.clone(), new.columns.clone());
+        new.held
+            .retain(|(row, column), _| left.contains(row) && across.contains(column));
+        let head = made(Format::Xlsx, &base, None, Edits::Workbook(theirs.clone())).unwrap();
+
+        let (row, column) = (dice(old.rows.len()), dice(old.columns.len()));
+        let (cell, was) = (Named::cell(row, column), old.at(row, column));
+        let case = format!("{round}: {old:?} {theirs:?}, then {cell}");
+        // A value in that cell, or a formula on another sheet that reads it.
+        let reads = dice(3) == 0;
+        let step = if reads {
+            SheetEdit::Set {
+                sheet: "Two".into(),
+                cell: "A1".into(),
+                seen: CellContent::Empty,
+                content: CellContent::Formula(format!("Sheet1!{cell}")),
+                number: None,
+            }
+        } else {
+            set(&cell, content(was), content(Some('m')))
+        };
+        let answer = made(
+            Format::Xlsx,
+            &base,
+            Some(&head),
+            Edits::Workbook(vec![step]),
+        );
+        // Where its row and its column are by now. Behind the last that hold something, all are
+        // alike, and no file tells one from the next.
+        let ends = old.ends();
+        let place = |names: &[usize], at: usize, end: usize| match at < end {
+            true => names.iter().position(|name| *name == at),
+            false => Some(at),
+        };
+        let now = (
+            place(&new.rows, row, ends.0),
+            place(&new.columns, column, ends.1),
+        );
+        let done = match answer {
+            Err(Refusal::Moved(_)) => {
+                refused += 1;
+                continue;
+            }
+            Err(why) => panic!("{case}: {why:?}"),
+            Ok(done) => done,
+        };
+        kept += 1;
+        assert_eq!(now, (Some(row), Some(column)), "{case}: it has moved");
+        let mut found: Vec<_> = cells(&done)
+            .into_iter()
+            .map(|cell| (cell.0, cell.1))
+            .collect();
+        if reads {
+            let formula = CellContent::Formula(format!("Sheet1!{cell}"));
+            assert_eq!(found.pop(), Some(("A1".into(), formula)), "{case}");
+            assert_eq!(found, new.shown(), "{case}");
+            continue;
+        }
+        assert_eq!(new.at(row, column), was, "{case}: it holds something else");
+        new.put(row, column, Some('m'));
+        assert_eq!(found, new.shown(), "{case}");
+    }
+    assert!(kept > 0 && refused > 0, "{kept} {refused}");
+}
+
+/// The same for the rows of a CSV file, and for its fields.
+#[test]
+fn whatever_happens_to_a_table_an_old_edit_gets_into_its_own_row_or_nowhere() {
+    type Row = (usize, [&'static str; 2]);
+    let mut dice = dice(0x5eed_0202);
+    let words = ["", "", "x", "x", "a", "b", "c"];
+    let written = |rows: &[Row]| -> String {
+        rows.iter()
+            .map(|(_, [first, second])| format!("{first},{second}\n"))
+            .collect()
+    };
+    let (mut kept, mut refused) = (0, 0);
+    for round in 0..rounds(3000) {
+        let count = 2 + dice(4);
+        let old: Vec<Row> = (0..count)
+            .map(|name| (name, [words[dice(7)], words[dice(7)]]))
+            .collect();
+        let (mut new, comes) = (old.clone(), dice(2) == 0);
+        for nth in 0..=dice(2) {
+            let at = dice(new.len());
+            match dice(2) {
+                0 if comes => {
+                    let at = dice(new.len() + 1);
+                    new.insert(at, (100 + nth, [words[dice(7)], words[dice(7)]]));
+                }
+                0 if new.len() > 1 => drop(new.remove(at)),
+                _ => new[at].1[dice(2)] = words[dice(7)],
+            }
+        }
+        let (base, head) = (written(&old), written(&new));
+        let (row, column) = (dice(count), dice(2));
+        let (step, kind) = match dice(3) {
+            0 => (GridEdit::RemoveRow { row }, 0),
+            1 => (
+                GridEdit::InsertRow {
+                    row,
+                    values: vec!["m".into(), "m".into()],
+                },
+                1,
+            ),
+            _ => (
+                GridEdit::Set {
+                    row,
+                    column,
+                    seen: old[row].1[column].into(),
+                    value: "m".into(),
+                },
+                2,
+            ),
+        };
+        let done = |at: usize| {
+            let mut rows = new.clone();
+            match kind {
+                0 => drop(rows.remove(at)),
+                1 => rows.insert(at, (200, ["m", "m"])),
+                _ => rows[at].1[column] = "m",
+            }
+            written(&rows)
+        };
+        let case = format!("{round}: {base:?} {head:?} {step:?}");
+        // The row itself if nobody changed it, or the only one that reads the same.
+        let own = new.iter().position(|one| *one == old[row]);
+        let reads = |rows: &[Row]| -> Vec<usize> {
+            let same = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, own)| own.1 == old[row].1);
+            same.map(|(at, _)| at).collect()
+        };
+        let only = match (&reads(&old)[..], &reads(&new)[..]) {
+            ([_], [there]) => Some(*there),
+            _ => None,
+        };
+        let edits = Edits::Grid(vec![step]);
+        match made(Format::Text, base.as_bytes(), Some(head.as_bytes()), edits) {
+            Err(Refusal::Moved(_)) => refused += 1,
+            Err(why) => panic!("{case}: {why:?}"),
+            Ok(found) => {
+                kept += 1;
+                let found = String::from_utf8(found).unwrap();
+                let wanted: Vec<String> = [own, only].into_iter().flatten().map(done).collect();
+                assert!(wanted.contains(&found), "{case}: {found:?}, not {wanted:?}");
+            }
+        }
+    }
+    assert!(kept > rounds(3000) / 20 && refused > 0, "{kept} {refused}");
+}
+
 #[test]
 fn a_large_document_comes_in_parts_that_join() {
     let long = "x".repeat(400_000);
