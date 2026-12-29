@@ -16,6 +16,13 @@ impl Phone {
     fn field(&mut self) -> String {
         self.board().field.fill.unwrap_or_default()
     }
+
+    /// The same, and the field has it then. Every app says so, and is told only of what is new.
+    fn filled(&mut self) -> String {
+        let text = self.field();
+        self.write(&text);
+        text
+    }
 }
 
 #[test]
@@ -67,13 +74,13 @@ fn an_edit_makes_way_for_what_is_shared() {
     phone.share("shared", 0);
     phone.share_here();
     assert!(!phone.board().field.is_edit);
-    assert_eq!(phone.field(), "shared");
+    assert_eq!(phone.filled(), "shared");
     // What they had changed is still there, and so it is after the app has ended.
     phone.does("m1", Does::Edit);
-    assert_eq!(phone.field(), "another text");
+    assert_eq!(phone.filled(), "another text");
     phone.share("more", 0);
     phone.share_here();
-    assert_eq!(phone.field(), "shared\nmore");
+    assert_eq!(phone.filled(), "shared\nmore");
     phone.pass(1_000);
     let mut phone = phone.again();
     phone.act(&Action::OpenChannel(phone.account, id("general")));
@@ -84,9 +91,9 @@ fn an_edit_makes_way_for_what_is_shared() {
     };
     let data = serde_json::to_value(ChannelSnapshot { window, read: 0 }).unwrap();
     phone.hear(snapshot("chat:general", data));
-    assert_eq!(phone.field(), "shared\nmore");
+    assert_eq!(phone.filled(), "shared\nmore");
     phone.does("m1", Does::Edit);
-    assert_eq!(phone.field(), "another text");
+    assert_eq!(phone.filled(), "another text");
 }
 
 #[test]
