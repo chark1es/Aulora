@@ -1,9 +1,9 @@
 //! Messages on their way, on screen. What is stored, what leaves next and what
 //! an answer means is decided in `aulora-client-chat`, for every client.
-use aulora_api::{Command, Id, chat::SendMessage};
+use aulora_api::{Id, chat::SendMessage};
 use aulora_client_chat::outbox::{self as rules, Answer, Next, Unsent};
 use aulora_storage::Error;
-use aulora_web_client::{Link, News, new_id};
+use aulora_web_client::{Link, News, Order, new_id};
 use aulora_web_shell::{Shared, Shell};
 use aulora_web_storage::Saving;
 use leptos::{prelude::*, task::spawn_local};
@@ -167,7 +167,9 @@ impl Outbox {
         spawn_local(async move {
             let live = outbox.shell.live();
             let args = serde_json::to_value(&next.message).unwrap_or_default();
-            let answer = live.send(next.id.clone(), SendMessage::NAME, args).await;
+            let answer = live
+                .send(next.id.clone(), Order::of::<SendMessage>(), args)
+                .await;
             outbox.unsaved.update_value(|unsaved| {
                 unsaved.leaving.retain(|id| *id != next.id);
                 match answer {

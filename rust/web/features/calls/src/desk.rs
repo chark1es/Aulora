@@ -39,7 +39,7 @@ use aulora_web_call::{
     MakeCover, Mine, Over, Page, Sound, Source, State, Status, Track as Heard, Trouble, Writer,
     decodes,
 };
-use aulora_web_client::{Link, StreamUpdate, Subscription, new_id};
+use aulora_web_client::{Link, Order, StreamUpdate, Subscription, new_id};
 use aulora_web_shell::{Shell, pause};
 use aulora_web_storage::Turn;
 use js_sys::Array;
@@ -830,14 +830,14 @@ impl Desk {
 
     fn run<C: Command>(self, command: &C, done: impl FnOnce(Option<Value>) + 'static) {
         let args = serde_json::to_value(command).unwrap_or_default();
-        self.send(C::NAME, args, Box::new(done));
+        self.send(Order::of::<C>(), args, Box::new(done));
     }
 
     /// The same code for every command.
-    fn send(self, name: &'static str, args: Value, done: Box<dyn FnOnce(Option<Value>)>) {
+    fn send(self, order: Order, args: Value, done: Box<dyn FnOnce(Option<Value>)>) {
         let live = self.shell.live();
         spawn_local(async move {
-            match live.send(new_id(), name, args).await {
+            match live.send(new_id(), order, args).await {
                 Ok(output) => done(Some(output)),
                 Err(failure) => {
                     // The page says by itself that nobody is signed in any more.

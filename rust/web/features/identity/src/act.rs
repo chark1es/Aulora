@@ -4,7 +4,7 @@ use aulora_api::{
     Code, Command, Failure,
     identity::{Confirm, GetMe, Me, path},
 };
-use aulora_web_client::new_id;
+use aulora_web_client::{Order, new_id};
 use aulora_web_shell::Shell;
 use aulora_web_ui::{Dialog, TextField, follow, set_back};
 use futures_channel::oneshot;
@@ -93,10 +93,10 @@ fn redraw_soon() {
 
 /// Every command goes through here, whatever its type is, so that the client
 /// has this code once.
-async fn act_as(shell: Shell, name: &'static str, args: Value) -> Option<Value> {
+async fn act_as(shell: Shell, order: Order, args: Value) -> Option<Value> {
     let live = shell.live();
     UNDER_WAY.set(UNDER_WAY.get() + 1);
-    let answer = with_proof(|| live.send(new_id(), name, args.clone())).await;
+    let answer = with_proof(|| live.send(new_id(), order, args.clone())).await;
     UNDER_WAY.set(UNDER_WAY.get() - 1);
     match answer {
         Ok(output) => {
@@ -114,9 +114,9 @@ async fn act_as(shell: Shell, name: &'static str, args: Value) -> Option<Value> 
     }
 }
 
-fn run_as(shell: Shell, name: &'static str, args: Value, done: Box<dyn FnOnce(&Value)>) {
+fn run_as(shell: Shell, order: Order, args: Value, done: Box<dyn FnOnce(&Value)>) {
     spawn_local(async move {
-        if let Some(output) = act_as(shell, name, args).await {
+        if let Some(output) = act_as(shell, order, args).await {
             done(&output);
         }
     });
@@ -134,7 +134,7 @@ fn read<C: Command>(shell: Shell, output: &Value) -> Option<C::Output> {
 /// connection it waits for one.
 pub async fn act<C: Command>(shell: Shell, command: &C) -> Option<C::Output> {
     let args = serde_json::to_value(command).unwrap_or_default();
-    let output = act_as(shell, C::NAME, args).await?;
+    let output = act_as(shell, Order::of::<C>(), args).await?;
     read::<C>(shell, &output)
 }
 
@@ -146,7 +146,7 @@ pub fn run<C: Command>(shell: Shell, command: C, done: impl FnOnce(C::Output) + 
             done(output);
         }
     };
-    run_as(shell, C::NAME, args, Box::new(done));
+    run_as(shell, Order::of::<C>(), args, Box::new(done));
 }
 
 /// Deletes the account. Whatever comes of it, the shell clears this browser if the account is
