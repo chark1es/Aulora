@@ -15,7 +15,7 @@ use aulora_account::{
     fixtures::{self, id},
 };
 use aulora_api::{
-    Code, Failure, Id, Server,
+    Code, Failure, Id, Server, SessionOver,
     chat::{Mentions, Message, Replies, Unread},
     identity::Device,
 };
@@ -1079,6 +1079,15 @@ impl App {
         for (socket, _) in sockets {
             let refused = None;
             self.events.push_back(Event::Closed { socket, refused });
+        }
+        self.settle();
+    }
+
+    /// The password is another one now, so everybody has to sign in again.
+    pub fn lapse(&mut self) {
+        let reason = Some(SessionOver::PasswordChanged);
+        for (socket, _) in std::mem::take(&mut self.sockets) {
+            self.hear(socket, Server::SignInRequired { reason });
         }
         self.settle();
     }

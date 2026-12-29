@@ -1025,6 +1025,9 @@ impl Client {
                 // Nothing of the workspace may stay in sight.
                 let goes = |pane: &crate::Pane| matches!(pane, crate::Pane::Services(pane) if !pane.is_own());
                 self.panes.cut_in(&account, goes);
+                if let Some(desk) = self.sections.services.of_mut(account) {
+                    desk.leave();
+                }
             }
             out.extend(self.follow_visit(account, now));
             out.extend(self.follow_offer(account, now));

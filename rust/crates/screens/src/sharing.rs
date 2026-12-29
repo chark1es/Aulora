@@ -46,7 +46,7 @@ impl Client {
 
     /// Without an account, there is nowhere to go.
     pub(crate) fn only_for_members(&mut self) {
-        let is_alone = self.accounts.is_ready() && self.accounts.all().is_empty();
+        let is_alone = self.accounts.is_ready() && self.accounts.signed_in().next().is_none();
         if is_alone && self.sharing.take().is_some() {
             self.tell(SIGN_IN);
         }

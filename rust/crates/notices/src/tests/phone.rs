@@ -315,3 +315,16 @@ fn what_is_over_goes_with_a_silent_push() {
     app.call(|notices, accounts, now| notices.came_back(accounts, now));
     assert!(!app.sees().iter().any(|(_, body)| *body == "are you there?"));
 }
+
+/// Whoever has to sign in again must not read on, and neither must anybody else who has the
+/// phone. What the device has kept stays for them.
+#[test]
+fn an_account_without_a_session_shows_no_notice() {
+    let mut app = App::start();
+    app.say("general", "theo", "hello");
+    assert_eq!(app.sees().len(), 1);
+    let begins = Notices::begins(&app.accounts);
+    app.lapse();
+    assert!(app.sees().is_empty());
+    assert!(Notices::begins(&app.accounts).is_empty() && begins.len() == 1);
+}

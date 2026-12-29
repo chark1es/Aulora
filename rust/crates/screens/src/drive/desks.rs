@@ -1403,7 +1403,7 @@ impl sections::Part for Desks {
         let mut out = Outcome::default();
         match told {
             Told::Ready { .. } | Told::SignedIn { .. } => {
-                let there: Vec<u64> = accounts.all().iter().map(|one| one.number).collect();
+                let there: Vec<u64> = accounts.signed_in().map(|one| one.number).collect();
                 self.0.retain(|number, _| there.contains(number));
                 for number in there {
                     if !self.0.contains_key(&number)

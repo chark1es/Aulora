@@ -15,7 +15,7 @@ use crate::{
     input::Held,
     keeping::{Keeper, What},
     paper::{self, At, Paper, Typing},
-    sections::{Outcome, Part},
+    sections::{Outcome, Part, is_outside},
     view::Button,
 };
 
@@ -367,9 +367,9 @@ impl Part for Desks {
         match told {
             Told::Ready { .. } | Told::SignedIn { .. } => {
                 let mut out = Outcome::default();
-                let there: Vec<u64> = accounts.all().iter().map(|one| one.number).collect();
+                let there: Vec<u64> = accounts.signed_in().map(|one| one.number).collect();
                 self.0.retain(|number, _| there.contains(number));
-                for account in accounts.all() {
+                for account in accounts.signed_in() {
                     self.0.entry(account.number).or_insert_with(|| {
                         let desk = Desk::new(account);
                         out.errands.push(desk.keeper.open());
@@ -386,6 +386,14 @@ impl Part for Desks {
                 if let Some((desk, user)) = self.0.get_mut(number).zip(left(told)) {
                     desk.reasons.remove(&user);
                     desk.choosing.keep(|other| *other != user);
+                }
+                // The call writes down what is left. A note goes to its author first.
+                if is_outside(accounts, *number)
+                    && let Some(desk) = self.0.get_mut(number)
+                {
+                    desk.reasons.clear();
+                    desk.making = Making::default();
+                    desk.choosing = Choosing::default();
                 }
                 self.call(accounts, *number, now, |people, accounts, now| {
                     people.told(accounts, told, now)

@@ -130,7 +130,10 @@ pub enum Action {
     Switch,
     OpenWorkspace(u64),
     OpenAccount(u64),
+    /// Also takes away an account whose session is over.
     SignOut(u64),
+    /// Its session is over. Goes to its server, for the same person or another one.
+    SignInAgain(u64),
     /// The workspace takes this account without an invite.
     Join,
     OpenChannel(u64, Id),

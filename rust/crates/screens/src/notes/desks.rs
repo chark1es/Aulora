@@ -500,7 +500,7 @@ impl Desks {
     /// Gives every account its notes, and lets go of those that are gone.
     fn settle(&mut self, accounts: &mut Accounts, now: Clock) -> Outcome {
         let mut out = Outcome::default();
-        let all = accounts.all().iter();
+        let all = accounts.signed_in();
         let there: Vec<(u64, Id)> = all.map(|one| (one.number, one.kept.user.clone())).collect();
         self.desks
             .retain(|number, _| there.iter().any(|(own, _)| own == number));

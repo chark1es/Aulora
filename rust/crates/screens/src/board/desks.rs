@@ -215,8 +215,7 @@ impl Desks {
     fn settle(&mut self, accounts: &mut Accounts, now: Clock) -> Outcome {
         let mut out = Outcome::default();
         let there: Vec<(u64, String)> = accounts
-            .all()
-            .iter()
+            .signed_in()
             .filter_map(|account| {
                 let kept = &account.kept;
                 let owner = aulora_storage::Account::new(kept.origin.as_str(), kept.user.as_str());

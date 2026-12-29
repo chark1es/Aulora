@@ -1416,6 +1416,21 @@ fn nothing_stays_of_a_workspace_that_someone_left() {
     assert!(empty(&app));
 }
 
+/// The place can be lost while the app is closed, and then no stream ends.
+#[test]
+fn what_someone_wrote_for_a_workspace_goes_with_their_place_there() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    app.call(|services, accounts, now| services.typed(accounts, &name, "Fine.".into(), now));
+    app.restart();
+    assert_eq!(app.services.has_drafts(), Some(true));
+    app.reconnect();
+    let own = json!({"member": false, "directs": [], "more": false, "preferences": []});
+    app.snapshot("user:mira", own);
+    assert_eq!(app.services.has_drafts(), Some(false));
+    assert!(!has_unsaved(&app.store, &id("mira")).unwrap());
+}
+
 #[test]
 fn a_form_for_a_meeting_learns_what_came_of_it() {
     let mut app = App::online();

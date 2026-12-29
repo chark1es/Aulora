@@ -414,9 +414,9 @@ impl Part for Desks {
         match told {
             Told::Ready { .. } | Told::SignedIn { .. } => {
                 let mut out = Outcome::default();
-                let there: Vec<u64> = accounts.all().iter().map(|one| one.number).collect();
+                let there: Vec<u64> = accounts.signed_in().map(|one| one.number).collect();
                 self.desks.retain(|number, _| there.contains(number));
-                for account in accounts.all() {
+                for account in accounts.signed_in() {
                     let number = account.number;
                     if self.desks.contains_key(&number) {
                         continue;
@@ -427,7 +427,7 @@ impl Part for Desks {
                 }
                 out
             }
-            Told::Left { number, .. } | Told::Lapsed { number, .. } => {
+            Told::Left { number, .. } => {
                 self.desks.remove(number);
                 Outcome::default()
             }
@@ -446,9 +446,11 @@ impl Part for Desks {
                     })
                 })
             }
-            Told::Fetched { .. } | Told::Version { .. } | Told::Unsaved | Told::Untold => {
-                Outcome::default()
-            }
+            Told::Lapsed { .. }
+            | Told::Fetched { .. }
+            | Told::Version { .. }
+            | Told::Unsaved
+            | Told::Untold => Outcome::default(),
         }
     }
 

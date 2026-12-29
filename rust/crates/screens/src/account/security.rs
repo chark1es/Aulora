@@ -112,7 +112,10 @@ impl Seen<'_> {
         let Some(me) = self.me() else {
             return self.on_security(form("Password", "", vec![], vec![]));
         };
-        let mut text = String::from("Every other device is signed out then.");
+        let mut text = String::from(
+            "Every other device has to sign in again then, and keeps what it hasn’t sent. If you \
+             lost one, sign it out under Devices instead: that deletes everything on it.",
+        );
         if let Some(methods) = self.settings.methods().value {
             let least = methods.min_password_length;
             text = format!("It takes at least {least} characters. {text}");

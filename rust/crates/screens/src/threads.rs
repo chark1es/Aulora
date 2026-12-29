@@ -86,7 +86,7 @@ impl Part for Threads {
     fn told(&mut self, accounts: &mut Accounts, told: &Told, _: Now) -> Outcome {
         let mut out = Outcome::default();
         match told {
-            Told::Left { number, .. } => {
+            Told::Left { number, .. } | Told::Lapsed { number, .. } => {
                 self.known.remove(number);
             }
             // The connection is there again, and somebody looks at the list.

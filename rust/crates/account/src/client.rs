@@ -76,7 +76,12 @@ impl Accounts {
         self.accounts.iter().find(|a| a.number == number)
     }
 
-    /// The same without one that has no session any more.
+    /// The same without those that only wait for their person to sign in again.
+    pub fn signed_in(&self) -> impl Iterator<Item = &Account> {
+        self.accounts.iter().filter(|own| own.lapse().is_none())
+    }
+
+    /// This one, without one that has no session any more.
     fn signed_in_as(&self, number: u64) -> Option<&Account> {
         self.account(number).filter(|own| own.lapse().is_none())
     }
@@ -85,7 +90,8 @@ impl Accounts {
     /// [`Lists::remembered`](crate::Lists::remembered) is what to keep.
     pub fn remember_lists(&mut self, number: u64, lists: Remembered) {
         let account = self.accounts.iter_mut().find(|own| own.number == number);
-        if let Some(account) = account {
+        // Nothing of an account without a session is shown.
+        if let Some(account) = account.filter(|own| own.lapse().is_none()) {
             account.lists.remember(lists);
         }
     }
