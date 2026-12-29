@@ -124,11 +124,10 @@ struct Loss {
     work: bool,
     /// Some of that work can't move to another window.
     stuck: bool,
-    /// Unsent messages, which all windows share. `crates/account` will store
-    /// them, and then this goes away.
+    /// Unsent messages, which all windows share. Those of an account count when its server is left,
+    /// or if they are only in memory: everywhere else they are there again after a restart.
     drafts: bool,
-    /// What features keep and no server has. Only for leaving a server: everywhere else it is
-    /// there again after a restart.
+    /// What features keep and no server has, for the same cases.
     places: unsaved::There,
     /// Something of a feature is on its way to a server.
     busy: bool,
@@ -1293,6 +1292,7 @@ impl Desktop {
         }
         // These belong to no window. They only go with the app.
         if ends {
+            self.add_fleeting(&mut stake, cx);
             for text in &*self.refused.borrow() {
                 let mut mark = DefaultHasher::new();
                 text.hash(&mut mark);
@@ -1301,6 +1301,28 @@ impl Desktop {
             }
         }
         (ending, stake)
+    }
+
+    /// Adds what people have written and only the memory has, because the system refused an
+    /// account's store its key or its file.
+    fn add_fleeting(&self, stake: &mut Stake, cx: &App) {
+        let Some(people) = self.people.get().map(|people| people.read(cx)) else {
+            return;
+        };
+        for account in people.accounts().all() {
+            let number = account.number;
+            if let Some(mark) = people.fleeting_mark(number) {
+                stake.loss.drafts = true;
+                stake.texts.insert(mark);
+            }
+            if !people.is_lasting(number) {
+                let (there, marks) = unsaved::now(number, cx);
+                for (lost, there) in stake.loss.places.iter_mut().zip(there) {
+                    *lost |= there;
+                }
+                stake.texts.extend(marks);
+            }
+        }
     }
 
     /// What features still have on its way, for everyone who is signed in.

@@ -4,7 +4,7 @@
 use std::{
     any::Any,
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     io,
     path::PathBuf,
     sync::{Arc, mpsc},
@@ -118,6 +118,8 @@ pub struct Desk<K> {
     /// By who it belongs to, since a new sign-in to the same account has another number.
     shelves: HashMap<Owner, Shelf>,
     owners: BTreeMap<u64, Owner>,
+    /// Their stores are only in memory, so everything in them goes with the app.
+    fleeting: HashSet<Owner>,
     /// Sessions that someone is signing out of, by the ticket of the request: that request,
     /// until it is sent, and the store that waits for the answer.
     revoking: BTreeMap<u64, (Option<Do>, mpsc::Sender<bool>)>,
@@ -165,6 +167,7 @@ impl<K: KeyProvider + 'static> Desk<K> {
             tell,
             shelves: HashMap::new(),
             owners: BTreeMap::new(),
+            fleeting: HashSet::new(),
             revoking: BTreeMap::new(),
             going: 0,
             waits: RefCell::default(),
@@ -187,10 +190,18 @@ impl<K: KeyProvider + 'static> Desk<K> {
             tell: Arc::new(tell),
             shelves: HashMap::new(),
             owners: BTreeMap::new(),
+            fleeting: HashSet::new(),
             revoking: BTreeMap::new(),
             going: 0,
             waits: RefCell::default(),
         }
+    }
+
+    /// The same as if the computer's key store or disk had refused this store. All stores of a test
+    /// are in memory, and an app counts that only then.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn forgets(&mut self, number: u64) {
+        self.fleeting.extend(self.owners.get(&number).cloned());
     }
 
     /// The network brings these, as fast as a server can send.
@@ -212,6 +223,23 @@ impl<K: KeyProvider + 'static> Desk<K> {
         &self.accounts
     }
 
+    /// Whether what this account's store has is there again after a restart. Otherwise ask before
+    /// the app ends, if somebody has written anything.
+    pub fn is_lasting(&self, number: u64) -> bool {
+        let owner = self.owners.get(&number);
+        owner
+            .is_some_and(|owner| self.shelves.contains_key(owner) && !self.fleeting.contains(owner))
+    }
+
+    fn goes_with_the_app(&mut self, number: u64) {
+        #[cfg(any(test, feature = "fixtures"))]
+        if self.place.is_none() && matches!(self.hands, Hands::Played(_)) {
+            // See `Self::forgets`.
+            return;
+        }
+        self.fleeting.extend(self.owners.get(&number).cloned());
+    }
+
     pub fn handle(&mut self, happened: Happened) -> Step {
         match happened.0 {
             What::Told(Source::KeyStore(event)) => self.hear_of(event),
@@ -225,8 +253,15 @@ impl<K: KeyProvider + 'static> Desk<K> {
                 self.hear_some(events, (!rest.is_empty()).then_some(What::Brought(rest)))
             }
             What::Opened { number, how } => match how {
-                Ok(_) => Step::default(),
-                Err(error) => Step::trouble(Trouble::Unopened { number, error }),
+                Ok(Persistence::Durable) => Step::default(),
+                Ok(Persistence::MemoryOnly { .. }) => {
+                    self.goes_with_the_app(number);
+                    Step::default()
+                }
+                Err(error) => {
+                    self.goes_with_the_app(number);
+                    Step::trouble(Trouble::Unopened { number, error })
+                }
             },
             What::Cleared(is_done) => {
                 self.going = self.going.saturating_sub(1);
@@ -396,6 +431,9 @@ impl<K: KeyProvider + 'static> Desk<K> {
             Told::Left { number, .. } => {
                 let owner = self.owners.remove(number);
                 self.mark(owner.as_ref());
+                if let Some(owner) = &owner {
+                    self.fleeting.remove(owner);
+                }
                 let shelf = owner.and_then(|owner| self.shelves.remove(&owner));
                 if let Some(shelf) = shelf {
                     let tell = self.tell.clone();
@@ -564,6 +602,7 @@ mod tests {
             tell: Arc::new(move |it| drop(sender.send(it))),
             shelves: HashMap::new(),
             owners: BTreeMap::new(),
+            fleeting: HashSet::new(),
             revoking: BTreeMap::new(),
             going: 0,
             waits: RefCell::default(),
@@ -606,6 +645,19 @@ mod tests {
         };
         desk.store(number, read, move |text| sender.send(text).unwrap());
         found.recv_timeout(SOON).unwrap()
+    }
+
+    /// Somebody has to be asked before that goes.
+    #[test]
+    fn a_store_that_the_system_refused_goes_with_the_app() {
+        let (mut desk, _happened, number, _) = online("finn");
+        assert!(desk.is_lasting(number));
+        let how = Ok(Persistence::MemoryOnly {
+            reason: "the key store is closed".into(),
+            waiting: false,
+        });
+        desk.handle(Happened(What::Opened { number, how }));
+        assert!(!desk.is_lasting(number));
     }
 
     #[test]

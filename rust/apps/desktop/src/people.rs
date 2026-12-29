@@ -796,6 +796,30 @@ impl People {
         (writes || !unsent.is_empty() || !posted.is_empty()).then(|| mark.finish())
     }
 
+    /// What goes with the app, without any sign-out. Usually nothing: the disk has it, and it is
+    /// there again after the start. Nothing at all is there if the store is only in memory, because
+    /// the system refused its key or its file.
+    pub fn fleeting_mark(&self, number: u64) -> Option<u64> {
+        if !self.desk.is_lasting(number) {
+            return self.unsent_mark(number);
+        }
+        let unkept: Vec<&str> = self.talking.get(&number)?.talks.unkept().collect();
+        let mut mark = DefaultHasher::new();
+        unkept.hash(&mut mark);
+        (!unkept.is_empty()).then(|| mark.finish())
+    }
+
+    /// See [`Desk::is_lasting`].
+    pub fn is_lasting(&self, number: u64) -> bool {
+        self.desk.is_lasting(number)
+    }
+
+    /// See [`Desk::forgets`].
+    #[cfg(test)]
+    pub fn forgets(&mut self, number: u64) {
+        self.desk.forgets(number);
+    }
+
     /// What the store has of that, also in conversations and notes that nobody has open. The
     /// answer comes from the store's thread, and none comes without a store.
     pub fn unsaved(&self, number: u64) -> async_channel::Receiver<Unsaved> {
@@ -1111,7 +1135,11 @@ impl People {
             talking.views.remove(channel);
             let files = talking.shown_files(channel);
             self.forget_pictures(number, &files, cx);
+            let is_lasting = self.desk.is_lasting(number);
             self.talk(number, cx, |talks, accounts, now| {
+                if !is_lasting {
+                    talks.remember(channel);
+                }
                 talks.close(accounts, channel, now)
             });
         }

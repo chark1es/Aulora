@@ -1442,6 +1442,47 @@ fn the_app_ends_only_once_the_store_has_everything(cx: &mut TestAppContext) {
     assert_eq!(ended.get(), Some(true));
 }
 
+/// As on a computer whose key store refuses, where every store is only in memory.
+#[gpui::test]
+fn words_that_go_with_the_app_are_asked_about_before_it_ends(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    type_in(stage.window, "Half a thought", cx);
+    let loses = |cx: &mut TestAppContext| {
+        cx.update(|cx| stage.desktop.request_quit(cx));
+        cx.run_until_parked();
+        cx.has_pending_prompt()
+    };
+    cx.update(|cx| {
+        stage.people.update(cx, |people, _| {
+            let number = people.accounts().all()[0].number;
+            assert_eq!(people.fleeting_mark(number), None, "a disk has it");
+            people.forgets(number);
+        });
+    });
+    // Also once no tab shows the conversation.
+    for closes in [false, true] {
+        if closes {
+            stage.press("secondary-w", cx);
+            cx.update(|cx| {
+                let people = stage.people.read(cx);
+                let number = people.accounts().all()[0].number;
+                assert!(people.conversation(number, &id("general")).is_none());
+            });
+        }
+        assert!(loses(cx), "closed: {closes}");
+        let (question, detail) = cx.pending_prompt().unwrap();
+        assert_eq!(question, "Quit Aulora without saving your changes?");
+        assert_eq!(detail, "Unsent messages will be lost.");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+    }
+    cx.update(|cx| stage.desktop.request_quit(cx));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Discard and quit");
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+}
+
 /// Whoever writes Japanese pauses while they choose a word, and another window has this draft too.
 #[gpui::test]
 fn a_word_goes_into_the_draft_only_once_it_is_chosen(cx: &mut TestAppContext) {

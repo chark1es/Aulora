@@ -625,6 +625,22 @@ fn a_closed_conversation_hears_nothing_more() {
     assert_eq!(app.talk("c").draft(&Slot::Channel), "a thought");
 }
 
+/// Only for a store that goes with the app, see `Talks::remember`.
+#[test]
+fn a_closed_conversation_can_still_say_what_is_written_in_it() {
+    let mut app = App::online();
+    app.open("c");
+    app.has("c", 100, window(1..=3, false, false));
+    app.write("c", "a thought");
+    app.talks.remember(&id("c"));
+    app.call(|talks, accounts, now| talks.close(accounts, &id("c"), now));
+    assert_eq!(app.talks.written().collect::<Vec<_>>(), ["a thought"]);
+    // From here on the open one has it.
+    app.open("c");
+    app.write("c", "");
+    assert_eq!(app.talks.written().count(), 0);
+}
+
 #[test]
 fn the_next_start_goes_on_where_the_last_one_ended() {
     let mut app = App::online();
