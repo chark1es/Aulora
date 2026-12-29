@@ -1009,13 +1009,24 @@ impl Boards {
         title: String,
         now: Now,
     ) -> Result<(), String> {
+        self.may_add(board, column, now)?;
+        self.post_card(board, column, &title, None)?;
+        if let Some(open) = self.boards.get_mut(board) {
+            let spot = BoardSpot::NewCard(column.to_owned());
+            open.forms.remove(&spot, now.ticks);
+        }
+        self.out.say(Say::Board(board.clone()));
+        Ok(())
+    }
+
+    /// Whether a new card can go into this column.
+    pub(crate) fn may_add(&self, board: &Id, column: &str, now: Now) -> Result<(), String> {
         self.may(board, now, |rights| rights.arrange())?;
-        let Some(open) = self.boards.get(board) else {
-            return Ok(());
-        };
-        let Some(live) = &open.live else {
-            return Err(words::NOT_HERE.to_owned());
-        };
+        let live = self.boards.get(board).and_then(|open| {
+            let live = open.live()?;
+            Some((open, live))
+        });
+        let (open, live) = live.ok_or(words::NOT_HERE)?;
         let own = live.board().columns.iter().find(|own| own.id == column);
         let own = own.ok_or(REMOVED)?;
         let coming = open.making.iter().filter(|new| new.column == column);
@@ -1023,12 +1034,6 @@ impl Boards {
         if live.column(column).len() + coming.count() >= limit {
             return Err(words::FULL.to_owned());
         }
-        self.post_card(board, column, &title)?;
-        if let Some(open) = self.boards.get_mut(board) {
-            let spot = BoardSpot::NewCard(column.to_owned());
-            open.forms.remove(&spot, now.ticks);
-        }
-        self.out.say(Say::Board(board.clone()));
         Ok(())
     }
 

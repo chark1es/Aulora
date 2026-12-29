@@ -9,7 +9,7 @@ use aulora_api::{
     access::Cursor,
     board::{Activity, Card, CardSnapshot, Comment, CommentChange, CommentPage, UpdateCard},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The server sends as many with a card.
 const ACTIVITY: usize = 50;
@@ -23,6 +23,8 @@ pub struct Detail {
     next: Option<Cursor>,
     /// What was heard about comments that aren't here yet.
     heard: BTreeMap<Id, Option<Comment>>,
+    /// Comments that were deleted since the card is open.
+    lost: BTreeSet<Id>,
     activity: Vec<Activity>,
     waiting: Vec<(u32, Change)>,
     last: u32,
@@ -35,6 +37,7 @@ impl Detail {
             comments: snapshot.comments.comments,
             next: snapshot.comments.next,
             heard: BTreeMap::new(),
+            lost: BTreeSet::new(),
             activity: snapshot.activity,
             waiting: vec![],
             last: 0,
@@ -44,8 +47,10 @@ impl Detail {
     /// A new snapshot, as after a reconnect. What waits for an answer stays.
     pub fn replace(&mut self, snapshot: CardSnapshot) {
         let (waiting, last) = (std::mem::take(&mut self.waiting), self.last);
+        let lost = std::mem::take(&mut self.lost);
         *self = Self {
             waiting,
+            lost,
             last,
             ..Self::new(snapshot)
         };
@@ -134,7 +139,15 @@ impl Detail {
         }
     }
 
+    /// Whether this comment is deleted, and not only an older one that isn't here yet.
+    pub fn has_lost(&self, comment: &Id) -> bool {
+        self.lost.contains(comment)
+    }
+
     pub fn comment_changed(&mut self, change: CommentChange) {
+        if change.comment.is_none() {
+            self.lost.insert(change.id.clone());
+        }
         let at = self.comments.iter().position(|own| own.id == change.id);
         let place = |comment: &Comment| (comment.at, comment.id.clone());
         match (at, change.comment) {
@@ -295,6 +308,8 @@ mod tests {
         edited.body = Some("c1 again".into());
         change("c1", Some(edited));
         assert_eq!(names(&detail), ["c4", "c2"]);
+        let lost = |name: &str| detail.has_lost(&id(name));
+        assert!(lost("c3") && lost("c0") && !lost("c1"), "that one is older");
         detail.add_older(CommentPage {
             comments: vec![comment("c2", 20), comment("c1", 10), comment("c0", 5)],
             next: None,

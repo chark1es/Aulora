@@ -214,6 +214,19 @@ impl Sheet {
         }
     }
 
+    /// Whether the place of a text is gone from the card. A comment that isn't here can also be
+    /// an older one.
+    pub(crate) fn is_stray(&self, spot: &Spot) -> bool {
+        let Some(detail) = &self.detail else {
+            return false;
+        };
+        let is_known = match spot {
+            Spot::EditComment(comment) => detail.has_lost(comment) || !self.has_older(),
+            _ => true,
+        };
+        is_known && self.saved(spot).is_none()
+    }
+
     pub(crate) fn replace(&mut self, snapshot: CardSnapshot) {
         match &mut self.detail {
             Some(detail) => detail.replace(snapshot),

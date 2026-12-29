@@ -1458,24 +1458,6 @@ fn words_on_a_card_that_is_closed_come_back_too() {
     rig.restart();
     rig.closes("workspace");
     assert!(rig.rescued().is_empty());
-
-    // The card is deleted, with the board open and not.
-    let mut rig = Rig::ready();
-    write(&mut rig);
-    let deleted = CardChange {
-        id: id("c1"),
-        card: None,
-    };
-    rig.event("board:b", 2, "card", deleted);
-    assert_eq!(rig.rescued().len(), 1);
-    let mut rig = Rig::ready();
-    write(&mut rig);
-    rig.restart();
-    rig.open();
-    let mut without = snapshot();
-    without.cards.remove(0);
-    rig.hears_board(9, without);
-    assert_eq!(rig.rescued().len(), 1);
 }
 
 #[test]
@@ -1491,14 +1473,39 @@ fn what_is_in_the_outbox_goes_with_the_access_and_its_words_come_back() {
     assert!(rig.outbox.is_empty());
 }
 
+// What didn't get in.
+
+impl Rig {
+    fn strays(&self) -> Vec<(String, String)> {
+        let all = self.boards.strays(&id("b")).into_iter();
+        all.map(|stray| (stray.what, stray.text)).collect()
+    }
+
+    fn key(&self) -> StrayKey {
+        self.boards.strays(&id("b")).remove(0).key
+    }
+
+    /// The app starts again, and somebody looks at the board, still without a connection.
+    fn comes_back(&mut self) {
+        self.restart();
+        self.tells();
+        self.open();
+    }
+}
+
+fn stray(what: &str, text: &str) -> Vec<(String, String)> {
+    vec![(what.to_owned(), text.to_owned())]
+}
+
+fn without_doing(revision: i64) -> Board {
+    let mut own = board();
+    own.columns.remove(1);
+    own.revision = revision;
+    own
+}
+
 #[test]
-fn a_new_card_whose_column_is_gone_comes_back() {
-    let without = |revision| {
-        let mut own = board();
-        own.columns.remove(1);
-        own.revision = revision;
-        own
-    };
+fn a_refused_card_without_a_column_waits_until_somebody_decides() {
     let write = || {
         let mut rig = Rig::ready();
         let spot = BoardSpot::NewCard("doing".into());
@@ -1509,34 +1516,178 @@ fn a_new_card_whose_column_is_gone_comes_back() {
         rig.quiet();
         rig
     };
-    let words = [("New card on “Trail”", "Paint")];
-    // The column goes first, and then the server refuses the card.
-    let mut rig = write();
-    rig.event("board:b", 2, "board", without(2));
-    assert!(rig.rescued().is_empty(), "it can still arrive");
-    rig.takes(Some("That column is gone."));
-    assert_eq!(rig.rescued(), words);
-    rig.posts();
-    assert!(rig.outbox.is_empty());
-    // The other way round.
-    let mut rig = write();
-    rig.takes(Some("That column is full."));
-    assert!(rig.rescued().is_empty(), "it stands there with its reason");
-    assert_eq!(rig.column("doing"), ["c3", "Paint"]);
-    rig.event("board:b", 2, "board", without(2));
-    assert_eq!(rig.rescued(), words);
-    // Nobody had the board open.
-    let mut rig = write();
-    rig.takes(Some("That column is full."));
-    rig.restart();
-    rig.tells();
+    let there = stray("New card on “Trail”", "Paint");
+    for column_first in [true, false] {
+        let mut rig = write();
+        if column_first {
+            rig.event("board:b", 2, "board", without_doing(2));
+            assert!(rig.strays().is_empty(), "it can still arrive");
+            rig.takes(Some("That column is gone."));
+        } else {
+            rig.takes(Some("That column is full."));
+            assert!(rig.strays().is_empty(), "it stands there with its reason");
+            assert_eq!(rig.column("doing"), ["c3", "Paint"]);
+            rig.event("board:b", 2, "board", without_doing(2));
+        }
+        assert_eq!(rig.strays(), there);
+        assert_eq!(rig.told().len(), 1, "{:?}", rig.told());
+        // Nobody has looked, and the app ends.
+        assert!(rig.rescued().is_empty());
+        rig.posts();
+        rig.comes_back();
+        assert_eq!((rig.strays(), rig.outbox.len()), (there.clone(), 1));
+        if column_first {
+            // It goes into another column. The old one goes once the outbox has the new one.
+            rig.enter();
+            let key = rig.key();
+            rig.call(|boards, now| boards.put_stray(&id("b"), &key, "todo", now));
+            assert!(rig.strays().is_empty());
+            rig.posts();
+            assert_eq!(rig.column("todo"), ["c1", "c2", "Paint"]);
+            rig.posts();
+            assert_eq!(rig.outbox.len(), 1);
+            assert_eq!(rig.outbox[0].args["column"], "todo");
+        } else {
+            let key = rig.key();
+            rig.call(|boards, now| boards.drop_stray(&id("b"), &key, now));
+            rig.posts();
+            assert!(rig.outbox.is_empty());
+        }
+        rig.comes_back();
+        assert!(rig.strays().is_empty());
+    }
+}
+
+#[test]
+fn a_draft_whose_place_is_gone_can_still_be_found() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    let new_card = BoardSpot::NewCard("doing".into());
+    rig.call(|boards, now| boards.write_board(&id("b"), &new_card, "Paint".into(), now));
+    let line = Spot::Item("rope".into());
+    rig.write(line.clone(), "Long rope");
+    let comment = Spot::EditComment(id("k1"));
+    rig.write(comment.clone(), "Which one?");
+    assert!(rig.strays().is_empty());
+    rig.event("board:b", 2, "board", without_doing(2));
+    let mut theirs = card();
+    theirs.checklist.clear();
+    theirs.summary.revision = 2;
+    rig.event("card:c1", 2, "card", theirs);
+    let deleted = CommentChange {
+        id: id("k1"),
+        comment: None,
+    };
+    rig.event("card:c1", 3, "comment", deleted);
+    let all = [
+        stray("New card on “Trail”", "Paint"),
+        stray("Edited comment on “Card c1”", "Which one?"),
+        stray("Line of the checklist on “Card c1”", "Long rope"),
+    ]
+    .concat();
+    assert_eq!(rig.strays(), all);
+
+    rig.waits(5_000);
+    rig.comes_back();
+    assert_eq!(rig.strays(), stray("New card on “Trail”", "Paint"));
     rig.enter();
-    rig.open();
-    assert!(rig.rescued().is_empty(), "this is from before");
-    let mut now = snapshot();
-    (now.board, now.cards) = (without(2), vec![]);
-    rig.hears_board(9, now);
-    assert_eq!(rig.rescued(), words);
+    let key = rig.key();
+    rig.call(|boards, now| boards.put_stray(&id("b"), &key, "todo", now));
+    rig.posts();
+    assert_eq!(rig.column("todo"), ["c1", "c2", "Paint"]);
+    // The card says the rest, once it is open.
+    assert!(rig.strays().is_empty());
+    rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+    assert_eq!(rig.strays().len(), 2);
+    for spot in [line, comment] {
+        let key = StrayKey::Card(id("c1"), spot);
+        rig.call(|boards, now| boards.drop_stray(&id("b"), &key, now));
+    }
+    assert!(rig.strays().is_empty());
+    rig.waits(500);
+    assert!(!has_unsaved(&rig.store).unwrap());
+}
+
+#[test]
+fn what_someone_wrote_on_a_deleted_card_stays_until_they_have_seen_it() {
+    let deleted = || CardChange {
+        id: id("c1"),
+        card: None,
+    };
+    for is_open in [true, false] {
+        let mut rig = Rig::ready();
+        rig.open_card();
+        rig.write(Spot::Notes, "Bring tar");
+        if is_open {
+            // Not even half a second has passed.
+            rig.closes("card:c1");
+        } else {
+            rig.call(|boards, now| boards.close_card(&id("c1"), now));
+        }
+        rig.event("board:b", 2, "card", deleted());
+        assert_eq!(rig.column("todo"), ["c2"]);
+        let there = stray("Description on a card", "Bring tar");
+        assert_eq!(rig.strays(), there);
+        assert!(rig.rescued().is_empty() && !rig.told().is_empty());
+        rig.comes_back();
+        assert_eq!(rig.strays(), there);
+        if is_open {
+            let key = rig.key();
+            rig.call(|boards, now| boards.drop_stray(&id("b"), &key, now));
+            assert!(rig.strays().is_empty() && !has_unsaved(&rig.store).unwrap());
+        } else {
+            // If the board goes too, nothing of it may stay here.
+            rig.closes("board:b");
+            assert_eq!(rig.rescued(), [("Description on a card", "Bring tar")]);
+            assert!(!has_unsaved(&rig.store).unwrap());
+        }
+    }
+    // It went while the app was closed.
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.write(Spot::Notes, "Bring tar");
+    rig.waits(500);
+    rig.comes_back();
+    assert!(rig.strays().is_empty());
+    let mut without = snapshot();
+    without.cards.remove(0);
+    rig.hears_board(9, without);
+    assert_eq!(rig.strays().len(), 1);
+}
+
+/// The outbox is full or the disk is, and the card is closed before anyone knows.
+#[test]
+fn a_comment_that_the_outbox_does_not_take_is_kept() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.write(Spot::Comment, "The long one");
+    rig.call(|boards, now| boards.comment(&id("c1"), vec![], now));
+    rig.call(|boards, now| boards.close_card(&id("c1"), now));
+    let own = rig.wants.iter().find_map(|want| match want {
+        Want::Post(Post::New(posting)) => Some(posting.id.clone()),
+        _ => None,
+    });
+    let own = own.unwrap();
+    rig.quiet();
+    let why = Err("Too much is waiting.".to_owned());
+    rig.call(|boards, now| boards.written(&own, why, now));
+    let told = "Comment on “Card c1” wasn’t saved. Too much is waiting.";
+    assert_eq!(rig.told(), [told]);
+    let there = stray("Comment on “Card c1”", "The long one");
+    assert_eq!(rig.strays(), there);
+    rig.waits(500);
+    assert!(has_unsaved(&rig.store).unwrap());
+    rig.comes_back();
+    assert_eq!(rig.strays(), there);
+    let again = rig.boards.strays(&id("b"))[0].again.unwrap();
+    rig.call(|boards, now| boards.send_again(again, now));
+    rig.posts();
+    assert_eq!(rig.outbox.len(), 1);
+    assert!(rig.strays().is_empty() && !has_unsaved(&rig.store).unwrap());
+    // It is there once, whatever the store said before.
+    rig.comes_back();
+    rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+    assert_eq!(rig.sheet().coming().len(), 1);
 }
 
 #[test]
@@ -1597,21 +1748,6 @@ fn whoever_leaves_the_workspace_keeps_nothing() {
     rig.restart();
     assert!(rig.boards.list().is_empty());
     assert_eq!(*rig.boards.fresh(), Fresh::Loading);
-}
-
-#[test]
-fn a_deleted_card_gives_its_words_back() {
-    let mut rig = Rig::ready();
-    rig.open_card();
-    rig.write(Spot::Notes, "Bring tar");
-    rig.closes("card:c1");
-    assert_eq!(rig.rescued(), [("Description on “Card c1”", "Bring tar")]);
-    let deleted = CardChange {
-        id: id("c1"),
-        card: None,
-    };
-    rig.event("board:b", 2, "card", deleted);
-    assert_eq!(rig.column("todo"), ["c2"]);
 }
 
 // New cards and settings.
