@@ -605,6 +605,9 @@ impl App {
         call::follow(env, self)?;
         self.follow_ring(env)?;
         let beat = play::follow(env, self)?.then_some(now.ticks + BEAT);
+        // A bit later than it may, or it would have to wait for another one.
+        let again = now.ticks + call::AGAIN + BEAT;
+        let beat = beat.or_else(|| call::is_refused().then_some(again));
         self.beat.set(env, beat)?;
         self.load_pictures(env)
     }

@@ -144,7 +144,8 @@ What Android needs around a call is in every build:
 
 - [`call`](src/call.rs) keeps a service in the foreground with a notification: mute, leave, and a tap that opens the
   call. Android would take the microphone away behind another app without it. The service and the listeners are those
-  of the trial.
+  of the trial. Each button says which call it was shown for, here and in the small window, and does nothing to the next
+  one.
 - Android is asked for the microphone when someone wants to be heard, and for notifications after that. Whoever
   refuses the microphone can listen, and the service is then only for playback.
 - **Nobody answers a call by accident.** Everything that comes by itself waits 0.4 seconds for a finger

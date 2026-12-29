@@ -627,6 +627,7 @@ mod tests {
     fn a_question_comes_before_everything_else() {
         let mut call = Call {
             account: 1,
+            turn: 1,
             title: "general".into(),
             state: Some("Joining…"),
             since: None,
