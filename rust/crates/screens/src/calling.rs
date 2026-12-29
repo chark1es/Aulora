@@ -393,8 +393,8 @@ pub(crate) struct Calling {
     notice_drawn: bool,
     /// Why the last thing that they did went nowhere.
     unsent: Option<&'static str>,
-    /// They hold the button of push-to-talk.
-    talks: bool,
+    /// The call in which they hold the button of push-to-talk.
+    talks: Option<CallId>,
     /// They want the sound back, and hear of it if that doesn't work.
     wants_sound: bool,
     /// What they have read about their camera, and don't want to undo.
@@ -587,6 +587,7 @@ impl Client {
             None => vec![],
         };
         self.look_at_stage();
+        self.follow_talk();
         self.follow_seats();
         self.follow_hushed();
         self.follow_coming();
@@ -659,7 +660,7 @@ impl Client {
                 && !view.media.muted
                 && !view.media.deafened
                 && !view.interrupted,
-            is_talking: calling.talks,
+            is_talking: calling.talks.is_some(),
             is_reduced: goes_on && reduced.is_some(),
             camera: calling.camera.describe(&view),
             screen: calling.screen.describe(&view),
@@ -984,15 +985,34 @@ impl Client {
 
     /// The button of push-to-talk went down or up.
     pub(crate) fn hold_to_talk(&mut self, on: bool) {
-        if self.calling.talks == on {
+        if self.calling.talks.is_some() == on {
             return;
         }
         let view = self.calling.calls.as_ref().and_then(Calls::view);
         let view = view.filter(|(_, view)| view.phase != Phase::Idle);
         // Whoever lets go is quiet, whatever has become of the call or of the choice.
-        self.calling.talks = on && view.is_some() && self.calling.tuning.settings.push_to_talk;
+        let may = on && self.calling.tuning.settings.push_to_talk;
+        let call = view.as_ref().and_then(|(_, view)| view.call.as_ref());
+        self.calling.talks = call.filter(|_| may).map(|call| call.id.clone());
         if let Some((account, _)) = view {
-            self.order(account, Command::Talk(self.calling.talks));
+            self.order(account, Command::Talk(self.calling.talks.is_some()));
+        }
+    }
+
+    /// The button is let go with the call that it was held in, and as soon as nobody could be
+    /// heard by holding it. The server can decide both, and then no finger tells it.
+    fn follow_talk(&mut self) {
+        let Some(held) = &self.calling.talks else {
+            return;
+        };
+        let view = self.calling.calls.as_ref().and_then(Calls::view);
+        let is_heard = view.is_some_and(|(_, view)| {
+            let is_silent = view.media.muted || view.media.deafened || view.interrupted;
+            let is_there = view.call.as_ref().is_some_and(|call| call.id == *held);
+            view.phase != Phase::Idle && is_there && !is_silent
+        });
+        if !is_heard {
+            self.hold_to_talk(false);
         }
     }
 

@@ -447,6 +447,8 @@ fn whoever_holds_the_button_is_heard_only_as_long_as_that() {
     let ways: [fn(&mut Phone); 3] = [
         |phone| {
             phone.camera(Act::Mute(true));
+            assert!(!phone.client.call().unwrap().is_talking);
+            phone.until("being muted", |phone| phone.client.call().unwrap().is_muted);
             phone.camera(Act::Mute(false));
         },
         |phone| {
@@ -459,11 +461,56 @@ fn whoever_holds_the_button_is_heard_only_as_long_as_that() {
         },
     ];
     for lets_go in ways {
+        // Nobody can hold it before it is there again.
+        phone.until("the button", |phone| phone.client.call().unwrap().holds);
         phone.camera(Act::Talk(true));
         phone.until("their voice", sends);
         lets_go(&mut phone);
         assert!(!phone.client.call().unwrap().is_talking);
         phone.until("silence", |phone| !sends(phone));
+    }
+}
+
+#[test]
+fn the_button_is_let_go_when_the_server_ends_what_it_was_for() {
+    type Way = (&'static str, fn(&mut Phone));
+    let ways: [Way; 4] = [
+        ("someone puts them out", |phone| {
+            phone.changed(fixtures::call(3, &[("theo", 1)]));
+        }),
+        ("they may not speak any more", |phone| {
+            let mut call = fixtures::call(3, &[("theo", 1), ("mira", 4)]);
+            call["participants"][1]["rights"]["speak"] = false.into();
+            phone.changed(call);
+        }),
+        ("they are in another call", |phone| {
+            phone.camera(Act::Join(id("general")));
+            phone.until("the second wish to join", |phone| {
+                phone.left("calls.start").len() == 2
+            });
+            let join = phone.left("calls.start").remove(1);
+            let mut entered = fixtures::call(1, &[("mira", 1)]);
+            (entered["id"], entered["channel"]) = ("c2".into(), "general".into());
+            let joined = json!({"type": "joined", "call": entered, "generation": 1,
+                "created": true});
+            phone.done(&join, joined);
+        }),
+        ("they hear nothing", |phone| {
+            phone.camera(Act::Deafen(true));
+        }),
+    ];
+    for (why, ends) in ways {
+        let (mut phone, _) = connected();
+        phone.call(|client, now| client.microphone(true, now));
+        phone.camera(Act::PushToTalk(true));
+        phone.until("the button", |phone| phone.client.call().unwrap().holds);
+        phone.camera(Act::Talk(true));
+        goes_on(&mut phone);
+        assert!(phone.client.call().unwrap().is_talking, "{why}");
+        ends(&mut phone);
+        // There is still something to show, and the button in it isn't pressed.
+        phone.until(why, |phone| !phone.client.call().unwrap().is_talking);
+        assert!(phone.client.calling.talks.is_none(), "{why}");
     }
 }
 
