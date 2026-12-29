@@ -364,13 +364,13 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | --- | --- |
 | First screen of the signed-in client, Wasm | 550 kB (now 546 kB) |
 | Guest page, Wasm | 69.9 kB (now 69.4 kB) |
-| Guest page, later: the call | 93.6 kB (now 92 kB) |
+| Guest page, later: the call | 95.9 kB (now 94 kB) |
 | Guest page, when chosen: what covers a room | 8.4 kB (now 8.2 kB) |
 | Fonts | 120 kB (now 118 kB) |
 | When chosen: the noise network | 175 kB (now 170 kB) |
 | When chosen: what finds a person | 211 kB (now 205 kB) |
 | When chosen: what covers a room | 7.9 kB (now 7.7 kB) |
-| Later: signing in | 25.7 kB (now 25 kB) |
+| Later: signing in | 26.3 kB (now 26 kB) |
 | Later: people and invites | 37 kB (now 32 kB) |
 | Later: pictures of people and the logo | 32.5 kB (now 32 kB) |
 | Later: settings, with groups and other servers | 48 kB (now 43 kB) |
@@ -393,10 +393,10 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: one card | 85 kB (now 57 kB) |
 | Later: the list of boards, and the search in it | 25 kB (now 21 kB) |
 | Later: changing a card, and the filter's choices | 27 kB (now 25 kB) |
-| Later: settings of a board | 20 kB (now 16 kB) |
+| Later: settings of a board | 21.7 kB (now 21 kB) |
 | Later: the library of notes | 47.7 kB (now 47 kB) |
 | Later: one note | 50 kB (now 39 kB) |
-| Later: calls | 63.2 kB (now 62 kB) |
+| Later: calls | 64.6 kB (now 63 kB) |
 | Later: choosing devices | 28 kB (now 28 kB) |
 | With the first call: its engine | 58.6 kB (now 57 kB) |
 | With the first call: its small window | 15 kB (now 14.5 kB) |

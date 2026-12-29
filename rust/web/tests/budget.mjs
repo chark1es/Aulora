@@ -23,8 +23,9 @@ const limits = [
   ["First screen, Wasm", /^app\..*\.wasm$/, 550_000],
   ["Guest page, Wasm", /^guest\..*\.wasm$/, 69_900],
   // The engine and the rules of a call. The client has them in two parts.
-  // Since a guest's voice goes to transcripts too, about 5 % above what it measures.
-  ["Guest page, later: the call", /^guest-part-(?!cover\.)/, 93_600],
+  // Nothing of a guest's voice leaves before they have seen the notice for a while, and nothing at
+  // all once they have left. Measured at 93,997.
+  ["Guest page, later: the call", /^guest-part-(?!cover\.)/, 95_900],
   ["Guest page, when chosen: what covers a room", /^guest-part-cover\./, 8_350],
   ["Fonts", /\.ttf$/, 120_000],
   // Its weights alone are 87 kB, which nothing makes smaller. 170,306 when it was measured.
@@ -33,8 +34,9 @@ const limits = [
   ["When chosen: what finds a person", /^cover\..*\.wasm$/, 211_000],
   ["When chosen: what covers a room", /^part-cover\./, 7_900],
   // The steps are shared with the apps. There one can also claim a server that nobody owns.
-  // What somebody waits for has its own limit: see "Sign-in" below.
-  ["Later: sign-in", /^part-sign_in\./, 25_700],
+  // What somebody waits for has its own limit: see "Sign-in" below. After a visit to a provider it
+  // goes on to the invitation or link that somebody came with. Measured at 25,738.
+  ["Later: sign-in", /^part-sign_in\./, 26_300],
   // A person's page also says why they have each right, bans for a chosen time with a
   // reason, and removes a lost second factor.
   ["Later: people and invites", /^part-people\./, 37_000],
@@ -75,8 +77,9 @@ const limits = [
   // Of the list of channels, a channel's header and a message, which the first screen had
   // before, and what a search for messages finds. The search for people is in it too.
   ["Later: dialogs of channels and messages", /^part-dialogs\./, 48_000],
-  // With what calls alone needed of the shared files, which was cut differently before.
-  ["Later: calls", /^part-calls\./, 63_200],
+  // With what calls alone needed of the shared files, which was cut differently before. It also
+  // knows whether the notice about a transcript is in sight. Measured at 63,352.
+  ["Later: calls", /^part-calls\./, 64_600],
   // With how a screen is shared, noise and what stands behind a person. 22,914 when it was
   // measured.
   ["Later: choosing devices", /^part-devices\./, 28_000],
@@ -95,7 +98,9 @@ const limits = [
   ["Later: one transcript", /^part-transcripts\./, 38_000],
   ["Later: the list of transcripts", /^part-library\./, 20_500],
   ["Later: settings for transcripts", /^part-transcription\./, 17_000],
-  ["Later: settings of a board", /^part-board_settings\./, 20_000],
+  // Its forms send only what somebody changed, and ask if the same was changed elsewhere.
+  // Measured at 21,297.
+  ["Later: settings of a board", /^part-board_settings\./, 21_700],
   ["Later: showing attachments", /^part-attached\./, 30_000],
   // It comes with the first file that somebody picks. Most of it is what it shares with a
   // folder: see below.
