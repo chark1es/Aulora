@@ -26,7 +26,7 @@ Who may do what in the workspace. The rules are those of 1.x
 
 `require` returns a `Member`. Ask `member.has(..)` for a second permission in the same place and
 `member.may_grant(..)` before handing permissions out. `member.outranks(..)` says whether one member may
-moderate another.
+moderate another. The same rule holds for exceptions that name a person in a category or channel.
 
 - What someone can't see is `not_found`. What they see and may not do is `denied`.
 - A timeout refuses everything except reading. An archived channel refuses new content.

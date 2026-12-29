@@ -7,7 +7,7 @@ use aulora_api::{
     Code, Id, Query,
     access::{
         self, Access, Category, Channel, Channels, Directs, MemberChange, MemberView, Permission,
-        Preference, Preferences, Role, UserSnapshot, WorkspaceSnapshot,
+        Permissions, Preference, Preferences, Role, UserSnapshot, WorkspaceSnapshot,
     },
     bots::BotNames,
     people::{MAX_LOOKUP, PeopleById, Person, Presence},
@@ -635,7 +635,9 @@ impl Workspace {
             self.outside();
             return;
         };
+        let rights = me.permissions;
         self.me.set(Some(me));
+        self.set_direct_rights(rights);
         self.standing.set(Standing::Member);
         let turn = self.expect(List::Channels);
         if !access.more {
@@ -658,6 +660,29 @@ impl Workspace {
             }
             workspace.settle(channels, false, turn);
         });
+    }
+
+    /// A conversation has no exceptions, so there everybody has their rights in the workspace. The
+    /// server says those again when they change, and nothing of the conversations then.
+    fn set_direct_rights(&self, rights: Permissions) {
+        let differs = |c: &Channel| c.kind.is_direct() && c.permissions != rights;
+        let others: Vec<Id> = self.channels.with_untracked(|channels| {
+            let others = channels.values().filter(|c| differs(c));
+            others.map(|c| c.id.clone()).collect()
+        });
+        if others.is_empty() {
+            return;
+        }
+        self.channels.update(|channels| {
+            for id in &others {
+                if let Some(direct) = channels.get_mut(id) {
+                    direct.permissions = rights;
+                }
+            }
+        });
+        if !rights.has(Permission::ReadHistory) {
+            self.forget(others);
+        }
     }
 
     /// Takes what is this person's own: their conversations, and how they arrange channels.
@@ -770,13 +795,20 @@ impl Workspace {
     /// Takes a complete list, of conversations or of the other channels. What
     /// is missing from it is gone for this person: from the page, and from
     /// what this browser stored. What was heard of since it began to come is newer.
-    fn settle(&self, list: Vec<Channel>, direct: bool, turn: u32) {
+    fn settle(&self, mut list: Vec<Channel>, direct: bool, turn: u32) {
         let heard = self
             .coming
             .try_update_value(|coming| coming.end(list_of(direct), turn));
         let Some(heard) = heard.flatten() else {
             return;
         };
+        let rights = self.me.with_untracked(|me| Some(me.as_ref()?.permissions));
+        if let Some(rights) = rights.filter(|_| direct) {
+            // The list can be from before the last change of them.
+            for channel in &mut list {
+                channel.permissions = rights;
+            }
+        }
         let mut gone = vec![];
         self.channels.update(|channels| {
             let kept: BTreeSet<Id> = list.iter().map(|c| c.id.clone()).collect();

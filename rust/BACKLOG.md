@@ -358,6 +358,18 @@ have opened everything again after 3.4 seconds. [One goal is missed by a little]
 somebody else waits 521 ms (95%) and not 500. Still to be measured: the same with messages in the channels, different
 rights, and the questions that an app asks when it starts. The label `rust-devices` on a pull request measures it.
 
+## Ranks and limits that the server leaves out
+
+Both are from the second security review, and neither lets anybody read more.
+
+- **Ranks when a channel moves.** Whoever manages channels everywhere can move a channel out of a category, or delete the
+  category, and then its exceptions don't count there any more: also one that names them, or a role above them. That was
+  chosen, because they need the right in both places, and the audit log has it. The same right takes anybody out of a
+  private channel, also somebody above them. Asking for ranks there too would keep moderators from sorting channels.
+- **Short questions of strangers.** A made-up token of a session, a bot or a webhook costs one short read of an index, and
+  nothing counts these for an address. They write nothing and keep nothing. If a server ever has to stand a flood of
+  them, count them in the memory of the server: a limit in the database would cost more than the read.
+
 ## Half-sent messages on many sockets
 
 After 2.0. A signed-in account can hold 64 MiB with half-sent messages on 64 sockets, because a socket takes commands of

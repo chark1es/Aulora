@@ -1640,6 +1640,26 @@ test("without the right to write there is no composer", async ({ owner, member, 
   await expect(view(page).getByText("This channel is archived.")).toBeVisible();
 });
 
+test("a new role counts in a conversation that is open already", async ({ owner, member }) => {
+  const theo = await member("Theo Vale");
+  const id = await owner.run("access.open_direct", { users: [theo.user] });
+  await owner.say(id, "Bring the lamp");
+  const page = await theo.open(`/chat/${id}`);
+  const own = row(page, "Bring the lamp");
+  const actions = page.getByRole("dialog");
+  // Somebody else's message goes only with bit 19, `ManageMessages`.
+  const remove = actions.getByRole("button", { name: "Delete", exact: true });
+  await own.getByRole("button", { name: /^Actions for/ }).click();
+  await expect(actions.getByRole("button", { name: "Reply", exact: true })).toBeVisible();
+  await expect(remove).toHaveCount(0);
+  const permissions = String(1 << 19);
+  const role = await owner.run("access.create_role", { name: "tidier", permissions });
+  await owner.run("access.assign_role", { user: theo.user, role });
+  await expect(remove).toBeVisible();
+  await owner.run("access.unassign_role", { user: theo.user, role });
+  await expect(remove).toHaveCount(0);
+});
+
 test("looks right with real messages", async ({ owner, member, newChannel }) => {
   const theo = await member("Theo Park");
   const id = await newChannel("looks");

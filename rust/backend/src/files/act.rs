@@ -49,6 +49,8 @@ async fn run<A: Act>(
     caller: Caller,
     sent: http::Kept<A>,
 ) -> Result<Json<A::Output>> {
+    // Most of them write something, as a command does. Whoever only reads asks far less often.
+    state.usage().change(&caller.user)?;
     // A long list of edits can wait for others with all of it in memory.
     let _place = sent.place;
     sent.value.act(&state, &caller).await.map(Json)

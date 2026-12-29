@@ -1020,6 +1020,7 @@ fn a_group_that_someone_has_left_goes_from_the_device() {
     app.belongs(fixtures::workspace(&[], &[]));
     let mut group = readable(&["g"]).remove(0);
     group["kind"] = json!("group_dm");
+    let rights = group["permissions"].clone();
     let event = |seq, kind: &str, data| Server::Event {
         stream: "user:mira".into(),
         seq,
@@ -1033,7 +1034,9 @@ fn a_group_that_someone_has_left_goes_from_the_device() {
     app.close("g");
     app.says.clear();
     // The rights come first, and say nothing of conversations.
-    app.hear(event(3, "access", fixtures::access(&[], false)));
+    let mut access = fixtures::access(&[], false);
+    access["me"]["permissions"] = rights;
+    app.hear(event(3, "access", access));
     app.pass(5_000);
     assert!(app.rescued().is_empty());
     app.hear(event(4, "own", fixtures::user(true, &[], false)));

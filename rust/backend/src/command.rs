@@ -310,8 +310,8 @@ pub(crate) async fn perform(state: &State, caller: &Caller, call: &Call) -> Resu
         .commands
         .get(call.name.as_str())
         .ok_or_else(|| Error::invalid("This server doesn't know that command."))?;
-    let content = Content::of(state, &caller.user, call)?;
     state.usage().change(&caller.user)?;
+    let content = Content::of(state, &caller.user, call)?;
     limit::guess(state, caller, entry.guesses).await?;
     let mut tries = 1;
     let (output, last) = loop {
@@ -407,6 +407,8 @@ async fn attempt(
 /// that no copy from an epoch before `call.epoch` ever will be. An output may
 /// have been committed just now, so it has to wait for [`not_before`] as well.
 pub async fn check(state: &State, caller: &Caller, call: &Call) -> Result<Option<Value>> {
+    // It leaves a receipt as well, whatever it asks about.
+    state.usage().change(&caller.user)?;
     let content = Content::of(state, &caller.user, call)?;
     let mut ctx = Ctx::begin(state, Some(caller.clone())).await?;
     let now = ctx.now;
@@ -522,6 +524,36 @@ mod tests {
             // Another one each time, so a second run would show.
             Ok(ctx.new_id())
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn questions_about_commands_count_as_changes() {
+        let feature = vec![Module::new().command::<Note>()];
+        let Some(server) = support::server(feature).await else {
+            return;
+        };
+        let (mira, _) = server.sign_in("mira").await;
+        let mut refused = None;
+        for i in 0..50 {
+            while server.state.usage().change(&mira.user).is_ok() {}
+            let op = format!("made-up-{i}");
+            let text = "never sent".into();
+            let asked = support::call(&op, server.now(), &Note { text });
+            // On a slow computer there can be room for one more by now.
+            if let Err(why) = check(&server.state, &mira, &asked).await {
+                refused = Some((op, why.code()));
+                break;
+            }
+        }
+        let (op, why) = refused.expect("nothing slows it down");
+        assert_eq!(why, Code::RateLimited);
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM receipts WHERE op = $1")
+            .bind(op)
+            .fetch_one(server.state.pool())
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "and it left nothing");
+        server.close().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
