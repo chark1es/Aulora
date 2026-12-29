@@ -36,6 +36,7 @@ use crate::{
 };
 
 const DRAFT: &str = "meeting";
+const NEWER: &str = "The meeting is saved. What you changed since then isn’t yet.";
 const UNREAD: &str =
     "Aulora doesn’t know yet whether you have begun a meeting here. Try again in a moment.";
 

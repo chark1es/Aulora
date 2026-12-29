@@ -457,7 +457,7 @@ impl Phone {
         self
     }
 
-    fn note(&self) -> String {
+    fn reply_note(&self) -> String {
         let field = self.sheet(&REPLY).fields.remove(0);
         field.fill.unwrap().text
     }
@@ -483,22 +483,22 @@ fn whoever_cancels_an_answer_keeps_a_note_that_they_have_not_seen() {
     phone.is_slow = false;
     phone.settle(vec![]);
     phone.press("Yes");
-    assert_eq!(phone.note(), "I bring bread");
+    assert_eq!(phone.reply_note(), "I bring bread");
     assert!(!phone.sheet(&REPLY).fields[0].is_locked);
 }
 
 #[test]
 fn a_note_that_somebody_took_away_stays_away() {
     let mut phone = Phone::new().answering(Some("I bring bread"));
-    assert_eq!(phone.note(), "I bring bread");
+    assert_eq!(phone.reply_note(), "I bring bread");
     phone.put(&REPLY, 0, "");
     phone.act(&Action::Back);
     phone.press("Yes");
-    assert_eq!(phone.note(), "");
+    assert_eq!(phone.reply_note(), "");
     phone.act(&Action::Back);
     phone.is_left();
     let mut phone = phone.again().answering(Some("I bring bread"));
-    assert_eq!(phone.note(), "");
+    assert_eq!(phone.reply_note(), "");
     phone.button(&REPLY, "Send the answer");
     assert_eq!(phone.args("calendar.respond")["note"], "");
 }
