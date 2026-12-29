@@ -154,7 +154,8 @@ impl Pause {
     }
 }
 
-/// What goes on for a while after someone has left the app, so that files get where they go.
+/// What goes on for a while after someone has left the app, so that files get where they go, and the
+/// last words onto the disk.
 struct Rest {
     /// iOS lets the app run until this ends, or until it runs out.
     task: Cell<Option<UIBackgroundTaskIdentifier>>,
@@ -1508,11 +1509,12 @@ impl App {
         for chore in chores {
             self.files.carry_out(chore);
         }
-        if !is_busy && !self.rest.is_paused.get() {
-            self.rest.end();
-        }
         for errand in errands {
             self.stores.borrow_mut().carry_out(errand);
+        }
+        // What somebody wrote last can still be on its way to the disk.
+        if !is_busy && !self.stores.borrow().is_busy() && !self.rest.is_paused.get() {
+            self.rest.end();
         }
         if let Some(mtm) = MainThreadMarker::new() {
             let mut alerts = VecDeque::from(self.client.borrow_mut().alerts());
@@ -1812,6 +1814,8 @@ impl App {
                 }
             }
         }
+        // It wakes the app once the last word is on the disk.
+        self.stores.borrow().watch(!shown);
         self.run(|client, now| client.shown(shown, now));
         if shown {
             self.past.look();
@@ -1831,7 +1835,7 @@ impl App {
                 self.run(|client, now| client.go_on(now));
             }
             self.tell_limits();
-        } else if self.client.borrow().is_busy()
+        } else if (self.client.borrow().is_busy() || self.stores.borrow().is_busy())
             && let Some(mtm) = MainThreadMarker::new()
         {
             self.rest.begin(mtm);
