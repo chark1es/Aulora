@@ -267,7 +267,8 @@ pub fn choice(
 }
 
 /// One sign of many, such as an emoji in a grid. The keyboard stays with the grid, so say what
-/// is `chosen` with [`spoken`]. `name` is for screen readers.
+/// is `chosen` with [`spoken`]. `name` is for screen readers. One that takes the keyboard itself
+/// shows that.
 pub fn cell(
     colors: Colors,
     id: impl Into<SharedString>,
@@ -288,6 +289,7 @@ pub fn cell(
         .rounded(s(1))
         .text_size(fs(FontSize::Title))
         .hover(|x| x.bg(c(colors.surface_2)))
+        .focus_visible(|x| x.shadow(ring(colors)))
         .when(chosen, |x| x.bg(c(colors.surface_3)))
         .child(sign.into())
 }

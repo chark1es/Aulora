@@ -2019,6 +2019,7 @@ impl Lane {
         let each = naming.found.iter().enumerate();
         let each = each.map(|(at, offer)| {
             let id = self.id(&format!("name.{at}"));
+            // Mouse only: whoever writes stays in the composer, and its arrow keys choose.
             kit::choice(
                 colors,
                 id,

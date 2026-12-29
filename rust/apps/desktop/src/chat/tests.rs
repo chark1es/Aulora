@@ -1463,7 +1463,12 @@ fn words_that_go_with_the_app_are_asked_about_before_it_ends(cx: &mut TestAppCon
     // Also once no tab shows the conversation.
     for closes in [false, true] {
         if closes {
-            stage.press("secondary-w", cx);
+            let close = if cfg!(target_os = "macos") {
+                "cmd-w"
+            } else {
+                "ctrl-w"
+            };
+            stage.press(close, cx);
             cx.update(|cx| {
                 let people = stage.people.read(cx);
                 let number = people.accounts().all()[0].number;
@@ -1821,6 +1826,37 @@ fn any_emoji_can_be_found_with_the_keyboard(cx: &mut TestAppContext) {
     stage.press("enter", cx);
     stage.press("escape", cx);
     assert_eq!(stage.focused(cx), "Message");
+}
+
+/// Each row of them is one stop for Tab, and the arrow keys go through it.
+#[gpui::test]
+fn the_groups_and_the_tones_of_emojis_are_reached_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "Ready?")], 1, cx);
+    stage.name_everyone(cx);
+    stage.page(cx);
+    stage.tab_to("Add an emoji", cx);
+    stage.press("enter", cx);
+    stage.press("tab", cx);
+    assert_eq!(stage.focused(cx), "Smileys and emotions");
+    stage.press("right", cx);
+    assert_eq!(stage.focused(cx), "People and body");
+    stage.press("end", cx);
+    assert_eq!(stage.focused(cx), "Flags");
+    // It leads into the grid.
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Emojis");
+    stage.press("tab", cx);
+    assert_eq!(stage.focused(cx), "No skin tone");
+    stage.press("right", cx);
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "light skin tone");
+    let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();
+    let mut nodes = page["nodes"].as_object().unwrap().values();
+    let light = nodes.find(|node| node["aria"]["label"] == "light skin tone");
+    assert_eq!(light.unwrap()["aria"]["selected"], true);
+    stage.press("tab", cx);
+    assert_eq!(stage.focused(cx), "Close the emojis");
 }
 
 #[gpui::test]
