@@ -1,6 +1,7 @@
 // Being in a call, with an engine and a server that the test plays: joining,
 // ringing, the bar, and everything that ends a call. Sound itself is tried in
 // tests/call.
+import { tooWide } from "./pages.mjs";
 import { expect, phone, start, test } from "./support.mjs";
 
 const heading = (page) =>
@@ -181,6 +182,41 @@ test("a voice channel shows who is there, and joining leads to the bar", async (
   await expect
     .poll(async () => (await calls.heard())[0].at(-1))
     .toEqual(["grant", "wss://localhost/livekit", "fixture-token", 0]);
+});
+
+test("a call fits a narrow page, and text of twice the size", async ({ page, server, rust }) => {
+  const VIEW = "[data-view]:not([inert])";
+  const own = page.viewportSize();
+  const large = (on) =>
+    page.evaluate((size) => (document.documentElement.style.fontSize = size), on ? "200%" : "");
+  /** Nothing sticks out of it, and it doesn't stick out of the page. */
+  const fits = async (one, selector, name) => {
+    expect.soft(await tooWide(page, selector), name).toEqual([]);
+    const box = await one.boundingBox();
+    expect.soft(box.x + box.width, name).toBeLessThanOrEqual(page.viewportSize().width + 1);
+  };
+  const look = async (one, selector, name) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await fits(one, selector, `${name}, 320 pixels wide`);
+    // A small phone. The minimum widths grow with the text, and the page doesn't.
+    await large(true);
+    await page.setViewportSize({ width: 360, height: 740 });
+    await fits(one, selector, `${name}, text at 200% on a small phone`);
+    await page.setViewportSize(own);
+    await large(false);
+  };
+  const calls = await arrive(page, server, rust);
+  await look(strip(page), ".call-strip", "the way in");
+  await join(page, calls);
+  await look(bar(page), ".call-bar", "the bar");
+  // The page of the call, as wide as any other page has to be.
+  await bar(page).getByRole("link", { name: "Porch" }).click();
+  await expect(page.getByRole("region", { name: "Stage" })).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect.soft(await tooWide(page, VIEW), "the stage, 320 pixels wide").toEqual([]);
+  await page.setViewportSize(own);
+  await large(true);
+  expect.soft(await tooWide(page, VIEW), "the stage, text at 200%").toEqual([]);
 });
 
 test("the call goes on while the reader moves through the client", async ({ page, server, rust }) => {
