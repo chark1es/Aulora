@@ -2856,6 +2856,108 @@ fn whoever_goes_on_working_gets_another_mark() {
     is_new(&app);
 }
 
+/// A list, a file in it and a Google document are on screen, and access to all of them has ended.
+fn all_lost(shelf: &Shelf) -> App {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_list(shelf, now));
+    let page = json!({"files": [file("a", 1)], "next": null});
+    app.snapshot("files:channel:trail", page);
+    app.open("a", 1, "tiles");
+    app.open_doc("tiles");
+    app.type_into_doc("tiles", "blue ");
+    app.answer("EditGoogle", no(Code::NotFound));
+    app.close_stream("files:channel:trail");
+    app.close_stream("file:a");
+    app.answer("OpenGoogle", no(Code::NotFound));
+    assert_eq!(lost(&app, shelf), [true; 3]);
+    app
+}
+
+fn lost(app: &App, shelf: &Shelf) -> [bool; 3] {
+    let list = app.drive.list(shelf).unwrap().fresh().is_gone();
+    let file = app.sheet("a").fresh().is_gone();
+    [list, file, app.doc().fresh().is_gone()]
+}
+
+/// How often the server was asked about each of the three.
+fn asks(app: &App) -> [usize; 3] {
+    ["List", "Open", "OpenGoogle"].map(|kind| app.has(kind))
+}
+
+#[test]
+fn what_is_on_screen_is_back_when_the_access_is() {
+    let shelf = Shelf::Channel(id("trail"));
+    let mut app = all_lost(&shelf);
+    // Nobody says that it is back, so the app asks, and each time a little later.
+    app.passes(4_000);
+    assert_eq!(asks(&app), [0; 3]);
+    app.passes(1_000);
+    assert_eq!(asks(&app), [1; 3]);
+    let refuse = |app: &mut App| {
+        for kind in ["List", "Open", "OpenGoogle"] {
+            app.answer(kind, no(Code::NotFound));
+        }
+    };
+    refuse(&mut app);
+    app.passes(9_000);
+    assert_eq!(asks(&app), [0; 3]);
+    app.passes(1_000);
+    assert_eq!(asks(&app), [1; 3]);
+    refuse(&mut app);
+    // The list of channels is another now, which is a reason to ask at once.
+    let trail = aulora_account::fixtures::channel("trail", "text", 0);
+    let trail = serde_json::from_value(trail).unwrap();
+    app.call(|drive, now| drive.channels(&[trail], now));
+    assert_eq!(asks(&app), [1; 3]);
+    // Until the server has said yes, nothing of it is shown.
+    assert_eq!(lost(&app, &shelf), [true; 3]);
+    assert!(app.names(&shelf).is_empty() && app.sheet("a").content().is_none());
+
+    let follows = |app: &App| {
+        let streams = ["follow files:channel:trail", "follow file:a"];
+        streams.map(|kind| app.has(kind))
+    };
+    let before = follows(&app);
+    let first = json!({"files": [file("a", 2)], "next": null});
+    app.answer("List", Ok(first));
+    app.answer("Open", Ok(opened(file("a", 2))));
+    app.answer("OpenGoogle", Ok(opened_google("document", 2)));
+    assert_eq!(lost(&app, &shelf), [false; 3]);
+    assert_eq!(app.names(&shelf), ["a"]);
+    // They hear again of what others do.
+    assert_eq!(follows(&app), before.map(|count| count + 1));
+    app.answer("Open", Ok(opened(file("a", 2))));
+    app.answer("View", Ok(part(2, 1, "newer tiles")));
+    assert_eq!(app.text("a"), "newer tiles");
+    assert!(app.sheet("a").shown().unwrap().edit);
+    app.answer("OpenGoogle", Ok(opened_google("document", 2)));
+    let tab = json!({"id": "t1", "title": "Tab 1", "level": 0});
+    let content = read_google("r3", &tab, &page("newer tiles"));
+    app.answer("ReadGoogle", Ok(content));
+    assert!(app.doc().is_whole());
+    // Nobody asks for it any more.
+    app.passes(50_000);
+    assert_eq!(asks(&app)[..2], [0; 2]);
+}
+
+#[test]
+fn nobody_asks_for_what_is_not_on_screen_any_more() {
+    let shelf = Shelf::Channel(id("trail"));
+    let mut app = all_lost(&shelf);
+    app.call(|drive, now| drive.close_list(&shelf, now));
+    app.call(|drive, now| drive.close_file(&id("a"), now));
+    app.call(|drive, now| drive.close_doc(&id("plan"), now));
+    app.passes(1_000_000);
+    assert_eq!(asks(&app), [0; 3]);
+    // Without a connection nobody asks either, and with the next one at once.
+    let mut app = all_lost(&shelf);
+    app.cut();
+    app.passes(1_000_000);
+    assert_eq!(asks(&app), [0; 3]);
+    app.welcome(2);
+    assert_eq!(asks(&app), [1; 3]);
+}
+
 /// Only a finished look that found nothing says that something isn't on this device.
 #[test]
 fn the_device_says_when_it_has_looked() {

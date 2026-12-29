@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::{
     Fresh, Now, Say, Want,
+    back::Gone,
     hub::{Asked, Hub, is_gone, later},
     keeper::Slot,
 };
@@ -418,6 +419,29 @@ impl Lists {
         });
         list.fresh = Fresh::Gone(NO_LIST.into());
         (list.write_at, list.paging, list.reading) = (None, false, false);
+        hub.say(Say::List(shelf.clone()));
+    }
+
+    /// Those that are gone. Each has a view.
+    pub fn missed(&self) -> impl Iterator<Item = Gone> {
+        let all = self.open.values().filter(|list| list.fresh.is_gone());
+        all.map(|list| Gone::List(list.shelf.clone()))
+    }
+
+    /// Access is back, and this is its first page.
+    pub fn back(&mut self, hub: &mut Hub, shelf: &Shelf, page: Page, now: Now) {
+        let Some(list) = self.at(shelf).filter(|list| list.fresh.is_gone()) else {
+            return;
+        };
+        list.files.replace(page);
+        (list.fresh, list.read_at, list.not_before) = (Fresh::Now, now.ticks, 0);
+        if let Some(stream) = list.stream.clone() {
+            hub.want(Want::Leave(stream.clone()));
+            hub.want(Want::Follow(stream));
+        }
+        if slot(shelf, &hub.me).is_some() {
+            soon(hub, list, now);
+        }
         hub.say(Say::List(shelf.clone()));
     }
 

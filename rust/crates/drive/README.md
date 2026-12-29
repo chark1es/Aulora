@@ -80,6 +80,10 @@ Lists, files and Google documents are opened by each view and closed by each. Al
   still wait for the write before them, and then they are in the last of these jobs.
 - **When access ends, everything goes at once,** on screen and on the device. Only `News::Closed`, "not found" and
   "denied" mean that. A lost connection never does.
+- **What is still on screen is back when the access is.** The server closes a stream for good and says nothing when access
+  returns. So a file, a list or a Google document with a view is asked for again: at once with a new connection, a new list of
+  channels, or another sight of the file, and else after 5 seconds and then longer and longer, up to about five minutes. It
+  stays gone until the server has said yes.
 - **Everything says how old it is,** with `Fresh`. What isn't saved yet says so with `Sheet::saving`.
 - **Renaming, moving, sharing and deleting need a connection.** Without one they are refused at once, since nobody knows
   what the file is like when there is one again. Uploads, downloads and typing wait.

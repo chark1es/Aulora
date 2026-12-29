@@ -1,7 +1,7 @@
 //! From a view to the server and back, through real accounts and their connection.
 
 use aulora_account::{Accounts, Chance, Do, Event, Kept, Now as Clock, Saved, Told};
-use aulora_api::{Server, files::Shelf, identity::Device};
+use aulora_api::{Code, Failure, Server, files::Shelf, identity::Device};
 use aulora_api_client::{Link, News, Origin, Reply, Secret};
 use aulora_client_files::viewer::{Can, Pdf};
 use aulora_storage::Store;
@@ -246,4 +246,58 @@ fn an_answer_for_another_account_takes_no_kept_file_away() {
     assert_eq!(kept(&app), Some(false));
     answer(&mut app, own, "files.readable", json!([]));
     assert_eq!(kept(&app), None);
+}
+
+/// The connection forgets a stream that the server has closed. So it has to be asked for anew.
+#[test]
+fn a_file_on_screen_is_followed_again_once_it_can_be_read() {
+    let mut app = App::new();
+    let step = app.runner.call(&mut app.accounts, NOW, |drive, now| {
+        drive.open_file(&id("a"), now)
+    });
+    app.take(step);
+    app.settle();
+    let follows = |app: &App| {
+        let is_it = |frame: &&Value| frame["type"] == "subscribe" && frame["stream"] == "file:a";
+        app.frames.iter().filter(is_it).count()
+    };
+    assert_eq!(follows(&app), 1);
+    app.hear(Server::Closed {
+        stream: "file:a".into(),
+        error: Failure {
+            code: Code::NotFound,
+            message: "This isn’t there.".into(),
+            retry_after_ms: None,
+        },
+    });
+    let is_gone = |app: &App| {
+        let sheet = app.runner.drive().file(&id("a")).unwrap();
+        sheet.fresh().is_gone()
+    };
+    assert!(is_gone(&app));
+    // What was asked before that gets no answer.
+    app.asked.clear();
+    let later = Clock {
+        ticks: 5_000,
+        ..NOW
+    };
+    let step = app.runner.tick(&mut app.accounts, later);
+    app.take(step);
+    app.settle();
+    let at = app
+        .asked
+        .iter()
+        .position(|(_, path)| path.ends_with("files.open"));
+    let (ticket, _) = app.asked.remove(at.unwrap());
+    assert!(is_gone(&app) && follows(&app) == 1);
+    app.happens(Event::Replied {
+        ticket,
+        reply: Some(Reply {
+            status: 200,
+            body: opened(file("a", 1)).to_string(),
+        }),
+        refused: None,
+    });
+    assert!(!is_gone(&app));
+    assert_eq!(follows(&app), 2);
 }

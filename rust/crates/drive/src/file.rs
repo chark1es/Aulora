@@ -28,6 +28,7 @@ use serde_json::Value;
 
 use crate::{
     Fresh, Now, Rescued, Say, Want,
+    back::Gone,
     hub::{Asked, Hub, NO_CHANCE, is_gone, later},
     keeper::Slot,
     keeps::{CONTENT_SLOT, FILE_SLOT, KeptContent, KeptFile, stream},
@@ -1141,6 +1142,17 @@ impl Sheets {
         self.sweep(id);
     }
 
+    /// Those that are gone, and that a view still shows.
+    pub fn missed(&self) -> impl Iterator<Item = Gone> {
+        // What was typed there comes first, and is offered when it is gone for good.
+        let missed = |sheet: &&Sheet| {
+            let is_done = sheet.loading == 0 && !sheet.unread;
+            sheet.views > 0 && sheet.fresh.is_gone() && is_done
+        };
+        let all = self.open.values().filter(missed);
+        all.map(|sheet| Gone::File(sheet.id.clone()))
+    }
+
     /// A file came back, such as after somebody undid that it was deleted.
     pub fn back(&mut self, hub: &mut Hub, id: &Id, now: Now) {
         if let Some(sheet) = self.open.get_mut(id)
@@ -1149,6 +1161,7 @@ impl Sheets {
             (sheet.fresh, sheet.stale) = (Fresh::Loading, true);
             hub.want(Want::Leave(stream(id)));
             hub.want(Want::Follow(stream(id)));
+            hub.say(Say::File(id.clone()));
             self.pump(hub, now);
         }
     }

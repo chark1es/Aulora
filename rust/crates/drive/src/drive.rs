@@ -9,8 +9,8 @@ use aulora_api::{
     access::Channel,
     documents::Edits,
     files::{
-        CopyDrawn, Decision, File, FilePlace, Format, LinkStep, New, Opened, Person, Picked,
-        Resolve, Restore, Shelf, Side,
+        CopyDrawn, Decision, File, FilePlace, Format, LinkStep, New, Opened, OpenedGoogle, Page,
+        Person, Picked, Resolve, Restore, Shelf, Side,
     },
 };
 use aulora_api_client::{Link as Connected, News};
@@ -27,6 +27,7 @@ use serde_json::Value;
 use crate::{
     Batch, Change, Doc, Going, Google, Leaving, List, Now, Out, Read, Rescued, Say, Search, Sheet,
     Source, To, Want,
+    back::{Backs, Gone},
     changes::Changes,
     docs::Docs,
     file::{EDITS_SLOT, News as Learned, Sheets},
@@ -139,6 +140,8 @@ pub struct Drive {
     edited: (Vec<Id>, Vec<Id>),
     /// Files that are gone, and why, before the device has said what is kept of them.
     late: BTreeMap<Id, String>,
+    /// What is gone and still on screen, and when to ask for it again.
+    backs: Backs,
     /// The channels that this person sees, as the app said last. Nothing before it has.
     there: Option<BTreeSet<Id>>,
     /// The account isn't in the workspace any more, and the device hasn't said yet what it has.
@@ -173,6 +176,7 @@ impl Drive {
             write_at: None,
             edited: (vec![], vec![]),
             late: BTreeMap::new(),
+            backs: Backs::default(),
             there: None,
             leaves: false,
         };
@@ -340,6 +344,8 @@ impl Drive {
         self.channels = still;
         self.there = Some(there);
         self.lose_channels(gone, now);
+        // A channel can be back, with its list and the files in it.
+        self.backs.all_soon();
         self.finish(now)
     }
 
@@ -1186,7 +1192,39 @@ impl Drive {
         self.google.online(&mut self.hub);
         self.refers.online(&mut self.hub);
         self.keeps.online(&mut self.hub, now);
+        self.backs.online();
         self.hub.say(Say::Moving);
+    }
+
+    /// The server says whether something that is gone and still on screen can be read again.
+    fn asked_back(&mut self, what: Gone, answer: Result<String, Failure>, now: Now) {
+        match &what {
+            Gone::File(id) => {
+                if let Ok(opened) = parsed::<Opened>(answer)
+                    && opened.file.deleted_at.is_none()
+                {
+                    return self.sheets.back(&mut self.hub, id, now);
+                }
+            }
+            Gone::List(shelf) => {
+                if let Ok(page) = parsed::<Page>(answer) {
+                    if let Shelf::Channel(channel) = shelf
+                        && self.lists.get(shelf).is_some()
+                    {
+                        // Its list is kept here again, until the channel is gone.
+                        self.channels.insert(channel.clone());
+                        self.soon(now);
+                    }
+                    return self.lists.back(&mut self.hub, shelf, page, now);
+                }
+            }
+            Gone::Doc(id) => {
+                if parsed::<OpenedGoogle>(answer).is_ok() {
+                    return self.docs.back(&mut self.hub, id);
+                }
+            }
+        }
+        self.backs.refused(&what, now);
     }
 
     fn offline(&mut self, now: Now) {
@@ -1432,6 +1470,9 @@ impl Drive {
     }
 
     fn know(&mut self, file: &File, now: Now) {
+        if file.deleted_at.is_none() {
+            self.backs.soon(&Gone::File(file.id.clone()));
+        }
         self.lists.learn(&mut self.hub, file, now);
         self.sheets.learn(&mut self.hub, file, now);
         self.searches.learn(&mut self.hub, &file.id, Some(file));
@@ -1552,6 +1593,7 @@ impl Drive {
                 let news = self.sheets.opened(hub, &file, parsed(answer), now);
                 self.learn(&file, news, now);
             }
+            Asked::Back(what) => self.asked_back(what, answer, now),
             Asked::Conflicts(file) => self.sheets.conflicts(hub, &file, parsed(answer)),
             Asked::History(file) => self.sheets.versions(hub, &file, parsed(answer)),
             Asked::View { file, revision } => {
@@ -1696,6 +1738,9 @@ impl Drive {
         if let Some(at) = self.write_at {
             self.hub.wake(at);
         }
+        let files = self.sheets.missed().chain(self.lists.missed());
+        let gone = files.chain(self.docs.missed()).collect();
+        self.backs.pump(&mut self.hub, gone, now);
         self.hub.finish(now)
     }
 }
