@@ -567,8 +567,11 @@ impl Client {
         // What somebody wrote where they can't be any more waits for them to copy it, and is
         // nowhere else.
         let mut rescued = self.rescued.iter();
-        let has_others = !settings.changed_pages().is_empty()
-            || self.sections.people.has_words(account)
+        // The store in the memory has nothing, but signing out takes the one that didn't open too.
+        let has_others = self.rooms.unopened.contains(&account)
+            || !settings.changed_pages().is_empty()
+            || !self.sections.setting.is_read(account)
+            || self.sections.people.has_words(account) != Some(false)
             || self.sections.services.has_words(account) != Some(false)
             || comments
             || rescued.any(|(number, _)| *number == account);

@@ -238,10 +238,11 @@ impl Desks {
     }
 
     /// Whether something is written on these screens and not saved, such as a note about
-    /// someone. It goes with the account.
-    pub fn has_words(&self, account: u64) -> bool {
-        self.of(account)
-            .is_some_and(|desk| !desk.words().is_empty())
+    /// someone. It goes with the account. Nothing until the store has said what an earlier run left.
+    pub fn has_words(&self, account: u64) -> Option<bool> {
+        let desk = self.of(account)?;
+        let has = !desk.words().is_empty();
+        (has || desk.keeper.is_open()).then_some(has)
     }
 
     pub fn accounts(&self) -> Vec<u64> {

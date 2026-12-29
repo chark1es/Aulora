@@ -20,6 +20,9 @@ struct Recent {
     /// The last one first.
     words: Vec<String>,
     keeper: Keeper,
+    /// Somebody has cleared them before the store could say what an earlier run had. Then that is
+    /// cleared too.
+    is_cleared: bool,
 }
 
 impl Recent {
@@ -61,6 +64,7 @@ impl Searches {
     pub fn forget(&mut self, account: u64, now: Now) {
         if let Some(recent) = self.0.get_mut(&account) {
             recent.words.clear();
+            recent.is_cleared |= !recent.keeper.is_open();
             recent.changed(now);
         }
     }
@@ -71,7 +75,10 @@ impl Searches {
         match what {
             What::Opened(text) => {
                 // What this version can't read counts as nothing.
-                let kept: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
+                let mut kept: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
+                if std::mem::take(&mut recent.is_cleared) {
+                    kept.clear();
+                }
                 for words in kept {
                     if !recent.words.contains(&words) {
                         recent.words.push(words);
@@ -101,6 +108,7 @@ impl Part for Searches {
                         Recent {
                             words: vec![],
                             keeper,
+                            is_cleared: false,
                         }
                     });
                 }
