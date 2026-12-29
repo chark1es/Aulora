@@ -124,7 +124,7 @@ test("addresses lead to views, titles and focus", async ({ page, server }) => {
   }
 });
 
-test("views keep their text and place, and unsaved text holds the page", async ({
+test("views keep their text and place, and unsaved text holds its own view and the page", async ({
   page,
   server,
 }) => {
@@ -142,21 +142,30 @@ test("views keep their text and place, and unsaved text holds the page", async (
   await rail(page).getByRole("link", { name: /Notes/ }).click();
   await page.getByRole("link", { name: "Pad 1" }).click();
   await page.getByRole("textbox", { name: "Text" }).fill("unsaved");
-  for (let n = 2; n <= 6; n++) {
+  const pad = async (n) => {
     await rail(page).getByRole("link", { name: /Notes/ }).click();
     await page.getByRole("link", { name: `Pad ${n}` }).click();
     await expect(heading(page)).toHaveText(`Pad n${n}`);
-  }
-  // More views than are normally kept, but one of them has unsaved text.
-  await rail(page).getByRole("link", { name: /Notes/ }).click();
-  await page.getByRole("link", { name: "Pad 1" }).click();
-  const text = page.locator("[data-view]:not([inert])").getByRole("textbox", { name: "Text" });
-  await expect(text).toHaveValue("unsaved");
-
+  };
+  await pad(2);
+  await pad(3);
+  // As many as are kept, and the first of them is as it was.
+  await expect(page.locator("[data-view]")).toHaveCount(5);
   await rail(page).getByRole("link", { name: /Chat/ }).click();
   await expect(place).toBeInViewport();
   const after = await place.boundingBox();
   expect(Math.abs(after.y - before.y)).toBeLessThan(2);
+
+  // With more, the oldest go, also this one. Only the view with the unsaved text stays.
+  for (const n of [2, 3, 4, 5, 6]) await pad(n);
+  await expect(page.locator("[data-view]")).toHaveCount(5);
+  await expect(place).toHaveCount(0);
+  await pad(1);
+  const text = page.locator("[data-view]:not([inert])").getByRole("textbox", { name: "Text" });
+  await expect(text).toHaveValue("unsaved");
+  // A channel that is opened anew begins at its newest message.
+  await rail(page).getByRole("link", { name: /Chat/ }).click();
+  await expect(rows(page).last()).toBeInViewport();
   // Hidden views are out of reach.
   await expect(page.getByRole("textbox")).toHaveCount(1);
 
