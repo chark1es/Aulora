@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use aulora_account::{Do, Now, shelf, thread::Net};
 use aulora_api::{Id, board::MAX_FILES, chat::MAX_ATTACHMENTS, identity::Device};
+use aulora_api_client::{is_authenticator, is_page};
 use aulora_from_1x_phone::Store as OldStore;
 use aulora_media::{engine::TileKey, video::PlaneSink};
 use aulora_screens::{
@@ -550,14 +551,23 @@ pub fn tell(decide: impl FnOnce(&mut Client, Now) -> Vec<Do>) {
     }
 }
 
-/// Opens a link of a message in whatever app the person uses for it.
+/// Opens a web page, and nothing else: any other scheme is the way into some app.
 pub fn open_page(address: &str, mtm: MainThreadMarker) {
     fn failed() {
         if let Some(mtm) = MainThreadMarker::new() {
             speech::say("No app on this phone opens that link", mtm);
         }
     }
-    open_in(address, failed, mtm);
+    if is_page(address) {
+        open_in(address, failed, mtm);
+    } else {
+        failed();
+    }
+}
+
+/// Opens a page of the system's settings. `address` is one of UIKit's constants.
+pub fn open_settings(address: &str, mtm: MainThreadMarker) {
+    open_in(address, || {}, mtm);
 }
 
 /// Nobody has to have such an app, so the screen itself says it too.
@@ -567,10 +577,14 @@ fn open_authenticator(address: &str, mtm: MainThreadMarker) {
             app.inform("No authenticator app is on this phone. Type the key into yours.");
         }
     }
-    open_in(address, failed, mtm);
+    if is_authenticator(address) {
+        open_in(address, failed, mtm);
+    } else {
+        failed();
+    }
 }
 
-/// Opens an address in whichever app takes it.
+/// Opens an address in whichever app takes it. Check it first.
 fn open_in(address: &str, failed: fn(), mtm: MainThreadMarker) {
     let Some(url) = NSURL::URLWithString(&NSString::from_str(address)) else {
         return failed();

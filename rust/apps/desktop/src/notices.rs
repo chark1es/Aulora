@@ -69,7 +69,9 @@ pub fn start(desktop: &Rc<Desktop>, events: Sender<Event>, cx: &mut App) -> Enti
         };
         match way {
             Way::Here(link) => desktop.follow(&link.to_string(), cx),
-            Way::Web(page) => cx.open_url(&page),
+            Way::Web(page) => {
+                open_external(&page, cx);
+            }
         }
     })
     .detach();

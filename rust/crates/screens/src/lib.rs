@@ -837,6 +837,15 @@ impl Client {
     }
 
     /// Says something on whatever is open.
+    /// Opens a link of a message, or an address that a server gave. Both can be anything.
+    pub(crate) fn open_page(&mut self, address: &str) {
+        if is_page(address) {
+            self.hints.push(Hint::Open(address.to_owned()));
+        } else {
+            self.tell(NOT_A_PAGE);
+        }
+    }
+
     fn tell(&mut self, text: &str) {
         if !self.accounts.say(text) {
             self.notice = Some(text.to_owned());

@@ -588,9 +588,17 @@ pub fn Links(whole: Whole) -> impl IntoView {
         let name = github_name(&url);
         view! {
             <li class="row">
-                <a href=url.clone() target="_blank" rel="noopener noreferrer">
-                    {name.clone()}
-                </a>
+                {match page_of(url.clone()) {
+                    Some(url) => {
+                        view! {
+                            <a href=url target="_blank" rel="noopener noreferrer">
+                                {name.clone()}
+                            </a>
+                        }
+                            .into_any()
+                    }
+                    None => name.clone().into_any(),
+                }}
                 {remove(Signal::stored(name), Change::GithubLink(url, false))}
             </li>
         }

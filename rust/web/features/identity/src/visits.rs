@@ -87,6 +87,10 @@ pub(crate) fn wanted(way: Option<String>) -> Option<Route> {
 /// Remembers the visit and leaves for the provider. False if this browser
 /// can't remember it, because the way back would lead nowhere.
 pub(crate) fn leave(kind: &str, visit: &impl Serialize, page: &str) -> bool {
+    // The last gate, whoever said where to go.
+    if !origin().is_some_and(|origin| may_lead(&origin, page)) {
+        return false;
+    }
     let Ok(Some(storage)) = window().session_storage() else {
         return false;
     };

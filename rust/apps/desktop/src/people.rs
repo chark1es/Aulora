@@ -1394,7 +1394,10 @@ impl People {
             }
         }
         if let Some(page) = step.browse {
-            cx.open_url(&page);
+            // It was checked where it came from. This is the last gate.
+            if !open_external(&page, cx) {
+                self.say(NOT_A_PAGE, cx);
+            }
         }
     }
 

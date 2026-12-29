@@ -646,6 +646,12 @@ impl Client {
             Act::OpenAuthenticator | Act::CopyKey => {
                 let settings = self.sections.setting.of(account);
                 let own = settings.and_then(Settings::enrolling);
+                // The server says it, so it can lead anywhere.
+                let is_odd = own.is_some_and(|own| !is_authenticator(own.address.expose()));
+                if *act == Act::OpenAuthenticator && is_odd {
+                    self.tell(NO_AUTHENTICATOR);
+                    return vec![];
+                }
                 self.hints.extend(own.map(|own| match act {
                     Act::CopyKey => Hint::CopySecret(own.key.clone()),
                     _ => Hint::Authenticator(own.address.clone()),

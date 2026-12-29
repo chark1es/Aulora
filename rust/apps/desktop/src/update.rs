@@ -357,7 +357,9 @@ impl UpdatesView {
             Press::Ask => updating.ask(cx),
             Press::Load => updating.load(cx),
             Press::Restart(version) => cx.emit(Wish::Restart(version)),
-            Press::Page => cx.open_url(PAGE),
+            Press::Page => {
+                open_external(PAGE, cx);
+            }
         });
     }
 }

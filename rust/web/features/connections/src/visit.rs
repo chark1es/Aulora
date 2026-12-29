@@ -88,6 +88,7 @@ impl Visit {
             Goal::App => PendingVisit::to_github_app(&origin, back, organization, now, random),
         };
         self.stage.set(Stage::Leaving);
+        let here = origin.clone();
         spawn_local(async move {
             let http = self.shell.http();
             let started: Result<Started, Failure> = with_proof(|| http.obtain(&request)).await;
@@ -97,6 +98,7 @@ impl Visit {
             }
             match started {
                 Err(failure) => self.fails(failure.message),
+                Ok(started) if !may_lead(&here, &started.url) => self.fails(NOT_A_PAGE),
                 Ok(started) => {
                     let away = Away { user, goal, visit };
                     if Trip::leave(&away, &started.url) {

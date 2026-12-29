@@ -647,6 +647,33 @@ fn an_account_is_connected_even_if_the_app_ends_meanwhile() {
 }
 
 #[test]
+fn a_server_can_not_start_anything_with_the_address_of_a_provider() {
+    for address in [
+        r"\\\\host\share\a.exe",
+        "file:///usr/bin/true",
+        "file://host/share/a.exe",
+        "javascript:alert(1)",
+        "tel:+491234",
+        "shortcuts://run-shortcut?name=x",
+        "http://github.com/login/oauth/authorize",
+    ] {
+        let mut app = App::online();
+        app.call(|services, accounts, now| {
+            services.connect(accounts, Service::Github, Access::Write, now)
+        });
+        app.answer("/connections/start", json!({ "url": address }));
+        assert!(app.pages.is_empty(), "{address}");
+        let links = app.services.links();
+        assert_eq!(*links.stage(), Stage::Idle);
+        let why = links.problem().map(|problem| problem.message.clone());
+        assert_eq!(why.as_deref(), Some(aulora_api_client::NOT_A_PAGE));
+        // It can be tried again at once, and a restart remembers no visit.
+        app.restart();
+        assert_eq!(*app.services.links().stage(), Stage::Idle);
+    }
+}
+
+#[test]
 fn whoever_opens_the_first_page_late_is_online_all_the_same() {
     let mut app = App::online();
     app.asked.clear();

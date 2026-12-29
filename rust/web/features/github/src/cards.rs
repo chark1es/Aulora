@@ -160,15 +160,15 @@ fn shown(shared: &Shared, by_author: bool, connected: bool) -> AnyView {
     let title = shared.title.clone();
     let link = match to {
         Some(to) => view! { <a href=to.to_string()>{title}</a> }.into_any(),
-        None => {
-            let url = shared.url.clone();
-            view! {
+        None => match page_of(shared.url.clone()) {
+            Some(url) => view! {
                 <a href=url target="_blank" rel="noreferrer">
                     {title}
                 </a>
             }
-            .into_any()
-        }
+            .into_any(),
+            None => title.into_any(),
+        },
     };
     let who = (!by_author).then_some(" · Only you see this, with your account");
     view! {

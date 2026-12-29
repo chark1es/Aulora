@@ -146,6 +146,7 @@ pub fn list(shell: Shell) -> AnyView {
             {move || {
                 hub.install
                     .get()
+                    .and_then(page_of)
                     .map(|url| {
                         view! {
                             <a href=url target="_blank" rel="noreferrer">

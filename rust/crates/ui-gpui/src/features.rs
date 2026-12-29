@@ -340,11 +340,10 @@ impl Host {
         }
     }
 
-    /// Opens a web or mail link in the browser. Anything else could start a
-    /// program, so it is ignored.
-    pub fn open_external(&self, url: &str, cx: &App) {
-        if external(url) {
-            cx.open_url(url);
+    /// Opens a web or mail link in the browser, or says why it doesn't.
+    pub fn open_external(&self, url: &str, cx: &mut App) {
+        if !open_external(url, cx) {
+            self.announce(NOT_OPENED, cx);
         }
     }
 
@@ -756,14 +755,31 @@ impl Render for UnavailableView {
     }
 }
 
+const NOT_OPENED: &str = "Aulora didn’t open this, because the address isn’t that of a web page.";
+
+/// Opens a web or mail link in the browser, and says whether it did. Anything else could start a
+/// program: on Windows the address goes to `ShellExecute`. **The app opens nothing in another way,**
+/// which `nothing_goes_around_the_last_gate` checks.
+pub fn open_external(url: &str, cx: &App) -> bool {
+    let opens = external(url);
+    if opens {
+        cx.open_url(url);
+    }
+    opens
+}
+
 /// Whether the browser or mail app may open this address.
 fn external(url: &str) -> bool {
-    let scheme = url.split_once(':').map(|(scheme, _)| scheme);
-    scheme.is_some_and(|scheme| {
-        ["https", "http", "mailto"]
-            .iter()
-            .any(|known| scheme.eq_ignore_ascii_case(known))
-    }) && !url.contains(|c: char| c.is_control() || c.is_whitespace())
+    // Openers don't agree about `\`, and Windows puts the text between quotes into a command.
+    let is_odd = |c: char| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"');
+    let Some((scheme, rest)) = url.split_once(':').filter(|_| !url.contains(is_odd)) else {
+        return false;
+    };
+    let is = |known: &str| scheme.eq_ignore_ascii_case(known);
+    let has_host = rest
+        .strip_prefix("//")
+        .is_some_and(|rest| rest.starts_with(|c: char| c != '/'));
+    is("mailto") || (has_host && (is("https") || is("http")))
 }
 
 /// Why a link did not open.

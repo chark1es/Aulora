@@ -580,7 +580,7 @@ pub fn thread(
     let url = move || {
         thread
             .detail
-            .with(|one| one.as_ref().map(|one| one.item.url.clone()))
+            .with(|one| page_of(one.as_ref()?.item.url.clone()))
     };
     let body = move || {
         thread.detail.with(|detail| {

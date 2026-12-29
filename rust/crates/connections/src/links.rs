@@ -345,6 +345,14 @@ impl Links {
         match self.stage {
             Stage::Starting(goal) => match parse::<Started>(answer) {
                 Ok(started) => {
+                    let account = ctx.accounts.account(ctx.number);
+                    let leads =
+                        account.is_some_and(|own| may_lead(&own.kept.origin, &started.url));
+                    if !leads {
+                        self.away = None;
+                        self.says(ctx, NOT_A_PAGE);
+                        return Some(false);
+                    }
                     // The app can be gone by the time the browser comes back.
                     let text = self.away.as_ref().map(serde_json::to_string);
                     let text = text.and_then(Result::ok).unwrap_or_default();

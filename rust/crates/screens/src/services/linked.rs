@@ -151,7 +151,7 @@ impl Client {
             links.active(Service::Github).is_some()
         });
         let Some(link) = github_link(url).filter(|_| is_connected) else {
-            self.hints.push(Hint::Open(url.to_owned()));
+            self.open_page(url);
             return;
         };
         let repository = link.repository.to_owned();
