@@ -387,20 +387,45 @@ async fn the_last_word_of_a_guest_counts_at_every_step() {
             }
             let end = written(&world, &mira, &made.id).await;
             assert_ne!(end, Written::Sending, "{case}");
-            let happened = world.net.broke_in().is_some();
+            let before = world.net.broke_in();
             let now = world.net.google.lock().unwrap().event(MAIN, &id).unwrap();
-            if !happened {
+            let Some(before) = before else {
                 assert_eq!(
                     (end, own(&now)["comment"].clone()),
                     (Written::Done, json!("I bring bread"))
                 );
                 break;
-            }
+            };
             if is_own {
                 assert_eq!(own(&now)["comment"], "Travelling", "{case}");
+                continue;
+            }
+            let theirs = &now["attendees"][2];
+            assert_eq!(
+                (&theirs["responseStatus"], &theirs["comment"]),
+                (&json!("declined"), &json!("Travelling")),
+                "{case}"
+            );
+            if lost.is_some() && before.starts_with(PATCH) {
+                // Google refused it, because the event was another one by then, and nobody heard
+                // that. It looks the same if it arrived and Mira took it back since. So Aulora doesn't
+                // say it once more, and says that nobody knows.
+                let unsure = "Nobody can say whether all of this change arrived, because somebody \
+                    else changed the event too. Aulora has stopped there. Look at it in Google \
+                    Calendar.";
+                let unsure = Written::Failed {
+                    message: unsure.into(),
+                };
+                assert_eq!(end, unsure, "{case}");
+                assert_eq!(
+                    own(&now),
+                    json!({"email": MAIN, "self": true, "responseStatus": "needsAction"}),
+                    "{case}"
+                );
             } else {
-                assert_eq!(now["attendees"][2]["comment"], "Travelling", "{case}");
-                assert_eq!(own(&now)["responseStatus"], "accepted", "{case}: {end:?}");
+                assert_eq!(end, Written::Done, "{case}");
+                assert_eq!(own(&now)["responseStatus"], "accepted", "{case}");
+                assert_eq!(own(&now)["comment"], "I bring bread", "{case}");
             }
         }
     }
