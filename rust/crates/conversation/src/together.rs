@@ -610,6 +610,39 @@ fn each_conversation_gets_its_own_answers() {
 }
 
 #[test]
+fn a_jump_into_the_past_leaves_no_hole_in_what_is_kept() {
+    let near = |talk: &mut Conversation, now: Now| talk.near_start(&Place::Channel, now);
+    let seqs = |app: &App| -> Vec<i64> {
+        let keys = app.talk("c").messages().keys();
+        keys.map(|key| key.seq).collect()
+    };
+    let mut app = App::online();
+    app.open("c");
+    app.has("c", 100, window(50..=60, true, false));
+    app.with("c", |talk, now| talk.go_to(id("m12"), now));
+    app.answer(
+        "chat.locate",
+        &json!({"message": message(12, "theo"), "root": null, "window": window(10..=15, true, true)}),
+    );
+    app.with("c", near);
+    app.answer("chat.history", &json!(window(1..=9, false, false)));
+    assert_eq!(seqs(&app), (1..=15).collect::<Vec<i64>>());
+
+    app.restart();
+    app.open("c");
+    assert_eq!(seqs(&app), (50..=60).collect::<Vec<i64>>());
+    // What comes before isn't here, though something older is.
+    app.with("c", near);
+    app.answer("chat.history", &json!(window(40..=49, true, false)));
+    assert_eq!(seqs(&app), (40..=60).collect::<Vec<i64>>());
+    assert!(app.talk("c").messages().has_older());
+    // That page touches what is here.
+    app.restart();
+    app.open("c");
+    assert_eq!(seqs(&app), (40..=60).collect::<Vec<i64>>());
+}
+
+#[test]
 fn a_closed_conversation_hears_nothing_more() {
     let mut app = App::online();
     app.open("c");

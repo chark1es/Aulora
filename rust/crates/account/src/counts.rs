@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_api::{Id, chat::Unread};
 use aulora_api_client::Reader;
+use aulora_client_chat::unread::is_late;
 
 /// The server allows 256 streams on one connection, and open channels need some too.
 /// Channels beyond this many are asked for now and then.
@@ -107,11 +108,8 @@ impl Counts {
         if !self.channels.contains(&one.channel) {
             return false;
         }
-        // An answer that is older than an event doesn't undo it. Reading elsewhere changes
-        // only the mark, which never goes back.
-        let age = |one: &Unread| (one.cursor, one.read);
         let known = self.unread.get(&one.channel);
-        if known.is_none_or(|known| age(known) <= age(&one)) {
+        if known.is_none_or(|known| !is_late(&one, known)) {
             self.unread.insert(one.channel.clone(), one);
         }
         true

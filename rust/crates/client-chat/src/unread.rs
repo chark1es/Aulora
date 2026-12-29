@@ -17,6 +17,12 @@ pub fn total<'a>(counts: impl IntoIterator<Item = &'a Unread>) -> Total {
     })
 }
 
+/// Whether `one` is older than what is `known` of the same channel, and has only come late.
+/// Reading elsewhere changes the mark without an event, and it never goes back.
+pub fn is_late(one: &Unread, known: &Unread) -> bool {
+    (one.cursor, one.read) < (known.cursor, known.read)
+}
+
 /// A count as shown. The server stops counting at [`MAX_COUNT`].
 pub fn label(count: u32) -> String {
     if count >= MAX_COUNT {
@@ -62,6 +68,20 @@ mod tests {
             last_author: None,
             cursor: 0,
         }
+    }
+
+    #[test]
+    fn a_count_that_comes_late_is_known_as_such() {
+        let at = |cursor, read| Unread {
+            read,
+            cursor,
+            ..unread(1, 0, 0)
+        };
+        assert!(is_late(&at(4, 9), &at(5, 0)));
+        assert!(is_late(&at(5, 0), &at(5, 4)));
+        // Something else changes without either, such as a mention in a thread that was seen.
+        assert!(!is_late(&at(5, 4), &at(5, 4)));
+        assert!(!is_late(&at(6, 0), &at(5, 4)));
     }
 
     #[test]

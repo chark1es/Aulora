@@ -4,6 +4,7 @@ pub mod authors;
 pub mod by_id;
 pub mod document;
 pub mod here;
+pub mod kept;
 pub mod lines;
 pub mod markup;
 pub mod mentions;
@@ -19,6 +20,7 @@ pub mod unread;
 
 pub use authors::Authors;
 pub use by_id::ById;
+pub use kept::Floor;
 pub use markup::{Block, Span};
 pub use mentions::{Names, Token};
 pub use outbox::{Outbox, Unsent};
