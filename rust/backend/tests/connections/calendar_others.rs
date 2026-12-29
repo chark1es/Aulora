@@ -105,12 +105,11 @@ impl Does {
                 google.put(MAIN, id, series);
                 Some(id.to_owned())
             }),
-            Self::Shorten => google.find(MAIN, &format!("New {id}")).map(|new| {
-                let mut series = google.event(MAIN, &new).unwrap();
+            Self::Shorten => google.find(MAIN, &format!("New {id}")).inspect(|new| {
+                let mut series = google.event(MAIN, new).unwrap();
                 series["recurrence"] = json!(["RRULE:FREQ=DAILY;COUNT=2"]);
                 series["attendees"] = json!([{"email": "liv@elsewhere.example"}]);
-                google.put(MAIN, &new, series);
-                new
+                google.put(MAIN, new, series);
             }),
         };
         let events = changed.into_iter().map(|id| {

@@ -16,6 +16,10 @@ use crate::{
 
 /// What to do with the outbox, for [`Want::Post`]. It is the one of the account's messages.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "each goes on at once, so nobody ever holds many of them"
+)]
 pub enum Post {
     /// Store this and send it. Tell [`Boards::written`] what came of storing it.
     New(Posting),

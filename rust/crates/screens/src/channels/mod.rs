@@ -27,6 +27,7 @@ use crate::{
     Client, Numbers,
     asking::{Ask, Choice, Pick},
     chat::Hint,
+    keeping::Mark,
     paper::Paper,
     people::{self, Desk, Text},
     rows::List,
@@ -184,6 +185,9 @@ pub(crate) struct Creating {
     pub making: Making,
     #[serde(skip)]
     pub stage: Stage,
+    /// The words with which the store was first given this.
+    #[serde(skip)]
+    pub given: Option<Mark>,
     /// Whether the channel opens then. Not if it went again by itself.
     #[serde(skip)]
     pub opens: bool,

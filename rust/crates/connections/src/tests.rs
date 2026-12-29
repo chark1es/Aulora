@@ -2064,7 +2064,7 @@ fn a_meeting_that_was_sent_right_before_the_end_is_planned_once() {
     app.slow = false;
     app.settle();
     let first = (op.to_string(), "Roadmap".to_owned());
-    assert_eq!(planned(&app), [first.clone()]);
+    assert_eq!(planned(&app), std::slice::from_ref(&first));
 
     // The server has it, and the app ends before it hears of that.
     app.restart();

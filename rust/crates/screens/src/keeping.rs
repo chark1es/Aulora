@@ -216,6 +216,11 @@ impl Keeper {
         self.sent.unwrap_or(self.kept)
     }
 
+    /// The words that the store was given last and hasn't answered yet.
+    pub fn given(&self) -> Option<Mark> {
+        self.sent
+    }
+
     /// These are the words now.
     pub fn remember(&mut self, words: &str, now: Now) {
         self.is_new = Mark::of(words) != self.latest();

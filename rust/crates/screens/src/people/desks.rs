@@ -114,6 +114,7 @@ impl Desk {
             once,
             making: self.making.clone(),
             stage: Stage::Waits,
+            given: None,
             opens: true,
         });
         self.write_down()
@@ -122,8 +123,15 @@ impl Desk {
     /// Gives the store what isn't there yet, without waiting for a pause.
     fn write_down(&mut self) -> Outcome {
         let words = self.words();
+        let errands: Vec<_> = self.keeper.write_down(words).into_iter().collect();
+        if let Some(creating) = &mut self.creating
+            && creating.stage == Stage::Waits
+            && creating.given.is_none()
+        {
+            creating.given = self.keeper.given();
+        }
         Outcome {
-            errands: self.keeper.write_down(words).into_iter().collect(),
+            errands,
             ..Outcome::default()
         }
     }
@@ -392,9 +400,8 @@ impl Desks {
                 if let Some(creating) = &mut desk.creating
                     && creating.stage == Stage::Waits
                     && match &other {
-                        What::Kept(words) | What::Unkept(words) => {
-                            words.contains(creating.once.op.as_str())
-                        }
+                        // An answer about what it was given before says nothing of this.
+                        What::Kept(words) | What::Unkept(words) => creating.given == Some(*words),
                         What::Unopened => true,
                         What::Opened(_) | What::Rested => false,
                     }

@@ -62,6 +62,10 @@ pub struct Step {
 
 /// What the outbox has to do. It belongs to the whole account, and this is one of its users.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "each goes on at once, so nobody ever holds many of them"
+)]
 pub enum Order {
     /// Tell [`Services::written`] whether the device has it.
     Post(Posting),
