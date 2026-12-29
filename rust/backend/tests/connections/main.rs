@@ -5,6 +5,7 @@ mod app;
 mod bucket;
 mod calendar;
 mod calendar_more;
+mod calendar_others;
 mod chat;
 mod github;
 mod google;

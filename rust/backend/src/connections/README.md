@@ -136,10 +136,8 @@ ask their owner to connect again before a calendar that only says when somebody 
   is made first, so nothing is lost if it breaks off. Its guests are asked again, because Google takes
   no answer from anybody else. Times that were changed on their own go back to the series, and those
   that were deleted stay deleted. A rule that Aulora doesn't know isn't cut or moved.
-- Others change the same events, also between a change and its retry. So nothing at Google is changed or
-  deleted that isn't as it was when the change was planned, and each change leaves its name in the event
-  (`auloraWrite`). A series that is cut stores how far it is. If a retry can't tell what the earlier try
-  has done, it stops, leaves everything where it is, and says so.
+- Others change the same events at any moment, also between a change and its retry: see
+  [below](#what-may-be-changed-at-google).
 - An answer to an invitation changes nothing but the person's own entry, with `attendeesOmitted`. If the
   event has moved since they looked, they are asked to look again.
 - Google mails guests only if the person says so, except guests without Google Calendar, whose copy
@@ -149,6 +147,32 @@ ask their owner to connect again before a calendar that only says when somebody 
 - What is shared of a calendar can change at any time, and its events and the list of calendars are read
   apart. Whichever is first, the calendar stays on and is read again at once. It is only turned off
   if Google refuses it although the list still has it with the same role.
+
+### What may be changed at Google
+
+**Aulora changes or deletes something at Google only against a version that it had written down before:**
+what the person saw, or what Google answered when Aulora made it. It never takes one that it reads while it
+makes up for a lost answer. Whatever has no such version stays as it is, and the person hears that nobody can
+say what became of the change. [`deliver.rs`](../calendar/deliver.rs) has the changes of series, and
+`tests/connections/calendar_others.rs` lets somebody else change things before every single request.
+
+| Request | Guarded by | What Google sets back with it | Without that version |
+| --- | --- | --- | --- |
+| `POST` a new event, or the second half of a series | Nothing: Aulora chose its ID | Nothing | If the ID is taken, an earlier try made it. For a new event that is the end. The second half stays as it is, and so does the first: it can be there twice, and the person hears that |
+| `PATCH` or `DELETE` an event, or one time that was changed on its own | The version that the person saw (`version`) | Nothing | It is refused, and they look again |
+| `PATCH` or `DELETE` one ordinary time of a series | The version of the series that the person saw, and then `target_version`: that of the time, written down once it surely says all that the series says | Nothing | It is refused |
+| `PATCH` the words of a series | The version of the series that the person saw (`version`, or `series_version` from a time that was changed on its own) | Nothing | It is refused |
+| `PATCH` when a series is, or how it repeats | The same, and the versions of all its single changes in the plan, compared right before | All single changes, whatever they are | It is refused. If some are too old for Aulora to have them, it says so |
+| `DELETE` a series | The same | All single changes | The same |
+| `PATCH` that ends a series earlier | The version of the series, the versions of the single changes from then on, and `made_version`: that of the second half as Google answered it | The single changes from then on | Both halves stay as they are |
+| `DELETE` the second half, if the first wasn't cut | `made_version` | Its single changes | Both halves stay |
+| `DELETE` a single change that belongs to no time any more | Its version in the plan | Nothing | It stays, and the person hears of it |
+| `PATCH` the person's own answer to an invitation | What they had answered as they saw it, because the version is that of all guests. The version that was read is only there so that nothing changes in between, and `target_version` tells a retry whether that happened | Nothing: `attendeesOmitted` | Their last word counts, and the change is refused |
+| `PATCH` or `DELETE` the copy of a meeting | What Aulora wrote last (`known`, `sent`), for each part by itself, because a color or a reminder changes the version too | Nothing | The part is the person's own from then on, and such a copy stays when the meeting goes |
+
+**One moment can't be guarded.** Google doesn't look at single changes, or at the second half, when the series
+changes. Aulora compares them with the last request before that, so only what somebody changes between those two
+requests is lost.
 
 ## Seams
 

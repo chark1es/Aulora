@@ -14,13 +14,13 @@ use serde_json::{Value, json};
 const THEO: &str = "theo@example.com";
 const OUT: &str = "liv@elsewhere.example";
 
-fn starts(event: &Event) -> i64 {
+pub fn starts(event: &Event) -> i64 {
     match event.start {
         When::Time { at, .. } => at,
         When::Day { .. } => panic!("a whole day"),
     }
 }
-fn of<'e>(events: &'e [Event], title: &str) -> Vec<&'e Event> {
+pub fn of<'e>(events: &'e [Event], title: &str) -> Vec<&'e Event> {
     let named = |event: &&Event| event.title.as_deref() == Some(title);
     events.iter().filter(named).collect()
 }
@@ -64,22 +64,24 @@ async fn sent<C: aulora_api::Command<Output = Write>>(
 }
 
 /// A change of the time that this event is.
-fn change(event: &Event, reach: Reach, draft: Draft) -> Update {
+pub fn change(event: &Event, reach: Reach, draft: Draft) -> Update {
     Update {
         calendar: event.calendar.clone(),
         event: event.event.clone(),
         version: event.version.clone(),
+        series_version: event.series_version.clone(),
         draft,
         notify: false,
         reach,
         at: Some(event.start.clone()),
     }
 }
-fn gone(event: &Event, reach: Reach) -> Delete {
+pub fn gone(event: &Event, reach: Reach) -> Delete {
     Delete {
         calendar: event.calendar.clone(),
         event: event.event.clone(),
         version: event.version.clone(),
+        series_version: event.series_version.clone(),
         notify: false,
         reach,
         at: Some(event.start.clone()),
@@ -118,6 +120,7 @@ async fn a_guest_answers_and_nobody_elses_answer_changes() {
         calendar: event.calendar.clone(),
         event: event.event.clone(),
         version: event.version.clone(),
+        series_version: event.series_version.clone(),
         reach: Reach::One,
         at: Some(event.start.clone()),
         answer,
@@ -274,10 +277,10 @@ async fn all_later_times_change_together_and_nothing_gets_lost_in_between() {
         draft("Sit-down", "2027-01-19T11:30:00Z"),
     );
     wish.notify = true;
-    // Each answer gets lost once.
+    // The new series doesn't get through at first, and then the answer about the old one is lost.
     world.net.fail(
         "POST www.googleapis.com/calendar/v3/calendars/mira",
-        Fault::AnswerLost,
+        Fault::Lost,
     );
     world.net.fail("PATCH ", Fault::AnswerLost);
     let made: Write = world.command(&mira, &wish).await.read();
@@ -631,6 +634,7 @@ async fn a_guest_answers_for_one_time_or_for_all() {
         calendar: event.calendar.clone(),
         event: event.event.clone(),
         version: event.version.clone(),
+        series_version: event.series_version.clone(),
         reach,
         at: Some(event.start.clone()),
         answer,

@@ -351,11 +351,11 @@ impl HubView {
 
     /// Reviews and work that wait for the person.
     /// Comments that GitHub didn't take, wherever they were written. Their page can be closed.
-    fn refused(look: &Look, model: &Entity<Model>, services: &Services) -> Option<Div> {
+    fn refused(look: &Look, model: &Entity<Model>, services: &Services, cx: &App) -> Option<Div> {
         let all = services.letters().iter();
         let all = all.filter(|one| one.wish.is_comment());
         let refused = all.filter(|one| matches!(one.standing, Standing::Refused(_)));
-        let refused = look.letters(model, refused);
+        let refused = look.letters(model, services, refused, cx);
         (!refused.is_empty()).then(|| {
             stack()
                 .child(kit::section(
@@ -400,7 +400,7 @@ impl HubView {
                 )
                 .children(look.notice(model, cx)),
             look.body("queue")
-                .children(Self::refused(look, model, services))
+                .children(Self::refused(look, model, services, cx))
                 .when(empty, |x| {
                     x.child(look.text(
                         "nothing",
@@ -575,7 +575,7 @@ impl Render for HubView {
                 "Connect your GitHub account to see your repositories, issues and pull requests \
                  here.",
             );
-            return alone(connect.children(Self::refused(&look, model, services)));
+            return alone(connect.children(Self::refused(&look, model, services, cx)));
         }
         let shown = match self.shown() {
             None => self.home(&look, model, services, cx),

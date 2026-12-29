@@ -51,6 +51,14 @@ One message of each conversation is on its way at a time. That costs a round tri
 when many wait, and nothing for someone who types. It is the only way to keep the order when the
 server refuses one and could take the next.
 
+## Other commands
+
+`outbox::post` stores any other command. `Posting::draft` or `Posting::words` names the draft that it
+takes along in the same step: `words` is for whoever can't wait for a revision, and takes the draft
+only if it still says exactly this. If somebody other than the server can refuse the work later, such as
+GitHub, `Posting::keeps` names a stream. The words are there from the moment in which the outbox lets go
+of them, or has no room for them, and whoever posts has to remove them from there.
+
 ## Differences from 1.x
 
 A name counts as mentioned at the end of a sentence too: `Thanks @mira.` In 1.x the text was

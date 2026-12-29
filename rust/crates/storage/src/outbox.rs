@@ -546,6 +546,27 @@ impl Store {
         Some(Outcome::Acknowledged(sequence))
     }
 
+    /// Like [`Self::resolve`] with `Acknowledged`, and writes a text into a draft slot in the same
+    /// step. For work that the server has taken and somebody else can still refuse: a restart finds
+    /// it here or there, and never in neither.
+    pub fn settle(
+        &mut self,
+        id: &str,
+        sequence: i64,
+        (stream, slot): (&str, &str),
+        text: &str,
+    ) -> Option<Outcome> {
+        let index = self.outbox.find(id)?;
+        let kept = self.kept_write(stream, slot, text);
+        self.outbox.remove(index);
+        let writes: Vec<_> = kept.into_iter().collect();
+        if self.commit(writes.clone()).is_err() {
+            // The two still go together, with whatever is stored next.
+            self.carried.extend(writes);
+        }
+        Some(Outcome::Acknowledged(sequence))
+    }
+
     /// Removes a failed operation that the user gave up on.
     pub fn discard(&mut self, id: &str) -> Result<()> {
         self.readable()?;

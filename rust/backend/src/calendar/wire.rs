@@ -44,6 +44,7 @@ pub(super) enum Entry {
         id: String,
         series: String,
         original_at: i64,
+        version: String,
     },
     Event(Box<Found>),
 }
@@ -129,12 +130,14 @@ pub(super) fn entry(value: &Value, calendar_zone: &str) -> Option<Entry> {
     let series = value["recurringEventId"].as_str().map(str::to_owned);
     let original_at = when(&value["originalStartTime"], calendar_zone)
         .and_then(|original| instant(&original, &zone));
+    let version = value["etag"].as_str().unwrap_or_default().to_owned();
     if value["status"] == "cancelled" {
         return Some(match (series, original_at) {
             (Some(series), Some(original_at)) => Entry::Cancelled {
                 id,
                 series,
                 original_at,
+                version,
             },
             _ => Entry::Gone(id),
         });
@@ -172,7 +175,7 @@ pub(super) fn entry(value: &Value, calendar_zone: &str) -> Option<Entry> {
     let starts_at = instant(&stored.start, &zone)?;
     Some(Entry::Event(Box::new(Found {
         id,
-        version: value["etag"].as_str().unwrap_or_default().to_owned(),
+        version,
         series,
         original_at,
         starts_at,

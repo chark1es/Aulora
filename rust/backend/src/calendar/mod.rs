@@ -1,6 +1,7 @@
 //! Google Calendar through people's own accounts. See the README of
 //! `connections`.
 mod busy;
+mod deliver;
 mod keep;
 mod meetings;
 mod pick;
@@ -257,6 +258,11 @@ pub fn module() -> Module {
             "calendar steps",
             include_str!("../../migrations/1204_calendar_steps.sql"),
         )
+        .migration(
+            1205,
+            "calendar versions",
+            include_str!("../../migrations/1205_calendar_versions.sql"),
+        )
         .sealed("calendars", "details", CALENDAR, "id")
         // `sync::record` in SQL.
         .sealed(
@@ -270,6 +276,18 @@ pub fn module() -> Module {
         .sealed(
             "calendar_meetings",
             "draft",
+            meetings::DRAFT,
+            "meeting_id || '/' || user_id",
+        )
+        .sealed(
+            "calendar_meetings",
+            "known",
+            meetings::DRAFT,
+            "meeting_id || '/' || user_id",
+        )
+        .sealed(
+            "calendar_meetings",
+            "sent",
             meetings::DRAFT,
             "meeting_id || '/' || user_id",
         )

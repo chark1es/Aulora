@@ -1,7 +1,7 @@
 //! What a change was planned on. A change only touches what is still like this at Google, or
 //! already as somebody wanted it. Between the plan and its delivery anybody can change it there.
 use super::wire::{Stored, same_time};
-use aulora_api::calendar::{Draft, When};
+use aulora_api::calendar::When;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -48,26 +48,45 @@ impl Seen {
         }
     }
 
-    pub fn of(stored: &Stored) -> Self {
-        Self::at(stored, (stored.start.clone(), stored.end.clone()))
-    }
-
-    /// `new` is what the series says since our own change, which Google may pass on.
-    pub fn is(&self, now: &Stored, new: Option<&Draft>) -> bool {
-        let same = |now: &Option<String>, before: &str, new: Option<&String>| {
-            words(now) == before || new.is_some_and(|new| words(now) == new)
-        };
-        same(&now.title, &self.title, new.map(|new| &new.title))
-            && same(
-                &now.description,
-                &self.description,
-                new.map(|new| &new.description),
-            )
-            && same(&now.location, &self.location, new.map(|new| &new.location))
+    pub fn is(&self, now: &Stored) -> bool {
+        words(&now.title) == self.title
+            && words(&now.description) == self.description
+            && words(&now.location) == self.location
             && same_time(&now.start, &self.start)
             && same_time(&now.end, &self.end)
             && guests(now) == self.guests
     }
+}
+
+/// Whether one time of a series says in everything what the series says, except for when it is. So
+/// nobody has changed it on its own, also not its color or an answer.
+pub(super) fn is_usual(one: &Value, series: &Value) -> bool {
+    const SAID: [&str; 12] = [
+        "status",
+        "summary",
+        "description",
+        "location",
+        "colorId",
+        "visibility",
+        "transparency",
+        "reminders",
+        "attachments",
+        "guestsCanModify",
+        "guestsCanInviteOthers",
+        "guestsCanSeeOtherGuests",
+    ];
+    let guests = |event: &Value| -> BTreeSet<String> {
+        let all = event["attendees"].as_array().into_iter().flatten();
+        let said = all.map(|guest| {
+            let parts = ["email", "responseStatus", "comment", "optional"];
+            parts.map(|part| guest[part].to_string()).join(" ")
+        });
+        said.collect()
+    };
+    let room = |event: &Value| event["conferenceData"]["conferenceId"].clone();
+    SAID.iter().all(|name| one[*name] == series[*name])
+        && guests(one) == guests(series)
+        && room(one) == room(series)
 }
 
 fn guests(stored: &Stored) -> BTreeSet<String> {

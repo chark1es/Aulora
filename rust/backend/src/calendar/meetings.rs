@@ -1,16 +1,18 @@
 //! Aulora meetings that someone also has in their Google calendar.
 //!
 //! [`Copies`] follows the meetings: it puts a copy into someone's calendar,
-//! changes it with the meeting and takes it out again. Aulora decides what the
-//! copy says. If someone deletes it at Google, the meeting stays, and the copy
-//! doesn't come back, so the meeting has to hear of that.
+//! changes it with the meeting and takes it out again. Someone can write into
+//! their copy at Google. That part is theirs from then on: the others still
+//! follow the meeting, and the copy stays when the meeting goes. If someone
+//! deletes it at Google, the meeting stays, and the copy doesn't come back, so
+//! the meeting has to hear of that.
 //!
 //! **Locks.** What meetings know about a copy comes before what is known here.
 //!
 //! Put the address of the meeting into the copy, and never a guest's secret.
 use super::{
     sync,
-    wire::{MEETING, body, entry},
+    wire::{Entry, MEETING, Stored, body, entry, same_time},
     write::{Target, check},
 };
 use crate::{
@@ -25,7 +27,7 @@ use aulora_api::{
     connections::Service,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub(super) const DRAFT: &str = "calendar.meeting";
 
@@ -212,12 +214,181 @@ type Row = (
     String,
     String,
     Option<String>,
+    Option<String>,
+    Option<String>,
     i64,
     i64,
     String,
     String,
     String,
 );
+
+/// Others can change the copy at the same moment.
+const TRIES: usize = 4;
+
+/// One copy, as its job found it.
+struct Twin<'a> {
+    run: &'a Run,
+    job: &'a Mirror,
+    zone: &'a str,
+    /// What Google had after our last change. A part that says something else by now was changed
+    /// by the person.
+    known: Option<Draft>,
+    /// What a request said whose answer nobody has heard.
+    sent: Option<Draft>,
+}
+
+/// What came of it: the copy as it is now, or nothing if it is gone, and what is ours in it.
+type Outcome = (Option<Value>, Option<Draft>);
+
+impl Twin<'_> {
+    fn ours(&self) -> impl Iterator<Item = &Draft> {
+        self.known.iter().chain(&self.sent)
+    }
+
+    /// Which parts of the copy still say what we wrote: the title, the description, the place, and
+    /// when it is.
+    fn untouched(&self, there: &Stored) -> [bool; 4] {
+        let same = |now: &Option<String>, own: &str| now.as_deref().unwrap_or_default() == own;
+        [
+            self.ours().any(|own| same(&there.title, &own.title)),
+            self.ours()
+                .any(|own| same(&there.description, &own.description)),
+            self.ours().any(|own| same(&there.location, &own.location)),
+            self.ours()
+                .any(|own| same_time(&there.start, &own.start) && same_time(&there.end, &own.end)),
+        ]
+    }
+
+    /// Written down before each request, so that a retry knows its own words.
+    async fn write_down(&self) -> Result<()> {
+        let (meeting, user) = (self.job.meeting.as_str(), self.job.user.as_str());
+        let sealed = |draft: &Option<Draft>| {
+            let record = record(meeting, user);
+            let draft = draft.as_ref();
+            let sealed = draft.map(|draft| seal(&self.run.state, DRAFT, &record, draft));
+            sealed.transpose()
+        };
+        let mut ctx = self.run.begin().await?;
+        sqlx::query(
+            "UPDATE calendar_meetings SET known = $3, sent = $4
+             WHERE meeting_id = $1 AND user_id = $2",
+        )
+        .bind(meeting)
+        .bind(user)
+        .bind(sealed(&self.known)?)
+        .bind(sealed(&self.sent)?)
+        .execute(ctx.db())
+        .await?;
+        ctx.commit().await
+    }
+
+    /// Makes the copy say this, or removes it. Whatever the person has changed in it stays theirs,
+    /// and with that a copy isn't removed either.
+    async fn carry(
+        &mut self,
+        target: &Target<'_>,
+        wanted: Option<&Draft>,
+    ) -> Result<Outcome, Trouble> {
+        let state = &self.run.state;
+        let marks = json!({"private": {MEETING: self.job.meeting}});
+        for _ in 0..TRIES {
+            let there = target.get(state).await?;
+            let there = there.filter(|there| there["status"] != "cancelled");
+            let Some(there) = there else {
+                let Some(wanted) = wanted.filter(|_| self.known.is_none()) else {
+                    // It is gone already, or the person has deleted it.
+                    return match wanted {
+                        None => Ok((None, None)),
+                        Some(_) => Err(Trouble::Refused(410)),
+                    };
+                };
+                self.sent = Some(wanted.clone());
+                self.write_down().await?;
+                let mut value = body(wanted, false)?;
+                value["extendedProperties"] = marks.clone();
+                match target.create(state, &value).await? {
+                    Some((there, true)) => {
+                        let ours = self.said(&there, wanted, [true; 4]);
+                        return Ok((Some(there), Some(ours)));
+                    }
+                    // An earlier try made it, and it was looked at too early.
+                    Some((_, false)) => continue,
+                    None => return Err(Trouble::Refused(410)),
+                }
+            };
+            let Some(Entry::Event(found)) = entry(&there, self.zone) else {
+                return Err(Trouble::Refused(410));
+            };
+            let ours = self.untouched(&found.stored);
+            let version = there["etag"].as_str().unwrap_or_default().to_owned();
+            let Some(wanted) = wanted else {
+                if ours != [true; 4] {
+                    return Ok((Some(there), None));
+                }
+                match target.delete(state, Some(&version)).await {
+                    Ok(()) => return Ok((None, None)),
+                    Err(Trouble::Refused(412)) => continue,
+                    Err(trouble) => return Err(trouble),
+                }
+            };
+            if found.stored.is(wanted) || ours == [false; 4] {
+                let said = self.said(&there, wanted, ours);
+                return Ok((Some(there), Some(said)));
+            }
+            let whole = body(wanted, true)?;
+            let mut value = json!({"extendedProperties": marks});
+            let parts = [
+                &["summary"][..],
+                &["description"],
+                &["location"],
+                &["start", "end"],
+            ];
+            for (names, _) in parts.iter().zip(ours).filter(|(_, ours)| *ours) {
+                for name in *names {
+                    value[*name] = whole[*name].clone();
+                }
+            }
+            // What the last lost answer was about is known by now.
+            self.known = Some(self.said(&there, wanted, ours));
+            self.sent = Some(wanted.clone());
+            self.write_down().await?;
+            match target.patch(state, &value, Some(&version)).await {
+                Ok(there) => {
+                    let said = self.said(&there, wanted, ours);
+                    return Ok((Some(there), Some(said)));
+                }
+                Err(Trouble::Refused(412)) => {}
+                Err(trouble) => return Err(trouble),
+            }
+        }
+        Err(Trouble::Unavailable)
+    }
+
+    /// What is ours in the copy: as Google writes it, or what we wanted where the person has said
+    /// something else, which then still counts as theirs.
+    fn said(&self, there: &Value, wanted: &Draft, ours: [bool; 4]) -> Draft {
+        let Some(Entry::Event(found)) = entry(there, self.zone) else {
+            return wanted.clone();
+        };
+        let now = found.stored;
+        let part = |ours: bool, now: Option<String>, wanted: &str| match ours {
+            true => now.unwrap_or_default(),
+            false => wanted.to_owned(),
+        };
+        let (start, end) = match ours[3] {
+            true => (now.start, now.end),
+            false => (wanted.start.clone(), wanted.end.clone()),
+        };
+        Draft {
+            title: part(ours[0], now.title, &wanted.title),
+            description: part(ours[1], now.description, &wanted.description),
+            location: part(ours[2], now.location, &wanted.location),
+            start,
+            end,
+        }
+    }
+}
 
 impl Job for Mirror {
     const KIND: &'static str = "calendar.meeting";
@@ -228,8 +399,8 @@ impl Job for Mirror {
         let state = &run.state;
         let (meeting, user) = (self.meeting.as_str(), self.user.as_str());
         let row = sqlx::query_as::<_, Row>(
-            "SELECT m.calendar_id, m.event_id, m.draft, m.wanted, m.written, c.external_id,
-                c.connection_id, c.time_zone
+            "SELECT m.calendar_id, m.event_id, m.draft, m.known, m.sent, m.wanted, m.written,
+                c.external_id, c.connection_id, c.time_zone
              FROM calendar_meetings m JOIN calendars c ON c.id = m.calendar_id
              WHERE m.meeting_id = $1 AND m.user_id = $2 AND m.written < m.wanted",
         )
@@ -237,11 +408,18 @@ impl Job for Mirror {
         .bind(user)
         .fetch_optional(state.pool())
         .await?;
-        let Some((calendar, event, draft, wanted, written, external, connection, zone)) = row
+        let Some((calendar, event, draft, known, sent, wanted, _, external, connection, zone)) =
+            row
         else {
             return Ok(());
         };
         let connection = stored_id(connection)?;
+        let opened = |sealed: Option<String>| -> Result<Option<Draft>> {
+            let record = record(meeting, user);
+            let draft = sealed.map(|sealed| open(state, DRAFT, &record, &sealed));
+            draft.transpose()
+        };
+        let draft = opened(draft)?;
         let removing = draft.is_none();
         let target = Target {
             connection: &connection,
@@ -249,39 +427,18 @@ impl Job for Mirror {
             event: &event,
             notify: false,
         };
-        let result = match draft {
-            None => target.delete(state, None).await.map(|()| None),
-            Some(sealed) => {
-                let draft: Draft = open(state, DRAFT, &record(meeting, user), &sealed)?;
-                let mut value = body(&draft, written > 0)?;
-                value["extendedProperties"] = json!({"private": {MEETING: meeting}});
-                if written > 0 {
-                    target.patch(state, &value, None).await.map(Some)
-                } else {
-                    // A try whose answer got lost may have sent an older
-                    // draft. So one that is there gets this one too.
-                    match target.insert(state, &value).await {
-                        Ok(Some(there)) => match entry(&there, &zone) {
-                            Some(super::wire::Entry::Event(found)) if found.stored.is(&draft) => {
-                                Ok(Some(there))
-                            }
-                            _ => {
-                                let mut value = body(&draft, true)?;
-                                value["extendedProperties"] =
-                                    json!({"private": {MEETING: meeting}});
-                                target.patch(state, &value, None).await.map(Some)
-                            }
-                        },
-                        Ok(None) => Err(Trouble::Refused(410)),
-                        Err(trouble) => Err(trouble),
-                    }
-                }
-            }
+        let mut copy = Twin {
+            run,
+            job: &self,
+            zone: &zone,
+            known: opened(known)?,
+            sent: opened(sent)?,
         };
+        let result = copy.carry(&target, draft.as_ref()).await;
         let mut ctx = run.begin().await?;
         let now = ctx.now;
         match result {
-            Ok(value) => {
+            Ok((value, ours)) => {
                 if let Some(change) = value.as_ref().and_then(|value| entry(value, &zone)) {
                     sync::apply(&mut ctx, &calendar, change).await?;
                 }
@@ -297,8 +454,8 @@ impl Job for Mirror {
                     // Wanted again meanwhile. Google doesn't take an ID twice.
                     let event = ctx.new_id();
                     sqlx::query(
-                        "UPDATE calendar_meetings SET event_id = $3, written = 0
-                         WHERE meeting_id = $1 AND user_id = $2",
+                        "UPDATE calendar_meetings SET event_id = $3, written = 0, known = NULL,
+                            sent = NULL WHERE meeting_id = $1 AND user_id = $2",
                     )
                     .bind(meeting)
                     .bind(user)
@@ -306,13 +463,16 @@ impl Job for Mirror {
                     .execute(ctx.db())
                     .await?;
                 } else {
+                    let ours = ours.as_ref();
+                    let ours = ours.map(|ours| seal(state, DRAFT, &record(meeting, user), ours));
                     sqlx::query(
-                        "UPDATE calendar_meetings SET written = $3
+                        "UPDATE calendar_meetings SET written = $3, known = $4, sent = NULL
                          WHERE meeting_id = $1 AND user_id = $2",
                     )
                     .bind(meeting)
                     .bind(user)
                     .bind(wanted)
+                    .bind(ours.transpose()?)
                     .execute(ctx.db())
                     .await?;
                 }

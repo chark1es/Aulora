@@ -586,6 +586,7 @@ pub(crate) mod tests {
             version: "v1".into(),
             meeting: None,
             incomplete: false,
+            series_version: None,
         }
     }
 
