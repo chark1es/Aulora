@@ -139,8 +139,11 @@ async fn sit(
         let room = call.room.clone();
         store::evict(ctx, &room, &here.identity(), Leaving::Free).await?;
         if here.client == who.client {
-            media = here.media;
-        } else if call.sharer.as_ref() == Some(&who.user) {
+            // As quiet as before. Pictures were of the connection that is gone.
+            media.muted = here.media.muted;
+            media.deafened = here.media.deafened;
+        }
+        if call.sharer.as_ref() == Some(&who.user) {
             call.sharer = None;
         }
     }
@@ -162,6 +165,7 @@ async fn sit(
         guest_name: who.guest_name.clone(),
         // Also on the same client, which may be a newer one by now.
         decodes: who.decodes.clone(),
+        shares: 0,
     };
     store::put_seat(ctx.db(), &seat).await?;
     if here.is_none() {
@@ -174,9 +178,12 @@ async fn sit(
 pub(super) async fn join(ctx: &mut Ctx, id: &Id, who: &Arriving) -> Result<Option<Entry>> {
     let (state, now) = (ctx.state.clone(), ctx.now);
     let (call, old) = lock_both(ctx, id, who).await?;
-    let Some(mut call) = call.filter(|call| !call.over()) else {
+    let Some(mut call) = call else {
         return Ok(None);
     };
+    if store::is_over(ctx, &mut call).await? {
+        return Ok(None);
+    }
     // Everything that can refuse comes before the first change.
     let rights = store::rights(&state, ctx.db(), &call, who.who(), now).await?;
     let seats = store::seats(ctx.db(), &[&call.id]).await?;

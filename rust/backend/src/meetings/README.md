@@ -18,8 +18,8 @@ with its seats, rooms and LiveKit, stays in [`calls`](../calls/README.md).
   A job does both, and a sweep each minute finds what a lost job left. Until the end, a host can wait
   alone in the call.
 - **The door.** Before a meeting opens, invited people can wait. Whoever isn't invited knocks. Hosts answer
-  both. An admission lasts for the whole meeting, so that people can come back. `meetings.lock` closes the
-  door for newcomers.
+  both. An admission lasts for the whole meeting, so that people can come back, and moves with its end.
+  `meetings.lock` closes the door for newcomers.
 - **Hosts** planned the meeting and may still plan some, or hold `ManageScheduledCalls`. While it runs they
   can end its call, and silence and remove people in it. Not administrators, and nobody whose highest role is
   above their own. Someone with an equal role isn't above, or most hosts couldn't act at all. In any other
@@ -66,7 +66,8 @@ the call: whoever made one of its links and is in it, or holds `ManageGuestAcces
   ([`NOTICE_MS`](../../../crates/api/src/transcripts.rs)). If a transcript starts in the middle of a call, the
   call's own sound goes on. Whoever joins a call that is being transcribed already is heard only after these
   three seconds.
-- **Keeping your voice out** holds on the server too: no more tickets, and later lines are dropped.
+- **Keeping your voice out** holds on the server too: no more tickets, and what is said from then on is dropped.
+  If they let it in again, what they said in between stays out, however late it arrives.
 - **Last words** count for 30 seconds after a stop, or after someone has left, if they were said before.
   Someone whom a moderator put out has no such time.
 - **Whoever may read transcripts reads all of them,** as in 1.x, whatever channel the call was in.

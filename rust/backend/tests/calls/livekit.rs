@@ -54,6 +54,8 @@ struct State {
     /// Method and body of every request that it took.
     requests: Vec<(String, Value)>,
     down: bool,
+    /// Methods that fail while everything else works.
+    broken: Vec<String>,
     /// Has `token_revocation` off, as LiveKit has by default.
     forgetful: bool,
     /// What tests call an identity, such as `mira#1`.
@@ -157,6 +159,10 @@ impl LiveKit {
     pub fn set_down(&self, down: bool) {
         self.state().down = down;
     }
+    /// These methods fail from now on, and all others work.
+    pub fn set_broken(&self, methods: &[&str]) {
+        self.state().broken = methods.iter().map(ToString::to_string).collect();
+    }
     pub fn set_forgetful(&self, forgetful: bool) {
         self.state().forgetful = forgetful;
     }
@@ -210,6 +216,9 @@ impl LiveKit {
             return Ok((401, json!({"code": "unauthenticated"})));
         }
         state.requests.push((method.into(), body.clone()));
+        if state.broken.iter().any(|broken| broken == method) {
+            return Ok((500, json!({"code": "internal"})));
+        }
         let missing = (404, json!({"code": "not_found"}));
         let room = body["room"].as_str().unwrap_or("").to_owned();
         let identity = body["identity"].as_str().unwrap_or("").to_owned();

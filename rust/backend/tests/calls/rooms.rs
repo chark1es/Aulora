@@ -280,6 +280,61 @@ async fn during_an_outage_the_others_leave_a_banned_person_behind() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_others_leave_even_if_livekit_only_fails_to_put_someone_out() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let (mira, theo, call) = two(&world).await;
+    let (sam, owner) = (world.person("sam").await, world.person("owner").await);
+    world.arrive(&sam, "voice").await;
+    // It answers everything else, so nothing looks like an outage.
+    world.livekit.set_broken(&["RemoveParticipant"]);
+    let time_out = TimeOut {
+        user: id("theo"),
+        duration_ms: Some(60 * MINUTE),
+    };
+    world.run(&owner, &time_out).await.unwrap();
+    world.pass(MINUTE).await;
+    let seen = world.see(&mira, &call).await;
+    assert_eq!((seen.room, seen.report), (2, false));
+    let refused = world.grant(&theo, &call, 2).await.unwrap();
+    assert_eq!(refused, Granted::Gone);
+    world.connect(&mira, &call, 1).await;
+    world.connect(&sam, &call, 3).await;
+    // The old room is closed all the same, with whoever was still in it.
+    assert_eq!(world.livekit.rooms(), [format!("w_{call}_2")]);
+    assert_eq!(world.livekit.people(), ["mira#1", "sam#3"]);
+
+    // Whoever leaves by themselves and is still there after that is no better.
+    world.run(&sam, &leave(&call, 3)).await.unwrap();
+    world.pass(MINUTE).await;
+    let seen = world.see(&mira, &call).await;
+    assert_eq!((users(&seen), seen.room), (vec!["mira"], 3));
+    world.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_eviction_that_never_worked_is_kept_for_as_long_as_the_call() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let (mira, theo, call) = two(&world).await;
+    let sam = world.person("sam").await;
+    world.arrive(&sam, "voice").await;
+    world.livekit.set_down(true);
+    world.run(&theo, &leave(&call, 2)).await.unwrap();
+    // Longer than any token lasts. Whoever is connected needs none.
+    report_for(&world, 14, &[(&mira, 1), (&sam, 3)], &call).await;
+    let open = "SELECT count(*) FROM call_evictions WHERE done_at IS NULL";
+    assert_eq!(world.count(open).await, 1);
+    world.livekit.set_down(false);
+    world.pass(MINUTE).await;
+    assert_eq!(world.livekit.people(), ["mira#1", "sam#3"]);
+    assert_eq!(world.count(open).await, 0);
+    world.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_restarted_livekit_learns_again_whom_to_refuse() {
     let Some(world) = World::new().await else {
         return;
