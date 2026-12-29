@@ -24,7 +24,7 @@ use crate::{
     Agenda, Back, Ctx, GitHub, Goal, Guests, Letter, Linked, Links, Making, Meetings, Part, Say,
     Shown, Step, Subject, Transcripts, Wish,
     cabinet::{Came, Job, LETTERS, Place},
-    drafts::{Drafts, Leaving},
+    drafts::{Drafts, Release},
     github::Look,
     letters::{End, Letters},
 };
@@ -60,7 +60,7 @@ struct Act {
 
 /// What the device has of a new meeting from the press until a clear answer, beside its draft.
 #[derive(Serialize, Deserialize)]
-struct Planned {
+struct Leaving {
     once: Once,
     /// What the draft was. Whatever is different since then is a change of the meeting.
     text: String,
@@ -519,14 +519,14 @@ impl Services {
         }
     }
 
-    fn leaving(&self, draft: &str) -> Option<Planned> {
+    fn leaving(&self, draft: &str) -> Option<Leaving> {
         serde_json::from_str(self.drafts.get(&leaving_draft(draft))?).ok()
     }
 
     /// Writes down what may happen only once, which leaves after that.
-    fn write_once(&mut self, ctx: &mut Ctx<'_>, draft: &str, leaving: Planned, then: Then) {
+    fn write_once(&mut self, ctx: &mut Ctx<'_>, draft: &str, leaving: Leaving, then: Then) {
         let text = serde_json::to_string(&leaving).unwrap_or_default();
-        let Planned { once, text: sent } = leaving;
+        let Leaving { once, text: sent } = leaving;
         self.acts.push(Act {
             op: once.op.clone(),
             part: Part::Meetings,
@@ -1036,9 +1036,9 @@ impl Services {
     /// outbox can lose them. One at a time leaves a draft: the next words stay there until then.
     fn send(&mut self, ctx: &mut Ctx<'_>, wish: Wish, draft: &str) {
         let words = match self.drafts.send(ctx, draft) {
-            Leaving::Busy => return ctx.tell(BUSY),
-            Leaving::Nothing => None,
-            Leaving::Words(slot, text) => Some((slot, text)),
+            Release::Busy => return ctx.tell(BUSY),
+            Release::Nothing => None,
+            Release::Words(slot, text) => Some((slot, text)),
         };
         let slot = words.as_ref().map(|(slot, _)| slot.clone());
         let op = self.letters.post(ctx, wish, words);
@@ -1138,7 +1138,7 @@ impl Services {
             let leaving = this.leaving(MEETING).or_else(|| {
                 let text = this.drafts.get(MEETING).unwrap_or_default().to_owned();
                 let once = ctx.accounts.once(ctx.number, meeting, ctx.now)?;
-                Some(Planned { once, text })
+                Some(Leaving { once, text })
             });
             let Some(leaving) = leaving else { return };
             sent = Some(leaving.once.op.clone());

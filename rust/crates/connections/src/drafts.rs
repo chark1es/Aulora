@@ -78,7 +78,7 @@ struct Draft {
 }
 
 /// What a draft gives to the outbox.
-pub(crate) enum Leaving {
+pub(crate) enum Release {
     /// There is no such draft, or nothing is in it.
     Nothing,
     /// Its slot, and the words in it. Say with [`Drafts::left`] whether they left.
@@ -241,16 +241,16 @@ impl Drafts {
     }
 
     /// Takes the words out of a draft, for the outbox.
-    pub fn send(&mut self, ctx: &mut Ctx<'_>, name: &str) -> Leaving {
+    pub fn send(&mut self, ctx: &mut Ctx<'_>, name: &str) -> Release {
         let slot = format!("{PREFIX}{name}");
         let Some(draft) = self.all.get_mut(&slot) else {
-            return Leaving::Nothing;
+            return Release::Nothing;
         };
         if draft.sending.is_some() {
-            return Leaving::Busy;
+            return Release::Busy;
         }
         let Some(text) = draft.text.clone().filter(|text| !text.is_empty()) else {
-            return Leaving::Nothing;
+            return Release::Nothing;
         };
         draft.text = Some(String::new());
         draft.sending = Some(Sending {
@@ -259,7 +259,7 @@ impl Drafts {
         });
         self.changes += 1;
         ctx.changed(Part::Drafts);
-        Leaving::Words(slot, text)
+        Release::Words(slot, text)
     }
 
     /// It is on its way under this ID. Without one the words come back.
