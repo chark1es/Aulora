@@ -91,10 +91,20 @@ test("somebody without an invitation knocks, and a host answers from anywhere", 
   await expect(door(page)).toContainText("Kai Marsh asks to join Map night.");
   const rail = page.getByRole("navigation", { name: "Aulora" });
   await expect(rail.getByRole("link", { name: /Meetings.*1 for you/ })).toBeVisible();
+  /** What waits, by the rail. Something else can wait for the owner too. */
+  const waits = async (name) => {
+    const says = await rail.getByRole("link", { name }).getAttribute("aria-label");
+    return Number(/(\d+) for you/.exec(says)?.[1] ?? 0);
+  };
+  const others = async () => (await waits(/^For you/)) - (await waits(/^Meetings/));
+  // The part that counts for the first of them comes in its own time.
+  await expect.poll(() => waits(/^For you/)).toBeGreaterThan(0);
+  const before = await others();
   await button(door(page), "Turn away Kai Marsh").click();
   await expect(door(page)).toHaveCount(0);
   await expect(view(theirs).getByText(/A host turned you away/)).toBeVisible();
-  await expect(rail.getByRole("link", { name: /1 for you/ })).toHaveCount(0);
+  await expect.poll(() => waits(/^Meetings/)).toBe(0);
+  await expect.poll(() => waits(/^For you/)).toBe(before);
 });
 
 test("whoever plans a meeting can go on with a link for guests", async ({ owner }) => {

@@ -270,7 +270,13 @@ test.describe("without a service worker", () => {
     release();
     // The others are here, and so is this one.
     await expect(list.getByRole("link", { name: /Ivy Lake/ })).toBeVisible();
-    await expect(list.getByRole("link", { name: /Theo Lake/ })).toBeVisible();
+    const begun = list.getByRole("link", { name: /Theo Lake/ });
+    await expect(begun).toBeVisible();
+    // It is read, or it would wait for the owner in every test after this one.
+    await begun.click();
+    await expect(view(page).getByText("Are you there?")).toBeVisible();
+    const unread = async () => (await owner.ask("chat.unread", { channels: [id] }))[0].unread;
+    await expect.poll(unread).toBe(0);
     await owner.context.unrouteAll({ behavior: "wait" });
   });
 });

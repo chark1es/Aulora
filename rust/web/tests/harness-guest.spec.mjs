@@ -284,10 +284,13 @@ test("nobody is heard or seen again only because the page was loaded again", asy
   await page.addInitScript(() => {
     window.asked = [];
     if (!navigator.mediaDevices) return;
-    navigator.mediaDevices.getUserMedia = (options) => {
-      window.asked.push(...Object.keys(options));
-      return Promise.reject(new DOMException("no", "NotAllowedError"));
-    };
+    // Not on the object itself: nobody holds that, so WebKit may make a new one.
+    Object.defineProperty(MediaDevices.prototype, "getUserMedia", {
+      value: (options) => {
+        window.asked.push(...Object.keys(options));
+        return Promise.reject(new DOMException("no", "NotAllowedError"));
+      },
+    });
   });
   const visit = new Visit(server);
   await visit.opens();
@@ -432,10 +435,13 @@ test("the devices are only opened when the guest asks for it", async ({ page, se
   await page.addInitScript(() => {
     window.asked = [];
     if (!navigator.mediaDevices) return;
-    navigator.mediaDevices.getUserMedia = (options) => {
-      window.asked.push(Object.keys(options));
-      return Promise.reject(new DOMException("no", "NotAllowedError"));
-    };
+    // Not on the object itself: nobody holds that, so WebKit may make a new one.
+    Object.defineProperty(MediaDevices.prototype, "getUserMedia", {
+      value: (options) => {
+        window.asked.push(Object.keys(options));
+        return Promise.reject(new DOMException("no", "NotAllowedError"));
+      },
+    });
   });
   await open(page);
   const devices = page.getByRole("region", { name: "Camera and microphone" });
@@ -459,14 +465,17 @@ test("a guest sees their own picture before anybody else does, and can hide thei
     if (!("MediaStream" in window && navigator.mediaDevices)) return;
     window.films = [];
     window.asked = [];
-    navigator.mediaDevices.getUserMedia = async (options) => {
-      window.asked.push(...Object.keys(options));
-      const canvas = document.createElement("canvas");
-      canvas.getContext("2d").fillRect(0, 0, 9, 9);
-      const stream = canvas.captureStream();
-      window.films.push(...stream.getTracks());
-      return stream;
-    };
+    // Not on the object itself: nobody holds that, so WebKit may make a new one.
+    Object.defineProperty(MediaDevices.prototype, "getUserMedia", {
+      value: async (options) => {
+        window.asked.push(...Object.keys(options));
+        const canvas = document.createElement("canvas");
+        canvas.getContext("2d").fillRect(0, 0, 9, 9);
+        const stream = canvas.captureStream();
+        window.films.push(...stream.getTracks());
+        return stream;
+      },
+    });
   });
   await open(page);
   const devices = page.getByRole("region", { name: "Camera and microphone" });
