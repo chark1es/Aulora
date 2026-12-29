@@ -150,6 +150,80 @@ test("a transcript grows while people speak, and is corrected", async ({ page, s
   await expect.poll(() => hall.sent("transcripts.stop")).toEqual([{ transcript: "t1" }]);
 });
 
+test("a correction that somebody is still writing stays when an older one is saved", async ({
+  page,
+  server,
+}) => {
+  const hall = new Library(server);
+  await hall.opens();
+  await hall.has(transcript(), LINES);
+  await hall.answer("transcripts.edit_line", null);
+  await start(page, "/transcripts/t1");
+  const correct = (who) => button(view(page), `Correct what ${who}`).click();
+  const form = dialog(page, "Correct what was said");
+  const part = form.getByRole("textbox", { name: "Part 1" });
+  // One that was on its way as the line broke is sent again.
+  const sent = async () => [
+    ...new Set((await hall.sent("transcripts.edit_line")).map(({ text }) => text)),
+  ];
+  await correct("Mira Solen said at 0:00");
+  await part.fill("The north side leaks a lot.");
+  // The answer takes long, and they go on writing.
+  await server("outage", { on: true });
+  await button(form, "Save").click();
+  await part.fill("The north side leaks a lot, and the south side too.");
+  await server("outage", { on: false });
+  await expect.poll(sent).toEqual(["The north side leaks a lot."]);
+  await page.waitForTimeout(500);
+  await expect(part).toHaveValue("The north side leaks a lot, and the south side too.");
+
+  // Or they close it and correct something else.
+  await server("outage", { on: true });
+  await button(form, "Save").click();
+  await button(form, "Close").click();
+  await expect(form).toHaveCount(0);
+  await correct("Ada said at 0:04");
+  await part.fill("I can come on Thursday.");
+  await server("outage", { on: false });
+  await expect.poll(sent).toHaveLength(2);
+  await page.waitForTimeout(500);
+  await expect(part).toHaveValue("I can come on Thursday.");
+  await button(form, "Save").click();
+  await expect(form).toHaveCount(0);
+  expect(await sent()).toHaveLength(3);
+});
+
+test("a transcript with a gap says so, and closes it", async ({ page, server }) => {
+  const hall = new Library(server);
+  await hall.opens();
+  const ended = transcript({ status: "ended", endedAt: YESTERDAY + 12 * 60_000 });
+  // The stream has only the newest line, and the rest comes in pages.
+  await hall.has(ended, [LINES[2]]);
+  const next = { startMs: 0, place: 1 };
+  const lines = { name: "transcripts.lines" };
+  await server("answer", { ...lines, once: true, output: { lines: [LINES[0]], next } });
+  const failure = { code: "unavailable", message: "Not now.", retryAfterMs: null };
+  await server("answer", { ...lines, failure });
+  const asked = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/transcripts.lines")) asked.push(request.postDataJSON().after);
+  });
+  await start(page, "/transcripts/t1");
+  const gap = page.getByRole("alert").filter({ hasText: "Some of what was said is missing here" });
+  await expect(gap).toBeVisible();
+  await expect(turns(page)).toHaveText([/The north side leaks\./, /I can come on Friday\./]);
+  await expect(turns(page).first()).not.toContainText("tyles");
+  await hall.answer("transcripts.lines", { lines: LINES.slice(1), next: null });
+  await button(gap, "Try again").click();
+  await expect(gap).toHaveCount(0);
+  await expect(turns(page).first()).toContainText("We need new tyles.");
+  // From where it failed, and not from the start.
+  expect(asked.at(0)).toBeNull();
+  expect(new Set(asked.slice(1).map((after) => JSON.stringify(after)))).toEqual(
+    new Set([JSON.stringify(next)]),
+  );
+});
+
 test("a summary is asked for with the name of the host that gets the text", async ({
   page,
   server,
@@ -335,6 +409,8 @@ test("the newest of a call stands beside it, and follows until somebody scrolls 
     created: false,
   });
   await hall.answer("calls.relay", null);
+  // Whoever may not speak is muted, and the server hears it.
+  await hall.answer("calls.set_media", "held");
   await hall.answer("calls.grant", {
     type: "grant",
     grant: {
