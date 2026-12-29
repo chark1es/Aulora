@@ -681,6 +681,43 @@ pub(crate) async fn reads_beyond(
         .collect())
 }
 
+/// What a bot does and another account can't.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Surplus {
+    /// Where only the bot reads, without conversations.
+    pub channels: HashSet<Id>,
+    /// Rights that this person couldn't give to it.
+    pub rights: Permissions,
+}
+
+/// `None` if the other one isn't a member any more. A timeout doesn't count, because it ends by
+/// itself.
+pub(crate) async fn surplus(
+    db: &mut PgConnection,
+    bot: &Id,
+    other: &Id,
+    now: i64,
+) -> Result<Option<Surplus>> {
+    let them = person(&mut *db, other, now).await?;
+    if !them.active() {
+        return Ok(None);
+    }
+    let held = policy::resolve(&them, &[], None);
+    let account = person(&mut *db, bot, now).await?;
+    let grants = account.bot.map_or(Permissions::NONE, |bot| bot.grants);
+    let rights = if held.contains(Permission::Administrator) {
+        Permissions::NONE
+    } else {
+        grants.without(held)
+    };
+    let beyond = reads_beyond(db, bot, other, now).await?.into_iter();
+    let channels = beyond.filter_map(|(channel, is_direct)| (!is_direct).then_some(channel));
+    Ok(Some(Surplus {
+        channels: channels.collect(),
+        rights,
+    }))
+}
+
 /// Everyone who sees a channel, bots included. Not all of them can read it.
 pub(crate) async fn viewers_of(db: &mut PgConnection, channel: &Id, now: i64) -> Result<Vec<Id>> {
     let audience = audience(db, channel, now).await?;

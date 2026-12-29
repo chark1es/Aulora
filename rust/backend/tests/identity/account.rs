@@ -140,9 +140,21 @@ async fn a_code_dies_after_five_tries_and_at_its_time() {
         world.verify(&proof, wrong(&code)).await.refused("invalid");
     }
     world.verify(&proof, &code).await.refused("invalid");
-    // A new code doesn't bring new tries.
+    // No code would work any more, so there is no new one, and the answer says what to do.
+    let again = world.post(path::RESEND, json!({"proof": proof})).await;
+    again.refused("conflict");
+    assert!(again.text("message").contains("Start again"));
+    world.drain().await;
+    assert!(world.take_letters().is_empty());
+    // Before that, a new code doesn't bring new tries.
+    let proof = world.register(MIRA).await.ok().text("proof");
+    let code = world.letter(MIRA).await.code().unwrap();
+    for _ in 0..4 {
+        world.verify(&proof, wrong(&code)).await.refused("invalid");
+    }
     world.post(path::RESEND, json!({"proof": proof})).await.ok();
     let code = world.letter(MIRA).await.code().unwrap();
+    world.verify(&proof, wrong(&code)).await.refused("invalid");
     world.verify(&proof, &code).await.refused("invalid");
 
     let answer = world.register(MIRA).await.ok();

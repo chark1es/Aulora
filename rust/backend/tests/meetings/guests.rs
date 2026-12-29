@@ -279,6 +279,26 @@ async fn every_link_that_does_not_work_gets_the_same_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_link_stops_with_whoever_made_it() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let (boss, mira) = (hall.person("boss").await, hall.person("mira").await);
+    let theirs = hall.link(&mira, |_| {}).await;
+    let own = hall.link(&boss, |_| {}).await;
+    let preview = async |code: &str| {
+        let answer = hall.post(path::PREVIEW, "", &json!({"code": code})).await;
+        answer.0
+    };
+    assert_eq!((preview(&theirs).await, preview(&own).await), (200, 200));
+    let kick = aulora_api::access::Kick { user: id("mira") };
+    hall.run(&boss, &kick).await.unwrap();
+    assert_ne!(preview(&theirs).await, 200);
+    assert_eq!(preview(&own).await, 200);
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn links_have_limits_and_an_owner() {
     let Some(hall) = Hall::new().await else {
         return;

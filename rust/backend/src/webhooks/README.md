@@ -24,7 +24,9 @@ labels its messages. It names only webhooks of channels that the caller sees. Wh
 that somebody doesn't see, its older messages have no name for them any more.
 
 **Rights.** Everything needs `ManageWebhooks` in the webhook's channel, and moving needs it in both
-channels. A webhook goes on when its creator leaves, because it belongs to the channel.
+channels. A webhook belongs to the channel, and its address to whoever made it last. When they aren't a member any more, or
+can't see the channel any more, the address stops in the same transaction, and `lost` says so until somebody makes a
+new one. If somebody else moves the webhook to a channel that they don't see, it goes on.
 
 **The secret** is made by the client, like an invite code, so a command that is sent twice gives one
 secret. It has 256 random bits. The server stores its SHA-256.

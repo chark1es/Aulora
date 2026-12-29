@@ -484,3 +484,63 @@ async fn only_whoever_sees_a_channel_learns_the_names_of_its_webhooks() {
     assert_eq!(names("mira").await.len(), 3);
     server.close().await;
 }
+
+/// Whoever made an address knows it, wherever they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_stops_with_whoever_made_it() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let make = async |user: &str, channel: &str, name: &str| {
+        let token = secret();
+        let hook = run(&server, user, create(channel, name, &token)).await;
+        let hook = hook.unwrap();
+        let path = at(&hook, &token);
+        (hook, path)
+    };
+    let hook = async |id: &Id| {
+        let all = ask(&server, "owner", Webhooks {}).await.unwrap();
+        all.into_iter().find(|one| one.id == *id).unwrap()
+    };
+    let (news, news_path) = make("admin", "news", "News").await;
+    let (general, general_path) = make("admin", "general", "General").await;
+    let (moved, moved_path) = make("admin", "general", "Moved").await;
+    let (_, others) = make("owner", "news", "Other").await;
+    // Somebody else decides where it posts, so it goes on.
+    let away = UpdateWebhook {
+        webhook: moved.clone(),
+        name: None,
+        before_name: None,
+        channel: Some(id("secret")),
+        before_channel: None,
+    };
+    run(&server, "owner", away).await.unwrap();
+
+    let block = BlockUsers {
+        channel: id("news"),
+        users: vec![id("admin")],
+    };
+    run(&server, "owner", block).await.unwrap();
+    assert_eq!(say(&server, &news_path, "x").await.0, 404);
+    assert!(hook(&news).await.lost);
+    for path in [&general_path, &moved_path, &others] {
+        assert_eq!(say(&server, path, "x").await.0, 200);
+    }
+
+    let user = id("admin");
+    run(&server, "owner", Kick { user }).await.unwrap();
+    for path in [&general_path, &moved_path] {
+        assert_eq!(say(&server, path, "x").await.0, 404);
+    }
+    assert_eq!(say(&server, &others, "x").await.0, 200);
+    assert!(hook(&general).await.lost && hook(&moved).await.lost);
+    let token = secret();
+    let renew = SetWebhookToken {
+        webhook: general.clone(),
+        token: token.clone(),
+    };
+    run(&server, "owner", renew).await.unwrap();
+    assert_eq!(say(&server, &at(&general, &token), "x").await.0, 200);
+    assert!(!hook(&general).await.lost);
+    server.close().await;
+}

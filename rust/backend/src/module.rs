@@ -236,6 +236,13 @@ pub trait Cleanup: Send + Sync + 'static {
         async { Ok(()) }
     }
 
+    /// This person isn't a member any more: they were removed or banned, or are deleting their
+    /// account. End what they could go on using from outside, such as a token that they made.
+    fn left(ctx: &mut Ctx, user: &Id) -> impl Future<Output = Result<()>> + Send {
+        let _ = (ctx, user);
+        async { Ok(()) }
+    }
+
     /// What this account may see or do has changed, or with no user anyone's
     /// may have. End what it no longer allows, such as a seat in a call. It
     /// runs just before the change commits, so an error undoes the change.
@@ -326,6 +333,9 @@ fn end_sessions<'a, C: Cleanup>(
 fn end_account<'a, C: Cleanup>(ctx: &'a mut Ctx, user: &'a Id) -> Boxed<'a, ()> {
     Box::pin(C::account(ctx, user))
 }
+fn end_member<'a, C: Cleanup>(ctx: &'a mut Ctx, user: &'a Id) -> Boxed<'a, ()> {
+    Box::pin(C::left(ctx, user))
+}
 fn end_access<'a, C: Cleanup>(ctx: &'a mut Ctx, user: Option<&'a Id>) -> Boxed<'a, ()> {
     Box::pin(C::access(ctx, user))
 }
@@ -364,6 +374,7 @@ pub(crate) struct JobEntry {
 pub(crate) struct CleanupEntry {
     pub sessions: EndSessions,
     pub account: EndAccount,
+    pub left: EndAccount,
     pub access: EndAccess,
 }
 
@@ -558,6 +569,7 @@ impl Module {
         self.cleanups.push(CleanupEntry {
             sessions: end_sessions::<C>,
             account: end_account::<C>,
+            left: end_member::<C>,
             access: end_access::<C>,
         });
         self

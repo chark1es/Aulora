@@ -139,6 +139,16 @@ impl Import for Bots {
             .bind(row.was_hosted())
             .execute(to.db())
             .await?;
+            // 1.x didn't know who made the token either.
+            if row.token_hash.is_some() {
+                sqlx::query(
+                    "INSERT INTO bot_holders (bot_id, held, user_id) VALUES ($1, 'token', $2)",
+                )
+                .bind(&id)
+                .bind(&row.created_by)
+                .execute(to.db())
+                .await?;
+            }
             // 1.x didn't know who made the newest state, or when.
             sqlx::query(
                 "INSERT INTO bot_revisions (bot_id, revision, language, env, author, created_at)

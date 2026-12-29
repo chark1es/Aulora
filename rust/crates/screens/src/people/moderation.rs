@@ -6,7 +6,7 @@ use aulora_api::{
     access::{Ban, BanUser, Bans, Kick, MemberView, Permission, Unban},
     people::GetProfile,
 };
-use aulora_settings::{Page, Settings};
+use aulora_settings::{Page, Settings, words};
 
 use super::{Act, Desk, Pane, Text, action, listing, open, time};
 use crate::{
@@ -103,7 +103,10 @@ pub(super) fn offer(
         let ask = ask(
             number,
             format!("Remove {called}?"),
-            "They lose access at once, and can come back with a new invite.",
+            &format!(
+                "They lose access at once, and can come back with a new invite. {}",
+                words::THEIRS_STOPS
+            ),
             "Remove",
             Act::Kick(user.clone()),
         );
@@ -129,6 +132,7 @@ pub(super) fn ban(account: &Account, numbers: &mut Numbers, desk: &Desk, user: &
             "They lose access at once, and no invite lets them back in until someone lifts the ban."
                 .to_owned()
         };
+        let text = format!("{text} {}", words::THEIRS_STOPS);
         let then = Act::Ban(user.clone(), time);
         let ask = ask(number, format!("Ban {called}?"), &text, "Ban", then);
         list.tap(label, label, "", ask, "Ban").is_danger = true;

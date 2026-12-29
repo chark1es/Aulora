@@ -2273,3 +2273,43 @@ async fn a_category_with_channels_goes_only_by_whoever_may_move_them() {
     run(&server, "owner", delete(&full)).await.unwrap();
     server.close().await;
 }
+
+/// Whoever was removed knows the links that they made, and would let themselves in again.
+#[tokio::test(flavor = "multi_thread")]
+async fn links_stop_with_whoever_made_them() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    // Another owner, so that they may make invites.
+    sql(
+        &server,
+        "UPDATE members SET owner = true WHERE user_id = 'theo'",
+    )
+    .await;
+    let bound = CreateInvite {
+        email: Some("sam@example.com".into()),
+        ..invite(InviteKind::Code, "for-sam-alone")
+    };
+    run(&server, "theo", invite(InviteKind::Link, &link('a')))
+        .await
+        .unwrap();
+    run(&server, "theo", bound).await.unwrap();
+    run(&server, "owner", invite(InviteKind::Link, &link('b')))
+        .await
+        .unwrap();
+    sql(
+        &server,
+        "UPDATE members SET owner = false WHERE user_id = 'theo'",
+    )
+    .await;
+    run(&server, "owner", Kick { user: id("theo") })
+        .await
+        .unwrap();
+    let back = run(&server, "theo", redeem(&link('a'))).await;
+    assert_eq!(code(back), Code::Conflict);
+    // Only one person can use the one for an address, and somebody else answers for the last one.
+    let open = "SELECT count(*) FROM invites WHERE revoked_at IS NULL";
+    assert_eq!(count(&server, open).await, 2);
+    assert!(run(&server, "theo", redeem(&link('b'))).await.unwrap());
+    server.close().await;
+}

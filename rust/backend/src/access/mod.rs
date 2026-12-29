@@ -45,9 +45,9 @@ pub(crate) use settings::{
 };
 #[allow(unused_imports)]
 pub(crate) use store::{
-    Member, allowed, change, effective, enter, hold, insiders_of, look, member, members_among,
-    participant, participates, readable_channels, readers_of, reads_beyond, require, require_owner,
-    viewers_of, visible_channels,
+    Member, Surplus, allowed, change, effective, enter, hold, insiders_of, look, member,
+    members_among, participant, participates, readable_channels, readers_of, reads_beyond, require,
+    require_owner, surplus, viewers_of, visible_channels,
 };
 pub(crate) use stream::superseded;
 pub(crate) use views::{browse, members as member_views};

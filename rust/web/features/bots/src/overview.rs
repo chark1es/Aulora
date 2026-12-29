@@ -20,6 +20,9 @@ pub fn language(id: &str) -> Language {
 
 /// How a bot is, in one line.
 pub fn state(bot: &Bot) -> String {
+    if let Some(lost) = words::lost(bot) {
+        return lost.into();
+    }
     if bot.stands_still {
         return words::STANDS_STILL.into();
     }

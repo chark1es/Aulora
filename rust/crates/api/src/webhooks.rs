@@ -33,6 +33,10 @@ pub struct Webhook {
     pub created_at: i64,
     /// Written at most once a minute.
     pub last_used_at: Option<i64>,
+    /// Its address stopped, because whoever made it isn't a member any more or can't see the
+    /// channel any more. Say so next to its name. It ends with [`SetWebhookToken`].
+    #[serde(default)]
+    pub lost: bool,
 }
 
 // All of these need `ManageWebhooks` in the webhook's channel.

@@ -1,6 +1,8 @@
 //! What people who manage bots can do with them.
 use super::{
-    Actor, belongs, changed, digest, hint, hosting, managing,
+    Actor, belongs, changed, digest, hint,
+    holders::{self, Held},
+    hosting, managing,
     reach::{Beyond, Change},
     source::{self, control},
     store,
@@ -255,10 +257,12 @@ impl Handle for SetGrants {
         // caller can't. Taking away is always possible.
         let now = ctx.now;
         let before = Beyond::of(ctx.db(), &bot, &actor.user, now).await?;
+        let others = holders::beyond(ctx.db(), &bot, &actor.user, now).await?;
         access::save_bot(ctx, &bot.user, self.grants, self.channels.as_deref()).await?;
         let after = Beyond::of(ctx.db(), &bot, &actor.user, now).await?;
         let new = after.since(&before);
         new.check()?;
+        holders::check(ctx.db(), &bot, others, now).await?;
         new.leave(ctx, &bot, &actor.user, Change::Rights).await?;
         changed(ctx, &bot.id);
         let channels = self.channels.map(|channels| channels.len());
@@ -286,7 +290,11 @@ impl Handle for Deploy {
         }
         let state = ctx.state.clone();
         source::load(&state, ctx.db(), &bot.id, self.revision).await?;
-        if bot.deployed == Some(self.revision) {
+        // Somebody else can take over what already runs, and then it doesn't stop when the one
+        // who deployed it leaves.
+        if bot.deployed == Some(self.revision)
+            && holders::is_held_by(ctx.db(), &bot.id, Held::Code, &actor.user).await?
+        {
             return Ok(());
         }
         sqlx::query("UPDATE bots SET deployed = $2, stands_still = false WHERE id = $1")
@@ -294,6 +302,7 @@ impl Handle for Deploy {
             .bind(self.revision)
             .execute(ctx.db())
             .await?;
+        holders::hold(ctx, &bot.id, Held::Code, &actor.user).await?;
         beyond.leave(ctx, &bot, &actor.user, Change::Code).await?;
         changed(ctx, &bot.id);
         let metadata = json!({"revision": self.revision});
@@ -309,7 +318,12 @@ impl Handle for Undeploy {
         let actor = Actor::caller(ctx)?;
         actor.manages(ctx).await?;
         let bot = store::lock(ctx.db(), &self.bot).await?;
+        let had = holders::let_go(ctx, &bot.id, Held::Code).await?;
         if bot.deployed.is_none() {
+            if had {
+                // It stopped before, and somebody says that it needn't run here.
+                changed(ctx, &bot.id);
+            }
             return Ok(());
         }
         sqlx::query("UPDATE bots SET deployed = NULL, hosted_hash = NULL WHERE id = $1")
@@ -369,6 +383,7 @@ impl Handle for SetToken {
             .bind(hint(&self.token))
             .execute(ctx.db())
             .await?;
+        holders::hold(ctx, &bot.id, Held::Token, &actor.user).await?;
         beyond.leave(ctx, &bot, &actor.user, Change::Token).await?;
         end_for_bot(ctx, &bot.user).await?;
         changed(ctx, &bot.id);
@@ -385,7 +400,12 @@ impl Handle for RevokeToken {
         let actor = Actor::caller(ctx)?;
         actor.manages(ctx).await?;
         let bot = store::lock(ctx.db(), &self.bot).await?;
+        let had = holders::let_go(ctx, &bot.id, Held::Token).await?;
         if bot.token_hint.is_none() {
+            if had {
+                // It stopped before, and somebody says that the bot needs none.
+                changed(ctx, &bot.id);
+            }
             return Ok(());
         }
         sqlx::query("UPDATE bots SET token_hash = NULL, token_hint = NULL WHERE id = $1")
@@ -428,6 +448,7 @@ impl Handle for DeleteBot {
         for sql in [
             "DELETE FROM bot_files WHERE bot_id = $1",
             "DELETE FROM bot_logs WHERE bot_id = $1",
+            "DELETE FROM bot_holders WHERE bot_id = $1",
             "DELETE FROM bot_revisions WHERE bot_id = $1",
         ] {
             sqlx::query(sql)

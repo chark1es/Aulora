@@ -4,6 +4,7 @@ mod account;
 mod bridge;
 mod code;
 mod events;
+mod holders;
 mod manage;
 mod mcp;
 mod sdk;

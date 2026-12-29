@@ -1,0 +1,283 @@
+//! What somebody holds of a bot stops when they go, or lose what the bot has.
+use crate::{support::Fixture, world::*};
+use aulora_api::{Code, Id, access::*, bots::*, identity::DeleteAccount};
+use serde_json::json;
+
+/// Another person who manages bots.
+async fn manager(server: &Fixture, name: &str) {
+    server.sign_in(name).await;
+    let join = format!(
+        "INSERT INTO members (user_id, owner, joined_at) VALUES ('{name}', false, 4);
+         INSERT INTO member_roles VALUES ('{name}', 'bots')"
+    );
+    sql(server, &join).await;
+}
+
+/// This person makes a token for the bot. Returns it, and a session that a program got for it.
+async fn token_of(server: &Fixture, user: &str, bot: &Id) -> (String, String) {
+    let token = token(TOKEN_PREFIX);
+    let command = SetToken {
+        bot: bot.clone(),
+        token: token.clone(),
+    };
+    run(server, user, command).await.unwrap();
+    let (status, body) = exchange(server, &token).await;
+    assert_eq!(status, 200, "{body}");
+    (token, body["token"].as_str().unwrap().to_owned())
+}
+
+/// The answers to a program that begins, and to one that goes on.
+async fn answers(server: &Fixture, (token, session): &(String, String)) -> (u16, u16) {
+    let hi = text("general", "hi");
+    (
+        exchange(server, token).await.0,
+        order(server, session, &hi).await.0,
+    )
+}
+
+const WORKS: (u16, u16) = (200, 200);
+const OVER: (u16, u16) = (401, 401);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_goes_takes_no_bot_along() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let other = talking(&server, "Other").await;
+    let others = token_of(&server, "admin", &other.id).await;
+    for name in ["nora", "sam", "kim"] {
+        manager(&server, name).await;
+        let bot = talking(&server, name).await;
+        let own = token_of(&server, name, &bot.id).await;
+        let deploy = Deploy {
+            bot: bot.id.clone(),
+            revision: 1,
+        };
+        run(&server, name, deploy).await.unwrap();
+        // The deployment ended nothing. Both a program elsewhere and this server run it.
+        assert_eq!(answers(&server, &own).await, WORKS);
+        let runs = runner(&server, "GET", "desired", None).await.1;
+        assert_eq!(runs["bots"][0]["botId"], json!(bot.id));
+
+        let user = id(name);
+        match name {
+            "nora" => {
+                let ban = BanUser {
+                    user,
+                    reason: None,
+                    duration_ms: None,
+                };
+                run(&server, "owner", ban).await.unwrap();
+            }
+            "sam" => run(&server, "owner", Kick { user }).await.unwrap(),
+            _ => run(&server, name, DeleteAccount {}).await.unwrap(),
+        }
+        assert_eq!(answers(&server, &own).await, OVER, "{name}");
+        let runs = runner(&server, "GET", "desired", None).await.1;
+        assert_eq!(runs, json!({"bots": []}), "{name}");
+        let shown = look(&server, &bot.id).await;
+        assert_eq!(shown.lost, [Lost::Token, Lost::Code], "{name}");
+        assert_eq!((shown.token_hint, shown.deployed), (None, None));
+        // The token that somebody else made is nobody's loss.
+        assert_eq!(answers(&server, &others).await, WORKS, "{name}");
+    }
+    assert!(look(&server, &other.id).await.lost.is_empty());
+
+    // Somebody says what the bot needs, and what it doesn't.
+    let bots = ask(&server, "owner", Bots {}).await.unwrap();
+    let bot = bots
+        .iter()
+        .find(|bot| bot.name == "sam")
+        .unwrap()
+        .id
+        .clone();
+    let new = token_of(&server, "admin", &bot).await;
+    assert_eq!(answers(&server, &new).await, WORKS);
+    assert_eq!(look(&server, &bot).await.lost, [Lost::Code]);
+    let leave = Undeploy { bot: bot.clone() };
+    run(&server, "admin", leave).await.unwrap();
+    assert!(look(&server, &bot).await.lost.is_empty());
+    assert_eq!(answers(&server, &new).await, WORKS);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_loses_a_channel_loses_the_bot_that_reads_it() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let bot = talking(&server, "Helper").await;
+    let keep_out = |channel: &str, users: Vec<Id>| BlockUsers {
+        channel: id(channel),
+        users,
+    };
+    let own = token_of(&server, "admin", &bot.id).await;
+    run(&server, "owner", keep_out("random", vec![id("admin")]))
+        .await
+        .unwrap();
+    assert_eq!(answers(&server, &own).await, OVER);
+    assert_eq!(look(&server, &bot.id).await.lost, [Lost::Token]);
+
+    // One that somebody else made goes on, whatever `admin` loses.
+    let owners = token_of(&server, "owner", &bot.id).await;
+    run(&server, "owner", keep_out("random", vec![]))
+        .await
+        .unwrap();
+    run(&server, "owner", keep_out("random", vec![id("admin")]))
+        .await
+        .unwrap();
+    assert_eq!(answers(&server, &owners).await, WORKS);
+    run(&server, "owner", keep_out("random", vec![]))
+        .await
+        .unwrap();
+
+    // A timeout ends by itself, and so it ends nothing.
+    let own = token_of(&server, "admin", &bot.id).await;
+    let timeout = TimeOut {
+        user: id("admin"),
+        duration_ms: Some(60_000),
+    };
+    run(&server, "owner", timeout).await.unwrap();
+    assert_eq!(answers(&server, &own).await, WORKS);
+    server.advance(60_000);
+
+    // Somebody lets the bot into a channel of theirs. That is their decision, also later.
+    let join = AddChannelMember {
+        channel: id("secret"),
+        user: bot.user.clone(),
+    };
+    run(&server, "owner", join).await.unwrap();
+    run(&server, "owner", keep_out("general", vec![id("mira")]))
+        .await
+        .unwrap();
+    assert_eq!(answers(&server, &own).await, WORKS);
+
+    // A right that only the bot has left is as bad as a channel.
+    let reactions = Permissions::of(&[Permission::AddReactions]);
+    let less = SetRolePermissions {
+        role: id("everyone"),
+        permissions: Permissions::of(EVERYONE_MAY).without(reactions),
+        before: None,
+    };
+    run(&server, "owner", less).await.unwrap();
+    assert_eq!(answers(&server, &own).await, OVER);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_channel_shows_nobody_more_through_a_bot() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let view = Permissions::of(&[Permission::ViewChannel]).bits();
+    let closed = format!(
+        "INSERT INTO categories VALUES ('staff', 'Staff', 0);
+         INSERT INTO overrides VALUES ('staff', NULL, NULL, 'admin', 0, {view})"
+    );
+    sql(&server, &closed).await;
+    let bot = talking(&server, "Helper").await;
+    let own = token_of(&server, "admin", &bot.id).await;
+    let make = |category: Option<&str>, private: bool, members: Vec<Id>| CreateChannel {
+        kind: ChannelKind::Text,
+        name: format!("news-{}-{private}", category.unwrap_or("all")),
+        topic: None,
+        category: category.map(id),
+        private,
+        members,
+        roles: vec![],
+        overrides: vec![],
+    };
+    // Everybody reads the first one, and the bot was let into the second.
+    run(&server, "owner", make(None, false, vec![]))
+        .await
+        .unwrap();
+    run(&server, "owner", make(None, true, vec![bot.user.clone()]))
+        .await
+        .unwrap();
+    assert_eq!(answers(&server, &own).await, WORKS);
+    // Nobody let it into this one, and `admin` would read there with it.
+    run(&server, "owner", make(Some("staff"), false, vec![]))
+        .await
+        .unwrap();
+    assert_eq!(answers(&server, &own).await, OVER);
+
+    // Nor does a bot get eyes that whoever has its token doesn't have.
+    grant(&server, "admin", &bot.id, TALKS, Some(&["general"]))
+        .await
+        .unwrap();
+    let own = token_of(&server, "admin", &bot.id).await;
+    let refused = grant(&server, "owner", &bot.id, TALKS, None).await;
+    let failure = refused.unwrap_err().into_failure();
+    assert_eq!(failure.code, Code::Denied);
+    assert!(failure.message.contains("Make a new token"), "{failure:?}");
+    assert_eq!(answers(&server, &own).await, WORKS);
+    let owners = token_of(&server, "owner", &bot.id).await;
+    grant(&server, "owner", &bot.id, TALKS, None).await.unwrap();
+    assert_eq!(answers(&server, &owners).await, WORKS);
+    server.close().await;
+}
+
+/// After an update or a move from 1.x nobody has looked yet who still belongs here.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_looks_once_at_what_was_there_before() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let (gone, here) = (
+        talking(&server, "Gone").await,
+        talking(&server, "Here").await,
+    );
+    let theirs = token_of(&server, "admin", &gone.id).await;
+    let own = token_of(&server, "admin", &here.id).await;
+    let before = format!(
+        "UPDATE bot_holders SET beyond = NULL, above = NULL;
+         UPDATE bot_holders SET user_id = 'former' WHERE bot_id = '{}'",
+        gone.id
+    );
+    sql(&server, &before).await;
+    drain(&server).await;
+    assert_eq!(answers(&server, &theirs).await, OVER);
+    assert_eq!(answers(&server, &own).await, WORKS);
+    let unseen = "SELECT count(*) FROM bot_holders WHERE beyond IS NULL AND lost_at IS NULL";
+    assert_eq!(count(&server, unseen).await, 0);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_manages_bots_gets_a_mail_when_one_needs_them() {
+    let mail = [
+        ("RESEND_API_KEY", "synthetic"),
+        ("AULORA_EMAIL_FROM", "Aulora <aulora@team.example>"),
+    ];
+    let Some(server) = workspace_with(&mail).await else {
+        return;
+    };
+    manager(&server, "nora").await;
+    sql(
+        &server,
+        "INSERT INTO accounts (user_id, email, name, created_at)
+            SELECT id, id || '@example.com', id, 1 FROM users
+            WHERE id IN ('owner', 'admin', 'mira', 'nora')",
+    )
+    .await;
+    let bots = [talking(&server, "One").await, talking(&server, "Two").await];
+    for bot in &bots {
+        token_of(&server, "nora", &bot.id).await;
+    }
+    let letters = "SELECT count(*) FROM jobs WHERE kind = 'mail.send'";
+    assert_eq!(count(&server, letters).await, 0);
+    run(&server, "owner", Kick { user: id("nora") })
+        .await
+        .unwrap();
+    // One letter about both bots, to the owner and to `admin`.
+    assert_eq!(count(&server, letters).await, 2);
+    // Once nobody has to do anything any more, it isn't sent.
+    for bot in bots {
+        run(&server, "admin", RevokeToken { bot: bot.id })
+            .await
+            .unwrap();
+    }
+    drain(&server).await;
+    assert_eq!(count(&server, letters).await, 0);
+    server.close().await;
+}

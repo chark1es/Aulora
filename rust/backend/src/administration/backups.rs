@@ -42,8 +42,8 @@ pub(super) struct Facts {
     whole_at: Option<i64>,
     /// The last trial restore that found everything.
     checked_at: Option<i64>,
-    /// How many files the storage had lost at the last good one, and whether they were fewer
-    /// within [`NEWS_MS`] before.
+    /// How many files the storage had lost at the last good one, and whether some of them, or
+    /// others, were lost within [`NEWS_MS`] before.
     lost: i64,
     newly: bool,
     /// What all of them take, in words, and whether the disk is too small for that.
@@ -108,8 +108,11 @@ pub(super) async fn read(env: &Env, db: &mut PgConnection) -> Result<Facts> {
     .fetch_one(&mut *db)
     .await?;
     let (lost, newly) = sqlx::query_as::<_, (i64, bool)>(
+        // The runner compares the files themselves, so one that is lost while another one came
+        // back counts. One that an earlier backup still had is only in the number.
         "SELECT l.lost_files, EXISTS (SELECT 1 FROM backup_runs e WHERE e.state = ANY($1)
-                AND e.finished_at >= l.finished_at - $2 AND e.lost_files < l.lost_files)
+                AND e.finished_at BETWEEN l.finished_at - $2 AND l.finished_at
+                AND (e.newly_lost > 0 OR e.lost_files < l.lost_files))
          FROM backup_runs l WHERE l.state = ANY($1) AND l.finished_at IS NOT NULL
          ORDER BY l.finished_at DESC LIMIT 1",
     )
