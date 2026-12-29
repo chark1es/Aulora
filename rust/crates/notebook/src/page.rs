@@ -136,6 +136,11 @@ impl Page {
         self.kept == Some(false)
     }
 
+    /// Whether a view shows it.
+    pub fn is_shown(&self) -> bool {
+        self.views > 0
+    }
+
     /// Someone deleted it.
     pub fn is_gone(&self) -> bool {
         self.gone

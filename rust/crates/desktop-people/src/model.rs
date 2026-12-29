@@ -263,6 +263,12 @@ impl Model {
         }));
     }
 
+    /// The store couldn't take a note, so it is nowhere but in memory.
+    pub(crate) fn is_refused(&self) -> bool {
+        let has_words = self.people().is_some_and(|people| people.keep().is_some());
+        has_words && self.holds.is_some() && self.sent.is_none()
+    }
+
     /// Stands for the notes about people that aren't saved. Another number after each change.
     pub(crate) fn unsaved_mark(&self) -> Option<u64> {
         let mut mark = DefaultHasher::new();

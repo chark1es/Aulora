@@ -159,6 +159,8 @@ fn a_note_that_is_not_kept_yet_outlives_the_last_view(cx: &mut TestAppContext) {
         let mark = cx.update(|cx| crate::unsaved_mark(access.number(), cx));
         assert!(mark.is_some());
         assert!(!is_kept(&access, cx));
+        // And so is whoever quits.
+        assert!(cx.update(|cx| crate::unkept(SERVER, cx)).is_some());
 
         is_full.store(false, Relaxed);
         if quits {
@@ -169,6 +171,7 @@ fn a_note_that_is_not_kept_yet_outlives_the_last_view(cx: &mut TestAppContext) {
         }
         cx.run_until_parked();
         assert!(is_kept(&access, cx));
+        assert!(cx.update(|cx| crate::unkept(SERVER, cx)).is_none());
         assert!(left.upgrade().is_none(), "nothing needs it any more");
     }
 }

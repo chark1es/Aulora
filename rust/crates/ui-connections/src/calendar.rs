@@ -782,7 +782,10 @@ impl CalendarView {
                     .when(day.month_start() != month, |x| {
                         x.text_color(kit::color(colors.text_muted))
                     })
-                    .when(day == self.on, |x| x.bg(kit::color(colors.surface_1)))
+                    // The grid has the keyboard, and this is where it is.
+                    .when(day == self.on, |x| {
+                        x.aria_active_descendant().bg(kit::color(colors.surface_1))
+                    })
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         this.go(day, cx);
                         if event.click_count() > 1 {
@@ -872,6 +875,7 @@ impl CalendarView {
                         x.role(Role::GridCell)
                             .aria_label(format!("New event on {words}"))
                             .aria_selected(chosen)
+                            .when(chosen, |x| x.aria_active_descendant())
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 (this.on, this.slot) = (day, from);
                                 this.write(Some((day, from)), w, cx);
