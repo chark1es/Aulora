@@ -1776,8 +1776,16 @@ impl App {
         }
     }
 
+    /// Somebody is about to see the app. Until then, what was open before is left alone.
+    pub fn comes(&self) {
+        let mut client = self.client.borrow_mut();
+        self.note.borrow_mut().try_now(&mut client);
+    }
+
     pub fn shown(&self, shown: bool) {
-        if !shown {
+        if shown {
+            self.comes();
+        } else {
             let window = self.window.borrow().clone();
             if let Some(window) = window {
                 window.leave();

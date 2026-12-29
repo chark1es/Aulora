@@ -85,9 +85,13 @@ define_class!(
             if let Some(scene) = scene.downcast_ref::<UIWindowScene>() {
                 let mtm = self.mtm();
                 let app = app::start(mtm);
-                app.connect(scene, mtm);
                 // iOS can start it without showing it, and takes its picture then too.
-                if scene.activationState() == UISceneActivationState::Background {
+                let is_hidden = scene.activationState() == UISceneActivationState::Background;
+                if !is_hidden {
+                    app.comes();
+                }
+                app.connect(scene, mtm);
+                if is_hidden {
                     app.hides_in_background();
                 }
                 // A link that started the app comes only here. Apple says that this is never
