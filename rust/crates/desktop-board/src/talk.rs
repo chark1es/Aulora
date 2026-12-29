@@ -313,6 +313,7 @@ impl CardView {
             let each = naming.found.iter().enumerate().map(|(at, offer)| {
                 let id = self.desk.id(&format!("name.{at}"));
                 let (name, kind) = (offer.name.clone(), offer.kind.clone());
+                // Mouse only: whoever writes stays in the field, and its arrow keys choose.
                 kit::choice(colors, id, name, kind, at == naming.chosen)
                     .on_click(cx.listener(move |this, _, w, cx| this.take_name(at, w, cx)))
             });

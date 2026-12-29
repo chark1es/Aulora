@@ -1460,14 +1460,20 @@ fn words_that_go_with_the_app_are_asked_about_before_it_ends(cx: &mut TestAppCon
             people.forgets(number);
         });
     });
-    // Also once no tab shows the conversation.
-    for closes in [false, true] {
-        if closes {
-            let close = if cfg!(target_os = "macos") {
-                "cmd-w"
-            } else {
-                "ctrl-w"
-            };
+    let close = if cfg!(target_os = "macos") {
+        "cmd-w"
+    } else {
+        "ctrl-w"
+    };
+    for tabs in ["the conversation", "another page", "nothing"] {
+        if tabs == "another page" {
+            // The window keeps what was in its last tab, so there has to be one more.
+            for route in ["for-you", "chat/channel/general"] {
+                stage.go(route, cx);
+                cx.run_until_parked();
+            }
+        }
+        if tabs != "the conversation" {
             stage.press(close, cx);
             cx.update(|cx| {
                 let people = stage.people.read(cx);
@@ -1475,7 +1481,7 @@ fn words_that_go_with_the_app_are_asked_about_before_it_ends(cx: &mut TestAppCon
                 assert!(people.conversation(number, &id("general")).is_none());
             });
         }
-        assert!(loses(cx), "closed: {closes}");
+        assert!(loses(cx), "the tabs show {tabs}");
         let (question, detail) = cx.pending_prompt().unwrap();
         assert_eq!(question, "Quit Aulora without saving your changes?");
         assert_eq!(detail, "Unsent messages will be lost.");
