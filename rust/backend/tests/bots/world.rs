@@ -259,6 +259,7 @@ pub fn save(bot: &Id, files: Vec<File>) -> SaveFiles {
         files,
         delete: vec![],
         language: None,
+        base: None,
     }
 }
 

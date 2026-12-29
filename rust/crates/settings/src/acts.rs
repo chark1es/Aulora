@@ -3,6 +3,7 @@
 use aulora_account::{Account, Accounts, Do, Now};
 use aulora_api::{
     Code, Command, Failure, Id, Query,
+    bots::SaveFiles,
     identity::{Confirm, path},
 };
 use aulora_api_client::{Secret, sign_in::Request};
@@ -164,7 +165,7 @@ impl Act {
         Self { saves, ..self }
     }
 
-    fn is_same(&self, other: &Self) -> bool {
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
         self.page == other.page && self.name == other.name && self.same == other.same
     }
 }
@@ -266,6 +267,7 @@ impl Settings {
     /// Someone would rather not confirm. Nothing of what waited happens.
     pub fn dismiss_proof(&mut self, accounts: &mut Accounts, now: Now) -> Step {
         for act in std::mem::take(&mut self.proof).waiting {
+            self.tidy(accounts, &act.page);
             self.problems.insert(act.page, UNPROVEN.to_owned());
         }
         self.finish(accounts, Step::default(), now)
@@ -428,6 +430,11 @@ impl Settings {
                 for (field, text) in &act.saves {
                     self.has_saved(accounts, &act.page, field, text);
                 }
+                if act.name == SaveFiles::NAME
+                    && let Some(revision) = came.read::<i64>()
+                {
+                    self.files_at.insert(act.page.clone(), revision);
+                }
                 // One change can show on several pages, and they are few.
                 self.renew(accounts, |_| true);
                 self.renew_me();
@@ -445,6 +452,7 @@ impl Settings {
             return;
         }
         step.dos.extend(self.give_up(accounts, &act.then, now));
+        let page = act.page.clone();
         match failure.code {
             Code::ConfirmRequired => {
                 if self.proof.waiting.is_empty() {
@@ -465,13 +473,14 @@ impl Settings {
             }
             _ => self.blame(&act.page, failure.message, step),
         }
+        self.tidy(accounts, &page);
     }
 
     fn has_saved(&mut self, accounts: &Accounts, page: &Page, field: &Field, text: &str) {
         let base = self.drafts.get(page, field).map(|draft| draft.base.clone());
-        self.drafts.saved(page, field, text);
         let account = accounts.account(self.number);
         let now = account.and_then(|account| self.current(account, page, field));
+        self.drafts.saved(page, field, text, now.clone());
         let saved = self
             .drafts
             .get(page, field)

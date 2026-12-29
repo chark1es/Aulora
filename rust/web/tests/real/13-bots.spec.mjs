@@ -304,6 +304,93 @@ test("two people write the same file", async ({ owner }) => {
   await expect(view(page).getByText("This bot isn't here any more.")).toBeVisible();
 });
 
+test("two people save the same file at once", async ({ owner }) => {
+  const bot = await newBot(owner, "Race");
+  const page = await owner.open(`/admin/bots/${bot}`);
+  await expect(code(page)).toHaveValue(/new Bot/);
+  // This page hears of the other text only after it has sent its own.
+  let holds = true;
+  const held = [];
+  await page.route(/\/v2\/query\/bots\.source$/, async (route) => {
+    if (holds) await new Promise((go) => held.push(go));
+    await route.continue();
+  });
+  const theirs = [{ path: "main.ts", content: "// theirs\n" }];
+  await owner.run("bots.save_files", { bot, files: theirs });
+  await code(page).fill("// mine\n");
+  await press(page, "Save the code");
+  await expect(page.getByText(/^main\.ts was changed after you began/).first()).toBeVisible();
+  const newest = async () => (await owner.ask("bots.source", { bot })).files[0].content;
+  expect(await newest()).toBe("// theirs\n");
+  holds = false;
+  for (const go of held.splice(0)) go();
+  const words = view(page).getByText("Somebody else has changed this file meanwhile.");
+  await expect(words).toBeVisible();
+  await expect(code(page)).toHaveValue("// mine\n");
+  await press(page, "Keep mine");
+  await press(page, "Save the code");
+  await expect.poll(newest).toBe("// mine\n");
+  await page.unrouteAll({ behavior: "wait" });
+  await owner.run("bots.delete", { bot });
+});
+
+test("a text that is taken back while it is saved can be saved too", async ({ owner }) => {
+  const bot = await newBot(owner, "Undone");
+  const { held, hold, release } = await slow(owner);
+  const page = await owner.open(`/admin/bots/${bot}`);
+  await expect(code(page)).toHaveValue(/new Bot/);
+  const before = await code(page).inputValue();
+  const about = part(page, "What it is").getByRole("textbox", { name: "Description", exact: true });
+  await code(page).fill("// another\n");
+  hold();
+  await press(page, "Save the code");
+  await expect.poll(() => held.length).toBe(1);
+  await code(page).fill(before);
+  release();
+  const save = view(page).getByRole("button", { name: "Save the code" });
+  await expect(save).toBeEnabled();
+  await expect(code(page)).toHaveValue(before);
+  await save.click();
+  const newest = async () => (await owner.ask("bots.source", { bot })).files[0].content;
+  await expect.poll(newest).toBe(before);
+  await expect(save).toBeDisabled();
+
+  // The same for one line, whose new text comes back before the answer.
+  await about.fill("Another");
+  const heard = page.waitForResponse((one) => one.url().endsWith("/v2/query/bots.list"));
+  hold();
+  await about.press("Enter");
+  await expect.poll(() => held.length).toBe(1);
+  await about.fill("");
+  await heard;
+  release();
+  await expect(about).toHaveValue("");
+  await about.press("Enter");
+  const described = async () =>
+    (await owner.ask("bots.list")).find((one) => one.id === bot).description ?? "";
+  await expect.poll(described).toBe("");
+  await owner.run("bots.delete", { bot });
+});
+
+test("large files are saved together", async ({ owner }) => {
+  const bot = await newBot(owner, "Heavy");
+  const page = await owner.open(`/admin/bots/${bot}`);
+  await expect(code(page)).toHaveValue(/new Bot/);
+  // As large as one may be, which is more than an ordinary command can carry.
+  const sizes = [256 * 1024, 150 * 1024];
+  await code(page).fill("a".repeat(sizes[0]));
+  await field(page, "Path of a file, such as lib/words.ts").fill("more.ts");
+  await press(page, "Add it");
+  await field(page, "Code of more.ts").fill("b".repeat(sizes[1]));
+  await press(page, "Save the code");
+  const lengths = async () => {
+    const { files } = await owner.ask("bots.source", { bot });
+    return files.map((file) => file.content.length);
+  };
+  await expect.poll(lengths).toEqual(sizes);
+  await owner.run("bots.delete", { bot });
+});
+
 test("what is typed stays while there is no connection", async ({ owner }) => {
   const bot = await newBot(owner, "Offline");
   const page = await owner.open(`/admin/bots/${bot}`);

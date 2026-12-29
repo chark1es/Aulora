@@ -421,6 +421,7 @@ fn code(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
     };
     form.muted("Saving makes a new revision. It runs only once somebody deploys it.");
     let (own, now) = (bot.id.clone(), language_key(source.revision.language));
+    let base = Some(source.revision.revision);
     form.choice(
         "language",
         "Language",
@@ -436,6 +437,7 @@ fn code(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
                 files: vec![],
                 delete: vec![],
                 language: Some(language),
+                base,
             };
             change(view, command, cx);
         },
@@ -467,6 +469,7 @@ fn code(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
                         files: vec![],
                         delete: vec![removed.clone()],
                         language: None,
+                        base,
                     };
                     change(view, command, cx);
                 },

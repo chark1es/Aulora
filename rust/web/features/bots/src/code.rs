@@ -56,11 +56,20 @@ impl Code {
         })
     }
 
+    /// Whether something is on its way to the server, or was just saved and the newest source isn't
+    /// here yet. Tracks both.
+    fn waits(self) -> bool {
+        let newest = self.page.source.with(|source| source.revision.revision);
+        self.saving.get() || newest.unwrap_or(0) < self.saved.get()
+    }
+
     fn write(self, path: &str, now: Option<String>) {
         let there = self.there(path);
+        // The text from before is a change again once the server has the one that is on its way.
+        let waits = untrack(|| self.waits());
         self.edits.update(|edits| {
             let base = edits.get(path).map_or(there, |edit| edit.base.clone());
-            if now == base {
+            if now == base && !waits {
                 edits.remove(path);
             } else {
                 edits.insert(path.to_owned(), Edit { base, now });
@@ -71,12 +80,14 @@ impl Code {
     /// Whether somebody else has changed a file since it was begun here. Tracks
     /// both.
     fn is_behind(self, path: &str) -> bool {
-        let source = self.page.source;
-        let newest = source.with(|source| source.revision.revision).unwrap_or(0);
-        if self.saving.get() || newest < self.saved.get() {
+        if self.waits() {
             return false;
         }
-        let there = source.with(|source| known(source, path)).flatten();
+        let there = self
+            .page
+            .source
+            .with(|source| known(source, path))
+            .flatten();
         self.edits.with(|edits| {
             let edit = edits.get(path);
             edit.is_some_and(|edit| edit.base != there && edit.now != there)
@@ -109,7 +120,33 @@ impl Code {
         self.edits.with(|edits| !edits.is_empty()) || self.language.with(Option::is_some)
     }
 
+    /// The server has everything that was sent. What is like there, or as it was before, isn't a
+    /// change any more. Tracks when that is, and not what is typed.
+    fn tidy(self) {
+        if self.waits() {
+            return;
+        }
+        self.page.source.with(|source| {
+            let done = |path: &String, edit: &Edit| {
+                edit.now == edit.base || edit.now == known(source, path)
+            };
+            let any = self
+                .edits
+                .with_untracked(|edits| edits.iter().any(|(path, edit)| done(path, edit)));
+            if any {
+                self.edits
+                    .update(|edits| edits.retain(|path, edit| !done(path, edit)));
+            }
+            if self.language.get_untracked() == Some(source.revision.language) {
+                self.language.set(None);
+            }
+        });
+    }
+
     fn save(self) {
+        if untrack(|| self.waits()) {
+            return;
+        }
         let edits = self.edits.get_untracked();
         if edits.keys().any(|path| untrack(|| self.is_behind(path))) {
             let words =
@@ -134,6 +171,8 @@ impl Code {
         if all.is_empty() {
             all.push(vec![]);
         }
+        // Every text here was begun from what is there now, or somebody chose to keep it.
+        let base = self.page.source.now(|source| source.revision.revision);
         // What goes away and the language belong to the first one.
         let mut first = Some((delete, language));
         let bot = self.page.id();
@@ -145,6 +184,7 @@ impl Code {
                     files,
                     delete,
                     language,
+                    base,
                 };
                 let Some(revision) = act(self.page.shell, &command).await else {
                     break;
@@ -333,7 +373,9 @@ impl Code {
         let choose = Callback::new(move |id: String| {
             let there = self.page.source.now(|source| source.revision.language);
             let chosen = Some(language(&id));
-            self.language.set(chosen.filter(|_| chosen != there));
+            let waits = untrack(|| self.waits());
+            self.language
+                .set(chosen.filter(|_| chosen != there || waits));
         });
         let entry = move || {
             let entry = language(&now.get()).entry();
@@ -375,7 +417,7 @@ impl Code {
             <button
                 class="button primary"
                 type="button"
-                disabled=move || self.saving.get() || !self.is_changed()
+                disabled=move || self.waits() || !self.is_changed()
                 on:click=move |_| self.save()
             >
                 "Save the code"
@@ -398,19 +440,7 @@ pub fn part(page: Page) -> AnyView {
     };
     page.shell
         .protect(Signal::derive(move || code.is_changed()));
-    // Whatever the server has by now isn't a change any more.
-    Effect::new(move |_| {
-        page.source.with(|source| {
-            let done = |path: &String, edit: &Edit| edit.now == known(source, path);
-            let any = code
-                .edits
-                .with_untracked(|edits| edits.iter().any(|(path, edit)| done(path, edit)));
-            if any {
-                code.edits
-                    .update(|edits| edits.retain(|path, edit| !done(path, edit)));
-            }
-        });
-    });
+    Effect::new(move |_| code.tidy());
     let shown = Memo::new(move |_| code.shown());
     let content = view! {
         <p class="hint">"Saving makes a new revision. It runs only once somebody deploys it."</p>

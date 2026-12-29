@@ -142,13 +142,15 @@ fn tools(scope: McpScope) -> Vec<Tool> {
             "Create, overwrite and delete files in one step, as a new draft revision. A person \
              has to deploy it before it runs. Limits: {MAX_FILES} files, {MAX_FILE_BYTES} bytes \
              per file, {MAX_TOTAL_BYTES} bytes in total. Paths are relative and use only letters, \
-             digits, . _ - /."
+             digits, . _ - /. With baseRevision, the revision that you read, nothing is written \
+             if somebody has changed one of these files since."
         ),
         schema(
             json!({
                 "botId": bot,
                 "files": files,
                 "deletePaths": {"type": "array", "maxItems": MAX_FILES, "items": text},
+                "baseRevision": {"type": "integer", "minimum": 1},
             }),
             &["botId"],
         ),
@@ -335,6 +337,7 @@ async fn look(
             let file = file.ok_or_else(|| Error::new(Code::NotFound, "File not found"))?;
             Ok(json!({
                 "path": file.path,
+                "revision": bot.revision,
                 "bytes": file.content.len(),
                 "content": file.content,
             }))
@@ -385,6 +388,8 @@ struct WriteArgs {
     files: Vec<File>,
     #[serde(default)]
     delete_paths: Vec<String>,
+    #[serde(default)]
+    base_revision: Option<i64>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -468,6 +473,7 @@ async fn write(state: &State, hash: &[u8], name: &str, given: Value) -> Result<V
             let change = Change {
                 files: wanted.files,
                 delete: wanted.delete_paths,
+                base: wanted.base_revision,
                 ..Change::default()
             };
             let revision = source::save(&mut ctx, &actor, &bot.id, change).await?;

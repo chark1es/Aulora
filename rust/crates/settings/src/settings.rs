@@ -18,7 +18,7 @@ use crate::{
     Area, Field, Filter, May, Page, Paged, Rescued, Rights, Seen, Why,
     acts::{Act, Came, Proof, Sent},
     asks::{ABOUT, Need, Slot, Taken, WAYS, key, one},
-    form::Drafts,
+    form::{Draft, Drafts},
     making::{Enrolling, Reveal},
     page::{From, rights, source_of},
 };
@@ -110,6 +110,8 @@ pub struct Settings {
     /// What someone types into a search, until they stop.
     typed: Option<(Page, String, u64)>,
     pub(crate) drafts: Drafts,
+    /// The revision that saving files of a bot made last, by the page of that bot.
+    pub(crate) files_at: BTreeMap<Page, i64>,
     pub(crate) going: Vec<Act>,
     pub(crate) proof: Proof,
     pub(crate) problems: BTreeMap<Page, String>,
@@ -138,6 +140,7 @@ impl Settings {
             filters: BTreeMap::new(),
             typed: None,
             drafts: Drafts::default(),
+            files_at: BTreeMap::new(),
             going: vec![],
             proof: Proof::default(),
             problems: BTreeMap::new(),
@@ -339,7 +342,8 @@ impl Settings {
                 meanwhile: None,
             };
         };
-        let changed = !draft.saved && now.as_ref() != Some(&draft.text);
+        let ahead = draft.is_ahead(now.as_ref());
+        let changed = !draft.saved && (ahead || now.as_ref() != Some(&draft.text));
         // Rights are put together when they are saved, one by one, and nobody has to read both
         // sides of a choice again.
         let merges = !field.is_words();
@@ -347,7 +351,7 @@ impl Settings {
         Written {
             text: draft.text.clone(),
             changed,
-            meanwhile: theirs.filter(|_| changed && !merges),
+            meanwhile: theirs.filter(|_| changed && !merges && !ahead),
         }
     }
 
@@ -362,8 +366,9 @@ impl Settings {
     /// Someone typed or chose something. Nothing is sent before [`Settings::save`].
     pub fn write(&mut self, account: &Account, page: &Page, field: Field, text: String) {
         let now = self.current(account, page, &field);
+        let going = self.is_saving(page, &field);
         self.problems.remove(page);
-        self.drafts.write(page, field, now, text);
+        self.drafts.write(page, field, now, text, going);
     }
 
     /// Back to what the server has.
@@ -611,13 +616,22 @@ impl Settings {
     fn settle(&mut self, accounts: &Accounts, page: &Page, by_stream: bool) {
         self.drafts
             .renew(page, |field| page.is_named(field) == by_stream);
+        self.tidy(accounts, page);
+    }
+
+    /// What is as the server has it isn't unsaved, unless that is about to be something else.
+    pub(crate) fn tidy(&mut self, accounts: &Accounts, page: &Page) {
         let Some(account) = accounts.account(self.number) else {
             return;
         };
         for field in self.changed(page) {
+            if self.is_saving(page, &field) {
+                continue;
+            }
             let now = self.current(account, page, &field);
-            let draft = self.drafts.get(page, &field);
-            if draft.is_some_and(|draft| Some(&draft.text) == now.as_ref()) {
+            let is_there =
+                |draft: &Draft| Some(&draft.text) == now.as_ref() && !draft.is_ahead(now.as_ref());
+            if self.drafts.get(page, &field).is_some_and(is_there) {
                 self.drafts.forget(page, &field);
             }
         }
