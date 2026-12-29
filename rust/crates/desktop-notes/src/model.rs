@@ -35,7 +35,7 @@ pub(crate) struct Model {
     /// People whose names were asked for.
     met: BTreeSet<Id>,
     wake: Option<Task<()>>,
-    _follows: [Subscription; 3],
+    _follows: [Subscription; 4],
 }
 
 impl EventEmitter<Say> for Model {}
@@ -76,6 +76,9 @@ impl Model {
         });
         // Names come without a step of the notes.
         let watches = access.watch(cx, |_, cx| cx.notify());
+        // Typing waits for a pause before it is written down.
+        let rests = access.on_rest(cx, |this, cx| this.with(cx, Notebook::pause));
+        // The system can end the app without that.
         let quits = cx.on_app_quit(|this: &mut Self, cx| {
             this.with(cx, Notebook::pause);
             // After all that was asked of the store before.
@@ -97,7 +100,7 @@ impl Model {
             keeper: Arc::default(),
             met: BTreeSet::new(),
             wake: None,
-            _follows: [hears, watches, quits],
+            _follows: [hears, watches, rests, quits],
         };
         if let Some(step) = step {
             this.follow(step, cx);
