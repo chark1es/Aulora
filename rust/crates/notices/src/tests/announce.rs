@@ -64,6 +64,75 @@ fn ones_own_last_words_hide_nobody_elses() {
     assert_eq!(app.shown.len(), 1);
 }
 
+/// Mira wants to hear only of what names them.
+fn only_mentions() -> App {
+    let only = preferences(&json!({"level": "mentions"}), &json!([]));
+    App::world(|world| world.preferences = only)
+}
+
+fn asks(app: &App, query: &str) -> usize {
+    app.asked.iter().filter(|asked| *asked == query).count()
+}
+
+/// It names them, and so many others come after it before this device hears of any.
+fn burst(app: &mut App, others: usize, thread: Option<&str>, between: u64) {
+    app.cut();
+    app.write("general", "theo", "@Mira look", |message| {
+        message.mentions_me = true;
+        message.thread = thread.map(id);
+    });
+    app.pass(between);
+    for _ in 1..others {
+        app.add("general", "nina", "me too", |message| {
+            message.thread = thread.map(id);
+        });
+    }
+    app.write("general", "nina", "me too", |message| {
+        message.thread = thread.map(id);
+    });
+    app.reconnect();
+}
+
+#[test]
+fn a_mention_is_found_behind_many_other_messages() {
+    let mut app = only_mentions();
+    burst(&mut app, 130, None, 0);
+    assert_eq!(app.sees(), [("Theo Park in #general", "@Mira look")]);
+    // The newest twenty, and two pages of up to a hundred.
+    assert_eq!(asks(&app, "chat.history"), 3);
+    // It was looked at, and what comes next needs no way back.
+    app.say("general", "nina", "and me");
+    assert_eq!((app.shown.len(), asks(&app, "chat.history")), (1, 4));
+}
+
+#[test]
+fn a_mention_is_found_behind_many_replies_in_its_thread() {
+    let mut app = only_mentions();
+    let root = app.say("general", "mira", "who comes?");
+    app.world.threads.insert(root.clone(), 0);
+    burst(&mut app, 30, Some(root.as_str()), 0);
+    let title = "Theo Park in a thread in #general";
+    assert_eq!(app.sees(), [(title, "@Mira look")]);
+}
+
+/// Nobody looks through a whole channel for it.
+#[test]
+fn the_way_back_to_a_mention_ends() {
+    // It is too old to be announced, so nobody looks at what came before the page that it is on.
+    let mut app = only_mentions();
+    for _ in 0..150 {
+        app.add("general", "nina", "earlier", |_| {});
+    }
+    burst(&mut app, 130, None, 11 * MINUTE);
+    assert_eq!((app.shown.len(), asks(&app, "chat.history")), (0, 3));
+    // There are too many.
+    let mut app = only_mentions();
+    burst(&mut app, 600, None, 0);
+    assert_eq!((app.shown.len(), asks(&app, "chat.history")), (0, 5));
+    // It still waits in the list, and counts.
+    assert_eq!(app.badge().0, 1);
+}
+
 #[test]
 fn two_messages_of_one_moment_are_both_announced() {
     let mut app = App::start();
