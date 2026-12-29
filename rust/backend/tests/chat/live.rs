@@ -375,6 +375,7 @@ async fn a_list_of_channels_follows_counts_without_content() {
     let now = counted(data);
     assert_eq!((now.unread, now.mentions), (3, 1));
     assert_eq!(now.last_author, Some(id("mira")));
+    assert_eq!(now.last_seq, Some(sent.seq));
     run(&server, "mira", delete(&sent)).await.unwrap();
     let now = counted(event(&mut theo).await.1);
     assert_eq!((now.unread, now.mentions, now.cursor), (2, 0, 4));

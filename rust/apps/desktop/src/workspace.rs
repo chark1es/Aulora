@@ -863,6 +863,7 @@ mod rows {
             mass_mentions: 0,
             threads,
             last_at: None,
+            last_seq: None,
             last_author: None,
             cursor: 0,
         }

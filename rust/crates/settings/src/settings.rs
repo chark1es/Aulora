@@ -373,13 +373,20 @@ impl Settings {
 
     /// Back to what the server has.
     pub fn undo(&mut self, page: &Page, field: &Field) {
-        self.drafts.forget(page, field);
+        if self.is_saving(page, field) {
+            self.drafts.go_back(page, field);
+        } else {
+            self.drafts.forget(page, field);
+        }
         // It was about the text that is gone.
         self.problems.remove(page);
     }
 
     pub fn undo_all(&mut self, page: &Page) {
-        self.drafts.rescue(|other| other == page);
+        let fields = self.drafts.of(page).map(|(field, _)| field.clone());
+        for field in fields.collect::<Vec<_>>() {
+            self.undo(page, &field);
+        }
         self.problems.remove(page);
     }
 

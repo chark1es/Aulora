@@ -744,8 +744,26 @@ fn the_search_finds_what_nobody_has_opened() {
     // Someone may have changed it since, so only the server's word counts.
     app.answer("chat.messages", &json!([old]));
     let search = app.talks.search();
-    assert_eq!(search.messages, [old]);
+    assert_eq!(search.messages, [old.clone()]);
     assert!(search.is_done && !search.is_busy);
+
+    // It is deleted while the results are on screen, and somebody has the channel open.
+    app.open("c");
+    app.has("c", 100, window(50..=60, true, false));
+    app.says.clear();
+    let gone = chat::Message {
+        body: None,
+        deleted_at: Some(1),
+        ..old
+    };
+    app.hear(Server::Event {
+        stream: "chat:c".into(),
+        seq: 101,
+        kind: "message".into(),
+        data: Some(serde_json::to_value(gone).unwrap()),
+    });
+    assert!(app.talks.search().messages.is_empty());
+    assert!(app.says.iter().any(|say| matches!(say, Say::Found)));
 
     // Someone who isn't in the workspace any more keeps none of it.
     app.belongs(fixtures::workspace(&[], &[]));

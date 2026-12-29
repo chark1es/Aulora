@@ -13,7 +13,7 @@ use aulora_api::{
     },
 };
 use aulora_api_client::{Link, News};
-use aulora_client_chat::track::searchable;
+use aulora_client_chat::track::{is_newer, searchable};
 use aulora_storage::{ArchivePage as Page, BackfillTask, Hit, Store, UnicodeTables, matches};
 use serde::Deserialize;
 
@@ -41,8 +41,8 @@ const _: () = assert!(HITS <= MAX_MESSAGES);
 /// What an app has to do for [`Index`], in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fill {
-    /// Ask the server for [`Heads`], and give the answer to [`Index::headed`].
-    Heads,
+    /// Ask the server for [`Heads`], and give the answer to [`Index::headed`] with this number.
+    Heads(u64),
     /// Follow the stream of this channel from what [`Shelf::cursor`] says, and pass on what
     /// the connection says to [`Index::hear`].
     Follow(Id),
@@ -51,8 +51,8 @@ pub enum Fill {
     Keep(Id, Keep),
     /// Ask [`Archives::next`] with these channels, and tell [`Index::next`].
     Next(Vec<Id>),
-    /// Ask the server, and give the answer to [`Index::answered`].
-    Ask(Archive),
+    /// Ask the server, and give the answer to [`Index::answered`] with this number.
+    Ask(u64, Archive),
     /// Give this to [`Archives::save`]. Nothing if there was no answer. Never leave it out,
     /// or the store waits for that page for good.
     Save(Option<ArchivePage>),
@@ -79,8 +79,8 @@ enum State {
     Resting(u64),
     /// The store looks for the next page.
     Looking,
-    /// The server has been asked for it.
-    Asking,
+    /// The server has been asked for it, with this number.
+    Asking(u64),
 }
 
 /// Whether something is new in a channel: how far it is, and its last message. A reply and an
@@ -99,8 +99,10 @@ pub struct Index {
     /// How far each channel is, and when the server said so.
     heads: BTreeMap<Id, i64>,
     counted: Option<u64>,
-    /// It is being asked, since then.
-    counting: Option<u64>,
+    /// It is being asked with this number, since then.
+    counting: Option<(u64, u64)>,
+    /// The number of the last question. An answer to an older one is about something else.
+    last: u64,
     /// What each channel had when it was brought up to date.
     visited: BTreeMap<Id, Mark>,
     /// Those that have had their turn in this round.
@@ -170,20 +172,27 @@ impl Index {
 
     fn count(&mut self, out: &mut Vec<Fill>, now: Now) {
         if self.counting.is_none() {
-            self.counting = Some(now.ticks);
-            out.push(Fill::Heads);
+            let ask = self.number();
+            self.counting = Some((ask, now.ticks));
+            out.push(Fill::Heads(ask));
         }
+    }
+
+    fn number(&mut self) -> u64 {
+        self.last += 1;
+        self.last
     }
 
     /// The answer to [`Fill::Heads`].
     pub fn headed(
         &mut self,
+        ask: u64,
         answer: Result<String, Failure>,
         now: Now,
     ) -> (Vec<Fill>, Option<u64>) {
         let mut out = vec![];
         // After `stop`, it is asked again anyway, and nobody waits for a late one.
-        if self.counting.take().is_some() {
+        if self.counting.take_if(|(own, _)| *own == ask).is_some() {
             self.counted = Some(now.ticks);
             if let Some(heads) = answer.ok().and_then(|text| parse::<Heads>(&text)) {
                 let heads = heads.into_iter();
@@ -204,7 +213,7 @@ impl Index {
         self.counting = None;
         match std::mem::take(&mut self.state) {
             State::Visiting { channel, .. } => vec![Fill::Unfollow(channel)],
-            State::Asking => vec![Fill::Save(None)],
+            State::Asking(_) => vec![Fill::Save(None)],
             State::Looking => {
                 // Its page can't be asked for now, and has to be given back.
                 self.state = State::Looking;
@@ -300,8 +309,9 @@ impl Index {
                 State::Idle
             }
             Next::Page(archive) => {
-                out.push(Fill::Ask(archive));
-                State::Asking
+                let ask = self.number();
+                out.push(Fill::Ask(ask, archive));
+                State::Asking(ask)
             }
             Next::Wait if self.online => State::Resting(now.ticks + self.pause(PAUSE)),
             Next::Wait | Next::Done => State::Idle,
@@ -312,12 +322,14 @@ impl Index {
     /// The answer to [`Fill::Ask`].
     pub fn answered(
         &mut self,
+        ask: u64,
         answer: Result<String, Failure>,
         now: Now,
     ) -> (Vec<Fill>, Option<u64>) {
         let mut out = vec![];
-        // After `stop`, the page was given back already.
-        if self.state == State::Asking {
+        // After `stop`, the page was given back already. Another one can be on its way by now,
+        // perhaps of another channel.
+        if self.state == State::Asking(ask) {
             let page = answer.ok().and_then(|text| parse::<Archive>(&text));
             out.push(Fill::Save(page));
             self.state = State::Resting(now.ticks + self.pause(PAUSE));
@@ -327,7 +339,7 @@ impl Index {
 
     /// When to go on without an answer about what is new.
     fn gives_up(&self) -> Option<u64> {
-        self.counting.map(|since| since + PATIENCE)
+        self.counting.map(|(_, since)| since + PATIENCE)
     }
 
     /// When to look for something new once everything is here, for whoever goes on searching.
@@ -371,7 +383,7 @@ impl Index {
             State::Visiting { since, .. } => Some(since + PATIENCE),
             State::Resting(until) => Some(*until),
             State::Idle => self.gives_up().or_else(|| self.recount()),
-            State::Looking | State::Asking => None,
+            State::Looking | State::Asking(_) => None,
         };
         (out, until.map(|until| until.saturating_sub(now.ticks)))
     }
@@ -489,7 +501,8 @@ pub enum Find {
         channels: Vec<Id>,
         after: Option<Hit>,
     },
-    /// Ask the server, and tell [`Search::answered`].
+    /// Ask the server, and tell [`Search::answered`]. Without a question that can be asked, tell
+    /// it so, or it waits for good.
     Ask { ask: u64, question: Question },
 }
 
@@ -504,8 +517,12 @@ pub struct Search {
     anew: bool,
     /// The IDs that the server is asked about, in order.
     hits: Vec<Id>,
+    /// What came of them since it was asked. Its answer can be older.
+    meanwhile: Vec<Message>,
     /// Where the next page begins.
     end: Option<Hit>,
+    /// The same after the page that is on its way. It counts once that one is here.
+    then: Option<Hit>,
     /// Newest first, as the server has them now.
     pub messages: Vec<Message>,
     /// The words are too common to find everything. Suggest another one.
@@ -533,23 +550,29 @@ impl Search {
             return None;
         }
         self.end = None;
+        self.is_further = false;
         Some(self.look(true))
     }
 
-    /// Whether [`Self::more`] finds something.
+    /// Whether [`Self::more`] does something. If there is a problem, that is the same page again.
     pub fn has_more(&self) -> bool {
-        self.end.is_some()
+        self.end.is_some() || self.problem.is_some()
     }
 
-    /// The next page of the results, once someone is near their end.
+    /// The next page of the results, once someone is near their end. Or the one that couldn't be
+    /// shown, also if it was the first.
     pub fn more(&mut self) -> Option<Find> {
-        (self.end.is_some() && !self.is_busy).then(|| self.look(false))
+        if self.is_busy || !self.has_more() {
+            return None;
+        }
+        let anew = self.anew && self.problem.is_some();
+        self.is_further = !anew;
+        Some(self.look(anew))
     }
 
     fn look(&mut self, anew: bool) -> Find {
         self.last += 1;
         self.anew = anew;
-        self.is_further = !anew;
         self.is_busy = true;
         self.problem = None;
         Find::Look {
@@ -573,12 +596,12 @@ impl Search {
         };
         self.cut_short = found.cut_short;
         let full = found.hits.len() >= HITS;
-        self.end = found.hits.last().filter(|_| full).cloned();
+        self.then = found.hits.last().filter(|_| full).cloned();
         let ids = found.hits.into_iter().filter_map(|hit| Id::new(hit.id));
         self.hits = ids.collect();
+        self.meanwhile.clear();
         if self.hits.is_empty() {
-            self.take(vec![]);
-            return None;
+            return self.take(vec![]);
         }
         // The server leaves out what this account can't see any more.
         let messages = self.hits.clone();
@@ -586,12 +609,13 @@ impl Search {
         Some(Find::Ask { ask, question })
     }
 
-    pub fn answered(&mut self, ask: u64, answer: Result<String, Failure>) {
+    /// What the server said. If nothing is left of a page, it goes on with the next one.
+    pub fn answered(&mut self, ask: u64, answer: Result<String, Failure>) -> Option<Find> {
         if ask != self.last {
-            return;
+            return None;
         }
         match answer.map(|text| parse::<MessagesById>(&text)) {
-            Ok(Some(messages)) => self.take(messages),
+            Ok(Some(messages)) => return self.take(messages),
             Ok(None) => self.fail("This app is too old to read the server’s answer.".into()),
             Err(failure) => {
                 let why = match failure.code {
@@ -603,13 +627,25 @@ impl Search {
                 self.fail(why);
             }
         }
+        None
     }
 
-    fn take(&mut self, mut found: Vec<Message>) {
-        // Someone can have changed one since the index took it in.
-        found.retain(|message| {
-            searchable(message).is_some_and(|text| matches(&UnicodeTables, text, &self.words))
-        });
+    /// Whether it is a result now. Someone can have changed it since the index took it in, or
+    /// this account can have lost its channel.
+    fn shows(&self, message: &Message) -> bool {
+        self.channels.contains(&message.channel)
+            && searchable(message).is_some_and(|text| matches(&UnicodeTables, text, &self.words))
+    }
+
+    fn take(&mut self, mut found: Vec<Message>) -> Option<Find> {
+        for heard in std::mem::take(&mut self.meanwhile) {
+            let known = found.iter_mut().find(|known| known.id == heard.id);
+            if let Some(known) = known.filter(|known| is_newer(&heard, known)) {
+                *known = heard;
+            }
+        }
+        found.retain(|message| self.shows(message));
+        let nothing = found.is_empty();
         // In the order of the index, whatever the server's is.
         found.sort_by_key(|message| self.hits.iter().position(|id| *id == message.id));
         if self.anew {
@@ -617,8 +653,11 @@ impl Search {
         } else {
             self.messages.extend(found);
         }
+        self.end = self.then.take();
         self.is_busy = false;
         self.is_done = true;
+        // Older ones can be left where all of these have changed.
+        (nothing && self.end.is_some()).then(|| self.look(false))
     }
 
     fn fail(&mut self, why: String) {
@@ -626,19 +665,39 @@ impl Search {
         self.problem = Some(why);
     }
 
-    /// Access to a channel has ended, so nothing of it may stay on screen.
+    /// Access to a channel has ended, so nothing of it may stay on screen. What is on its way
+    /// doesn't bring it back.
     pub fn forget(&mut self, channel: &Id) {
-        self.channels.retain(|id| id != channel);
-        self.messages.retain(|one| one.channel != *channel);
+        self.keep(|id| id != channel);
     }
 
-    /// A message has changed while the results are on screen.
-    pub fn receive(&mut self, message: &Message) {
-        let at = self.messages.iter().position(|one| one.id == message.id);
-        match at {
-            Some(at) if message.deleted_at.is_some() => drop(self.messages.remove(at)),
-            Some(at) => self.messages[at].clone_from(message),
-            None => {}
+    /// Only these channels can be read now.
+    pub(crate) fn keep(&mut self, readable: impl Fn(&Id) -> bool) {
+        self.channels.retain(|id| readable(id));
+        self.messages.retain(|one| readable(&one.channel));
+    }
+
+    /// Whether [`Self::receive`] can change something.
+    pub fn is_shown(&self) -> bool {
+        self.is_busy || !self.messages.is_empty()
+    }
+
+    /// A message has changed while the results are on screen or on their way. True if they are
+    /// others now.
+    pub fn receive(&mut self, message: &Message) -> bool {
+        if self.is_busy && self.hits.contains(&message.id) {
+            self.meanwhile.push(message.clone());
         }
+        let mut known = self.messages.iter();
+        let at = known.position(|known| known.id == message.id && is_newer(message, known));
+        let Some(at) = at.filter(|at| self.messages[*at] != *message) else {
+            return false;
+        };
+        if self.shows(message) {
+            self.messages[at].clone_from(message);
+        } else {
+            self.messages.remove(at);
+        }
+        true
     }
 }

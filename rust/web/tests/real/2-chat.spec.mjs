@@ -1297,6 +1297,9 @@ test("search finds words here, and forgets what was deleted", async ({ owner, ne
     await dialog.getByRole("button", { name: "Search" }).click();
     await expect(dialog.getByText("1 message")).toBeVisible({ timeout: 1_000 });
   }).toPass({ timeout: 30_000 });
+  // What becomes of a message on screen is there at once.
+  await owner.run("chat.edit", { message: old.id, body: "The heliotrope compass points south" });
+  await expect(dialog.getByText("points south")).toBeVisible();
   await dialog.getByRole("button", { name: "Show" }).click();
   await expect(row(page, "heliotrope")).toBeFocused();
   await owner.run("chat.delete", { message: old.id });
@@ -1305,6 +1308,22 @@ test("search finds words here, and forgets what was deleted", async ({ owner, ne
   await dialog.getByRole("textbox", { name: "Words" }).fill("heliotrope");
   await dialog.getByRole("button", { name: "Search" }).click();
   await expect(dialog.getByText("Nothing found.")).toBeVisible();
+
+  const last = await owner.say(id, "Another heliotrope");
+  await expect(async () => {
+    await dialog.getByRole("button", { name: "Search" }).click();
+    await expect(dialog.getByText("1 message")).toBeVisible({ timeout: 1_000 });
+  }).toPass();
+  await owner.run("chat.delete", { message: last.id });
+  await expect(dialog.getByText("Nothing found.")).toBeVisible();
+
+  // Nothing is left of the first page, and there are more.
+  const empty = (route) => route.fulfill({ json: [] });
+  await page.route("**/v2/query/chat.messages", empty, { times: 1 });
+  await dialog.getByRole("textbox", { name: "Words" }).fill("filler");
+  await dialog.getByRole("button", { name: "Search" }).click();
+  await expect(dialog.getByText(/^The newest 50 messages/)).toBeVisible();
+  await expect(dialog.getByRole("article")).toHaveCount(50);
 });
 
 test("search finds what was changed and answered in a channel that isn't open", async ({

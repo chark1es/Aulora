@@ -147,6 +147,17 @@ impl Drafts {
         }
     }
 
+    /// Back to what is there, and that is about to change.
+    pub fn go_back(&mut self, page: &Page, field: &Field) {
+        if let Some(draft) = self.0.get_mut(&(page.clone(), field.clone()))
+            && let Some(base) = &draft.base
+        {
+            draft.text.clone_from(base);
+            return;
+        }
+        self.forget(page, field);
+    }
+
     pub fn forget(&mut self, page: &Page, field: &Field) {
         self.0.remove(&(page.clone(), field.clone()));
     }

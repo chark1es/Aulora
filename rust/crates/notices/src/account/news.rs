@@ -84,9 +84,9 @@ impl One {
         let Some(watched) = self.watched.get_mut(channel) else {
             return;
         };
-        let from = watched.looked;
+        let (since, from) = (watched.since, watched.looked);
         let asked = watched.asking.take().unwrap_or(from);
-        let newest = window.messages.iter().map(|message| message.at).max();
+        let newest = window.messages.iter().map(|message| message.seq).max();
         watched.looked = from.max(asked).max(newest.unwrap_or(from));
         // Access can have ended while this was on its way.
         let account = cx.accounts.account(self.number);
@@ -96,10 +96,10 @@ impl One {
             return;
         };
         let joined = place.joined || place.kind.is_direct();
-        let read = counts.read;
+        let known = from.max(counts.read);
         let mut fresh = vec![];
         for message in window.messages {
-            if message.seq <= read || message.at <= from || !is_news(&message, &self.me) {
+            if message.seq <= known || message.at <= since || !is_news(&message, &self.me) {
                 continue;
             }
             let reason = if message.mentions_me {

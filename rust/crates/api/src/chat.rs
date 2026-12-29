@@ -176,6 +176,8 @@ pub struct Unread {
     /// Threads here with a mention that the reader hasn't seen.
     pub threads: u32,
     pub last_at: Option<i64>,
+    /// The place of that message. Two can have the same time.
+    pub last_seq: Option<i64>,
     pub last_author: Option<Id>,
     /// Subscribe to `activity:<channel>` with this cursor to miss nothing.
     pub cursor: i64,

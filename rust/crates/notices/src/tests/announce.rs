@@ -48,6 +48,35 @@ fn a_conversation_needs_no_place_and_ones_own_words_no_notice() {
     assert_eq!(app.shown.len(), 1);
 }
 
+/// They wrote on another device while this one was away.
+#[test]
+fn ones_own_last_words_hide_nobody_elses() {
+    let mut app = App::start();
+    app.cut();
+    app.write("general", "theo", "@Mira look", |message| {
+        message.mentions_me = true;
+    });
+    app.say("general", "mira", "On my way");
+    app.reconnect();
+    assert_eq!(app.sees(), [("Theo Park in #general", "@Mira look")]);
+    // Once is enough, however much they write.
+    app.say("general", "mira", "Nearly there");
+    assert_eq!(app.shown.len(), 1);
+}
+
+#[test]
+fn two_messages_of_one_moment_are_both_announced() {
+    let mut app = App::start();
+    app.say("general", "mira", "Who has the key?");
+    app.at_once("general", "theo", "I do");
+    app.at_once("general", "nina", "Me too");
+    let seen = [
+        ("Theo Park in #general", "I do"),
+        ("Nina Finch in #general", "Me too"),
+    ];
+    assert_eq!(app.sees(), seen);
+}
+
 #[test]
 fn what_was_there_before_the_first_sign_in_is_only_unread() {
     let mut app = App::start();

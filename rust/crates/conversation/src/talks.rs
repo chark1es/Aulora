@@ -11,7 +11,7 @@ use aulora_api::{
     Code, Command, Failure, Id, Query,
     access::Permission,
     attachments::Variant,
-    chat::{Heads, Message, SendMessage},
+    chat::{ChannelSnapshot, Heads, Message, SendMessage},
 };
 use aulora_api_client::{Link, News, Reader};
 use aulora_client_chat::{
@@ -19,6 +19,7 @@ use aulora_client_chat::{
     outbox::{Next as Leaving, Posted, Posting},
 };
 use aulora_client_emoji::{Recent, Tone};
+use serde::Deserialize;
 
 use crate::{
     About, Added, Asker, Change, Changer, Conversation, Fill, Find, Index, Keep, Now, Out, Part,
@@ -142,8 +143,8 @@ struct Talk {
 /// Whose answer it is.
 enum Asked {
     Talk(Id, u64),
-    Heads,
-    Index,
+    Heads(u64),
+    Index(u64),
     Search(u64),
 }
 
@@ -439,6 +440,9 @@ impl Talks {
             News::Absent { op } => self.settled(accounts, op, Said::Absent, now, step),
             _ => {}
         }
+        if self.refresh_results(news) {
+            step.says.push(Say::Found);
+        }
         if let News::Closed { stream, .. } = news {
             let channel = stream.strip_prefix("chat:").and_then(Id::new);
             // Only whoever can read a channel hears what is unread in it, and most channels
@@ -540,6 +544,11 @@ impl Talks {
         if self.readable.as_ref() == Some(&readable) {
             return;
         }
+        // It can have results from any of them.
+        if self.search.is_shown() {
+            step.says.push(Say::Found);
+        }
+        self.search.keep(|channel| readable.contains(channel));
         let gone = self.closed_channels().into_iter();
         let gone: Vec<Id> = gone.filter(|id| !readable.contains(id)).collect();
         if !gone.is_empty() {
@@ -697,16 +706,17 @@ impl Talks {
                     self.apply(accounts, &channel, out, now, step);
                 }
             }
-            Some(Asked::Heads) => {
-                let (fills, wake) = self.index.headed(answer, clock);
+            Some(Asked::Heads(ask)) => {
+                let (fills, wake) = self.index.headed(ask, answer, clock);
                 self.fill(accounts, fills, wake, now, step);
             }
-            Some(Asked::Index) => {
-                let (fills, wake) = self.index.answered(answer, clock);
+            Some(Asked::Index(ask)) => {
+                let (fills, wake) = self.index.answered(ask, answer, clock);
                 self.fill(accounts, fills, wake, now, step);
             }
             Some(Asked::Search(ask)) => {
-                self.search.answered(ask, answer);
+                let find = self.search.answered(ask, answer);
+                self.find(accounts, find, step);
                 step.says.push(Say::Found);
             }
             None => {}
@@ -1654,9 +1664,9 @@ impl Talks {
         for fill in fills {
             match fill {
                 // Without an account nothing goes on here anyway.
-                Fill::Heads => {
+                Fill::Heads(ask) => {
                     if let Some((ticket, dos)) = accounts.ask(self.number, &Heads {}) {
-                        self.asks.insert(ticket, Asked::Heads);
+                        self.asks.insert(ticket, Asked::Heads(ask));
                         step.dos.extend(dos);
                     }
                 }
@@ -1669,9 +1679,9 @@ impl Talks {
                 }
                 Fill::Keep(channel, keep) => step.jobs.push(Job(Work::Keep(channel, keep))),
                 Fill::Next(channels) => step.jobs.push(Job(Work::Next(channels))),
-                Fill::Ask(archive) => match accounts.ask(self.number, &archive) {
+                Fill::Ask(ask, archive) => match accounts.ask(self.number, &archive) {
                     Some((ticket, dos)) => {
-                        self.asks.insert(ticket, Asked::Index);
+                        self.asks.insert(ticket, Asked::Index(ask));
                         step.dos.extend(dos);
                     }
                     None => step.jobs.push(Job(Work::Fill(None))),
@@ -1692,6 +1702,11 @@ impl Talks {
     ) {
         // It can have gone on to another one meanwhile.
         if !self.index.visits(&channel) {
+            return;
+        }
+        // Or have come back to this one, and then the store was asked twice.
+        let reads = |(of, _): &(Id, Reader)| *of == channel;
+        if self.index_reader.as_ref().is_some_and(reads) {
             return;
         }
         let stream = format!("chat:{channel}");
@@ -1736,11 +1751,46 @@ impl Talks {
     }
 
     fn find(&mut self, accounts: &mut Accounts, find: Option<Find>, step: &mut Step) {
-        if let Some(Find::Ask { ask, question }) = find
-            && let Some((ticket, dos)) = question.give(Asking(accounts, self.number))
-        {
+        let (ask, question) = match find {
+            Some(Find::Ask { ask, question }) => (ask, question),
+            look => return self.look(look, step),
+        };
+        if let Some((ticket, dos)) = question.give(Asking(accounts, self.number)) {
             self.asks.insert(ticket, Asked::Search(ask));
             step.dos.extend(dos);
+        } else {
+            let nobody = Failure {
+                code: Code::Unavailable,
+                message: String::new(),
+                retry_after_ms: None,
+            };
+            self.search.answered(ask, Err(nobody));
+        }
+    }
+
+    /// Whatever is followed for a conversation or for the index can also be among the results.
+    fn refresh_results(&mut self, news: &News) -> bool {
+        if !self.search.is_shown() {
+            return false;
+        }
+        match news {
+            News::Event {
+                stream, kind, data, ..
+            } if kind == "message" && stream.starts_with("chat:") => {
+                let message = data.as_ref().map(Message::deserialize);
+                let message = message.and_then(Result::ok);
+                message.is_some_and(|message| self.search.receive(&message))
+            }
+            News::Snapshot { stream, data, .. } if stream.starts_with("chat:") => {
+                let found = ChannelSnapshot::deserialize(data);
+                let messages = found.map(|found| found.window.messages);
+                let mut changed = false;
+                for message in messages.unwrap_or_default() {
+                    changed |= self.search.receive(&message);
+                }
+                changed
+            }
+            _ => false,
         }
     }
 

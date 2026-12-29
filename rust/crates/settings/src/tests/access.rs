@@ -202,6 +202,51 @@ fn two_windows_share_what_is_typed_until_it_is_saved() {
     assert_eq!((name.text.as_str(), name.changed), ("Ridge Ltd", false));
 }
 
+/// What they save is about to be what the server has, so the text from before it is a change.
+#[test]
+fn going_back_to_the_old_text_while_it_is_saved_is_a_change_too() {
+    let page = Page::Workspace;
+    let backs: [fn(&mut App, &str); 3] = [
+        |app, old| app.write(&Page::Workspace, Field::Name, old),
+        |app, _| app.settings.undo(&Page::Workspace, &Field::Name),
+        |app, _| app.settings.undo_all(&Page::Workspace),
+    ];
+    for back in backs {
+        let mut app = App::member(false, &[Permission::ManageWorkspace]);
+        app.server.insert("access.settings", settings(&[]));
+        app.open(&page);
+        let old = app.field(&page, &Field::Name).text;
+        app.write(&page, Field::Name, "Ridge");
+        app.save(&page);
+        back(&mut app, &old);
+        // Something else about the workspace comes first.
+        app.event("workspace", "workspace", app.workspace["workspace"].clone());
+        app.workspace["workspace"]["name"] = "Ridge".into();
+        app.event("workspace", "workspace", app.workspace["workspace"].clone());
+        app.done("access.update_workspace", Value::Null);
+        let name = app.field(&page, &Field::Name);
+        assert_eq!((name.text.as_str(), name.changed), (old.as_str(), true));
+        assert_eq!(name.meanwhile, None);
+        app.save(&page);
+        assert_eq!(app.last("access.update_workspace").1["name"], old.as_str());
+    }
+}
+
+/// The server took nothing, so the old text is no change.
+#[test]
+fn going_back_from_a_text_that_is_refused_leaves_nothing_to_save() {
+    let mut app = App::member(false, &[Permission::ManageWorkspace]);
+    app.server.insert("access.settings", settings(&[]));
+    let page = Page::Workspace;
+    app.open(&page);
+    let old = app.field(&page, &Field::Name).text;
+    app.write(&page, Field::Name, "Ridge");
+    app.save(&page);
+    app.write(&page, Field::Name, &old);
+    app.fail("access.update_workspace", Code::Invalid);
+    assert!(!app.settings.is_changed(&page));
+}
+
 #[test]
 fn somebody_elses_words_are_never_overwritten_unseen() {
     let mut app = App::member(false, &[Permission::ManageWorkspace]);
