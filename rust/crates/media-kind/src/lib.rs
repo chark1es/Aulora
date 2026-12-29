@@ -7,7 +7,10 @@ mod kind;
 mod shelf;
 
 #[cfg(any(test, feature = "fixtures"))]
-pub use self::{coming::fixtures::while_it_comes, kind::samples};
+pub use self::{
+    coming::fixtures::{while_it_comes, while_it_slowly_comes},
+    kind::samples,
+};
 pub use self::{
     coming::{Coming, Leash, Reader},
     feed::{Feed, Question},
