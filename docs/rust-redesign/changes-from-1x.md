@@ -330,8 +330,8 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
   everybody. Both are on purpose: with one way for workbooks too, a cell would show a number that means
   another one when somebody types it.
 - Each file is read by a process of its own. Together these use at most half of the server's memory, and
-  never more than 2 GiB. On a small server large files wait for each other. `DOCUMENT_MEMORY_MB` sets
-  another limit.
+  never more than 2 GiB, with the pages of PDFs that the server draws. On a small server large files wait
+  for each other. `DOCUMENT_MEMORY_MB` sets another limit.
 - If a restored backup is damaged, the versions it lost stay in the history and say so. The rest works.
 
 ## People and notifications
