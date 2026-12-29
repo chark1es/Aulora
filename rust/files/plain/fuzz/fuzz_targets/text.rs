@@ -35,7 +35,7 @@ fuzz_target!(|data: &[u8]| {
             value: "x,\"y\"".into(),
         };
         file.apply_csv(2, &grid, &set).unwrap();
-        let again = Grid::read(file.text(), Some(grid.delimiter), CsvLimits::default()).unwrap();
+        let again = Grid::read(file.text(), None, CsvLimits::default()).unwrap();
         assert_eq!(again.value(row, column), "x,\"y\"");
         assert_eq!(again.row_count(), grid.row_count());
     }

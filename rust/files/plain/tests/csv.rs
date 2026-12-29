@@ -54,6 +54,9 @@ fn the_delimiter_is_worked_out_or_given() {
         ("a\tb\n1\t2,2\n", '\t'),
         ("a|b\n", '|'),
         ("alone\n", ','),
+        // In quotes it parts nothing.
+        ("a,\"b;c;d\"\n", ','),
+        ("5\" pipe;3\" pipe\n", ';'),
     ] {
         assert_eq!(grid(text).delimiter, delimiter, "{text}");
     }
@@ -123,6 +126,51 @@ fn rows_and_columns_come_and_go() {
 }
 
 #[test]
+fn an_edit_leaves_it_clear_which_character_parts_the_columns() {
+    // Quoted for a comma alone, these would be three columns.
+    assert_eq!(set("A,B", 0, 0, "x;y;z"), "\"x;y;z\",B");
+    assert_eq!(set("A,B", 0, 1, "x;y;z"), "A,\"x;y;z\"");
+    assert_eq!(set("a;b\n", 0, 0, "x,y,z"), "\"x,y,z\";b\n");
+    // It is clear without quotes too, so there are none.
+    assert_eq!(set("a,b\n1,2\n", 1, 0, "x;y"), "a,b\nx;y,2\n");
+    assert_eq!(set("a;b\n1;2\n", 0, 0, "x,y"), "x,y;b\n1;2\n");
+    // What parts them now was in a field that nobody touched.
+    let gone = apply("x;y,1\nz;w,2\n", &CsvEdit::RemoveColumn { column: 1 });
+    assert_eq!(gone.unwrap(), "\"x;y\"\n\"z;w\"\n");
+    let row = CsvEdit::InsertRow {
+        row: 0,
+        values: vec!["p;q".into(), "r|s|t".into()],
+    };
+    let made = apply("a\r\nb,c\r\n", &row).unwrap();
+    assert_eq!(made, "\"p;q\",\"r|s|t\"\r\na\r\nb,c\r\n");
+    // A line that would name a delimiter is still a row.
+    assert_eq!(set("a\nb\n", 0, 0, "sep=;"), "\"sep=;\"\nb\n");
+    assert_eq!(set("a;\nb;c\n", 0, 0, "sep="), "\"sep=\";\nb;c\n");
+    // The first row would have one column, and then a comma is as good.
+    let first = CsvEdit::RemoveRow { row: 0 };
+    let why = "after that the file would be read as a table with other columns";
+    assert_eq!(apply("a;b\nc\nd;e\n", &first), Err(why));
+}
+
+#[test]
+fn a_last_row_that_becomes_empty_stays() {
+    let remove = |text: &str, column| apply(text, &CsvEdit::RemoveColumn { column }).unwrap();
+    for (text, column, made) in [
+        ("a,b\nx,", 0, "b\n\"\""),
+        ("a,b\n,x", 1, "a\n\"\""),
+        ("a,b\nx,\n", 0, "b\n\n"),
+        ("a,b\nx", 0, "b\n\"\""),
+        ("a,b,c\nx,", 0, "b,c\n\"\""),
+    ] {
+        assert_eq!(remove(text, column), made, "{text:?}");
+        assert_eq!(values(made).len(), 2, "{text:?}");
+    }
+    // An empty line in front of the last row.
+    let made = apply("a\n\nb", &CsvEdit::RemoveRow { row: 2 }).unwrap();
+    assert_eq!((made.as_str(), values(&made).len()), ("a\n\n", 2));
+}
+
+#[test]
 fn what_does_not_fit_is_refused() {
     let limits = CsvLimits {
         rows: 2,
@@ -162,9 +210,20 @@ fn what_does_not_fit_is_refused() {
 #[test]
 fn random_edits_make_the_table_they_should() {
     let mut random = StdRng::seed_from_u64(11);
-    let words = ["", "a", "b c", "1,5", "say \"hi\"", "two\nlines", "é"];
+    let words = [
+        "",
+        "a",
+        "b c",
+        "1,5",
+        "say \"hi\"",
+        "two\nlines",
+        "é",
+        "x;y;z",
+        "p|q",
+        "\t",
+    ];
     for _ in 0..500 {
-        let width = random.random_range(2..5);
+        let (width, ended) = (random.random_range(2..5), random.random_bool(0.5));
         let word = |random: &mut StdRng| words[random.random_range(0..words.len())].to_owned();
         let mut table: Vec<Vec<String>> = (0..random.random_range(1..5))
             .map(|_| (0..width).map(|_| word(&mut random)).collect())
@@ -174,6 +233,9 @@ fn random_edits_make_the_table_they_should() {
             .iter()
             .map(|row| row.iter().map(quote).collect::<Vec<_>>().join(",") + "\n")
             .collect();
+        if !ended {
+            text.pop();
+        }
         for _ in 0..4 {
             let row = random.random_range(0..table.len());
             let width = table[0].len();
@@ -198,7 +260,7 @@ fn random_edits_make_the_table_they_should() {
                     table.remove(row);
                     CsvEdit::RemoveRow { row }
                 }
-                3 if width > 2 => {
+                3 if width > 1 => {
                     table.iter_mut().for_each(|r| drop(r.remove(column)));
                     CsvEdit::RemoveColumn { column }
                 }
@@ -215,7 +277,7 @@ fn random_edits_make_the_table_they_should() {
                 file.apply_csv(1, &read, &edit).unwrap();
                 file.text().to_owned()
             };
-            let read = Grid::read(&text, Some(','), CsvLimits::default()).unwrap();
+            let read = grid(&text);
             let rows = (0..read.row_count()).map(|r| read.row(r).unwrap());
             let found: Vec<Vec<String>> = rows
                 .map(|row| row.iter().map(|f| f.value.clone()).collect())
