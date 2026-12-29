@@ -130,6 +130,13 @@ impl Draft {
         true
     }
 
+    /// Stores the text as it is now, for words that somebody else gives up right after this. Says
+    /// whether they may: not if the store can't be read yet. Without a store nobody keeps more.
+    pub fn keep(&self) -> bool {
+        self.save(&self.text.get_untracked());
+        self.shell.local().is_none() || !self.unread.get_value()
+    }
+
     /// Stores the text as it is now, and waits a moment until this browser has it. Call it before
     /// something leaves that must not be sent twice after the page was closed.
     pub async fn stored(self) {

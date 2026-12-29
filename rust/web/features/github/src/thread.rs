@@ -412,7 +412,10 @@ fn composer(thread: Thread) -> AnyView {
         let is_same = text.with_untracked(|text| text.is_empty() || text.trim() == one.body);
         if is_same {
             text.set(one.body);
-            hub.forget(&one.id);
+            // They are a draft before they go from there, or a page that closes now loses them.
+            if draft.keep() {
+                hub.forget(&one.id);
+            }
         } else {
             // Something newer is in the field.
             why.push_str(" Your words are on the first page of GitHub.");

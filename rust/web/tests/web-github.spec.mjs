@@ -285,7 +285,8 @@ withHall("refused words are still there after their page was closed", async ({ p
   await hall.answer("github.sent", { state: "sending" });
   await button(page, "Comment").click();
   await expect(own()).toHaveValue("");
-  // The page is loaded again before GitHub says no.
+  // The page is closed before GitHub says no. Otherwise the words are back in their field.
+  await page.goto("about:blank");
   await hall.answer("github.sent", { state: "failed", message: "This conversation is locked." });
   await start(page, "/github");
   const refused = view(page).getByRole("list", { name: "Comments that didn’t arrive" });
@@ -300,6 +301,24 @@ withHall("refused words are still there after their page was closed", async ({ p
   await start(page, "/github");
   await expect(heading(page)).toHaveText("GitHub");
   await expect(refused).toHaveCount(0);
+});
+
+withHall("words that came back are a draft, also if the page closes at once", async ({ page, hall }) => {
+  await hall.opens();
+  const field = view(page).getByRole("textbox", { name: "Write a comment" });
+  await start(page, "/github/ridgeline/maps/pull/7");
+  await field.fill("Ship it");
+  await hall.answer("github.comment", "m1");
+  await hall.answer("github.sent", { state: "failed", message: "This conversation is locked." });
+  await button(page, "Comment").click();
+  await expect(view(page).getByText("This conversation is locked.")).toBeVisible();
+  await page.goto("about:blank");
+  await start(page, "/github/ridgeline/maps/pull/7");
+  await expect(field).toHaveValue("Ship it");
+  // They are there once, and not in the list as well.
+  await start(page, "/github");
+  await expect(heading(page)).toHaveText("GitHub");
+  await expect(view(page).getByRole("list", { name: "Comments that didn’t arrive" })).toHaveCount(0);
 });
 
 withHall("a page that closes before the answer sends no second comment", async ({ page, hall }) => {
