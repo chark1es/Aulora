@@ -98,6 +98,11 @@ jobs:
       - name: Look for what GPUI has only for tests
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: cargo xtask test-only
+      - name: Look for what can be pressed without a role, a name or the keyboard
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: |
+          python3 -B -m unittest discover -s apps/desktop -p test_clickable.py
+          apps/desktop/clickable.py
       - name: Check license policy
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: cargo deny check licenses

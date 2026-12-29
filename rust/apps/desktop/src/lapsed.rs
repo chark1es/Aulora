@@ -70,8 +70,9 @@ impl Render for Lapsed {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.shell.read_with(cx, |shell, _| shell.cover_colors());
         let colors = colors.unwrap_or(aulora_tokens::Scheme::Dark.palette());
-        let account = self.people.read(cx).account(&self.server);
-        let known = account.and_then(|own| Some((own.name().to_owned(), own.lapse()?)));
+        let people = self.people.read(cx);
+        let account = people.account(&self.server);
+        let known = account.and_then(|own| Some((people.name_of(own), own.lapse()?)));
         // The next frame has something else here if it isn't so any more.
         let column = kit::column().children(known.map(|(name, why)| {
             let again = kit::button(colors, "lapsed.again", "Sign in again", Kind::Main, true)

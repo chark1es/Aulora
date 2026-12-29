@@ -523,7 +523,7 @@ impl People {
             let waiting = self.waiting(account);
             Some(Server {
                 id: id_of(account)?,
-                name: account.name().to_owned().into(),
+                name: self.name_of(account).into(),
                 monogram: monogram(account.name()),
                 for_you: waiting.for_you,
                 unread: waiting.activity,
@@ -541,6 +541,34 @@ impl People {
         let mut profile = Profile::nobody();
         profile.servers = self.accounts().all().iter().filter_map(server).collect();
         profile
+    }
+
+    /// What to call the workspace of this account. Two people can be signed in to one server, and two
+    /// servers can have the same name. Then this says which one it is.
+    pub fn name_of(&self, account: &Account) -> String {
+        let name = account.name();
+        let others = self.accounts().all().iter();
+        let others = others.filter(|it| it.number != account.number && it.name() == name);
+        let (here, elsewhere): (Vec<_>, Vec<_>) =
+            others.partition(|it| it.kept.origin == account.kept.origin);
+        let mut more = vec![];
+        if !here.is_empty() {
+            // Until the server has said it, there is only the ID.
+            let called = |it: &Account| self.names.get(&it.number).map(|me| me.name.clone());
+            let own = called(account);
+            let is_clear = own.is_some() && here.iter().all(|it| called(it) != own);
+            more.extend(own);
+            if !is_clear {
+                more.push(account.kept.user.to_string());
+            }
+        }
+        if !elsewhere.is_empty() {
+            more.push(account.host().to_owned());
+        }
+        if more.is_empty() {
+            return name.to_owned();
+        }
+        format!("{name} ({})", more.join(", "))
     }
 
     /// What waits for the person in this account. The same numbers wherever they are shown.

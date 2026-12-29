@@ -34,6 +34,26 @@ pub enum Span {
     },
 }
 
+/// The addresses in these blocks, each once and in their order.
+pub fn links(blocks: &[Block]) -> Vec<String> {
+    fn add(spans: &[Span], found: &mut Vec<String>) {
+        for span in spans {
+            match span {
+                Span::Link(address) if !found.contains(address) => found.push(address.clone()),
+                Span::Bold(inner) | Span::Italic(inner) => add(inner, found),
+                Span::Link(_) | Span::Text(_) | Span::Code(_) | Span::Name { .. } => {}
+            }
+        }
+    }
+    let mut found = vec![];
+    for block in blocks {
+        if let Block::Paragraph(spans) = block {
+            add(spans, &mut found);
+        }
+    }
+    found
+}
+
 const FENCE: &str = "```";
 
 pub fn parse(text: &str, names: &Names) -> Vec<Block> {
@@ -261,6 +281,14 @@ mod tests {
         ] {
             assert_eq!(line(body), spans, "{body:?}");
         }
+    }
+
+    #[test]
+    fn every_link_is_found_once_also_between_marks() {
+        let text = "https://a.test **and *https://b.test/x*** `https://code.test`\n\n\
+            ```\nhttps://block.test\n```\nhttps://a.test";
+        let found = links(&parse(text, &Names::default()));
+        assert_eq!(found, ["https://a.test", "https://b.test/x"]);
     }
 
     #[test]

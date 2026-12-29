@@ -1,12 +1,12 @@
 //! The settings as whole screens, with real accounts. The test plays the server, and nothing
 //! here ever reaches a network.
 use crate::{
-    chat::tests::{ELSEWHERE, Stage, kept},
+    chat::tests::{ELSEWHERE, HOME, Stage, kept},
     desktop::tests::type_in,
     people::id_of,
     people_tests::answer_later,
 };
-use aulora_account::{Event, fixtures};
+use aulora_account::{Event, Kept, Lapse, Lapsed, fixtures};
 use aulora_api::{
     Code, Config, Failure, Server, SessionOver,
     access::{Permission, Permissions},
@@ -512,9 +512,9 @@ fn whoever_has_to_sign_in_again_keeps_what_they_wrote(cx: &mut TestAppContext) {
     assert!(enters(&stage, cx) && !stage.page(cx).contains("Remove from this computer"));
 }
 
-/// Goes from the page in the place of Mira's account through the whole sign-in, as this person.
-/// Nothing of what she has there can be read on the way.
-fn signs_in_as(user: &str, stage: &mut Stage, cx: &mut TestAppContext) {
+/// Goes from the page in the place of Mira's account to the server's ways to sign in. Nothing of
+/// what she has there can be read on the way.
+fn comes_to_the_ways(stage: &mut Stage, methods: &Value, cx: &mut TestAppContext) {
     // What was asked before is about something else.
     stage.wait("nothing", cx, |_, _| true);
     stage.checks.clear();
@@ -540,10 +540,15 @@ fn signs_in_as(user: &str, stage: &mut Stage, cx: &mut TestAppContext) {
     stage.happens(open, cx);
     let setup = json!({"claimed": true, "complete": true});
     stage.answer("setup", &setup, cx);
+    stage.answer("auth/methods", methods, cx);
+    shows_nothing(stage, cx);
+}
+
+/// The same through the whole sign-in, as this person.
+fn signs_in_as(user: &str, stage: &mut Stage, cx: &mut TestAppContext) {
     let methods = json!({"local": true, "register": false, "minPasswordLength": 12,
         "providers": []});
-    stage.answer("auth/methods", &methods, cx);
-    shows_nothing(stage, cx);
+    comes_to_the_ways(stage, &methods, cx);
     stage.tab_to("Email", cx);
     type_in(stage.window, "someone@example.org", cx);
     stage.tab_to("Password", cx);
@@ -586,6 +591,54 @@ fn writes_and_is_signed_out(stage: &mut Stage, cx: &mut TestAppContext) -> Value
 fn layout(stage: &Stage, cx: &mut TestAppContext) -> String {
     let layout = stage.window.update(cx, |shell, _, cx| shell.snapshot(cx));
     layout.unwrap().expect("the window can be kept")
+}
+
+/// There is no field for the keyboard to begin in.
+#[gpui::test]
+fn a_server_with_providers_alone_begins_with_the_first_of_them(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    ends(&stage, Some(SessionOver::PasswordChanged), cx);
+    let methods = json!({"local": false, "register": false, "minPasswordLength": 12,
+        "providers": [{"id": "one", "name": "Harbour"}, {"id": "two", "name": "Lighthouse"}]});
+    comes_to_the_ways(&mut stage, &methods, cx);
+    assert_eq!(stage.focused(cx), "Sign in");
+    stage.press("tab", cx);
+    assert_eq!(stage.focused(cx), "Continue with Harbour");
+    stage.press("tab", cx);
+    assert_eq!(stage.focused(cx), "Continue with Lighthouse");
+}
+
+/// Both are called the same, wherever the app speaks of them.
+#[gpui::test]
+fn two_people_on_one_server_are_told_apart(cx: &mut TestAppContext) {
+    let theo = Kept {
+        lapsed: Some(Lapsed {
+            why: Lapse::RanOut,
+            name: "Ridgeline".into(),
+        }),
+        ..kept(HOME, "theo")
+    };
+    let mut stage = Stage::beside(vec![theo], cx);
+    stage.has(vec![], 0, cx);
+    let people = stage.people.clone();
+    let names = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let profile = people.read(cx).profile();
+            let names = profile.servers.iter().map(|it| it.name.to_string());
+            names.collect::<Vec<_>>()
+        })
+    };
+    // Nobody knows more of them than their ID yet.
+    assert_eq!(names(cx), ["Ridgeline (mira)", "Ridgeline (theo)"]);
+    stage.answer("identity.me", &me(), cx);
+    assert_eq!(names(cx), ["Ridgeline (Mira)", "Ridgeline (theo)"]);
+    let asks = |_: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+        cx.emit(AccountRequest::SignOut);
+    };
+    stage.window.update(cx, asks).unwrap();
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    let (question, _) = cx.pending_prompt().unwrap();
+    assert_eq!(question, "Sign out of Ridgeline (Mira)?");
 }
 
 #[gpui::test]

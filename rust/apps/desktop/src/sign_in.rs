@@ -167,9 +167,10 @@ impl SignIn {
         }
     }
 
-    /// Where the keyboard goes first.
+    /// Where the keyboard goes first. Without a field that is the page, and Tab leads to the first
+    /// button from there.
     pub fn first(&self, cx: &App) -> FocusHandle {
-        match self.fields().first() {
+        match self.shown_fields(cx).first() {
             Some(field) => field.focus_handle(cx),
             None => self.focus.clone(),
         }
@@ -308,7 +309,7 @@ impl SignIn {
         if stroke.modifiers != Modifiers::default() || event.is_held {
             return;
         }
-        let typing = self.fields().into_iter();
+        let typing = self.shown_fields(cx).into_iter();
         let typing = typing.map(|field| field.focus_handle(cx));
         let typing = typing.collect::<Vec<_>>().iter().any(|it| it.is_focused(w));
         match stroke.key.as_str() {

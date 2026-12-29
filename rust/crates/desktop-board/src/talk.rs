@@ -32,7 +32,8 @@ pub(crate) struct Talk {
     named: bool,
 }
 
-/// The words with their marks, and links that open with the mouse.
+/// The words with their marks, and links that open with the mouse. [`CardView::opens`] has them for
+/// the keyboard.
 fn said(id: &SharedString, text: &str, names: &Names, colors: Colors, host: &Host) -> Div {
     let blocks = markup::parse(text, names);
     let blocks = blocks.iter().enumerate().map(|(at, block)| match block {
@@ -52,6 +53,7 @@ fn said(id: &SharedString, text: &str, names: &Names, colors: Colors, host: &Hos
             }
             let (ranges, addresses): (Vec<_>, Vec<_>) = line.links.into_iter().unzip();
             let host = host.clone();
+            // Mouse only: every link of a comment has a button below it.
             InteractiveText::new(SharedString::from(format!("{id}.{at}")), styled)
                 .on_click(ranges, move |link, _, cx| {
                     host.open_external(&addresses[link], cx);
@@ -333,6 +335,29 @@ impl CardView {
             .child(kit::spoken(self.desk.id("naming"), choice))
     }
 
+    /// A button for each of these links, because a link in a text has no focus. `of` says which text
+    /// that is.
+    pub(crate) fn opens(
+        &self,
+        part: &str,
+        links: &[String],
+        of: &str,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let colors = self.desk.colors(cx);
+        let buttons = links.iter().enumerate().map(|(at, link)| {
+            let id = self.desk.id(&format!("open.{part}.{at}"));
+            let words = link.split_once("://").map_or(&**link, |(_, words)| words);
+            let words: String = words.chars().take(40).collect();
+            let (host, address) = (self.desk.host.clone(), link.clone());
+            kit::button(colors, id, words, Kind::Quiet, true)
+                .aria_label(format!("Open {link} from {of}"))
+                .on_click(move |_, _, cx| host.open_external(&address, cx))
+        });
+        let buttons: Vec<_> = buttons.collect();
+        (!buttons.is_empty()).then(|| row().flex_wrap().gap_2().children(buttons))
+    }
+
     fn comment(&self, comment: &Comment, names: &Names, w: &Window, cx: &Context<Self>) -> Div {
         let colors = self.desk.colors(cx);
         let now = self.desk.now(cx);
@@ -369,6 +394,11 @@ impl CardView {
         let words = words.map(|body| markup::plain(&markup::parse(body, names)));
         let words = words.unwrap_or_else(|| "This comment can’t be read.".to_owned());
         let spoken = format!("{name}, {at}{edited}. {words}");
+        let blocks = comment.body.as_deref().filter(|_| !is_editing);
+        let blocks = blocks.map(|body| markup::parse(body, names));
+        let links = markup::links(&blocks.unwrap_or_default());
+        let of = format!("the comment of {name}");
+        let opens = self.opens(&format!("comment.{}", comment.id), &links, &of, cx);
         row()
             .w_full()
             .items_start()
@@ -395,6 +425,7 @@ impl CardView {
                             .child(small(colors, format!("{at}{edited}"))),
                     )
                     .child(body)
+                    .children(opens)
                     .when(changes && !is_editing, |x| {
                         x.child(
                             row()

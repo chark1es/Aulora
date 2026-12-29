@@ -444,7 +444,10 @@ impl Stage {
             w.debug_a11y_tree_json().unwrap()
         });
         let silent = silent(&page);
-        assert!(silent.is_empty(), "without a role or a name: {silent:#?}");
+        assert!(
+            silent.is_empty(),
+            "without a role, a name or the keyboard: {silent:#?}"
+        );
         page
     }
 
@@ -506,7 +509,20 @@ impl Stage {
     }
 }
 
-/// What can be used in this window, and has no role or no name for a screen reader.
+/// Entries of these kinds don't take the keyboard themselves. Their list has it, and says which one
+/// it is at.
+const LISTED: [&str; 7] = [
+    "ListItem",
+    "ListBoxOption",
+    "GridCell",
+    "Cell",
+    "Row",
+    "TreeItem",
+    "MenuItem",
+];
+
+/// What can be used in this window, and has no role or no name for a screen reader, or can't be
+/// reached with the keyboard. What has no role at all isn't in here: `clickable.py` finds that.
 fn silent(page: &str) -> Vec<String> {
     let page: Value = serde_json::from_str(page).unwrap();
     let nodes = page["nodes"].as_object().unwrap();
@@ -519,7 +535,15 @@ fn silent(page: &str) -> Vec<String> {
         }
         let role = node["role"].as_str().unwrap_or_default();
         let name = node["label"].as_str().unwrap_or_default();
-        if name.trim().is_empty() || matches!(role, "" | "GenericContainer" | "Unknown") {
+        let does = |action: &str| {
+            let all = node["on_action"].as_array();
+            all.is_some_and(|all| all.iter().any(|one| one == action))
+        };
+        let is_out_of_reach = does("Click") && !does("Focus") && !LISTED.contains(&role);
+        if name.trim().is_empty()
+            || matches!(role, "" | "GenericContainer" | "Unknown")
+            || is_out_of_reach
+        {
             // It also says where in the code it comes from.
             silent.push(whole.to_string());
         }
@@ -534,11 +558,14 @@ fn what_can_be_used_has_a_role_and_a_name() {
             "on_action": acts}}}});
         silent(&page.to_string()).len()
     };
-    let acts = || json!(["Click"]);
+    let acts = || json!(["Click", "Focus"]);
     assert_eq!(node("Button", "Send", acts()), 0);
     assert_eq!(node("Button", " ", acts()), 1);
     assert_eq!(node("GenericContainer", "Send", acts()), 1);
     assert_eq!(node("Status", "", acts()), 0);
+    // Only a mouse reaches this one. An entry has its list for that.
+    assert_eq!(node("Button", "Send", json!(["Click"])), 1);
+    assert_eq!(node("ListItem", "Send", json!(["Click"])), 0);
     assert_eq!(node("GenericContainer", "", Value::Null), 0);
 }
 
@@ -1088,6 +1115,32 @@ fn jump_offers_the_channels_of_this_account(cx: &mut TestAppContext) {
     let nodes = page["nodes"].as_object().unwrap().values();
     let mut offers = nodes.filter(|node| node["aria"]["role"] == "ListBoxOption");
     assert!(offers.any(|node| node["aria"]["label"] == "general"));
+}
+
+#[gpui::test]
+fn a_link_in_a_message_opens_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let one = message(1, "theo", "The map: https://maps.test/pier");
+    let two = message(
+        2,
+        "theo",
+        "See https://a.test/one or **https://b.test/two**",
+    );
+    stage.has(vec![one, two], 2, cx);
+    stage.name_everyone(cx);
+    stage.tab_to("Show the links in this message", cx);
+    stage.press("enter", cx);
+    stage.page(cx);
+    stage.tab_to("Open https://b.test/two", cx);
+    stage.press("enter", cx);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://b.test/two"));
+    // The message has the keyboard again, and the one above it has only one link.
+    stage.page(cx);
+    stage.press("up", cx);
+    stage.page(cx);
+    stage.tab_to("Open https://maps.test/pier", cx);
+    stage.press("enter", cx);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://maps.test/pier"));
 }
 
 #[gpui::test]

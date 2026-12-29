@@ -161,6 +161,7 @@ impl Frame<'_> {
             .border_1()
             .border_color(c(colors.control))
             .when(handle.is_focused(w), |x| x.shadow(ring(colors)))
+            // Mouse only: the field in it takes the keyboard itself.
             .on_mouse_down(MouseButton::Left, move |_, w, cx| {
                 w.focus(&handle, cx);
                 w.prevent_default();

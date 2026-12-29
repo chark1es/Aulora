@@ -434,6 +434,7 @@ fn over(own: &Entity<Marking>, leaf: &Leaf, cx: &App) -> AnyElement {
     div()
         .size_full()
         .when(takes, |x| {
+            // Mouse only: nobody can draw by hand with keys. A comment has a button for its place.
             x.cursor(CursorStyle::Crosshair)
                 .on_mouse_down(MouseButton::Left, move |event, _, cx| {
                     down.update(cx, |this, cx| this.down(page, event.position, cx));

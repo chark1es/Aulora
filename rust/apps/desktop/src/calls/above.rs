@@ -313,6 +313,7 @@ impl Render for Above {
             .child(kit::paragraph("above.title", title));
         #[cfg(target_os = "windows")]
         let grip = grip.window_control_area(gpui::WindowControlArea::Drag);
+        // Mouse only: every system has keys of its own to move a window.
         let grip = grip.on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move());
         let edge = if speaks {
             colors.secondary

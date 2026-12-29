@@ -1077,8 +1077,9 @@ impl Desktop {
         let Some(server) = shell.read(cx).shown_server(cx) else {
             return;
         };
-        let account = people.read(cx).account(&server);
-        let Some((number, name)) = account.map(|it| (it.number, it.name().to_owned())) else {
+        let known = people.read(cx);
+        let account = known.account(&server);
+        let Some((number, name)) = account.map(|it| (it.number, known.name_of(it))) else {
             return;
         };
         // What is written where nobody looks is only in the store.

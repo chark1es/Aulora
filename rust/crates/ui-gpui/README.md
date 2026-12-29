@@ -106,6 +106,8 @@ register(Board { /* … */ });
   between frames: `.stable(host.control_id("send"))`. The ID includes the tab,
   because one screen can be open twice side by side. The tests fail for a control
   without an ID and for an ID that is on screen twice.
+  `apps/desktop/clickable.py` finds whatever can be pressed and has no role, no name or no way to it with the keyboard.
+  If something is only for a mouse, say what the keyboard has instead in a comment that begins with "Mouse only:".
 
 - **When something with the keyboard goes,** such as a button that was pressed, the shell gives the keyboard to the
   nearest thing around it that can have it, or else to the screen. So track `Screen::focus_handle` on what is always

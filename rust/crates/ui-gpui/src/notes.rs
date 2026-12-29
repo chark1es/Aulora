@@ -392,6 +392,7 @@ impl Shell {
         } else {
             line.hover(|x| x.bg(c(colors.surface_3)))
         };
+        // Mouse only: the field in it takes the keyboard itself.
         line.on_mouse_down(MouseButton::Left, move |_, w, cx| {
             w.focus(&handle, cx);
             w.prevent_default();

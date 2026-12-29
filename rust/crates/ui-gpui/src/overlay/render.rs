@@ -399,6 +399,7 @@ impl Shell {
             .occlude()
             .bg(ca(colors.scrim))
             .child(
+                // Mouse only: Escape closes it.
                 div()
                     .id("scrim")
                     .absolute()

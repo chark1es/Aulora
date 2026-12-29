@@ -83,6 +83,10 @@ enum Action {
     Choose,
     /// Shows all of them.
     Palette,
+    /// Shows the links in the message.
+    Links,
+    /// Opens this one.
+    Open(String),
     React {
         emoji: String,
         name: String,
@@ -100,6 +104,13 @@ enum Action {
     Edit,
     Pin(bool),
     Delete,
+}
+
+/// What the buttons of a message are about, once somebody has pressed one that has more.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    Emoji,
+    Link,
 }
 
 /// A message that is being changed, in a field above the composer.
@@ -156,7 +167,7 @@ pub struct Lane {
     stop: Cell<Option<usize>>,
     pointed: Option<Id>,
     /// The message to choose an emoji for.
-    choosing: Option<Id>,
+    choosing: Option<(Id, Choice)>,
     /// The file whose question has the keyboard, after someone has pressed Send.
     asked: Option<u64>,
     question: FocusHandle,
@@ -862,7 +873,20 @@ impl Lane {
         let Some(rights) = self.rights(cx) else {
             return vec![];
         };
-        if self.choosing.as_ref() == Some(&message.id) && rights.react(message).is_ok() {
+        let is_choosing = |choice| {
+            let now = self.choosing.as_ref();
+            now.is_some_and(|(id, own)| *id == message.id && *own == choice)
+        };
+        let links = message.body.as_deref().map(body::links).unwrap_or_default();
+        if is_choosing(Choice::Link) && !links.is_empty() {
+            let open = |link: String| {
+                let words = link.split_once("://").map_or(&*link, |(_, words)| words);
+                let words: SharedString = words.chars().take(40).collect::<String>().into();
+                (Action::Open(link), words)
+            };
+            return links.into_iter().map(open).collect();
+        }
+        if is_choosing(Choice::Emoji) && rights.react(message).is_ok() {
             let recent = self.people.read(cx).recent(self.number);
             let recent = recent.cloned().unwrap_or_default();
             let few = recent.quick(QUICK).into_iter().map(|(emoji, name)| {
@@ -892,6 +916,11 @@ impl Lane {
             .body
             .as_ref()
             .is_some_and(|it| !it.trim().is_empty());
+        match links.as_slice() {
+            [] => {}
+            [link] => add(plain, Action::Open(link.clone()), "Open link"),
+            _ => add(plain, Action::Links, "Links"),
+        }
         add(plain && says, Action::Copy, "Copy text");
         add(plain, Action::Link, "Copy link");
         let is_person = authors::kind(&message.author).is_none();
@@ -905,12 +934,20 @@ impl Lane {
     }
 
     fn act(&mut self, message: Id, action: Action, w: &mut Window, cx: &mut Context<Self>) {
-        self.choosing = (action == Action::Choose).then(|| message.clone());
+        self.choosing = match action {
+            Action::Choose => Some((message.clone(), Choice::Emoji)),
+            Action::Links => Some((message.clone(), Choice::Link)),
+            _ => None,
+        };
         self.current = Some(message.clone());
         self.problem = None;
         match action {
-            // The row keeps the keyboard, and Tab leads to the emoji.
-            Action::Choose => self.target = Some(message),
+            // The row keeps the keyboard, and Tab leads to the emoji or to the links.
+            Action::Choose | Action::Links => self.target = Some(message),
+            Action::Open(link) => {
+                self.host.open_external(&link, cx);
+                self.target = Some(message);
+            }
             Action::Palette => self.open_palette(Some(message), w, cx),
             Action::React { emoji, .. } => {
                 self.react(message.clone(), emoji, cx);
@@ -1473,6 +1510,7 @@ impl Lane {
             .flex_none()
             .child(face)
             .when(authors::kind(&author).is_none(), |x| {
+                // Mouse only: "Profile" is among the buttons of the message.
                 x.cursor_pointer().on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, w, cx| this.open_person(&author, w, cx)),
@@ -1498,6 +1536,8 @@ impl Lane {
                 Action::Palette => "More emojis".into(),
                 Action::Choose => "React with an emoji".into(),
                 Action::Reacted => "Show who reacted".into(),
+                Action::Links => "Show the links in this message".into(),
+                Action::Open(link) => format!("Open {link}").into(),
                 Action::Quote => "Quote in a reply".into(),
                 Action::Thread => "Open the thread".into(),
                 Action::Copy => "Copy the text of this message".into(),

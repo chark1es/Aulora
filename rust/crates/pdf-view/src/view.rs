@@ -885,6 +885,7 @@ impl PdfView {
             .w_full()
             .overflow_scroll()
             .track_scroll(&self.scroll)
+            // Mouse only: the view takes the keyboard itself. A search selects what it finds.
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_move(cx.listener(|this, event, _, cx| this.pull(event, cx)))
             .child(

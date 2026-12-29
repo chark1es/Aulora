@@ -295,6 +295,7 @@ impl Shell {
                     this.record("probe", e.position, w, cx);
                 }
             }))
+            // Mouse only: the bar between the panes has the arrow keys.
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_resize))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::context_click))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_resize))
@@ -451,6 +452,7 @@ fn resize_edges() -> impl IntoIterator<Item = Div> {
                 x.right_0()
             })
             .occlude()
+            // Mouse only: every system has keys of its own to resize a window.
             .on_mouse_down(MouseButton::Left, move |_, w, cx| {
                 cx.stop_propagation();
                 w.start_window_resize(edge)

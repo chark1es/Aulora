@@ -787,7 +787,10 @@ impl WorkspaceView {
             kit::column().child(kit::paragraph(id("gone"), GONE))
         } else {
             kit::column()
-                .child(kit::title(id("title"), account.name().to_owned()))
+                .child(kit::title(
+                    id("title"),
+                    self.people.read(cx).name_of(account),
+                ))
                 .child(kit::paragraph(
                     id("choose"),
                     "Choose a conversation from the list.",
