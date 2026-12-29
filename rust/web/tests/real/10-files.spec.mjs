@@ -64,7 +64,7 @@ test("a file is shared, renamed, deleted and brought back", async ({ owner, memb
   // Nobody hears that it exists.
   await expect(heading(theirs)).toHaveText("Not available");
 
-  await owner.run("files.share", { file: id, people: [{ user: theo.user, edit: false }] });
+  await owner.run("files.share", { file: id, seen: [], people: [{ user: theo.user, edit: false }] });
   await theirs.goto("/drive");
   await link(theirs, name).click();
   await expect(content(theirs)).toHaveText("Over the ridge");
@@ -144,7 +144,7 @@ test("two versions of the same moment are both kept", async ({ owner, member }) 
   const page = await owner.open("/drive");
   const name = fresh("Plan");
   const id = await added(page, text(name, "First"));
-  await owner.run("files.share", { file: id, people: [{ user: theo.user, edit: true }] });
+  await owner.run("files.share", { file: id, seen: [], people: [{ user: theo.user, edit: true }] });
   const theirs = await theo.open(`/drive/${id}`);
   await expect(content(theirs)).toHaveText("First");
   // Both leave before either has arrived.
@@ -202,7 +202,7 @@ test("whoever saves while someone chooses a file isn't overwritten", async ({ ow
   const page = await owner.open("/drive");
   const name = fresh("Plan");
   const id = await added(page, text(name, "First"));
-  await owner.run("files.share", { file: id, people: [{ user: theo.user, edit: true }] });
+  await owner.run("files.share", { file: id, seen: [], people: [{ user: theo.user, edit: true }] });
   const theirs = await theo.open(`/drive/${id}`);
   // The dialog of the browser is open, and behind it the page goes on.
   const [chooser] = await Promise.all([

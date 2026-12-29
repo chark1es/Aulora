@@ -26,8 +26,12 @@ const NO_NAME: &str = "Enter a name.";
 pub enum Change {
     Rename(String),
     Move(FilePlace),
-    /// Everybody but its owner who may use it wherever it is.
-    Share(Vec<Person>),
+    /// Everybody but its owner who may use it wherever it is, and who that was when somebody
+    /// decided this. The server takes no list that was made of an older one.
+    Share {
+        seen: Vec<Person>,
+        people: Vec<Person>,
+    },
     /// It can be brought back for 30 days.
     Delete,
     Undelete,
@@ -40,7 +44,7 @@ impl Change {
         match self {
             Self::Rename(_) => rights.rename(),
             Self::Move(place) => rights.move_to(place),
-            Self::Share(_) => rights.share(),
+            Self::Share { .. } => rights.share(),
             Self::Delete => rights.delete(),
             Self::Undelete => rights.undelete(),
         }
@@ -50,7 +54,7 @@ impl Change {
     pub(crate) fn opens(&self, file: Option<&File>) -> bool {
         let (place, people) = match self {
             Self::Move(place) => (Some(place), None),
-            Self::Share(people) => (None, Some(people)),
+            Self::Share { people, .. } => (None, Some(people)),
             Self::Rename(_) | Self::Delete | Self::Undelete => return false,
         };
         let Some(file) = file else {
@@ -60,11 +64,23 @@ impl Change {
         is_looked_at(file.format) && opens(file, place.unwrap_or(&file.place), people)
     }
 
-    fn act(self, file: Id) -> Act {
+    /// `looked` is how many versions there were when the server looked at them.
+    fn act(self, file: Id, looked: Option<i64>) -> Act {
         match self {
             Self::Rename(name) => Rename { file, name }.into(),
-            Self::Move(place) => Move { file, place }.into(),
-            Self::Share(people) => Share { file, people }.into(),
+            Self::Move(place) => Move {
+                file,
+                place,
+                looked,
+            }
+            .into(),
+            Self::Share { seen, people } => Share {
+                file,
+                seen,
+                people,
+                looked,
+            }
+            .into(),
             Self::Delete => Delete { file }.into(),
             Self::Undelete => Undelete { file }.into(),
         }
@@ -107,7 +123,7 @@ impl Changes {
         act: u64,
         file: &Id,
         known: Option<&File>,
-        change: Change,
+        (change, looked): (Change, Option<i64>),
     ) {
         if let Some(why) = Self::refusal(hub, known, &change) {
             let result = Err(why);
@@ -122,7 +138,7 @@ impl Changes {
             file: file.clone(),
             change: change.clone(),
         };
-        hub.change(change.clone().act(file.clone()), acted);
+        hub.change(change.clone().act(file.clone(), looked), acted);
         self.going.insert(act, (file.clone(), change));
     }
 

@@ -119,7 +119,11 @@ pub fn dialog(shell: Shell) -> AnyView {
 
     let people =
         Memo::new(move |_| file.with(|file| file.as_ref().map(others).unwrap_or_default()));
-    let share = move |people: Vec<Person>| passing.start(Pass::Share(people));
+    // Each change is made of the list as it is on screen, and goes with it.
+    let share = move |all: Vec<Person>| {
+        let seen = people.get_untracked();
+        passing.start(Pass::Share { seen, people: all });
+    };
     let adding = RwSignal::new(false);
     let chosen = RwSignal::new(BTreeSet::<Id>::new());
     Effect::new(move |_| {

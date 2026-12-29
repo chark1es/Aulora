@@ -220,13 +220,25 @@ impl Drive {
         self.changes.of(file).chain(self.passings.of(file))
     }
 
-    /// Whether something is lost if the app ends now: a new name, place or the like that is on
-    /// its way, what the device hasn't written down yet, and [`rescued`](Self::rescued) words.
-    /// Everything else goes on after a restart.
+    /// Whether something is lost if the app ends, even if it writes down everything before that: a
+    /// new name, place or the like that is on its way, and [`rescued`](Self::rescued) words. What
+    /// somebody typed isn't among them, see [`rest`](Self::rest).
     pub fn has_changes(&self) -> bool {
-        !(self.changes.is_empty() && self.passings.is_empty())
-            || self.hub.is_behind()
-            || !self.hub.rescued.is_empty()
+        !(self.changes.is_empty() && self.passings.is_empty()) || !self.hub.rescued.is_empty()
+    }
+
+    /// The disk hasn't got everything yet that somebody typed or began. That would be lost if the
+    /// app ended this moment.
+    pub fn is_writing(&self) -> bool {
+        self.hub.is_behind()
+    }
+
+    /// The app is about to end. What waited for an earlier write goes to the store at once.
+    /// **Then wait until the store has done all of its [jobs](crate::Job):** the newest words are
+    /// in the last of them. If the app goes on after all, so does this.
+    pub fn rest(&mut self, now: Now) -> Out {
+        self.hub.rest();
+        self.finish(now)
     }
 
     /// The device can't write something down, for example because its disk is full. **Say so:**
@@ -370,6 +382,7 @@ impl Drive {
         if change.opens(known) && !refused {
             self.passings.look(&mut self.hub, act, file, known, change);
         } else {
+            let change = (change, None);
             self.changes.start(&mut self.hub, act, file, known, change);
         }
         (act, self.finish(now))
@@ -406,7 +419,8 @@ impl Drive {
     fn pass(&mut self, act: u64, passing: Passing, take: Take) {
         let known = self.known(&passing.file).cloned();
         if take != Take::Clean {
-            let (file, change) = (&passing.file, passing.change);
+            let change = (passing.change.clone(), passing.looked());
+            let file = &passing.file;
             return self
                 .changes
                 .start(&mut self.hub, act, file, known.as_ref(), change);

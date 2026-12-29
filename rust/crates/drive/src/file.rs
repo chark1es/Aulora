@@ -41,6 +41,8 @@ pub(crate) const UNSENT: &str =
     "A change that you made to a file is lost: the file is gone, or you can’t use it any more.";
 const UNDECIDED: &str = "Changes that you made to a file aren’t saved yet. Open it to decide.";
 const CANT_EDIT: &str = "This file can’t be changed here.";
+pub(crate) const STILL_READING: &str =
+    "What you typed here before is still being read. Try again in a moment.";
 const READ_ONLY: &str = "You can still read this file, but not change it any more.";
 
 /// An open file.
@@ -83,6 +85,11 @@ pub struct Sheet {
     not_before: u64,
     /// The device has been asked for what it keeps, and hasn't answered.
     loading: u8,
+    /// Nobody knows yet whether something was typed here before a restart. Typing now would take
+    /// its place, so nobody can before that.
+    unread: bool,
+    /// Whether it can be changed once that is known.
+    may: bool,
 }
 
 impl Sheet {
@@ -113,7 +120,29 @@ impl Sheet {
             stale: true,
             not_before: 0,
             loading: 0,
+            unread: false,
+            may: false,
         }
+    }
+
+    /// Asks the device for what was typed here.
+    fn recall(&mut self, hub: &mut Hub) {
+        self.unread = true;
+        self.show();
+        hub.load(self.slot(EDITS_SLOT));
+    }
+
+    /// Whether it can be changed now.
+    fn show(&mut self) {
+        if let Some(shown) = &mut self.shown {
+            shown.edit = self.may && !self.unread;
+        }
+    }
+
+    fn take_shown(&mut self, shown: Shown) {
+        self.may = shown.edit;
+        self.shown = Some(shown);
+        self.show();
     }
 
     pub fn file(&self) -> Option<&File> {
@@ -130,8 +159,15 @@ impl Sheet {
         self.loading > 0
     }
 
+    /// What was typed here before a restart isn't known yet. A view that shows the file already
+    /// takes it over once this is false, also if the version is still the same.
+    pub fn is_unread(&self) -> bool {
+        self.unread
+    }
+
     /// With what it is shown, and why it can't be changed. Nothing until the server or the
-    /// device has said what it is.
+    /// device has said what it is. It can't be changed either while it [is
+    /// unread](Self::is_unread), which takes a moment.
     pub fn shown(&self) -> Option<&Shown> {
         self.shown.as_ref()
     }
@@ -326,9 +362,10 @@ impl Sheets {
             sheet.file = known.cloned();
             // Its text, its content, and what was typed there.
             sheet.loading = 3;
-            for name in [FILE_SLOT, CONTENT_SLOT, EDITS_SLOT] {
+            for name in [FILE_SLOT, CONTENT_SLOT] {
                 hub.load(sheet.slot(name));
             }
+            sheet.recall(hub);
         }
         sheet.stale = true;
         hub.want(Want::Follow(stream(id)));
@@ -342,7 +379,7 @@ impl Sheets {
         }
         let mut sheet = Sheet::new(id.clone());
         sheet.loading = 1;
-        hub.load(sheet.slot(EDITS_SLOT));
+        sheet.recall(hub);
         self.open.insert(id.clone(), sheet);
     }
 
@@ -399,6 +436,10 @@ impl Sheets {
             return;
         };
         sheet.loading = sheet.loading.saturating_sub(1);
+        if slot.name == EDITS_SLOT {
+            sheet.unread = false;
+            sheet.show();
+        }
         match &*slot.name {
             FILE_SLOT if sheet.fresh == Fresh::Loading => {
                 if let Ok(kept) = serde_json::from_str::<KeptFile>(text) {
@@ -412,7 +453,7 @@ impl Sheets {
                         copy_of: None,
                         file: kept.file,
                     };
-                    sheet.shown = Some(shown(&opened, &hub.me, self.can));
+                    sheet.take_shown(shown(&opened, &hub.me, self.can));
                     sheet.file = Some(opened.file);
                 }
             }
@@ -540,7 +581,7 @@ impl Sheets {
             }
         }
         sheet.fresh = Fresh::Now;
-        sheet.shown = Some(shown(&opened, &hub.me, can));
+        sheet.take_shown(shown(&opened, &hub.me, can));
         sheet.copy_of = opened.copy_of;
         for link in &opened.links {
             sheet.links.entry(link.clone()).or_default();
@@ -687,6 +728,9 @@ impl Sheets {
         now: Now,
     ) -> Result<(), String> {
         let sheet = self.open.get_mut(id).ok_or(NOT_HERE)?;
+        if sheet.unread {
+            return Err(STILL_READING.into());
+        }
         let may = sheet.shown.as_ref().is_some_and(|shown| shown.edit);
         let base = seen
             .map(|seen| sheet.became(seen))

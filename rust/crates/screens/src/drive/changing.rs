@@ -61,7 +61,7 @@ impl Doing {
         match change {
             Change::Rename(_) => Self::Name,
             Change::Delete => Self::Delete,
-            Change::Move(_) | Change::Share(_) | Change::Undelete => Self::Other,
+            Change::Move(_) | Change::Share { .. } | Change::Undelete => Self::Other,
         }
     }
 
@@ -87,7 +87,11 @@ pub(super) fn offer(account: &Account, file: &File, list: &mut List<'_>) {
         let to = open(number, Pane::Name(id.clone()));
         list.tap("name", "Rename", "", to, "Open");
     }
-    if may(file, me, &Change::Share(vec![])) {
+    let share = Change::Share {
+        seen: vec![],
+        people: vec![],
+    };
+    if may(file, me, &share) {
         let to = open(number, Pane::Sharing(id.clone()));
         let detail = match file.people.len() {
             0 => "With nobody by name".to_owned(),
@@ -444,7 +448,7 @@ impl Client {
                     self.tell("The last change is still on its way. Try again in a moment.");
                     return vec![];
                 }
-                let known = desk.people_of(known);
+                let known = desk.people_of(known).to_vec();
                 let had = known.iter().find(|own| own.user == *user);
                 if had.map(|own| own.edit) == *edit {
                     return vec![];
@@ -456,7 +460,7 @@ impl Client {
                     edit,
                 }));
                 self.with_desk(account, |desk, accounts| {
-                    desk.share(accounts, file, people, now)
+                    desk.share(accounts, file, (known, people), now)
                 })
             }
             Act::Delete(file) => self.change_file(account, file, Change::Delete, now),

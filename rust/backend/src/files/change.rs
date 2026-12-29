@@ -1,12 +1,14 @@
 //! Names, places, sharing and deletion: what changes no content.
 use super::{
+    format_of,
     host::seal_name,
     rights::{self, Details, Hold},
+    tells::{is_looked_at, versions},
 };
 use crate::{Ctx, Error, Handle, Result, access};
 use aulora_api::{
     Id,
-    files::{Delete, FilePlace, Move, Rename, Share, Undelete},
+    files::{Delete, FilePlace, Move, Person, Rename, Share, Undelete},
 };
 use serde_json::json;
 
@@ -34,6 +36,23 @@ async fn manage(ctx: &mut Ctx, file: &Id, deleted: bool) -> Result<Details> {
     }
     let found = rights::details(ctx.db(), file.as_str(), Hold::No).await?;
     found.ok_or_else(Error::not_found)
+}
+
+const UNSEEN: &str = "There is a version of this file that wasn’t looked at yet. Try again.";
+
+/// Nobody new may read a version that nobody has looked at. `looked` says how many there were then.
+/// The file is locked, so none comes before this change is done, and whoever saves one after it
+/// knows who reads it.
+async fn was_looked_at(ctx: &mut Ctx, file: &Id, looked: Option<i64>) -> Result<()> {
+    let format: String = sqlx::query_scalar("SELECT format FROM files WHERE id = $1")
+        .bind(file.as_str())
+        .fetch_one(ctx.db())
+        .await?;
+    if !is_looked_at(format_of(&format)?) || looked == Some(versions(ctx.db(), file).await?) {
+        Ok(())
+    } else {
+        Err(Error::conflict(UNSEEN))
+    }
 }
 
 /// Tells whoever has the file open, and every list that it is in now or was before. The event of
@@ -103,6 +122,9 @@ impl Handle for Move {
             FilePlace::Private => None,
             FilePlace::Channel(id) => Some(id.as_str()),
         };
+        if channel.is_some() {
+            was_looked_at(ctx, &self.file, self.looked).await?;
+        }
         sqlx::query("UPDATE file_details SET channel_id = $2 WHERE file_id = $1")
             .bind(self.file.as_str())
             .bind(channel)
@@ -120,6 +142,13 @@ impl Handle for Share {
         let found = manage(ctx, &self.file, false).await?;
         let before = rights::shelves(ctx.db(), self.file.as_str(), &found.place).await?;
         let file = self.file.as_str();
+        rights::are_still(ctx.db(), file, &self.seen).await?;
+        let has_it = |person: &Person| {
+            person.user == found.owner || self.seen.iter().any(|own| own.user == person.user)
+        };
+        if !self.people.iter().all(has_it) {
+            was_looked_at(ctx, &self.file, self.looked).await?;
+        }
         rights::set_people(ctx.db(), file, &found.owner, &self.people).await?;
         bump(ctx, &self.file).await?;
         announce(ctx, &self.file, "access", before, &found.place).await

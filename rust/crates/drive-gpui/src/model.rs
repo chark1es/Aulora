@@ -96,7 +96,7 @@ pub struct Files {
     channels: Option<Vec<Id>>,
     /// The account isn't in the workspace any more, and the files know it.
     has_left: bool,
-    _follows: [Subscription; 2],
+    _follows: [Subscription; 4],
 }
 
 /// The files of each account that has had them open, by its number. They stay while the account
@@ -167,6 +167,16 @@ impl Files {
             access.watch(cx, |this, cx| {
                 this.look(cx);
                 cx.notify();
+            }),
+            // What somebody typed during an earlier write is with the store before the app ends.
+            access.on_rest(cx, |this, cx| this.call(cx, Drive::rest)),
+            // The system can end the app without that.
+            cx.on_app_quit(|this: &mut Self, cx| {
+                this.call(cx, Drive::rest);
+                let done = this.access.store(|_| (), cx);
+                async move {
+                    done.await;
+                }
             }),
         ];
         let number = access.number();

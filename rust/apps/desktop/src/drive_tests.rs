@@ -10,8 +10,8 @@ use aulora_api::{
     Code, Failure, Server,
     attachments::PART,
     documents::{
-        Block, CellContent, CellFormat, Content, Paragraph, SheetEdit, Text, TextFormat, TextKind,
-        Word, WordEdit,
+        Block, CellContent, CellFormat, Content, Edits, Paragraph, SheetEdit, Text, TextEdit,
+        TextFormat, TextKind, Word, WordEdit,
     },
     files::File,
 };
@@ -1115,7 +1115,7 @@ fn a_picture_that_is_here_goes_to_others_only_after_an_answer(cx: &mut TestAppCo
     stage.tab_to("general", cx);
     stage.press("enter", cx);
     says(&mut stage, "Looking at the file first", cx);
-    let told = json!({"revision": 1, "current": {}, "older": {"place": true}});
+    let told = json!({"revision": 1, "versions": 2, "current": {}, "older": {"place": true}});
     stage.answer("files/tells", &told, cx);
     says(
         &mut stage,
@@ -1245,6 +1245,49 @@ fn a_text_from_windows_is_typed_into_and_keeps_its_line_ends(cx: &mut TestAppCon
         text.replace_range(start..end, step["new"].as_str().unwrap());
     }
     assert_eq!(text, "one\r\nxy\r\ntwo\r\n", "{edits}");
+}
+
+/// The store is still busy with something else when the server says already what is in the file.
+#[gpui::test]
+fn a_draft_that_is_read_late_still_comes_into_the_text(cx: &mut TestAppContext) {
+    use aulora_client_files::session::{Session, Target};
+    let mut session = Session::new(Target::File {
+        file: id("lake"),
+        base: 1,
+    });
+    let typed = Edits::Text(vec![TextEdit {
+        start: 0,
+        end: 0,
+        seen: String::new(),
+        new: "dark ".into(),
+    }]);
+    assert!(session.push(typed));
+    let draft = serde_json::to_string(session.draft().unwrap()).unwrap();
+
+    let mut stage = Stage::new(cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let (go_on, waits) = std::sync::mpsc::channel::<()>();
+    let busy = move |store: &mut aulora_storage::Store| {
+        let saved = store.save_draft("file:lake", "drive/edits", 0, &draft);
+        assert!(matches!(saved, Ok(DraftSave::Saved(_))));
+        let _ = waits.recv();
+    };
+    cx.update(|cx| access.store(busy, cx)).detach();
+    stage.go("drive/file/lake", cx);
+    let opened = json!({"file": file(1), "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    stage.answer("files.open", &opened, cx);
+    let content = json!({"kind": "text", "holds": {"kind": "text", "text": ["blue tiles"]}});
+    let part = json!({"revision": 1, "parts": 1, "content": content});
+    stage.answer("files/view", &part, cx);
+    says(&mut stage, "blue tiles", cx);
+    // Nobody can type into it before that is known.
+    assert!(!stage.page(cx).contains("Text of the file"));
+    go_on.send(()).unwrap();
+    says(&mut stage, "Text of the file", cx);
+    // It is the same version as before, and has the words from before the restart.
+    says(&mut stage, "dark blue tiles", cx);
 }
 
 #[gpui::test]

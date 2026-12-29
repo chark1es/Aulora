@@ -9,9 +9,13 @@ use super::{
     log,
 };
 use crate::{Caller, Error, Result, State, limit};
-use aulora_api::files::{self as api, Finding, Format, Saved, Told};
+use aulora_api::{
+    Id,
+    files::{self as api, Finding, Format, Saved, Told},
+};
 use aulora_client_clean::{Outcome, plan};
 use aulora_files::Revision;
+use sqlx::PgConnection;
 use std::{collections::BTreeSet, io::Cursor};
 
 /// More versions, or more bytes in all, aren't looked at.
@@ -25,12 +29,20 @@ const NOT_LOOKED_AT: &str =
     "Only pictures, films and sounds can be copied without place and camera data.";
 
 /// Whether this kind of file is looked at. Any other file can be a photo too, such as a HEIC.
-fn is_looked_at(format: Format) -> bool {
+pub(super) fn is_looked_at(format: Format) -> bool {
     match format {
         Format::Png | Format::Jpeg | Format::Gif | Format::Webp => true,
         Format::Film | Format::Sound | Format::Other => true,
         Format::Docx | Format::Xlsx | Format::Pptx | Format::Pdf | Format::Text => false,
     }
+}
+
+/// So many versions a file has. None of them ever goes, so another one always shows here, also if it
+/// lies beside the current one. A save holds the file until it is done: whoever has locked it for a
+/// change of access counts all of them.
+pub(super) async fn versions(db: &mut PgConnection, file: &Id) -> Result<i64> {
+    let count = sqlx::query_scalar("SELECT count(*) FROM file_revisions WHERE file_id = $1");
+    Ok(count.bind(file.as_str()).fetch_one(db).await?)
 }
 
 /// Looks at it away from the requests, since it can be large. Nothing if that went wrong.
@@ -112,8 +124,14 @@ impl Act for api::GetTells {
         let file = self.file.as_str();
         // This says too whether the caller may read it.
         let head = log.head(&actor, file).await.map_err(from_log)?;
+        // Before any is looked at: one that comes meanwhile isn't counted.
+        let versions = {
+            let mut db = state.pool().acquire().await?;
+            versions(&mut db, &self.file).await?
+        };
         let mut told = Told {
             revision: head.id,
+            versions,
             current: Finding::default(),
             older: Finding::default(),
         };
@@ -154,6 +172,7 @@ impl Act for api::GetTells {
 impl Act for api::CopyClean {
     async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
         let copying = Copying {
+            seen: Some(&self.seen),
             kind: "copy-clean",
             file: &self.file,
             revision: self.revision,

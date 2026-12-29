@@ -64,6 +64,10 @@ Lists, files and Google documents are opened by each view and closed by each. Al
 - **Two versions of a file on the device never end up in one upload.** It is read once more before a file is made of it.
 - **Nobody new reads a picture or a film that says where it was taken,** unless the person wants that. `Drive::change` can't be used
   without the question. If nobody could look at the file, nothing is shared.
+- **What somebody typed before a restart comes first.** A file can be shown before the store has given that back
+  (`Sheet::is_unread`), but nobody can change it until then. A view that shows it already takes it over once it is there.
+- **Before the app ends, call `Drive::rest`,** and wait until the store has done all of its jobs. The newest words can
+  still wait for the write before them, and then they are in the last of these jobs.
 - **When access ends, everything goes at once,** on screen and on the device. Only `News::Closed`, "not found" and
   "denied" mean that. A lost connection never does.
 - **Everything says how old it is,** with `Fresh`. What isn't saved yet says so with `Sheet::saving`.

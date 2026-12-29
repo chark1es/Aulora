@@ -23,8 +23,10 @@ struct Page {
     version: u64,
     /// This one is on the disk.
     done: u64,
-    /// One is with the store.
-    away: bool,
+    /// The newest that the store was given.
+    given: u64,
+    /// So many are with the store. More than one only after [`Ledger::rest`].
+    away: u32,
     queued: bool,
     /// How often the store has refused it, and when to try again.
     tries: u32,
@@ -50,7 +52,8 @@ impl Ledger {
             text: Arc::from(""),
             version: 0,
             done: 0,
-            away: false,
+            given: 0,
+            away: 0,
             queued: false,
             tries: 0,
             not_before: 0,
@@ -58,7 +61,7 @@ impl Ledger {
         self.newest += 1;
         page.version = self.newest;
         page.text = text;
-        if !page.away && !std::mem::replace(&mut page.queued, true) {
+        if page.away == 0 && !std::mem::replace(&mut page.queued, true) {
             self.queue.push_back(slot);
         }
         page.version
@@ -77,7 +80,8 @@ impl Ledger {
 
     fn write(&mut self, slot: Slot) -> Option<Job> {
         let page = self.all.get_mut(&slot)?;
-        (page.queued, page.away) = (false, true);
+        (page.queued, page.given) = (false, page.version);
+        page.away += 1;
         self.last += 1;
         self.away.insert(self.last, (slot.clone(), page.version));
         Some(Job(Work::Save {
@@ -109,9 +113,24 @@ impl Ledger {
         (jobs, due)
     }
 
+    /// The app is about to end. Gives the store all that it hasn't got yet, however much that is,
+    /// and also behind an earlier text of the same slot: it writes them in this order. Whoever
+    /// waits for the store after that waits for the newest words too.
+    pub fn rest(&mut self) -> Vec<Job> {
+        self.queue.clear();
+        let waits = |page: &Page| page.queued || page.given < page.version;
+        let slots = self.all.iter().filter(|(_, page)| waits(page));
+        let slots: Vec<Slot> = slots.map(|(slot, _)| slot.clone()).collect();
+        slots
+            .into_iter()
+            .filter_map(|slot| self.write(slot))
+            .collect()
+    }
+
     /// Somebody is about to read this slot, so what waits for it goes first.
     pub fn hurry(&mut self, slot: &Slot) -> Option<Job> {
-        self.all.get(slot).filter(|page| page.queued)?;
+        let waits = |page: &&Page| page.queued || page.given < page.version;
+        self.all.get(slot).filter(waits)?;
         self.queue.retain(|own| own != slot);
         self.write(slot.clone())
     }
@@ -124,13 +143,17 @@ impl Ledger {
         let Some(page) = self.all.get_mut(&slot) else {
             return;
         };
-        page.away = false;
+        page.away = page.away.saturating_sub(1);
         if done {
             page.done = page.done.max(version);
             (page.tries, page.not_before) = (0, 0);
         } else {
             page.tries += 1;
             page.not_before = again(page.tries, None, now);
+        }
+        if page.away > 0 {
+            // A newer one is on its way too, and its answer counts.
+            return;
         }
         if page.done < page.version {
             if !std::mem::replace(&mut page.queued, true) {
@@ -146,9 +169,10 @@ impl Ledger {
         self.all.values().any(|page| page.tries > 0)
     }
 
-    /// Something hasn't even reached the store, so it is lost if the app ends now.
+    /// The newest text of something isn't on the disk yet, also if the store has it already or is
+    /// still writing the one before.
     pub fn is_behind(&self) -> bool {
-        self.all.values().any(|page| page.queued)
+        self.all.values().any(|page| page.done < page.version)
     }
 
     /// These streams are erased. Whatever was to be written there isn't any more.
@@ -197,6 +221,34 @@ mod tests {
     }
 
     #[test]
+    fn what_was_typed_during_a_write_is_handed_over_before_the_end() {
+        let mut ledger = Ledger::default();
+        ledger.put(slot("a"), "one".into());
+        ledger.pump(0);
+        // Nothing waits in the queue, and yet it isn't on the disk.
+        assert!(ledger.is_behind());
+        let last = ledger.put(slot("a"), "one two".into());
+        assert!(ledger.pump(0).0.is_empty() && ledger.is_behind());
+        assert_eq!(writes(&ledger.rest()), [(2, "one two".into())]);
+        assert!(ledger.rest().is_empty(), "each only once");
+        // The first answer says nothing about the second text, also if it was refused.
+        ledger.wrote(1, false, 0);
+        assert!(ledger.is_behind() && ledger.pump(0).0.is_empty());
+        ledger.wrote(2, true, 0);
+        assert!(ledger.is_down(&slot("a"), last) && !ledger.is_behind());
+        assert!(!ledger.is_failing());
+        // The app goes on after all, and the disk is full: it is tried again as always.
+        ledger.put(slot("a"), "three".into());
+        ledger.pump(0);
+        ledger.put(slot("a"), "four".into());
+        ledger.rest();
+        ledger.wrote(3, true, 0);
+        ledger.wrote(4, false, 0);
+        assert!(ledger.is_behind() && ledger.is_failing());
+        assert_eq!(writes(&ledger.pump(1_000).0), [(5, "four".into())]);
+    }
+
+    #[test]
     fn a_disk_that_refuses_is_tried_again_and_seen() {
         let mut ledger = Ledger::default();
         let version = ledger.put(slot("a"), "one".into());
@@ -222,6 +274,8 @@ mod tests {
         // Whoever opens one meanwhile gets what is newest.
         let last = Slot::new("drive:work", "99");
         assert!(ledger.hurry(&last).is_some() && ledger.hurry(&last).is_none());
+        // Before the end, nobody counts how many there are.
+        assert_eq!(ledger.rest().len(), 100 - AT_ONCE - 1);
         ledger.purge(&["drive:work".into()]);
         ledger.wrote(1, true, 0);
         assert!(ledger.pump(0).0.is_empty() && !ledger.is_behind());

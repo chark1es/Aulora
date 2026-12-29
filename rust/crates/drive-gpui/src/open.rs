@@ -158,6 +158,8 @@ pub struct FileView {
     looking: Option<i64>,
     paper: Paper,
     writing: Option<Writing>,
+    /// The content was shown before it was known what somebody had typed there.
+    early: bool,
     /// Somebody looks for words in it.
     finding: Option<Finding>,
     /// The version of a picture that somebody wants to turn, until its size is here.
@@ -242,6 +244,7 @@ impl FileView {
             looking: None,
             paper: Paper::new(),
             writing: None,
+            early: false,
             finding: None,
             framing: None,
             frame: None,
@@ -402,9 +405,14 @@ impl FileView {
         let known = self.paper.held.as_ref().map(|held| held.version.clone());
         // Whoever types has more on screen than the server. That comes with a later version.
         let types = sheet.unsaved().is_some() && sheet.stop().is_none() && known.is_some();
-        let types = types || self.paper.is_changing(cx);
+        // What was typed before a restart can come after the text, which is the same version then.
+        // Nobody could type before that, so all of it is taken once more.
+        let unread = sheet.is_unread();
+        let late = self.early && !unread;
+        let types = (types || self.paper.is_changing(cx)) && !late;
         let new = content.map(|(revision, content)| (revision.to_string(), content));
-        let new = new.filter(|(version, _)| known.as_ref() != Some(version) && !types);
+        let is_new = |version: &String| late || known.as_ref() != Some(version);
+        let new = new.filter(|(version, _)| is_new(version) && !types);
         // A field that is composing takes no other text.
         let waits = composes && new.is_some();
         let new = new.filter(|_| !composes);
@@ -413,6 +421,7 @@ impl FileView {
         let picture = self.wanted_picture(sheet);
         if let Some((version, content)) = new {
             let held = Held::new(version, content, region(cx));
+            self.early = unread;
             let looks = self.looking.is_some();
             if let Content::Text(text) = &held.content {
                 let text = text.text.concat();

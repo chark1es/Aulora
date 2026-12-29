@@ -681,6 +681,79 @@ fn a_file_that_the_device_has_found_first_is_not_read_twice() {
     assert_eq!(app.sheet("a").problem(1), None);
 }
 
+/// The store is slow, and gives the file and its text before what was typed there.
+#[test]
+fn nobody_types_over_a_draft_that_is_still_being_read() {
+    let mut app = App::online();
+    app.open("a", 1, "tiles");
+    app.cut();
+    edit_a(&mut app, "blue ");
+    let mut app = App::beginning(app.store);
+    app.call(|drive, now| drive.open_file(&id("a"), now));
+    let new = |app: &mut App, words: &str| {
+        app.with(|drive, now| drive.edit(&id("a"), typed_word(words), now))
+    };
+    let (mut has_text, mut tries) = (false, 0);
+    while let Some(job) = app.jobs.pop_front() {
+        app.store(job);
+        if !app.sheet("a").is_unread() {
+            break;
+        }
+        has_text |= app.sheet("a").content().is_some();
+        // The text can be there already, and is only to be read.
+        assert!(app.sheet("a").shown().is_none_or(|shown| !shown.edit));
+        assert!(
+            new(&mut app, "new ")
+                .unwrap_err()
+                .contains("still being read")
+        );
+        tries += 1;
+    }
+    assert!(has_text && tries > 1, "the text came first");
+    app.slow = false;
+    app.catch_up();
+    // A view takes it over now, although the version is still the same.
+    assert_eq!(typed(&app.sheet("a").unsaved().unwrap()), "blue ");
+    assert!(app.sheet("a").shown().unwrap().edit);
+    new(&mut app, "dark ").unwrap();
+    let words = typed(&app.sheet("a").unsaved().unwrap());
+    assert!(
+        words.contains("blue ") && words.contains("dark "),
+        "{words}"
+    );
+    // The same after the next restart.
+    let app = app.restart();
+    let kept = typed(&app.sheet("a").unsaved().unwrap());
+    assert_eq!(kept, words);
+}
+
+#[test]
+fn nobody_types_over_the_draft_of_a_google_document_either() {
+    let mut app = App::online();
+    app.open_doc("tiles");
+    app.type_into_doc("tiles", "blue ");
+    let mut app = App::beginning(app.store);
+    app.welcome(2);
+    // Google is faster than this disk.
+    app.open_doc("tiles");
+    assert!(!app.doc().can_edit());
+    let edits = Edits::Word(vec![WordEdit::Type {
+        paragraph: 0,
+        seen: "tiles".into(),
+        start: 0,
+        end: 0,
+        new: "new ".into(),
+    }]);
+    let tried = app.with(|drive, now| drive.edit_doc(&id("plan"), "r1", Some("t1"), edits, now));
+    assert!(tried.unwrap_err().contains("still being read"));
+    app.says.clear();
+    app.slow = false;
+    app.catch_up();
+    assert!(app.says.contains(&Say::Doc(id("plan"))));
+    assert!(app.doc().can_edit());
+    assert_eq!(typed(&app.doc().unsaved().unwrap()), "blue ");
+}
+
 #[test]
 fn what_is_typed_is_saved_after_a_pause_and_once_only() {
     let mut app = App::online();
@@ -1403,7 +1476,15 @@ fn told(revision: i64, current: &str, older: &str) -> Value {
         "" => json!({}),
         says => json!({says: true}),
     };
-    json!({"revision": revision, "current": finding(current), "older": finding(older)})
+    // One of them lies beside the others.
+    let (versions, current, older) = (revision + 1, finding(current), finding(older));
+    json!({"revision": revision, "versions": versions, "current": current, "older": older})
+}
+
+/// Nobody had the file by name before.
+fn share(people: Vec<aulora_api::files::Person>) -> Change {
+    let seen = vec![];
+    Change::Share { seen, people }
 }
 
 fn open_channel() -> Change {
@@ -1425,6 +1506,18 @@ impl App {
 
     fn decide(&mut self, act: u64, take: Take) {
         self.call(|drive, now| drive.answer(act, take, now));
+    }
+
+    /// What each move says about the look before it.
+    fn looked(&self) -> Vec<Option<i64>> {
+        let moves = self.wants.iter().filter_map(|want| match want {
+            Want::Change {
+                act_on: Act::Move(own),
+                ..
+            } => Some(own.looked),
+            _ => None,
+        });
+        moves.collect()
     }
 
     fn copies(&self) -> Vec<aulora_api::files::CopyClean> {
@@ -1456,6 +1549,8 @@ fn nobody_gets_to_read_a_picture_before_it_was_looked_at() {
     assert_eq!(app.has("Move"), 0);
     app.decide(act, Take::AsItIs);
     assert_eq!(app.has("Move"), 1);
+    // The server lets nobody read a version that came after its look.
+    assert_eq!(app.looked(), [Some(4)]);
     app.done("Move", Ok(Value::Null));
     // It is the same number from the beginning to the end.
     let result = Ok(());
@@ -1492,7 +1587,7 @@ fn what_says_nothing_or_goes_to_nobody_new_is_not_asked_about() {
     let mut app = App::with_photo();
     app.change("words", open_channel());
     app.change("boat", Change::Rename("lake.jpg".into()));
-    app.change("boat", Change::Share(vec![]));
+    app.change("boat", share(vec![]));
     assert_eq!(app.has("GetTells"), 0);
     assert_eq!(
         (app.has("Move"), app.has("Rename"), app.has("Share")),
@@ -1502,6 +1597,8 @@ fn what_says_nothing_or_goes_to_nobody_new_is_not_asked_about() {
     app.answer("GetTells", Ok(told(3, "", "")));
     assert!(!app.says.contains(&Say::Asks(act)));
     assert_eq!(app.has("Move"), 2);
+    // A text needs no look, and a picture that says nothing had one.
+    assert_eq!(app.looked(), [None, Some(4)]);
 }
 
 #[test]
@@ -1525,10 +1622,11 @@ fn others_get_a_copy_and_the_picture_stays_where_it_is() {
         user: id("theo"),
         edit: false,
     };
-    let act = app.change("boat", Change::Share(vec![theo.clone()]));
+    let act = app.change("boat", share(vec![theo.clone()]));
     app.answer("GetTells", Ok(told(3, "camera", "")));
     app.decide(act, Take::Clean);
     let copy = app.copies().remove(0);
+    assert!(copy.seen.is_empty(), "nobody had the original");
     assert_eq!((copy.place, copy.people), (FilePlace::Private, vec![theo]));
     assert_eq!(copy.name, "boat (copy).jpg");
     assert_eq!(app.has("Share"), 0);
@@ -2041,6 +2139,37 @@ fn nothing_leaves_before_the_device_has_it() {
     app.welcome(2);
     app.passes(5_000);
     assert_eq!(of(&app), first, "so it does nothing twice");
+}
+
+/// Somebody types while the device still writes what they typed before, and quits.
+#[test]
+fn the_newest_words_are_in_what_the_app_waits_for_before_it_ends() {
+    let mut app = App::online();
+    app.open("a", 1, "tiles");
+    app.cut();
+    assert!(!app.drive.is_writing());
+    app.slow = true;
+    edit_a(&mut app, "blue ");
+    edit_a(&mut app, "dark ");
+    assert_eq!(app.jobs.len(), 1, "one at a time");
+    assert!(app.drive.is_writing());
+    app.call(Drive::rest);
+    // What the store has by now is all that the next run finds.
+    let all: Vec<Job> = app.jobs.drain(..).collect();
+    let App {
+        mut store,
+        mut keeper,
+        ..
+    } = app;
+    for job in all {
+        keeper.run(&mut store, job);
+    }
+    let app = App::on(store);
+    let words = typed(&app.sheet("a").unsaved().unwrap());
+    assert!(
+        words.contains("blue ") && words.contains("dark "),
+        "{words}"
+    );
 }
 
 #[test]

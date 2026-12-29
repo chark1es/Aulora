@@ -275,9 +275,16 @@ impl Hub {
         self.ledger.is_failing()
     }
 
-    /// Something is nowhere but in memory.
+    /// The device hasn't written down everything yet.
     pub fn is_behind(&self) -> bool {
         self.ledger.is_behind()
+    }
+
+    /// The app is about to end, so the store gets all that waits.
+    pub fn rest(&mut self) {
+        for job in self.ledger.rest() {
+            self.want(Want::Store(job));
+        }
     }
 
     pub fn purge(&mut self, streams: Vec<String>) {

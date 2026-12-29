@@ -20,7 +20,7 @@ use aulora_client_files::{
 
 use crate::{
     Fresh, Now, Rescued, Say,
-    file::{EDITS_SLOT, UNSENT},
+    file::{EDITS_SLOT, STILL_READING, UNSENT},
     hub::{Asked, Hub, NO_CHANCE, is_gone, later},
     keeper::Slot,
     words::{refusal, typed},
@@ -153,11 +153,14 @@ impl Doc {
         }
     }
 
+    /// Not before it is known what was typed here before a restart: something new would take its
+    /// place.
     pub fn can_edit(&self) -> bool {
-        match &self.cells {
+        let may = match &self.cells {
             Some(cells) => cells.can_edit,
             None => self.seen().is_some_and(|seen| seen.can_edit),
-        }
+        };
+        may && !self.loading
     }
 
     /// Google's name for what is shown. Another one doesn't always read differently.
@@ -371,6 +374,7 @@ impl Docs {
             return;
         };
         doc.loading = false;
+        hub.say(Say::Doc(doc.id.clone()));
         if doc.session.is_none()
             && let Ok(draft) = serde_json::from_str::<Draft>(text)
         {
@@ -575,6 +579,9 @@ impl Docs {
         now: Now,
     ) -> Result<(), String> {
         let doc = self.open.get_mut(id).ok_or(CANT_EDIT)?;
+        if doc.loading {
+            return Err(STILL_READING.into());
+        }
         if !doc.can_edit() {
             return Err(CANT_EDIT.into());
         }
