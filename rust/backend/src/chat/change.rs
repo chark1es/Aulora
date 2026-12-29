@@ -61,6 +61,10 @@ impl Handle for Edit {
             .execute(ctx.db())
             .await?;
         message_changed(ctx, &channel, &self.message);
+        if found.has_replies() {
+            // It stands in lists of threads, also of those who don't have the channel open.
+            counts_changed(ctx, &channel);
+        }
         if !own {
             note(ctx, "message.edit", &self.message, &found).await?;
         }

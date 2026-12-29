@@ -111,6 +111,23 @@ async fn a_reader_who_comes_back_misses_nothing_and_gets_nothing_twice() {
     server.close().await;
 }
 
+/// Whoever has a list of threads doesn't have all of their channels open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_message_with_replies_moves_the_counts_on() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let root = say(&server, "mira", "general", "root").await;
+    let plain = say(&server, "mira", "general", "plain").await;
+    run(&server, "mod", reply(&root, "one")).await.unwrap();
+    let before = head(&server, "activity:general").await;
+    run(&server, "mira", edit(&plain, "changed")).await.unwrap();
+    assert_eq!(head(&server, "activity:general").await, before);
+    run(&server, "mira", edit(&root, "changed")).await.unwrap();
+    assert_eq!(head(&server, "activity:general").await, before + 1);
+    server.close().await;
+}
+
 /// The frames go into the clients as they come: into the line of messages that the web shows,
 /// and into the whole conversation of the apps.
 #[tokio::test(flavor = "multi_thread")]
