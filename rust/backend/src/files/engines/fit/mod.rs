@@ -10,14 +10,19 @@
 mod book;
 mod deck;
 mod drift;
+mod lines;
+mod names;
 mod tree;
 mod word;
 
+pub(super) use book::{mixed, numbered};
 pub(super) use drift::Drift;
+pub(in crate::files) use lines::in_place;
 pub(in crate::files) use tree::{Part, follow};
 
 use super::super::edit::Refusal;
 use aulora_documents::{Document, Edit, Format as Office, TextFormat, TextRun};
+use names::Names;
 use std::{collections::HashMap, hash::Hash, ops::Range};
 
 fn moved<T>(why: &'static str) -> Result<T, Refusal> {
@@ -108,8 +113,8 @@ fn anchors<T: Eq + Hash>(
 /// As [`align`], but only what can't be another item that looks the same. `says` is false for one
 /// that is alike wherever it is, such as an empty line.
 ///
-/// What is there once on both sides is found by itself, and parts the rest. Of others there have
-/// to be as many as before between two of those, or nobody knows which one is new.
+/// What is there once on both sides is found by itself, and parts the rest. Of others nothing is
+/// found where there are more or fewer items than before between two of those.
 pub(in crate::files) fn certain<T: Eq + Hash>(
     old: &[T],
     new: &[T],
@@ -136,27 +141,14 @@ pub(in crate::files) fn certain<T: Eq + Hash>(
     if told { found } else { vec![None; old.len()] }
 }
 
-/// Items between two that are certain.
+/// Items between two that are certain. If any came or went, those that look like another can be
+/// that one, and somebody can have changed one and put in its like.
 fn between<T: Eq + Hash>(old: &[T], new: &[T]) -> Vec<(usize, usize)> {
-    if old.len() == new.len() {
-        // Some may have been changed, and none came or went.
-        let same = (0..old.len()).filter(|&at| old[at] == new[at]);
-        return same.map(|at| (at, at)).collect();
+    if old.len() != new.len() {
+        return Vec::new();
     }
-    let mut counts: HashMap<&T, (usize, usize)> = HashMap::new();
-    for item in old {
-        counts.entry(item).or_default().0 += 1;
-    }
-    for item in new {
-        counts.entry(item).or_default().1 += 1;
-    }
-    let same = |(a, b): &(&T, &T)| a == b && counts.get(a).is_some_and(|held| held.0 == held.1);
-    let front = old.iter().zip(new).take_while(same).count();
-    let (a, b) = (&old[front..], &new[front..]);
-    let back = a.iter().rev().zip(b.iter().rev()).take_while(same).count();
-    let front = (0..front).map(|at| (at, at));
-    let back = (1..=back).map(|at| (old.len() - at, new.len() - at));
-    front.chain(back).collect()
+    let same = (0..old.len()).filter(|&at| old[at] == new[at]);
+    same.map(|at| (at, at)).collect()
 }
 
 /// Whether nothing among these has moved: there are as many, and what is there once on both
@@ -258,30 +250,34 @@ fn look(
 /// Follows two versions of a file through the steps of an edit that are made to both.
 pub(super) struct Fit {
     format: Office,
-    slides: Option<deck::Slides>,
+    /// The slides or the sheets.
+    names: Option<Names>,
 }
 
 impl Fit {
     pub(super) fn new(format: Office, own: &[u8], theirs: &[u8]) -> Result<Self, Refusal> {
-        let slides = match format {
-            Office::Pptx => Some(deck::Slides::read(own, theirs)?),
-            _ => None,
+        let ids = |bytes: &[u8]| Ok::<_, Refusal>(open(format, bytes)?.ids()?);
+        let names = match format {
+            Office::Docx => None,
+            _ => Some(Names::new(&ids(own)?, &ids(theirs)?)),
         };
-        Ok(Self { format, slides })
+        Ok(Self { format, names })
     }
 
     /// The edits of one step as they are to be made to `theirs`, if they were to be made to
-    /// `own`. The next step then comes after both have them.
+    /// `own`. The next step then comes after both have them. `read` has the format of numbers
+    /// that each of them was read with, see [`numbered`].
     pub(super) fn step(
         &mut self,
         own: &[u8],
         theirs: &[u8],
         edits: &[Edit],
+        read: &[Option<String>],
     ) -> Result<Vec<Edit>, Refusal> {
-        let fitted = match (self.format, &mut self.slides) {
-            (Office::Docx, _) => word::fit(own, theirs, edits),
-            (_, Some(slides)) => slides.fit(own, theirs, edits),
-            _ => book::fit(own, theirs, edits),
+        let fitted = match (self.format, &mut self.names) {
+            (Office::Pptx, Some(names)) => deck::fit(names, own, theirs, edits),
+            (Office::Xlsx, Some(names)) => book::fit(names, own, theirs, edits, read),
+            _ => word::fit(own, theirs, edits),
         }?;
         // More goes with a slide or a row than what was compared to find it: notes, pictures,
         // looks. All of it has to be what the person saw.

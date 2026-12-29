@@ -123,6 +123,7 @@ fn set(sheet: &str, cell: &str, seen: CellContent, content: CellContent) -> Shee
         cell: cell.into(),
         seen,
         content,
+        number: None,
     }
 }
 
@@ -661,6 +662,175 @@ async fn what_others_wrote_in_a_sheet_is_never_overwritten_unseen() {
     rig.close().await;
 }
 
+/// Each of these fits by its place and by what the cell holds. Something else that it reads or
+/// replaces is another one by now.
+#[tokio::test(flavor = "multi_thread")]
+async fn whatever_an_edit_of_a_sheet_reads_or_replaces_is_as_the_person_saw_it() {
+    let mut plan = Sheet::new(0, "Plan", 50, 10);
+    for (row, letter) in ["a", "b", "c"].into_iter().enumerate() {
+        plan.set(row, 0, json!({"stringValue": letter}));
+    }
+    plan.set(3, 1, json!({"numberValue": 10}));
+    let mut costs = Sheet::new(5, "Costs", 20, 5);
+    costs.set(6, 1, json!({"numberValue": 900}));
+    let Some(rig) = Rig::new(vec![plan, costs]).await else {
+        return;
+    };
+    let moved = |answer: Result<EditedGoogle, Failure>| {
+        let answer = answer.unwrap();
+        assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+    };
+    let saved = |answer: Result<EditedGoogle, Failure>| {
+        let answer = answer.unwrap();
+        assert!(matches!(answer, EditedGoogle::Saved { .. }), "{answer:?}");
+    };
+    let rows = |sheet: i64, at: u32, count: u32| json!({"sheetId": sheet, "dimension": "ROWS", "startIndex": at, "endIndex": at + count});
+    let insert = |sheet: i64, at: u32, count: u32| json!({"insertDimension": {"range": rows(sheet, at, count), "inheritFromBefore": false}});
+
+    // The amount that a formula reads is two rows lower, or on a sheet that isn't the same.
+    let formula = || {
+        let content = CellContent::Formula("Costs!B7*5".into());
+        vec![set("Plan", "D1", CellContent::Empty, content)]
+    };
+    let seen = rig.read().await.revision;
+    rig.theirs(insert(5, 3, 2));
+    moved(rig.send(&rig.edit("a", &seen, formula())).await);
+    let seen = rig.read().await.revision;
+    let properties = json!({"sheetId": 5, "title": "Old costs"});
+    rig.theirs(json!({"updateSheetProperties": {"properties": properties, "fields": "title"}}));
+    let properties = json!({"sheetId": 9, "title": "Costs", "index": 1,
+        "gridProperties": {"rowCount": 20, "columnCount": 5}});
+    rig.theirs(json!({"addSheet": {"properties": properties}}));
+    moved(rig.send(&rig.edit("b", &seen, formula())).await);
+    let seen = rig.read().await.revision;
+    alone(&rig.send(&rig.edit("b", &seen, formula())).await.unwrap());
+
+    // Another colour for the same cell, and one for something else of it.
+    let look = |fields: &str, format: Value, row: u32, column: u32| {
+        let range = json!({"sheetId": 0, "startRowIndex": row, "endRowIndex": row + 1,
+            "startColumnIndex": column, "endColumnIndex": column + 1});
+        let fields = format!("userEnteredFormat.{fields}");
+        json!({"repeatCell": {"range": range, "cell": {"userEnteredFormat": format},
+            "fields": fields}})
+    };
+    let format = |format: CellFormat| {
+        vec![SheetEdit::FormatCells {
+            sheet: "Plan".into(),
+            range: "A1".into(),
+            format,
+        }]
+    };
+    let seen = rig.read().await.revision;
+    let blue = json!({"backgroundColorStyle":
+        {"rgbColor": {"red": 0.0, "green": 0.0, "blue": 1.0}}});
+    rig.theirs(look("backgroundColorStyle", blue, 0, 0));
+    let green = CellFormat {
+        fill: Some("00c000".into()),
+        ..CellFormat::default()
+    };
+    moved(rig.send(&rig.edit("c", &seen, format(green))).await);
+    let bold = CellFormat {
+        bold: Some(true),
+        ..CellFormat::default()
+    };
+    saved(rig.send(&rig.edit("d", &seen, format(bold))).await);
+
+    // The width of the same column, and of another one.
+    let width = |columns: &str| {
+        vec![SheetEdit::SetColumnWidth {
+            sheet: "Plan".into(),
+            columns: columns.into(),
+            width: Some(20.0),
+        }]
+    };
+    let seen = rig.read().await.revision;
+    let range = json!({"sheetId": 0, "dimension": "COLUMNS", "startIndex": 1, "endIndex": 2});
+    rig.theirs(json!({"updateDimensionProperties": {"range": range,
+        "properties": {"pixelSize": 200}, "fields": "pixelSize"}}));
+    moved(rig.send(&rig.edit("e", &seen, width("B"))).await);
+    saved(rig.send(&rig.edit("f", &seen, width("C"))).await);
+
+    // The cell shows percentages now, and 20 is another number there.
+    let twenty = |number: Option<&str>| {
+        vec![SheetEdit::Set {
+            sheet: "Plan".into(),
+            cell: "B4".into(),
+            seen: CellContent::Number(10.0),
+            content: CellContent::Number(20.0),
+            number: number.map(Into::into),
+        }]
+    };
+    let seen = rig.read().await.revision;
+    let percent = json!({"numberFormat": {"type": "PERCENT", "pattern": "0%"}});
+    rig.theirs(look("numberFormat", percent, 3, 1));
+    moved(
+        rig.send(&rig.edit("g", &seen, twenty(Some("General"))))
+            .await,
+    );
+    moved(rig.send(&rig.edit("h", &seen, twenty(None))).await);
+    let seen = rig.read().await.revision;
+    moved(
+        rig.send(&rig.edit("i", &seen, twenty(Some("General"))))
+            .await,
+    );
+    alone(
+        &rig.send(&rig.edit("i", &seen, twenty(Some("0%"))))
+            .await
+            .unwrap(),
+    );
+    rig.close().await;
+}
+
+/// The person sees the first three rows, and the price is for the third one. A row comes in front
+/// of that, just as empty, and the first three still look alike but for one name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_that_comes_at_the_edge_of_what_somebody_sees_gets_nothing_of_theirs() {
+    let Some(rig) = Rig::letters().await else {
+        return;
+    };
+    let part = rig.asked(Some("Plan"), Some("A1:B3"));
+    let seen = rig.world.act("mira", &part).await.unwrap().revision;
+    let range = json!({"sheetId": 0, "dimension": "ROWS", "startIndex": 2, "endIndex": 3});
+    rig.theirs(json!({"insertDimension": {"range": range, "inheritFromBefore": false}}));
+    rig.theirs(put(2, 0, "new"));
+    let writes = rig.writes();
+    let price = vec![set(
+        "Plan",
+        "B3",
+        CellContent::Empty,
+        CellContent::Number(5.0),
+    )];
+    let answer = rig.send(&rig.edit("a", &seen, price)).await.unwrap();
+    assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+    assert_eq!((rig.writes(), rig.value(2, 1)), (writes, Value::Null));
+    rig.close().await;
+}
+
+/// A text such as `=1+1` is no formula, and only what the cell holds can say so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_of_a_cell_says_what_both_sides_hold() {
+    let Some(rig) = Rig::letters().await else {
+        return;
+    };
+    let seen = rig.read().await.revision;
+    // That counts as a change, so the person looks once more.
+    rig.google
+        .in_book("budget", |book| book.after = vec![put(1, 0, "TRUE")]);
+    assert_ne!(rig.read().await.revision, seen);
+    let seen = rig.read().await.revision;
+    let edit = rig.edit("a", &seen, vec![set("Plan", "A2", text("b"), text("=1+1"))]);
+    let answer = rig.send(&edit).await.unwrap();
+    let EditedGoogle::Saved { review, .. } = &answer else {
+        panic!("{answer:?}");
+    };
+    let cell = review[0].cell.as_ref().unwrap();
+    assert_eq!(cell.yours, text("=1+1"));
+    assert_eq!(cell.now, Some(text("TRUE")));
+    // A repeat hears the same.
+    assert_eq!(rig.send(&edit).await.unwrap(), answer);
+    rig.close().await;
+}
+
 /// Whatever goes with a deletion has to be what the person saw. Each of these is asked for
 /// from a view that is older than what somebody else has just done.
 #[tokio::test(flavor = "multi_thread")]
@@ -696,9 +866,16 @@ async fn nothing_that_somebody_has_just_written_is_deleted_unseen() {
         assert!(why.contains("what would be removed"), "{why}");
     }
     assert_eq!((rig.writes(), rig.rows()), (writes, 50));
-    // Another row of the same view can go, because all of it was seen.
+    // Borders and rules go with a row too, and Google wasn't asked for those. So another row of
+    // the same view goes only once the person has seen it as it is now.
     let answer = rig.send(&rig.edit("b", &seen, vec![row("3")])).await;
-    assert!(matches!(answer, Ok(EditedGoogle::Saved { .. })));
+    assert!(matches!(answer, Ok(EditedGoogle::Moved { .. })));
+    let seen = rig.read().await.revision;
+    alone(
+        &rig.send(&rig.edit("b", &seen, vec![row("3")]))
+            .await
+            .unwrap(),
+    );
     assert_eq!(rig.value(1, 0), json!({"stringValue": "theirs"}));
 
     // A note isn't shown here, and goes with its row all the same.

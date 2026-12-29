@@ -189,6 +189,29 @@ fn slides_and_sheets_keep_their_numbers() {
     let (from, to) = (0, 1);
     let after = ids(Format::Pptx, &edit(SlideEdit::MoveSlide { seen, from, to }));
     assert_eq!(after, turned);
+    // The number of one that was removed isn't given to the next.
+    let last = seen - 1;
+    let gone = Edit::SlideStructure(SlideEdit::RemoveSlide { seen, slide: last });
+    let fewer = common::apply(Format::Pptx, &show, &[gone]).unwrap().bytes;
+    let copy = |bytes: &[u8]| {
+        let seen = seen - 1;
+        let copy = Edit::SlideStructure(SlideEdit::DuplicateSlide { seen, slide: 0 });
+        ids(
+            Format::Pptx,
+            &common::apply(Format::Pptx, bytes, &[copy]).unwrap().bytes,
+        )
+    };
+    let (one, two) = (copy(&fewer), copy(&fewer));
+    assert!(!before.contains(&one[1]) && !before.contains(&two[1]));
+    assert_ne!(one[1], two[1], "it is by chance, and not by what is there");
+    // PowerPoint gives numbers again, and writes another one into each slide.
+    let slide = |number: &str, made: Option<&str>| aulora_documents::Mark {
+        number: number.into(),
+        made: made.map(Into::into),
+    };
+    assert!(slide("256", Some("1")).is(&slide("256", None)));
+    assert!(!slide("256", Some("1")).is(&slide("256", Some("2"))));
+    assert!(!slide("", None).is(&slide("", None)));
 
     let budget = workbook::budget();
     let renamed = Edit::SheetStructure(SheetEdit::RenameSheet {

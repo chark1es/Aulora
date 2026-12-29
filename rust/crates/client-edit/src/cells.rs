@@ -278,6 +278,7 @@ impl Chosen<'_> {
                 cell: name_of(row, column),
                 seen: cell.holds.clone().unwrap_or(CellContent::Empty),
                 content: CellContent::Empty,
+                number: None,
             });
         let join = SheetEdit::MergeCells {
             sheet: self.table.name.clone(),
@@ -438,6 +439,7 @@ mod tests {
             cell: cell.into(),
             seen: CellContent::Text(seen.into()),
             content: CellContent::Empty,
+            number: None,
         };
         let one = |range: &str| SheetEdit::MergeCells {
             sheet: "Costs".into(),

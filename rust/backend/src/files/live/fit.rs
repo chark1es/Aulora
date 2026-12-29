@@ -105,6 +105,7 @@ pub(super) fn review(expected: &Tab, now: &Tab) -> (bool, Vec<Review>) {
         yours,
         at: near[at].map(|index| Place::Paragraph { index }),
         now: near[at].map(|at| found[at].clone()),
+        cell: None,
     });
     (true, review.collect())
 }

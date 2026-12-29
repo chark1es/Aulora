@@ -789,6 +789,7 @@ impl Meanwhile {
                         cell: own.cell.clone(),
                         seen: own.seen.clone(),
                         content: own.content.clone(),
+                        number: None,
                     });
                     cells.extend(own.format());
                 }
@@ -879,6 +880,7 @@ fn collect(edits: &Edits, lines: &mut Vec<OwnLine>, cells: &mut Vec<OwnCell>) ->
                     cell,
                     seen,
                     content,
+                    ..
                 } = step
                 else {
                     rest.extend(did(&Edits::Workbook(vec![step.clone()])));
@@ -1129,6 +1131,7 @@ mod tests {
             yours: "blue tiles".into(),
             at: Some(files::Place::Paragraph { index: 0 }),
             now: Some("red tiles".into()),
+            cell: None,
         };
         // It went on by one paragraph since then.
         let now = ["New", "red tiles"];
@@ -1176,6 +1179,7 @@ mod tests {
             cell: cell.into(),
             seen,
             content: new,
+            number: None,
         }
     }
 

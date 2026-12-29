@@ -1,9 +1,9 @@
 //! Workbooks. Their rows and columns have no names, so what they hold has to show that they are
 //! where they were.
 use super::super::super::edit::Refusal;
-use super::{LOOK, LOST, kept, moved, open};
+use super::{LOOK, LOST, Names, in_place, kept, moved, open};
 use aulora_documents::{
-    BookModel, CellContent, CellFormat, Document, Edit, Format as Office, Outline, Sheet,
+    BookModel, CellContent, CellEdit, CellFormat, Document, Edit, Format as Office, Outline, Sheet,
     SheetEdit, SheetModel,
 };
 use std::{
@@ -18,6 +18,10 @@ const SHIFTED: &str = "somebody added or removed rows or columns there";
 const READS: &str = "somebody changed the cells or names that the formula uses";
 const SIZE: &str = "somebody changed that size too";
 const MERGED: &str = "somebody merged or split cells there";
+const NUMBER: &str =
+    "that cell shows numbers in another way now, so this one would mean something else";
+/// A cell without a format of numbers.
+const PLAIN: &str = "General";
 
 /// The row and column of an address such as `B7`.
 fn address(text: &str) -> Option<(u32, u32)> {
@@ -57,50 +61,24 @@ fn lines(sheet: &Sheet, rows: bool) -> BTreeMap<u32, Line> {
     found
 }
 
-/// Where each kind of line stands.
-fn places(lines: &BTreeMap<u32, Line>) -> HashMap<&Line, Vec<u32>> {
-    let mut found: HashMap<&Line, Vec<u32>> = HashMap::new();
-    for (at, line) in lines {
-        found.entry(line).or_default().push(*at);
-    }
-    found
+/// Whether every row and column is certainly where it was, and it is the sheet that it was:
+/// other programs give the number of a removed one to the next.
+fn stands(own: &Sheet, theirs: &Sheet) -> bool {
+    let still = |rows| in_place(&lines(own, rows), &lines(theirs, rows));
+    still(true) && still(false) && is_same(own, theirs)
 }
 
-/// Whether every row and column is certainly where it was. One that is there once on both sides
-/// shows it for itself and for all in front of it.
-fn stands(own: &Sheet, theirs: &Sheet) -> bool {
-    [true, false].into_iter().all(|rows| {
-        let (old, new) = (lines(own, rows), lines(theirs, rows));
-        let (before, now) = (places(&old), places(&new));
-        let mut last = 0;
-        for (line, at) in &before {
-            if let ([at], Some([there])) = (&at[..], now.get(line).map(Vec::as_slice)) {
-                if at != there {
-                    return false;
-                }
-                last = last.max(*at);
-            }
-        }
-        // Behind the last of them, others have to show it.
-        let behind = |lines: &BTreeMap<u32, Line>| -> Vec<u32> {
-            lines.range(last + 1..).map(|(at, _)| *at).collect()
-        };
-        if behind(&old) == behind(&new) {
-            return true;
-        }
-        old.range(last + 1..).all(|(at, line)| {
-            // As many like it as before, or one of them may be new.
-            let count = |all: &HashMap<&Line, Vec<u32>>| {
-                let all = all.get(line).into_iter().flatten();
-                all.filter(|at| **at > last).count()
-            };
-            let stays = |there: &Line| match there == line {
-                true => count(&before) == count(&now),
-                false => there.iter().any(|cell| line.binary_search(cell).is_ok()),
-            };
-            new.get(at).is_some_and(stays)
-        })
-    })
+/// Whether a sheet that held something still holds any of it.
+fn is_same(own: &Sheet, theirs: &Sheet) -> bool {
+    let held = |sheet: &Sheet| -> HashSet<String> {
+        let cells = sheet.cells.iter();
+        let cells = cells.filter(|cell| cell.content != CellContent::Empty);
+        cells
+            .map(|cell| format!("{} {:?}", cell.address, cell.content))
+            .collect()
+    };
+    let (own, theirs) = (held(own), held(theirs));
+    own.is_empty() || !own.is_disjoint(&theirs)
 }
 
 /// Whether both hold the same in some of their cells.
@@ -140,8 +118,6 @@ fn area(text: &str) -> Option<(Range<u32>, Range<u32>)> {
 struct Book<'a> {
     file: Document<'a>,
     sheets: Vec<Sheet>,
-    /// The number that the file keeps for each sheet.
-    ids: Vec<String>,
     /// Its looks, read if they are asked for.
     model: OnceCell<BookModel>,
 }
@@ -152,11 +128,9 @@ impl<'a> Book<'a> {
         let Outline::Sheets(sheets) = file.outline()? else {
             return moved(SHEET);
         };
-        let ids = file.ids()?;
         Ok(Self {
             file,
             sheets,
-            ids,
             model: OnceCell::new(),
         })
     }
@@ -176,6 +150,20 @@ impl<'a> Book<'a> {
     fn form(&self, sheet: usize) -> Result<&SheetModel, Refusal> {
         let found = self.model()?.sheets.get(sheet);
         found.map_or_else(|| moved(SHEET), Ok)
+    }
+
+    /// How a cell shows numbers. None for a cell or a sheet that isn't there, or for a format
+    /// that only the system could tell.
+    fn number(&self, cell: &CellEdit) -> Result<Option<&str>, Refusal> {
+        let Some(sheet) = self.called(&cell.sheet) else {
+            return Ok(None);
+        };
+        let wanted = address(&cell.cell.to_uppercase().replace('$', ""));
+        let mut cells = self.sheets[sheet].cells.iter();
+        let found = cells.find(|own| address(&own.address) == wanted);
+        let style = found.map_or(0, |own| own.style as usize);
+        let format = self.model()?.formats.get(style);
+        Ok(format.and_then(|format| format.number.as_deref()))
     }
 
     /// How the cells of a range look in what `wanted` says, but for those that look as a cell
@@ -230,17 +218,18 @@ fn said(wanted: &CellFormat, held: &CellFormat) -> CellFormat {
 struct Books<'a> {
     own: Book<'a>,
     theirs: Book<'a>,
+    names: &'a mut Names,
     /// Sheets by their place in both, with whether they are known to stand.
     stood: HashSet<(usize, usize)>,
 }
 
 impl Books<'_> {
-    /// The same sheet in both: of this name, and with the same number.
+    /// The same sheet in both: of this name, and known by the same.
     fn named(&self, name: &str) -> Result<(usize, usize), Refusal> {
         let (Some(own), Some(theirs)) = (self.own.called(name), self.theirs.called(name)) else {
             return moved(SHEET);
         };
-        match self.own.ids[own] == self.theirs.ids[theirs] {
+        match self.names.place(own) == Some(theirs) {
             true => Ok((own, theirs)),
             false => moved(SHEET),
         }
@@ -321,13 +310,17 @@ impl Books<'_> {
                 }
             }
             SheetEdit::RenameSheet { sheet, .. } => {
-                self.named(sheet)?;
+                let both = self.named(sheet)?;
+                let (own, theirs) = self.sheets(both);
+                if !is_same(own, theirs) {
+                    return moved(SHEET);
+                }
             }
             SheetEdit::AddSheet { .. } | SheetEdit::MoveSheet { .. } => {
                 let names = |book: &Book| -> Vec<String> {
                     book.sheets.iter().map(|sheet| sheet.name.clone()).collect()
                 };
-                if self.own.ids != self.theirs.ids || names(&self.own) != names(&self.theirs) {
+                if !self.names.agree() || names(&self.own) != names(&self.theirs) {
                     return moved(SHEETS);
                 }
             }
@@ -395,23 +388,197 @@ impl Books<'_> {
     }
 }
 
-pub(super) fn fit(own: &[u8], theirs: &[u8], edits: &[Edit]) -> Result<Vec<Edit>, Refusal> {
+/// The sheets after the edit is made to both.
+fn follow(names: &mut Names, own: &Book, theirs: &Book, edit: &SheetEdit) {
+    match edit {
+        SheetEdit::AddSheet { at, .. } => names.add(*at, *at),
+        SheetEdit::RemoveSheet { sheet } => {
+            if let Some((own, theirs)) = own.called(sheet).zip(theirs.called(sheet)) {
+                names.remove(own, theirs);
+            }
+        }
+        SheetEdit::MoveSheet { sheet, to } => {
+            if let Some(from) = own.called(sheet).zip(theirs.called(sheet)) {
+                names.shift(from, (*to, *to));
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn fit(
+    names: &mut Names,
+    own: &[u8],
+    theirs: &[u8],
+    edits: &[Edit],
+    read: &[Option<String>],
+) -> Result<Vec<Edit>, Refusal> {
     let mut books = Books {
         own: Book::read(own)?,
         theirs: Book::read(theirs)?,
+        names,
         stood: HashSet::new(),
     };
-    for edit in edits {
+    if (books.own.sheets.len(), books.theirs.sheets.len()) != books.names.count() {
+        return moved(SHEETS);
+    }
+    for (at, edit) in edits.iter().enumerate() {
         match edit {
             Edit::Cell(cell) => {
                 books.stood(&cell.sheet)?;
+                // What a number means depends on how the cell shows it, whether the app says so or
+                // not.
+                let counts = matches!(cell.content, CellContent::Number(_))
+                    || read.get(at).is_some_and(Option::is_some);
+                if counts && books.own.number(cell)? != books.theirs.number(cell)? {
+                    return moved(NUMBER);
+                }
             }
             Edit::SheetStructure(change) => books.fit(change)?,
             _ => return moved(SHEET),
         }
     }
     books.formulas(edits)?;
+    let Books {
+        own, theirs, names, ..
+    } = books;
+    for edit in edits {
+        if let Edit::SheetStructure(change) = edit {
+            follow(names, &own, &theirs, change);
+        }
+    }
     Ok(edits.to_vec())
+}
+
+/// Whether each cell still shows numbers in the way that a typed one was read with. `read` has
+/// that for each edit, or nothing where it makes no difference.
+pub(in crate::files::engines) fn numbered(
+    file: &[u8],
+    edits: &[Edit],
+    read: &[Option<String>],
+) -> Result<(), Refusal> {
+    if read.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    let book = Book::read(file)?;
+    for (edit, wanted) in edits.iter().zip(read) {
+        if let (Edit::Cell(cell), Some(wanted)) = (edit, wanted)
+            && book.number(cell)?.unwrap_or(PLAIN) != wanted
+        {
+            return moved(NUMBER);
+        }
+    }
+    Ok(())
+}
+
+/// The sheet that a change names, if it changes anything in it.
+fn sheet_of(edit: &Edit) -> Option<&str> {
+    match edit {
+        Edit::Cell(cell) => Some(&cell.sheet),
+        Edit::SheetStructure(change) => match change {
+            SheetEdit::FormatCells { sheet, .. }
+            | SheetEdit::SetColumnWidth { sheet, .. }
+            | SheetEdit::SetRowHeight { sheet, .. }
+            | SheetEdit::InsertRows { sheet, .. }
+            | SheetEdit::RemoveRows { sheet, .. }
+            | SheetEdit::InsertColumns { sheet, .. }
+            | SheetEdit::RemoveColumns { sheet, .. }
+            | SheetEdit::MergeCells { sheet, .. }
+            | SheetEdit::UnmergeCells { sheet, .. }
+            | SheetEdit::RenameSheet { sheet, .. }
+            | SheetEdit::MoveSheet { sheet, .. }
+            | SheetEdit::RemoveSheet { sheet } => Some(sheet),
+            SheetEdit::AddSheet { .. } => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether one version may be made of both: `side` with changes that take over what `other` has.
+/// Each cell was compared with the one of the same name, and a formula reads others. So the
+/// sheets have to have the same rows and columns, and every formula that comes along, or that
+/// stays and reads what is changed, has to read the same in both.
+pub(in crate::files::engines) fn mixed(
+    side: &[u8],
+    other: &[u8],
+    edits: &[Edit],
+) -> Result<(), Refusal> {
+    let ids = |bytes: &[u8]| Ok::<_, Refusal>(open(Office::Xlsx, bytes)?.ids()?);
+    let mut names = Names::new(&ids(side)?, &ids(other)?);
+    let mut books = Books {
+        own: Book::read(side)?,
+        theirs: Book::read(other)?,
+        names: &mut names,
+        stood: HashSet::new(),
+    };
+    let refuse = |why: String| Err(Refusal::Moved(why.into()));
+    let touched: HashSet<&str> = edits.iter().filter_map(sheet_of).collect();
+    for sheet in &touched {
+        let both = books.own.called(sheet).is_some() && books.theirs.called(sheet).is_some();
+        if both && books.stood(sheet).is_err() {
+            return refuse(format!(
+                "“{sheet}” has other rows or columns in each version, so take all of it from one"
+            ));
+        }
+    }
+    let touched: HashSet<String> = touched.iter().map(|name| name.to_lowercase()).collect();
+    // Formulas that come along, and those that stay and aren't in the other version.
+    let (mut formulas, mut set) = (Vec::new(), HashSet::new());
+    for edit in edits {
+        let Edit::Cell(cell) = edit else { continue };
+        set.insert((
+            cell.sheet.to_lowercase(),
+            address(&cell.cell.to_uppercase()),
+        ));
+        if let CellContent::Formula(text) = &cell.content {
+            formulas.push((cell.sheet.clone(), cell.cell.clone(), text.clone(), true));
+        }
+    }
+    for sheet in &books.own.sheets {
+        let there = books.theirs.called(&sheet.name);
+        let there = there.map(|at| books.theirs.sheets[at].cells.iter());
+        let there = there.into_iter().flatten();
+        let there: HashMap<&str, &CellContent> = there
+            .map(|cell| (cell.address.as_str(), &cell.content))
+            .collect();
+        for cell in &sheet.cells {
+            let CellContent::Formula(text) = &cell.content else {
+                continue;
+            };
+            let place = (sheet.name.to_lowercase(), address(&cell.address));
+            if there.get(cell.address.as_str()) != Some(&&cell.content) && !set.contains(&place) {
+                formulas.push((
+                    sheet.name.clone(),
+                    cell.address.clone(),
+                    text.clone(),
+                    false,
+                ));
+            }
+        }
+    }
+    let all = formulas.iter();
+    let all: Vec<(&str, &str)> = all
+        .map(|(sheet, _, text, _)| (sheet.as_str(), text.as_str()))
+        .collect();
+    let (here, there) = (books.own.file.reads(&all)?, books.theirs.file.reads(&all)?);
+    for ((sheet, cell, _, comes), (own, other)) in formulas.iter().zip(here.iter().zip(&there)) {
+        let sheets = own.iter().flat_map(|reads| &reads.sheets);
+        let sheets: Vec<&String> = sheets.collect();
+        // One that stays reads what it always did, unless that is changed.
+        let is_reached = sheets
+            .iter()
+            .any(|name| touched.contains(&name.to_lowercase()));
+        if !*comes && !is_reached {
+            continue;
+        }
+        let stands = sheets.iter().all(|name| books.stood(name).is_ok());
+        if own.is_none() || own != other || !stands {
+            return refuse(format!(
+                "the formula in “{sheet}”, {cell} would read other cells than in the version it is from"
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -447,11 +614,16 @@ mod tests {
         assert!(!stands(&["ax", "bx", "cx"], &["ax", "cx"]));
         // Rows that are alike: another one is between them or behind them.
         assert!(!stands(&["ax", "xx", "xx"], &["ax", "xx", "xx", "xx"]));
-        assert!(stands(&["ax", "xx", "xx"], &["ax", "xx", "xy"]));
+        assert!(!stands(&["ax", "xx", "xx"], &["ax", "xx", "xy"]));
         // The last row moved down, and got another value too.
         assert!(!stands(&["ax", "by"], &["ax", "", "bz"]));
-        // All rows are other ones, at the same places.
+        // The council's: a row in front of two that look alike, and the same with columns.
+        assert!(!stands(&["=", "="], &["=n", "=", "="]));
+        assert!(!stands(&["=="], &["===", "n"]));
+        // Another value in the only row, and something in an empty sheet.
         assert!(stands(&["ab"], &["ac"]));
         assert!(stands(&[], &["ab"]));
+        // Nothing is left of what it was, so it can be another sheet.
+        assert!(!stands(&["ab"], &["cd"]));
     }
 }

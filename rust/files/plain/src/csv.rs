@@ -262,6 +262,17 @@ impl Grid {
         self.rows.get(row).map(|r| r.fields.as_slice())
     }
 
+    /// Where a row stands in the text, with its ending. It can be on several lines.
+    pub fn stretch(&self, row: usize) -> Option<std::ops::Range<usize>> {
+        self.rows.get(row).map(|row| row.start()..row.next)
+    }
+
+    /// Whether a row of the table is just this part of the text.
+    pub fn is_row(&self, stretch: &std::ops::Range<usize>) -> bool {
+        let found = self.rows.binary_search_by_key(&stretch.start, Row::start);
+        found.is_ok_and(|at| self.rows[at].next == stretch.end)
+    }
+
     pub fn value(&self, row: usize, column: usize) -> &str {
         let field = self.row(row).and_then(|r| r.get(column));
         field.map_or("", |f| f.value.as_str())

@@ -188,8 +188,10 @@ its looks, the very pictures, the speaker's notes and whatever else goes along. 
 somebody made for one version is made to a newer one. If it isn't the same, somebody else has changed what would go.
 The server does that in [`fit`](../../backend/src/files/engines/fit/mod.rs) and refuses the edit.
 
-Three more questions belong to it. `Document::ids` gives the numbers that a file keeps for its slides or its sheets:
-two slides can look the same, and a sheet can get the name of another one. `Document::reads` says which cells a new
+Three more questions belong to it. `Document::ids` says what a file knows its slides or its sheets by: two slides can
+look the same, and a sheet can get the name of another one. A new one gets a number by chance. The next one after the
+highest could be that of a slide that somebody has just removed, and other programs do that, so what PowerPoint and Excel
+write into each one is compared too. `Document::reads` says which cells a new
 formula would read, and by which sheets, because only the formulas that were there move along when rows do. What an
 edit puts something else in place of, such as a link or a colour, is in the models.
 

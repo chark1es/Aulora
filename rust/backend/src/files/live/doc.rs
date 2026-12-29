@@ -336,6 +336,8 @@ pub(super) struct Cell {
     /// By a merged cell above it.
     pub continues: bool,
     pub body: Vec<Node>,
+    /// Everything else that Google said of it, of its row and of its column, before this edit.
+    pub frame: Whole,
 }
 
 pub(super) fn sizes(body: &[Node]) -> u32 {
@@ -572,6 +574,8 @@ impl Reader<'_> {
                     hidden: hidden && !covered,
                     continues: covered,
                     body: self.body(&cell.content),
+                    // That comes once the whole tab is read.
+                    frame: Whole::default(),
                 });
             }
             rows.push(cells);
@@ -647,6 +651,37 @@ fn wholes(content: &Value, tab: &Value, found: &mut Vec<Whole>) {
     }
 }
 
+/// Each cell with what isn't text in it: its colour, its borders, how high its row is and how wide
+/// its column. In the order of the tree, a cell before those that are inside it.
+fn frames(content: &Value, found: &mut Vec<Whole>) {
+    for element in list(content) {
+        let table = &element["table"];
+        let columns = &table["tableStyle"]["tableColumnProperties"];
+        for row in list(&table["tableRows"]) {
+            for (at, cell) in list(&row["tableCells"]).iter().enumerate() {
+                found.push(whole([
+                    &cell["tableCellStyle"],
+                    &cell["suggestedTableCellStyleChanges"],
+                    &row["tableRowStyle"],
+                    &row["suggestedTableRowStyleChanges"],
+                    &columns[at],
+                ]));
+                frames(&cell["content"], found);
+            }
+        }
+    }
+}
+
+fn set_frames(body: &mut [Node], from: &mut impl Iterator<Item = Whole>) {
+    for node in body {
+        let Node::Table(grid) = node else { continue };
+        for cell in grid.rows.iter_mut().flatten() {
+            cell.frame = from.next().unwrap_or_default();
+            set_frames(&mut cell.body, from);
+        }
+    }
+}
+
 fn set_wholes(body: &mut [Node], from: &mut impl Iterator<Item = Whole>) {
     for node in body {
         match node {
@@ -674,6 +709,9 @@ fn read_tab(raw: &RawTab, all: &Value, tabs: &mut Vec<Tab>) {
     let mut found = Vec::new();
     wholes(&own["body"]["content"], own, &mut found);
     set_wholes(&mut body, &mut found.into_iter());
+    let mut found = Vec::new();
+    frames(&own["body"]["content"], &mut found);
+    set_frames(&mut body, &mut found.into_iter());
     let mut at = 0;
     for (element, node) in inside.body.content.iter().zip(&body) {
         reader.exact &= element.start_index == at;
@@ -871,9 +909,9 @@ impl Tab {
         walk(&self.body, (&mut 0, &mut 0))
     }
 
-    /// Everything that a removed paragraph, row or column takes with it. For a new look or a
-    /// link, all that the paragraph has, since something in it gets another one. None for any
-    /// other step, and for a place that isn't there.
+    /// Everything that a removed paragraph, row or column takes with it. For a new look, a link or
+    /// letters that are typed over, all that the paragraph has, since something in it goes. None
+    /// for any other step, and for a place that isn't there.
     pub fn loses(&self, edit: &WordEdit) -> Option<Vec<Whole>> {
         fn paragraphs<'a>(body: &'a [Node], found: &mut Vec<&'a Par>) {
             for node in body {
@@ -897,38 +935,57 @@ impl Tab {
                 }
             }
         }
+        /// A cell with all that is in it.
+        fn inside(cell: &Cell, found: &mut Vec<Whole>) {
+            found.push(cell.frame);
+            for node in &cell.body {
+                match node {
+                    Node::Paragraph(par) => found.push(par.whole),
+                    Node::Table(grid) => {
+                        for cell in grid.rows.iter().flatten() {
+                            inside(cell, found);
+                        }
+                    }
+                    Node::Fixed(_) => {}
+                }
+            }
+        }
         let grid = |table: usize| {
             let mut all = Vec::new();
             tables(&self.body, &mut all);
             all.get(table).copied()
         };
+        let paragraph = |at: usize| {
+            let mut all = Vec::new();
+            paragraphs(&self.body, &mut all);
+            all.get(at).map(|par| vec![par.whole])
+        };
         let mut gone = Vec::new();
         match edit {
-            WordEdit::RemoveParagraph { paragraph, .. }
-            | WordEdit::FormatText { paragraph, .. }
-            | WordEdit::FormatParagraph { paragraph, .. }
-            | WordEdit::Link { paragraph, .. } => {
-                paragraphs(&self.body, &mut gone);
-                gone = vec![gone.get(*paragraph).copied()?];
-            }
+            WordEdit::Type { start, end, .. } if start == end => return None,
+            WordEdit::Type { paragraph: at, .. }
+            | WordEdit::RemoveParagraph { paragraph: at, .. }
+            | WordEdit::FormatText { paragraph: at, .. }
+            | WordEdit::FormatParagraph { paragraph: at, .. }
+            | WordEdit::Link { paragraph: at, .. } => return paragraph(*at),
             // The look of the second goes.
-            WordEdit::JoinParagraphs { paragraph, .. } => {
-                paragraphs(&self.body, &mut gone);
-                gone = vec![gone.get(*paragraph + 1).copied()?];
-            }
+            WordEdit::JoinParagraphs { paragraph: at, .. } => return paragraph(*at + 1),
             WordEdit::RemoveRow { table, row, .. } => {
                 for cell in grid(*table)?.rows.get(*row)? {
-                    paragraphs(&cell.body, &mut gone);
+                    inside(cell, &mut gone);
                 }
             }
             WordEdit::RemoveColumn { table, column, .. } => {
                 for row in &grid(*table)?.rows {
-                    paragraphs(&row.get(*column)?.body, &mut gone);
+                    inside(row.get(*column)?, &mut gone);
                 }
             }
-            _ => return None,
+            WordEdit::SplitParagraph { .. }
+            | WordEdit::InsertTable { .. }
+            | WordEdit::InsertRow { .. }
+            | WordEdit::InsertColumn { .. } => return None,
         }
-        Some(gone.into_iter().map(|par| par.whole).collect())
+        Some(gone)
     }
 
     /// About how much memory it takes.
@@ -950,5 +1007,74 @@ impl Tab {
             + self.looks.len() * size_of::<TextFormat>()
             + self.links.iter().map(|link| link.len() + 32).sum::<usize>()
             + 1024
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A document with a table of two rows and one column. The second cell is as `cell` says.
+    fn table(cell: Value, row: Value, column: Value) -> Tab {
+        let text = |text: &str| json!([{"paragraph": {"elements": [{"textRun": {"content": format!("{text}\n")}}]}}]);
+        let first = json!({"tableCells": [{"content": text("one"), "tableCellStyle": {}}]});
+        let second = json!({"tableCells": [{"content": text("two"), "tableCellStyle": cell}],
+            "tableRowStyle": row});
+        let style = json!({"tableColumnProperties": [column]});
+        let table = json!({"columns": 1, "tableRows": [first, second], "tableStyle": style});
+        let content = json!([{"table": table}]);
+        let tab = json!({"tabProperties": {"tabId": "t.0", "title": "One"},
+            "documentTab": {"body": {"content": content}}});
+        let bytes = serde_json::to_vec(&json!({"revisionId": "r", "tabs": [tab]})).unwrap();
+        read(&bytes).unwrap().tabs.remove(0)
+    }
+
+    #[test]
+    fn a_row_goes_with_the_look_of_its_cells() {
+        let plain = || table(json!({}), json!({}), json!({}));
+        let row = |row: usize| WordEdit::RemoveRow {
+            table: 0,
+            seen: 2,
+            row,
+        };
+        let column = WordEdit::RemoveColumn {
+            table: 0,
+            seen: 1,
+            column: 0,
+        };
+        let own = plain();
+        assert!(own.loses(&row(1)).is_some());
+        assert_eq!(own.loses(&row(1)), plain().loses(&row(1)));
+        let red = json!({"backgroundColor": {"color": {"rgbColor": {"red": 1.0}}}});
+        for theirs in [
+            table(red, json!({}), json!({})),
+            table(
+                json!({}),
+                json!({"minRowHeight": {"magnitude": 40}}),
+                json!({}),
+            ),
+        ] {
+            assert_ne!(own.loses(&row(1)), theirs.loses(&row(1)));
+            assert_ne!(own.loses(&column), theirs.loses(&column));
+            // The other row is as it was.
+            assert_eq!(own.loses(&row(0)), theirs.loses(&row(0)));
+        }
+        let wider = table(json!({}), json!({}), json!({"width": {"magnitude": 90}}));
+        assert_ne!(own.loses(&column), wider.loses(&column));
+    }
+
+    #[test]
+    fn letters_that_are_typed_over_go_and_new_ones_take_nothing() {
+        let own = table(json!({}), json!({}), json!({}));
+        let typed = |start: usize, end: usize| WordEdit::Type {
+            paragraph: 1,
+            seen: "two".into(),
+            start,
+            end,
+            new: "x".into(),
+        };
+        assert!(own.loses(&typed(0, 3)).is_some());
+        assert_eq!(own.loses(&typed(3, 3)), None);
     }
 }

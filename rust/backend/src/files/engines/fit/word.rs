@@ -2,7 +2,7 @@
 use super::super::super::edit::Refusal;
 use super::{LOOK, LOST, PARAGRAPH, Part, follow, look, moved, open, tree::Followed};
 use aulora_documents::{
-    Block, Edit, Format as Office, ParagraphModel, TextFormat, WordEdit, WordModel,
+    Block, Edit, Format as Office, ParagraphModel, TextFormat, TextLink, WordEdit, WordModel,
 };
 use std::ops::Range;
 
@@ -60,6 +60,22 @@ impl Texts {
         let own = numbered(&self.own.blocks, at);
         let theirs = numbered(&self.theirs.blocks, self.place(at)?);
         own.zip(theirs).map_or_else(|| moved(PARAGRAPH), Ok)
+    }
+
+    /// Letters that are typed over go with their look and their link.
+    fn typed(&self, at: usize, range: &Range<usize>) -> Result<(), Refusal> {
+        let (own, theirs) = self.both(at)?;
+        if range.is_empty() {
+            return Ok(());
+        }
+        let all = (&TextFormat::default(), true);
+        if look(&own.runs, range, all) != look(&theirs.runs, range, all) {
+            return moved(LOOK);
+        }
+        if touched(own, range) != touched(theirs, range) {
+            return moved(LINK);
+        }
+        Ok(())
     }
 
     fn change(&self, change: &mut WordEdit) -> Result<(), Refusal> {
@@ -136,6 +152,13 @@ impl Texts {
     }
 }
 
+/// The links that have some of these letters, whole.
+fn touched(of: &ParagraphModel, range: &Range<usize>) -> Vec<TextLink> {
+    let links = of.links.iter();
+    let links = links.filter(|link| link.start < range.end && range.start < link.end);
+    links.cloned().collect()
+}
+
 /// Whether the links that this would change lead where they did. It changes the whole of each,
 /// and the look of the text with it.
 fn linked(
@@ -144,13 +167,8 @@ fn linked(
     range: &Range<usize>,
     target: &str,
 ) -> Result<(), Refusal> {
-    let touched = |of: &ParagraphModel| {
-        let links = of.links.iter();
-        let links = links.filter(|link| link.start < range.end && range.start < link.end);
-        links.cloned().collect::<Vec<_>>()
-    };
-    let links = touched(own);
-    if links != touched(theirs) {
+    let links = touched(own, range);
+    if links != touched(theirs, range) {
         return moved(LINK);
     }
     // Another address for a link leaves its look alone.
@@ -177,7 +195,10 @@ pub(super) fn fit(own: &[u8], theirs: &[u8], edits: &[Edit]) -> Result<Vec<Edit>
     let each = edits.iter().map(|edit| {
         let mut edit = edit.clone();
         match &mut edit {
-            Edit::Word { paragraph, .. } => *paragraph = texts.place(*paragraph)?,
+            Edit::Word { paragraph, change } => {
+                texts.typed(*paragraph, &(change.start..change.end))?;
+                *paragraph = texts.place(*paragraph)?;
+            }
             Edit::WordStructure(change) => texts.change(change)?,
             _ => return moved(PARAGRAPH),
         }

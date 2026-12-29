@@ -118,6 +118,27 @@ pub enum Edit {
     SheetStructure(SheetEdit),
 }
 
+/// What a slide or a sheet is known by, in this version of its file and in others.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mark {
+    /// The number that the file keeps for it. A new one here never gets the number of one that
+    /// was removed, but other programs do that.
+    pub number: String,
+    /// What the program that made it wrote into it, such as PowerPoint and Excel. A copy that is
+    /// made here has the same.
+    pub made: Option<String>,
+}
+
+impl Mark {
+    /// Whether both can be the same slide or sheet, as far as a file tells.
+    pub fn is(&self, other: &Self) -> bool {
+        let made = self.made.as_ref().zip(other.made.as_ref());
+        !self.number.is_empty()
+            && self.number == other.number
+            && made.is_none_or(|(own, other)| own == other)
+    }
+}
+
 /// What a file holds that an edit can address.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(tag = "format", content = "holds", rename_all = "snake_case")]
@@ -267,10 +288,10 @@ impl<'a> Document<'a> {
         loss::of(&self.parts, self.main, self.format, edit)
     }
 
-    /// The number that a presentation gives each slide, or a workbook each sheet, in their order.
-    /// It stays when the slide or the sheet is moved, renamed or changed, and a copy gets a new
-    /// one. **Two versions of a file are compared by it**: slides can look the same and be two.
-    pub fn ids(&self) -> Result<Vec<String>, Refusal> {
+    /// What a presentation knows each slide by, or a workbook each sheet, in their order. It stays
+    /// when the slide or the sheet is moved, renamed or changed, and a copy gets a new one.
+    /// **Two versions of a file are compared by it**: slides can look the same and be two.
+    pub fn ids(&self) -> Result<Vec<Mark>, Refusal> {
         self.parts.reset();
         match self.format {
             Format::Pptx => slides::ids(&self.parts, self.main),

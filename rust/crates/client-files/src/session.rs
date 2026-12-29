@@ -825,6 +825,7 @@ mod tests {
             yours: "a".into(),
             at: None,
             now: Some("b".into()),
+            cell: None,
         }];
         let saved = EditedGoogle::Saved {
             revision: Some("r2".into()),

@@ -8,11 +8,25 @@ use crate::{
     write::{self, Change, Changes},
     xml::{Splices, Xml, escape},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    hash::{BuildHasher, RandomState},
+    ops::Range,
+};
 
 const TYPES: &str = "[Content_Types].xml";
 const MISSING: Refusal = Refusal("a part of the file is missing");
 const TWICE: Refusal = Refusal("two relationships in the file have the same ID");
+
+/// A number for a new slide or sheet, by chance. **The next one after the highest won't do**: a
+/// slide that somebody has just removed can have had it, and whoever still looks at that one
+/// would then write into the new one.
+pub(crate) fn unused(range: Range<u32>, is_taken: impl Fn(u32) -> bool) -> Option<u32> {
+    let (first, room) = (range.start, u64::from(range.end - range.start));
+    let chance = RandomState::new();
+    let some = (0..1000_u32).map(|nth| first + (chance.hash_one(nth) % room) as u32);
+    some.chain(range).find(|number| !is_taken(*number))
+}
 
 pub(crate) struct Draft<'p, 'a> {
     pub parts: &'p Parts<'a>,

@@ -2,7 +2,7 @@
 //! its relationship, and the paragraphs of their shapes and table cells.
 
 use crate::{
-    Edit, Expected, Outline, Paragraph, Plan, Refusal, TextChange,
+    Edit, Expected, Mark, Outline, Paragraph, Plan, Refusal, TextChange,
     draft::append,
     parts::Parts,
     text::{self, Item, Runs},
@@ -196,17 +196,27 @@ pub(crate) fn order(parts: &Parts, main: usize) -> Result<(Vec<usize>, bool), Re
     Ok((slides, guarded))
 }
 
-/// The number that each slide has in the presentation's list. It stays with the slide.
-pub(crate) fn ids(parts: &Parts, main: usize) -> Result<Vec<String>, Refusal> {
-    // Finds out whether the list can be read at all.
-    order(parts, main)?;
+/// What each slide is known by: its number in the presentation's list, and what PowerPoint wrote
+/// into it when it was made.
+pub(crate) fn ids(parts: &Parts, main: usize) -> Result<Vec<Mark>, Refusal> {
+    let (slides_parts, _) = order(parts, main)?;
     let source = parts.text(main)?;
     let xml = Xml::parse(&source, parts)?;
     let list = xml.child(0, Ns::Slide, "sldIdLst");
     let slides = list.into_iter().flat_map(|l| xml.children(l));
     let slides = slides.filter(|&n| xml.is(n, Ns::Slide, "sldId"));
-    let ids = slides.map(|n| xml.attribute(n, "id").unwrap_or_default().to_owned());
-    Ok(ids.collect())
+    let marks = slides.zip(slides_parts).map(|(node, part)| {
+        let source = parts.text(part)?;
+        let own = Xml::parse(&source, parts)?;
+        let named = |&n: &usize| own.nodes[n].local() == "creationId";
+        let mut named = (0..own.nodes.len()).filter(named);
+        let made = named.find_map(|n| own.attribute(n, "val"));
+        Ok(Mark {
+            number: xml.attribute(node, "id").unwrap_or_default().to_owned(),
+            made: made.map(str::to_owned),
+        })
+    });
+    marks.collect()
 }
 
 fn slide(found: &[Found]) -> Slide {

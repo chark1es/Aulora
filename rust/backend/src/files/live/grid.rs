@@ -164,6 +164,8 @@ struct RawFormat {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawNumber {
+    #[serde(rename = "type")]
+    kind: Option<String>,
     pattern: Option<String>,
 }
 
@@ -171,6 +173,8 @@ struct RawNumber {
 #[serde(default, rename_all = "camelCase")]
 struct RawColor {
     rgb_color: Option<RawRgb>,
+    /// One of the document's own colours, by its name.
+    theme_color: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -341,10 +345,16 @@ pub(super) struct Held {
     result: Option<CellResult>,
     /// Its place in [`Window::formats`]. The first is none.
     format: u32,
+    /// See [`RawFormat::rest`].
+    rest: Rest,
     /// See [`RawCell::unseen`].
     unseen: Option<String>,
     is_parted: bool,
 }
+
+/// What a format says that a [`CellFormat`] can't: the kind of its numbers, the names of its two
+/// colours, and how it wraps.
+type Rest = [Option<String>; 4];
 
 #[derive(Clone, Debug)]
 pub(super) struct Window {
@@ -355,6 +365,23 @@ pub(super) struct Window {
     columns: Vec<wire::Column>,
     rows: Vec<wire::Row>,
 }
+
+impl RawFormat {
+    fn rest(&self) -> Rest {
+        let theme = |color: &Option<RawColor>| color.as_ref()?.theme_color.clone();
+        [
+            self.number_format.as_ref().and_then(|it| it.kind.clone()),
+            theme(&self.background_color_style),
+            theme(&self.text_format.foreground_color_style),
+            self.wrap_strategy.clone(),
+        ]
+    }
+}
+
+/// Cells that say something of their look, by row and column.
+pub(super) type Looks = BTreeMap<(u32, u32), (CellFormat, Rest)>;
+/// A column or a row, how wide or high it is if somebody has changed that, and whether it is hidden.
+pub(super) type Size = (u32, Option<f64>, bool);
 
 fn color(raw: Option<&RawColor>) -> Option<String> {
     let rgb = raw?.rgb_color.as_ref()?;
@@ -495,8 +522,9 @@ fn window(sheet: i64, area: Area, raw: &RawData) -> Window {
     let mut cells = BTreeMap::new();
     for (row, found) in (area.top..area.bottom).zip(&raw.row_data) {
         for (column, cell) in (area.left..area.right).zip(&found.values) {
-            let look = cell.user_entered_format.as_ref().map(format);
-            let look = look.unwrap_or_default();
+            let raw = cell.user_entered_format.as_ref();
+            let (look, rest) = (raw.map(format), raw.map(RawFormat::rest));
+            let (look, rest) = (look.unwrap_or_default(), rest.unwrap_or_default());
             let known = formats.iter().rposition(|it| *it == look);
             let look = known.unwrap_or_else(|| {
                 formats.push(look);
@@ -504,7 +532,8 @@ fn window(sheet: i64, area: Area, raw: &RawData) -> Window {
             });
             let content = content(cell.user_entered_value.as_ref());
             let unseen = cell.unseen();
-            if content == CellContent::Empty && look == 0 && unseen.is_none() {
+            let is_plain = look == 0 && rest.iter().all(Option::is_none);
+            if content == CellContent::Empty && is_plain && unseen.is_none() {
                 continue;
             }
             let result = matches!(content, CellContent::Formula(_))
@@ -513,6 +542,7 @@ fn window(sheet: i64, area: Area, raw: &RawData) -> Window {
                 content,
                 result,
                 format: u32::try_from(look).unwrap_or(0),
+                rest,
                 unseen,
                 is_parted: cell.is_parted(),
             };
@@ -557,26 +587,100 @@ impl Window {
         held.map_or(CellContent::Empty, |held| held.content.clone())
     }
 
-    /// What each row holds, or each column, to see whether any was added or taken away.
-    pub fn lines(&self, columns: bool) -> Vec<String> {
-        let (from, to) = match columns {
-            true => (self.area.left, self.area.right),
-            false => (self.area.top, self.area.bottom),
-        };
-        let mut lines = vec![String::new(); (to - from) as usize];
+    /// What each row holds, or each column, by its number, to see whether any was added or taken
+    /// away. Those that hold nothing are left out.
+    pub fn lines(&self, columns: bool) -> BTreeMap<u32, Vec<(u32, String)>> {
+        let mut lines: BTreeMap<u32, Vec<(u32, String)>> = BTreeMap::new();
         for ((row, column), held) in &self.cells {
             if held.content == CellContent::Empty {
                 continue;
             }
             let (at, other) = if columns {
-                (column, row)
+                (*column, *row)
             } else {
-                (row, column)
+                (*row, *column)
             };
-            let line = &mut lines[(at - from) as usize];
-            line.push_str(&format!("{other}:{:?}\u{1f}", held.content));
+            let line = lines.entry(at).or_default();
+            line.push((other, format!("{:?}", held.content)));
         }
         lines
+    }
+
+    /// How the cells of an area look in what `wanted` says, but for those that say nothing. None
+    /// if the window doesn't show all of it.
+    pub fn looks(&self, area: &Area, wanted: &CellFormat) -> Option<Looks> {
+        let own = &self.area;
+        let is_shown = own.top <= area.top
+            && own.left <= area.left
+            && own.bottom >= area.bottom
+            && own.right >= area.right;
+        let said = |held: &Held| {
+            let look = self.formats.get(held.format as usize)?;
+            let [kind, fill, ink, wrap] = held.rest.clone();
+            fn kept<T, U: Clone>(wanted: &Option<T>, held: &Option<U>) -> Option<U> {
+                held.clone().filter(|_| wanted.is_some())
+            }
+            let look = CellFormat {
+                number: kept(&wanted.number, &look.number),
+                bold: kept(&wanted.bold, &look.bold),
+                italic: kept(&wanted.italic, &look.italic),
+                underline: kept(&wanted.underline, &look.underline),
+                strike: kept(&wanted.strike, &look.strike),
+                size: kept(&wanted.size, &look.size),
+                color: kept(&wanted.color, &look.color),
+                font: kept(&wanted.font, &look.font),
+                fill: kept(&wanted.fill, &look.fill),
+                align: kept(&wanted.align, &look.align),
+                wrap: kept(&wanted.wrap, &look.wrap),
+            };
+            let rest = [
+                kept(&wanted.number, &kind),
+                kept(&wanted.fill, &fill),
+                kept(&wanted.color, &ink),
+                kept(&wanted.wrap, &wrap),
+            ];
+            let says = look != CellFormat::default() || rest.iter().any(Option::is_some);
+            says.then_some((look, rest))
+        };
+        let inside = self.cells.iter();
+        let inside = inside.filter(|((row, column), _)| area.holds(*row, *column));
+        let looks = inside.filter_map(|(place, held)| Some((*place, said(held)?)));
+        is_shown.then(|| looks.collect())
+    }
+
+    /// How a cell shows numbers: the format, and its kind where Google says no more. None if the
+    /// window doesn't show it.
+    pub fn number(&self, row: u32, column: u32) -> Option<(Option<&str>, Option<&str>)> {
+        if !self.area.holds(row, column) {
+            return None;
+        }
+        let held = self.cells.get(&(row, column));
+        let look = held.and_then(|held| self.formats.get(held.format as usize));
+        let pattern = look.and_then(|look| look.number.as_deref());
+        Some((pattern, held.and_then(|held| held.rest[0].as_deref())))
+    }
+
+    /// The widths of these columns, or the heights of these rows, and whether they are hidden.
+    /// None if the window doesn't show them all.
+    pub fn sizes(&self, columns: bool, (from, to): (u32, u32)) -> Option<Vec<Size>> {
+        let shown = match columns {
+            true => (self.area.left, self.area.right),
+            false => (self.area.top, self.area.bottom),
+        };
+        let sizes: Vec<Size> = match columns {
+            true => {
+                let all = self.columns.iter();
+                all.map(|own| (own.first - 1, own.width, own.hidden))
+                    .collect()
+            }
+            false => {
+                let all = self.rows.iter();
+                all.map(|own| (own.row - 1, own.height, own.hidden))
+                    .collect()
+            }
+        };
+        let inside = sizes.into_iter().filter(|(at, ..)| (from..to).contains(at));
+        (shown.0 <= from && to <= shown.1).then(|| inside.collect())
     }
 
     /// Whether both hold the same in this row, or in this column, down to notes and looks.
@@ -588,7 +692,14 @@ impl Window {
             let cells = cells.filter(|((_, column), _)| !columns || *column == line);
             let cells = cells.map(|(place, held)| {
                 let look = window.formats.get(held.format as usize).cloned();
-                (*place, held.content.clone(), look, held.unseen.clone())
+                let rest = held.rest.clone();
+                (
+                    *place,
+                    held.content.clone(),
+                    look,
+                    rest,
+                    held.unseen.clone(),
+                )
             });
             cells.collect()
         };
