@@ -195,10 +195,42 @@ struct Done {
     /// Files that the storage lost, and of which an earlier backup had a copy.
     saved: usize,
     one_disk: bool,
+    /// Why nobody could read it on another machine, if Vault's storage isn't in it.
+    without_vault: Option<String>,
     note: Option<String>,
     kept: u64,
     free: Option<u64>,
     growing: u64,
+}
+
+impl Done {
+    /// The state of the run, and what owners read about it. Files and Vault are two different
+    /// things to do something about, so neither hides the other.
+    fn told(&self) -> (&'static str, Option<String>) {
+        let (state, files) = if self.lost > 0 {
+            let files = format!(
+                "{} stored files were already missing or altered.",
+                self.lost
+            );
+            ("incomplete", Some(files))
+        } else if self.saved > 0 {
+            let files = format!(
+                "{} stored files are gone from the storage. This backup has them from an earlier \
+                 one, and a restore of it puts them back.",
+                self.saved
+            );
+            ("succeeded", Some(files))
+        } else {
+            ("succeeded", None)
+        };
+        let problems = [files, self.without_vault.clone()];
+        let problems: Vec<String> = problems.into_iter().flatten().collect();
+        if problems.is_empty() {
+            (state, self.note.clone())
+        } else {
+            (state, Some(problems.join(" ")))
+        }
+    }
 }
 
 /// What the backups take, in words for owners and operators, and whether that is too much for
@@ -400,22 +432,10 @@ impl Runner {
             () = self.beat(id) => unreachable!("the beat never ends"),
         };
         let (state, done, message) = match &result {
-            Ok(done) if done.lost > 0 => {
-                let message = format!(
-                    "{} stored files were already missing or altered.",
-                    done.lost
-                );
-                ("incomplete", Some(done), Some(message))
+            Ok(done) => {
+                let (state, message) = done.told();
+                (state, Some(done), message)
             }
-            Ok(done) if done.saved > 0 => {
-                let message = format!(
-                    "{} stored files are gone from the storage. This backup has them from an \
-                     earlier one, and a restore of it puts them back.",
-                    done.saved
-                );
-                ("succeeded", Some(done), Some(message))
-            }
-            Ok(done) => ("succeeded", Some(done), done.note.clone()),
             Err(e) => ("failed", None, Some(format!("{e:#}"))),
         };
         sqlx::query(
@@ -566,10 +586,11 @@ impl Runner {
             lost: lost.len(),
             saved,
             one_disk: self.one_disk() || (stays.is_some() && !self.settings.separate_disk),
-            note: without_vault.or_else(|| match (&self.off_site, stays) {
+            without_vault,
+            note: match (&self.off_site, stays) {
                 (Some(_), Some(why)) => Some(format!("{why}, so its backups stay here.")),
                 _ => (!old.is_empty()).then(|| format!("Removed {} old backups.", old.len())),
-            }),
+            },
         })
     }
 
@@ -948,6 +969,48 @@ mod tests {
             (PER_FILE / 2..=PER_FILE).contains(&each),
             "{each} bytes each"
         );
+    }
+
+    #[test]
+    fn owners_read_about_lost_files_and_about_vault() {
+        let told = |lost: usize, saved: usize, vault: bool| {
+            let done = Done {
+                name: "20261228T030000Z".into(),
+                bytes: 1,
+                lost,
+                new: 0,
+                saved,
+                one_disk: false,
+                without_vault: vault.then(|| "Vault's storage isn't in this backup.".into()),
+                note: Some("Removed 2 old backups.".into()),
+                kept: 1,
+                free: None,
+                growing: 0,
+            };
+            let (state, message) = done.told();
+            (state, message.unwrap())
+        };
+        for (lost, saved, state, words) in [
+            (3, 0, "incomplete", "3 stored files were already missing"),
+            (
+                0,
+                2,
+                "succeeded",
+                "2 stored files are gone from the storage",
+            ),
+        ] {
+            let (told_state, message) = told(lost, saved, true);
+            assert_eq!(told_state, state);
+            assert!(message.contains(words), "{message}");
+            assert!(message.contains(" Vault's storage isn't"), "{message}");
+            let (_, message) = told(lost, saved, false);
+            assert!(message.contains(words) && !message.contains("Vault"));
+        }
+        let (state, message) = told(0, 0, true);
+        assert_eq!(state, "succeeded");
+        assert_eq!(message, "Vault's storage isn't in this backup.");
+        // What needs nobody stands there only if all is well.
+        assert_eq!(told(0, 0, false).1, "Removed 2 old backups.");
     }
 
     #[test]
