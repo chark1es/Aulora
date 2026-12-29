@@ -108,6 +108,8 @@ pub struct Conversation {
     target: Option<(Option<Id>, Id)>,
     delayed: bool,
     closed: bool,
+    /// The server was asked whether that is still so.
+    asks_again: bool,
     /// What the views showed beside the messages when it was closed: threads, and the pins.
     /// They show it again if access comes back.
     left_threads: BTreeSet<Id>,
@@ -189,6 +191,7 @@ impl Conversation {
             target: None,
             delayed: false,
             closed: false,
+            asks_again: false,
             left_threads: BTreeSet::new(),
             left_pins: false,
             typists: Typists::default(),
@@ -497,9 +500,14 @@ impl Conversation {
         let own = self.stream();
         let was_closed = self.closed;
         if was_closed {
-            // Nobody gets one without the right to read here.
-            if !matches!(news, News::Snapshot { stream, .. } if *stream == own) {
-                return out;
+            match news {
+                // Nobody gets one without the right to read here.
+                News::Snapshot { stream, .. } if *stream == own && self.asks_again => {}
+                News::Closed { stream, .. } if *stream == own => {
+                    self.asks_again = false;
+                    return out;
+                }
+                _ => return out,
             }
             self.begin_again(now);
         }
@@ -581,22 +589,20 @@ impl Conversation {
         self.finish(out, now)
     }
 
-    /// The question for a snapshot, if this is closed. It stays closed until that comes.
-    pub(crate) fn ask_again(&self) -> Out {
-        Out {
-            wants: self
-                .closed
-                .then_some(Want::Follow(None))
-                .into_iter()
-                .collect(),
-            ..Out::default()
+    /// Asks for a snapshot, if this is closed. It stays closed until that comes.
+    pub(crate) fn ask_again(&mut self) -> Out {
+        let mut out = Out::default();
+        if self.closed {
+            self.asks_again = true;
+            out.wants.push(Want::Follow(None));
         }
+        out
     }
 
     /// Access is back. Everything is as with a conversation that nobody has opened yet, except
     /// for what the views show.
     fn begin_again(&mut self, now: Now) {
-        self.closed = false;
+        (self.closed, self.asks_again) = (false, false);
         self.delayed = false;
         self.caught_up = false;
         self.main.forget();
@@ -613,8 +619,6 @@ impl Conversation {
 
     /// After the snapshot.
     fn go_on_again(&mut self, out: &mut Out) {
-        // Something else can have asked for it, such as the search, and ends the stream after that.
-        out.wants.push(Want::Follow(self.cursor));
         out.wants.push(Want::Draft(Slot::Channel));
         for root in std::mem::take(&mut self.left_threads) {
             self.open_at(root, None, out);
