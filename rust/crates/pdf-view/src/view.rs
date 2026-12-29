@@ -1,6 +1,11 @@
 //! What someone sees of a PDF: its pages in one long column, and the buttons over it.
 
-use std::{ops::Range, rc::Rc};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+};
 
 use aulora_api::files::PageSource;
 use aulora_client_files::pages::{Column, MISSING};
@@ -13,13 +18,13 @@ use aulora_ui_gpui::{
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point,
-    Render, Role, ScrollHandle, SharedString, Size, Stateful, Subscription, Window, div, img,
+    Render, Role, ScrollHandle, SharedString, Size, Stateful, Subscription, Task, Window, div, img,
     point, prelude::*, px,
 };
 
 use crate::{
-    pages::{Pages, State},
-    select::{self, Area, Chosen, Spot},
+    pages::{Answered, Pages, State, Words},
+    select::{self, Area, Chosen, Cover, Known, Spot},
 };
 
 /// Between two pages, and around all of them.
@@ -31,6 +36,11 @@ const MOST: f32 = 1_000.;
 const ZOOMS: [f32; 8] = [0.5, 0.75, 1., 1.25, 1.5, 2., 3., 4.];
 /// How far an arrow key goes.
 const STEP: f32 = 60.;
+
+/// So many pages are looked through before the window hears of it.
+const BATCH: usize = 32;
+/// A search ends with so many places. Nobody goes through more.
+const PLACES: usize = 10_000;
 
 const UNREADABLE: &str = "This page can’t be read.";
 const UNLOADED: &str = "This page couldn’t be loaded.";
@@ -69,16 +79,93 @@ impl EventEmitter<Selected> for PdfView {}
 
 type Over = Rc<dyn Fn(&Leaf, &App) -> Option<AnyElement>>;
 
-/// What somebody looks for.
+/// What somebody looks for. Each page is looked through once, beside the window's own thread.
+/// Other words begin a new one, and with that the work for the old one ends.
 #[derive(Default)]
 struct Search {
     phrase: String,
-    /// By page, in the order of the document.
-    hits: Vec<(usize, Range<usize>)>,
-    /// So many pages were read when the hits were counted.
-    read: usize,
-    /// The one that somebody is at.
-    at: Option<usize>,
+    needle: Arc<[char]>,
+    /// The places on each page that has any.
+    hits: BTreeMap<usize, Vec<Range<usize>>>,
+    count: usize,
+    /// Pages that are looked through or wait for it, and those that wait.
+    taken: BTreeSet<usize>,
+    waits: VecDeque<usize>,
+    /// So many are done, and of so many the server couldn't read all.
+    done: usize,
+    cut: usize,
+    /// There were so many places that it ended before the last page.
+    is_full: bool,
+    /// The one that somebody is at: its page, and which it is there.
+    at: Option<(usize, usize)>,
+    is_running: bool,
+    _work: Option<Task<()>>,
+}
+
+impl Search {
+    fn take(&mut self, page: usize) {
+        if !self.is_full && self.taken.insert(page) {
+            self.waits.push_back(page);
+        }
+    }
+
+    /// What was found on one page.
+    fn add(&mut self, page: usize, hits: Vec<Range<usize>>, is_complete: bool) {
+        self.done += 1;
+        self.cut += usize::from(!is_complete);
+        self.count += hits.len();
+        if !hits.is_empty() {
+            self.hits.insert(page, hits);
+        }
+        if self.count >= PLACES {
+            self.is_full = true;
+            self.waits.clear();
+        }
+    }
+
+    /// Which of all places somebody is at, counted from zero.
+    fn number(&self) -> Option<usize> {
+        let (page, at) = self.at?;
+        let before = self.hits.range(..page).map(|(_, hits)| hits.len());
+        Some(before.sum::<usize>() + at)
+    }
+
+    /// The next place or the one before, from the page that somebody reads if they are at none.
+    fn next(&self, on: bool, page: usize) -> Option<(usize, usize)> {
+        let first = |(page, _): (&usize, &Vec<Range<usize>>)| (*page, 0);
+        let last = |(page, hits): (&usize, &Vec<Range<usize>>)| (*page, hits.len() - 1);
+        let (from, to) = match self.at {
+            Some((page, at)) => {
+                let here = self.hits.get(&page).map_or(0, Vec::len);
+                if on && at + 1 < here {
+                    return Some((page, at + 1));
+                }
+                if !on && at > 0 {
+                    return Some((page, at - 1));
+                }
+                (page + 1, page)
+            }
+            None => (page, page + 1),
+        };
+        if on {
+            let next = self.hits.range(from..).next();
+            next.or_else(|| self.hits.first_key_value()).map(first)
+        } else {
+            let next = self.hits.range(..to).next_back();
+            next.or_else(|| self.hits.last_key_value()).map(last)
+        }
+    }
+}
+
+/// How far a search is.
+#[derive(Clone, Copy, Default)]
+struct Progress {
+    /// Pages that are done, with those that couldn't be read.
+    done: usize,
+    failed: usize,
+    cut: usize,
+    all: usize,
+    is_full: bool,
 }
 
 /// One PDF. Drop it when access to its place ends.
@@ -99,8 +186,10 @@ pub struct PdfView {
     over: Option<Over>,
     field: Field,
     search: Search,
+    /// A place to bring into view once its page has said where that is.
+    shows: Option<Spot>,
     focus: FocusHandle,
-    _follows: [Subscription; 2],
+    _follows: [Subscription; 3],
 }
 
 /// Where everything is, in the points of the window.
@@ -155,10 +244,22 @@ fn zoomed(now: f32, larger: bool) -> f32 {
     }
 }
 
-/// How far a search is. `read` is how many pages are done, how many of them couldn't be read,
-/// and how many there are.
-fn count_words(at: Option<usize>, hits: usize, read: (usize, usize, usize)) -> String {
-    let (done, failed, all) = read;
+/// What came of a search so far.
+fn count_words(at: Option<usize>, hits: usize, progress: Progress) -> String {
+    let Progress {
+        done,
+        failed,
+        cut,
+        all,
+        is_full,
+    } = progress;
+    if is_full {
+        let many = format!("more than {PLACES} places, and the rest wasn’t searched.");
+        return match at {
+            Some(at) => format!("{} of {many}", at + 1),
+            None => format!("There are {many}"),
+        };
+    }
     let mut words = match (at, hits) {
         (_, 0) if done < all => String::new(),
         (_, 0) => "Nothing found.".into(),
@@ -166,11 +267,16 @@ fn count_words(at: Option<usize>, hits: usize, read: (usize, usize, usize)) -> S
         (None, 1) => "1 place.".into(),
         (None, hits) => format!("{hits} places."),
     };
+    let pages = |count: usize| if count == 1 { "page" } else { "pages" };
     if done < all {
         words += &format!(" Page {done} of {all} searched…");
-    } else if failed > 0 {
-        let pages = if failed == 1 { "page" } else { "pages" };
-        words += &format!(" {failed} {pages} couldn’t be searched.");
+    } else {
+        if failed > 0 {
+            words += &format!(" {failed} {} couldn’t be searched.", pages(failed));
+        }
+        if cut > 0 {
+            words += &format!(" {cut} {} could be searched only in part.", pages(cut));
+        }
     }
     words.trim().to_owned()
 }
@@ -189,9 +295,9 @@ impl PdfView {
         let field =
             Field::line(host.control_id(&format!("pdf.find.{id}")), FIND, cx).placeholder(FIND, cx);
         let follows = [
-            cx.observe(&pages, |this, _, cx| {
-                this.count_hits(cx);
-                cx.notify();
+            cx.observe(&pages, |_, _, cx| cx.notify()),
+            cx.subscribe(&pages, |this, _, answered: &Answered, cx| {
+                this.answered(answered.0, cx);
             }),
             field.observe(cx, |this, cx| this.search(cx)),
         ];
@@ -209,6 +315,7 @@ impl PdfView {
             over: None,
             field,
             search: Search::default(),
+            shows: None,
             focus: cx.focus_handle().tab_stop(true),
             _follows: follows,
         }
@@ -302,15 +409,27 @@ impl PdfView {
         self.choose(None, cx);
     }
 
-    /// Nothing for a part of a page whose text isn't here.
+    fn cover(&self, cx: &App) -> Cover {
+        let pages = self.pages.read(cx);
+        select::cover(self.chosen, |page| match pages.text(page) {
+            Some(text) => Known::Text(text),
+            None if pages.is_unread(page) => Known::Failed,
+            None => Known::Waits,
+        })
+    }
+
+    /// Whether something is selected, and all of its pages are here.
+    pub fn has_selection(&self, cx: &App) -> bool {
+        self.cover(cx).is_whole()
+    }
+
+    /// Nothing before all pages of it are here: nobody would notice that something is missing.
     pub fn selection(&self, cx: &App) -> Option<Selection> {
-        let chosen = self.chosen.filter(|chosen| !chosen.is_empty())?;
+        let chosen = self.chosen.filter(|_| self.has_selection(cx))?;
         let pages = self.pages.read(cx);
         let (mut texts, mut parts) = (vec![], vec![]);
         for page in chosen.pages() {
-            let Some(text) = pages.text(page) else {
-                continue;
-            };
+            let text = pages.text(page)?;
             let letters = chosen.on(page, text);
             texts.push(select::words(text, &letters));
             let lines = select::lines(text, letters);
@@ -351,6 +470,10 @@ impl PdfView {
     fn choose(&mut self, chosen: Option<Chosen>, cx: &mut Context<Self>) {
         if self.chosen != chosen {
             self.chosen = chosen;
+            self.shows = None;
+            // Somebody can go far with Shift held down, over pages that they have never seen.
+            let needed = chosen.map(Chosen::pages);
+            self.pages.update(cx, |pages, cx| pages.need(needed, cx));
             cx.emit(Selected);
             cx.notify();
         }
@@ -467,13 +590,33 @@ impl PdfView {
         self.show_spot(to, cx);
     }
 
+    /// A page has said what is on it, or can't.
+    fn answered(&mut self, page: usize, cx: &mut Context<Self>) {
+        if !self.search.phrase.is_empty() && self.pages.read(cx).words(page).is_some() {
+            self.search.take(page);
+            self.look_through(cx);
+        }
+        if let Some(spot) = self.shows.take_if(|spot| spot.page == page)
+            && self.pages.read(cx).text(page).is_some()
+        {
+            self.show_spot(spot, cx);
+        }
+        if self.chosen.is_some_and(|own| own.pages().contains(&page)) {
+            // Now it can be all of it.
+            cx.emit(Selected);
+        }
+        cx.notify();
+    }
+
     fn show_spot(&mut self, spot: Spot, cx: &mut Context<Self>) {
-        let text = self.pages.read(cx).text(spot.page);
-        let areas = text.map(|text| {
-            let at = spot.at.min(text.boxes.len().saturating_sub(1));
-            select::lines(text, at..at + 1)
-        });
-        let top = areas.and_then(|areas| Some(areas.first()?[1]));
+        let Some(text) = self.pages.read(cx).text(spot.page) else {
+            // Its page comes into view meanwhile, and is read by that.
+            self.shows = Some(spot);
+            return self.go_to(spot.page, cx);
+        };
+        let at = spot.at.min(text.boxes.len().saturating_sub(1));
+        let areas = select::lines(text, at..at + 1);
+        let top = areas.first().map(|area| area[1]);
         if let (Some(top), Ok(page)) = (top, u32::try_from(spot.page)) {
             self.reveal(page, top, cx);
         }
@@ -482,6 +625,18 @@ impl PdfView {
     fn copy(&self, cx: &mut Context<Self>) {
         if let Some(selection) = self.selection(cx) {
             cx.write_to_clipboard(ClipboardItem::new_string(selection.text));
+        }
+    }
+
+    /// What is selected, or without that the page that somebody reads.
+    fn copy_shown(&self, cx: &mut Context<Self>) {
+        if self.cover(cx) != Cover::Nothing {
+            return self.copy(cx);
+        }
+        let page = self.page(cx);
+        let words = self.pages.read(cx).text(page).map(|text| text.text.clone());
+        if let Some(words) = words.filter(|words| !words.trim().is_empty()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(words));
         }
     }
 
@@ -503,58 +658,78 @@ impl PdfView {
             return;
         }
         self.search = Search {
+            needle: select::needle(&phrase),
             phrase,
             ..Search::default()
         };
-        if !self.search.phrase.is_empty() {
+        if self.search.phrase.is_empty() {
+            self.pages.update(cx, |pages, _| pages.stop());
+        } else {
+            for page in self.pages.read(cx).known() {
+                self.search.take(page);
+            }
             self.pages.update(cx, Pages::read_all);
+            self.look_through(cx);
         }
-        self.count_hits(cx);
         cx.notify();
     }
 
-    /// Counts again once more pages have been read. The one that somebody is at stays.
-    fn count_hits(&mut self, cx: &App) {
-        let pages = self.pages.read(cx);
-        let (read, _) = pages.read_so_far();
-        if self.search.phrase.is_empty() || read == self.search.read {
+    /// Looks through the pages that wait for it, unless that goes on already.
+    fn look_through(&mut self, cx: &mut Context<Self>) {
+        if self.search.is_running || self.search.waits.is_empty() {
             return;
         }
-        let own = self.search.at.and_then(|at| self.search.hits.get(at));
-        let own = own.cloned();
-        let count = pages.column().map_or(0, Column::len);
-        let hits = (0..count).flat_map(|page| {
-            let text = pages.text(page);
-            let found = text.map(|text| select::find(text, &self.search.phrase));
-            let found = found.unwrap_or_default().into_iter();
-            found.map(move |letters| (page, letters))
-        });
-        let hits: Vec<_> = hits.collect();
-        let at = own.and_then(|own| hits.iter().position(|hit| *hit == own));
-        (self.search.hits, self.search.at, self.search.read) = (hits, at, read);
+        self.search.is_running = true;
+        let needle = Arc::clone(&self.search.needle);
+        let executor = cx.background_executor().clone();
+        self.search._work = Some(cx.spawn(async move |this, cx| {
+            while let Ok(batch) = this.update(cx, |this, cx| this.batch(cx))
+                && !batch.is_empty()
+            {
+                let needle = Arc::clone(&needle);
+                let looks = executor.spawn(async move {
+                    let look = |(page, words): (usize, Words)| {
+                        let hits = select::find(words.as_str(), &needle);
+                        (page, hits, words.is_complete())
+                    };
+                    batch.into_iter().map(look).collect::<Vec<_>>()
+                });
+                let found = looks.await;
+                let _ = this.update(cx, |this, cx| {
+                    for (page, hits, is_complete) in found {
+                        this.search.add(page, hits, is_complete);
+                    }
+                    if this.search.is_full {
+                        this.pages.update(cx, |pages, _| pages.stop());
+                    }
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    /// The next pages to look through. Without any it has ended.
+    fn batch(&mut self, cx: &App) -> Vec<(usize, Words)> {
+        let count = self.search.waits.len().min(BATCH);
+        let pages = self.pages.read(cx);
+        let next = self.search.waits.drain(..count);
+        let next = next.filter_map(|page| Some((page, pages.words(page)?)));
+        let batch: Vec<_> = next.collect();
+        self.search.is_running = !batch.is_empty();
+        batch
     }
 
     /// Goes to the next or the last hit, from the page that somebody reads. It is selected
     /// then, to copy it or to mark it.
     fn go_on(&mut self, on: bool, cx: &mut Context<Self>) {
-        let page = self.page(cx);
-        let hits = &self.search.hits;
-        let count = hits.len();
-        if count == 0 {
+        let Some((page, at)) = self.search.next(on, self.page(cx)) else {
             return;
-        }
-        let at = match self.search.at {
-            Some(at) if on => (at + 1) % count,
-            Some(at) => (at + count - 1) % count,
-            None if on => hits.iter().position(|hit| hit.0 >= page).unwrap_or(0),
-            None => hits
-                .iter()
-                .rposition(|hit| hit.0 <= page)
-                .unwrap_or(count - 1),
         };
-        self.search.at = Some(at);
-        let (page, letters) = self.search.hits[at].clone();
-        let (from, to) = (letters.start, letters.end);
+        self.search.at = Some((page, at));
+        let (from, to) = {
+            let letters = &self.search.hits[&page][at];
+            (letters.start, letters.end)
+        };
         let from = Spot { page, at: from };
         let to = Spot { page, at: to };
         self.choose(Some(Chosen { from, to }), cx);
@@ -569,12 +744,16 @@ impl PdfView {
         }
         let pages = self.pages.read(cx);
         let all = pages.column().map_or(0, Column::len);
-        let (read, failed) = pages.read_so_far();
-        Some(count_words(
-            self.search.at,
-            self.search.hits.len(),
-            (read, failed, all),
-        ))
+        let (_, failed) = pages.read_so_far();
+        let progress = Progress {
+            done: self.search.done + failed,
+            failed,
+            cut: self.search.cut,
+            all,
+            is_full: self.search.is_full,
+        };
+        let at = self.search.number();
+        Some(count_words(at, self.search.count, progress))
     }
 
     fn field_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -748,8 +927,8 @@ impl PdfView {
                 .h(px((bottom - top) * leaf.scale))
                 .bg(color.opacity(strong))
         };
-        let hits = self.search.hits.iter().filter(|hit| hit.0 == page);
-        let hits = hits.flat_map(|hit| select::lines(text, hit.1.clone()));
+        let hits = self.search.hits.get(&page).into_iter().flatten();
+        let hits = hits.flat_map(|letters| select::lines(text, letters.clone()));
         let chosen = self.chosen.filter(|chosen| chosen.pages().contains(&page));
         let chosen = chosen.map(|chosen| select::lines(text, chosen.on(page, text)));
         let marks = hits.map(|area| mark(area, 0.2));
@@ -763,10 +942,13 @@ impl PdfView {
         let count = pages.column().map_or(0, Column::len);
         let page = self.page(cx);
         let text = pages.text(page);
-        let chosen = self.selection(cx).map(|selection| selection.text);
-        let has_chosen = chosen.is_some();
-        let words = chosen.or_else(|| Some(text?.text.clone()));
-        let words = words.filter(|words| !words.trim().is_empty());
+        let cover = self.cover(cx);
+        let has_chosen = cover != Cover::Nothing;
+        // Never the page in place of a selection that isn't all here.
+        let can_copy = match cover {
+            Cover::Nothing => text.is_some_and(|text| !text.text.trim().is_empty()),
+            cover => cover.is_whole(),
+        };
         let missing = text.is_some_and(|text| text.missing);
         let button = |id: &str, words: &'static str, enabled: bool| {
             kit::button(colors, self.id(id), words, Kind::Other, enabled)
@@ -789,8 +971,9 @@ impl PdfView {
             })
         };
         let place = format!("Page {} of {count}", page + 1);
-        let can_copy = words.is_some();
-        let failed = pages.is_stuck() || pages.sheet(page).is_some_and(|sheet| sheet.has_failed());
+        let failed = pages.is_stuck()
+            || matches!(cover, Cover::Failed(_))
+            || pages.sheet(page).is_some_and(|sheet| sheet.has_failed());
         div()
             .flex()
             .flex_none()
@@ -824,12 +1007,13 @@ impl PdfView {
                     } else {
                         "Copy the text of this page"
                     })
-                    .when_some(words, |x, words| {
-                        x.on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(words.clone()));
-                        })
+                    .when(can_copy, |x| {
+                        x.on_click(cx.listener(|this, _, _, cx| this.copy_shown(cx)))
                     }),
             )
+            .children(cover.said().map(|(words, is_problem)| {
+                kit::status(colors, self.id("cover"), words, is_problem)
+            }))
             .when(failed, |x| {
                 x.child(button("again", "Try again", true).on_click(
                     cx.listener(|this, _, _, cx| this.pages.update(cx, Pages::try_again)),
@@ -967,11 +1151,76 @@ mod tests {
     #[test]
     fn a_search_says_how_far_it_is() {
         let words = count_words;
-        assert_eq!(words(None, 0, (3, 0, 9)), "Page 3 of 9 searched…");
-        assert_eq!(words(None, 1, (9, 0, 9)), "1 place.");
-        assert_eq!(words(Some(1), 4, (9, 0, 9)), "2 of 4.");
-        let left = "Nothing found. 2 pages couldn’t be searched.";
-        assert_eq!(words(None, 0, (9, 2, 9)), left);
+        let done = |done: usize| Progress {
+            done,
+            all: 9,
+            ..Progress::default()
+        };
+        assert_eq!(words(None, 0, done(3)), "Page 3 of 9 searched…");
+        assert_eq!(words(None, 1, done(9)), "1 place.");
+        assert_eq!(words(Some(1), 4, done(9)), "2 of 4.");
+        let left =
+            "Nothing found. 2 pages couldn’t be searched. 1 page could be searched only in part.";
+        let some = Progress {
+            failed: 2,
+            cut: 1,
+            ..done(9)
+        };
+        assert_eq!(words(None, 0, some), left);
+        let full = Progress {
+            is_full: true,
+            ..done(3)
+        };
+        assert_eq!(
+            words(Some(4), PLACES, full),
+            "5 of more than 10000 places, and the rest wasn’t searched."
+        );
+    }
+
+    #[test]
+    fn a_long_report_is_looked_through_once_and_its_places_stay_in_order() {
+        const PAGES: usize = 1_000;
+        let mut search = Search::default();
+        // The pages come as the server answers, and some of them twice.
+        let come: Vec<usize> = (0..PAGES).map(|at| at ^ 1).collect();
+        let mut looked = 0;
+        for page in come.iter().chain(&come) {
+            search.take(*page);
+            while let Some(page) = search.waits.pop_front() {
+                looked += 1;
+                let hits = if page % 100 == 0 {
+                    vec![3..5, 8..9]
+                } else {
+                    vec![]
+                };
+                search.add(page, hits, true);
+            }
+        }
+        assert_eq!((looked, search.done), (PAGES, PAGES));
+        assert_eq!((search.count, search.number()), (20, None));
+        // From the page that somebody reads, on and back, and round at both ends.
+        assert_eq!(search.next(true, 150), Some((200, 0)));
+        assert_eq!(search.next(false, 150), Some((100, 1)));
+        assert_eq!(search.next(false, 100), Some((100, 1)));
+        search.at = Some((100, 1));
+        assert_eq!(search.number(), Some(3));
+        assert_eq!(search.next(true, 0), Some((200, 0)));
+        assert_eq!(search.next(false, 0), Some((100, 0)));
+        search.at = Some((900, 1));
+        assert_eq!(search.next(true, 0), Some((0, 0)));
+        search.at = Some((0, 0));
+        assert_eq!(search.next(false, 0), Some((900, 1)));
+    }
+
+    #[test]
+    fn a_search_for_one_letter_ends_at_some_point() {
+        let mut search = Search::default();
+        search.take(0);
+        search.take(1);
+        search.add(0, vec![0..1; PLACES], true);
+        assert!(search.is_full && search.waits.is_empty());
+        search.take(2);
+        assert!(search.waits.is_empty());
     }
 
     #[test]

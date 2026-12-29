@@ -1,7 +1,7 @@
 //! Letters on a page: which one is at a place, which lines a part of the text covers, and where
 //! some words are. Places are in points from the page's upper left corner. It draws nothing.
 
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use aulora_api::files::PageText;
 use aulora_client_edit::find;
@@ -43,6 +43,79 @@ impl Chosen {
         let end = if page == last.page { last.at } else { count };
         start.min(count)..end.min(count).max(start.min(count))
     }
+}
+
+/// What is known of a page that somebody has selected something of.
+#[derive(Clone, Copy)]
+pub enum Known<'a> {
+    Text(&'a PageText),
+    Waits,
+    Failed,
+}
+
+/// Whether all of a selection is here. A part of it must never pass for the whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cover {
+    /// Nothing is selected.
+    Nothing,
+    /// This page is still on its way.
+    Waits(usize),
+    /// This page can't be read.
+    Failed(usize),
+    /// All that the server could read. If there is a page, that wasn't all of its text.
+    Whole(Option<usize>),
+}
+
+impl Cover {
+    pub fn is_whole(self) -> bool {
+        matches!(self, Self::Whole(_))
+    }
+
+    /// What to say about it, and whether it is a problem.
+    pub fn said(self) -> Option<(String, bool)> {
+        match self {
+            Self::Nothing | Self::Whole(None) => None,
+            Self::Waits(page) => Some((
+                format!("Page {} of what you selected is still loading.", page + 1),
+                false,
+            )),
+            Self::Failed(page) => Some((
+                format!(
+                    "Page {} of what you selected couldn’t be read, so nothing of it can be copied or marked.",
+                    page + 1
+                ),
+                true,
+            )),
+            Self::Whole(Some(page)) => Some((
+                format!(
+                    "Not all of the text on page {} could be read, so some of it can be missing in what you selected.",
+                    page + 1
+                ),
+                false,
+            )),
+        }
+    }
+}
+
+pub fn cover<'a>(chosen: Option<Chosen>, known: impl Fn(usize) -> Known<'a>) -> Cover {
+    let Some(chosen) = chosen.filter(|chosen| !chosen.is_empty()) else {
+        return Cover::Nothing;
+    };
+    let (mut waits, mut cut) = (None, None);
+    for page in chosen.pages() {
+        match known(page) {
+            Known::Failed => return Cover::Failed(page),
+            Known::Waits => {
+                waits.get_or_insert(page);
+            }
+            // What is missing can stand anywhere on it.
+            Known::Text(text) if !text.complete => {
+                cut.get_or_insert(page);
+            }
+            Known::Text(_) => {}
+        }
+    }
+    waits.map_or(Cover::Whole(cut), Cover::Waits)
 }
 
 fn is_drawn(area: &Area) -> bool {
@@ -151,18 +224,22 @@ fn folded(text: &str) -> Vec<(char, usize)> {
     folded
 }
 
-/// Where these words are on the page, also over the end of a line. Never two in one place.
-pub fn find(text: &PageText, phrase: &str) -> Vec<Range<usize>> {
-    let phrase: Vec<char> = folded(phrase.trim())
+/// What somebody looks for, for [`find`].
+pub fn needle(phrase: &str) -> Arc<[char]> {
+    folded(phrase.trim())
         .into_iter()
         .map(|(it, _)| it)
-        .collect();
-    let all = folded(&text.text);
+        .collect()
+}
+
+/// Where these words are on a page, also over the end of a line. Never two in one place.
+pub fn find(text: &str, phrase: &[char]) -> Vec<Range<usize>> {
+    let all = folded(text);
     let mut found = vec![];
     let mut at = 0;
     while !phrase.is_empty() && at + phrase.len() <= all.len() {
         let here = &all[at..at + phrase.len()];
-        if here.iter().map(|(letter, _)| letter).eq(&phrase) {
+        if here.iter().map(|(letter, _)| letter).eq(phrase) {
             found.push(here[0].1..here[here.len() - 1].1 + 1);
             at += phrase.len();
         } else {
@@ -193,6 +270,43 @@ mod tests {
             text: text.into(),
             complete: true,
             missing: false,
+        }
+    }
+
+    fn find(text: &PageText, phrase: &str) -> Vec<Range<usize>> {
+        super::find(&text.text, &needle(phrase))
+    }
+
+    #[test]
+    fn a_selection_is_whole_only_with_all_of_its_pages() {
+        let (whole, mut cut) = (page("Tiles"), page("Slate"));
+        cut.complete = false;
+        let at = |page| Spot { page, at: 2 };
+        let chosen = Some(Chosen {
+            from: at(4),
+            to: at(1),
+        });
+        let text = |_| Known::Text(&whole);
+        assert_eq!(cover(None, text), Cover::Nothing);
+        assert_eq!(cover(chosen, text), Cover::Whole(None));
+        // Whoever jumped from the first page to the last has never seen those in between.
+        let jumped = |page| match page {
+            1 | 4 => Known::Text(&whole),
+            _ => Known::Waits,
+        };
+        assert_eq!(cover(chosen, jumped), Cover::Waits(2));
+        let broken = |page| match page {
+            3 => Known::Failed,
+            _ => jumped(page),
+        };
+        assert_eq!(cover(chosen, broken), Cover::Failed(3));
+        let short = |page| match page {
+            3 => Known::Text(&cut),
+            _ => Known::Text(&whole),
+        };
+        assert_eq!(cover(chosen, short), Cover::Whole(Some(3)));
+        for (cover, says) in [(Cover::Waits(2), true), (Cover::Whole(None), false)] {
+            assert_eq!((cover.said().is_some(), cover.is_whole()), (says, !says));
         }
     }
 

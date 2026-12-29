@@ -197,6 +197,9 @@ impl TextInput {
             shape::DOT
                 .repeat(self.content.graphemes(true).count())
                 .into()
+        } else if self.rows == 1 && self.content.contains(BREAKS) {
+            // As long as before, so that every place is still the same one.
+            self.content.replace(BREAKS, " ").into()
         } else {
             self.content.clone()
         }
@@ -205,7 +208,6 @@ impl TextInput {
     /// A text with the breaks that this field can hold. `None` if it is nothing
     /// but breaks, since a platform may deliver Return as text.
     fn accepted<'a>(&self, text: &'a str) -> Option<Cow<'a, str>> {
-        const BREAKS: [char; 2] = ['\r', '\n'];
         if !text.contains(BREAKS) {
             return Some(text.into());
         }
@@ -734,6 +736,8 @@ pub(super) fn composer(cx: &mut App, label: impl Into<SharedString>) -> Entity<T
     field
 }
 
+const BREAKS: [char; 2] = ['\r', '\n'];
+
 /// How far a composer grows before it scrolls.
 const COMPOSER_ROWS: usize = 8;
 
@@ -944,12 +948,9 @@ impl TextInput {
         cx.notify();
     }
 
+    /// The text stays exactly as it is given, also in a field of one line, which only shows a
+    /// break as a space. Whoever opens something and changes nothing gives it back unchanged.
     pub(super) fn restore(&mut self, value: SharedString, cx: &mut Context<Self>) {
-        let value = if self.rows == 1 && value.contains('\n') {
-            value.replace('\n', " ").into()
-        } else {
-            value
-        };
         if self.content == value || self.marked_range.is_some() {
             return;
         }

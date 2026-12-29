@@ -774,6 +774,27 @@ fn place_of(text: &str, plain: usize) -> usize {
     at
 }
 
+/// Which bytes of a text somebody has changed in a field with plain breaks, what they are now, and
+/// the whole text after it. Nothing if both say the same.
+fn rejoined(text: &str, shown: &str) -> Option<(Range<usize>, String, String)> {
+    let old = with_plain_breaks(text);
+    let (range, typed) = differ(&old, shown)?;
+    let (start, end) = (place_of(text, range.start), place_of(text, range.end));
+    let new = typed.replace('\n', break_at(text, start));
+    let after = [&text[..start], &new, &text[end..]].concat();
+    Some((start..end, new, after))
+}
+
+/// What a line or a cell says after somebody has changed it in a field, which shows
+/// [`with_plain_breaks`] of it. All breaks that they haven't touched stay as they were.
+pub fn with_breaks_of(text: &str, shown: &str) -> String {
+    match rejoined(text, shown) {
+        None => text.to_owned(),
+        Some((.., after)) if with_plain_breaks(&after) == shown => after,
+        Some(_) => shown.to_owned(),
+    }
+}
+
 /// The step that somebody has typed, and the text after it. `text` is what the server has with all
 /// steps until now, and `shown` what stands in the field, which knows only one kind of break.
 /// Nothing if both say the same.
@@ -781,13 +802,9 @@ fn place_of(text: &str, plain: usize) -> usize {
 /// The step has to be in the server's own words. If it had a `\n` where the server puts `\r\n`,
 /// all that is typed behind it would land in the wrong place.
 pub fn typed_change(text: &str, shown: &str) -> Result<Option<(Edits, String)>, &'static str> {
-    let old = with_plain_breaks(text);
-    let Some((range, typed)) = differ(&old, shown) else {
+    let Some((Range { start, end }, new, after)) = rejoined(text, shown) else {
         return Ok(None);
     };
-    let (start, end) = (place_of(text, range.start), place_of(text, range.end));
-    let new = typed.replace('\n', break_at(text, start));
-    let after = [&text[..start], &new, &text[end..]].concat();
     if with_plain_breaks(&after) != shown {
         return Err(
             "Two different line breaks would become one there. Change the line as a whole.",
@@ -1236,6 +1253,11 @@ mod tests {
         assert_eq!(step("a\rb", "a\nb\nc").1, "a\rb\rc");
         assert_eq!(step("ü", "ü\n").1, "ü\n");
         assert_eq!(typed_change("a\r\nb", "a\nb"), Ok(None));
+        // The same for what is changed as a whole, such as a cell.
+        assert_eq!(with_breaks_of("a\r\nb", "a\nb"), "a\r\nb");
+        assert_eq!(with_breaks_of("a\r\nb", "a\nb\nc"), "a\r\nb\r\nc");
+        assert_eq!(with_breaks_of("a\rb\nc", "a\n\nc"), "a\n\nc");
+        assert_eq!(with_breaks_of("a", "a\nb"), "a\nb");
         // One `\r` and one `\n` with nothing between them would be a single break.
         assert!(typed_change("a\rb\nc", "a\n\nc").is_err());
     }

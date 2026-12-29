@@ -167,6 +167,26 @@ fn a_line_break_costs_only_itself() {
     });
 }
 
+#[test]
+fn a_field_of_one_line_gives_back_the_breaks_that_it_was_given() {
+    let (mut view, input) = draft("");
+    view.update(|w, cx| {
+        input.update(cx, |f, cx| {
+            f.rows = 1;
+            f.restore("one\ntwo\r\nthree".into(), cx);
+            assert_eq!(f.content, "one\ntwo\r\nthree");
+            assert_eq!(f.shown(), "one two  three");
+            f.replace_text_in_range(None, "!", w, cx);
+            assert_eq!(f.content, "one\ntwo\r\nthree!");
+        })
+    });
+    // It is drawn, and the caret goes through it, in one line.
+    view.run_until_parked();
+    assert_eq!(size_of(&view, &input).0, 1);
+    keys(&mut view, "home right right right right x");
+    assert_eq!(state(&view, &input).0, "one\nxtwo\r\nthree!");
+}
+
 fn size_of(view: &VisualTestContext, input: &Entity<TextInput>) -> (usize, f32) {
     input.read_with(view, |field, _| {
         let lines = field.last_layout.as_ref().unwrap().lines.len();
