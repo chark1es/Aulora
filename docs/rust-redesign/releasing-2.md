@@ -17,11 +17,13 @@ previews hear of it.
    summary says what still stands against a release. **None has run yet**, so expect to repair something here.
 2. **The key.** The artifact `release-files` of that run has `auloractl` for your computer.
    `auloractl release new-key` prints both halves. [Where they go](#what-only-the-owner-can-provide), with the other settings
-   on GitHub: on 28 December 2026 there was no environment `rust-release`, no variable `AULORA_RELEASE_KEYS` and no rule for
-   tags, and `release-signing` allowed only `main`.
+   on GitHub: on 28 December 2026 there was no environment `rust-release` and no rule for tags, and `release-signing`
+   allowed only `main` and asked nobody. The public halves go into [a file](../../rust/deploy/release/keys.txt), and that
+   gets onto `main` before the tag.
 3. **The platforms.** A dry run builds only what is `"ready": true` in [`parts.json`](../../rust/deploy/release/parts.json).
    So set that first, for each one that you want to try. It publishes nothing by itself. Then
-   `gh workflow run rust-release.yml --ref main -f signed=true` signs with the real identities. Set it back if that fails.
+   `gh workflow run rust-release.yml --ref main -f signed=true` signs with the real identities. It refuses as long as
+   `release-signing` asks nobody. Set `ready` back if it fails.
 4. **What we ship of others.** Before each release, [look for newer versions](#before-each-release-what-is-behind).
 5. **The offer of the source.** The owner reads [it](../../rust/deploy/licenses/source-offer.txt), fills in an address and removes
    the first line, and that gets onto `main`. It is in every image and in the AppImage, so it can't be done after the tag.
@@ -100,14 +102,18 @@ It ends before `sign` and keeps `release-files` and `release-images` for 30 days
 2. and **types that tag**,
 3. **every workflow has passed on exactly that commit, by its own name**. Only `CI` runs there by itself, and the
    nightly "Rust tests" don't count, nor does a run with only a part of the tests, or one of a pull request. `plan` prints the command for each. Start them all once the tag exists,
-4. the environment `rust-release` **has a reviewer**. GitHub makes a missing environment by itself and lets
-   everything pass, so `plan` asks for the reviewer first,
+4. the environments `rust-release` and `release-signing` **have a reviewer**. GitHub makes a missing environment by itself
+   and lets everything pass, so `plan` asks for the reviewers first,
 5. that person **agrees**, after they have seen the files. Only then does a job see the signing key, and only after that
    and a check of the signature does another one get the rights to publish.
 
 What is approved is what goes out. The digests of the images are known before anything is pushed, and
 `publish` compares every file with what GitHub gives back, before the draft becomes public. It never uploads to a
-version that is public.
+version that is public, and never pushes over another image. If the registry doesn't say what is there, it stops.
+
+**The keys that servers trust are only in [`keys.txt`](../../rust/deploy/release/keys.txt),** and in no setting on GitHub,
+where nobody would see one more. `plan` hands them to every job, and its summary shows them, with a mark on each that is
+new or gone since the last version. **Look at that before you agree.** While the file has no key, nothing is published.
 
 A version such as `2.0.0-rc.1` is a preview. It may lack platforms, and no app finds it by itself. **Every server
 with `AULORA_UPDATE_CHANNEL=beta` is offered it**, also one that took this setting along from 1.x. The first version
@@ -191,10 +197,10 @@ the channels of 1.x, people whose server hasn't moved are locked out. So these a
 | `AULORA_1X_IOS_GROUP` | The IDs of all groups that have a build of 1.x, with commas between them. A name isn't enough, and an invitation neither: one group can have several |
 | `AULORA_IOS_PAGE` | The invitation to that of 2.x. It goes onto the page |
 
-A final version needs all six, and the run shows them to whoever approves it. **If nobody has said where 1.x is, it refuses,**
-because it can't look that up. Is 1.x in none, write `none`. It refuses a channel of 1.x, also the track in `PLAY_TRACK`,
-to which 1.x is uploaded, and nothing changes that. While 1.x is in any track, it refuses `production` too: Google Play gives
-that to everybody in a test as well.
+A final version needs all six, and the run shows them to whoever approves it. **If nobody has said where 1.x is, it
+refuses,** because it can't look that up. Is 1.x in none, write `none`. It refuses a channel of 1.x, also the track in
+`PLAY_TRACK`, to which 1.x is uploaded, and nothing changes that. So `none` can't stand beside a `PLAY_TRACK`. While
+1.x is in any track, it refuses `production` too: Google Play gives that to everybody in a test as well.
 
 The upload itself is part of the Android and iOS work: a job after `publish` that reads these variables. **Version
 codes and build numbers have to be above every one that 1.x will still use**, because Google Play gives a phone the highest
@@ -259,9 +265,10 @@ Everything begins at the repository, under **Settings**.
       1. In the environment `rust-release`: *Environment secrets → Add environment secret*, with the name
          `AULORA_RELEASE_PRIVATE_KEY` and the first private half. Never as a secret of the repository, where every workflow
          could read it.
-      2. *Secrets and variables → Actions → Variables → New repository variable*, with the name `AULORA_RELEASE_KEYS` and
-         both public halves, with a comma between them and no space. `plan` refuses anything but different public keys, at
-         least two, because nobody would notice a mistake in the spare one before it is needed.
+      2. Put both public halves into [`keys.txt`](../../rust/deploy/release/keys.txt), one in each line, with a pull
+         request. **Only the lines that begin with `AULORA_RELEASE_PUBLIC_KEY`, and only what follows the `=`.** `plan`
+         refuses anything but different public keys, at least two, because nobody would notice a mistake in the spare one
+         before it is needed.
       3. Put both private halves somewhere offline. **Whoever loses them can't update any server again** except by hand.
 - [ ] **The tags of 2.x are yours.** *Rules → Rulesets → New ruleset → New tag ruleset*.
       1. Name it "Releases of 2.x", and set *Enforcement status* to **Active**.
@@ -273,7 +280,8 @@ Everything begins at the repository, under **Settings**.
 - [ ] **The identities of the apps.** *Environments → release-signing → Deployment branches and tags → Add deployment branch
       or tag rule*, **Tag**, `aulora-*`. It allows only `main` now, which is enough for a signed dry run and not for a release.
       Then tick *Required reviewers* there too, choose yourself, and *Save protection rules*. Its keys sign for every app, and
-      without a reviewer any run on `main` gets them. A release then waits for you twice, and one of 1.x waits too
+      without a reviewer any run on `main` gets them. So `plan` refuses a release and a signed dry run without one. A
+      release then waits for you twice, and one of 1.x waits too
 - [ ] **After the first push of the images:** open your profile, *Packages*, and then each of `aulora-server`,
       `aulora-tools`, `aulora-proxy`, `aulora-push` and `aulora-speech`: *Package settings → Change visibility → Public*. GitHub
       makes them private, and `publish` stops until they aren't. A public package can't be made private again

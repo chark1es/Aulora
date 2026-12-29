@@ -21,6 +21,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# By this an administrator's copy of a package is known to be the one that was checked.
+sha2 = "0.10"
 tokio = { workspace = true, features = ["fs", "io-util"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]

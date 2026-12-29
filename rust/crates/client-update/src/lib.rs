@@ -25,7 +25,7 @@ pub use way::{NoWay, Way};
 pub use web::Web;
 pub use worker::{Event, Setup, Worker};
 
-use std::{fmt, io, path::PathBuf};
+use std::{fmt, io};
 
 /// Where the apps of 2.x are announced. It is built in and never comes from a server.
 /// GitHub's "latest" stays with 1.x: see docs/rust-redesign/releasing-2.md.
@@ -55,8 +55,6 @@ pub enum Problem {
     /// changed nothing.
     Lacks {
         packages: Vec<String>,
-        /// The update, for a tool that does fetch them. It is there for as long as the app runs.
-        file: PathBuf,
     },
     /// The system's own installer said no.
     Failed(String),
@@ -77,12 +75,14 @@ impl fmt::Display for Problem {
             ),
             Self::Declined => f.write_str("The update needs your permission. Nothing was changed."),
             Self::Unwritable(why) => write!(f, "The update couldn’t be written: {why}"),
-            Self::Lacks { packages, file } => write!(
+            // Never the update itself: until somebody types that, another program could have put
+            // something else there.
+            Self::Lacks { packages } => write!(
                 f,
-                "The update needs {} from your system, and nothing was changed. This command in a \
-                 terminal installs all of it: sudo apt install '{}'",
+                "The update needs {} from your system, and nothing was changed. Install it in a \
+                 terminal, and then update again: sudo apt install {}",
                 packages.join(", "),
-                file.display()
+                packages.join(" ")
             ),
             Self::Failed(why) => write!(f, "The update couldn’t be installed: {why}"),
         }
