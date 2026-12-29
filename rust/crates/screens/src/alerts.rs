@@ -6,6 +6,7 @@
 
 mod ahead;
 mod kept;
+mod listed;
 
 use std::{collections::BTreeMap, mem};
 
@@ -23,8 +24,12 @@ use aulora_client_notices::{
 };
 use serde_json::Value;
 
-pub use self::kept::KeptFile;
-use self::{ahead::Given, kept::Memory};
+use self::kept::Memory;
+pub(crate) use self::kept::chosen;
+pub use self::{
+    kept::KeptFile,
+    listed::{ReminderFile, Reminders, mark},
+};
 pub use crate::reach::Allowed;
 use crate::{
     Client, Pane, board,
@@ -49,7 +54,8 @@ pub enum Alert {
     /// Show it at this moment, in Unix milliseconds of this phone, also if the app is stopped by
     /// then. A system may do so up to ten minutes early. One with the same ID replaces the one
     /// before. Once it is due, leave it alone, also if the system is late, but don't show it
-    /// after [`Notice::until`]. A touch on it leads to [`Client::tapped`] as well.
+    /// after [`Notice::until`]. A touch on it leads to [`Client::tapped`] as well. If the app itself
+    /// is what shows it then, it asks the [`ReminderFile`] first whether it still may.
     Later(i64, Box<Notice>),
     /// Forget what [`Alert::Later`] gave with this [`Notice::id`], and hide it if it is there.
     TakeBack(String),
@@ -57,6 +63,14 @@ pub enum Alert {
     /// those from an earlier run or from the process for pushes, and delete the files of accounts
     /// that aren't in [`Client::owners`].
     HideAll(String),
+    /// The app has started or comes to the front, and the accounts are here. Hide every notice that
+    /// [`is_left_over`] with what this has, which is how the IDs of all others begin. The app can
+    /// have ended before an account that is gone was hidden, or a push was still on its way. Also
+    /// forget every reminder that the system still has and that [`Client::may_remind`] doesn't know.
+    HideOthers(Vec<String>),
+    /// Write this into the [`ReminderFile`] at once, and tell [`Client::listed`] whether that worked.
+    /// The reminders wait for that, so ask for [`Client::alerts`] again afterwards.
+    List(String),
     /// What came of [`Client::woken`]. If it was shown, that is an [`Alert::Show`] too. If the
     /// system insists on something for every push, say only that there is something.
     Done(Option<Id>, Outcome),
@@ -101,6 +115,8 @@ enum Touch {
     Push(String, Option<Id>),
     /// The button of a call that rings.
     Decline(String, Option<Place>),
+    /// The other one, and until when it is worth getting into the call.
+    Answer(String, Option<Place>, u64),
 }
 
 /// A push, while its accounts look for what it is about. Several can be signed in on one server, and
@@ -153,9 +169,19 @@ pub(crate) struct Alerts {
     /// What someone chose can't be read any more, so everything shows the least until they choose
     /// again.
     is_lost: bool,
-    /// As in [`Memory`], and what the system got of them since the start.
-    reminders: BTreeMap<String, Given>,
+    /// The reminders as they should be, and what the system got of them since the start.
+    reminders: Reminders,
     given: BTreeMap<String, (i64, Notice)>,
+    /// What the file has. Nothing if it couldn't be written, and then it is gone.
+    listed: Option<Reminders>,
+    /// What the app is writing into it now.
+    listing: Option<Reminders>,
+    /// When to try again.
+    unlisted: Option<u64>,
+    /// What the system gets once the file has it.
+    held: Vec<Alert>,
+    /// Notices of those who left may still be there.
+    sweeps: bool,
     /// Something happened that they may depend on.
     looks: bool,
     out: Vec<Alert>,
@@ -170,11 +196,11 @@ pub(crate) struct Alerts {
     /// The pushes that not every account has answered yet.
     asked: Vec<Asked>,
     /// Whoever answers a call gets into it as soon as this phone knows that it rings: the account,
-    /// the call, and until when that is worth it. The account follows once the accounts are here.
-    joins: Option<(Option<u64>, Id, u64)>,
-    /// The app is connected only to say that someone declined a call: the operation, and until
-    /// when it tries.
-    lingers: Option<(Id, u64)>,
+    /// the call, and until when that is worth it. Only another answer changes it.
+    joins: Option<(u64, Id, u64)>,
+    /// The app is connected only to say that someone declined calls: the operations, and until
+    /// when it tries each.
+    lingers: Vec<(Id, u64)>,
     /// Someone touched the text for this push, and waits to get there.
     going: Option<Id>,
 }
@@ -201,8 +227,13 @@ impl Client {
             later: kept.later,
             has_sounds_of_1x: kept.has_sounds_of_1x,
             had_sounds_of_1x: kept.has_sounds_of_1x,
-            reminders: kept.reminders.clone(),
+            reminders: Reminders::default(),
             given: BTreeMap::new(),
+            listed: Some(Reminders::default()),
+            listing: None,
+            unlisted: None,
+            held: vec![],
+            sweeps: true,
             looks: true,
             kept,
             unkept: None,
@@ -216,9 +247,18 @@ impl Client {
             pushes: vec![],
             asked: vec![],
             joins: None,
-            lingers: None,
+            lingers: vec![],
             going: None,
         });
+    }
+
+    /// The reminders that an earlier run gave to the system, from the [`ReminderFile`]. Call it right
+    /// after [`Client::use_notices`].
+    pub fn use_reminders(&mut self, kept: Reminders) {
+        if let Some(alerts) = &mut self.alerts {
+            alerts.listed = Some(kept.clone());
+            alerts.reminders = kept;
+        }
     }
 
     /// What to do with the system's notices. Ask after every call.
@@ -339,6 +379,26 @@ impl Client {
         self.drive(now, |notices, accounts| notices.came_back(accounts, now))
     }
 
+    /// Another process may have shown something for an account that has just left. Leads to
+    /// [`Alert::HideOthers`].
+    pub fn sweep(&mut self, now: Now) -> Vec<Do> {
+        self.owe_sweep();
+        self.after(vec![], now)
+    }
+
+    /// The same as soon as anything settles and the accounts are here.
+    pub(crate) fn owe_sweep(&mut self) {
+        if let Some(alerts) = &mut self.alerts {
+            alerts.sweeps = true;
+        }
+    }
+
+    /// Whether the system may still have a reminder with this ID.
+    pub fn may_remind(&self, id: &str) -> bool {
+        let alerts = self.alerts.as_ref();
+        alerts.is_some_and(|own| own.reminders.has(id))
+    }
+
     /// Someone touched one of our notices. `place` is what came with it.
     pub fn tapped(&mut self, id: &str, place: Option<Place>, now: Now) -> Vec<Do> {
         self.touch(Touch::Notice(id.to_owned(), place), now)
@@ -347,14 +407,11 @@ impl Client {
     /// Someone answered the call that this notice is about. They get to its channel, and into
     /// the call as soon as the phone is connected and knows that it rings for them. Whoever comes
     /// too late is in the channel, and can join there. So nothing that only looks like a notice
-    /// brings somebody into a call that nobody has called them to.
+    /// brings somebody into a call that nobody has called them to. Whatever they touch after that,
+    /// it is this account that answers.
     pub fn answered(&mut self, id: &str, place: Option<Place>, now: Now) -> Vec<Do> {
-        if let Some(Place::Call { call, .. }) = &place
-            && let Some(alerts) = &mut self.alerts
-        {
-            alerts.joins = Some((None, call.clone(), now.ticks + PATIENCE));
-        }
-        self.tapped(id, place, now)
+        let until = now.ticks + PATIENCE;
+        self.touch(Touch::Answer(id.to_owned(), place, until), now)
     }
 
     /// Someone doesn't want to answer it. It needs no window: the app connects for a moment, and
@@ -367,7 +424,7 @@ impl Client {
     pub fn is_declining(&self) -> bool {
         self.alerts.as_ref().is_some_and(|alerts| {
             let waits = |touch: &Touch| matches!(touch, Touch::Decline(..));
-            alerts.lingers.is_some() || alerts.touched.iter().any(waits)
+            !alerts.lingers.is_empty() || alerts.touched.iter().any(waits)
         })
     }
 
@@ -673,7 +730,7 @@ impl Client {
         }
         if let Some(id) = arrived {
             // They touched the text that stood for it, so it needn't show up as well.
-            out.extend(self.arrive(&id, None, now));
+            out.extend(self.arrive(&id, None, now).1);
         }
         out
     }
@@ -696,11 +753,10 @@ impl Client {
                     if let Some(name) = named(&self.accounts, *number) {
                         alerts.reach.hear(&name, *number, news);
                     }
-                    if let News::Done { op, .. } | News::Failed { op, .. } = news
-                        && let Some((own, until)) = &mut alerts.lingers
-                        && own == op
-                    {
-                        *until = now.ticks;
+                    if let News::Done { op, .. } | News::Failed { op, .. } = news {
+                        for (_, until) in alerts.lingers.iter_mut().filter(|(own, _)| own == op) {
+                            *until = now.ticks;
+                        }
                     }
                 }
                 _ => {}
@@ -749,6 +805,13 @@ impl Client {
             out.extend(self.touch(touch, now));
         }
         self.remind_ahead(now);
+        if let Some(alerts) = &mut self.alerts {
+            alerts.list(now);
+            if mem::take(&mut alerts.sweeps) {
+                let begins = Notices::begins(&self.accounts);
+                alerts.out.push(Alert::HideOthers(begins));
+            }
+        }
         out.extend(self.keep_in_reach(now));
         out.extend(self.enter_answered(now));
         out.extend(self.stop_lingering(now));
@@ -800,7 +863,7 @@ impl Client {
         };
         // Too late, or nobody is signed in there any more.
         alerts.joins.take_if(|(.., until)| *until <= now.ticks);
-        let Some((Some(number), call, _)) = alerts.joins.clone() else {
+        let Some((number, call, _)) = alerts.joins.clone() else {
             return vec![];
         };
         let account = self.accounts.account(number);
@@ -814,14 +877,16 @@ impl Client {
         vec![]
     }
 
-    /// Ends the connection that was only for declining a call.
+    /// Ends the connection that was only for declining calls.
     fn stop_lingering(&mut self, now: Now) -> Vec<Do> {
         let over = |alerts: &mut Alerts| {
-            let over = |lingers: &mut (Id, u64)| lingers.1 <= now.ticks;
-            alerts.lingers.take_if(over)
+            let before = alerts.lingers.len();
+            alerts.lingers.retain(|(_, until)| *until > now.ticks);
+            before > 0 && alerts.lingers.is_empty()
         };
-        let ended = self.alerts.as_mut().and_then(over);
-        if ended.is_some() && !self.is_shown {
+        // Not while another one is still on its way.
+        let ended = self.alerts.as_mut().is_some_and(over);
+        if ended && !self.is_shown {
             self.accounts.shown(false, now)
         } else {
             vec![]
@@ -844,7 +909,7 @@ impl Client {
         if let Some((op, dos)) = self.accounts.change(number, &command, now) {
             out.extend(dos);
             if let Some(alerts) = self.alerts.as_mut().filter(|_| !self.is_shown) {
-                alerts.lingers = Some((op, now.ticks + PATIENCE));
+                alerts.lingers.push((op, now.ticks + PATIENCE));
             }
         }
         if let Some(alerts) = &mut self.alerts {
@@ -876,7 +941,6 @@ impl Client {
             known: alerts.reach.known.clone(),
             unified: alerts.reach.unified.kept.clone(),
             has_sounds_of_1x: alerts.has_sounds_of_1x,
-            reminders: alerts.reminders.clone(),
         };
         let again = alerts.unkept.is_some_and(|at| at <= now.ticks);
         if again || memory != alerts.kept {
@@ -896,11 +960,19 @@ impl Client {
         let wakes = [
             alerts.wake,
             alerts.unkept,
+            alerts.unlisted,
             alerts.reach.wake(),
-            alerts.lingers.as_ref().map(|(_, until)| *until),
+            alerts.lingers.iter().map(|(_, until)| *until).min(),
             alerts.joins.as_ref().map(|(.., until)| *until),
         ];
         wakes.into_iter().flatten().min()
+    }
+
+    /// The account that answers a call, and which one.
+    #[cfg(test)]
+    pub(crate) fn joining(&self) -> Option<(u64, &Id)> {
+        let joins = self.alerts.as_ref()?.joins.as_ref();
+        joins.map(|(account, call, _)| (*account, call))
     }
 
     /// When it is tried again to tell a server where this phone is.
@@ -965,7 +1037,20 @@ impl Client {
             return vec![];
         }
         let out = match touch {
-            Touch::Notice(id, place) => self.arrive(&id, place, now),
+            Touch::Notice(id, place) => self.arrive(&id, place, now).1,
+            Touch::Answer(id, place, until) => {
+                let call = match &place {
+                    Some(Place::Call { call, .. }) => Some(call.clone()),
+                    _ => None,
+                };
+                let (account, out) = self.arrive(&id, place, now);
+                if let (Some(account), Some(call)) = (account, call)
+                    && let Some(alerts) = &mut self.alerts
+                {
+                    alerts.joins = Some((account, call, until));
+                }
+                out
+            }
             Touch::Decline(id, place) => self.decline(&id, place, now),
             Touch::Push(server, wake) => {
                 let numbers = alerts.reach.whose(&self.accounts, &server);
@@ -982,8 +1067,8 @@ impl Client {
     }
 
     /// Goes to where a notice leads. Right after a start the store may not have said that yet,
-    /// so `place` came with the notice.
-    fn arrive(&mut self, id: &str, place: Option<Place>, now: Now) -> Vec<Do> {
+    /// so `place` came with the notice. Also returns the account, if it is still signed in.
+    fn arrive(&mut self, id: &str, place: Option<Place>, now: Now) -> (Option<u64>, Vec<Do>) {
         let mut found = None;
         let mut out = self.drive(now, |notices, accounts| {
             let (known, step) = notices.touched(accounts, id, now);
@@ -994,14 +1079,11 @@ impl Client {
         if let Some(alerts) = &mut self.alerts {
             alerts.hide(id.to_owned());
         }
-        let joins = self.alerts.as_mut().and_then(|own| own.joins.as_mut());
-        if let (Some(joins), Some((account, _))) = (joins, &found) {
-            joins.0 = Some(*account);
-        }
+        let account = found.as_ref().map(|(account, _)| *account);
         if let Some((account, place)) = found {
             out.extend(self.go_to(account, &place, now));
         }
-        out
+        (account, out)
     }
 
     /// Whether boards can be opened there. Right after a start nobody knows, and then the board
@@ -1039,10 +1121,21 @@ impl Client {
                 self.panes.push(account, Pane::Room(room));
             }
             Place::Thread {
-                channel, thread, ..
+                channel,
+                thread,
+                message,
             } => {
                 let room = room(channel, Some(thread));
-                self.panes.push(account, Pane::Room(room));
+                self.panes.push(account, Pane::Room(room.clone()));
+                if let Some(message) = message {
+                    // Newer replies can fill all that is loaded of it.
+                    let mut out = self.sync(now);
+                    let (root, message) = (thread.clone(), message.clone());
+                    out.extend(
+                        self.with(&room, now, |talk, now| talk.go_to_reply(root, message, now)),
+                    );
+                    return out;
+                }
             }
             Place::Meeting { meeting } => {
                 let pane = services::Pane::Meeting(meeting.clone());

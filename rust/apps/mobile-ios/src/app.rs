@@ -3,6 +3,7 @@
 //! describes. iOS can take the window away and give another one, and nothing is lost,
 //! because all of it is here.
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -295,6 +296,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     let notices = Notices::new(folder.join("notices"));
     without_backup(notices.folder());
     client.use_notices(notices.kept().as_deref(), shared::zone());
+    client.use_reminders(notices.reminders());
     client.use_zone(shared::zone_name(), shared::offset);
     client.use_region(&shared::region());
     let file = File::new(folder.join("open"));
@@ -1513,10 +1515,17 @@ impl App {
         for errand in errands {
             self.stores.borrow_mut().carry_out(errand);
         }
-        let alerts = self.client.borrow_mut().alerts();
         if let Some(mtm) = MainThreadMarker::new() {
-            for alert in alerts {
+            let mut alerts = VecDeque::from(self.client.borrow_mut().alerts());
+            while let Some(alert) = alerts.pop_front() {
                 match &alert {
+                    Alert::List(text) => {
+                        let is_written = self.notices.list(text);
+                        let mut client = self.client.borrow_mut();
+                        client.listed(is_written, now());
+                        // What has waited for the list.
+                        alerts.extend(client.alerts());
+                    }
                     Alert::Keep(text) => {
                         let is_written = self.notices.keep(text);
                         self.client.borrow_mut().kept_notices(is_written, now());

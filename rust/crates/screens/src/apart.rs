@@ -5,11 +5,16 @@
 //!
 //! It is the same [`Client`] with the same rules, and it carries out only what a push needs.
 
-use aulora_account::{Chance, Do, Event, Now};
+use aulora_account::{Chance, Do, Event, Now, Saved};
 use aulora_api::{Id, identity::Device};
 use aulora_client_notices::{Apart as Came, Outcome};
 
-use crate::{Client, alerts::Alert, rooms::Errand, stores::Stored};
+use crate::{
+    Client,
+    alerts::{Alert, chosen},
+    rooms::Errand,
+    stores::Stored,
+};
 
 /// The files of one account, by the name that [`Alert::Ledger`] has.
 pub trait Ledgers {
@@ -70,6 +75,30 @@ impl<L: Ledgers> Apart<L> {
     /// for the others, because iOS shows only one and gives little time.
     pub fn outcome(&mut self) -> Option<Outcome> {
         self.outcome.take().or_else(|| self.client.found_so_far())
+    }
+
+    /// Somebody can sign out, or choose to show less, while the server is asked. Call it with what the
+    /// app has written by now, right before iOS gets the outcome. If any of that is another way, or
+    /// can't be read, iOS keeps the text without content.
+    pub fn still(
+        &self,
+        outcome: Outcome,
+        (saved, kept): (Option<&Saved>, Option<&str>),
+    ) -> Outcome {
+        let Outcome::Shown(notice) = &outcome else {
+            return outcome;
+        };
+        let own = self.client.accounts.account(notice.account);
+        let is_in = own.zip(saved).is_some_and(|(own, saved)| {
+            let mut all = saved.accounts.iter();
+            all.any(|one| one.lapsed.is_none() && one.is_same(&own.kept))
+        });
+        let is_same = kept.map(chosen).as_ref() == self.client.notice_settings();
+        if is_in && is_same {
+            outcome
+        } else {
+            Outcome::Unreachable
+        }
     }
 
     fn settle(&mut self, mut out: Vec<Do>, now: Now) -> Vec<Do> {

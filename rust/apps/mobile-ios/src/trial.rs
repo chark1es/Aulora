@@ -64,6 +64,7 @@ pub fn in_a_call(covered: bool, mtm: MainThreadMarker) -> Retained<UIViewControl
     });
     CALL.set(Some(Call {
         account: 1,
+        turn: 1,
         title: "general".into(),
         state: None,
         since: None,

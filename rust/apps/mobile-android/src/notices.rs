@@ -18,7 +18,7 @@ use std::{
 use aulora_api::Id;
 use aulora_client_notices::{Cue, Kind, Notice, Outcome, Place};
 use aulora_screens::{
-    alerts::{Alert, Allowed, KeptFile, is_left_over},
+    alerts::{Alert, Allowed, KeptFile, ReminderFile, Reminders, is_left_over},
     unified::{Push, Said},
 };
 use jni::{
@@ -188,6 +188,20 @@ impl Files {
         file.is_some_and(|file| KeptFile::new(file).write(text))
     }
 
+    /// The reminders that Android may have from an earlier run.
+    pub fn reminders(&self) -> Reminders {
+        let folder = self.0.as_deref();
+        folder.map_or_else(Reminders::default, |folder| {
+            ReminderFile::new(folder).read()
+        })
+    }
+
+    /// Whether the list is in its file. See [`aulora_screens::Client::listed`].
+    pub fn list(&self, text: &str) -> bool {
+        let folder = self.0.as_deref();
+        folder.is_some_and(|folder| ReminderFile::new(folder).write(text))
+    }
+
     /// Android asks only once, and doesn't say whether it has.
     fn has_asked(&self) -> bool {
         self.at("notices.asked").is_some_and(|file| file.exists())
@@ -342,6 +356,11 @@ pub fn carry_out(env: &mut Env, app: &App, alert: Alert) -> Result<()> {
     match alert {
         Alert::Hide(id) => hide(env, context, &id),
         Alert::HideAll(begins) => hide_those(env, context, |id| id.starts_with(&begins)),
+        Alert::HideOthers(begins) => {
+            // Android keeps alarms that nobody can list. They ask before they show anything.
+            app.reminders().sweep(env);
+            hide_those(env, context, |id| is_left_over(id, &begins))
+        }
         Alert::Show(notice) => show(env, context, &notice),
         Alert::Later(at, notice) => reminders::give(env, context, app.reminders(), at, &notice),
         Alert::TakeBack(id) => reminders::take_back(env, context, app.reminders(), &id),
@@ -363,9 +382,13 @@ pub fn carry_out(env: &mut Env, app: &App, alert: Alert) -> Result<()> {
         }
         Alert::Register(at) => unified::register(env, context, &at),
         Alert::Unregister(at) => unified::unregister(env, context, &at),
-        // The app does the first one itself. Android puts a dot on the icon by itself, and has no
+        // The app does the first two itself. Android puts a dot on the icon by itself, and has no
         // number for it. The others are only for iPhones.
-        Alert::Keep(_) | Alert::Badge(_) | Alert::Ledger { .. } | Alert::TookIn { .. } => Ok(()),
+        Alert::Keep(_)
+        | Alert::List(_)
+        | Alert::Badge(_)
+        | Alert::Ledger { .. }
+        | Alert::TookIn { .. } => Ok(()),
     }
 }
 
@@ -433,11 +456,6 @@ fn hide_those(env: &mut Env, context: &Context, is_gone: impl Fn(&str) -> bool) 
         }
     }
     Ok(())
-}
-
-/// The app can end before everything of an account that is gone is hidden.
-pub fn hide_left_over(env: &mut Env, context: &Context, begins: &[String]) -> Result<()> {
-    hide_those(env, context, |id| is_left_over(id, begins))
 }
 
 /// The person looks at the app, so nothing has to say that there is something.

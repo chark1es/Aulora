@@ -61,6 +61,8 @@ enum Purpose {
     /// A thread, and the reply that a link leads to.
     Thread(Id, Option<Id>),
     Locate(Id),
+    /// Where a reply is, for a thread that is open already.
+    Reply,
     Quotes,
     /// The messages that drafts from before a restart reply to.
     Quoted,
@@ -96,8 +98,9 @@ pub struct Conversation {
     /// The stream has caught up. What came before that was missed, and didn't arrive while
     /// someone was reading.
     caught_up: bool,
-    /// The message to go to once everything is here. A snapshot would replace it.
-    target: Option<Id>,
+    /// The message to go to once everything is here, and its thread if it is a reply in one that is
+    /// open. A snapshot would replace it.
+    target: Option<(Option<Id>, Id)>,
     delayed: bool,
     closed: bool,
     typists: Typists,
@@ -523,8 +526,10 @@ impl Conversation {
                 self.delayed = false;
                 self.find_awaited(&mut out);
                 self.ask_threads_again(&mut out);
-                if let Some(message) = self.target.take() {
-                    self.seek(message, &mut out);
+                match self.target.take() {
+                    Some((Some(root), message)) => self.seek_reply(root, message, &mut out),
+                    Some((None, message)) => self.seek(message, &mut out),
+                    None => {}
                 }
                 // It says so only in a snapshot, and not when it goes on from an event.
                 if self.read.is_none() {
@@ -778,6 +783,14 @@ impl Conversation {
                 }
                 Err(failure) => self.gave_up(&Place::Channel, failure, out),
             },
+            Purpose::Reply => match read::<Locate>(answer) {
+                Ok(found) => {
+                    if let Some(root) = found.root {
+                        self.open_at(root.id, Some(found.message), out);
+                    }
+                }
+                Err(failure) => out.wants.push(Want::Tell(failure.message)),
+            },
             Purpose::Quotes => {
                 for message in read::<MessagesById>(answer).unwrap_or_default() {
                     let (_, changes) = self.main.receive(&message, &self.me);
@@ -952,8 +965,36 @@ impl Conversation {
         if self.caught_up || self.main.position(&message).is_some() {
             self.seek(message.clone(), &mut out);
         }
-        self.target = (!self.caught_up && !self.closed).then_some(message);
+        self.target = (!self.caught_up && !self.closed).then_some((None, message));
         self.finish(out, now)
+    }
+
+    /// Shows a reply with what surrounds it, in a thread that a view has open already. Nothing else
+    /// moves. If the reply can't be found, the thread stays as it is.
+    pub fn go_to_reply(&mut self, root: Id, message: Id, now: Now) -> Out {
+        let mut out = Out::default();
+        if self.caught_up || self.has_reply(&root, &message) {
+            self.seek_reply(root.clone(), message.clone(), &mut out);
+        }
+        let waits = !self.caught_up && !self.closed;
+        self.target = waits.then_some((Some(root), message));
+        self.finish(out, now)
+    }
+
+    fn has_reply(&self, root: &Id, message: &Id) -> bool {
+        let thread = self.threads.get(root);
+        thread.is_some_and(|thread| thread.line.position(message).is_some())
+    }
+
+    fn seek_reply(&mut self, root: Id, message: Id, out: &mut Out) {
+        if self.has_reply(&root, &message) {
+            let place = Place::Thread(root);
+            out.wants.push(Want::Show { place, message });
+        } else if !self.closed {
+            // Only the server knows how far up it is.
+            let question = Question::Locate(Locate { message });
+            self.ask(Purpose::Reply, question, out);
+        }
     }
 
     fn seek(&mut self, message: Id, out: &mut Out) {

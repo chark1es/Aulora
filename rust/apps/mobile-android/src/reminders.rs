@@ -2,13 +2,18 @@
 //! nothing by itself at a moment: an alarm wakes [`NoticeReceiver`], which does, without the rest
 //! of the app.
 //!
-//! Android forgets its alarms when the phone is turned off. So they are in a file too, and are set
-//! again after a restart. What an event is called is private, and that file is sealed with a key
-//! that never leaves Android's key store.
+//! **The [`ReminderFile`] of `aulora-screens` alone says what may be shown.** It is written before an
+//! alarm is set, and before one is cancelled. An alarm asks it when its moment comes, and so does the
+//! phone when it starts again. What isn't in there is never shown, whoever still has it.
+//!
+//! Android forgets its alarms when the phone is turned off. So the words are in a file too, and the
+//! alarms are set again after a restart. What an event is called is private, and that file is sealed
+//! with a key that never leaves Android's key store.
 
 use std::{cell::RefCell, fs, path::PathBuf};
 
 use aulora_client_notices::{Cue, Kind, Notice, Place};
+use aulora_screens::alerts::{ReminderFile, Reminders as List, mark};
 use jni::{Env, errors::Result, refs::Reference as _, sys::jint};
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +58,8 @@ struct Reminder {
     group: String,
     /// It may be heard.
     cue: bool,
+    /// What the list says about these words.
+    mark: u32,
 }
 
 impl Reminder {
@@ -66,7 +73,14 @@ impl Reminder {
             body: notice.body.clone(),
             group: notice.group.clone(),
             cue: notice.cue.is_some(),
+            mark: mark(notice),
         }
+    }
+
+    /// Whether it may still be shown: not after the event has begun, nor if somebody has changed
+    /// it, signed out or switched it off since.
+    fn is_wanted(&self, list: &List, now: i64) -> bool {
+        !self.is_over(now) && list.allows(&self.id, self.at, self.mark)
     }
 
     fn is_over(&self, now: i64) -> bool {
@@ -91,7 +105,7 @@ impl Reminder {
     }
 }
 
-/// Those that Android has, for the next start of the phone.
+/// The words of those that Android has, for the next start of the phone.
 #[derive(Default)]
 pub struct Reminders {
     folder: Option<PathBuf>,
@@ -131,6 +145,20 @@ impl Reminders {
         all.extend(new);
     }
 
+    /// The app may have ended after the list had changed and before this file did. So the words of
+    /// somebody who left can still be in it.
+    pub fn sweep(&self, env: &mut Env) {
+        let Some(folder) = &self.folder else { return };
+        if self.all.borrow().is_some() || !folder.join(FILE).exists() {
+            return;
+        }
+        let (all, list) = (self.read(env), ReminderFile::new(folder).read());
+        let now = app::unix();
+        if !all.iter().all(|one| one.is_wanted(&list, now)) {
+            self.all.replace(Some(all));
+        }
+    }
+
     /// Writes them down after everything that a call has changed. If the phone can't, the file
     /// goes: better none after a restart than those of somebody who left.
     pub fn keep(&self, env: &mut Env) {
@@ -138,8 +166,9 @@ impl Reminders {
             return;
         };
         let file = folder.join(FILE);
-        let now = app::unix();
-        let all: Vec<_> = all.into_iter().filter(|one| !one.is_over(now)).collect();
+        let (list, now) = (ReminderFile::new(folder).read(), app::unix());
+        let all = all.into_iter().filter(|one| one.is_wanted(&list, now));
+        let all: Vec<_> = all.collect();
         if !all.is_empty()
             && let Ok(text) = serde_json::to_vec(&all)
         {
@@ -200,7 +229,7 @@ pub fn give(
 
 /// Doesn't show it any more.
 pub fn take_back(env: &mut Env, context: &Context, kept: &Reminders, id: &str) -> Result<()> {
-    // First, so that it isn't there again after a restart, whatever Android says.
+    // The list doesn't have it any more, so Android can't bring it back, whatever it says now.
     kept.change(env, id, None);
     let then = sends(env, context, id, &[])?;
     alarms(env, context)?.cancel(env, &then)?;
@@ -220,23 +249,28 @@ pub fn hear(
         return Ok(false);
     }
     let action = action.try_to_string(env)?;
-    if action == STARTED {
-        let kept = Reminders::new(folder(env));
-        for one in kept.read(env) {
+    let is_start = action == STARTED;
+    if !is_start && !action.starts_with(&format!("{OPEN}{LATER}")) {
+        return Ok(false);
+    }
+    // Without a folder there is no list, and then nothing may be shown.
+    let Some(folder) = folder(env) else {
+        return Ok(true);
+    };
+    let list = ReminderFile::new(&folder).read();
+    if is_start {
+        for one in Reminders::new(Some(folder)).read(env) {
             // The phone can have been off at its moment. Then Android shows it now.
-            if !one.is_over(app::unix()) && set(env, context, &one).is_err() {
+            if one.is_wanted(&list, app::unix()) && set(env, context, &one).is_err() {
                 env.exception_clear();
             }
         }
         return Ok(true);
     }
-    if !action.starts_with(&format!("{OPEN}{LATER}")) {
-        return Ok(false);
-    }
     let text = notices::extra(env, intent, EXTRA)?;
     let one = text.and_then(|text| serde_json::from_str::<Reminder>(&text).ok());
     // A phone that nobody touched can be very late.
-    if let Some(one) = one.filter(|one| !one.is_over(app::unix())) {
+    if let Some(one) = one.filter(|one| one.is_wanted(&list, app::unix())) {
         notices::show(env, context, &one.notice())?;
     }
     Ok(true)
@@ -275,6 +309,26 @@ mod tests {
             ..notice()
         };
         assert_eq!(read.notice(), wanted);
+    }
+
+    /// An alarm, or the file after a restart, can have what somebody has taken back or changed.
+    #[test]
+    fn only_what_is_in_the_list_is_shown() {
+        let one = Reminder::of(1_000, &notice());
+        let list = |at: i64, mark: u32| -> List {
+            let own = serde_json::json!({
+                "owner": "mira", "at": at, "shows": "full", "cue": "mention", "mark": mark,
+            });
+            serde_json::from_value(serde_json::json!({ (one.id.as_str()): own })).unwrap()
+        };
+        assert!(one.is_wanted(&list(1_000, one.mark), 500));
+        // Too late, or at another moment, or with other words, or not at all.
+        assert!(!one.is_wanted(&list(1_000, one.mark), 2_000));
+        assert!(!one.is_wanted(&list(1_500, one.mark), 500));
+        let mut other = notice();
+        other.title = "Retro".into();
+        assert!(!one.is_wanted(&list(1_000, mark(&other)), 500));
+        assert!(!one.is_wanted(&List::default(), 500));
     }
 
     #[test]

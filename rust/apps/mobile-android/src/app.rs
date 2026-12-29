@@ -5,6 +5,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     ffi::OsStr,
     fs,
     io::ErrorKind,
@@ -351,6 +352,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
     }
     let own = notices::Files::new(folder.as_deref());
     client.use_notices(own.kept().as_deref(), notices::zone(unix()));
+    client.use_reminders(own.reminders());
     client.use_zone(notices::zone_name(env)?, notices::offset);
     client.use_region(&notices::region(env)?);
     let context = context.get_application_context(env)?;
@@ -605,6 +607,9 @@ impl App {
         call::follow(env, self)?;
         self.follow_ring(env)?;
         let beat = play::follow(env, self)?.then_some(now.ticks + BEAT);
+        // A bit later than it may, or it would have to wait for another one.
+        let again = now.ticks + call::AGAIN + BEAT;
+        let beat = beat.or_else(|| call::is_refused().then_some(again));
         self.beat.set(env, beat)?;
         self.load_pictures(env)
     }
@@ -684,7 +689,17 @@ impl App {
             self.stores.borrow_mut().carry_out(errand);
         }
         let mut wake = wake;
-        for alert in alerts {
+        let mut alerts = VecDeque::from(alerts);
+        while let Some(alert) = alerts.pop_front() {
+            if let Alert::List(text) = &alert {
+                let is_written = self.notice_files().list(text);
+                let now = now(env)?;
+                let mut client = self.client.borrow_mut();
+                client.listed(is_written, now);
+                // What has waited for the list.
+                alerts.extend(client.alerts());
+                wake = client.wake();
+            }
             if let Alert::Keep(text) = &alert {
                 let is_written = self.notice_files().keep(text);
                 let now = now(env)?;
@@ -1794,10 +1809,6 @@ impl App {
             client.zone(notices::zone(unix()), now)
         })?;
         notices::hide_unknown(env, &self.context)?;
-        let begins = self.client.borrow().begins();
-        if let Some(begins) = begins {
-            notices::hide_left_over(env, &self.context, &begins)?;
-        }
         self.look_at_permission(env)?;
         // Android can only ask while the app is in front, so the question may have waited.
         let waits = self.call().is_some_and(|call| call.wants_microphone);

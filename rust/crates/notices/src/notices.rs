@@ -453,6 +453,13 @@ impl Notices {
         self.shared.settings.quiet_until(now.unix, self.shared.zone)
     }
 
+    /// Whether this device is quiet at the moment `at`, by its own clock, for what
+    /// [`Notices::later`] made. It needs nothing that a server says.
+    pub fn is_quiet_at(&self, at: i64) -> bool {
+        let Shared { settings, zone, .. } = &self.shared;
+        settings.silences(Reason::Mention, at, *zone)
+    }
+
     /// How loud a call of this account may ring now, in percent. Nothing if it has to be silent:
     /// for quiet hours, a pause, Do Not Disturb, or because its sound is off.
     pub fn ringtone(&self, number: u64, now: Now) -> Option<u8> {

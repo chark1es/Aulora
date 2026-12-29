@@ -219,6 +219,10 @@ pub struct Question {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Call {
     pub account: u64,
+    /// Another number for each call that they come into, also while nobody knows yet which one it
+    /// is. A button outside of the app belongs to one of them, and what it says can come when the
+    /// next one is there already.
+    pub turn: u64,
     pub title: String,
     /// What is happening, such as that it connects again.
     pub state: Option<&'static str>,
@@ -407,6 +411,22 @@ pub(crate) struct Calling {
     next: Option<u64>,
     /// Whether this person was connected at the last look, and who else was there.
     heard: Option<BTreeSet<String>>,
+    /// See [`Call::turn`], and which call that was at the last look.
+    turn: u64,
+    turned: Option<Which>,
+}
+
+/// The account of a call, and its ID as soon as the server has said it.
+type Which = (u64, Option<CallId>);
+
+/// Whether someone has come into another call since the last look.
+fn is_another(before: Option<&Which>, now: Option<&Which>) -> bool {
+    match (before, now) {
+        (_, None) => false,
+        // It got its ID.
+        (Some((own, None)), Some((account, _))) => own != account,
+        _ => before != now,
+    }
 }
 
 impl Client {
@@ -615,6 +635,7 @@ impl Client {
         let stage = self.stage(account, &view);
         Some(Call {
             account: number,
+            turn: calling.turn,
             title: match self.meeting_in(number, &view) {
                 Some(meeting) => meeting.title.clone(),
                 None => title(account, channel.as_ref()),
@@ -1167,9 +1188,17 @@ impl Client {
 
     /// Closes the screen of a call that is over and has nothing more to say.
     pub(crate) fn check_call(&mut self) {
-        let on = self.call().map(|call| call.account);
+        let call = self.call();
+        let is_on = call.as_ref().is_some_and(Call::is_on);
+        let on = call.map(|call| call.account);
         let view = self.calling.calls.as_ref().and_then(Calls::view);
-        let own = view.map(|(number, _)| number);
+        let which = view.map(|(number, view)| (number, view.call.map(|call| call.id)));
+        let own = which.as_ref().map(|(number, _)| *number);
+        let which = which.filter(|_| is_on);
+        if is_another(self.calling.turned.as_ref(), which.as_ref()) {
+            self.calling.turn += 1;
+        }
+        self.calling.turned = which;
         self.calling
             .next
             .take_if(|next| own.is_none() || own == Some(*next));
@@ -1241,4 +1270,26 @@ fn people(account: &Account, view: &CallView) -> Vec<Person> {
         }
     });
     each.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_call_has_a_number_of_its_own() {
+        let call = |account, name: Option<&str>| (account, name.map(|name| CallId(name.into())));
+        let turns =
+            |before: Option<Which>, now: Option<Which>| is_another(before.as_ref(), now.as_ref());
+        assert!(turns(None, Some(call(1, None))));
+        // Nobody knows which one it is at first.
+        assert!(!turns(Some(call(1, None)), Some(call(1, Some("a")))));
+        assert!(!turns(Some(call(1, Some("a"))), Some(call(1, Some("a")))));
+        assert!(turns(Some(call(1, Some("a"))), Some(call(1, Some("b")))));
+        assert!(turns(Some(call(1, Some("a"))), Some(call(1, None))));
+        assert!(turns(Some(call(1, None)), Some(call(2, Some("a")))));
+        // The end of one isn't the next one yet.
+        assert!(!turns(Some(call(1, Some("a"))), None));
+        assert!(turns(None, Some(call(1, Some("a")))));
+    }
 }

@@ -3,7 +3,7 @@
 
 use aulora_api::{
     Code, Failure, Id,
-    chat::{ChannelSnapshot, Mentions, Message, Quote, Unread, Window},
+    chat::{Anchor, ChannelSnapshot, Mentions, Message, Quote, Unread, Window},
 };
 use aulora_api_client::{Link, News};
 use aulora_client_chat::{Names, Unsent, mentions::READERS_STAY, text::Unsendable};
@@ -837,6 +837,61 @@ fn a_link_to_a_reply_opens_its_thread_there() {
     // After a gap its replies can be missing too.
     screen.hear(&snapshot(300, window(50..=60, true, false), 60), 600);
     assert!(matches!(screen.asked().1, Question::GetThread(_)));
+}
+
+/// As from a notice: the thread is open, and newer replies fill what is loaded of it.
+#[test]
+fn a_reply_further_up_is_found_in_its_open_thread() {
+    let root = message(55, "theo");
+    let reply = |seq| Message {
+        thread: Some(root.id.clone()),
+        ..message(seq, "nina")
+    };
+    let view = |replies: Vec<Message>, older| {
+        let replies = Window {
+            messages: replies,
+            older,
+            newer: !older,
+        };
+        json!({"root": root, "replies": replies, "following": true})
+    };
+    let wanted = reply(58);
+    let place = Place::Thread(root.id.clone());
+    let show = Want::Show {
+        place: place.clone(),
+        message: wanted.id.clone(),
+    };
+    let mut screen = Screen::with(window(50..=60, true, false), 60);
+    screen.run(|talk| talk.open_thread(root.id.clone(), at(0)));
+    let (ask, _) = screen.asked();
+    screen.answer(ask, &view(vec![reply(90), reply(91)], true));
+    let (own, target) = (root.id.clone(), wanted.id.clone());
+    screen.run(|talk| talk.go_to_reply(own, target, at(0)));
+    let (ask, question) = screen.asked();
+    assert!(matches!(&question, Question::Locate(one) if one.message == wanted.id));
+    let found = json!({"message": wanted, "root": root, "window": window(50..=60, true, false)});
+    screen.answer(ask, &found);
+    let (ask, question) = screen.asked();
+    assert!(matches!(&question, Question::GetThread(one) if one.from == Anchor::Around(58)));
+    screen.answer(ask, &view(vec![wanted.clone(), reply(59)], false));
+    assert_eq!(screen.wants.last(), Some(&show));
+    // The channel behind it didn't move, or the app would open that over the thread.
+    let moved = |want: &Want| {
+        matches!(
+            want,
+            Want::Show {
+                place: Place::Channel,
+                ..
+            }
+        )
+    };
+    assert!(!screen.wants.iter().any(moved));
+
+    // It is there now, so nobody has to be asked.
+    screen.wants.clear();
+    let (own, target) = (root.id.clone(), wanted.id.clone());
+    screen.run(|talk| talk.go_to_reply(own, target, at(0)));
+    assert_eq!(screen.wants, [show]);
 }
 
 #[test]
