@@ -86,9 +86,15 @@ impl Desk {
 
     /// The text as it is known here: what someone wrote so far, or else what is set.
     pub fn text(&self, text: &Text) -> String {
-        if let Some(own) = self.own.get(text) {
-            return own.clone();
-        }
+        self.own
+            .get(text)
+            .cloned()
+            .unwrap_or_else(|| self.set(text))
+    }
+
+    /// What is set there, whatever someone wrote. For a text of a card or a board that is with
+    /// it, because those know by themselves what they began from.
+    pub fn set(&self, text: &Text) -> String {
         let card = |id| {
             let mut open = self.boards().list().iter();
             open.find_map(|board| self.boards().board(&board.id)?.card(id))
@@ -175,7 +181,7 @@ impl Seen<'_> {
             (
                 "private",
                 "Only chosen people",
-                "You choose them afterwards",
+                "And whoever manages boards. You choose them afterwards",
                 true,
             ),
         ] {

@@ -772,18 +772,21 @@ impl Boards {
         let Some(open) = self.boards.get_mut(board) else {
             return Ok(());
         };
-        if let Some(live) = &open.live {
-            // The server says so too, and this is faster.
-            match &setting {
-                Setting::RemoveColumn { id } if any_card(live, |card| card.column == *id) => {
-                    return Err(COLUMN_USED.to_owned());
-                }
-                Setting::RemoveLabel { id } if any_card(live, |card| card.labels.contains(id)) => {
-                    return Err(LABEL_USED.to_owned());
-                }
-                _ => {}
+        let Some(live) = &open.live else {
+            return Err(words::NOT_HERE.to_owned());
+        };
+        // The server says so too, and this is faster.
+        match &setting {
+            Setting::RemoveColumn { id } if any_card(live, |card| card.column == *id) => {
+                return Err(COLUMN_USED.to_owned());
             }
+            Setting::RemoveLabel { id } if any_card(live, |card| card.labels.contains(id)) => {
+                return Err(LABEL_USED.to_owned());
+            }
+            _ => {}
         }
+        let before = open.changing.iter();
+        let seen = before.fold(live.board().clone(), |board, own| own.setting.after(board));
         if let Some(spot) = &spot {
             if matches!(spot, BoardSpot::NewColumn | BoardSpot::NewLabel) {
                 open.forms.set(spot, FormState::Saving, now.ticks);
@@ -793,6 +796,7 @@ impl Boards {
         }
         open.changing.push_back(Changing {
             setting,
+            seen,
             spot,
             tries: 0,
         });
@@ -812,7 +816,7 @@ impl Boards {
                 Sent::Beaten { revision, .. } if live.board().revision <= *revision => return,
                 _ => {}
             }
-            let next = first.setting.over(live.board());
+            let next = first.setting.over(&first.seen, live.board());
             open.sent = Sent::Nothing;
             match next {
                 settings::Next::Send(act) => {

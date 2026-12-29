@@ -680,6 +680,27 @@ fn a_board_that_someone_makes_opens_in_place_of_the_form() {
 }
 
 #[test]
+fn a_limit_that_somebody_else_sets_meanwhile_is_seen_first() {
+    let mut phone = Phone::at_board();
+    let text = Text::Limit(id("b"), "doing".into());
+    phone.opens(Pane::Write(text.clone()));
+    assert_eq!(phone.field_of(&text).fill.unwrap().text, "1");
+    phone.writes_in(&text, "3", false);
+    let mut theirs = board();
+    theirs.columns[1].wip_limit = Some(5);
+    theirs.revision = 2;
+    phone.changes("board:b", 2, "board", value(theirs));
+    phone.does_board(Act::Save(text.clone()));
+    assert!(phone.left("board.update").is_empty());
+    let (why, is_problem) = phone.field_of(&text).state.unwrap();
+    assert!(is_problem && why.contains("changed to 5"), "{why}");
+    // They have seen it now.
+    phone.does_board(Act::Save(text));
+    let mine = phone.left("board.update").remove(0);
+    assert_eq!(mine["args"]["columns"][1]["wipLimit"], 3);
+}
+
+#[test]
 fn a_photo_that_says_where_it_was_taken_waits_for_an_answer() {
     let picked = || Picked {
         source: "copy1".into(),

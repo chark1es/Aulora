@@ -1,6 +1,7 @@
 //! How a card stands: its column, who has it, its labels, priority, dates and time.
 
 use aulora_api::board::{Card, Priority};
+use aulora_boards::meanwhile;
 use aulora_client_board::{
     Change, Slot, Step,
     day::{day_of, due_on, start_of},
@@ -36,7 +37,7 @@ struct Fact {
     field: Field,
     /// What the card has.
     saved: SharedString,
-    problem: Option<&'static str>,
+    problem: Option<SharedString>,
 }
 
 /// The fields for what is saved with Enter, or with a button beside it.
@@ -76,6 +77,12 @@ fn change(kept: Kept, text: &str) -> Result<Change, &'static str> {
     }
 }
 
+/// Whether someone wrote something here that is neither what was saved `before` nor what is `now`.
+fn is_other(kept: Kept, mine: &str, before: &str, now: &str) -> bool {
+    let mine_means = change(kept, mine);
+    mine.trim() != before && (mine_means.is_err() || mine_means != change(kept, now))
+}
+
 impl Facts {
     pub fn new(desk: &Desk, cx: &mut Context<CardView>) -> Self {
         let field = |kept, id: &str, label: &'static str, hint: &'static str, cx: &mut App| Fact {
@@ -105,16 +112,21 @@ impl Facts {
         }
     }
 
-    /// The card has something else now. It takes the place of what isn't saved yet only if
-    /// that is about the same field.
+    /// The card has something else now. What someone is writing stays, and says so.
     pub fn follow(&mut self, card: Option<&Card>, cx: &mut App) {
         for fact in &mut self.all {
             let now =
                 SharedString::from(card.map(|card| words(fact.kept, card)).unwrap_or_default());
-            if now != fact.saved {
-                fact.saved = now.clone();
+            if now == fact.saved {
+                continue;
+            }
+            let before = std::mem::replace(&mut fact.saved, now.clone());
+            let mine = fact.field.value(cx);
+            if card.is_none() || !is_other(fact.kept, &mine, &before, &now) {
                 fact.problem = None;
                 fact.field.set_value(now, cx);
+            } else {
+                fact.problem = Some(meanwhile(&now).into());
             }
         }
     }
@@ -132,7 +144,7 @@ impl Facts {
                 Some(change)
             }
             Err(why) => {
-                fact.problem = Some(why);
+                fact.problem = Some(why.into());
                 None
             }
         }
@@ -427,6 +439,7 @@ impl CardView {
             });
             let problem = fact
                 .problem
+                .clone()
                 .map(|why| kit::status(colors, self.desk.id(&format!("{id}.problem")), why, true));
             col()
                 .w_full()
@@ -523,5 +536,14 @@ mod tests {
         for bad in ["-5", "NaN", "an hour"] {
             assert_eq!(change(Kept::Estimate, bad), Err(NO_NUMBER), "{bad}");
         }
+    }
+
+    #[test]
+    fn what_someone_writes_is_another_text_only_if_it_means_something_else() {
+        let is = |mine, before, now| is_other(Kept::Estimate, mine, before, now);
+        assert!(!is("90", "90", "60"), "they wrote nothing");
+        assert!(!is("60.0", "90", "60"), "it says the same");
+        assert!(is("45", "90", "60") && is("", "90", "60"));
+        assert!(is("an ho", "90", "60") && is_other(Kept::Due, "2027-0", "", "2027-03-14"));
     }
 }
