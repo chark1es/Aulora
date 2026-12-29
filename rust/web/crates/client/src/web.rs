@@ -148,7 +148,8 @@ impl Http {
 
     /// The same for a caller that has the query only as its name and its JSON.
     pub async fn ask_by_name(&self, name: &str, args: &Value) -> Result<Value, Failure> {
-        self.ask_as(name, args.to_string()).await
+        let body = serde_json::to_string(args).map_err(|_| unreadable())?;
+        self.ask_as(name, body).await
     }
 
     /// The part that is the same for every query, for a caller that has it once
