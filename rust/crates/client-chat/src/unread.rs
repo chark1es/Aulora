@@ -18,18 +18,36 @@ pub fn total<'a>(counts: impl IntoIterator<Item = &'a Unread>) -> Total {
     })
 }
 
-/// Whether `one` is older than what is `known` of the same channel, and has only come late.
-/// Reading elsewhere changes the mark without an event, and it never goes back.
-pub fn is_late(one: &Unread, known: &Unread) -> bool {
-    (one.cursor, one.read) < (known.cursor, known.read)
+/// Which count of a channel is the newer one, however late it comes. Most say it themselves: an
+/// event counts the messages up to its place, and what was read never goes back. Seeing a thread
+/// changes neither, so among equal ones the last question decides.
+#[derive(Debug, Default)]
+pub struct Turns {
+    last: u64,
+    /// Which question brought the count that is here.
+    taken: ById<u64>,
 }
 
-/// Takes what the server has counted, unless something newer is here. An answer can come after
-/// an event that has happened since.
-pub fn keep(all: &mut ById<Unread>, one: Unread) {
-    let known = all.get(&one.channel);
-    if known.is_none_or(|known| !is_late(&one, known)) {
-        all.insert(one.channel.clone(), one);
+impl Turns {
+    /// For what comes in a stream and answers no question. A thread that was seen since then leads
+    /// to a question.
+    pub const EVENT: u64 = 0;
+
+    /// A question leaves now. The number belongs to its answer.
+    pub fn ask(&mut self) -> u64 {
+        self.last += 1;
+        self.last
+    }
+
+    /// Whether `one` takes the place of what is `known` of the same channel.
+    pub fn takes(&mut self, one: &Unread, turn: u64, known: Option<&Unread>) -> bool {
+        let before = self.taken.get(&one.channel).copied().unwrap_or_default();
+        let is_late = known
+            .is_some_and(|known| (one.cursor, one.read, turn) < (known.cursor, known.read, before));
+        if !is_late {
+            self.taken.insert(one.channel.clone(), turn);
+        }
+        !is_late
     }
 }
 
@@ -82,22 +100,24 @@ mod tests {
     }
 
     #[test]
-    fn a_count_that_comes_late_is_known_as_such() {
+    fn a_count_that_comes_late_changes_nothing() {
         let at = |cursor, read| Unread {
             read,
             cursor,
             ..unread(1, 0, 0)
         };
-        assert!(is_late(&at(4, 9), &at(5, 0)));
-        assert!(is_late(&at(5, 0), &at(5, 4)));
-        // Something else changes without either, such as a mention in a thread that was seen.
-        assert!(!is_late(&at(5, 4), &at(5, 4)));
-        assert!(!is_late(&at(6, 0), &at(5, 4)));
-        let mut all = ById::new();
-        for one in [at(5, 0), at(4, 9), at(5, 4), at(5, 0)] {
-            keep(&mut all, one);
-        }
-        assert!(all.values().eq([&at(5, 4)]));
+        let mut turns = Turns::default();
+        let (first, second) = (turns.ask(), turns.ask());
+        assert!(turns.takes(&at(5, 0), Turns::EVENT, None));
+        assert!(!turns.takes(&at(4, 9), first, Some(&at(5, 0))));
+        assert!(turns.takes(&at(5, 4), second, Some(&at(5, 0))));
+        assert!(!turns.takes(&at(5, 0), second, Some(&at(5, 4))));
+        // A thread was seen elsewhere between the two questions. Nothing else tells them apart.
+        assert!(!turns.takes(&at(5, 4), first, Some(&at(5, 4))));
+        assert!(!turns.takes(&at(5, 4), Turns::EVENT, Some(&at(5, 4))));
+        let third = turns.ask();
+        assert!(turns.takes(&at(5, 4), third, Some(&at(5, 4))));
+        assert!(turns.takes(&at(6, 4), Turns::EVENT, Some(&at(5, 4))));
     }
 
     #[test]

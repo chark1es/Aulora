@@ -63,7 +63,8 @@ Each of these has a test, because each went wrong once:
 - The mark of what was read moves only to a message that was in view for half a second, and only once it is
   known where the person left off. What they read on another device counts here too.
 - The messages that are kept have no gaps. A page after a jump into the past joins them only if it touches them.
-- An answer never undoes an event that came before it, also in the list of pins.
+- An answer never undoes an event that came before it, also in the list of pins. Of several questions for the
+  same list only the last one counts, and none that was asked before a snapshot.
 - What was missed while away isn't read out as new.
 - One message of a conversation is on its way at a time, also after the server refused one.
 - A stream that is only delayed costs nobody anything. When access ends, everything goes at once, on screen and

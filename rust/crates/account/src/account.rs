@@ -17,7 +17,7 @@ use aulora_api_client::{
 };
 use aulora_client_chat::{
     authors::Kind,
-    unread::{Total, total},
+    unread::{Total, Turns, total},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -449,7 +449,7 @@ impl Account {
                 ..
             } if counts::channel(stream).is_some() => {
                 if let Ok(one) = Unread::deserialize(data) {
-                    self.counts.take(one);
+                    self.counts.take(one, Turns::EVENT);
                 }
             }
             News::Closed { stream, error }
@@ -504,9 +504,9 @@ impl Account {
     }
 
     fn ask_counts(&mut self, channels: Vec<Id>, tickets: &mut Tickets) -> Vec<Do> {
-        self.counts.asking(&channels);
+        let turn = self.counts.asking(&channels);
         let some = channels.chunks(MAX_CHANNELS);
-        some.filter_map(|some| self.ask(Need::Counts(some.to_vec()), tickets))
+        some.filter_map(|some| self.ask(Need::Counts(some.to_vec(), turn), tickets))
             .collect()
     }
 
@@ -570,7 +570,7 @@ impl Account {
             Need::Authors(Kind::Bot) => query(&BotNames {}),
             Need::Authors(Kind::Webhook) => query(&WebhookNames {}),
             Need::Joining => query(&GetJoining {}),
-            Need::Counts(channels) => query(&UnreadCounts {
+            Need::Counts(channels, _) => query(&UnreadCounts {
                 channels: channels.clone(),
             }),
             Need::Follow(_) => return None,
@@ -622,7 +622,7 @@ impl Account {
             // Such as after losing the workspace meanwhile. The stream says so too.
             Err(_) => {
                 match need {
-                    Need::Counts(wanted) => self.counts.unanswered(&wanted),
+                    Need::Counts(wanted, _) => self.counts.unanswered(&wanted),
                     Need::Authors(kind) => {
                         self.lists.answered_authors(kind, None);
                     }
@@ -631,8 +631,9 @@ impl Account {
                 return vec![];
             }
         };
-        if let Need::Counts(wanted) = &need {
-            return self.counted(wanted, read(&text).unwrap_or_default(), now, tickets);
+        if let Need::Counts(wanted, turn) = &need {
+            let found = read(&text).unwrap_or_default();
+            return self.counted((wanted.as_slice(), *turn), found, now, tickets);
         }
         let needs = match need {
             Need::Channels(round, _) => {
@@ -648,7 +649,7 @@ impl Account {
                 self.joining = read(&text);
                 None
             }
-            Need::Follow(_) | Need::Counts(_) => None,
+            Need::Follow(_) | Need::Counts(..) => None,
         };
         let mut out = vec![];
         for need in needs.unwrap_or_default() {
@@ -663,13 +664,13 @@ impl Account {
     /// Follows each channel from its count on.
     fn counted(
         &mut self,
-        wanted: &[Id],
+        (wanted, turn): (&[Id], u64),
         found: Vec<Unread>,
         now: u64,
         tickets: &mut Tickets,
     ) -> Vec<Do> {
         let mut effects = vec![];
-        for (channel, cursor) in self.counts.answered(wanted, found) {
+        for (channel, cursor) in self.counts.answered(wanted, turn, found) {
             let stream = counts::stream(&channel);
             let (reader, more) = self.live.subscribe(&stream, Some(cursor));
             self.counts.follows(channel, reader);

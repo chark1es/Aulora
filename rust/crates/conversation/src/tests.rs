@@ -435,10 +435,16 @@ fn a_stream_that_only_waits_costs_nobody_anything() {
     };
     screen.hear(&delayed, 0);
     assert!(screen.talk.is_delayed() && !screen.talk.is_closed());
-    assert_eq!(screen.seqs(), [1_i64, 2, 3]);
+    // What comes before it goes on was missed, also with the connection still there.
+    screen.look(3, 0);
+    screen.hear(&event(101, &message(4, "theo")), 0);
+    assert!(screen.spoken().is_empty());
+    assert_eq!(screen.seqs(), [1_i64, 2, 3, 4]);
     assert_eq!(screen.talk.draft(&Slot::Channel), "half a tho");
     screen.hear(&ready(), 0);
     assert!(!screen.talk.is_delayed());
+    screen.hear(&event(102, &message(5, "theo")), 0);
+    assert_eq!(screen.spoken(), [5_i64]);
 }
 
 #[test]
@@ -825,6 +831,76 @@ fn a_deletion_isnt_undone_by_an_answer_that_is_older() {
 }
 
 #[test]
+fn only_the_last_question_for_a_list_takes_its_place() {
+    let mut screen = Screen::with(window(10..=15, true, true), 100);
+    let newest = |screen: &mut Screen| {
+        screen.run(|talk| talk.newest(&Place::Channel, at(0)));
+        screen.asked().0
+    };
+    // Twice, before either has an answer. The server reads both up to 100.
+    let (first, second) = (newest(&mut screen), newest(&mut screen));
+    screen.hear(&event(101, &message(101, "theo")), 0);
+    let deleted = Message {
+        body: None,
+        deleted_at: Some(1),
+        ..message(99, "theo")
+    };
+    screen.hear(&event(102, &deleted), 0);
+    let page = json!(window(98..=100, true, false));
+    screen.answer(first, &page);
+    assert_eq!(screen.seqs(), (10..=15).collect::<Vec<i64>>());
+    screen.answer(second, &page);
+    assert_eq!(screen.seqs(), [98_i64, 99, 100, 101]);
+    assert_eq!(screen.talk.messages().row(1).unwrap().message, &deleted);
+    screen.hear(&event(103, &message(102, "theo")), 0);
+    assert_eq!(screen.seqs(), [98_i64, 99, 100, 101, 102]);
+}
+
+#[test]
+fn an_answer_from_before_a_snapshot_doesnt_take_its_place() {
+    let mut screen = Screen::with(window(50..=60, true, false), 60);
+    screen.run(|talk| talk.go_to(id("m12"), at(0)));
+    let (late, _) = screen.asked();
+    screen.hear(&snapshot(200, window(150..=160, true, false), 160), 0);
+    let found = json!({"message": message(12, "theo"), "root": null,
+        "window": window(10..=15, true, true)});
+    screen.answer(late, &found);
+    assert_eq!(screen.seqs(), (150..=160).collect::<Vec<i64>>());
+    // It is looked for again after that, because someone still wants to go there.
+    screen.hear(&ready(), 0);
+    let (ask, question) = screen.asked();
+    assert!(ask != late && matches!(question, Question::Locate(_)));
+    screen.answer(ask, &found);
+    assert_eq!(screen.seqs(), [10_i64, 11, 12, 13, 14, 15]);
+}
+
+#[test]
+fn a_thread_shows_the_answer_to_its_last_question() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    let reply = |seq: i64| Message {
+        thread: Some(id("m1")),
+        ..message(seq, "theo")
+    };
+    let thread = |replies: Vec<Message>| {
+        json!({"root": message(1, "theo"), "following": false,
+            "replies": {"messages": replies, "older": false, "newer": false}})
+    };
+    let shown = |screen: &Screen| {
+        let line = &screen.talk.thread(&id("m1")).unwrap().line;
+        line.keys().map(|key| key.seq).collect::<Vec<i64>>()
+    };
+    screen.run(|talk| talk.open_thread(id("m1"), at(0)));
+    let (first, _) = screen.asked();
+    // Too much was missed, so nobody says that there is a new reply.
+    screen.hear(&snapshot(200, window(1..=3, false, false), 3), 0);
+    let (second, question) = screen.asked();
+    assert!(first != second && matches!(question, Question::GetThread(_)));
+    screen.answer(second, &thread(vec![reply(4), reply(5)]));
+    screen.answer(first, &thread(vec![reply(4)]));
+    assert_eq!(shown(&screen), [4_i64, 5]);
+}
+
+#[test]
 fn a_message_is_looked_for_once_the_channel_is_here() {
     let mut screen = Screen::new();
     screen.run(|talk| talk.opened(None, at(0)));
@@ -968,6 +1044,32 @@ fn kept_messages_learn_what_they_quote() {
     let quote = row.message.reply_to.as_ref().unwrap();
     assert_eq!(quote.excerpt.as_deref(), Some("text 1"));
     assert_eq!(screen.seqs(), [9_i64]);
+}
+
+#[test]
+fn a_quote_that_changes_while_it_is_asked_for_stays_as_it_is_now() {
+    let mut quoting = message(9, "nina");
+    quoting.reply_to = Some(Quote {
+        id: id("m1"),
+        author: id("theo"),
+        excerpt: Some(String::new()),
+    });
+    let kept = Window {
+        messages: vec![message(1, "theo"), quoting],
+        older: true,
+        newer: false,
+    };
+    let mut screen = Screen::new();
+    screen.run(|talk| talk.opened(Some((90, kept)), at(0)));
+    let (ask, _) = screen.asked();
+    let mut changed = message(1, "theo");
+    changed.body = Some("changed".into());
+    screen.hear(&event(91, &changed), 0);
+    screen.answer(ask, &json!([message(1, "theo")]));
+    let line = screen.talk.messages();
+    assert_eq!(line.row(0).unwrap().message, &changed);
+    let quote = line.row(1).unwrap().message.reply_to.as_ref().unwrap();
+    assert_eq!(quote.excerpt.as_deref(), Some("changed"));
 }
 
 #[test]

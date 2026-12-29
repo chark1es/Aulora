@@ -32,8 +32,10 @@ use aulora_api::{
     },
 };
 
+pub use aulora_client_chat::Pinned;
+
 pub use self::{
-    conversation::{Conversation, Pinned, Thread},
+    conversation::{Conversation, Thread},
     drawer::{Back, Drawer, Job},
     files::{About, Added, Going, Part, Picked, Read, too_large},
     line::{Change, Key, Line, Row},

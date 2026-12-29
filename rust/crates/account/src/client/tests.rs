@@ -1192,6 +1192,47 @@ fn unread_messages_are_counted_and_followed() {
 }
 
 #[test]
+fn a_thread_that_was_seen_elsewhere_stays_seen() {
+    const UNREAD: &str = "/v2/query/chat.unread";
+    let (mut all, number, socket) = online();
+    let snapshot = |stream: &str, data| Server::Snapshot {
+        stream: stream.into(),
+        head: 1,
+        data,
+    };
+    let event = |seq, kind: &str, data| Server::Event {
+        stream: "user:mira".into(),
+        seq,
+        kind: kind.into(),
+        data: Some(data),
+    };
+    let counts = |threads: u32| {
+        let mut one = unread("c1", 0, 0, 4, 7);
+        one["threads"] = json!(threads);
+        json!([one])
+    };
+    let threads = |all: &Accounts| {
+        let account = all.account(number).unwrap();
+        account.unread(&id("c1")).map(|one| one.threads)
+    };
+    let me = snapshot("user:mira", user(true, &[], false));
+    hear(&mut all, socket, me);
+    let lists = snapshot("workspace", workspace(&[], &[readable("c1")]));
+    let ticket = sent(&hear(&mut all, socket, lists), UNREAD);
+    all.handle(reply(ticket, counts(1)), NOW);
+    assert_eq!(threads(&all), Some(1));
+    // This answer takes its time, and the thread is seen on another device meanwhile.
+    let read = event(2, "read", json!({"id": "c1", "seq": 4}));
+    let slow = sent(&hear(&mut all, socket, read), UNREAD);
+    hear(&mut all, socket, event(3, "threads", json!({})));
+    let out = all.handle(Event::Woke(Timer::Counts(number)), NOW);
+    all.handle(reply(sent(&out, UNREAD), counts(0)), NOW);
+    assert_eq!(threads(&all), Some(0));
+    all.handle(reply(slow, counts(1)), NOW);
+    assert_eq!(threads(&all), Some(0));
+}
+
+#[test]
 fn what_someone_has_hidden_is_asked_for_until_all_of_it_is_here() {
     const MORE: &str = "/v2/query/access.preferences";
     let (mut all, number, socket) = online();
