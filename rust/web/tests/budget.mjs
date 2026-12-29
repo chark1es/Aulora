@@ -131,7 +131,8 @@ const limits = [
 // parts, and what they share with others.
 const USUAL = 700_000;
 const waits = {
-  github: ["GitHub", ["github"], USUAL],
+  // The first screen gave 7,000 to the shared files, and this page needs most of them. Measured at 701,565.
+  github: ["GitHub", ["github"], 705_000],
   admin: ["Administration", ["admin"], 726_000],
   settings: ["Settings", ["settings"], 716_600],
   // The cutter can put a shared file more or less here: 697,106 before, with the same calls.
@@ -149,7 +150,7 @@ const waits = {
   calendar_dialogs: ["An event in the calendar", ["calendar", "calendar_dialogs"], 750_000],
   // They open beside what is said about the file.
   paper: ["A document, by its link", ["file", "paper"], USUAL],
-  sheet: ["A table, by its link", ["file", "paper", "sheet"], 724_000],
+  sheet: ["A table, by its link", ["file", "paper", "sheet"], 731_000],
   versions: ["A file with its versions", ["file", "versions"], USUAL],
   file_dialog: ["A file with its dialog", ["file", "file_dialog"], USUAL],
   hits: ["A search for files", ["files", "hits"], USUAL],

@@ -461,6 +461,7 @@ The cutter can also move code out of the first screen into a file that many part
 then, and each page that needs the file is larger. On 29 December 2026 that was 2 kB less there and 5 to 7 kB more for
 most pages, while all code together had grown by 7 kB, of which 1.7 kB were in the parts themselves. So the limits of
 signing in, one card, a call, a table, one bot and the dialogs of a channel are 0.5 % above what was measured then.
+Later that day another 7 kB left the first screen in the same way, and a table and GitHub got their 0.5 % again.
 
 | Opened first | Limit, Brotli |
 | --- | --- |
@@ -474,10 +475,11 @@ signing in, one card, a call, a table, one bot and the dialogs of a channel are 
 | Administration | 726 kB (now 714 kB) |
 | Settings | 716.6 kB (now 706 kB) |
 | Calls, before one is open | 721.5 kB (now 711 kB) |
-| A table, by its link | 724 kB (now 717 kB) |
+| A table, by its link | 731 kB (now 727 kB) |
+| GitHub | 705 kB (now 702 kB) |
 | One bot, by its link | 705.5 kB (now 702 kB) |
 | A dialog of a channel or message | 714 kB (now 704 kB) |
-| Any other page | 700 kB (now at most 694 kB, for GitHub) |
+| Any other page | 700 kB (now at most 694 kB, for the rules of notices) |
 
 [`budget.mjs`](tests/budget.mjs) fails the job `size` above these. The build of the server's image is some bytes
 larger, and only names a part that is over. Near the limit, move something that the
