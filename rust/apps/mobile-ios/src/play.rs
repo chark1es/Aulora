@@ -254,11 +254,38 @@ pub fn follow() {
     show(&now);
 }
 
+/// Writes down how the player is, for a check that has named a file for it in `AULORA_PLAYS`: one
+/// that still waits for its file has the same buttons as one that plays. Only a build for checks
+/// knows of this.
+#[cfg(debug_assertions)]
+fn write_down(now: &Player) {
+    let Some(file) = std::env::var_os("AULORA_PLAYS") else {
+        return;
+    };
+    // SAFETY: plain questions to the main thread's own player.
+    let (state, status, error) = unsafe {
+        let (state, status) = (now.player.timeControlStatus(), now.item.status());
+        (state.0, status.0, now.item.error())
+    };
+    let error = error.map_or_else(String::new, |error| format!("{error:?}"));
+    let (kind, at) = (now.track.kind.ending, now.at());
+    // In one step, so that nobody finds half of it.
+    let part = std::path::Path::new(&file).with_extension("part");
+    let text = format!("{kind} {at} {state} {status} {error}");
+    if std::fs::write(&part, text).is_ok() {
+        let _ = std::fs::rename(part, file);
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn write_down(_: &Player) {}
+
 /// Pauses it if it may not go on, and says so if it can't.
 fn look(number: u64) {
     let Some(now) = now().filter(|_| number == NUMBER.get()) else {
         return;
     };
+    write_down(&now);
     // SAFETY: a plain question to the main thread's own player.
     if unsafe { now.item.status() } == AVPlayerItemStatus::Failed {
         app::cannot_play();

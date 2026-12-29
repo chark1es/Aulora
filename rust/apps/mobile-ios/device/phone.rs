@@ -130,11 +130,17 @@ impl App {
 
     /// The same, but nothing comes from the disk or the server before this file is gone.
     pub fn open_held(id: &str, file: &str) -> Self {
-        let names = [ns_string!("AULORA_HOLD")];
-        Self::open_with(
-            id,
-            &NSDictionary::from_slices(&names, &[&*NSString::from_str(file)]),
-        )
+        Self::open_naming(id, ns_string!("AULORA_HOLD"), file)
+    }
+
+    /// The same, and the app writes into this file how its player is.
+    pub fn open_telling(id: &str, file: &str) -> Self {
+        Self::open_naming(id, ns_string!("AULORA_PLAYS"), file)
+    }
+
+    fn open_naming(id: &str, name: &NSString, file: &str) -> Self {
+        let file = NSString::from_str(file);
+        Self::open_with(id, &NSDictionary::from_slices(&[name], &[&*file]))
     }
 
     /// The probe with the screen of a call, and with letters of this size if it isn't the usual one.
