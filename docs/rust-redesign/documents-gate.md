@@ -83,7 +83,7 @@ the history, for a formula, a cell in Word, a link, a column, a mark and a slide
 | CSV: a field, removing a row | The whole row | `text_and_tables_keep_what_others_wrote` |
 | CSV: a new row | The first row, and how many columns there are | `an_old_change_of_columns_fits_only_the_same_rows` ◦ |
 | CSV: a new column, removing one | The whole file | The same |
-| Google Docs, Sheets and Slides | The same questions, by what Google says of a document. For a new look or a link in a doc, all that Google says of the paragraph | `a_stale_edit_of_a_google_doc_needs_the_same_place_and_the_same_look` ◦, `what_others_wrote_in_a_sheet_is_never_overwritten_unseen`, `a_slide_goes_only_if_all_of_it_is_what_the_person_saw` |
+| Google Docs, Sheets and Slides | The same questions, by what Google says of a document. For a new look or a link in a doc, all that Google says of the paragraph. Typing and new paragraphs, tables, rows and columns in a doc are put together by Google itself, as long as it still knows the revision | `a_stale_edit_of_a_google_doc_needs_the_same_place_and_the_same_look` ◦, `what_others_wrote_in_a_sheet_is_never_overwritten_unseen`, `a_slide_goes_only_if_all_of_it_is_what_the_person_saw` |
 
 What nothing can tell: a row of a workbook that was taken out while another one was put in between the same two rows. A
 file has no name for a row.

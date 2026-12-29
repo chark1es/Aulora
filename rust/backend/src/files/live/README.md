@@ -51,12 +51,14 @@ tab don't add up to what Google says, it can be read and not edited.
 
 1. The server plans it on the revision that the person saw. It remembers those for half an hour.
 2. It is written to `google_edits`, and then sent with `targetRevisionId`. Google puts it together with what
-   others wrote since. An edit that removes something has `requiredRevisionId` instead, and Google refuses it if
-   there is a newer one.
+   others wrote since. An edit that removes something, joins two paragraphs, or sets a look or a link has
+   `requiredRevisionId` instead, and Google refuses it if there is a newer one. Otherwise it would take away what
+   somebody has just set there, and nobody would hear of it.
 3. The document is read again and compared. `merged` says that others have written too. `review` lists each
    paragraph of the edit that reads differently than it should, so that the person can look.
-4. If the revision is too old for Google, the server finds the places in the newer document and sends the edit
-   once more. If a place is gone or changed, nothing is done and the answer is `Moved`.
+4. If Google refuses the revision, the server finds the places in the newer document and sends the edit
+   once more. If a place is gone or changed, or what the edit would replace isn't as the person saw it, nothing is
+   done and the answer is `Moved`.
 
 ## Once, in a Doc
 

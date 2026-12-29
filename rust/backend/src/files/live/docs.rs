@@ -149,10 +149,10 @@ struct Prepared {
     requests: Vec<Value>,
     /// The tab that was written in, as it should read afterwards.
     expected: Option<Tab>,
-    /// It removes something, so it may only be made to the very revision that it names.
-    /// Google would put it together with what others have just written there, and remove
-    /// that too.
-    removes: bool,
+    /// It removes something or puts something else in its place, such as a link or a look, so it
+    /// may only be made to the very revision that it names. Google would put it together with
+    /// what others have just done there, and theirs would be gone without a word.
+    replaces: bool,
 }
 
 const TAB: &str = "that tab isn't in the document";
@@ -235,18 +235,22 @@ fn prepare(
             }
             plan.mark(mark)?;
             let requests = plan.requests;
-            let gone = |step: &WordEdit| {
+            // Google puts these together with what others write, and the look at the result says
+            // if a paragraph reads differently than it should.
+            let adds = |step: &WordEdit| {
                 matches!(
                     step,
-                    WordEdit::RemoveParagraph { .. }
-                        | WordEdit::RemoveRow { .. }
-                        | WordEdit::RemoveColumn { .. }
+                    WordEdit::Type { .. }
+                        | WordEdit::SplitParagraph { .. }
+                        | WordEdit::InsertTable { .. }
+                        | WordEdit::InsertRow { .. }
+                        | WordEdit::InsertColumn { .. }
                 )
             };
             Prepared {
                 requests,
                 expected: Some(tab),
-                removes: steps.iter().any(gone),
+                replaces: !steps.iter().all(adds),
             }
         }
         GoogleChange::AddTab { title: name, after } => {
@@ -267,7 +271,7 @@ fn prepare(
             Prepared {
                 requests,
                 expected: None,
-                removes: false,
+                replaces: false,
             }
         }
         GoogleChange::RenameTab {
@@ -283,7 +287,7 @@ fn prepare(
             Prepared {
                 requests,
                 expected: None,
-                removes: false,
+                replaces: false,
             }
         }
         GoogleChange::RemoveTab { tab, seen } => {
@@ -302,7 +306,7 @@ fn prepare(
             Prepared {
                 requests,
                 expected: None,
-                removes: true,
+                replaces: true,
             }
         }
     })
@@ -470,7 +474,7 @@ impl Trip<'_> {
             if !self.edit.send(&revision, before, at).await? {
                 return Err(on_its_way());
             }
-            let control = match prepared.removes {
+            let control = match prepared.replaces {
                 true => json!({"requiredRevisionId": revision}),
                 false => json!({"targetRevisionId": revision}),
             };
