@@ -21,6 +21,9 @@ pub struct Going {
     pub repository: String,
     pub kind: Kind,
     pub number: u64,
+    /// The ID of the GitHub account that it was written with.
+    #[serde(default)]
+    pub account: String,
     pub body: String,
     /// Why, once GitHub has refused it, or nobody knows any more.
     pub refused: Option<String>,

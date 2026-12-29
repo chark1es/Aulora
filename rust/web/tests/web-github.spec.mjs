@@ -72,12 +72,12 @@ class Hall {
     return this.server("play", { stream, snapshot, kind, data });
   }
 
-  connected(on) {
+  connected(on, account = { id: "7", name: "eli" }) {
     const connection = {
       service: "github",
       state: on ? "active" : "notConnected",
       id: on ? "c1" : null,
-      account: on ? { id: "7", name: "eli" } : null,
+      account: on ? account : null,
       access: on ? "write" : null,
       lost: null,
       connectedAt: null,
@@ -284,6 +284,48 @@ withHall("words that GitHub refuses come back to be sent again", async ({ page, 
   const comments = view(page).getByRole("article").getByRole("article");
   await expect(comments.filter({ hasText: "Ship it" })).toBeVisible();
   await expect(field).toHaveValue("");
+});
+
+withHall("words that came back go out as somebody else only after a yes", async ({ page, hall }) => {
+  await hall.opens();
+  await start(page, "/github/ridgeline/maps/pull/7");
+  const field = view(page).getByRole("textbox", { name: "Write a comment" });
+  await field.fill("Ship it");
+  await hall.answer("github.comment", "m1");
+  await hall.answer("github.sent", { state: "failed", message: "This conversation is locked." });
+  await button(page, "Comment").click();
+  await expect(view(page).getByText("This conversation is locked.")).toBeVisible();
+  const sent = [];
+  const accounts = async () => {
+    const { log } = await hall.server("log");
+    const own = log.map(({ frame }) => frame).filter((frame) => frame?.name === "github.comment");
+    sent.push(...own.map(({ args }) => args.account));
+    return sent;
+  };
+  await expect.poll(accounts).toEqual(["7"]);
+
+  // Another account is connected by the time somebody comes back to them.
+  await hall.connected(true, { id: "8", name: "eli-work" });
+  await page.reload();
+  await expect(field).toHaveValue("Ship it");
+  await button(page, "Comment").click();
+  const question = dialog(page, "Send it as eli-work?");
+  await expect(question).toContainText("You wrote this with another GitHub account.");
+  await page.keyboard.press("Escape");
+  await expect(question).toHaveCount(0);
+  await expect(field).toHaveValue("Ship it");
+  expect(await accounts()).toEqual(["7"]);
+
+  await hall.answer("github.comment", "m2");
+  await hall.answer("github.sent", { state: "sent", url: PULL });
+  await button(page, "Comment").click();
+  await question.getByRole("button", { name: "Send as eli-work", exact: true }).click();
+  await expect(field).toHaveValue("");
+  await expect.poll(accounts).toEqual(["7", "8"]);
+  // What they write from now on is theirs.
+  await field.fill("Thank you");
+  await button(page, "Comment").click();
+  await expect.poll(accounts).toEqual(["7", "8", "8"]);
 });
 
 withHall("refused words are still there after their page was closed", async ({ page, hall }) => {
