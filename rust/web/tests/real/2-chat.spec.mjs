@@ -976,8 +976,10 @@ test("a link into the past leaves no hole in what this browser keeps", async ({
   await row(page, "entry 60.").focus();
   await page.keyboard.press("End");
   await asked.promise;
-  // Whoever goes to the start meanwhile gets the older ones all the same.
-  await up(10);
+  // Whoever goes to the start meanwhile gets the older ones all the same. They can be here
+  // already, if the start was near before the end was.
+  await page.keyboard.press("Home");
+  await expect(view(page).locator("li:focus")).toContainText(/entry (40|1)\./);
   gate.resolve();
   await up(1);
   await page.goto("/people");
