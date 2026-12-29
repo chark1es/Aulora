@@ -1,7 +1,7 @@
 //! The workspace of a server: its categories, channels and conversations with what is unread
 //! in them, and the way in for someone who isn't a member yet. A tab shows the list beside
 //! one conversation.
-mod closed;
+pub mod closed;
 mod invite;
 mod menu;
 mod moves;

@@ -143,6 +143,8 @@ pub struct Store {
     pub(crate) unpurged: BTreeSet<String>,
     /// Writes from an uncertain save that must reach disk before any others.
     pub(crate) carried: Vec<Write>,
+    /// See [`Store::refused`].
+    pub(crate) refused: BTreeSet<(String, String)>,
     /// The latest denial or sign-out, and the change that completed it.
     cleared: Option<(Cleared, u64)>,
 }
@@ -202,6 +204,7 @@ impl Store {
             search: Search::default(),
             unpurged: BTreeSet::new(),
             carried: vec![],
+            refused: BTreeSet::new(),
             cleared: None,
         };
         if store.backend.blocked() {

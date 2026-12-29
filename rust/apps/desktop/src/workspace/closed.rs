@@ -6,7 +6,7 @@ use gpui::{App, Context, Entity};
 use std::collections::BTreeSet;
 
 /// Where the account's store has them.
-const SLOT: &str = "chat.closed";
+pub const SLOT: &str = "chat.closed";
 
 pub struct Closed {
     access: Access,

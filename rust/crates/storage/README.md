@@ -167,6 +167,9 @@ draft in the same transaction that saves the operation, unless another view
 changed it. A window stores its layout and tab descriptors. Descriptors accept
 IDs only, not URLs, paths or text with spaces. Check access before opening one.
 
+`Store::refused` names the drafts whose last save failed, for example on a full disk.
+Only the memory has those words, so an app asks before it ends with them.
+
 A draft can have 1 MiB. Messages need far less, but the unsaved changes of an
 open document are a draft too: with no connection, a day's work on a long
 spreadsheet or text has to survive a crash. 256 KiB, the first limit, would cut

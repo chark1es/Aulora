@@ -51,6 +51,9 @@ use std::{
 
 /// How long the app waits for the disk, before it ends, without a word about it.
 const SLOW: Duration = Duration::from_secs(1);
+/// Whatever it was that somebody wrote.
+const REFUSED: &str =
+    "This computer couldn’t save everything that you wrote, and that will be lost.";
 /// How much longer until somebody can end it all the same.
 const LATE: Duration = Duration::from_secs(9);
 
@@ -129,6 +132,9 @@ struct Loss {
     drafts: bool,
     /// What features keep and no server has, for the same cases.
     places: unsaved::There,
+    /// The disk refused some of it, such as because it is full. Whoever wrote that, an app that is
+    /// about to end only knows once it has tried for the last time.
+    refused: bool,
     /// Something of a feature is on its way to a server.
     busy: bool,
 }
@@ -173,6 +179,7 @@ impl Stake {
         let own = self.loss.detail().into_iter();
         let places = unsaved::words(self.loss.places);
         let own = own.chain(places.as_deref());
+        let own = own.chain(self.loss.refused.then_some(REFUSED));
         let all: Vec<&str> = own.chain(self.busy.iter().map(|words| &**words)).collect();
         (!all.is_empty()).then(|| all.join(" "))
     }
@@ -232,6 +239,7 @@ impl Loss {
             stuck: has.stuck,
             drafts: has.drafts && last,
             places: if last { has.places } else { Default::default() },
+            refused: has.refused && last,
             busy: has.busy && last,
         }
     }
@@ -247,7 +255,7 @@ impl Loss {
 
     /// The question, and the answer that goes ahead. `None` if nothing is lost.
     fn question(self, ending: Ending) -> Option<(&'static str, &'static str)> {
-        let only_busy = self.busy && !self.work && !self.drafts;
+        let only_busy = self.busy && !self.work && !self.drafts && !self.refused;
         Some(match (self.call, ending) {
             _ if self == Self::default() => return None,
             (true, Ending::App) => ("Leave the call and quit Aulora?", "Leave and quit"),
@@ -1303,8 +1311,8 @@ impl Desktop {
         (ending, stake)
     }
 
-    /// Adds what people have written and only the memory has, because the system refused an
-    /// account's store its key or its file.
+    /// Adds what people have written and only the memory has: because the system refused an
+    /// account's store its key or its file, or because the disk didn't take it the last time.
     fn add_fleeting(&self, stake: &mut Stake, cx: &App) {
         let Some(people) = self.people.get().map(|people| people.read(cx)) else {
             return;
@@ -1313,6 +1321,10 @@ impl Desktop {
             let number = account.number;
             if let Some(mark) = people.fleeting_mark(number) {
                 stake.loss.drafts = true;
+                stake.texts.insert(mark);
+            }
+            if let Some(mark) = people.refused_mark(number) {
+                stake.loss.refused = true;
                 stake.texts.insert(mark);
             }
             if !people.is_lasting(number) {
@@ -1616,7 +1628,8 @@ impl Desktop {
         };
         if ending == Ending::App && self.restarting.get() {
             // Only something that is still on its way has other words.
-            let only_busy = asked.loss.busy && !asked.loss.work && !asked.loss.drafts;
+            let loss = asked.loss;
+            let only_busy = loss.busy && !loss.work && !loss.drafts && !loss.refused;
             (question, leave) = if only_busy {
                 (
                     "Restart Aulora before everything has arrived?",
@@ -1666,7 +1679,12 @@ impl Desktop {
             session::settle();
             if !matches!(chosen, Ok(1)) {
                 desktop.restarting.set(false);
-                return cx.update(|cx| desktop.go_on(cx));
+                return cx.update(|cx| {
+                    if let Some(people) = desktop.people.get() {
+                        people.read(cx).goes_on();
+                    }
+                    desktop.go_on(cx);
+                });
             }
             let Some(closing) = closing else {
                 return cx.update(|cx| {
