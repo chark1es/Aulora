@@ -419,7 +419,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: lists of files | 30 kB (now 27 kB) |
 | Later: the pages of a PDF | 26 kB (now 24 kB) |
 | Later: documents and slides | 22 kB (now 20 kB) |
-| Later: tables | 31.9 kB (now 31.3 kB, and 27 kB before it wrote numbers as their format says) |
+| Later: tables | 32.6 kB (now 32.0 kB, and 27 kB before it wrote numbers as their format says) |
 | Later: the versions of a file | 15.5 kB (now 13.5 kB) |
 | Later: name, place and people of a file | 22.5 kB (now 21 kB) |
 | Later: what a search for files finds | 9 kB (now 8 kB) |
@@ -461,7 +461,7 @@ signing in, one card, a call, a table, one bot and the dialogs of a channel are 
 | Administration | 713 kB (now 702 kB) |
 | Settings | 716.6 kB (now 706 kB) |
 | Calls, before one is open | 721.5 kB (now 711 kB) |
-| A table, by its link | 717 kB (now 713 kB) |
+| A table, by its link | 724 kB (now 717 kB) |
 | One bot, by its link | 705.5 kB (now 702 kB) |
 | A dialog of a channel or message | 703.5 kB (now 700 kB) |
 | Any other page | 700 kB (now at most 694 kB, for GitHub) |
