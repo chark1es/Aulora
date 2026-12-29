@@ -116,6 +116,7 @@ impl Run {
                     Ok(()) => engine.run_next(WORKERS[nth]).await,
                     Err(error) => Err(error),
                 };
+                runner::tell(|| format!("  {} job {ran:?}", WORKERS[nth]));
                 next = match ran {
                     Ok(Some(_)) => "ready",
                     // Stays about: another may queue a job at any moment.
@@ -332,6 +333,7 @@ impl Run {
         for nth in 0..count {
             slots.push(self.worker(nth).await);
         }
+        runner::tell(|| format!("a burst of {count} workers"));
         let mut last = 0;
         let mut order = Order::default();
         for _ in 0..6_000 {
@@ -358,10 +360,24 @@ impl Run {
                 self.news = [true; 3];
                 continue;
             }
+            runner::tell(|| format!("{next} goes on from {at}"));
             self.trace.push((next, at));
             self.follow(next, at);
             slots[next].release();
             last = next;
+        }
+        if std::env::var_os("SIM_SEED").is_some() {
+            for slot in &slots {
+                eprintln!(
+                    "{} lives: {}, at {:?}",
+                    slot.app,
+                    slot.live(),
+                    slot.park.standing()
+                );
+            }
+            for world in &self.worlds {
+                check::dump(world).await;
+            }
         }
         panic!("a burst never ended");
     }
