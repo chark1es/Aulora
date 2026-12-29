@@ -863,6 +863,7 @@ dependencies = [
  "bytes",
  "minisign-verify",
  "reqwest",
+ "rustix 1.1.6",
  "rustls",
  "semver",
  "serde",
