@@ -284,7 +284,8 @@ async fn write(ctx: &mut Ctx, draft: Draft) -> Result<Sent> {
 
 /// Counts a reply on the first message, and puts its author and everyone it
 /// names on the thread's list. The first reply also brings those whom the first
-/// message names, because before it there was no thread. An account that has been
+/// message names, because before it there was no thread. It is the first again
+/// after all others were deleted, so whoever has left the thread stays away. An account that has been
 /// deleted since then never comes back this way.
 async fn extend_thread(
     db: &mut PgConnection,
@@ -310,8 +311,7 @@ async fn extend_thread(
          SELECT $1, who.user_id, $2, bool_or(who.replied), max(who.seq) FROM (
             SELECT $3::text AS user_id, true AS replied, 0::bigint AS seq
             UNION ALL
-            SELECT user_id, false, seq FROM message_mentions
-            WHERE message_id = $4 OR (message_id = $1 AND $5)
+            SELECT user_id, false, seq FROM message_mentions WHERE message_id = $4
          ) who JOIN users u ON u.id = who.user_id AND u.disabled_at IS NULL
          GROUP BY who.user_id ORDER BY who.user_id
          ON CONFLICT (thread_id, user_id) DO UPDATE SET following = true,
@@ -322,9 +322,21 @@ async fn extend_thread(
     .bind(channel.as_str())
     .bind(author.as_str())
     .bind(reply.as_str())
-    .bind(count == 1)
     .execute(&mut *db)
     .await?;
+    if count == 1 {
+        sqlx::query(
+            "INSERT INTO thread_participants AS p (thread_id, user_id, channel_id, mentioned_seq)
+             SELECT n.message_id, n.user_id, n.channel_id, n.seq FROM message_mentions n
+             JOIN users u ON u.id = n.user_id AND u.disabled_at IS NULL
+             WHERE n.message_id = $1 ORDER BY n.user_id
+             ON CONFLICT (thread_id, user_id) DO UPDATE SET
+                mentioned_seq = greatest(p.mentioned_seq, excluded.mentioned_seq)",
+        )
+        .bind(root.as_str())
+        .execute(&mut *db)
+        .await?;
+    }
     // Whoever began the thread wants to know who answers. It is asked with every reply,
     // because one from 1.x doesn't have them. If they stopped following, that stays.
     sqlx::query(
