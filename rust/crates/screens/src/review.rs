@@ -114,21 +114,23 @@ fn is_ours(origin: &Origin) -> bool {
     origin.as_str() == ADDRESS
 }
 
+/// Everywhere the same.
+const MAY: Permissions = Permissions::of(&[
+    Permission::ViewChannel,
+    Permission::ReadHistory,
+    Permission::SendMessages,
+    Permission::SendInThreads,
+    Permission::CreateThreads,
+    Permission::AddReactions,
+    Permission::PinMessages,
+]);
+
 fn channel(name: &str, kind: &str, position: i32, people: &[&str]) -> Value {
-    let may = Permissions::of(&[
-        Permission::ViewChannel,
-        Permission::ReadHistory,
-        Permission::SendMessages,
-        Permission::SendInThreads,
-        Permission::CreateThreads,
-        Permission::AddReactions,
-        Permission::PinMessages,
-    ]);
     let is_direct = !people.is_empty();
     json!({
         "id": name, "kind": kind, "category": null, "name": (!is_direct).then_some(name),
         "topic": null, "position": position, "private": is_direct, "archived": false,
-        "joined": true, "permissions": may.bits().to_string(), "people": people,
+        "joined": true, "permissions": MAY, "people": people,
     })
 }
 
@@ -608,7 +610,7 @@ impl Review {
                 "roles": [], "categories": [],
                 "access": {
                     "me": {"user": ME, "owner": false, "nickname": null, "roles": [],
-                        "timeoutUntil": null, "permissions": "0", "sections": []},
+                        "timeoutUntil": null, "permissions": MAY, "sections": []},
                     "channels": shown, "more": false,
                 },
             }),

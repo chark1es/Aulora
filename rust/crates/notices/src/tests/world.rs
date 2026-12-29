@@ -239,6 +239,8 @@ impl World {
         let channels: Vec<Value> = self.channels.iter().filter(there).cloned().collect();
         let mut all = fixtures::workspace(&self.categories, &channels);
         all["access"]["me"]["sections"] = self.sections.clone();
+        // The same as in the conversation, as on a server.
+        all["access"]["me"]["permissions"] = json!(ALL);
         all["access"]["me"]["timeoutUntil"] = json!(self.timeout);
         all
     }

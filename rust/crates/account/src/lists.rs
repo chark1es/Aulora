@@ -465,6 +465,7 @@ impl Lists {
             return self.outside();
         }
         self.me = access.me;
+        self.set_direct_rights();
         let mut needs = self.member();
         if access.more && !access.channels.is_empty() {
             let after = access.channels.last().map(|channel| channel.id.clone());
@@ -476,6 +477,16 @@ impl Lists {
             needs.extend(self.settle(access.channels, false));
         }
         needs
+    }
+
+    /// A conversation has no exceptions, so there everybody has their rights in the workspace. The
+    /// server says those again when they change, and nothing of the conversations then.
+    fn set_direct_rights(&mut self) {
+        let Some(me) = &self.me else { return };
+        let all = self.channels.values_mut();
+        for direct in all.filter(|channel| channel.kind.is_direct()) {
+            direct.permissions = me.permissions;
+        }
     }
 
     /// Takes what is this person's own: their conversations, and how they arrange channels.
@@ -524,6 +535,10 @@ impl Lists {
         let people = people.collect();
         for channel in list {
             self.channels.entry(channel.id.clone()).or_insert(channel);
+        }
+        if direct {
+            // The list can be from before the last change of them.
+            self.set_direct_rights();
         }
         self.ask(people)
     }
@@ -640,16 +655,19 @@ impl Lists {
         }
     }
 
-    /// Those whose messages this person can read, also from before they came.
+    /// Those whose messages this person can read, also from before they came. Whoever is in a
+    /// private channel or a conversation needs no `ViewChannel` for that, and a public channel
+    /// isn't in the lists without it.
     pub(crate) fn readable(&self) -> impl Iterator<Item = &Channel> {
-        let needed = [Permission::ViewChannel, Permission::ReadHistory];
         let all = self.channels.values();
-        all.filter(move |channel| needed.iter().all(|one| channel.permissions.has(*one)))
+        all.filter(|channel| channel.permissions.has(Permission::ReadHistory))
     }
 
-    /// The channels whose messages count as unread for this person.
+    /// The channels whose messages count as unread for this person. The server asks for both here.
     pub(crate) fn counted(&self) -> BTreeSet<Id> {
-        let counted = self.readable().filter(|channel| !channel.archived);
+        let counted = self.readable().filter(|channel| {
+            !channel.archived && channel.permissions.has(Permission::ViewChannel)
+        });
         counted.map(|channel| channel.id.clone()).collect()
     }
 
@@ -741,6 +759,7 @@ fn describe(channel: &Channel) -> String {
 
 #[cfg(test)]
 mod tests {
+    use aulora_api::access::Permissions;
     use serde_json::json;
 
     use super::*;
@@ -863,6 +882,67 @@ mod tests {
         // It can also be the first to say that someone is in, or out.
         assert_eq!(lists.event("own", &own(false))[0], Need::Follow(false));
         assert_eq!(lists.event("own", &own(true))[0], Need::Follow(true));
+    }
+
+    #[test]
+    fn a_change_of_ones_rights_reaches_conversations_too() {
+        const READS: &[Permission] = &[Permission::ReadHistory];
+        const WRITES: &[Permission] = &[Permission::ReadHistory, Permission::SendMessages];
+        let mut lists = joined();
+        let with = |rights: &[Permission], mut data: Value| {
+            data["me"]["permissions"] = json!(Permissions::of(rights));
+            data
+        };
+        let old = |name: &str| {
+            let mut direct = direct(name, &["mira", "theo"]);
+            direct["permissions"] = json!(Permissions::of(READS));
+            direct
+        };
+        let may = |lists: &Lists, name: &str| {
+            let direct = lists.channel(&id(name)).unwrap();
+            direct.permissions.has(Permission::SendMessages)
+        };
+        let mut general = channel("general", "text", 0);
+        general["permissions"] = json!(Permissions::of(READS));
+        let channels = [general];
+        lists.event("access", &with(READS, access(&channels, false)));
+        let needs = lists.event("own", &user(true, &[], true));
+        let [Need::Directs(round, None)] = needs[..] else {
+            panic!("{needs:?}")
+        };
+        lists.event("direct", &old("d1"));
+        // They get a role while the older conversations are on their way.
+        lists.event("access", &with(WRITES, access(&channels, false)));
+        assert!(may(&lists, "d1"));
+        let page = json!({"items": [old("d2"), old("d1")], "next": null});
+        lists.more_directs(round, read(&page).unwrap());
+        assert!(may(&lists, "d1") && may(&lists, "d2"));
+        // A channel can have exceptions, so it has what the server says of it.
+        assert!(!may(&lists, "general"));
+        // And they lose it again.
+        lists.event("access", &with(READS, access(&channels, false)));
+        assert!(!may(&lists, "d1") && !may(&lists, "d2"));
+    }
+
+    #[test]
+    fn whoever_is_in_a_private_channel_reads_it_without_seeing_channels() {
+        let mut lists = joined();
+        let named = |name: &str, rights: &[Permission]| {
+            let mut channel = channel(name, "text", 0);
+            channel["private"] = json!(true);
+            channel["permissions"] = json!(Permissions::of(rights));
+            channel
+        };
+        let channels = [
+            named("both", &[Permission::ViewChannel, Permission::ReadHistory]),
+            named("history", &[Permission::ReadHistory]),
+            named("nothing", &[Permission::ViewChannel]),
+        ];
+        lists.event("access", &access(&channels, false));
+        let readable: Vec<&Id> = lists.readable().map(|channel| &channel.id).collect();
+        assert_eq!(readable, [&id("both"), &id("history")]);
+        // The server counts nothing in the second one.
+        assert_eq!(lists.counted(), BTreeSet::from([id("both")]));
     }
 
     #[test]
