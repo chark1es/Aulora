@@ -130,7 +130,15 @@ impl Feature for Notes {
     /// a tab says it by itself.
     fn busy(&self, server: &str, cx: &App) -> Option<SharedString> {
         let model = Model::known(&account(server, cx)?, cx)?;
-        let mut unsaved = model.read(cx).book()?.unsaved();
+        let book = model.read(cx).book()?;
+        if book.has_undeleted() {
+            return Some(
+                "This computer can’t delete the change to a note that you took back. After the \
+                 next start it is saved."
+                    .into(),
+            );
+        }
+        let mut unsaved = book.unsaved();
         let is_lost = unsaved.any(|(_, page)| page.is_refused_here() && !page.is_shown());
         is_lost.then(|| "This computer couldn’t keep a note, and it isn’t saved yet.".into())
     }

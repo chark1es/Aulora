@@ -1,7 +1,7 @@
 //! One open board: its columns and cards, the cards that are being made, and the changes of
 //! its settings.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use aulora_api::{
     Id,
@@ -9,7 +9,7 @@ use aulora_api::{
 };
 use aulora_client_board::{Filter, Live, tracked_ms};
 
-use crate::{BoardSpot, Form, Fresh, Setting, forms::Forms};
+use crate::{BoardSpot, Form, Fresh, Setting, StrayKey, forms::Forms};
 
 /// A card that isn't on the server yet. Show it at the end of its column. It is there again
 /// after a restart.
@@ -84,6 +84,8 @@ pub struct Open {
     pub(crate) making: Vec<NewCard>,
     pub(crate) changing: VecDeque<Changing>,
     pub(crate) sent: Sent,
+    /// What was found last without a place here.
+    pub(crate) strays: BTreeSet<StrayKey>,
     /// Changes of a card that have no answer yet, as its moves.
     pub(crate) waits: BTreeMap<Id, u32>,
     revisions: BTreeMap<Id, u64>,
@@ -106,6 +108,7 @@ impl Open {
             making: vec![],
             changing: VecDeque::new(),
             sent: Sent::Nothing,
+            strays: BTreeSet::new(),
             waits: BTreeMap::new(),
             revisions: BTreeMap::new(),
             all: 0,
@@ -214,6 +217,17 @@ impl Open {
         }
     }
 
+    /// Whether the place of a text is gone from the board.
+    pub(crate) fn is_stray(&self, spot: &BoardSpot) -> bool {
+        let Some(board) = self.board() else {
+            return false;
+        };
+        match spot {
+            BoardSpot::NewCard(column) => board.columns.iter().all(|own| own.id != *column),
+            _ => self.saved(spot).is_none(),
+        }
+    }
+
     /// All the time on a card until now, in milliseconds.
     pub fn tracked_ms(&self, card: &Id, server: i64) -> i64 {
         self.card(card)
@@ -248,10 +262,10 @@ impl Open {
     }
 
     /// Everything as the server has it now.
-    pub(crate) fn replace(&mut self, snapshot: BoardSnapshot) {
+    pub(crate) fn replace(&mut self, snapshot: BoardSnapshot, head: i64) {
         match &mut self.live {
-            Some(live) => live.replace(snapshot),
-            None => self.live = Some(Live::new(snapshot)),
+            Some(live) => live.replace(snapshot, head),
+            None => self.live = Some(Live::new(snapshot, head)),
         }
         self.touch_all();
     }

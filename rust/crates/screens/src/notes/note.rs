@@ -71,7 +71,7 @@ impl Seen<'_> {
 
     fn note_status(&self, note: &Id, page: &Page) -> Vec<String> {
         let mut status = vec![];
-        if page.is_unsaved() {
+        if page.is_unsaved() || page.is_undeleted() {
             status.extend(self.saving(note).map(|(words, _)| words));
         }
         if page.is_gone() {

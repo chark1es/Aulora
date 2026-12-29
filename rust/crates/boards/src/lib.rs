@@ -15,6 +15,7 @@ mod mail;
 mod open;
 mod search;
 mod settings;
+mod strays;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -46,6 +47,7 @@ pub use self::{
     open::{Key, NewCard, Open, Row},
     search::Search,
     settings::{COLORS, Setting},
+    strays::{Stray, StrayKey},
     uploads::Read,
     words::{github_name, meanwhile, refusal},
 };

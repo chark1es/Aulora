@@ -429,3 +429,11 @@ and note at A09 that they were dropped. An operator who builds their own apps co
 camera of someone who hid their room elsewhere stays off until they have agreed that it may be seen. With
 `crates/person` a phone could do it too. First measure its time and warmth on real ones, and leave out every other
 picture as computers do.
+
+## The web has no place for what didn't get in on a board
+
+The native apps list on the board what somebody wrote and that has no place there any more, or that the server refused
+(`Boards::strays`), and it stays on the device until they decide. In the browser, a new card is only in the page: if
+its column goes, a message says its title once, and what was being typed for that column is lost. The page asks before
+it is closed while a card is on its way. Left out of the second council's fixes, because the finding was about the
+native apps, and the browser first needs a draft for new cards. Then the same list can stand above the columns.

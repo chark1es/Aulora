@@ -274,7 +274,7 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
         self.unsaved().next().is_some()
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         let lines = self.all.iter();
         let lines = lines.filter(|(spot, form)| self.is_worth(spot, form));
         let lines: Vec<Line<S>> = lines

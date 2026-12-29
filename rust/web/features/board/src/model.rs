@@ -56,19 +56,19 @@ impl Open {
             return;
         }
         match update {
-            StreamUpdate::Snapshot { data, .. } => {
+            StreamUpdate::Snapshot { head, data } => {
                 let Some(found) = read::<BoardSnapshot>(data) else {
                     return;
                 };
                 self.live.update(|live| match live {
-                    Some(live) => live.replace(found),
-                    None => *live = Some(Live::new(found)),
+                    Some(live) => live.replace(found, *head),
+                    None => *live = Some(Live::new(found, *head)),
                 });
             }
             StreamUpdate::Event {
+                seq,
                 kind,
                 data: Some(data),
-                ..
             } => {
                 let change = |change: &dyn Fn(&mut Live)| {
                     self.live.update(|live| {
@@ -90,7 +90,7 @@ impl Open {
                     }
                     "column" => {
                         if let Some(order) = read::<ColumnOrder>(data) {
-                            change(&|live| live.column_changed(order.clone()));
+                            change(&|live| live.column_changed(order.clone(), *seq));
                         }
                     }
                     _ => {}
@@ -147,7 +147,7 @@ impl Open {
         self.say_place(card);
         let open = *self;
         spawn_local(async move {
-            let done = act(open.shell, &sent).await.is_some();
+            let done = act(open.shell, &sent).await;
             open.live.try_update(|live| {
                 if let Some(live) = live {
                     live.answered(&sent, done);

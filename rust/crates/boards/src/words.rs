@@ -8,6 +8,14 @@ use crate::{BoardSpot, Spot};
 pub(crate) const BOARD_GONE: &str =
     "This board isn’t here any more. It was deleted, or you can’t see it now.";
 pub(crate) const CARD_GONE: &str = "This card isn’t here any more.";
+pub(crate) const COLUMN_GONE: &str = "Its column isn’t there any more.";
+pub(crate) const LABEL_GONE: &str = "Its label isn’t there any more.";
+pub(crate) const LINE_GONE: &str = "Somebody has removed this line.";
+pub(crate) const COMMENT_GONE: &str = "The comment is deleted.";
+pub(crate) const STRAYED: &str = "Something that you wrote has lost its place. You find it on the board under “What didn’t get in”.";
+/// The app ended before the outbox had it, or just after that.
+pub(crate) const ENDED: &str =
+    "Aulora was closed before this was sent. Look first whether it is there already.";
 pub(crate) const NO_BOARDS: &str = "You can’t see any boards.";
 pub(crate) const UNKNOWN: &str =
     "Aulora doesn’t know yet what you may do here. That needs a connection first.";

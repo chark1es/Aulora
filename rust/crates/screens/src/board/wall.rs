@@ -74,11 +74,10 @@ impl Seen<'_> {
                 None
             }
         });
-        let mut view = listed(
-            name.unwrap_or("Board"),
-            fresh.or(own.map(str::to_owned)),
-            vec![],
-        );
+        let states = [fresh.or(own.map(str::to_owned)), self.strayed(id)];
+        let states: Vec<String> = states.into_iter().flatten().collect();
+        let state = (!states.is_empty()).then(|| states.join(" "));
+        let mut view = listed(name.unwrap_or("Board"), state, vec![]);
         if found.is_some() {
             view.shape.wall = Some((self.account, id.clone()));
             let filter = desk.looking.get(id).map(|looking| &looking.filter);

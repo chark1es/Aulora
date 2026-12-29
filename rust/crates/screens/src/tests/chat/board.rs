@@ -701,6 +701,45 @@ fn a_limit_that_somebody_else_sets_meanwhile_is_seen_first() {
 }
 
 #[test]
+fn what_did_not_get_in_waits_on_the_board() {
+    let mut phone = Phone::at_card();
+    let notes = Text::Card(id("c1"), Spot::Notes);
+    phone.opens(Pane::Write(notes.clone()));
+    phone.writes_in(&notes, "Bring screws", false);
+    let new = Text::Board(id("b"), BoardSpot::NewCard("doing".into()));
+    phone.opens(Pane::Write(new.clone()));
+    phone.writes_in(&new, "Paint", false);
+    // Somebody deletes the card, and then the column.
+    let gone = json!({"id": "c1", "card": null});
+    phone.changes("board:b", 2, "card", gone);
+    let mut theirs = board();
+    theirs.columns.remove(1);
+    theirs.revision = 2;
+    phone.changes("board:b", 3, "board", value(theirs));
+
+    phone.opens(Pane::Board(id("b")));
+    let state = view(&mut phone.client).status.unwrap();
+    assert!(state.contains("2 things that you wrote"), "{state}");
+    phone.opens(Pane::Menu(id("b")));
+    phone.tap("What didn’t get in");
+    phone.tap("Bring screws");
+    assert!(
+        phone
+            .row("Description on a card")
+            .detail
+            .contains("Bring screws")
+    );
+    phone.tap("Throw it away");
+    phone.out.clear();
+    phone.tap("Paint");
+    phone.tap("Put into To do");
+    let made = phone.left("board.create_card").remove(0);
+    assert_eq!(made["args"]["column"], "todo");
+    let state = view(&mut phone.client).status.unwrap();
+    assert_eq!(state, "Everything that you wrote is where it belongs.");
+}
+
+#[test]
 fn a_photo_that_says_where_it_was_taken_waits_for_an_answer() {
     let picked = || Picked {
         source: "copy1".into(),

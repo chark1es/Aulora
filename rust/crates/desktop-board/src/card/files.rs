@@ -147,7 +147,18 @@ impl CardView {
             let about = sheet.and_then(|sheet| sheet.file(id));
             let control = |part: &str| self.desk.id(&format!("file.{part}.{id}"));
             let Some(about) = about else {
-                return col().child(kit::note(colors, control("loading"), "Loading a file…"));
+                let Some(why) = sheet.and_then(|sheet| sheet.file_problem()) else {
+                    return col().child(kit::note(colors, control("loading"), "Loading a file…"));
+                };
+                let words = format!("A file couldn’t be loaded. {why}");
+                let again = kit::button(colors, control("again"), "Try again", Kind::Other, true);
+                return col()
+                    .gap_1()
+                    .child(kit::status(colors, control("problem"), words, true))
+                    .child(row().child(again.on_click(cx.listener(|this, _, _, cx| {
+                        let (desk, id) = (this.desk.clone(), this.id.clone());
+                        desk.with(cx, |boards, now| boards.look_again(&id, now));
+                    }))));
             };
             let Some(about) = about else {
                 return col().child(kit::note(

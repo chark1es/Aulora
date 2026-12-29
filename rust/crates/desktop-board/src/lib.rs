@@ -10,6 +10,7 @@ mod model;
 mod page;
 mod people;
 mod settings;
+mod strays;
 mod talk;
 #[cfg(test)]
 mod tests;
