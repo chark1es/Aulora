@@ -1,7 +1,7 @@
 //! People without an account who join a call: who waits at its door, and the links that bring
 //! them. Nothing of it stays on the device.
 
-use aulora_account::{Accounts, Now};
+use aulora_account::{Accounts, Now, is_unclear};
 use aulora_api::{
     Failure, Id,
     guests::{
@@ -20,6 +20,8 @@ use crate::{
 };
 
 const NO_CHANCE: &str = "This device can’t make a safe link right now. Try again.";
+/// How long a code stands for the same wish. Less than [`Accounts::change`] remembers it.
+const SAME: u64 = 30 * 60 * 1000;
 
 /// What a link leads to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +55,9 @@ pub struct Guests {
     links: Option<(Hosted, Loaded<Vec<GuestLink>>)>,
     /// The link that is on its way to the server.
     making: Option<(Id, Hosted, Secret)>,
+    /// The code of the last one, for what, and when, until the server has said whether it's there.
+    /// Whoever tries again gets the same link, and the server makes no second one.
+    code: Option<(NewLink, Secret, u64)>,
     made: Option<(Hosted, Secret)>,
     problem: Option<String>,
 }
@@ -163,14 +168,23 @@ impl Guests {
         ctx.changed(Part::Guests);
         let origin = ctx.accounts.account(ctx.number);
         let origin = origin.map(|one| one.kept.origin.as_str().to_owned());
-        let Some((origin, random)) = origin.zip(ctx.accounts.random()) else {
+        let now = ctx.now.ticks;
+        let before = self
+            .code
+            .take_if(|(own, _, at)| *own == new && now.saturating_sub(*at) < SAME);
+        let made = before.or_else(|| {
+            let random = ctx.accounts.random()?;
+            let mut first = [0; 32];
+            first.copy_from_slice(&random[..32]);
+            Some((new.clone(), Secret::new(code(first)), now))
+        });
+        let Some((origin, made)) = origin.zip(made) else {
             self.problem = Some(NO_CHANCE.into());
             return;
         };
-        let mut first = [0; 32];
-        first.copy_from_slice(&random[..32]);
-        let code = code(first);
+        let code = made.1.expose().to_owned();
         let link = Secret::new(address(&origin, &code));
+        self.code = Some(made);
         let (channel, meeting) = match &new.hosted {
             Hosted::Meeting(id) => (None, Some(id.clone())),
             Hosted::Channel { channel, .. } => (Some(channel.clone()), None),
@@ -204,6 +218,9 @@ impl Guests {
         let Some((_, hosted, link)) = self.making.take_if(|(own, ..)| own == op) else {
             return false;
         };
+        if !result.is_err_and(is_unclear) {
+            self.code = None;
+        }
         match result {
             Ok(()) => {
                 // Whoever makes a link answers for its guests from then on.

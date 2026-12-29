@@ -16,7 +16,7 @@ use aulora_client_connections::{
     day::{Date, Offset, local, start_of},
     event::{self, soon},
     invite::{self, Invite},
-    meeting::Form,
+    meeting::{Form, NEWER},
 };
 use aulora_connections::{
     Back, Part as About, Say, Services, Shown, Step, Subject, UNREADABLE, Wish, comment_draft,
@@ -227,7 +227,16 @@ impl Desk {
         }
         self.settle(account, &mut out);
         self.settle_note(account, &mut out);
+        self.adopt();
         out
+    }
+
+    /// The meeting can be on its way without this form, such as after a start. Then nobody may send
+    /// it a second time, and the form learns what came of it.
+    fn adopt(&mut self) {
+        if let Some(plan) = self.plan.as_mut().filter(|plan| plan.sent.is_none()) {
+            plan.sent = self.services.sending(DRAFT).cloned();
+        }
     }
 
     /// Whether the server has answered the form.
@@ -238,6 +247,16 @@ impl Desk {
         };
         match ended {
             Ok(answer) => {
+                let draft = self.services.draft(DRAFT);
+                let is_newer = self.keep_at.is_some() || draft.is_some_and(|text| !text.is_empty());
+                if let Some(plan) = self.plan.as_mut().filter(|_| is_newer) {
+                    // Somebody went on writing before it was sent again. That is a change of the
+                    // meeting that is there now.
+                    plan.sent = None;
+                    plan.of = plan.of.take().or(serde_json::from_value(answer).ok());
+                    plan.problem = Some(NEWER.to_owned());
+                    return;
+                }
                 let is_new = self.plan.take().is_some_and(|plan| plan.of.is_none());
                 self.leave_fields(&Text::Meeting);
                 let words = if is_new {
@@ -883,6 +902,7 @@ impl Desks {
                 let (first, from) = soon(server, offset);
                 Plan::new(Form::new(first, from), None)
             }));
+            desk.adopt();
         }
         if !open.contains(&Pane::EventForm) {
             desk.event.take_if(|own| !own.is_touched);
@@ -1043,10 +1063,8 @@ impl Desks {
                 out.join(self.discard(accounts, account, now));
                 return out;
             }
-            Ok(Some(Command::New(new))) => desk.services.plan(accounts, &new, DRAFT, now),
-            Ok(Some(Command::Change(change))) => {
-                desk.services.replan(accounts, &change, DRAFT, now)
-            }
+            Ok(Some(Command::New(new))) => desk.services.plan(accounts, &new, now),
+            Ok(Some(Command::Change(change))) => desk.services.replan(accounts, &change, now),
         };
         plan.problem = sent.is_none().then(|| super::NO_CHANCE.to_owned());
         plan.sent = sent;

@@ -414,7 +414,9 @@ also while no screen shows it. Its work goes to the store with everything else, 
 - **Tell it the time zone** with `use_zone`, at the start and whenever the app comes to the front: its name, and a function
   that says how far the clocks are ahead of UTC at any moment, also one that is months away.
 - **The form** has fields for its title and description. Everything else is chosen from lists, so nobody writes a day or
-  a time. It is a draft in the account's sealed store until the server has the meeting.
+  a time. It is a draft in the account's sealed store until the server has the meeting. If the phone ends the app before
+  the answer, the same one goes again after the next start, and the meeting is planned once. A new channel and a new
+  category work the same way.
 - **Whoever waits at a door** goes in by themselves when it opens, but only while they look at the phone and have a
   connection. In another call they are told instead.
 - **Its note** is one of the workspace's, so whoever may see notes can read it, and that stands there before the first

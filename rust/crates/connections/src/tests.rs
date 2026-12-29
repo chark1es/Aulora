@@ -464,6 +464,18 @@ impl App {
         self.hear(Server::Done { op, output });
     }
 
+    /// The server says so often that it can't answer that nobody asks it again.
+    fn unanswered(&mut self, command: &str) {
+        let last = self.left(command).last().map(|frame| frame["op"].clone());
+        let op = id(last.unwrap().as_str().unwrap());
+        for _ in 0..6 {
+            self.hear(Server::Failed {
+                op: op.clone(),
+                error: failure(Code::Unavailable, "Not now."),
+            });
+        }
+    }
+
     /// The server takes the first command of the outbox.
     fn deliver(&mut self, output: Value) {
         let op = self.outbox.remove(0).id;
@@ -1765,7 +1777,7 @@ fn a_form_for_a_meeting_learns_what_came_of_it() {
     let create = form.create(START, &|_| 0).unwrap();
     let mut sent = None;
     app.call(|services, accounts, now| {
-        let (op, step) = services.plan(accounts, &create, "meeting", now);
+        let (op, step) = services.plan(accounts, &create, now);
         sent = op;
         step
     });
@@ -1791,7 +1803,7 @@ fn a_meeting_that_the_server_has_leaves_no_draft_to_send_again() {
     form.people = vec![id("eli")];
     let create = form.create(START, &|_| 0).unwrap();
     app.call(|services, accounts, now| services.typed(accounts, "meeting", "{}".into(), now));
-    app.call(|services, accounts, now| services.plan(accounts, &create, "meeting", now).1);
+    app.call(|services, accounts, now| services.plan(accounts, &create, now).1);
     assert_eq!(app.services.draft("meeting"), Some("{}"));
     // Nobody has the form open any more.
     app.done("meetings.create", json!("m1"));
@@ -1806,7 +1818,7 @@ fn what_is_changed_while_a_meeting_is_saved_stays() {
     form.people = vec![id("eli")];
     let create = form.create(START, &|_| 0).unwrap();
     write(&mut app, "meeting", "{}");
-    app.call(|services, accounts, now| services.plan(accounts, &create, "meeting", now).1);
+    app.call(|services, accounts, now| services.plan(accounts, &create, now).1);
     assert!(app.services.is_sending("meeting"));
     write(&mut app, "meeting", "{\"newer\":1,\"of\":null}");
     app.done("meetings.create", json!("m1"));
@@ -1818,6 +1830,125 @@ fn what_is_changed_while_a_meeting_is_saved_stays() {
     app.restart();
     app.call(|services, accounts, now| services.open_draft(accounts, "meeting", now));
     assert_eq!(app.services.draft("meeting"), Some(kept));
+}
+
+/// Sends what the form has, and returns its operation.
+fn plan(app: &mut App, title: &str) -> Id {
+    let mut form = Form::new(local(START + DAY, &|_| 0).0, 600);
+    form.title = title.into();
+    form.people = vec![id("eli")];
+    let create = form.create(START, &|_| 0).unwrap();
+    let mut sent = None;
+    app.call(|services, accounts, now| {
+        let (op, step) = services.plan(accounts, &create, now);
+        sent = op;
+        step
+    });
+    sent.unwrap()
+}
+
+/// The operation and the title of each that has left.
+fn planned(app: &App) -> Vec<(String, String)> {
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let all = app.left("meetings.create").into_iter();
+    all.map(|one| (text(&one["op"]), text(&one["args"]["title"])))
+        .collect()
+}
+
+#[test]
+fn a_meeting_that_was_sent_right_before_the_end_is_planned_once() {
+    let mut app = App::online();
+    write(&mut app, "meeting", "{}");
+    app.slow = true;
+    let op = plan(&mut app, "Roadmap");
+    // Only what the device has can go again after a start.
+    assert!(planned(&app).is_empty() && app.services.is_sending("meeting"));
+    app.slow = false;
+    app.settle();
+    let first = (op.to_string(), "Roadmap".to_owned());
+    assert_eq!(planned(&app), [first.clone()]);
+
+    // The server has it, and the app ends before it hears of that.
+    app.restart();
+    assert_eq!(app.services.draft("meeting"), Some("{}"));
+    assert_eq!(has_unsaved(&app.store, &id("mira")), Ok(true));
+    app.frames.clear();
+    app.reconnect();
+    assert!(app.services.is_sending("meeting"));
+    // Whoever presses again gets the same one.
+    assert_eq!(plan(&mut app, "Roadmap"), op);
+    assert!(planned(&app).iter().all(|one| *one == first));
+    app.hear(Server::Done {
+        op,
+        output: json!("m1"),
+    });
+    assert_eq!(app.services.draft("meeting"), Some(""));
+    assert!(!app.services.is_sending("meeting"));
+    assert_eq!(has_unsaved(&app.store, &id("mira")), Ok(false));
+}
+
+#[test]
+fn a_meeting_without_an_answer_goes_again_as_it_was() {
+    let mut app = App::online();
+    write(&mut app, "meeting", "{}");
+    let op = plan(&mut app, "Roadmap");
+    app.unanswered("meetings.create");
+    let why = app.services.ended(&op).unwrap().unwrap_err();
+    assert!(why.message.contains("won’t be planned twice"));
+    assert!(!app.services.is_sending("meeting"));
+
+    // What is different by now is a change of it.
+    write(&mut app, "meeting", "{\"newer\":1,\"of\":null}");
+    assert_eq!(plan(&mut app, "Roof"), op);
+    let first = (op.to_string(), "Roadmap".to_owned());
+    assert_eq!(planned(&app), [first.clone(), first]);
+    app.done("meetings.create", json!("m1"));
+    let kept = "{\"newer\":1,\"of\":\"m1\"}";
+    assert_eq!(app.services.draft("meeting"), Some(kept));
+    // The next one is another.
+    assert_ne!(plan(&mut app, "Roof"), op);
+}
+
+#[test]
+fn a_meeting_that_somebody_gave_up_or_the_server_refused_does_not_go_again() {
+    let mut app = App::online();
+    write(&mut app, "meeting", "{}");
+    let first = plan(&mut app, "Roadmap");
+    app.unanswered("meetings.create");
+    write(&mut app, "meeting", "");
+    app.restart();
+    app.reconnect();
+    assert!(!app.services.is_sending("meeting"));
+
+    write(&mut app, "meeting", "{}");
+    let second = plan(&mut app, "Roadmap");
+    assert_ne!(first, second);
+    app.restart();
+    app.reconnect();
+    app.hear(Server::Failed {
+        op: second.clone(),
+        error: failure(Code::Invalid, "Only members can be invited, and no bots."),
+    });
+    // Nobody has the form open, and what they wrote is still there.
+    assert_eq!(app.told(), ["Only members can be invited, and no bots."]);
+    assert_eq!(app.services.draft("meeting"), Some("{}"));
+    assert_ne!(plan(&mut app, "Roadmap"), second);
+}
+
+#[test]
+fn a_meeting_of_long_ago_needs_somebody_to_look() {
+    let mut app = App::online();
+    write(&mut app, "meeting", "{}");
+    plan(&mut app, "Roadmap");
+    app.unanswered("meetings.create");
+    app.restart();
+    app.frames.clear();
+    app.epoch += 8 * DAY;
+    app.reconnect();
+    // The server may have forgotten it by the time it answers.
+    assert!(planned(&app).is_empty() && !app.services.is_sending("meeting"));
+    assert!(app.told()[0].starts_with("Aulora doesn’t know whether your meeting was planned."));
+    assert_eq!(app.services.draft("meeting"), Some("{}"));
 }
 
 #[test]
@@ -1993,6 +2124,31 @@ fn a_link_is_shown_once_and_the_server_sees_only_its_code() {
     let guests = app.services.guests();
     assert_eq!(guests.problem(), Some("Guests are turned off."));
     assert!(guests.made(&hosted).is_none() && !guests.is_making());
+}
+
+#[test]
+fn whoever_tries_again_without_an_answer_gets_one_link() {
+    let mut app = App::online();
+    app.snapshot("meetings", meetings(&[hosted()]));
+    let make = |app: &mut App| {
+        let new = NewLink {
+            hosted: Hosted::Meeting(id("roadmap")),
+            label: "Roofers".into(),
+            life_ms: HOUR,
+            max_uses: 5,
+        };
+        app.call(|services, accounts, now| services.make_link(accounts, new, now));
+        let last = app.left("guests.create_link").pop().unwrap();
+        (last["op"].clone(), last["args"].clone())
+    };
+    let first = make(&mut app);
+    app.unanswered("guests.create_link");
+    assert!(!app.services.guests().is_making());
+    // The same code too, or the server would take it for another one.
+    assert_eq!(make(&mut app), first);
+    app.done("guests.create_link", json!({}));
+    let (op, args) = make(&mut app);
+    assert!(op != first.0 && args["code"] != first.1["code"]);
 }
 
 fn transcript(name: &str, summary: &str) -> Value {

@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use aulora_account::{Accounts, Now, Standing, Told};
+use aulora_account::{Accounts, Now, Once, Standing, Told, is_unclear};
 use aulora_api::{
-    Command, Failure, Id,
+    Code, Command, Failure, Id,
     calendar::{Refresh, Select},
     connections::{Access, Service},
     github::{RefreshQueue, ShareLink, UnshareLink},
@@ -17,6 +17,7 @@ use aulora_api::{
 use aulora_api_client::{Link, News};
 use aulora_client_chat::outbox::Posted;
 use aulora_client_connections::{calendar::Key, github::check, meeting::STREAM};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{
@@ -33,6 +34,11 @@ const NO_ID: &str = "This device can’t do that right now. Try again.";
 const NO_GITHUB: &str = "Connect your GitHub account first. What you wrote stays here.";
 const NO_CALENDAR: &str =
     "There is no calendar to put it in. Connect Google Calendar and allow changes first.";
+/// The name of the draft for a meeting, in every client.
+const MEETING: &str = "meeting";
+const UNANSWERED: &str = "The server didn’t answer. Try again. The meeting won’t be planned twice.";
+const TOO_OLD: &str = "Aulora doesn’t know whether your meeting was planned. Look at the meetings \
+                       before you plan it again. What you wrote is still in the form.";
 
 /// Whether an author has shown a link to others in a conversation, or took that back.
 fn is_shared(stream: &str, kind: &str) -> bool {
@@ -47,6 +53,21 @@ struct Act {
     then: Then,
     /// The draft that it came from. It goes once the server has everything that was sent from it.
     draft: Option<Written>,
+    /// It may happen only once, and leaves when the device has it.
+    waits: Option<Once>,
+}
+
+/// What the device has of a new meeting from the press until a clear answer, beside its draft.
+#[derive(Serialize, Deserialize)]
+struct Leaving {
+    once: Once,
+    /// What the draft was. Whatever is different since then is a change of the meeting.
+    text: String,
+}
+
+/// Where that is, for the draft with this name.
+fn leaving_draft(draft: &str) -> String {
+    format!("{draft}.once")
 }
 
 /// A draft from which something was sent, and what was in it then.
@@ -88,6 +109,8 @@ pub(crate) enum Then {
     Offer(Id),
     /// Its form shows what came of it, and looks with [`Services::ended`].
     Form,
+    /// The same, but it went again by itself, and maybe nobody has the form open.
+    Later,
 }
 
 /// One for each account.
@@ -263,6 +286,8 @@ impl Services {
         self.read_again(ctx);
         self.guests.again(ctx);
         self.transcripts.online(ctx);
+        self.leave(ctx);
+        self.resume(ctx);
         ctx.changed(Part::Links);
     }
 
@@ -343,6 +368,7 @@ impl Services {
             self.end_making(ctx);
             self.drafts.forget(ctx);
             self.letters.forget(ctx);
+            self.acts.retain(|act| act.waits.is_none());
         }
     }
 
@@ -435,12 +461,16 @@ impl Services {
         };
         let act = self.acts.remove(at);
         match (result, act.then) {
-            (_, Then::Form) => {
+            (_, then @ (Then::Form | Then::Later)) => {
+                let mut result = result.cloned().map_err(Clone::clone);
                 // Also if the form is closed by now. Otherwise somebody would send it twice.
                 if let Some(draft) = &act.draft {
-                    self.sent(ctx, draft, result.ok());
+                    self.sent(ctx, draft, result.as_ref().ok());
+                    self.is_over(ctx, &draft.name, &act.op, &mut result);
                 }
-                let result = result.cloned().map_err(Clone::clone);
+                if let (Then::Later, Err(failure)) = (then, &result) {
+                    ctx.tell(failure.message.clone());
+                }
                 self.ended.push((act.op, result));
             }
             (Err(failure), Then::Offer(message)) => ctx.step.says.push(Say::NotOffered {
@@ -485,6 +515,89 @@ impl Services {
         };
         if let Some(next) = next {
             self.drafts.typed(ctx, &draft.name, next);
+        }
+    }
+
+    fn leaving(&self, draft: &str) -> Option<Leaving> {
+        serde_json::from_str(self.drafts.get(&leaving_draft(draft))?).ok()
+    }
+
+    /// Writes down what may happen only once, which leaves after that.
+    fn write_once(&mut self, ctx: &mut Ctx<'_>, draft: &str, leaving: Leaving, then: Then) {
+        let text = serde_json::to_string(&leaving).unwrap_or_default();
+        let Leaving { once, text: sent } = leaving;
+        self.acts.push(Act {
+            op: once.op.clone(),
+            part: Part::Meetings,
+            then,
+            draft: Some(Written {
+                name: draft.to_owned(),
+                text: sent,
+                is_new: true,
+                stays: false,
+            }),
+            waits: Some(once),
+        });
+        self.drafts.typed(ctx, &leaving_draft(draft), text);
+        ctx.changed(Part::Meetings);
+        self.leave(ctx);
+    }
+
+    /// Sends what waited for the device. If it can't write anything down, it has said so, and
+    /// sending it is still better than nothing.
+    fn leave(&mut self, ctx: &mut Ctx<'_>) {
+        for act in &mut self.acts {
+            let (Some(once), Some(draft)) = (&act.waits, &act.draft) else {
+                continue;
+            };
+            if !self.drafts.is_saved(&leaving_draft(&draft.name)) {
+                continue;
+            }
+            if let Some(dos) = ctx.accounts.run(ctx.number, once, ctx.now) {
+                ctx.step.dos.extend(dos);
+                act.waits = None;
+            }
+        }
+    }
+
+    /// Sends a meeting again that had no clear answer, such as because the app ended before it
+    /// came. Somebody wanted it, and the server makes it only once.
+    fn resume(&mut self, ctx: &mut Ctx<'_>) {
+        let Some(leaving) = self.leaving(MEETING).filter(|_| self.online) else {
+            return;
+        };
+        if self.acts.iter().any(|act| act.op == leaving.once.op) {
+            return;
+        }
+        if leaving.once.is_old(ctx.server) {
+            self.drafts
+                .typed(ctx, &leaving_draft(MEETING), String::new());
+            ctx.tell(TOO_OLD);
+        } else {
+            self.write_once(ctx, MEETING, leaving, Then::Later);
+        }
+    }
+
+    /// After a clear answer, the next try is another one.
+    fn is_over(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        draft: &str,
+        op: &Id,
+        result: &mut Result<Value, Failure>,
+    ) {
+        if self
+            .leaving(draft)
+            .is_none_or(|leaving| leaving.once.op != *op)
+        {
+            return;
+        }
+        if !result.as_ref().is_err_and(is_unclear) {
+            self.drafts.typed(ctx, &leaving_draft(draft), String::new());
+        } else if let Err(failure) = result
+            && failure.code == Code::Unavailable
+        {
+            failure.message = UNANSWERED.to_owned();
         }
     }
 
@@ -536,8 +649,13 @@ impl Services {
                     this.later(ctx);
                 }
                 if Drafts::is_own(&slot) {
+                    let is_found = matches!(came, Came::Found(_));
                     if let Some(ready) = this.drafts.came(ctx, &slot, came, revision) {
                         this.post(ctx, ready);
+                    }
+                    this.leave(ctx);
+                    if is_found {
+                        this.resume(ctx);
                     }
                     continue;
                 }
@@ -995,27 +1113,44 @@ impl Services {
 
     // Meetings. Their forms stay open until the server has answered.
 
-    /// The ID is for [`Services::ended`]. Nothing if this device can't send it. `draft` is the
-    /// one that it was written in, and goes once the server has the meeting.
+    /// Plans what is in the draft for a meeting. That goes once the server has it. The ID is for
+    /// [`Services::ended`]. Nothing if this device can't send it.
+    ///
+    /// The device writes it down before it leaves. If there is no clear answer, also because the
+    /// app ends, the same one goes again: with the next connection, or with the next call of this.
+    /// What was typed since then is a change of that meeting, and stays in the draft.
     pub fn plan(
         &mut self,
         accounts: &mut Accounts,
         meeting: &CreateMeeting,
-        draft: &str,
         now: Now,
     ) -> (Option<Id>, Step) {
-        self.fill_in(accounts, now, meeting, Part::Meetings, draft)
+        let mut sent = None;
+        let step = self.act(accounts, now, |this, ctx| {
+            let leaving = this.leaving(MEETING).or_else(|| {
+                let text = this.drafts.get(MEETING).unwrap_or_default().to_owned();
+                let once = ctx.accounts.once(ctx.number, meeting, ctx.now)?;
+                Some(Leaving { once, text })
+            });
+            let Some(leaving) = leaving else { return };
+            sent = Some(leaving.once.op.clone());
+            // Another window can have sent it.
+            if !this.acts.iter().any(|act| act.op == leaving.once.op) {
+                this.write_once(ctx, MEETING, leaving, Then::Form);
+            }
+        });
+        (sent, step)
     }
 
-    /// The same for a change.
+    /// Saves what is in that draft for a meeting that is there. The ID is the same as for
+    /// [`Services::plan`].
     pub fn replan(
         &mut self,
         accounts: &mut Accounts,
         meeting: &UpdateMeeting,
-        draft: &str,
         now: Now,
     ) -> (Option<Id>, Step) {
-        self.fill_in(accounts, now, meeting, Part::Meetings, draft)
+        self.fill_in(accounts, now, meeting, Part::Meetings, MEETING)
     }
 
     /// Makes the note of a meeting, or finds the one that somebody has made meanwhile. What
@@ -1144,9 +1279,10 @@ impl Services {
                 draft: this.drafts.get(draft).map(|text| Written {
                     name: draft.to_owned(),
                     text: text.to_owned(),
-                    is_new: C::NAME == CreateMeeting::NAME,
+                    is_new: false,
                     stays: false,
                 }),
+                waits: None,
             }));
             ctx.changed(part);
         });
@@ -1168,6 +1304,7 @@ impl Services {
                     part,
                     then,
                     draft: None,
+                    waits: None,
                 }),
                 None => ctx.tell(NO_ID),
             }
@@ -1180,19 +1317,25 @@ impl Services {
 
     /// Reads a draft, if that hasn't happened yet.
     pub fn open_draft(&mut self, accounts: &mut Accounts, name: &str, now: Now) -> Step {
-        self.act(accounts, now, |this, ctx| this.drafts.open(ctx, name))
+        self.act(accounts, now, |this, ctx| {
+            if name == MEETING {
+                this.drafts.open(ctx, &leaving_draft(name));
+            }
+            this.drafts.open(ctx, name);
+        })
     }
 
-    /// Nothing until the device has said what it has.
+    /// Nothing until the device has said what it has, and whether that is on its way already.
     pub fn draft(&self, name: &str) -> Option<&str> {
-        self.drafts.get(name)
+        let is_read = !self.drafts.is_unread(&leaving_draft(name));
+        self.drafts.get(name).filter(|_| is_read)
     }
 
     /// Whether the device can't read what somebody has typed there before. Until it can, nothing
     /// changes that draft. Say [`UNREADABLE`](crate::UNREADABLE), and offer
     /// [`Services::start_without_draft`].
     pub fn is_draft_unknown(&self, name: &str) -> bool {
-        self.drafts.is_unknown(name)
+        self.drafts.is_unknown(name) || self.drafts.is_unknown(&leaving_draft(name))
     }
 
     /// The view can't read the form in this draft, such as one from a newer version of the app. Then
@@ -1204,7 +1347,8 @@ impl Services {
     /// Somebody has read that, and goes on without what may be there.
     pub fn start_without_draft(&mut self, accounts: &mut Accounts, name: &str, now: Now) -> Step {
         self.act(accounts, now, |this, ctx| {
-            this.drafts.start_without(ctx, name)
+            this.drafts.start_without(ctx, &leaving_draft(name));
+            this.drafts.start_without(ctx, name);
         })
     }
 
@@ -1236,6 +1380,13 @@ impl Services {
         self.drafts.is_sending(name) || acts.any(|draft| draft.name == name)
     }
 
+    /// The operation of [`Services::plan`] and the like that has this draft, for a form that didn't
+    /// send it itself, such as after a start.
+    pub fn sending(&self, name: &str) -> Option<&Id> {
+        let of = |act: &&Act| act.draft.as_ref().is_some_and(|draft| draft.name == name);
+        self.acts.iter().find(of).map(|act| &act.op)
+    }
+
     /// Whether everything of it is written down.
     pub fn is_draft_saved(&self, name: &str) -> bool {
         self.drafts.is_saved(name)
@@ -1244,6 +1395,10 @@ impl Services {
     /// Empty text forgets it.
     pub fn typed(&mut self, accounts: &mut Accounts, name: &str, text: String, now: Now) -> Step {
         self.act(accounts, now, |this, ctx| {
+            // Whoever gives it up doesn't want it sent again. What is on its way still is.
+            if text.is_empty() && !this.is_sending(name) && this.leaving(name).is_some() {
+                this.drafts.typed(ctx, &leaving_draft(name), String::new());
+            }
             this.drafts.typed(ctx, name, text);
         })
     }

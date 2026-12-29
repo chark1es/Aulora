@@ -38,7 +38,6 @@ use crate::{
 const DRAFT: &str = "meeting";
 const UNREAD: &str =
     "Aulora doesn’t know yet whether you have begun a meeting here. Try again in a moment.";
-const NEWER: &str = "The meeting is saved. What you changed since then isn’t yet.";
 
 /// The form as the device keeps it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1011,6 +1010,8 @@ impl MeetingsView {
                 "plan.sent",
                 if services.is_online() {
                     "Saving…"
+                } else if is_new {
+                    "You’re offline. The meeting is planned once you’re connected."
                 } else {
                     "You’re offline. It isn’t saved yet. Leave Aulora open until you’re connected."
                 },
@@ -1077,7 +1078,7 @@ fn send(
         };
         model.update(cx, |model, cx| {
             model.drive(cx, |services, accounts, now| {
-                let (op, step) = services.replan(accounts, &update, DRAFT, now);
+                let (op, step) = services.replan(accounts, &update, now);
                 sent = op;
                 step
             });
@@ -1086,7 +1087,7 @@ fn send(
         let create = form.create(now, offset)?;
         model.update(cx, |model, cx| {
             model.drive(cx, |services, accounts, now| {
-                let (op, step) = services.plan(accounts, &create, DRAFT, now);
+                let (op, step) = services.plan(accounts, &create, now);
                 sent = op;
                 step
             });

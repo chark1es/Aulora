@@ -47,8 +47,13 @@ Tell it what happens:
 - **A comment names its GitHub account.** `try_again` sends it with the one that is connected then.
 - **It asks before `agree`,** with the name of the account, from `connect::confirm`.
 
-A meeting is planned and changed with `plan` and `replan`. They return an ID: keep the form and its draft until
-`ended` says what came of it. A draft goes by itself once the server has what was sent from it, also if its form is
+A meeting is planned and changed with `plan` and `replan`. Its draft has the name `meeting` in every client. They return
+an ID: keep the form and its draft until `ended` says what came of it.
+
+**A new meeting is planned once,** also if the app ends before the answer. The device writes the command and its ID down
+beside the draft before it leaves. Without a clear answer the same one goes again, with the next connection or the next
+`plan`, and the server recognizes it. A form that didn't send it itself finds its ID with `sending`. After a week nobody
+can be sure any more, so it says that somebody has to look. A draft goes by itself once the server has what was sent from it, also if its form is
 closed by then. What somebody has typed since stays, and for a new meeting the draft gets its ID as `of`: whoever saves
 it then changes that meeting and makes no second one.
 
