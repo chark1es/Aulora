@@ -239,6 +239,84 @@ async fn owners_hear_when_backups_fail_or_stop() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn owners_still_hear_of_backups_after_a_long_outage_of_the_relay() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    let later = async |ms: i64| {
+        office.server.advance(ms);
+        office.drain().await;
+        office.letters()
+    };
+    let mails = "SELECT count(*) FROM jobs WHERE kind = 'mail.send'";
+    let given_up = "SELECT count(*) FROM jobs WHERE kind = 'mail.send' AND state = 'dead'";
+    let heard = "SELECT count(*) FROM checkup WHERE backups_mailed_at IS NOT NULL";
+    office.net.trick(|tricks| tricks.mail_down = true);
+    backup(&office, "failed", 0).await;
+    later(HOUR).await;
+    // One letter for each owner, however often the server looks meanwhile.
+    for _ in 0..13 {
+        assert_eq!(office.number(mails).await, 2);
+        later(90 * MINUTE).await;
+    }
+    assert_eq!(office.number(given_up).await, 2);
+    assert_eq!(office.number(heard).await, 0);
+    office.net.trick(|tricks| tricks.mail_down = false);
+    assert!(later(5 * HOUR).await.is_empty());
+    let to: Vec<String> = later(HOUR).await.into_iter().map(|(to, _)| to).collect();
+    assert_eq!(to, ["mira@example.com", "theo@example.com"]);
+    // Now they know, and a week begins.
+    assert_eq!(office.number(heard).await, 1);
+    assert!(later(HOUR).await.is_empty());
+
+    // What is over before the relay returns isn't told any more.
+    backup(&office, "succeeded", 0).await;
+    later(HOUR).await;
+    office.net.trick(|tricks| tricks.mail_down = true);
+    backup(&office, "failed", 0).await;
+    later(HOUR).await;
+    assert_eq!(office.number(mails).await, 2);
+    backup(&office, "succeeded", 0).await;
+    office.net.trick(|tricks| tricks.mail_down = false);
+    assert!(later(HOUR).await.is_empty());
+    assert_eq!(office.number(mails).await, 0);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_good_backup_is_one_that_lacks_nothing() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    backup(&office, "succeeded", 0).await;
+    let good = office.server.now();
+    let newest = |change: &str| {
+        format!(
+            "UPDATE backup_runs SET {change}
+             WHERE finished_at = (SELECT max(finished_at) FROM backup_runs)"
+        )
+    };
+    for (state, change) in [
+        ("incomplete", "lost_files = 2"),
+        ("succeeded", "check_passed = false"),
+        ("succeeded", "without_vault = true"),
+        ("failed", "bytes = NULL"),
+    ] {
+        office.server.advance(HOUR);
+        backup(&office, state, 0).await;
+        office.sql(&newest(change)).await;
+        let backups = overview(&office).await.backups;
+        assert_eq!(backups.last_good_at, Some(good), "{state} {change}");
+        assert_eq!(backups.last.unwrap().at, office.server.now());
+    }
+    office.server.advance(HOUR);
+    backup(&office, "succeeded", 0).await;
+    let backups = overview(&office).await.backups;
+    assert_eq!(backups.last_good_at, Some(office.server.now()));
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn owners_hear_when_a_backup_lacks_the_storage_of_vault() {
     let Some(office) = office(&[]).await else {
         return;

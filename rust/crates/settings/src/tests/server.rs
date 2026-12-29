@@ -375,16 +375,100 @@ fn settings_of_transcripts_follow_the_server_while_someone_looks() {
 
 /// What the server says about the newest code of the bot.
 fn code_of(files: &[(&str, &str)]) -> Value {
+    code_at(3, files)
+}
+
+fn code_at(revision: i64, files: &[(&str, &str)]) -> Value {
     let files: Vec<Value> = files
         .iter()
         .map(|(path, content)| json!({"path": path, "content": content}))
         .collect();
     json!({
         "revision": {
-            "revision": 3, "language": "python", "by": "mira", "mcp": false, "at": START,
+            "revision": revision, "language": "python", "by": "mira", "mcp": false, "at": START,
         },
         "files": files, "env": [],
     })
+}
+
+/// Somebody who has the page of a bot open, with one file.
+fn coder(content: &str) -> (App, Page) {
+    let mut app = App::member(false, &[Permission::ManageBots]);
+    app.server.insert("bots.list", json!([bot(None)]));
+    let runner = json!({"hosting": true, "online": true, "seenAt": START});
+    app.server.insert("bots.runner", runner);
+    app.server.insert("bots.revisions", json!([]));
+    app.server.insert("bots.logs", json!([]));
+    let code = code_of(&[("main.py", content)]);
+    app.server.insert("bots.source", code);
+    let page = Page::Bot(id("b1"));
+    app.open(&page);
+    (app, page)
+}
+
+#[test]
+fn the_text_from_before_is_a_change_once_another_one_is_saved() {
+    let (mut app, page) = coder("old");
+    let file = Field::File("main.py".into());
+    let sent = |app: &App| app.last("bots.save_files").1.clone();
+    app.write(&page, file.clone(), "new");
+    app.save(&page);
+    assert_eq!(sent(&app)["base"], 3);
+    // They take it back before the server has answered.
+    app.write(&page, file.clone(), "old");
+    app.server
+        .insert("bots.source", code_at(4, &[("main.py", "new")]));
+    app.done("bots.save_files", json!(4));
+    let written = app.field(&page, &file);
+    assert_eq!((&*written.text, written.changed), ("old", true));
+    assert_eq!(written.meanwhile, None);
+    app.save(&page);
+    let args = sent(&app);
+    assert_eq!(
+        args["files"],
+        json!([{"path": "main.py", "content": "old"}])
+    );
+    assert_eq!(args["base"], 4);
+    app.server
+        .insert("bots.source", code_at(5, &[("main.py", "old")]));
+    app.done("bots.save_files", json!(5));
+    assert!(!app.settings.is_changed(&page));
+
+    // If the first one didn't work, nothing is left to save.
+    app.write(&page, file.clone(), "new");
+    app.save(&page);
+    app.write(&page, file, "old");
+    app.fail("bots.save_files", Code::Invalid);
+    assert!(!app.settings.is_changed(&page));
+}
+
+#[test]
+fn a_file_that_somebody_else_saved_first_is_not_lost() {
+    let (mut app, page) = coder("old");
+    let file = Field::File("main.py".into());
+    app.write(&page, file.clone(), "mine");
+    app.save(&page);
+    // The next text waits until that one is there, or it would lose to it.
+    app.write(&page, file.clone(), "mine too");
+    app.save(&page);
+    assert_eq!(app.count("bots.save_files"), 1);
+    let problem = app.settings.problem(&page).unwrap();
+    assert!(problem.contains("Wait until"), "{problem}");
+    app.server
+        .insert("bots.source", code_at(4, &[("main.py", "theirs")]));
+    app.fail("bots.save_files", Code::Conflict);
+    let written = app.field(&page, &file);
+    assert_eq!(
+        (&*written.text, written.meanwhile.as_deref()),
+        ("mine too", Some("theirs"))
+    );
+    app.save(&page);
+    assert_eq!(app.count("bots.save_files"), 1);
+    let account = app.accounts.account(app.number).unwrap();
+    app.settings.insist(account, &page, &file);
+    app.save(&page);
+    let (_, args) = app.last("bots.save_files");
+    assert_eq!(args["base"], 4);
 }
 
 #[test]

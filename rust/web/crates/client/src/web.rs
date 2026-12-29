@@ -362,6 +362,28 @@ impl Default for Live {
     }
 }
 
+/// Which command to send, for code that doesn't know its type. How large it may be belongs to it,
+/// so that nobody forgets that on the way.
+#[derive(Clone, Copy)]
+pub struct Order {
+    name: &'static str,
+    large: bool,
+}
+
+impl Order {
+    pub const fn of<C: Command>() -> Self {
+        Self {
+            name: C::NAME,
+            large: C::LARGE,
+        }
+    }
+
+    /// For one that is known to be small, see [`Command::LARGE`].
+    pub const fn small(name: &'static str) -> Self {
+        Self { name, large: false }
+    }
+}
+
 impl Live {
     pub fn new() -> Self {
         let live = Self(Rc::new(Inner {
@@ -520,22 +542,14 @@ impl Live {
     /// outbox instead.
     pub async fn run<C: Command>(&self, command: &C) -> Result<C::Output, Failure> {
         let args = serde_json::to_value(command).map_err(|_| unreadable())?;
-        let output = self.wait_for(new_id(), C::NAME, args, C::LARGE).await?;
+        let output = self.send(new_id(), Order::of::<C>(), args).await?;
         read(&output).ok_or_else(unreadable)
     }
 
-    /// For the outbox, which has its own IDs.
-    pub async fn send(&self, op: Id, name: &str, args: Value) -> Result<Value, Failure> {
-        self.wait_for(op, name, args, false).await
-    }
-
-    async fn wait_for(
-        &self,
-        op: Id,
-        name: &str,
-        args: Value,
-        large: bool,
-    ) -> Result<Value, Failure> {
+    /// The same for code that is there once for every command, and for the outbox, which has its
+    /// own IDs.
+    pub async fn send(&self, op: Id, order: Order, args: Value) -> Result<Value, Failure> {
+        let Order { name, large } = order;
         let (answer, answered) = oneshot::channel();
         // Only the last one who asks about an operation waits for its answer.
         drop(self.waiting(&op));

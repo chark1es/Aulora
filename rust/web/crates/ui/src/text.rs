@@ -13,6 +13,8 @@ pub struct Text {
     theirs: RwSignal<Option<String>>,
     /// Whether the server has said anything yet.
     known: StoredValue<bool>,
+    /// What went to the server last. A stream can bring it back before the answer comes.
+    sent: StoredValue<Option<String>>,
 }
 
 impl Text {
@@ -24,6 +26,7 @@ impl Text {
             base: RwSignal::new(now),
             theirs: RwSignal::new(None),
             known: StoredValue::new(false),
+            sent: StoredValue::new(None),
         }
     }
 
@@ -35,7 +38,12 @@ impl Text {
         let typed = self.value.get_untracked();
         let first = !self.known.get_value();
         self.known.set_value(true);
-        if typed == base || typed == now {
+        if typed != now && self.sent.with_value(|sent| sent.as_ref() == Some(&now)) {
+            // Their own. What they have typed since is a change, also if it is the text from before.
+            self.sent.set_value(None);
+            self.base.set(now);
+            self.theirs.set(None);
+        } else if typed == base || typed == now {
             self.base.set(now.clone());
             self.theirs.set(None);
             self.value.set(now);
@@ -55,7 +63,9 @@ impl Text {
     /// What to save, or nothing while somebody else's text waits for a choice.
     pub fn ready(self) -> Option<String> {
         let waits = self.theirs.with_untracked(Option::is_some);
-        (!waits).then(|| self.value.get_untracked())
+        let ready = (!waits).then(|| self.value.get_untracked());
+        self.sent.set_value(ready.clone());
+        ready
     }
 
     /// The server took this. The page can have heard of it before the answer, and then it isn't
@@ -66,6 +76,7 @@ impl Text {
             self.theirs.set(None);
         }
         self.base.try_set(text);
+        self.sent.try_set_value(None);
         self.known.try_set_value(true);
     }
 
@@ -74,6 +85,7 @@ impl Text {
         self.theirs.try_set(None);
         self.base.try_set(now.clone());
         self.value.try_set(now);
+        self.sent.try_set_value(None);
         self.known.try_set_value(true);
     }
 

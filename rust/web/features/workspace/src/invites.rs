@@ -46,7 +46,7 @@ fn line(list: Paged<Invite>, invite: Invite) -> AnyView {
         format!("by {}", workspace().name(&invite.created_by)),
     ];
     detail.extend(invite.expires_at.map(|at| format!("until {}", moment(at))));
-    detail.extend(invite.mail.as_ref().map(words::invite_mail));
+    detail.extend(words::invite_mail(&invite));
     detail.extend(invite.note.map(|note| format!("“{note}”")));
     let active = invite.status == InviteStatus::Active;
     let (id, spoken) = (invite.id, what.clone());

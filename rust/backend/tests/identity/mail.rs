@@ -1,5 +1,5 @@
 //! The conversation with a real socket. The relay here is a small fake.
-use crate::world::{OWNER, TOKEN, World};
+use crate::world::{MINUTE, OWNER, TOKEN, World};
 use aulora_api::identity::path;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
@@ -181,6 +181,43 @@ async fn a_long_outage_loses_no_letter_and_sends_no_code_that_has_ended() {
     let to: Vec<&str> = letters.iter().map(|letter| letter.to.as_str()).collect();
     assert_eq!(to, [OWNER]);
     let left = "jobs WHERE kind = 'mail.send'";
+    assert_eq!(world.count(left).await, 0);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_that_was_replaced_never_arrives() {
+    const MIRA: &str = "mira@example.com";
+    let Some((world, _)) = World::new(&[]).await else {
+        return;
+    };
+    *world.net.mail_down.lock().unwrap() = true;
+    let proof = world.register(MIRA).await.ok().text("proof");
+    world.drain().await;
+    world.server.advance(5 * MINUTE);
+    *world.net.mail_down.lock().unwrap() = false;
+    world.post(path::RESEND, json!({"proof": proof})).await.ok();
+    // Both letters are due, and only one of them still counts.
+    let letter = world.letter(MIRA).await;
+    assert!(
+        letter.text.contains("The code works for 25 more minutes."),
+        "{letter:?}"
+    );
+    let left = "jobs WHERE kind = 'mail.send'";
+    assert_eq!(world.count(left).await, 0);
+    let code = letter.code().unwrap();
+    world.verify(&proof, &code).await.ok();
+
+    // Nor does a link for a new password that opens nothing any more.
+    *world.net.mail_down.lock().unwrap() = true;
+    world.post(path::RESET, json!({"email": MIRA})).await.ok();
+    world.drain().await;
+    assert_eq!(world.count(left).await, 1);
+    world.sql("DELETE FROM password_resets").await.unwrap();
+    *world.net.mail_down.lock().unwrap() = false;
+    world.server.advance(MINUTE);
+    world.drain().await;
+    assert!(world.take_letters().is_empty());
     assert_eq!(world.count(left).await, 0);
     world.server.close().await;
 }

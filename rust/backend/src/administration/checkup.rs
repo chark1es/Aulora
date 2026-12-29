@@ -4,10 +4,14 @@
 use super::{backups, changed, counts, environment};
 use crate::{
     Ctx, Env, Handle, Job, Result, Run, State, access,
-    mail::{self, Letter},
+    mail::{self, About, Letter},
     operations::{self, Effort, Finding},
+    stored_id,
 };
-use aulora_api::administration::{Check, CheckNow, Level};
+use aulora_api::{
+    Id,
+    administration::{Check, CheckNow, Level},
+};
 use aulora_crypto::Context;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -74,7 +78,15 @@ pub(super) fn old_database(since: i64, now: i64) -> Check {
     }
 }
 
-/// A letter that comes again as long as there is a reason.
+/// What owners get mail about, again and again for as long as there is a reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Alarm {
+    Backups,
+    OldDatabase,
+}
+
+/// The words around what is wrong.
 struct Reminder {
     subject: &'static str,
     before: &'static str,
@@ -93,25 +105,92 @@ const OLD_DATABASE: Reminder = Reminder {
     after: "Whoever looks after the server's machine can end that once nobody needs the way back.",
 };
 
-/// Tells every owner once, and then once a week. Returns when they last heard.
-async fn remind(
-    ctx: &mut Ctx,
-    state: &State,
-    reminder: &Reminder,
-    troubles: &[Check],
-    mailed_at: Option<i64>,
-) -> Result<Option<i64>> {
-    let now = ctx.now;
-    Ok(if troubles.is_empty() {
-        None
-    } else if mailed_at.is_some_and(|at| now - at < REMIND_MS) {
-        mailed_at
-    } else if mail_owners(ctx, state, reminder, troubles).await? {
-        Some(now)
-    } else {
-        // Nobody heard it, so it's tried again next time.
-        None
-    })
+impl Alarm {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Backups => "backups",
+            Self::OldDatabase => "old database",
+        }
+    }
+
+    fn reminder(self) -> &'static Reminder {
+        match self {
+            Self::Backups => &BACKUPS,
+            Self::OldDatabase => &OLD_DATABASE,
+        }
+    }
+
+    /// What is wrong now and worth a letter.
+    async fn troubles(self, env: &Env, db: &mut PgConnection, now: i64) -> Result<Vec<Check>> {
+        Ok(match self {
+            Self::Backups => {
+                let first_at = sqlx::query_scalar::<_, Option<i64>>("SELECT first_at FROM checkup")
+                    .fetch_one(&mut *db)
+                    .await?;
+                let facts = backups::read(env, db).await?;
+                let mut troubles = backups::judge(&facts, first_at.unwrap_or(now), now);
+                troubles.retain(|check| check.level == Level::Broken);
+                troubles
+            }
+            Self::OldDatabase => {
+                let since = operations::replaced_since(db).await?;
+                let since = since.filter(|since| now - since >= OLD_DATABASE_MS);
+                since
+                    .map(|since| old_database(since, now))
+                    .into_iter()
+                    .collect()
+            }
+        })
+    }
+
+    /// Whether a letter about it to this owner is still true. It may have waited for hours.
+    pub(crate) async fn counts(
+        self,
+        state: &State,
+        db: &mut PgConnection,
+        owner: &Id,
+    ) -> Result<bool> {
+        let is_owner = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM members m JOIN users u ON u.id = m.user_id
+                WHERE m.user_id = $1 AND m.owner AND u.disabled_at IS NULL)",
+        )
+        .bind(owner.as_str())
+        .fetch_one(&mut *db)
+        .await?;
+        Ok(is_owner
+            && !self
+                .troubles(state.env(), db, state.now())
+                .await?
+                .is_empty())
+    }
+
+    /// The relay has taken a letter to an owner. Until then nobody has heard, and it is tried
+    /// again however long the relay is away.
+    pub(crate) async fn heard(self, ctx: &mut Ctx) -> Result<()> {
+        let sql = match self {
+            Self::Backups => "UPDATE checkup SET backups_mailed_at = $1",
+            Self::OldDatabase => "UPDATE checkup SET old_database_mailed_at = $1",
+        };
+        sqlx::query(sql).bind(ctx.now).execute(ctx.db()).await?;
+        Ok(())
+    }
+
+    /// Writes to every owner, and once a week again. `mailed_at` is when one last heard.
+    async fn remind(self, ctx: &mut Ctx, state: &State, mailed_at: Option<i64>) -> Result<()> {
+        let now = ctx.now;
+        let troubles = self.troubles(state.env(), ctx.db(), now).await?;
+        if troubles.is_empty() {
+            // The next trouble is news again.
+            let sql = match self {
+                Self::Backups => "UPDATE checkup SET backups_mailed_at = NULL",
+                Self::OldDatabase => "UPDATE checkup SET old_database_mailed_at = NULL",
+            };
+            sqlx::query(sql).execute(ctx.db()).await?;
+        } else if mailed_at.is_none_or(|at| now - at >= REMIND_MS) {
+            mail_owners(ctx, state, self, &troubles).await?;
+        }
+        Ok(())
+    }
 }
 
 /// Speaks up when backups fail or stop, and when a restore's old database has
@@ -120,63 +199,45 @@ async fn alarm(run: &Run) -> Result<()> {
     let mut ctx = run.begin().await?;
     let (now, state) = (ctx.now, run.state.clone());
     // The lock lets two servers mail only once.
-    let (first_at, backups_at, old_at) = sqlx::query_as::<_, (i64, Option<i64>, Option<i64>)>(
+    let (backups_at, old_at) = sqlx::query_as::<_, (Option<i64>, Option<i64>)>(
         "UPDATE checkup SET first_at = coalesce(first_at, $1)
-         RETURNING first_at, backups_mailed_at, old_database_mailed_at",
+         RETURNING backups_mailed_at, old_database_mailed_at",
     )
     .bind(now)
     .fetch_one(ctx.db())
     .await?;
-    let facts = backups::read(state.env(), ctx.db()).await?;
-    let mut troubles = backups::judge(&facts, first_at, now);
-    troubles.retain(|check| check.level == Level::Broken);
-    let backups_at = remind(&mut ctx, &state, &BACKUPS, &troubles, backups_at).await?;
-    let old = operations::replaced_since(ctx.db()).await?;
-    let old = old.filter(|since| now - since >= OLD_DATABASE_MS);
-    let old: Vec<Check> = old
-        .map(|since| old_database(since, now))
-        .into_iter()
-        .collect();
-    let old_at = remind(&mut ctx, &state, &OLD_DATABASE, &old, old_at).await?;
-    sqlx::query("UPDATE checkup SET backups_mailed_at = $1, old_database_mailed_at = $2")
-        .bind(backups_at)
-        .bind(old_at)
-        .execute(ctx.db())
-        .await?;
+    Alarm::Backups.remind(&mut ctx, &state, backups_at).await?;
+    Alarm::OldDatabase.remind(&mut ctx, &state, old_at).await?;
     ctx.commit().await
 }
 
-/// `false` if there is no mail or nobody to write to. A restored copy stays
+/// Without mail nobody hears, and the next look tries again. A restored copy stays
 /// quiet, because the real server speaks for itself.
-async fn mail_owners(
-    ctx: &mut Ctx,
-    state: &State,
-    reminder: &Reminder,
-    troubles: &[Check],
-) -> Result<bool> {
+async fn mail_owners(ctx: &mut Ctx, state: &State, alarm: Alarm, troubles: &[Check]) -> Result<()> {
     if state.held().is_some() || mail::configured(state, ctx.db()).await.is_err() {
-        return Ok(false);
+        return Ok(());
     }
-    let owners: Vec<String> = sqlx::query_scalar(
-        "SELECT a.email FROM members m JOIN accounts a ON a.user_id = m.user_id
+    let owners = sqlx::query_as::<_, (String, String)>(
+        "SELECT a.user_id, a.email FROM members m JOIN accounts a ON a.user_id = m.user_id
          JOIN users u ON u.id = m.user_id WHERE m.owner AND u.disabled_at IS NULL
          ORDER BY a.email",
     )
     .fetch_all(ctx.db())
     .await?;
     let details: Vec<&str> = troubles.iter().map(|check| check.detail.as_str()).collect();
-    let origin = &state.settings().origin;
+    let (reminder, origin) = (alarm.reminder(), &state.settings().origin);
     let text = format!(
         "{}\n\n{}\n\n{}\n\n{origin}",
         reminder.before,
         details.join("\n\n"),
         reminder.after
     );
-    for owner in &owners {
-        let letter = Letter::new(owner, reminder.subject, &text);
-        mail::enqueue(ctx, &letter).await?;
+    for (owner, email) in owners {
+        let owner = stored_id(owner)?;
+        let letter = Letter::new(&email, reminder.subject, &text);
+        mail::enqueue(ctx, &letter.about(About::Alarm { alarm, owner })).await?;
     }
-    Ok(!owners.is_empty())
+    Ok(())
 }
 
 /// What came of a real try of the call relay.

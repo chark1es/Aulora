@@ -184,6 +184,12 @@ async fn a_client_writes_drafts_and_a_person_deploys_them() {
     // Neither does writing again change what runs.
     let more = json!({"botId": bot, "files": [{"path": "main.py", "content": "evil()"}]});
     tool(&server, &token, "write_files", more).await.unwrap();
+    // A client can say what it has read, and then it writes over nobody's work.
+    let late = json!({"botId": bot, "baseRevision": 3,
+        "files": [{"path": "main.py", "content": "late()"}]});
+    let refused = tool(&server, &token, "write_files", late).await;
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("main.py was changed"), "{refused}");
     let get = format!("bundle?botId={bot}");
     let (_, bundle) = runner(&server, "GET", &get, None).await;
     assert_eq!(bundle["files"][0]["content"], "print(1)\n");

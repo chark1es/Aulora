@@ -36,12 +36,15 @@ async fn a_rust_bot_does_what_the_1x_template_does() {
     // Twice is once.
     message.react("👋").await.unwrap();
     let mut pong = message.reply("pong").await.unwrap();
+    let quoted = pong.reply_to.clone().unwrap();
     pong.edit("pong!").await.unwrap();
     let list = bot.messages(&id("general"), 10).await.unwrap();
     assert_eq!(list.len(), 2);
     assert_eq!(list[0].reactions[0].count, 1);
     assert_eq!(list[1].text(), "pong!");
     assert_eq!(list[1].reply_to.as_ref().unwrap().id, ping.id);
+    // The answer to the bot says the same as the server.
+    assert_eq!(list[1].reply_to, Some(quoted));
     bot.unreact(&ping.id, "👋").await.unwrap();
     pong.delete().await.unwrap();
 

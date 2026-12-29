@@ -1,3 +1,4 @@
+use super::About;
 use crate::{Error, Result};
 use lettre::Address;
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,21 @@ pub(crate) struct Letter {
     /// When its code or link stops working. After that it would only confuse people.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends_at: Option<i64>,
+    /// What ends then, like "The code", if the letter has to say how long it still works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending: Option<String>,
+    /// The job keeps it beside the letter.
+    #[serde(skip)]
+    pub about: Option<About>,
+}
+
+/// It is less than that by the time someone reads it, so nothing is rounded up.
+fn left(what: &str, ms: i64) -> String {
+    match ms / 60_000 {
+        ..1 => format!("{what} works for less than a minute."),
+        1 => format!("{what} works for 1 more minute."),
+        minutes => format!("{what} works for {minutes} more minutes."),
+    }
 }
 
 /// An address in the one form that Aulora stores and compares.
@@ -47,12 +63,36 @@ impl Letter {
             subject: line(subject).chars().take(MAX_SUBJECT).collect(),
             text: text.into(),
             ends_at: None,
+            ending: None,
+            about: None,
         }
     }
 
     /// Isn't sent from this moment on.
     pub(crate) fn until(mut self, at: impl Into<Option<i64>>) -> Self {
         self.ends_at = at.into();
+        self
+    }
+
+    /// Like [`Self::until`]. The letter also says how long `what` still works at the moment when
+    /// it goes out, which can be long after it was written.
+    pub(crate) fn ending(mut self, what: &str, at: i64) -> Self {
+        self.ending = Some(what.into());
+        self.until(at)
+    }
+
+    /// Isn't sent if this is over by then.
+    pub(crate) fn about(mut self, about: About) -> Self {
+        self.about = Some(about);
+        self
+    }
+
+    /// The letter as it goes out now.
+    pub(super) fn as_of(mut self, now: i64) -> Self {
+        if let (Some(what), Some(at)) = (self.ending.take(), self.ends_at) {
+            self.text.push_str("\n\n");
+            self.text.push_str(&left(&what, at - now));
+        }
         self
     }
 
@@ -123,6 +163,21 @@ mod tests {
         assert_eq!(letter.subject, "Hi Bcc: c@d.example !");
         let long = Letter::new("a@b.example", &"é".repeat(500), "x");
         assert_eq!(long.subject.chars().count(), MAX_SUBJECT);
+    }
+
+    #[test]
+    fn a_letter_says_how_long_its_code_still_works() {
+        const MINUTE: i64 = 60_000;
+        let at = |now: i64| {
+            let letter = Letter::new("a@b.example", "x", "12345678");
+            letter.ending("The code", 30 * MINUTE).as_of(now).text
+        };
+        assert_eq!(at(0), "12345678\n\nThe code works for 30 more minutes.");
+        assert!(at(1).ends_with("works for 29 more minutes."));
+        assert!(at(28 * MINUTE + 1).ends_with("works for 1 more minute."));
+        assert!(at(29 * MINUTE + 1).ends_with("works for less than a minute."));
+        let plain = Letter::new("a@b.example", "x", "Hi").until(30 * MINUTE);
+        assert_eq!(plain.as_of(0).text, "Hi");
     }
 
     #[test]

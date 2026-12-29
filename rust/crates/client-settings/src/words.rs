@@ -2,7 +2,9 @@
 
 use aulora_api::{
     Id,
-    access::{Addon, Decision, InviteMail, InviteStatus, Permission, Scope, Source, Target},
+    access::{
+        Addon, Decision, Invite, InviteMail, InviteStatus, Permission, Scope, Source, Target,
+    },
     administration::{Backups, KeyHealth, Level},
     bots,
     licensing::LicenseState,
@@ -211,17 +213,37 @@ pub fn invite(status: InviteStatus) -> &'static str {
     }
 }
 
-pub fn invite_mail(mail: &InviteMail) -> String {
-    match mail {
+/// What became of its mail, if it has one.
+pub fn invite_mail(invite: &Invite) -> Option<String> {
+    let works = invite.status == InviteStatus::Active;
+    Some(match invite.mail.as_ref()? {
         InviteMail::Waiting { reason: None } => "The mail is on its way out.".into(),
         InviteMail::Waiting {
             reason: Some(reason),
         } => format!("The mail didn’t go out yet, and there will be another try. {reason}"),
         InviteMail::Sent => "The mail relay has taken the mail.".into(),
-        InviteMail::Failed { reason } => {
+        InviteMail::Failed { reason } if works => {
             format!("The mail wasn’t sent. The link still works. {reason}")
         }
-    }
+        InviteMail::Failed { reason } => format!("The mail wasn’t sent. {reason}"),
+    })
+}
+
+#[test]
+fn only_an_invite_that_works_says_so_below_its_mail() {
+    let words = |status: &str, mail: serde_json::Value| {
+        let invite = serde_json::json!({"id": "i", "kind": "email", "status": status,
+            "createdBy": "mira", "createdAt": 0, "note": null, "hint": "abcd",
+            "email": "sam@example.com", "mail": mail, "maxUses": 1, "uses": 0, "expiresAt": null,
+            "redemptions": []});
+        invite_mail(&serde_json::from_value(invite).unwrap())
+    };
+    let failed = serde_json::json!({"state": "failed", "reason": "Nobody answers."});
+    let works = words("active", failed.clone()).unwrap();
+    assert!(works.contains("The link still works."), "{works}");
+    let over = words("revoked", failed).unwrap();
+    assert_eq!(over, "The mail wasn’t sent. Nobody answers.");
+    assert_eq!(words("active", serde_json::Value::Null), None);
 }
 
 pub fn bot(status: bots::Status) -> &'static str {

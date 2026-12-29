@@ -2,7 +2,7 @@
 
 use aulora_account::{Account, Accounts, Now};
 use aulora_api::{
-    Id,
+    Command, Id,
     access::{
         GetOverrides, GetSettings, Override, Permissions, RenameCategory, Scope, SetNickname,
         SetOverrides, SetRolePermissions, Target, UpdateChannel, UpdateRole, UpdateSettings,
@@ -21,8 +21,8 @@ use aulora_client_calls::transcript::retention;
 use aulora_client_settings::features::{PEOPLE_IN_A_CALL, people_in_a_call};
 
 use crate::{
-    Field, Grants, Page, Settings, Step, UNCHANGED, Why, acts::Act, making::Then, parse_rights,
-    words,
+    Field, Grants, Page, Settings, Step, UNCHANGED, Why, acts::Act, careful::WAIT, making::Then,
+    parse_rights, words,
 };
 
 const MEANWHILE: &str = "Somebody else has changed this since you began. Choose which one to keep, \
@@ -415,13 +415,31 @@ impl Settings {
                     }),
                     _ => None,
                 });
-                let command = SaveFiles {
-                    bot: bot.clone(),
-                    files: files.collect(),
-                    delete: vec![],
-                    language: None,
-                };
-                add(Act::command(page, command), saves);
+                let files: Vec<File> = files.collect();
+                if !files.is_empty() {
+                    let question = GetSource {
+                        bot: bot.clone(),
+                        revision: None,
+                    };
+                    let source = self.answer(&question);
+                    let source = source.value.ok_or_else(loading)?;
+                    let base = source.revision.revision;
+                    let command = SaveFiles {
+                        bot: bot.clone(),
+                        files,
+                        delete: vec![],
+                        language: None,
+                        base: Some(base),
+                    };
+                    let act = Act::command(page, command);
+                    // Its base has to have what was saved before it, or it would be refused.
+                    let is_old = self.files_at.get(page).is_some_and(|saved| base < *saved);
+                    let again = self.under_way().any(|other| other.is_same(&act));
+                    if !again && (is_old || self.is_doing(page, SaveFiles::NAME)) {
+                        return Err(WAIT.into());
+                    }
+                    add(act, saves);
+                }
             }
             _ => {}
         }

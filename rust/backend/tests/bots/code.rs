@@ -99,6 +99,67 @@ async fn each_change_makes_a_revision_that_stays_as_it_is() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_save_never_writes_over_what_somebody_changed_since() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let bot = run(&server, "admin", new_bot("Helper")).await.unwrap();
+    let both = vec![file("a.ts", "1"), file("b.ts", "1")];
+    assert_eq!(run(&server, "admin", save(&bot, both)).await.unwrap(), 2);
+    let from = |base: i64, files: Vec<File>| SaveFiles {
+        base: Some(base),
+        ..save(&bot, files)
+    };
+    // Two began from the same text, and neither has heard of the other.
+    let (one, two) = tokio::join!(
+        run(&server, "admin", from(2, vec![file("a.ts", "one")])),
+        run(&server, "owner", from(2, vec![file("a.ts", "two")]))
+    );
+    let (won, lost, kept) = if one.is_ok() {
+        (one, two, "one")
+    } else {
+        (two, one, "two")
+    };
+    assert_eq!(won.unwrap(), 3);
+    let refused = lost.unwrap_err();
+    assert_eq!(refused.code(), Code::Conflict);
+    assert!(refused.into_failure().message.starts_with("a.ts was"));
+    let now = source(&server, &bot, None).await;
+    assert_eq!(now.files[0], file("a.ts", kept));
+
+    // Another file is nobody's loss, and neither is the same text.
+    let other = from(2, vec![file("b.ts", "2")]);
+    assert_eq!(run(&server, "admin", other).await.unwrap(), 4);
+    let same = from(2, vec![file("a.ts", kept)]);
+    assert_eq!(run(&server, "admin", same).await.unwrap(), 4);
+    let delete = |base: i64, path: &str| SaveFiles {
+        delete: vec![path.into()],
+        ..from(base, vec![])
+    };
+    let gone = run(&server, "admin", delete(2, "b.ts")).await;
+    assert_eq!(code(gone), Code::Conflict);
+    assert_eq!(run(&server, "admin", delete(4, "b.ts")).await.unwrap(), 5);
+    let gone = run(&server, "admin", from(4, vec![file("b.ts", "3")])).await;
+    assert_eq!(code(gone), Code::Conflict);
+
+    let speak = |base: i64, language: Language| SaveFiles {
+        language: Some(language),
+        ..from(base, vec![])
+    };
+    let python = speak(5, Language::Python);
+    assert_eq!(run(&server, "admin", python).await.unwrap(), 6);
+    let back = run(&server, "admin", speak(5, Language::Typescript)).await;
+    assert_eq!(code(back), Code::Conflict);
+    let back = run(&server, "admin", speak(6, Language::Typescript)).await;
+    assert_eq!(back.unwrap(), 7);
+    // Nobody knows what was in this one.
+    let never = run(&server, "admin", from(99, vec![file("a.ts", "x")])).await;
+    assert_eq!(code(never), Code::Conflict);
+    assert_eq!(look(&server, &bot).await.revision, 7);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn old_revisions_go_and_the_deployed_one_stays() {
     let Some(server) = workspace().await else {
         return;

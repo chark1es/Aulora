@@ -1,6 +1,6 @@
 //! Self-service password reset by mail.
 use super::{
-    Client, MINUTE_MS, accounts, digest, limited_from, password,
+    Client, MINUTE_MS, accounts, digest, hex, limited_from, password,
     proof::limit_mail,
     secret,
     sessions::{self, Which},
@@ -9,7 +9,7 @@ use super::{
 use crate::{
     Address, Ctx, Error, Job, Result, Run, State,
     http::Body,
-    mail::{self, Letter},
+    mail::{self, About, Letter},
     stored_id,
 };
 use aulora_api::{
@@ -18,8 +18,20 @@ use aulora_api::{
 };
 use axum::{Json, extract::State as Shared};
 use serde::{Deserialize, Serialize};
+use sqlx::PgConnection;
 
 const LIFE_MS: i64 = 60 * MINUTE_MS;
+
+/// Whether this link still opens anything. It doesn't once it was used, or once the password was
+/// changed in another way.
+pub(crate) async fn reset_counts(db: &mut PgConnection, token: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM password_resets WHERE token_hash = decode($1, 'hex'))",
+    )
+    .bind(token)
+    .fetch_one(db)
+    .await?)
+}
 
 /// The request only queues this job. Whether the address has an account comes
 /// out later, where nobody can time it.
@@ -36,11 +48,12 @@ impl Job for Forgotten {
         let mut ctx = run.begin().await?;
         if let Some(user) = accounts::by_email(ctx.db(), &self.email).await? {
             let (token, expires_at) = (secret(), ctx.now + LIFE_MS);
+            let hash = digest(&token);
             sqlx::query(
                 "INSERT INTO password_resets (token_hash, user_id, expires_at)
                  VALUES ($1, $2, $3)",
             )
-            .bind(digest(&token))
+            .bind(&hash)
             .bind(user.as_str())
             .bind(expires_at)
             .execute(ctx.db())
@@ -52,11 +65,12 @@ impl Job for Forgotten {
                 "Reset your Aulora password",
                 &format!(
                     "Use this link to choose a new password:\n\n{link}\n\n\
-                     It works once, for one hour, and signs you out everywhere. A second factor \
-                     stays on.\n\nIf you didn't ask for it, ignore this mail."
+                     It works once, and signs you out everywhere. A second factor stays \
+                     on.\n\nIf you didn't ask for it, ignore this mail."
                 ),
             )
-            .until(expires_at);
+            .ending("The link", expires_at)
+            .about(About::Reset(hex(&hash)));
             mail::enqueue(&mut ctx, &letter).await?;
         }
         ctx.commit().await

@@ -65,6 +65,8 @@ impl dyn Host + '_ {
         command: &C,
         now: Now,
     ) -> Option<(Id, Vec<Do>)> {
+        // Nobody hears of the size of one that goes by its name.
+        const { assert!(!C::LARGE) };
         let args = serde_json::to_value(command).ok()?;
         self.change_by_name(number, C::NAME, args, now)
     }

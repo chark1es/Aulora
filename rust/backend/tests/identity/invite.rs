@@ -147,3 +147,47 @@ async fn the_list_follows_the_mail_of_an_invite() {
     assert_eq!((gone.id, gone.invite), (second, None));
     world.server.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invite_that_is_over_is_not_mailed_any_more() {
+    let Some((world, owner)) = World::new(&[]).await else {
+        return;
+    };
+    *world.net.mail_down.lock().unwrap() = true;
+    let mut made = vec![];
+    for (to, digit) in [
+        ("sam@example.com", 'a'),
+        ("kim@example.com", 'b'),
+        ("lee@example.com", 'c'),
+    ] {
+        made.push(id(world.command(&owner, &invite(to, digit)).await));
+    }
+    world.drain().await;
+    let (revoked, deleted) = (made[0].clone(), made[1].clone());
+    let revoke = RevokeInvite {
+        invite: revoked.clone(),
+    };
+    world.command(&owner, &revoke).await.ok();
+    let delete = DeleteInvite { invite: deleted };
+    world.command(&owner, &delete).await.ok();
+    let mail_of = async |wanted: &Id| {
+        let answer = world.query(&owner, &Invites { before: None }).await.ok();
+        let page: Page<Invite> = serde_json::from_value(answer.body).unwrap();
+        let mut all = page.items.into_iter();
+        all.find(|invite| invite.id == *wanted).unwrap().mail
+    };
+    // It says at once that no letter is on its way any more.
+    assert_eq!(mail_of(&revoked).await, None);
+
+    *world.net.mail_down.lock().unwrap() = false;
+    world.server.advance(MINUTE);
+    world.drain().await;
+    let letters = world.take_letters();
+    let to: Vec<&str> = letters.iter().map(|letter| letter.to.as_str()).collect();
+    assert_eq!(to, ["lee@example.com"]);
+    assert_eq!(mail_of(&revoked).await, None);
+    assert_eq!(mail_of(&made[2]).await, Some(InviteMail::Sent));
+    let left = "jobs WHERE kind = 'mail.send'";
+    assert_eq!(world.count(left).await, 0);
+    world.server.close().await;
+}

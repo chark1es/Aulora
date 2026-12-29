@@ -359,6 +359,10 @@ requests! { Command:
     ///
     /// A request can have [`MAX_LARGE_FRAME`](crate::MAX_LARGE_FRAME) bytes. Each file
     /// fits, and more than that goes in several. Each of them makes a revision.
+    ///
+    /// With `base` it is refused with [`Conflict`](crate::Code::Conflict) if one of these files,
+    /// or the language that it changes, isn't as in that revision any more. Whatever else has
+    /// changed since is kept, so several requests for one save all name the same base.
     SaveFiles("bots.save_files", LARGE = true) -> i64 {
         bot: Id,
         #[serde(default)]
@@ -369,6 +373,10 @@ requests! { Command:
         /// Also changes the language of the new revision.
         #[serde(default)]
         language: Option<Language>,
+        /// The revision that somebody looked at when they made these changes. Without one this
+        /// writes over whatever is there.
+        #[serde(default)]
+        base: Option<i64>,
     }
     /// Makes a new revision too, because a value can change what a bot does.
     SetEnv("bots.set_env") -> i64 {

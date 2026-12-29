@@ -79,6 +79,8 @@ pub fn change(target: &mut Value, changes: &Value) {
 pub struct Tricks {
     /// Nobody answers.
     pub down: bool,
+    /// Nor does the mail relay, which works in every other case.
+    pub mail_down: bool,
     /// Every answer has this status.
     pub status: Option<u16>,
     /// Replaces claims of the signed answer. `null` removes one.
@@ -139,6 +141,9 @@ impl Authority {
             })
         };
         if asked.url == "https://api.resend.com/emails" {
+            if tricks.mail_down {
+                return Err(Unreachable);
+            }
             return reply(200, json!({"id": "1"}));
         }
         if tricks.down {

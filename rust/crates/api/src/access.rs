@@ -582,7 +582,8 @@ pub enum InviteMail {
     Waiting { reason: Option<String> },
     /// The mail relay has taken it. Whether it arrived, the server can't know.
     Sent,
-    /// Nobody tries again. The link still works, and a new invite sends a new mail.
+    /// Nobody tries again. The link works for as long as the invite does, and a new invite sends a
+    /// new mail.
     Failed { reason: String },
 }
 
@@ -605,7 +606,7 @@ pub struct Invite {
     /// The last characters of the code, to tell invites apart.
     pub hint: String,
     pub email: Option<String>,
-    /// `None` if the server sent no mail for it.
+    /// `None` if the server sent no mail for it, also because it was over before that.
     pub mail: Option<InviteMail>,
     /// Zero is unlimited.
     pub max_uses: i32,
