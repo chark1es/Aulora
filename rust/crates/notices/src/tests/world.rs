@@ -228,6 +228,7 @@ impl World {
             mass_mentions: mass,
             threads,
             last_at: own.last().map(|one| one.at),
+            last_seq: own.last().map(|one| one.seq),
             last_author: own.last().map(|one| one.author.clone()),
             cursor: self.head(&format!("activity:{channel}")),
         }
@@ -993,6 +994,12 @@ impl App {
         let own = self.add(channel, author, text, change);
         self.counted(channel);
         own
+    }
+
+    /// Someone writes in the same moment as the one before.
+    pub fn at_once(&mut self, channel: &str, author: &str, text: &str) {
+        self.add(channel, author, text, |_| {});
+        self.counted(channel);
     }
 
     /// The server has it, and nobody hears of it yet.

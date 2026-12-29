@@ -96,6 +96,7 @@ type Row = (
     i64,
     i64,
     Option<i64>,
+    Option<i64>,
     Option<String>,
     i64,
 );
@@ -128,7 +129,7 @@ pub(super) async fn load(
                 JOIN messages m ON m.id = p.thread_id AND m.reply_count > 0
                 WHERE p.user_id = $1 AND p.channel_id = c.id AND p.following
                 AND p.mentioned_seq > p.seen_seq LIMIT $3) x),
-            last.created_at, last.author_id,
+            last.created_at, last.seq, last.author_id,
             coalesce((SELECT head FROM stream_heads WHERE stream = 'activity:' || c.id), 0)
          FROM unnest($2::text[]) WITH ORDINALITY AS w(id, place)
          JOIN channels c ON c.id = w.id
@@ -138,7 +139,7 @@ pub(super) async fn load(
             (SELECT joined_at FROM members WHERE user_id = $1),
             CASE WHEN c.private OR c.dm_key IS NOT NULL THEN (SELECT joined_at
                 FROM channel_members WHERE channel_id = c.id AND user_id = $1) END), 0) AS at) j
-         LEFT JOIN LATERAL (SELECT m.created_at, m.author_id FROM messages m
+         LEFT JOIN LATERAL (SELECT m.created_at, m.seq, m.author_id FROM messages m
             WHERE m.channel_id = c.id AND m.thread_id IS NULL AND m.deleted_at IS NULL
             AND m.system_kind IS NULL ORDER BY m.seq DESC LIMIT 1) last ON true
          ORDER BY w.place",
@@ -150,7 +151,7 @@ pub(super) async fn load(
     .await?
     .into_iter()
     .map(
-        |(channel, read, unread, named, mass, threads, last_at, last_author, cursor)| {
+        |(channel, read, unread, named, mass, threads, last_at, last_seq, last_author, cursor)| {
             // None of them is above the limit of the query.
             let small = |count: i64| u32::try_from(count).unwrap_or(MAX_COUNT).min(MAX_COUNT);
             Ok(Unread {
@@ -161,6 +162,7 @@ pub(super) async fn load(
                 mass_mentions: small(mass),
                 threads: small(threads),
                 last_at,
+                last_seq,
                 last_author: last_author.map(stored_id).transpose()?,
                 cursor,
             })

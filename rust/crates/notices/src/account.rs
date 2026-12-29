@@ -145,9 +145,11 @@ struct Over {
 /// What is known of a channel's counts.
 #[derive(Debug)]
 struct Watched {
-    /// Everything up to this time was looked at.
+    /// What was said until this time is no news.
+    since: i64,
+    /// Everything up to this message was looked at. Two can have the same time.
     looked: i64,
-    /// The question for everything up to this time is on its way.
+    /// The question for everything up to this message is on its way.
     asking: Option<i64>,
     read: i64,
     unread: u32,
@@ -683,7 +685,7 @@ impl One {
         let (Some(channel), Some(account)) = (channel_of(stream), account) else {
             return;
         };
-        let last = account.unread(&channel).and_then(|unread| unread.last_at);
+        let last = account.unread(&channel).and_then(|unread| unread.last_seq);
         if self.loose.contains_key(&channel) {
             self.loose_due.insert(channel.clone(), ());
             self.look_at_threads(PERHAPS, cx);
@@ -859,7 +861,8 @@ impl One {
                     continue;
                 };
                 let new = || Watched {
-                    looked: since.max(server - FRESH),
+                    since: since.max(server - FRESH),
+                    looked: 0,
                     asking: None,
                     read: counts.read,
                     unread: counts.unread,
@@ -874,7 +877,7 @@ impl One {
                 watched.threads = counts.threads;
                 watched.unread = counts.unread;
                 watched.read = counts.read;
-                let last = counts.last_at.unwrap_or(0);
+                let last = counts.last_seq.unwrap_or(0);
                 if last <= watched.looked || watched.asking.is_some() {
                     continue;
                 }
@@ -891,8 +894,10 @@ impl One {
                 let front = cx.shared.front.iter();
                 let mut front = front.filter(|view| view.account == self.number);
                 let visible = front.any(|view| view.place.shows(&place));
-                let own = counts.last_author.as_ref() == Some(&self.me);
-                if counts.unread == 0 || own || visible || !wanted {
+                let old = counts.last_at.unwrap_or(0) <= watched.since;
+                // The last one can be this person's own, from another device. What came before
+                // it is news all the same.
+                if counts.unread == 0 || old || visible || !wanted {
                     watched.looked = last;
                 } else {
                     watched.asking = Some(last);

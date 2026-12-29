@@ -319,6 +319,7 @@ fn nothing_counts_as_read_before_it_is_known_where_someone_left_off() {
         mass_mentions: 0,
         threads: 0,
         last_at: None,
+        last_seq: None,
         last_author: None,
         cursor: 90,
     };
