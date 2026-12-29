@@ -2,7 +2,7 @@
 use super::*;
 use aulora_api::{
     Query as _,
-    files::{Content as Address, CopyClean, Delete, Finding, GetTells, Told},
+    files::{Content as Address, CopyClean, Delete, Finding, GetTells, Move, Person, Share, Told},
 };
 use aulora_backend::query;
 
@@ -66,6 +66,7 @@ impl World {
             once: self.once("copy"),
             name: "Walk.png".into(),
             place,
+            seen: vec![],
             people: vec![],
         }
     }
@@ -160,6 +161,71 @@ async fn an_older_version_still_says_where_it_was() {
     world.act("mira", &copy).await.unwrap();
     let told = world.tells("mira", 2).await.unwrap();
     assert_eq!((told.current, told.older), (NOTHING, NOTHING));
+    world.server.close().await;
+}
+
+/// Somebody saves a photo with a place from another device, after the server has looked and before
+/// the file is shared. It can lie beside the current version, which stays the same then.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_new_reads_a_version_that_came_after_the_look() {
+    let Some(world) = world(&[]).await else {
+        return;
+    };
+    let first = world.private(1, "Walk.png", Format::Png, PNG).await;
+    let turned = Edits::Picture(vec![PictureEdit::RotateRight]);
+    let second = world.edit("mira", 1, "turn", first.head, turned).await;
+    let told = world.tells("mira", 1).await.unwrap();
+    assert_eq!((told.revision, told.versions), (second.head, 2));
+    assert_eq!((told.current, told.older), (NOTHING, NOTHING));
+    let late = Save {
+        file: file(1),
+        once: world.once("late"),
+        base: first.head,
+        upload: world.upload("mira", &taken_somewhere()).await,
+    };
+    let late = world.act("mira", &late).await.unwrap();
+    assert!(late.conflict.is_some() && late.head == second.head);
+
+    let theo = Person {
+        user: id("theo"),
+        edit: false,
+    };
+    let share = |looked| Share {
+        file: file(1),
+        seen: vec![],
+        people: vec![theo.clone()],
+        looked,
+    };
+    let into = |looked| Move {
+        file: file(1),
+        place: FilePlace::Channel(id("open")),
+        looked,
+    };
+    // Also if nobody has looked at all.
+    for looked in [Some(told.versions), None] {
+        for refused in [
+            world.refused("mira", share(looked)).await,
+            world.refused("mira", into(looked)).await,
+        ] {
+            assert_eq!(refused.code, Code::Conflict, "{refused:?}");
+        }
+        assert!(world.tells("theo", 1).await.is_err());
+    }
+    // The next look finds it, and the person can decide.
+    let told = world.tells("mira", 1).await.unwrap();
+    assert_eq!((told.revision, told.versions), (second.head, 3));
+    assert_eq!((told.current, told.older), (NOTHING, PLACE));
+    world.run("mira", share(Some(told.versions))).await;
+    assert!(world.tells("theo", 1).await.is_ok());
+    // Taking access away, or changing what somebody may do, needs no look.
+    let mut editor = theo.clone();
+    editor.edit = true;
+    let changed = Share {
+        seen: vec![theo.clone()],
+        people: vec![editor],
+        ..share(None)
+    };
+    world.run("mira", changed).await;
     world.server.close().await;
 }
 

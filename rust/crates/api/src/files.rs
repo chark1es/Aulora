@@ -337,6 +337,8 @@ pub enum Decision {
         file: Id,
         name: String,
         place: FilePlace,
+        /// Who had the file when somebody decided this, as in [`Share`].
+        seen: Vec<Person>,
         #[serde(default)]
         people: Vec<Person>,
     },
@@ -369,6 +371,9 @@ command!(Rename, "files.rename", ());
 pub struct Move {
     pub file: Id,
     pub place: FilePlace,
+    /// From [`Told::versions`], as for [`Share`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub looked: Option<i64>,
 }
 command!(Move, "files.move", ());
 
@@ -377,7 +382,16 @@ command!(Move, "files.move", ());
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Share {
     pub file: Id,
+    /// Who they were when somebody decided this, from [`File::people`]. If they are others by now,
+    /// it is refused with [`Code::Conflict`](crate::Code::Conflict): the new list would give
+    /// access back to whoever has just lost it.
+    pub seen: Vec<Person>,
     pub people: Vec<Person>,
+    /// From [`Told::versions`]. If somebody can read the file by this who can't now, and it is of a
+    /// kind that [`GetTells`] looks at, nothing happens without it, or if there are more versions
+    /// by now. Then ask again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub looked: Option<i64>,
 }
 command!(Share, "files.share", ());
 
@@ -978,6 +992,9 @@ action!(GetTells, "/v2/files/tells", Told);
 pub struct Told {
     /// The current version when it was looked at, for [`CopyClean`].
     pub revision: i64,
+    /// So many versions there were, also those beside the current one. Every other one makes it
+    /// more. Give it to [`Share`] and [`Move`], so that nobody gets one that nobody has looked at.
+    pub versions: i64,
     pub current: Finding,
     /// All other versions together that are still kept. Whoever may read the file can open
     /// them too, so sharing the file as it is shares what they say.
@@ -1017,6 +1034,8 @@ pub struct CopyClean {
     pub once: Once,
     pub name: String,
     pub place: FilePlace,
+    /// Who had the original when somebody decided this, as in [`Share`].
+    pub seen: Vec<Person>,
     #[serde(default)]
     pub people: Vec<Person>,
 }

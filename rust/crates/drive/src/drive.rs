@@ -29,7 +29,7 @@ use crate::{
     Source, To, Want,
     changes::Changes,
     docs::Docs,
-    file::{News as Learned, Sheets},
+    file::{EDITS_SLOT, News as Learned, Sheets},
     google,
     hub::{Acted, Asked, Hub, NO_CHANCE, OFFLINE, parsed},
     keeper::{Back, Came as Kept, Job, Slot, WORK, Work as Stored},
@@ -220,13 +220,25 @@ impl Drive {
         self.changes.of(file).chain(self.passings.of(file))
     }
 
-    /// Whether something is lost if the app ends now: a new name, place or the like that is on
-    /// its way, what the device hasn't written down yet, and [`rescued`](Self::rescued) words.
-    /// Everything else goes on after a restart.
+    /// Whether something is lost if the app ends, even if it writes down everything before that: a
+    /// new name, place or the like that is on its way, and [`rescued`](Self::rescued) words. What
+    /// somebody typed isn't among them, see [`rest`](Self::rest).
     pub fn has_changes(&self) -> bool {
-        !(self.changes.is_empty() && self.passings.is_empty())
-            || self.hub.is_behind()
-            || !self.hub.rescued.is_empty()
+        !(self.changes.is_empty() && self.passings.is_empty()) || !self.hub.rescued.is_empty()
+    }
+
+    /// The disk hasn't got everything yet that somebody typed or began. That would be lost if the
+    /// app ended this moment.
+    pub fn is_writing(&self) -> bool {
+        self.hub.is_behind()
+    }
+
+    /// The app is about to end. What waited for an earlier write goes to the store at once.
+    /// **Then wait until the store has done all of its [jobs](crate::Job):** the newest words are
+    /// in the last of them. If the app goes on after all, so does this.
+    pub fn rest(&mut self, now: Now) -> Out {
+        self.hub.rest();
+        self.finish(now)
     }
 
     /// The device can't write something down, for example because its disk is full. **Say so:**
@@ -370,6 +382,7 @@ impl Drive {
         if change.opens(known) && !refused {
             self.passings.look(&mut self.hub, act, file, known, change);
         } else {
+            let change = (change, None);
             self.changes.start(&mut self.hub, act, file, known, change);
         }
         (act, self.finish(now))
@@ -406,7 +419,8 @@ impl Drive {
     fn pass(&mut self, act: u64, passing: Passing, take: Take) {
         let known = self.known(&passing.file).cloned();
         if take != Take::Clean {
-            let (file, change) = (&passing.file, passing.change);
+            let change = (passing.change.clone(), passing.looked());
+            let file = &passing.file;
             return self
                 .changes
                 .start(&mut self.hub, act, file, known.as_ref(), change);
@@ -1023,23 +1037,68 @@ impl Drive {
     pub fn back(&mut self, back: Back, now: Now) -> Out {
         match back.0 {
             Kept::Wrote { write, done } => self.hub.wrote(write, done, now),
-            Kept::Scanned { texts, damaged } => self.scanned(&texts, damaged, now),
-            Kept::Loaded { slot, text } if slot.name == SLOT => self.resume(&text, now),
-            Kept::Loaded { slot, text } => {
-                if !self.lists.loaded(&mut self.hub, &slot, &text) {
-                    self.sheets.loaded(&mut self.hub, &slot, &text, now);
-                    self.docs.loaded(&mut self.hub, &slot, &text, now);
-                    let file = file_of(&slot.stream);
-                    let file = file.filter(|file| !self.sheets.is_loading(file));
-                    if let Some((file, why)) = file.and_then(|file| self.late.remove_entry(&file)) {
-                        self.ended(&file, &why, now);
-                    }
+            Kept::Scanned { texts, damaged } => {
+                self.hub.was_read(&None);
+                self.scanned(&texts, damaged, now);
+            }
+            // What was on its way isn't known yet, so nothing may take its place.
+            Kept::Unscanned => self.hub.unread(None, now),
+            Kept::Loaded { slot, text } if slot.name == SLOT => {
+                self.hub.was_read(&Some(slot));
+                self.resume(&text, now);
+            }
+            Kept::Unread {
+                slot,
+                damaged: false,
+            } if slot.name == SLOT => self.hub.unread(Some(slot), now),
+            Kept::Unread { slot, .. } if slot.name == SLOT => {
+                // It only names files, and has no words of anybody. Each file still has its own.
+                self.hub.give_up(slot);
+                self.hub.tell(DAMAGED);
+                self.resume("", now);
+            }
+            Kept::Loaded { slot, text } => self.loaded(&slot, Some(&text), now),
+            Kept::Unread { slot, damaged } => {
+                // The server has everything else, so a new one can take its place.
+                if damaged && slot.name != EDITS_SLOT {
+                    self.hub.give_up(slot.clone());
                 }
+                self.loaded(&slot, None, now);
             }
         }
         if self.leaves {
             self.all_gone();
         }
+        self.finish(now)
+    }
+
+    /// Without a `text`, nobody can say what is there.
+    fn loaded(&mut self, slot: &Slot, text: Option<&str>, now: Now) {
+        if self
+            .lists
+            .loaded(&mut self.hub, slot, text.unwrap_or_default())
+        {
+            return;
+        }
+        self.sheets.loaded(&mut self.hub, slot, text, now);
+        self.docs.loaded(&mut self.hub, slot, text, now);
+        let file = file_of(&slot.stream);
+        let file = file.filter(|file| !self.sheets.is_loading(file));
+        if let Some((file, why)) = file.and_then(|file| self.late.remove_entry(&file)) {
+            self.ended(&file, &why, now);
+        }
+    }
+
+    /// Goes on with a file although this device [can't say](Sheet::is_unknown) what was typed there
+    /// before. If there was something, it is gone after this, so **somebody has to choose it.**
+    pub fn start_without_draft(&mut self, file: &Id, now: Now) -> Out {
+        self.sheets.start_without(&mut self.hub, file);
+        self.finish(now)
+    }
+
+    /// The same for a Google document, see [`Doc::is_unknown`].
+    pub fn start_doc_without_draft(&mut self, google: &Id, now: Now) -> Out {
+        self.docs.start_without(&mut self.hub, google);
         self.finish(now)
     }
 
@@ -1090,6 +1149,7 @@ impl Drive {
 
     fn online(&mut self, epoch: i64, now: Now) {
         self.hub.epoch = Some(epoch);
+        self.hub.read_again();
         self.uploads.online();
         self.loads.online();
         self.saves.online();

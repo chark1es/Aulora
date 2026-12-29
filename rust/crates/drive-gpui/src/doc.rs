@@ -30,7 +30,7 @@ use crate::{
     find::{Finding, Finds},
     grid::{Grids as _, Part},
     model::{Files, Heard},
-    open::{RESCUED, UNKEPT, held_back, state_words},
+    open::{RESCUED, UNKEPT, held_back, state_words, unknown},
     paper::{Held, Paper, Shows, Works},
     region, route_to,
     section::{age, moment},
@@ -758,6 +758,12 @@ impl Render for DocView {
         };
         page.child(self.head(doc, account, cx))
             .children(said)
+            .children(doc.is_unknown().then(|| {
+                unknown(self, cx, |this, cx| {
+                    let id = this.id.clone();
+                    this.call(cx, |drive, now| drive.start_doc_without_draft(&id, now));
+                })
+            }))
             .children(stop)
             .children(self.about_all(doc, cx))
             .children(self.drawn_find(w, cx))

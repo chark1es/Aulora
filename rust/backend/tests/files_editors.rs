@@ -214,6 +214,15 @@ impl World {
         serde_json::from_value(output).unwrap()
     }
 
+    /// Why the server doesn't do it.
+    async fn refused<C: aulora_api::Command>(&self, user: &str, command: C) -> Failure {
+        let (caller, _) = self.server.sign_in(user).await;
+        let op = format!("op-{}", rand::random::<u64>());
+        let call = call(&op, self.server.now(), &command);
+        let refused = execute(&self.server.state, &caller, &call).await;
+        refused.unwrap_err().into_failure()
+    }
+
     async fn upload(&self, user: &str, bytes: &[u8]) -> Id {
         self.upload_to(user, Place::Own, bytes).await
     }
@@ -862,15 +871,19 @@ mod scripted {
         let before = world.count().await;
 
         // The worker has the file when the right to change it ends.
-        let share = |people| Share {
+        let share = |seen, people| Share {
             file: file(1),
+            seen,
             people,
+            looked: None,
         };
         gate.shut();
         let edit = world.change(1, "b", head, insert("late\n"));
         let (refused, ()) = tokio::join!(world.act("theo", &edit), async {
             gate.reached().await;
-            world.run("mira", share(vec![theo(false)])).await;
+            world
+                .run("mira", share(vec![theo(true)], vec![theo(false)]))
+                .await;
             gate.open();
         });
         assert_eq!(refused.unwrap_err().code, Code::NotFound);
@@ -889,7 +902,9 @@ mod scripted {
         // Reading is left, until that ends too: the next part isn't given out, although
         // the server still has it at hand.
         assert!(world.part("theo", 1, head, 1).await.is_ok());
-        world.run("mira", share(Vec::new())).await;
+        world
+            .run("mira", share(vec![theo(false)], Vec::new()))
+            .await;
         let refused = world.part("theo", 1, head, 1).await.unwrap_err();
         assert_eq!(refused.code, Code::NotFound);
         assert!(world.part("mira", 1, head, 1).await.is_ok());

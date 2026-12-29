@@ -8,6 +8,7 @@ pub mod download;
 pub mod folder;
 mod outside;
 pub mod picture;
+mod publish;
 
 pub use aulora_client_clean::{REMOVE, SEND, WARNING};
 use aulora_client_files::words::clean;

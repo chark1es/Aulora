@@ -18,8 +18,11 @@ const UNSEEN: &str = "Nothing was shared, because nobody could look at this file
 #[derive(Clone, Debug)]
 pub enum Pass {
     Move(FilePlace),
-    /// Everybody who may use it by name from then on.
-    Share(Vec<Person>),
+    /// Everybody who may use it by name from then on, and who that was when somebody chose this.
+    Share {
+        seen: Vec<Person>,
+        people: Vec<Person>,
+    },
 }
 
 /// What waits for the server or for the person.
@@ -92,23 +95,39 @@ impl Passing {
         let Some(file) = self.now() else { return };
         let (place, people) = match &pass {
             Pass::Move(place) => (place, &file.people),
-            Pass::Share(people) => (&file.place, people),
+            Pass::Share { people, .. } => (&file.place, people),
         };
         if is_looked_at(file.format) && opens(&file, place, people) {
             self.look(&file, pass);
         } else {
-            self.go(&file, pass);
+            self.go(&file, pass, None);
         }
     }
 
-    fn go(self, file: &File, pass: Pass) {
+    /// `looked` is how many versions there were when the server looked at them.
+    fn go(self, file: &File, pass: Pass, looked: Option<i64>) {
         let (shell, file) = (self.shell, file.id.clone());
         let done = move |()| {
             self.done.try_run(());
         };
         match pass {
-            Pass::Move(place) => run(shell, Move { file, place }, done),
-            Pass::Share(people) => run(shell, Share { file, people }, done),
+            Pass::Move(place) => {
+                let command = Move {
+                    file,
+                    place,
+                    looked,
+                };
+                run(shell, command, done);
+            }
+            Pass::Share { seen, people } => {
+                let command = Share {
+                    file,
+                    seen,
+                    people,
+                    looked,
+                };
+                run(shell, command, done);
+            }
         }
     }
 
@@ -136,9 +155,9 @@ impl Passing {
                     self.held.set(Some(Held { told, ..held }));
                     self.open.set(true);
                 }
-                Ok(_) => {
+                Ok(told) => {
                     self.held.set(None);
-                    self.go(&file, held.pass);
+                    self.go(&file, held.pass, Some(told.versions));
                 }
                 Err(failure) => {
                     self.drop_it();
@@ -179,17 +198,20 @@ impl Passing {
             return self.look(&file, pass);
         }
         if take == Take::AsItIs {
-            return self.go(&file, pass);
+            return self.go(&file, pass, Some(told.versions));
         }
         // The others get a copy. The file itself stays as it is and where it is.
         set_back();
         let (Some(copy), Some(named)) = (new_file(), file.name.clone()) else {
             return self.shell.tell("Give the file a name first.");
         };
-        let (name, place, mut people) = match pass {
-            Pass::Move(place) => (named, place, file.people.clone()),
+        let (name, place, seen, mut people) = match pass {
+            Pass::Move(place) => (named, place, file.people.clone(), file.people.clone()),
             // It lies beside the first one, so it is called something else.
-            Pass::Share(people) => (name_beside(&named, "copy"), FilePlace::Private, people),
+            Pass::Share { seen, people } => {
+                let name = name_beside(&named, "copy");
+                (name, FilePlace::Private, seen, people)
+            }
         };
         // Whoever makes it owns it.
         let me = self.shell.user().get_untracked();
@@ -205,6 +227,7 @@ impl Passing {
             once: once(),
             name,
             place,
+            seen,
             people,
         });
         self.changes.send(work, move |_| {

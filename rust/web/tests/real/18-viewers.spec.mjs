@@ -71,7 +71,7 @@ test("a document reads as text with its tables, and goes when access does", asyn
   for (const page of [mine, theirs]) {
     await expect(view(page).getByText("Over and under the ridge")).toBeVisible();
   }
-  await owner.run("files.share", { file, people: [] });
+  await owner.run("files.share", { file, seen: people, people: [] });
   await expect(heading(theirs)).toHaveText("Not available");
   await expect(theirs.getByText("Over and under the ridge")).toHaveCount(0);
 });

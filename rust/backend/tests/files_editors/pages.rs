@@ -231,10 +231,13 @@ async fn whoever_loses_access_gets_no_more_pages() {
         upload: world.upload("mira", &simple("")).await,
     };
     let head = world.act("mira", &create).await.unwrap().head;
-    let share = |people| Share {
+    let share = |seen, people| Share {
         file: file(1),
+        seen,
         people,
+        looked: None,
     };
+    let only = || vec![theo.clone()];
     let refused = world.pages("owner", 1, head).await.unwrap_err();
     assert_eq!(refused.code, Code::NotFound);
     let ask = GetPageText {
@@ -245,16 +248,16 @@ async fn whoever_loses_access_gets_no_more_pages() {
     gate.shut();
     let (refused, ()) = tokio::join!(world.pages("theo", 1, head), async {
         gate.reached().await;
-        world.run("mira", share(Vec::new())).await;
+        world.run("mira", share(only(), Vec::new())).await;
         gate.open();
     });
     assert_eq!(refused.unwrap_err().code, Code::NotFound);
 
     // An address from before opens nothing either, also if the picture is still at hand.
-    world.run("mira", share(vec![theo])).await;
+    world.run("mira", share(Vec::new(), only())).await;
     let pages = world.pages("theo", 1, head).await.unwrap();
     world.drawn(&pages, 0, 320).await;
-    world.run("mira", share(Vec::new())).await;
+    world.run("mira", share(only(), Vec::new())).await;
     assert_eq!(world.page(&pages, 0, 320).await.0, StatusCode::NOT_FOUND);
     assert_eq!(world.page(&pages, 0, 640).await.0, StatusCode::NOT_FOUND);
     let refused = world.act("theo", &ask).await.unwrap_err();

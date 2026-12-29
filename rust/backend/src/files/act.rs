@@ -599,6 +599,7 @@ impl Act for api::Resolve {
                 file,
                 name,
                 place,
+                seen,
                 people,
             } => Choice::KeepBoth(Fork {
                 keep: match side {
@@ -607,7 +608,7 @@ impl Act for api::Resolve {
                 },
                 file: file.to_string(),
                 name: name.trim().to_owned(),
-                access: fork_access(&caller.user, &place, &people, &self.file),
+                access: fork_access(&caller.user, &place, (&seen, &people), &self.file),
             }),
         };
         let command = aulora_files::Resolve {

@@ -29,3 +29,6 @@ so with `asks`. Then ask with `WARNING`, `SEND` and `REMOVE` before any of it le
 A saved file gets its name only once all of it is there. If the `Save` is dropped before, nothing is left over. Use
 `download` instead for what has to go on later: write down the place that `reserve` gives before the first part. It stays
 beside the target, as `<name>.aulora-part`, and nothing that is there is ever replaced.
+
+A finished download never takes the place of anything, also not of an empty file or of another download that is done at the
+same moment. The system gives it its name in one step that fails if the name is taken, and then it gets the next number.

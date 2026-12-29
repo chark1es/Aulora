@@ -219,6 +219,11 @@ here, the server does, so that no client has to fetch it for a question:
 - `GetTells` looks at the current version and at every other one that is kept, because whoever may read a file can
   open all of them. A picture that was cropped here says nothing any more, and its first version still can. Only
   people who may read the file get an answer.
+- Its answer says how many versions there were. `Share` and `Move` bring that along, and if somebody new could read the file
+  after them, it has to be the number under the lock. So no version slips in that nobody has looked at, also not a
+  conflict beside the current one.
+- **Known:** somebody who adds a photo to a file that is still private isn't asked about its place, also if another device
+  shares the file while the photo is on its way.
 - `CopyClean` makes a new file of one version without that data. The caller has to be able to read the one and to
   add files at the other's place. A file that can't be cleaned for certain is refused.
 - Films and sounds are looked at too, and so is `other`, because a photo from a phone can be one, such as a HEIC. Whatever

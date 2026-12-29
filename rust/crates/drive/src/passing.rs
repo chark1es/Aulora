@@ -34,16 +34,25 @@ pub(crate) struct Passing {
 }
 
 impl Passing {
+    /// So many versions the server has looked at. It lets nobody new read any other one.
+    pub fn looked(&self) -> Option<i64> {
+        self.told.as_ref().map(|told| told.versions)
+    }
+
     /// What the others get instead of the file: a copy that says nothing and has no past.
     pub fn copy(&self, hub: &Hub, file: &File) -> Result<Work, String> {
         let name = file.name.clone().ok_or(NO_NAME)?;
-        let (name, place, mut people) = match &self.change {
-            Change::Move(place) => (name, place.clone(), file.people.clone()),
+        let (name, place, seen, mut people) = match &self.change {
+            Change::Move(place) => {
+                let people = file.people.clone();
+                (name, place.clone(), people.clone(), people)
+            }
             // It lies beside the first one, so it is called something else. If that is in a
             // channel, nobody there needs both.
-            Change::Share(people) => (
+            Change::Share { seen, people } => (
                 name_beside(&name, "copy"),
                 FilePlace::Private,
+                seen.clone(),
                 people.clone(),
             ),
             Change::Rename(_) | Change::Delete | Change::Undelete => {
@@ -60,6 +69,7 @@ impl Passing {
             once: google::once(hub)?,
             name,
             place,
+            seen,
             people,
         }))
     }
@@ -144,7 +154,10 @@ impl Passings {
                 passing.told = Some(told);
                 hub.say(Say::Asks(act));
             }
-            Ok(_) => return self.all.remove(&act),
+            Ok(told) => {
+                passing.told = Some(told);
+                return self.all.remove(&act);
+            }
             Err(why) => {
                 self.all.remove(&act);
                 let why = if is_gone(&why) {

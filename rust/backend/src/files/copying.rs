@@ -6,6 +6,7 @@ use super::{
     host::access,
     log,
     picked::done,
+    rights,
     tells::throttle,
     to_format,
 };
@@ -36,6 +37,8 @@ pub(super) struct Copying<'a> {
     pub once: &'a Once,
     pub name: &'a str,
     pub place: &'a FilePlace,
+    /// Who had the original when somebody chose these. Nothing if the copy is for nobody else.
+    pub seen: Option<&'a [Person]>,
     pub people: &'a [Person],
 }
 
@@ -76,6 +79,10 @@ impl Copying<'_> {
         // Whoever can't read the original gets no further than this.
         let bytes = version(state, &actor, self.file, self.revision).await?;
         let format = format(state, self.file).await?;
+        if let Some(seen) = self.seen {
+            let mut db = state.pool().acquire().await?;
+            rights::are_still(&mut db, self.file.as_str(), seen).await?;
+        }
         let bytes = change(format, bytes).await?;
         let command = aulora_files::Create {
             file: self.copy.to_string(),
@@ -101,6 +108,7 @@ impl Act for api::CopyDrawn {
             once: &self.once,
             name: &self.name,
             place: &FilePlace::Private,
+            seen: None,
             people: &[],
         };
         let file = &self.file;

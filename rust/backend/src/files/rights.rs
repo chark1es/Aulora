@@ -193,6 +193,25 @@ pub(super) async fn accepts(
         .map(drop)
 }
 
+pub(super) const OTHERS: &str =
+    "Somebody has changed meanwhile who can use this file. Look at the list again.";
+
+/// Whether the people of a file, but for its owner, are those that somebody saw. A list that was
+/// made of an older one would give access back to whoever has lost it since. For a change, the file
+/// has to be locked.
+pub(super) async fn are_still(db: &mut PgConnection, file: &str, seen: &[Person]) -> Result<()> {
+    let mut now = others(db, file).await?;
+    let mut seen = seen.to_vec();
+    for all in [&mut now, &mut seen] {
+        all.sort_by(|a, b| a.user.as_str().cmp(b.user.as_str()));
+    }
+    if now == seen {
+        Ok(())
+    } else {
+        Err(Error::conflict(OTHERS))
+    }
+}
+
 /// Sets everybody but the owner, who always stays an editor. Somebody who has left the workspace
 /// may stay on the list, as on a board: they have nothing from it, and otherwise nobody could take
 /// anything away from anybody any more.
@@ -266,6 +285,15 @@ pub(super) async fn people(db: &mut PgConnection, file: &str) -> Result<Vec<Pers
             })
         })
         .collect()
+}
+
+/// The same without its owner, as [`File::people`](aulora_api::files::File::people) has them.
+pub(super) async fn others(db: &mut PgConnection, file: &str) -> Result<Vec<Person>> {
+    let found = details(db, file, Hold::No).await?;
+    let owner = found.ok_or_else(Error::not_found)?.owner;
+    let mut all = people(db, file).await?;
+    all.retain(|person| person.user != owner);
+    Ok(all)
 }
 
 /// The streams that list this file: the channel's, or each person's own.

@@ -90,10 +90,7 @@ async fn a_picture_of_a_presentation_follows_the_rights_of_its_file() {
     assert_eq!(refused.unwrap_err().code, Code::Invalid);
 
     // An address that somebody has ends with their access.
-    let nobody = Share {
-        file: file(1),
-        people: vec![],
-    };
+    let nobody = world.share(1, vec![]).await;
     world.run("mira", nobody).await.unwrap();
     assert_eq!(world.get(&picture, None).await.status, 404);
     world.server.close().await;

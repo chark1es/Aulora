@@ -34,7 +34,8 @@ const KEPT: &str = "Nothing was shared.";
 pub enum Form {
     Rename(Id, Field),
     Move(Id),
-    Share(Id, Vec<Person>, Field),
+    /// Who has it by name now as far as somebody sees, and who should.
+    Share(Id, (Vec<Person>, Vec<Person>), Field),
 }
 
 /// What a view has of it.
@@ -159,7 +160,8 @@ pub trait Manages: Sized + 'static {
     fn begin_share(&mut self, file: &Id, cx: &mut Context<Self>) {
         let people = self.one(file, cx).map(|file| file.people.clone());
         let field = Field::line(self.control("people"), "Find people", cx);
-        let form = Form::Share(file.clone(), people.unwrap_or_default(), field);
+        let people = people.unwrap_or_default();
+        let form = Form::Share(file.clone(), (people.clone(), people), field);
         self.begin(form, cx);
     }
 
@@ -179,7 +181,10 @@ pub trait Manages: Sized + 'static {
             Some(Form::Rename(file, field)) => {
                 (file.clone(), Change::Rename(field.value(cx).to_string()))
             }
-            Some(Form::Share(file, people, _)) => (file.clone(), Change::Share(people.clone())),
+            Some(Form::Share(file, (seen, people), _)) => {
+                let (seen, people) = (seen.clone(), people.clone());
+                (file.clone(), Change::Share { seen, people })
+            }
             // Each place is a button of its own.
             Some(Form::Move(_)) | None => return,
         };
@@ -410,7 +415,7 @@ pub trait Manages: Sized + 'static {
                     .child(ends(None))
                     .into_any_element()
             }
-            Form::Share(_, people, field) => {
+            Form::Share(_, (_, people), field) => {
                 let words = field.value(cx).trim().to_lowercase();
                 framed("Share with")
                     .child(field.show(colors, w, cx))
@@ -498,7 +503,7 @@ pub trait Manages: Sized + 'static {
             .aria_label(format!("{name}: {words}"))
             .aria_selected(is)
             .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(Form::Share(_, people, _)) = &mut this.managing_mut().form {
+                if let Some(Form::Share(_, (_, people), _)) = &mut this.managing_mut().form {
                     people.retain(|person| person.user != own);
                     if let Some(edit) = edit {
                         people.push(Person {

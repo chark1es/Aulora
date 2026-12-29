@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{names, outside};
+use crate::{names, outside, publish::publish};
 
 const PART: &str = "aulora-part";
 /// So many downloads can go to one target at the same time.
@@ -71,20 +71,9 @@ pub fn write(
     let numbered = names(&name.to_string_lossy()).skip(1);
     let numbered = numbered.map(|name| target.with_file_name(name));
     for own in std::iter::once(target.to_owned()).chain(numbered) {
-        // Renaming would replace a file, so the name is taken first.
-        match File::create_new(&own) {
-            Ok(_) => {}
-            // The app can have ended right here. Nothing is lost with an empty one.
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                let there = fs::symlink_metadata(&own)?;
-                if !there.is_file() || there.len() > 0 {
-                    continue;
-                }
-            }
-            Err(error) => return Err(error),
+        if publish(place, &own)? {
+            return Ok(Some(own));
         }
-        fs::rename(place, &own)?;
-        return Ok(Some(own));
     }
     Err(io::ErrorKind::AlreadyExists.into())
 }
@@ -160,10 +149,48 @@ mod tests {
         let there = write(&place, &target, 0, b"tiles", true).unwrap().unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"theirs");
         assert_eq!(there, folder.0.join("plan (2).pdf"));
-        // The app ended between taking the name and giving it to the file.
+        // Somebody's empty file is theirs too.
         let map = folder.0.join("map.pdf");
         let place = reserve(&map).unwrap();
         fs::write(&map, "").unwrap();
-        assert_eq!(write(&place, &map, 0, b"slate", true).unwrap(), Some(map));
+        let there = write(&place, &map, 0, b"slate", true).unwrap();
+        assert_eq!(there, Some(folder.0.join("map (2).pdf")));
+        assert_eq!(fs::read(&map).unwrap(), b"");
+        // So is a name that another unfinished download has, however odd it is.
+        let part = reserve(&map).unwrap();
+        let place = reserve(&part).unwrap();
+        let there = write(&place, &part, 0, b"slate", true).unwrap().unwrap();
+        assert_ne!(there, part);
+        assert_eq!(write(&part, &map, 0, b"tiles", false).unwrap(), None);
+        assert_eq!(fs::read(there).unwrap(), b"slate");
+    }
+
+    #[test]
+    fn downloads_that_are_done_at_the_same_moment_all_stay() {
+        const MANY: usize = 8;
+        let folder = Folder::new("moment");
+        let target = folder.0.join("plan.pdf");
+        for round in 0..20 {
+            let words = |number: usize| format!("{round} {number}").into_bytes();
+            let starts = std::sync::Barrier::new(MANY);
+            let there: Vec<PathBuf> = std::thread::scope(|scope| {
+                let all: Vec<_> = (0..MANY)
+                    .map(|number| {
+                        let (target, starts) = (&target, &starts);
+                        let place = reserve(target).unwrap();
+                        scope.spawn(move || {
+                            starts.wait();
+                            let done = write(&place, target, 0, &words(number), true);
+                            done.unwrap().unwrap()
+                        })
+                    })
+                    .collect();
+                all.into_iter().map(|one| one.join().unwrap()).collect()
+            });
+            for (number, path) in there.iter().enumerate() {
+                assert_eq!(fs::read(path).unwrap(), words(number), "{}", path.display());
+            }
+        }
+        assert_eq!(folder.names().len(), 20 * MANY, "and nothing else is left");
     }
 }

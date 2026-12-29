@@ -122,6 +122,7 @@ mod tests {
     fn asked(current: Finding, older: Finding) -> Option<(String, [Take; 2])> {
         let told = Told {
             revision: 1,
+            versions: 1,
             current,
             older,
         };
@@ -132,6 +133,7 @@ mod tests {
     fn the_question_names_what_it_is_about() {
         let told = Told {
             revision: 1,
+            versions: 1,
             current: PLACE,
             older: NOTHING,
         };

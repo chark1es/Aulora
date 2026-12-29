@@ -41,7 +41,24 @@ pub(crate) const UNSENT: &str =
     "A change that you made to a file is lost: the file is gone, or you can’t use it any more.";
 const UNDECIDED: &str = "Changes that you made to a file aren’t saved yet. Open it to decide.";
 const CANT_EDIT: &str = "This file can’t be changed here.";
+/// What a view says while [`Sheet::is_unknown`] or [`Doc::is_unknown`](crate::Doc::is_unknown).
+pub const UNREADABLE: &str = "This device can’t read what you may have typed here before, so nothing can be changed yet. \
+                              It tries again by itself.";
+pub(crate) const PERHAPS_LOST: &str = "A file is gone, or you can’t use it any more. This device couldn’t read whether you had \
+                                       typed something there.";
+pub(crate) const STILL_READING: &str =
+    "What you typed here before is still being read. Try again in a moment.";
 const READ_ONLY: &str = "You can still read this file, but not change it any more.";
+
+/// What somebody typed before a restart, or nothing if they didn't. An error if nobody can say, also
+/// about a text that this version doesn't understand: then it isn't nothing.
+pub(crate) fn recalled(text: Option<&str>) -> Result<Option<Draft>, ()> {
+    match text {
+        None => Err(()),
+        Some("") => Ok(None),
+        Some(text) => serde_json::from_str(text).map(Some).map_err(drop),
+    }
+}
 
 /// An open file.
 pub struct Sheet {
@@ -83,6 +100,14 @@ pub struct Sheet {
     not_before: u64,
     /// The device has been asked for what it keeps, and hasn't answered.
     loading: u8,
+    /// Nobody knows yet whether something was typed here before a restart. Typing now would take
+    /// its place, so nobody can before that.
+    unread: bool,
+    /// The device has answered, and can't read it. It is asked again, and nothing counts as "there
+    /// is none" meanwhile.
+    unknown: bool,
+    /// Whether it can be changed once that is known.
+    may: bool,
 }
 
 impl Sheet {
@@ -113,7 +138,30 @@ impl Sheet {
             stale: true,
             not_before: 0,
             loading: 0,
+            unread: false,
+            unknown: false,
+            may: false,
         }
+    }
+
+    /// Asks the device for what was typed here.
+    fn recall(&mut self, hub: &mut Hub) {
+        self.unread = true;
+        self.show();
+        hub.load(self.slot(EDITS_SLOT));
+    }
+
+    /// Whether it can be changed now.
+    fn show(&mut self) {
+        if let Some(shown) = &mut self.shown {
+            shown.edit = self.may && !self.unread;
+        }
+    }
+
+    fn take_shown(&mut self, shown: Shown) {
+        self.may = shown.edit;
+        self.shown = Some(shown);
+        self.show();
     }
 
     pub fn file(&self) -> Option<&File> {
@@ -130,8 +178,27 @@ impl Sheet {
         self.loading > 0
     }
 
+    /// What was typed here before a restart isn't known yet. A view that shows the file already
+    /// takes it over once this is false, also if the version is still the same.
+    pub fn is_unread(&self) -> bool {
+        self.unread
+    }
+
+    /// The device can't read what was typed here before, or whether there was anything. It tries
+    /// again by itself. Say [`UNREADABLE`](crate::UNREADABLE), and offer
+    /// [`Drive::start_without_draft`](crate::Drive::start_without_draft).
+    pub fn is_unknown(&self) -> bool {
+        self.unknown
+    }
+
+    fn knows(&mut self) {
+        (self.unread, self.unknown) = (false, false);
+        self.show();
+    }
+
     /// With what it is shown, and why it can't be changed. Nothing until the server or the
-    /// device has said what it is.
+    /// device has said what it is. It can't be changed either while it [is
+    /// unread](Self::is_unread), which takes a moment.
     pub fn shown(&self) -> Option<&Shown> {
         self.shown.as_ref()
     }
@@ -299,7 +366,8 @@ impl Sheets {
             let session = sheet.session.as_ref();
             // One from before the restart counts until its draft has been read.
             let unread = sheet.views == 0 && sheet.loading > 0;
-            unread || session.is_some_and(|it| it.draft().is_some())
+            // So does one that can't be read, also at the next start.
+            unread || sheet.unknown || session.is_some_and(|it| it.draft().is_some())
         };
         self.open
             .values()
@@ -326,9 +394,10 @@ impl Sheets {
             sheet.file = known.cloned();
             // Its text, its content, and what was typed there.
             sheet.loading = 3;
-            for name in [FILE_SLOT, CONTENT_SLOT, EDITS_SLOT] {
+            for name in [FILE_SLOT, CONTENT_SLOT] {
                 hub.load(sheet.slot(name));
             }
+            sheet.recall(hub);
         }
         sheet.stale = true;
         hub.want(Want::Follow(stream(id)));
@@ -342,7 +411,7 @@ impl Sheets {
         }
         let mut sheet = Sheet::new(id.clone());
         sheet.loading = 1;
-        hub.load(sheet.slot(EDITS_SLOT));
+        sheet.recall(hub);
         self.open.insert(id.clone(), sheet);
     }
 
@@ -385,20 +454,53 @@ impl Sheets {
     fn sweep(&mut self, id: &Id) {
         let over = self.open.get(id).is_some_and(|sheet| {
             let unsaved = sheet.session.as_ref().and_then(Session::draft);
-            sheet.views == 0 && sheet.loading == 0 && unsaved.is_none()
+            let known = sheet.loading == 0 && !sheet.unread;
+            sheet.views == 0 && known && unsaved.is_none()
         });
         if over {
             self.open.remove(id);
         }
     }
 
-    /// What the device had.
-    pub fn loaded(&mut self, hub: &mut Hub, slot: &Slot, text: &str, now: Now) {
+    /// Somebody goes on without what may be there.
+    pub fn start_without(&mut self, hub: &mut Hub, id: &Id) {
+        if let Some(sheet) = self.open.get_mut(id).filter(|sheet| sheet.unknown) {
+            sheet.knows();
+            hub.give_up(sheet.slot(EDITS_SLOT));
+            hub.say(Say::File(id.clone()));
+            self.sweep(id);
+        }
+    }
+
+    /// What the device had, or nothing if it can't say.
+    pub fn loaded(&mut self, hub: &mut Hub, slot: &Slot, text: Option<&str>, now: Now) {
         let id = slot.stream.strip_prefix("file:").and_then(Id::new);
         let Some(sheet) = id.as_ref().and_then(|id| self.open.get_mut(id)) else {
             return;
         };
         sheet.loading = sheet.loading.saturating_sub(1);
+        if slot.name == EDITS_SLOT {
+            let draft = recalled(text);
+            if sheet.session.is_some() || draft.is_ok() {
+                hub.was_read(&Some(slot.clone()));
+                sheet.knows();
+            } else {
+                hub.unread(Some(slot.clone()), now);
+                sheet.unknown = true;
+            }
+            if sheet.session.is_none()
+                && let Ok(Some(draft)) = draft
+            {
+                let session = Session::restore(draft);
+                if session.stop().is_some() && sheet.views == 0 {
+                    hub.tell(UNDECIDED);
+                }
+                sheet.session = Some(session);
+                sheet.leaves = Some(now.ticks);
+            }
+        }
+        // Without the rest, the server is asked for everything.
+        let text = text.unwrap_or_default();
         match &*slot.name {
             FILE_SLOT if sheet.fresh == Fresh::Loading => {
                 if let Ok(kept) = serde_json::from_str::<KeptFile>(text) {
@@ -412,7 +514,7 @@ impl Sheets {
                         copy_of: None,
                         file: kept.file,
                     };
-                    sheet.shown = Some(shown(&opened, &hub.me, self.can));
+                    sheet.take_shown(shown(&opened, &hub.me, self.can));
                     sheet.file = Some(opened.file);
                 }
             }
@@ -430,16 +532,7 @@ impl Sheets {
                     }
                 }
             }
-            EDITS_SLOT if sheet.session.is_none() => {
-                if let Ok(draft) = serde_json::from_str::<Draft>(text) {
-                    let session = Session::restore(draft);
-                    if session.stop().is_some() && sheet.views == 0 {
-                        hub.tell(UNDECIDED);
-                    }
-                    sheet.session = Some(session);
-                    sheet.leaves = Some(now.ticks);
-                }
-            }
+            EDITS_SLOT => {}
             _ if sheet.is_reading() => return,
             // Now it is known what is missing.
             _ => {}
@@ -540,7 +633,7 @@ impl Sheets {
             }
         }
         sheet.fresh = Fresh::Now;
-        sheet.shown = Some(shown(&opened, &hub.me, can));
+        sheet.take_shown(shown(&opened, &hub.me, can));
         sheet.copy_of = opened.copy_of;
         for link in &opened.links {
             sheet.links.entry(link.clone()).or_default();
@@ -687,6 +780,14 @@ impl Sheets {
         now: Now,
     ) -> Result<(), String> {
         let sheet = self.open.get_mut(id).ok_or(NOT_HERE)?;
+        if sheet.unread {
+            let why = if sheet.unknown {
+                UNREADABLE
+            } else {
+                STILL_READING
+            };
+            return Err(why.into());
+        }
         let may = sheet.shown.as_ref().is_some_and(|shown| shown.edit);
         let base = seen
             .map(|seen| sheet.became(seen))
@@ -844,6 +945,9 @@ impl Sheets {
                     text,
                 });
             }
+        }
+        if sheet.unknown {
+            hub.tell(PERHAPS_LOST);
         }
         let views = sheet.views;
         *sheet = Sheet::new(id.clone());

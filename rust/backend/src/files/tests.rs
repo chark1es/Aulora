@@ -63,6 +63,18 @@ fn person(name: &str, edit: bool) -> Person {
 }
 
 impl World {
+    /// What a client sends that has just looked who has the file.
+    async fn share(&self, n: u32, people: Vec<Person>) -> Share {
+        let mut db = self.server.state.pool().acquire().await.unwrap();
+        let seen = super::rights::others(&mut db, file(n).as_str()).await;
+        Share {
+            file: file(n),
+            seen: seen.unwrap(),
+            people,
+            looked: None,
+        }
+    }
+
     async fn act<A: Action>(&self, user: &str, action: &A) -> Result<A::Output, Failure> {
         let (_, token) = self.server.sign_in(user).await;
         self.act_as(&token, action).await
@@ -425,6 +437,7 @@ async fn a_stale_save_waits_beside_the_file_for_a_decision() {
         file: file(2),
         name: "Mira's plan.pdf".into(),
         place: FilePlace::Private,
+        seen: vec![],
         people: vec![person("theo", false)],
     };
     let done = world
@@ -486,6 +499,7 @@ async fn the_place_and_the_people_decide_who_may_do_what() {
     let into = |place| Move {
         file: file(1),
         place,
+        looked: None,
     };
     assert_eq!(
         code(world.run("theo", into(open_channel())).await),
@@ -495,17 +509,11 @@ async fn the_place_and_the_people_decide_who_may_do_what() {
     assert_eq!(code(world.run("mira", into(hidden)).await), Code::NotFound);
     world.run("mira", into(FilePlace::Private)).await.unwrap();
     assert_eq!(rights("theo").await, None);
-    let share = Share {
-        file: file(1),
-        people: vec![person("theo", true)],
-    };
+    let share = world.share(1, vec![person("theo", true)]).await;
     world.run("mira", share.clone()).await.unwrap();
     assert_eq!(rights("theo").await, Some((true, false)));
     assert_eq!(code(world.run("theo", share).await), Code::Denied);
-    let unknown = Share {
-        file: file(1),
-        people: vec![person("stranger", true)],
-    };
+    let unknown = world.share(1, vec![person("stranger", true)]).await;
     assert_eq!(code(world.run("mira", unknown).await), Code::Invalid);
     world.server.close().await;
 }
@@ -538,10 +546,7 @@ async fn a_device_learns_with_one_question_what_it_has_to_forget() {
         assert_eq!(ask(user).await.unwrap(), open, "{user}");
     }
     assert_eq!(ask("theo").await.unwrap(), [4, 2, 1].map(file));
-    let share = Share {
-        file: file(2),
-        people: vec![],
-    };
+    let share = world.share(2, vec![]).await;
     world.run("mira", share).await.unwrap();
     assert_eq!(ask("theo").await.unwrap(), [4, 1].map(file));
     let gone = Delete { file: file(1) };
@@ -569,10 +574,7 @@ async fn lost_access_ends_the_stream_the_address_and_the_save() {
     assert!(matches!(socket.next().await, Some(Server::Ready { .. })));
     let url = world.open("theo", 1).await.unwrap().url.unwrap();
     assert_eq!(world.get(&url, None).await.status, 200);
-    let nobody = Share {
-        file: file(1),
-        people: vec![],
-    };
+    let nobody = world.share(1, vec![]).await;
     world.run("mira", nobody).await.unwrap();
     loop {
         match socket.next().await {
@@ -719,6 +721,7 @@ async fn who_has_left_stands_in_nobody_s_way() {
             file: file(2),
             name: "Other.pdf".into(),
             place: FilePlace::Private,
+            seen: people.clone(),
             people,
         },
     };
@@ -733,19 +736,73 @@ async fn who_has_left_stands_in_nobody_s_way() {
     assert!(readers.contains(&id("vera")) && !readers.contains(&id("theo")));
 
     // Taking access away from one works, though the other stays on the list.
-    let share = |people| Share {
-        file: file(1),
-        people,
-    };
-    let only = share(vec![person("theo", true)]);
+    let only = world.share(1, vec![person("theo", true)]).await;
     world.run("mira", only).await.unwrap();
     assert_eq!(code(world.open("vera", 1).await), Code::NotFound);
     // Nobody who isn't a member gets onto it anew.
-    let stranger = share(vec![person("theo", true), person("stranger", false)]);
+    let both = vec![person("theo", true), person("stranger", false)];
+    let stranger = world.share(1, both).await;
     assert_eq!(code(world.run("mira", stranger).await), Code::Invalid);
-    world.run("mira", share(vec![])).await.unwrap();
-    let back = share(vec![person("theo", true)]);
+    let nobody = world.share(1, vec![]).await;
+    world.run("mira", nobody).await.unwrap();
+    let back = world.share(1, vec![person("theo", true)]).await;
     assert_eq!(code(world.run("mira", back).await), Code::Invalid);
+    world.server.close().await;
+}
+
+/// Somebody has the form for sharing open on two devices. What one takes away, the other doesn't give
+/// back with a change for somebody else.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_list_gives_nobody_their_access_back() {
+    let Some(world) = world().await else { return };
+    let both = vec![person("theo", true), person("vera", false)];
+    let made = world
+        .make("mira", 1, FilePlace::Private, both.clone())
+        .await;
+    let later = [person("theo", true), person("vera", true)].to_vec();
+    let on_the_computer = world.share(1, later).await;
+    let on_the_phone = world.share(1, vec![person("vera", false)]).await;
+    world.run("mira", on_the_phone).await.unwrap();
+    assert_eq!(code(world.open("theo", 1).await), Code::NotFound);
+    let refused = world.run("mira", on_the_computer).await;
+    assert_eq!(code(refused), Code::Conflict);
+    assert_eq!(code(world.open("theo", 1).await), Code::NotFound);
+    let now = world.open("vera", 1).await.unwrap().file;
+    assert_eq!(
+        now.people,
+        [person("vera", false)],
+        "and nothing else changed"
+    );
+
+    // The same with the file that "keep both" makes for the same people.
+    let (one, two) = (pdf("one"), pdf("two"));
+    let first = world.save_as("mira", 1, "a", made.head, &one).await;
+    let other = world.save_as("mira", 1, "b", made.head, &two).await;
+    let (first, other) = (first.unwrap(), other.unwrap());
+    let keep = |save: &str, n, people: Vec<Person>| Resolve {
+        file: file(1),
+        once: once(&world, save),
+        conflict: other.conflict.unwrap(),
+        head: first.head,
+        tip: other.revision,
+        decision: Decision::KeepBoth {
+            side: Side::Current,
+            file: file(n),
+            name: "Other.pdf".into(),
+            place: FilePlace::Private,
+            seen: people.clone(),
+            people,
+        },
+    };
+    let refused = world.act("mira", &keep("old", 2, both)).await;
+    assert_eq!(refused.unwrap_err().code, Code::Conflict);
+    assert_eq!(code(world.open("theo", 2).await), Code::NotFound);
+    let new = keep("new", 3, vec![person("vera", false)]);
+    let done = world.act("mira", &new).await.unwrap();
+    // The answer was lost, and the list is another one by now. It is still done only once.
+    let nobody = world.share(1, vec![]).await;
+    world.run("mira", nobody).await.unwrap();
+    assert_eq!(world.act("mira", &new).await.unwrap(), done);
     world.server.close().await;
 }
 
@@ -757,22 +814,14 @@ async fn sharing_a_file_wakes_only_who_has_to_do_with_it() {
     let shared = vec![person("theo", true)];
     world.make("mira", 1, FilePlace::Private, shared).await;
     let mut wakes = world.server.state.hub().subscribe();
-    let commands = [
-        Share {
-            file: file(1),
-            people: vec![],
-        },
-        Share {
-            file: file(1),
-            people: vec![person("vera", false)],
-        },
-    ];
-    for command in commands {
+    for people in [vec![], vec![person("vera", false)]] {
+        let command = world.share(1, people).await;
         world.run("mira", command).await.unwrap();
     }
     let into = Move {
         file: file(1),
         place: open_channel(),
+        looked: None,
     };
     world.run("mira", into).await.unwrap();
     // The last one is on its way through the database.

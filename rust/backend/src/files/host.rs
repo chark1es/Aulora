@@ -19,6 +19,8 @@ const CHANNEL: &str = "channel:";
 /// The file that a fork is made of, in the same list. Whoever has left since may stand among its
 /// readers, and gets nothing of the new one.
 const FORK_OF: &str = "fork:";
+/// Who had that other file when somebody chose the readers of the new one.
+const SEEN: &str = "seen:";
 pub(super) const NAME: &str = "file.log.name";
 pub(super) const COPY: &str = "file.log.copy";
 
@@ -51,15 +53,26 @@ pub(super) fn access(owner: &Id, place: &FilePlace, people: &[Person]) -> Vec<Me
 pub(super) fn fork_access(
     owner: &Id,
     place: &FilePlace,
-    people: &[Person],
+    (seen, people): (&[Person], &[Person]),
     of: &Id,
 ) -> Vec<Member> {
     let mut list = access(owner, place, people);
-    list.push(Member {
-        member: format!("{FORK_OF}{of}"),
+    let marks = [
+        format!("{FORK_OF}{of}"),
+        format!("{SEEN}{}", named(seen.to_vec())),
+    ];
+    list.extend(marks.map(|member| Member {
+        member,
         editor: false,
-    });
+    }));
     list
+}
+
+/// The same for the people of a file, in whatever order they come.
+fn named(people: Vec<Person>) -> String {
+    let mut all: Vec<(Id, bool)> = people.into_iter().map(|own| (own.user, own.edit)).collect();
+    all.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+    digest(&all)
 }
 
 pub(super) fn seal_name(state: &State, file: &str, name: &str) -> Result<String> {
@@ -94,6 +107,10 @@ fn to_log(e: Error) -> aulora_files::Error {
         Error::Database(e) => aulora_files::Error::Db(e),
         Error::Failure(failure) if failure.code == aulora_api::Code::Invalid => {
             aulora_files::Error::Invalid("the readers and editors aren't valid")
+        }
+        // Such as the list of its people, which was read before.
+        Error::Failure(failure) if failure.code == aulora_api::Code::Conflict => {
+            aulora_files::Error::Moved
         }
         Error::Failure(_) => aulora_files::Error::Denied,
         Error::Internal(e) => aulora_files::Error::Host(format!("{e:#}")),
@@ -167,10 +184,17 @@ impl Desk {
         let state = self.state()?;
         let (now, owner) = (state.now(), stored_id(actor.member.clone())?);
         let (mut place, mut people) = (FilePlace::Private, Vec::new());
-        let mut left = Vec::new();
+        let (mut left, mut had) = (Vec::new(), None);
         for member in new.access {
             if let Some(of) = member.member.strip_prefix(FORK_OF) {
                 left = rights::left(db, of).await?;
+                had = Some(named(rights::others(db, of).await?));
+                continue;
+            }
+            if let Some(seen) = member.member.strip_prefix(SEEN) {
+                if had.as_deref() != Some(seen) {
+                    return Err(Error::conflict(rights::OTHERS));
+                }
                 continue;
             }
             match member.member.strip_prefix(CHANNEL) {
