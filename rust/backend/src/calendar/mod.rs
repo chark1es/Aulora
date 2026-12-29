@@ -90,7 +90,7 @@ async fn clear(ctx: &mut Ctx, calendar: &str) -> Result<()> {
     for sql in [
         "UPDATE calendars SET sync_token = NULL, page_token = NULL, full_run = NULL, since = NULL,
             synced_at = NULL, limited = false, kept_from = NULL, kept_to = NULL,
-            busy_until = NULL WHERE id = $1",
+            busy_until = NULL, refused_role = NULL WHERE id = $1",
         "DELETE FROM calendar_events WHERE calendar_id = $1",
         "DELETE FROM calendar_busy WHERE calendar_id = $1",
         "UPDATE calendar_channels SET calendar_id = NULL WHERE calendar_id = $1",
@@ -245,6 +245,11 @@ pub fn module() -> Module {
             1202,
             "calendar more",
             include_str!("../../migrations/1202_calendar_more.sql"),
+        )
+        .migration(
+            1203,
+            "calendar refused",
+            include_str!("../../migrations/1203_calendar_refused.sql"),
         )
         .sealed("calendars", "details", CALENDAR, "id")
         // `sync::record` in SQL.

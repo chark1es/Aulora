@@ -138,6 +138,9 @@ ask their owner to connect again before a calendar that only says when somebody 
   would be wrong otherwise. Show `MAIL_NOTICE` beside a no.
 - Calendars that only say when somebody is busy have no events. [`busy.rs`](../calendar/busy.rs) asks every
   30 minutes for a month back and five months ahead, up to 4,000 times for each calendar.
+- What is shared of a calendar can change at any time, and its events and the list of calendars are read
+  apart. Whichever is first, the calendar stays on and is read again at once. It is only turned off
+  if Google refuses it although the list still has it with the same role.
 
 ## Seams
 
