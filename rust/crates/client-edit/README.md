@@ -38,7 +38,11 @@ number loses what it was. So a cell takes something for a number, money, a day o
 - **A cell that is formatted as text takes everything as text,** and so does any other with `'` in front.
 - **The screen says what a text has become,** with a button that keeps the text. The cell gets a format that shows it.
 - **An amount keeps its money.** `€20` typed into a cell that shows dollars gives it a format for euros. The cell's own
-  format stays if it shows the same money, in whatever way.
+  format stays if the part of it that shows this amount has the same money, in whatever way. A format can have another
+  part for amounts below nought.
+- **A number says by which format it was read.** `20` is something else in a cell for dollars, for percentages and for
+  days. If others have given the cell another format meanwhile, the server doesn't take the number.
+- **Whatever has more than a hundred bytes is a text** and isn't looked at any further, so a whole report can be pasted.
 - **The field shows words that are read as the same thing again,** so that changing nothing changes nothing. A cell with
   several lines has a field with several lines, and every break stays as the file has it.
 
@@ -64,13 +68,17 @@ what they cut away can still be seen in the history by whoever can open the file
 nobody can say who has changed something, so every place needs a choice.
 
 1. Begin with `first_picks`. A change that only one side has made is chosen, so whoever just saves loses nobody's work.
-   Where both have changed the same, somebody has to say.
+   Where both have changed the same, somebody has to say. So they do for a formula that would meet changes of the other
+   version: rows can have moved there, and it would read other cells. `warning` says so. The server looks at each
+   formula of such a version once more, and refuses it if one would read something else. It also refuses changes to a
+   sheet that has other rows or columns in each version. Show what it says, and keep the choices.
 2. Read out `spoken` for the change that somebody is at. It has the number, the place, who has changed it, both sides
    and the choice.
 3. `decision` is what to send, or what is missing. If all is taken from one side, that very version is kept, with
    everything that isn't compared. Otherwise it is `Decision::Edited`: the server puts the steps over one side.
 4. Name exactly the two versions that were compared. If either has moved on, the server changes nothing. Compare the
-   newest ones then, and `carry` the choices over: they stay where both sides still say the same.
+   newest ones then, and `carry` the choices over: they stay for the same place, if both sides still hold the same
+   there. A cell is known by its name. Where it isn't certain that a line is the same one, the choice begins anew.
 
 ## What was typed while others were faster
 
@@ -79,7 +87,8 @@ steps that weren't saved and the document as it is now. Read that after the savi
 
 1. Begin with `first_picks`. What nobody else has touched is chosen. Where others have changed the same words, or where
    it isn't certain that it is the same paragraph, somebody has to say. What only others have changed is no choice and
-   always stays.
+   always stays. A number whose cell shows numbers in another way by now is a choice, too, and brings the format along
+   that it was typed in.
 2. Read out `spoken`, and mark what `marks` says in both texts.
 3. Show `there`, which is in the document already, and `rest`, which has no place any more. Offer to copy the rest: it is
    gone once somebody goes on.

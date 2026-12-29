@@ -47,6 +47,30 @@ fn sections(format: &str) -> Vec<String> {
     all
 }
 
+/// Which section shows a number, and the sign in front of it.
+fn section(sections: &[String], value: f64) -> Option<(&String, &'static str)> {
+    let own = |at: usize| sections.get(at).filter(|own| !own.is_empty());
+    // A section for negative numbers says itself how the sign looks.
+    if value < 0. {
+        own(1).map_or_else(|| Some((own(0)?, "-")), |own| Some((own, "")))
+    } else if value == 0. {
+        Some((own(2).or(own(0))?, ""))
+    } else {
+        Some((own(0)?, ""))
+    }
+}
+
+/// The parts of a format that can show this number: one, or all of them if a condition decides.
+pub(crate) fn parts_for(value: f64, format: &str) -> Vec<String> {
+    let sections = sections(format);
+    let decides = |own: &String| ["[<", "[>", "[="].iter().any(|sign| own.contains(sign));
+    if sections.iter().any(decides) {
+        return sections;
+    }
+    let own = section(&sections, value).map(|(own, _)| own.clone());
+    own.into_iter().collect()
+}
+
 /// `None` if there is something in it that isn't understood, such as a condition or a fraction.
 fn shape(section: &str) -> Option<Shape> {
     let mut own = Shape::default();
@@ -159,15 +183,7 @@ pub fn number(value: f64, format: &str, region: Region) -> Option<String> {
         return None;
     }
     let sections = sections(format);
-    let own = |at: usize| sections.get(at).filter(|own| !own.is_empty());
-    // A section for negative numbers says itself how the sign looks.
-    let (section, sign) = if value < 0. {
-        own(1).map_or((own(0)?, "-"), |own| (own, ""))
-    } else if value == 0. {
-        (own(2).or(own(0))?, "")
-    } else {
-        (own(0)?, "")
-    };
+    let (section, sign) = section(&sections, value)?;
     let shape = shape(section)?;
     let (whole, rest) = digits(value.abs(), &shape);
     let whole = if shape.thousands {
