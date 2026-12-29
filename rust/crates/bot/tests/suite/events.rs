@@ -111,6 +111,9 @@ async fn a_message_can_be_answered_where_it_was_written() {
         fake.will(COMMAND, 200, Value::Null);
     }
     let mut pong = message.reply("pong").await.unwrap();
+    let quote = pong.reply_to.as_ref().unwrap();
+    assert_eq!((&quote.id, &quote.author), (&message.id, &message.author));
+    assert_eq!(quote.excerpt.as_deref(), Some("!ping"));
     message.react("👍").await.unwrap();
     pong.edit("pong!").await.unwrap();
     assert_eq!(pong.text(), "pong!");

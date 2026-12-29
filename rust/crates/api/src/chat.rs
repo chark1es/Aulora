@@ -61,6 +61,11 @@ pub struct Quote {
     pub excerpt: Option<String>,
 }
 
+impl Quote {
+    /// How many characters of the text are in one.
+    pub const EXCERPT: usize = 200;
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reaction {
