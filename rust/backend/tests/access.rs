@@ -359,6 +359,7 @@ async fn nothing_works_without_the_right_for_it() {
         ("access.members_by_id", json!({"users": ["mira"]})),
         ("access.channels", channels),
         ("access.directs", json!({"before": null})),
+        ("access.preferences", json!({"after": null})),
     ] {
         assert_eq!(
             code(query(state, &stranger, name, args).await),
@@ -1561,6 +1562,120 @@ async fn event(socket: &mut Socket) -> (String, Option<Value>) {
         Some(Server::Event { kind, data, .. }) => (kind, data),
         other => panic!("no event but {other:?}"),
     }
+}
+
+/// Everything that is an account's own, which comes after its rights.
+async fn own(socket: &mut Socket) -> UserSnapshot {
+    loop {
+        if let (kind, Some(data)) = event(socket).await
+            && kind == "own"
+        {
+            return serde_json::from_value(data).unwrap();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_joins_or_leaves_is_told_what_conversations_they_have() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let open = |users: &[&str], group| OpenDirect {
+        users: ids(users),
+        group,
+    };
+    let direct = run(&server, "mira", open(&["theo"], false)).await.unwrap();
+    let group = run(&server, "mira", open(&["theo", "mod"], true))
+        .await
+        .unwrap();
+    let pin = PinDirect {
+        channel: direct.clone(),
+        pinned: true,
+    };
+    run(&server, "theo", pin).await.unwrap();
+    let (_, token) = server.sign_in("theo").await;
+    let mut theo = server.connect(&token).await;
+    let before: UserSnapshot = snapshot(&mut theo, "user:theo").await;
+    assert_eq!(before.directs.len(), 2);
+    let leave = LeaveChannel { channel: group };
+    run(&server, "theo", leave).await.unwrap();
+    let left = own(&mut theo).await;
+    let there = |own: &UserSnapshot| -> Vec<Id> {
+        own.directs
+            .iter()
+            .map(|channel| channel.id.clone())
+            .collect()
+    };
+    assert_eq!(there(&left), std::slice::from_ref(&direct));
+
+    run(&server, "owner", Kick { user: id("theo") })
+        .await
+        .unwrap();
+    let open = UpdateSettings {
+        invite_only: Some(false),
+        ..settings()
+    };
+    run(&server, "owner", open).await.unwrap();
+    assert!(run(&server, "theo", Join {}).await.unwrap());
+    let back = own(&mut theo).await;
+    assert!(back.member && !back.more && !back.more_preferences);
+    assert_eq!(there(&back), std::slice::from_ref(&direct));
+    assert_eq!(back.preferences.len(), 1);
+    assert!(back.preferences[0].pinned_at.is_some());
+
+    // Also whoever has none yet, so that they know it.
+    let (_, token) = server.sign_in("stranger").await;
+    let mut stranger = server.connect(&token).await;
+    let before: UserSnapshot = snapshot(&mut stranger, "user:stranger").await;
+    assert!(!before.member);
+    assert!(run(&server, "stranger", Join {}).await.unwrap());
+    let new = own(&mut stranger).await;
+    assert!(new.member && new.directs.is_empty());
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hidden_channels_beyond_one_snapshot_are_paged() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    sql(
+        &server,
+        "INSERT INTO channels (id, kind, created_at)
+            SELECT 'c' || lpad(i::text, 4, '0'), 'text', 1 FROM generate_series(1, 2001) i;
+         INSERT INTO channel_preferences (user_id, channel_id, hidden)
+            SELECT 'mira', id, id <> 'c0001' FROM channels",
+    )
+    .await;
+    let snapshot_of = async || {
+        let (_, token) = server.sign_in("mira").await;
+        let mut socket = server.connect(&token).await;
+        snapshot::<UserSnapshot>(&mut socket, "user:mira").await
+    };
+    // One says nothing, so these are exactly as many as fit.
+    let whole = snapshot_of().await;
+    assert_eq!(
+        (whole.preferences.len(), whole.more_preferences),
+        (2000, false)
+    );
+    let hide = HideChannel {
+        channel: id("c0001"),
+        hidden: true,
+    };
+    run(&server, "mira", hide).await.unwrap();
+    let first = snapshot_of().await;
+    assert_eq!(
+        (first.preferences.len(), first.more_preferences),
+        (2000, true)
+    );
+    let after = first.preferences.last().map(|last| last.channel.clone());
+    let rest = ask(&server, "mira", Preferences { after }).await.unwrap();
+    assert_eq!((rest.preferences.len(), rest.more), (1, false));
+    assert_eq!(rest.preferences[0].channel, id("c2001"));
+    // Nobody else sees them.
+    let theirs = ask(&server, "theo", Preferences { after: None }).await;
+    assert!(theirs.unwrap().preferences.is_empty());
+    server.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

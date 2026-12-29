@@ -20,6 +20,12 @@ impl Coming {
         self.turn
     }
 
+    /// Nobody waits for it any more.
+    pub fn stop(&mut self) {
+        self.begin();
+        self.is_on = false;
+    }
+
     pub fn hear(&mut self, id: &Id) {
         if self.is_on {
             self.heard.insert(id.clone());

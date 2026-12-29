@@ -139,6 +139,7 @@ pub fn module() -> Module {
         .query::<api::GetChannel>()
         .query::<api::Channels>()
         .query::<api::Directs>()
+        .query::<api::Preferences>()
         .query::<api::GetOverrides>()
         .query::<api::ChannelMembers>()
         .query::<api::Staying>()
@@ -212,6 +213,11 @@ fn everyone_changed(ctx: &mut Ctx) {
 fn someone_changed(ctx: &mut Ctx, user: &Id) {
     ctx.emit(user_stream(user), "access", json!({}));
     ctx.access_changed(Some(user));
+}
+
+/// This account has other conversations than before. It gets all that is its own again.
+fn conversations_changed(ctx: &mut Ctx, user: &Id) {
+    ctx.emit(user_stream(user), "own", json!({}));
 }
 
 fn member_changed(ctx: &mut Ctx, user: &Id) {

@@ -279,6 +279,56 @@ test.describe("without a service worker", () => {
     await expect.poll(unread).toBe(0);
     await owner.context.unrouteAll({ behavior: "wait" });
   });
+
+  test("what is hidden while the rest loads stays hidden", async ({ member, newChannel }) => {
+    const theo = await member("Theo Lake");
+    const [early, late] = [await newChannel("early"), await newChannel("late")];
+    await theo.run("access.hide_channel", { channel: early, hidden: true });
+    // As with more hidden channels than come at once.
+    await theo.context.routeWebSocket(/\/v2\/sync$/, (page) => {
+      page.connectToServer().onMessage((text) => {
+        const frame = JSON.parse(text);
+        const isOwn = frame.type === "snapshot" && frame.stream?.startsWith("user:");
+        if (!isOwn) return page.send(text);
+        Object.assign(frame.data, { preferences: [], morePreferences: true });
+        page.send(JSON.stringify(frame));
+      });
+    });
+    let release;
+    const gate = new Promise((open) => (release = open));
+    let asked = false;
+    await theo.context.route("**/v2/query/access.preferences", async (route) => {
+      const response = await route.fetch();
+      asked = true;
+      await gate;
+      await route.fulfill({ response });
+    });
+    const page = await theo.open("/chat");
+    await expect.poll(() => asked).toBe(true);
+    const hidden = page.locator("details").filter({ hasText: "Hidden and archived" });
+    const isHidden = (id) => hidden.locator(`[data-channel="${id}"]`);
+    await theo.run("access.hide_channel", { channel: late, hidden: true });
+    await expect(isHidden(late)).toHaveCount(1);
+    await expect(isHidden(early)).toHaveCount(0);
+    release();
+    await expect(isHidden(early)).toHaveCount(1);
+    await expect(isHidden(late)).toHaveCount(1);
+    await theo.context.unrouteAll({ behavior: "wait" });
+  });
+});
+
+test("whoever comes back finds their conversations again", async ({ owner, member }) => {
+  const theo = await member("Theo Brook");
+  await owner.run("access.open_direct", { users: [theo.user] });
+  const page = await theo.open("/chat");
+  const list = page.getByRole("list", { name: "Conversations" });
+  await expect(list.getByRole("link", { name: /Mira Solen/ })).toBeVisible();
+  await owner.run("access.kick", { user: theo.user });
+  await expect(heading(page)).toHaveText("Join Ridgeline");
+  // The same page goes on, without loading anew.
+  await view(page).getByRole("button", { name: "Join" }).click();
+  await expect(heading(page)).toHaveText("Chat");
+  await expect(list.getByRole("link", { name: /Mira Solen/ })).toBeVisible();
 });
 
 test("an invite lets someone in, and removal shuts the door", async ({

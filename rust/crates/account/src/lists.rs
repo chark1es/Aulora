@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use aulora_api::{
     Id,
     access::{
-        Access, Category, Channel, ChannelKind, Cursor, Me, MemberChange, Page, Permission,
-        Preference, Role, UserSnapshot, Workspace, WorkspaceSnapshot,
+        Access, Arrangement, Category, Channel, ChannelKind, Cursor, Me, MemberChange, Page,
+        Permission, Preference, Role, UserSnapshot, Workspace, WorkspaceSnapshot,
     },
     bots::Author,
     people::{MAX_LOOKUP, Person},
@@ -40,6 +40,8 @@ pub enum Need {
     Channels(u32, Option<Id>),
     /// More conversations.
     Directs(u32, Option<Cursor>),
+    /// More of what this person has hidden or pinned, after this channel.
+    Preferences(u32, Option<Id>),
     /// What all bots or webhooks are called. Not all of them are members.
     Authors(Kind),
     Names(Vec<Id>),
@@ -118,26 +120,52 @@ pub struct Lists {
     asked: BTreeSet<Id>,
     /// Grows whenever someone's name is another one.
     renamed: u64,
-    channel_pages: Pages,
-    direct_pages: Pages,
+    channel_pages: Pages<Channel>,
+    direct_pages: Pages<Channel>,
+    preference_pages: Pages<Preference>,
 }
 
 /// The pages of a list that arrived so far. A newer list starts another round, and pages
 /// of an earlier one no longer count.
-#[derive(Default)]
-struct Pages {
+struct Pages<T> {
     round: u32,
-    found: Vec<Channel>,
+    found: Vec<T>,
     /// The newest list is here with all of its pages.
     whole: bool,
+    /// What an event was about since the round began. In the pages it can be missing, or older.
+    heard: BTreeSet<Id>,
 }
 
-impl Pages {
-    fn restart(&mut self, found: Vec<Channel>) -> u32 {
+impl<T> Default for Pages<T> {
+    fn default() -> Self {
+        Self {
+            round: 0,
+            found: vec![],
+            whole: false,
+            heard: BTreeSet::new(),
+        }
+    }
+}
+
+impl<T> Pages<T> {
+    fn restart(&mut self, found: Vec<T>) -> u32 {
         self.round += 1;
         self.found = found;
         self.whole = false;
+        self.heard.clear();
         self.round
+    }
+
+    fn hear(&mut self, channel: &Id) {
+        if !self.whole {
+            self.heard.insert(channel.clone());
+        }
+    }
+
+    /// The last page is here. What was heard of since the first one is newer than the list.
+    fn finish(&mut self) -> BTreeSet<Id> {
+        self.whole = true;
+        std::mem::take(&mut self.heard)
     }
 }
 
@@ -182,7 +210,8 @@ impl Lists {
 
     /// What to keep for a start without a connection. Nothing until all of it is here.
     pub fn remembered(&self) -> Option<Remembered> {
-        if self.standing != Standing::Member || !self.has_all_channels() {
+        let has_all = self.has_all_channels() && self.preference_pages.whole;
+        if self.standing != Standing::Member || !has_all {
             return None;
         }
         let talks = self.channels.values().filter(|own| own.kind.is_direct());
@@ -244,36 +273,20 @@ impl Lists {
                 let known = self.names.keys().cloned().collect();
                 self.ask(known)
             }
-            _ => {
-                let Some(found) = read::<UserSnapshot>(data) else {
-                    return vec![];
-                };
-                let preferences = found.preferences.into_iter();
-                self.preferences = preferences.map(|p| (p.channel.clone(), p)).collect();
-                if !found.member {
-                    return self.outside();
-                }
-                let mut needs = self.member();
-                if found.more {
-                    // These are only the newest.
-                    needs.push(Need::Directs(self.direct_pages.restart(vec![]), None));
-                } else {
-                    self.direct_pages.restart(vec![]);
-                    needs.extend(self.settle(found.directs, true));
-                }
-                needs
-            }
+            _ => read(data).map_or(vec![], |found| self.set_own(found)),
         }
     }
 
     pub fn event(&mut self, kind: &str, data: &Value) -> Vec<Need> {
         self.changes += 1;
         // Whatever was on its way when access ended.
-        if self.standing != Standing::Member && kind != "access" {
+        if self.standing != Standing::Member && !matches!(kind, "access" | "own") {
             return vec![];
         }
         match kind {
             "access" => read(data).map_or(vec![], |access| self.set_access(access)),
+            // After joining, or leaving a conversation. The rights say nothing of those.
+            "own" => read(data).map_or(vec![], |found| self.set_own(found)),
             "workspace" => {
                 self.about = read(data).or(self.about.take());
                 vec![]
@@ -289,6 +302,7 @@ impl Lists {
             "channel" | "direct" => read(data).map_or(vec![], |channel| self.set_channel(channel)),
             "preference" => {
                 if let Some(found) = read::<Preference>(data) {
+                    self.preference_pages.hear(&found.channel);
                     self.preferences.insert(found.channel.clone(), found);
                 }
                 vec![]
@@ -346,6 +360,23 @@ impl Lists {
         }
         let all = std::mem::take(&mut self.direct_pages.found);
         self.settle(all, true)
+    }
+
+    pub fn more_preferences(&mut self, round: u32, page: Arrangement) -> Vec<Need> {
+        self.changes += 1;
+        if round != self.preference_pages.round {
+            return vec![];
+        }
+        let more = page.more && !page.preferences.is_empty();
+        let found = &mut self.preference_pages.found;
+        found.extend(page.preferences);
+        if more {
+            let after = found.last().map(|preference| preference.channel.clone());
+            return vec![Need::Preferences(round, after)];
+        }
+        let all = std::mem::take(found);
+        self.arrange(all);
+        vec![]
     }
 
     pub fn found(&mut self, wanted: &[Id], people: Vec<Person>) -> Vec<Need> {
@@ -411,11 +442,13 @@ impl Lists {
         // An answer that is on its way must not bring anything back.
         self.channel_pages.restart(vec![]);
         self.direct_pages.restart(vec![]);
+        self.preference_pages.restart(vec![]);
         *self = Self {
             user: self.user.take(),
             standing: Standing::Outside,
             channel_pages: std::mem::take(&mut self.channel_pages),
             direct_pages: std::mem::take(&mut self.direct_pages),
+            preference_pages: std::mem::take(&mut self.preference_pages),
             renamed: self.renamed + 1,
             changes: self.changes,
             ..Self::default()
@@ -445,26 +478,72 @@ impl Lists {
         needs
     }
 
-    /// Takes a complete list, of conversations or of the other channels. What isn't in
-    /// it is gone for this person.
-    fn settle(&mut self, list: Vec<Channel>, direct: bool) -> Vec<Need> {
-        self.channels
-            .retain(|_, channel| channel.kind.is_direct() != direct);
-        if direct {
-            self.recent = list.iter().map(|channel| channel.id.clone()).collect();
-            self.direct_pages.whole = true;
+    /// Takes what is this person's own: their conversations, and how they arrange channels.
+    fn set_own(&mut self, own: UserSnapshot) -> Vec<Need> {
+        if !own.member {
+            return self.outside();
+        }
+        let mut needs = self.member();
+        if own.more {
+            // These are only the newest.
+            needs.push(Need::Directs(self.direct_pages.restart(vec![]), None));
         } else {
-            self.channel_pages.whole = true;
+            self.direct_pages.restart(vec![]);
+            needs.extend(self.settle(own.directs, true));
+        }
+        if own.more_preferences {
+            let after = own.preferences.last().map(|last| last.channel.clone());
+            let round = self.preference_pages.restart(own.preferences);
+            needs.push(Need::Preferences(round, after));
+        } else {
+            self.preference_pages.restart(vec![]);
+            self.arrange(own.preferences);
+        }
+        needs
+    }
+
+    /// Takes a complete list, of conversations or of the other channels. What isn't in
+    /// it is gone for this person, unless it was heard of since the first page.
+    fn settle(&mut self, list: Vec<Channel>, direct: bool) -> Vec<Need> {
+        let heard = if direct {
+            self.direct_pages.finish()
+        } else {
+            self.channel_pages.finish()
+        };
+        self.channels
+            .retain(|id, channel| channel.kind.is_direct() != direct || heard.contains(id));
+        if direct {
+            let listed: BTreeSet<&Id> = list.iter().map(|channel| &channel.id).collect();
+            // Those that are new since then are the newest.
+            self.recent
+                .retain(|id| heard.contains(id) && !listed.contains(id));
+            self.recent
+                .extend(list.iter().map(|channel| channel.id.clone()));
         }
         let people = list.iter().flat_map(|channel| channel.people.clone());
         let people = people.collect();
         for channel in list {
-            self.channels.insert(channel.id.clone(), channel);
+            self.channels.entry(channel.id.clone()).or_insert(channel);
         }
         self.ask(people)
     }
 
+    /// Takes all that this person has hidden or pinned, as [`Self::settle`] does.
+    fn arrange(&mut self, list: Vec<Preference>) {
+        let heard = self.preference_pages.finish();
+        self.preferences.retain(|id, _| heard.contains(id));
+        for preference in list {
+            let channel = preference.channel.clone();
+            self.preferences.entry(channel).or_insert(preference);
+        }
+    }
+
     fn set_channel(&mut self, channel: Channel) -> Vec<Need> {
+        if channel.kind.is_direct() {
+            self.direct_pages.hear(&channel.id);
+        } else {
+            self.channel_pages.hear(&channel.id);
+        }
         if channel.kind.is_direct() && !self.recent.contains(&channel.id) {
             self.recent.insert(0, channel.id.clone());
         }
@@ -749,6 +828,104 @@ mod tests {
         let again = lists.event("access", &access(&both, false));
         assert_eq!(again, [Need::Follow(true)]);
         assert_eq!(shown(&lists), ["# Channels", "general", "secret"]);
+    }
+
+    #[test]
+    fn whoever_comes_back_has_their_conversations_and_is_kept_again() {
+        let mut lists = joined();
+        let own = |member: bool| {
+            let mut own = user(member, &[direct("d1", &["mira", "theo"])], false);
+            own["preferences"] = json!([{"channel": "general", "pinnedAt": null, "hidden": true}]);
+            own
+        };
+        let all = [channel("general", "text", 1)];
+        for leaves in [false, true] {
+            if leaves {
+                lists.lost();
+                assert_eq!(lists.standing(), Standing::Outside);
+            }
+            lists.event("access", &access(&all, false));
+            lists.snapshot(WORKSPACE, &workspace(&[], &all));
+            if leaves {
+                // The rights say nothing of conversations, so some are missing here.
+                assert!(!lists.has_all_channels() && lists.remembered().is_none());
+            }
+            assert!(!lists.event("own", &own(true)).contains(&Need::Follow(true)));
+            assert_eq!(
+                shown(&lists),
+                ["# Conversations", "…", "# Hidden and archived", "general"]
+            );
+            assert!(lists.has_all_channels() && lists.remembered().is_some());
+        }
+        // Without the conversation that they have left.
+        lists.event("own", &user(true, &[], false));
+        assert_eq!(shown(&lists), ["# Channels", "general"]);
+        // It can also be the first to say that someone is in, or out.
+        assert_eq!(lists.event("own", &own(false))[0], Need::Follow(false));
+        assert_eq!(lists.event("own", &own(true))[0], Need::Follow(true));
+    }
+
+    #[test]
+    fn what_changes_while_a_long_list_loads_stays() {
+        let mut lists = joined();
+        let named = |id: &str, name: &str| {
+            let mut channel = channel(id, "text", 0);
+            channel["name"] = json!(name);
+            channel
+        };
+        let first = [named("a", "a"), named("b", "b")];
+        let needs = lists.event("access", &access(&first, true));
+        let [Need::Channels(channels, _)] = needs[..] else {
+            panic!("{needs:?}")
+        };
+        let mut own = user(true, &[], true);
+        own["morePreferences"] = json!(true);
+        let hidden = |channel: &str, hidden: bool| json!({"channel": channel, "pinnedAt": null, "hidden": hidden});
+        own["preferences"] = json!([hidden("a", true)]);
+        let needs = lists.event("own", &own);
+        let [
+            Need::Directs(directs, None),
+            Need::Preferences(preferences, Some(after)),
+        ] = &needs[..]
+        else {
+            panic!("{needs:?}")
+        };
+        assert_eq!(*after, id("a"));
+
+        lists.event("channel", &named("b", "renamed"));
+        lists.event("channel", &named("new", "new"));
+        let people = ["mira"];
+        lists.event("direct", &direct("d3", &people));
+        let mut old = direct("d1", &people);
+        old["archived"] = json!(true);
+        lists.event("direct", &old);
+        lists.event("preference", &hidden("a", false));
+        lists.event("preference", &hidden("new", true));
+
+        // All of these were read before that.
+        let page = access(&[named("c", "c")], false);
+        lists.more_channels(channels, read(&page).unwrap());
+        let page = json!({"items": [direct("d2", &people), direct("d1", &people)], "next": null});
+        lists.more_directs(*directs, read(&page).unwrap());
+        assert!(lists.has_all_channels() && lists.remembered().is_none());
+        let page = json!({"preferences": [hidden("c", true)], "more": false});
+        assert!(
+            lists
+                .more_preferences(*preferences, read(&page).unwrap())
+                .is_empty()
+        );
+        assert!(lists.remembered().is_none(), "the workspace isn't here yet");
+        let names = ["a", "b", "new"].map(|one| lists.title(lists.channel(&id(one)).unwrap()));
+        assert_eq!(names, ["a", "renamed", "new"]);
+        assert_eq!(lists.recent, [id("d3"), id("d2"), id("d1")]);
+        assert!(lists.channel(&id("d1")).unwrap().archived);
+        let is_hidden = ["a", "new", "c"].map(|one| lists.is_hidden(&id(one)));
+        assert_eq!(is_hidden, [false, true, true]);
+
+        // The next list is newer than all of that, and what is missing in it is gone.
+        lists.event("access", &access(&first, false));
+        lists.event("own", &user(true, &[], false));
+        assert_eq!(shown(&lists), ["# Channels", "a", "b"]);
     }
 
     #[test]
