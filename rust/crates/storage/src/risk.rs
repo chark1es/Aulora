@@ -77,7 +77,7 @@ impl Store {
     }
 
     fn is_durable(&self) -> bool {
-        self.persistence == Persistence::Durable
+        matches!(self.persistence(), Persistence::Durable)
     }
 
     /// Everything that is lost if the app ends now, in an order that stays the same. Ask before that,
