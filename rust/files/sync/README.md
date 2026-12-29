@@ -291,7 +291,8 @@ ID replaces it, which makes a replay after a crash harmless.
   replaced is still being recovered. When the reviewed upload then shows up in Drive
   that is a record, not a second G8. Its bytes in one more revision are a new doubt.
 - `supply` puts bytes that a person has where the capture would have hung, if their
-  MD5 and size are the lost revision's.
+  MD5 and size are the lost revision's. That takes a reading of it, and is looked at
+  once more under the link's lock.
 - `acknowledge` accepts a loss. The gap itself never changes.
 
 ### Disconnecting

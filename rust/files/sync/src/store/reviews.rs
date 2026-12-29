@@ -91,12 +91,20 @@ pub(crate) async fn hold_matches(db: &mut PgConnection, link: &str) -> Result<()
     Ok(())
 }
 
-/// A revision whose bytes a gap says are not coming.
+/// A revision whose bytes a gap says are not coming, with what a reading of it says they are. If
+/// there was none, nothing can be checked against it: what a reply to an upload says is no reading.
 pub(crate) struct LostRevision {
     pub md5: Option<String>,
     pub size: Option<u64>,
     /// What its capture would have hung off.
     pub base: i64,
+}
+
+impl LostRevision {
+    /// Whether these MD5 and size are its own.
+    pub fn has(&self, bytes: &(String, u64)) -> bool {
+        (self.md5.as_ref(), self.size) == (Some(&bytes.0), Some(bytes.1))
+    }
 }
 
 pub(crate) async fn lost_revision(
@@ -105,7 +113,7 @@ pub(crate) async fn lost_revision(
     revision: &str,
 ) -> Result<Option<LostRevision>, Error> {
     let row = sqlx::query_as::<_, (Option<String>, Option<i64>, i64)>(concat!(
-        "SELECT coalesce(m.md5,r.md5), coalesce(m.size,r.size),
+        "SELECT m.md5, m.size,
            coalesce((SELECT p.base_revision FROM drive_pushes p
              WHERE p.operation=r.candidate_of), (SELECT p.base_revision FROM drive_gaps g
              JOIN drive_pushes p ON p.operation=g.operation WHERE g.link_id=$1

@@ -56,8 +56,7 @@ impl Wanted {
 /// Bytes are verified against what `revisions.get` said last: an earlier reply
 /// may have been wrong about the revision. See `bytes_read`.
 const WANTED: &str = concat!(
-    "SELECT r.revision_id, coalesce(m.md5, r.md5) AS md5,
-      coalesce(m.size, r.size) AS size, r.first_seq, r.modified_time,
+    "SELECT r.revision_id, m.md5, m.size, r.first_seq, r.modified_time,
       r.candidate_of, ",
     may_be_ours!(),
     " AS matched, r.checked, r.look_at,

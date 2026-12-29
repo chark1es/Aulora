@@ -213,6 +213,60 @@ both!(
     }
 );
 
+// Without any reading of B there is only the reply, which gives it the upload's bytes.
+both!(
+    a_version_that_was_never_read_cannot_be_supplied_yet,
+    |shared| {
+        let (world, p) = misnamed(shared, false).await;
+        for _ in 0..30 {
+            let failed = Effect::Fail(Failure::Server);
+            world.fake.fault(Kind::Revision, 0, failed);
+        }
+        world.push(U).await;
+        let (engine, gap) = (&world.engine, world.gap("G3").await);
+        for text in [U, B] {
+            let bytes = pdf(text);
+            let supplied = engine.supply(&world.mira, &world.link, gap, &bytes).await;
+            assert!(supplied.is_err(), "nothing says that {text} is it");
+        }
+        // Now the listing has it, and says which bytes are missing.
+        world.fake.state().faults.clear();
+        world.fake.list_everything();
+        world.clock.advance(61 * MINUTE);
+        world.engine.poll().await.unwrap();
+        review(&world).await;
+        let kept = engine.supply(&world.mira, &world.link, gap, &pdf(B)).await;
+        assert_eq!(world.parents_of(kept.unwrap().revision).await, [p]);
+        world.check().await;
+    }
+);
+
+// Drive shows the version again while the bytes that an editor supplied are on their way.
+both!(supplied_bytes_are_compared_once_more, |shared| {
+    let (world, _, b, gap) = lost(shared).await;
+    let pool = world.base.pool.clone();
+    let (link, seen) = (world.link.clone(), b);
+    let probe: aulora_files::Probe = std::sync::Arc::new(move |here| {
+        let (pool, link, seen) = (pool.clone(), link.clone(), seen.clone());
+        Box::pin(async move {
+            if here == "staged" {
+                let found = "UPDATE drive_revisions SET lost=NULL
+                             WHERE link_id=$1 AND revision_id=$2";
+                let found = sqlx::query(found).bind(link).bind(seen);
+                assert_eq!(found.execute(&pool).await.unwrap().rows_affected(), 1);
+            }
+        })
+    });
+    let mut base = world.base.clone();
+    base.files = base.files.clone().with_probe(probe);
+    let engine = base.engine(&world, world.shape).await;
+    let late = engine.supply(&world.mira, &world.link, gap, &pdf(B)).await;
+    let why = late.expect_err("it is not missing any more").to_string();
+    assert!(why.contains("not missing any more"), "{why}");
+    let held = "SELECT count(*) FROM drive_revisions WHERE link_id=$1 AND held IS NOT NULL";
+    assert_eq!(world.count(held).await, 0);
+});
+
 both!(an_accepted_loss_stays_on_record, |shared| {
     let (world, _, b, gap) = lost(shared).await;
     let engine = &world.engine;
