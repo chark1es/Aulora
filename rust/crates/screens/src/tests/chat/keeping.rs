@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 use aulora_settings::{Field, Page};
-use aulora_storage::fixtures::on_disk;
+use aulora_storage::{MAX_DRAFT, fixtures::on_disk};
 
 use super::*;
 use crate::{
@@ -123,4 +123,40 @@ fn a_setting_that_is_not_saved_is_written_down_later_too() {
     let phone = phone.again();
     let desk = phone.client.sections.setting.of(phone.account).unwrap();
     assert!(desk.keep(&Page::Profile).unwrap().contains("Likes huts"));
+}
+
+/// More than a draft can have. What was there before stays until all of it is written.
+#[test]
+fn a_large_workspace_is_there_without_a_connection_too() {
+    let mut channels: Vec<Value> = (0..2_001)
+        .map(|at| {
+            let mut hall = channel(&format!("hall{at}"), "text", at);
+            hall["topic"] = json!("a".repeat(600));
+            hall
+        })
+        .collect();
+    channels.push(channel("general", "text", 3_000));
+    for one in &mut channels {
+        one["permissions"] = json!(Permissions::ALL);
+    }
+    let has = |phone: &mut Phone, title: &str| titles(&mut phone.client).contains(&title.into());
+    let (mut phone, is_full) = Phone::with_disk();
+    phone.pass(5_000);
+    is_full.store(true, Relaxed);
+    phone.hear(snapshot("workspace", workspace(&[], &channels)));
+    assert!(has(&mut phone, "hall2000"));
+    phone.pass(5_000);
+    let mut phone = phone.again_without_network();
+    assert!(has(&mut phone, "general") && !has(&mut phone, "hall2000"));
+
+    is_full.store(false, Relaxed);
+    phone.hear(welcome());
+    phone.hear(snapshot("user:mira", user(true, &[], false)));
+    phone.hear(snapshot("workspace", workspace(&[], &channels)));
+    phone.pass(5_000);
+    let store = &phone.stores[&phone.account].0;
+    let kept = store.long_draft("user:mira", "lists").unwrap();
+    assert!(kept.len() > MAX_DRAFT, "{} bytes are no test", kept.len());
+    let mut phone = phone.again_without_network();
+    assert!(has(&mut phone, "hall0") && has(&mut phone, "hall2000"));
 }

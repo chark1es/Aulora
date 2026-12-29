@@ -91,7 +91,7 @@ impl Store {
         self.stored_draft(stream, slot)
     }
 
-    fn stored_draft(&self, stream: &str, slot: &str) -> Result<Draft> {
+    pub(crate) fn stored_draft(&self, stream: &str, slot: &str) -> Result<Draft> {
         let at = self.address(DRAFT, self.scope("drafts", stream)?, slot)?;
         let Some((_, record)) = self.read(&at)? else {
             return Ok(Draft::default());
@@ -126,7 +126,7 @@ impl Store {
         }
     }
 
-    fn draft_write(&self, stream: &str, slot: &str, draft: &Draft) -> Result<Write> {
+    pub(crate) fn draft_write(&self, stream: &str, slot: &str, draft: &Draft) -> Result<Write> {
         let at = self.address(DRAFT, self.scope("drafts", stream)?, slot)?;
         let mut out = Writer::default();
         out.u64(draft.revision);
@@ -150,16 +150,27 @@ impl Store {
             // Whoever merges it saves it once more.
             return saved;
         }
+        self.hear_of_draft(stream, slot, text, saved.as_ref().err());
+        saved
+    }
+
+    /// Remembers whether only the memory has these words. `why` they weren't saved.
+    pub(crate) fn hear_of_draft(
+        &mut self,
+        stream: &str,
+        slot: &str,
+        text: &str,
+        why: Option<&Error>,
+    ) {
         // Without words there is nothing to lose. Where access has ended, the app that purges the
         // stream offers them for copying.
-        let is_over = saved.is_ok() || saved == Err(Error::Denied) || text.trim().is_empty();
+        let is_over = matches!(why, None | Some(Error::Denied)) || text.trim().is_empty();
         let place = (stream.to_owned(), slot.to_owned());
         if is_over {
             self.refused.remove(&place);
         } else {
             self.refused.insert(place);
         }
-        saved
     }
 
     /// Where the last save of a draft failed, such as on a full disk: each stream with its slot.

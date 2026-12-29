@@ -180,6 +180,49 @@ fn all_drafts_of_a_stream_are_found() -> Result<()> {
 }
 
 /// The unsaved changes of an open document, after a crash.
+/// It is written in parts, and none of them may be seen without the others.
+#[test]
+fn a_long_draft_is_whole_or_still_the_one_before() -> Result<()> {
+    let device = Device::new();
+    let mut store = device.open()?;
+    let read = |store: &Store| store.long_draft("user:mira", "lists");
+    assert_eq!(read(&store)?, "");
+    // It doesn't break inside of a letter.
+    let long = "aä".repeat(MAX_DRAFT);
+    store.save_long_draft("user:mira", "lists", &long)?;
+    assert!(read(&store)? == long);
+    let other = format!("{long}, and more");
+    device.fail(&["commit"]);
+    assert!(store.save_long_draft("user:mira", "lists", &other).is_err());
+    assert_eq!(store.refused().count(), 1);
+    device.fail(&[]);
+    drop(store);
+    let mut store = device.open()?;
+    assert!(read(&store)? == long, "half of the new one is there");
+    store.save_long_draft("user:mira", "lists", &other)?;
+    assert!(read(&store)? == other);
+
+    // Nothing of a long one stays behind.
+    store.save_long_draft("user:mira", "lists", "short")?;
+    assert_eq!(read(&store)?, "short");
+    assert_eq!(store.drafts("user:mira")?.texts, ["short"]);
+    let odd = "\u{1}2";
+    store.save_long_draft("user:mira", "lists", odd)?;
+    assert_eq!(
+        read(&store)?,
+        odd,
+        "a text that looks like a number of parts"
+    );
+    let endless = "a".repeat(65 * MAX_DRAFT);
+    assert!(
+        store
+            .save_long_draft("user:mira", "lists", &endless)
+            .is_err()
+    );
+    assert_eq!(read(&store)?, odd);
+    Ok(())
+}
+
 #[test]
 fn a_draft_can_hold_a_whole_document() -> Result<()> {
     let device = Device::new();
