@@ -164,6 +164,16 @@ impl App {
         if self.accounts.all()[0].is_online() {
             self.cut();
         }
+        // A command without an answer is only in memory, so it ends with the app. The old
+        // connection would send it again.
+        let Self {
+            accounts,
+            number,
+            socket,
+            ..
+        } = Self::new();
+        (self.accounts, self.number, self.socket) = (accounts, number, socket);
+        self.retry = None;
         self.jobs.clear();
         self.says.clear();
         self.frames.clear();
@@ -173,7 +183,8 @@ impl App {
         let (runner, step) = Runner::new(&mut self.accounts, self.number, id("mira"), now);
         self.runner = runner;
         self.take(step);
-        self.settle();
+        // It has begun to connect, and doesn't get there yet.
+        self.cut();
     }
 
     fn now(&self) -> Clock {
