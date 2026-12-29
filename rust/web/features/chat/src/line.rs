@@ -28,6 +28,10 @@ struct Inner {
     missed: bool,
     /// Events since the question whose answer will replace everything.
     pending: Option<Vec<Message>>,
+    /// The number of that question, and the last one that was given. The answers
+    /// to the ones before it are for nobody any more.
+    awaited: Option<u32>,
+    asked: u32,
     /// Counts replacements, so that a late page isn't joined to another list.
     round: u32,
 }
@@ -74,6 +78,8 @@ impl Line {
                 loading: false,
                 missed: false,
                 pending: None,
+                awaited: None,
+                asked: 0,
                 round: 0,
             }),
             rows: Rows::new(0, ESTIMATE),
@@ -118,10 +124,22 @@ impl Line {
 
     /// Call before asking for what [`Line::show`] gets. The answer can be
     /// older than an event that comes first, and even a deletion would be lost.
-    pub fn expect(&self) {
-        self.inner.update_value(|i| {
-            i.pending.get_or_insert_default();
+    /// Returns the number of the question, for [`Line::awaits`].
+    pub fn expect(&self) -> u32 {
+        let next = self.inner.try_update_value(|i| {
+            i.asked += 1;
+            i.awaited = Some(i.asked);
+            i.pending = Some(vec![]);
+            i.asked
         });
+        next.unwrap_or_default()
+    }
+
+    /// Whether the answer still takes the place of everything. Nothing newer
+    /// has done that or was asked for, and the view is still there.
+    pub fn awaits(&self, ask: u32) -> bool {
+        let awaited = self.inner.try_with_value(|i| i.awaited);
+        awaited.flatten() == Some(ask)
     }
 
     /// Replaces everything.
@@ -134,6 +152,7 @@ impl Line {
         let mut pending = None;
         self.inner.update_value(|i| {
             pending = i.pending.take();
+            i.awaited = None;
             i.track = Messages::new(thread, window);
             i.first = first;
             i.drawn.clear();
@@ -179,9 +198,12 @@ impl Line {
         appended
     }
 
-    /// The answer after [`Line::expect`] didn't come.
+    /// The answer after [`Line::expect`] didn't come, or isn't needed.
     pub fn gave_up(&self) {
-        self.inner.update_value(|i| i.pending = None);
+        self.inner.update_value(|i| {
+            i.awaited = None;
+            i.pending = None;
+        });
     }
 
     pub fn message(&self, row: i64) -> Option<Message> {
@@ -432,10 +454,10 @@ impl Line {
     /// Replaces the list with the messages at another place.
     pub fn jump(&self, from: Anchor) {
         let line = *self;
-        self.expect();
+        let ask = self.expect();
         spawn_local(async move {
             let found = line.ask(from).await;
-            if !line.alive() {
+            if !line.awaits(ask) {
                 return;
             }
             match found {

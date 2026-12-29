@@ -4,7 +4,7 @@ use crate::{
     actions::{ActionDialogs, Actions},
     counts::counts,
     line::Line,
-    room::Room,
+    room::{Room, page_shown},
     row::{card, row},
     write::Writer,
 };
@@ -16,8 +16,9 @@ use aulora_api::{
 use aulora_web_client::Link;
 use aulora_web_identity::{act, run};
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{Show, Timeline, fresh_id};
+use aulora_web_ui::{For, Show, Timeline, fresh_id};
 use leptos::{prelude::*, task::spawn_local};
+use std::{hash::Hash, time::Duration};
 
 #[component]
 pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
@@ -28,13 +29,10 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
     room.root.set(None);
     room.thread.set(Some(line));
     let target = StoredValue::new(room.target.try_update_value(Option::take).flatten());
-    let loading = StoredValue::new(false);
+    let last = StoredValue::new(0_u32);
     let load = move || {
-        if loading.get_value() {
-            return;
-        }
-        loading.set_value(true);
-        line.expect();
+        let ask = line.expect();
+        last.set_value(ask);
         room.root_heard.set_value(false);
         let reply = target.get_value();
         let from = match (&reply, line.first()) {
@@ -50,24 +48,30 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
         };
         spawn_local(async move {
             let found = shell.http().ask(&question).await;
-            if !line.alive() {
+            // It was asked again since, such as after a snapshot. This can be older.
+            if last.try_get_value() != Some(ask) {
                 return;
             }
-            loading.set_value(false);
+            // Someone can have gone elsewhere in it meanwhile.
+            let is_awaited = line.awaits(ask);
             match found {
                 Ok(found) => {
                     target.set_value(None);
                     following.set(found.following);
-                    line.show(found.replies);
                     // One from an event is as new or newer.
                     if !room.root_heard.get_value() {
                         room.root.set(Some(found.root));
                     }
+                    if !is_awaited {
+                        return;
+                    }
+                    line.show(found.replies);
                     let row = reply.and_then(|reply| line.row_of(&reply.id));
                     if let Some(row) = row {
                         line.rows.focus(row);
                     }
                 }
+                Err(_) if !is_awaited => {}
                 Err(failure) => {
                     line.gave_up();
                     // What is here stays, and is only not the newest.
@@ -229,44 +233,111 @@ fn FirstMessage(message: Message) -> impl IntoView {
     .into_any()
 }
 
+/// How long to wait before the list is asked for again, so that a lively channel asks once.
+const REFRESH: Duration = Duration::from_secs(1);
+
+/// Everything that a row of the list shows. One that is the same stays as it is.
+fn looks(one: &Followed) -> impl Hash + use<> {
+    let root = &one.root;
+    let replies = root.replies.as_ref().map(|replies| replies.count);
+    let changes = (root.edited_at, root.deleted_at);
+    (root.id.clone(), changes, replies, one.mentioned)
+}
+
 /// The threads that this account follows, mentions first. The start page has the heading.
 #[component]
 pub fn ThreadList(shell: Shell) -> impl IntoView {
     let found = RwSignal::new(None::<ThreadPage>);
     let problem = RwSignal::new(None::<String>);
     let round = StoredValue::new(0_u32);
+    // Whether the list is being brought up to date, and whether something has happened since.
+    let busy = StoredValue::new((false, false));
+    let again = RwSignal::new(0_u32);
     let load = move |more: bool| {
-        let before = found.with_untracked(|f| f.as_ref().and_then(|f| f.next.clone()));
-        let before = before.filter(|_| more);
+        let (next, held) = found.with_untracked(|found| {
+            let found = found.as_ref();
+            found.map_or((None, 0), |f| (f.next.clone(), f.items.len()))
+        });
         round.update_value(|r| *r += 1);
         let own = round.get_value();
+        busy.set_value((true, false));
         spawn_local(async move {
-            let page = shell.http().ask(&Threads { before }).await;
+            // It is as long afterwards as it was.
+            let wanted = if more { 0 } else { held };
+            let mut before = next.filter(|_| more);
+            let mut items: Vec<Followed> = vec![];
+            let page = loop {
+                match shell.http().ask(&Threads { before }).await {
+                    Ok(page) => {
+                        items.extend(page.items);
+                        before = page.next;
+                        if before.is_none() || items.len() >= wanted {
+                            break Ok(before);
+                        }
+                    }
+                    Err(failure) => break Err(failure),
+                }
+            };
+            let since = busy.try_update_value(|busy| std::mem::take(busy).1);
+            if since == Some(true) {
+                again.update(|n| *n = n.wrapping_add(1));
+            }
             if round.try_get_value() != Some(own) {
                 return;
             }
             match page {
-                Ok(page) if more => found.update(|held| {
+                Ok(next) if more => found.update(|held| {
                     if let Some(held) = held {
-                        held.items.extend(page.items);
-                        held.next = page.next;
+                        let is_new = |one: &Followed| {
+                            held.items.iter().all(|own| own.root.id != one.root.id)
+                        };
+                        items.retain(is_new);
+                        held.items.extend(items);
+                        held.next = next;
                     }
                 }),
-                Ok(page) => {
+                Ok(next) => {
                     problem.set(None);
-                    found.set(Some(page));
+                    found.set(Some(ThreadPage { items, next }));
                 }
                 Err(failure) => problem.set(Some(failure.message)),
             }
         });
     };
     let changed = counts().threads_changed();
-    let link = shell.link();
-    Effect::new(move |_| {
+    let (link, route) = (shell.link(), shell.route());
+    // This page stays in the background while someone is elsewhere.
+    let here = Memo::new(move |_| {
+        let is_open = route.with(|route| *route == Some(Route::Chat));
+        is_open && page_shown().get() && link.get() == Link::Online
+    });
+    // Each new message moves on, and each change of one that has replies.
+    let activity = Memo::new(move |_| counts().activity());
+    Effect::new(move |before: Option<bool>| {
         changed.track();
-        if link.get() == Link::Online {
+        again.track();
+        let _ = activity.get();
+        let here = here.get();
+        if here && before != Some(true) {
             load(false);
+        } else if here {
+            let was_busy = busy.try_update_value(|busy| {
+                let was = busy.0;
+                *busy = (true, was);
+                was
+            });
+            if was_busy == Some(false) {
+                set_timeout(
+                    move || {
+                        if round.try_get_value().is_some() {
+                            load(false);
+                        }
+                    },
+                    REFRESH,
+                );
+            }
         }
+        here
     });
     let open = Callback::new(move |root: Id| {
         let channel = found.with_untracked(|found| {
@@ -287,6 +358,15 @@ pub fn ThreadList(shell: Shell) -> impl IntoView {
                 {card(&one.root, place, open)}
             </li>
         }
+    };
+    // Whoever loses a channel sees nothing of it any more, also before this is asked again.
+    let shown = move || {
+        let mut all = found.with(|found| Some(found.as_ref()?.items.clone()))?;
+        all.retain(|one| {
+            let channel = aulora_web_workspace::workspace().channel(&one.root.channel);
+            channel.is_some_and(|own| own.permissions.has(Permission::ReadHistory))
+        });
+        Some(all)
     };
     let unseen = move || {
         found.with(|found| {
@@ -318,20 +398,16 @@ pub fn ThreadList(shell: Shell) -> impl IntoView {
                     "Mark all as seen"
                 </button>
             </Show>
-            {move || {
-                let found = found.get()?;
-                Some(if found.items.is_empty() {
-                    view! { <p>"Threads that you reply in or are mentioned in show up here."</p> }
-                        .into_any()
-                } else {
-                    view! {
-                        <ul role="list" class="rows">
-                            {found.items.into_iter().map(row).collect_view()}
-                        </ul>
-                    }
-                        .into_any()
-                })
-            }}
+            <Show when=move || shown().is_some_and(|all| all.is_empty())>
+                <p>"Threads that you reply in or are mentioned in show up here."</p>
+            </Show>
+            <Show when=move || shown().is_some_and(|all| !all.is_empty())>
+                <ul role="list" class="rows">
+                    <For each=move || shown().unwrap_or_default() key=looks let(one)>
+                        {row(one)}
+                    </For>
+                </ul>
+            </Show>
             <Show when=move || found.with(|f| f.as_ref().is_some_and(|f| f.next.is_some()))>
                 <button class="button" type="button" on:click=move |_| load(true)>
                     "Show more"

@@ -300,6 +300,7 @@ fn replies(room: Room, message: RwSignal<Message>) -> impl IntoView {
 pub fn card(message: &Message, place: Option<String>, open: Callback<Id>) -> AnyView {
     let (id, author, at) = (message.id.clone(), message.author.clone(), message.at);
     let count = message.replies.as_ref().map(|r| label(r.count));
+    let is_deleted = message.deleted_at.is_some();
     let (text, mentions) = (
         message.body.clone().unwrap_or_default(),
         message.mentions.clone(),
@@ -311,7 +312,11 @@ pub fn card(message: &Message, place: Option<String>, open: Callback<Id>) -> Any
                 <time datetime=when::iso(at)>{when::short(at)}</time>
                 {place.map(|place| view! { <span class="hint">{place}</span> })}
             </div>
-            <div class="text clamp">{move || body(&text, &mentions)}</div>
+            {if is_deleted {
+                view! { <p class="gone">"Message deleted"</p> }.into_any()
+            } else {
+                view! { <div class="text clamp">{move || body(&text, &mentions)}</div> }.into_any()
+            }}
             <div class="actions">
                 <button class="button" type="button" on:click=move |_| open.run(id.clone())>
                     "Show"

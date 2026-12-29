@@ -24,8 +24,9 @@ pub fn conversation(shell: Shell, place: Place, id: Id) -> AnyView {
         _ => None,
     });
     Effect::new(move |_| {
-        if let Route::Message { message, .. } = route.get() {
-            room.go_to(message);
+        let now = route.get();
+        if let Route::Message { message, .. } = &now {
+            room.go_from(message.clone(), Some(now.clone()));
         }
     });
     let title = Memo::new(move |_| {
