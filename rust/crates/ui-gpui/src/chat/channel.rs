@@ -127,6 +127,7 @@ impl Shell {
         let input = self.editor(tab);
         let handle = input.focus_handle(cx);
         composer_frame(colors, "composer", handle.is_focused(w))
+            // Mouse only: the field in it takes the keyboard itself.
             .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&handle, cx))
             .when(self.can_send(tab), |x| {
                 x.on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {

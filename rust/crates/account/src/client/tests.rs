@@ -344,6 +344,21 @@ fn signing_out_doesnt_wait_for_the_server() {
             ..
         }]
     ));
+    // The app can end before that is written, so it names the session.
+    let kept = out.iter().find_map(|one| match one {
+        Do::Keep { ticket, gone, .. } => Some((*ticket, gone.clone())),
+        _ => None,
+    });
+    let (ticket, gone) = kept.unwrap();
+    assert_eq!(gone, [id("s1")]);
+    all.handle(
+        Event::Saved {
+            ticket,
+            kept: false,
+        },
+        NOW,
+    );
+    assert_eq!(told(&mut all), [Told::Undeleted]);
     let silence = Event::Replied {
         ticket: sent(&out, path::SIGN_OUT),
         reply: None,

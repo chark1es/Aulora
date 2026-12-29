@@ -113,6 +113,9 @@ const UNSAVED: &str = "This phone couldn’t save your sign-in. You’ll have to
 const UNTOLD: &str = "You’re signed out on this phone, but the server couldn’t be told. End the \
     session from another device.";
 
+const UNDELETED: &str = "This phone couldn’t delete your sign-in yet. It tries again when Aulora starts, and \
+    nobody is signed in until then.";
+
 const UNOPENED: &str = "This phone can’t open the messages that it kept for this account. They stay \
     where they are, and new ones last until the app ends.";
 const UNCLEARED: &str = "You’re signed out, but some of the data may still be on this phone. It goes when \
@@ -751,6 +754,7 @@ impl Client {
             Told::Returned { .. } | Told::Version { .. } => {}
             Told::Unsaved => self.tell(UNSAVED),
             Told::Untold => self.tell(UNTOLD),
+            Told::Undeleted => self.tell(UNDELETED),
         }
         self.only_for_members();
     }

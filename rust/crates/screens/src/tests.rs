@@ -382,7 +382,7 @@ fn a_visit_is_saved_before_the_browser_opens_and_survives_the_app() {
     let mut client = at_the_ways();
     let google = Action::Provider("google".into());
     let out = client.act(&google, &Typed::default(), NOW);
-    let [Do::Keep { ticket, saved }] = &out[..] else {
+    let [Do::Keep { ticket, saved, .. }] = &out[..] else {
         panic!("{out:?}")
     };
     assert!(saved.visit.is_some());

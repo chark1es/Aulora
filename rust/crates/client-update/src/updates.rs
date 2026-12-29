@@ -108,11 +108,12 @@ impl Updates {
         })
     }
 
-    /// Somebody agreed to restart. The app has made sure that nothing is lost and that no
-    /// call goes on.
-    pub fn install(&mut self) -> Option<Order> {
+    /// Somebody agreed to restart for this version. The app has made sure that nothing is lost and
+    /// that no call goes on. Nothing if another one has come since they were asked.
+    pub fn install(&mut self, version: &str) -> Option<Order> {
         let offer = self.offer.clone()?;
-        (self.phase == Phase::Ready).then(|| {
+        let is_same = offer.version.to_string() == version;
+        (is_same && self.phase == Phase::Ready).then(|| {
             self.phase = Phase::Installing;
             self.problem = None;
             Order::Install(offer)
@@ -306,8 +307,11 @@ mod tests {
     #[test]
     fn nothing_is_installed_before_somebody_agrees() {
         let mut updates = ready();
-        assert_eq!(updates.install(), Some(Order::Install(offer("2.0.1"))));
-        assert_eq!(updates.install(), None);
+        assert_eq!(
+            updates.install("2.0.1"),
+            Some(Order::Install(offer("2.0.1")))
+        );
+        assert_eq!(updates.install("2.0.1"), None);
         assert_eq!(updates.tick(i64::MAX / 2, 0), None);
         updates.handle(Event::Installed(Ok(Done::Quit)), 4, true);
         assert_eq!(updates.take_done(), Some(Done::Quit));
@@ -317,11 +321,11 @@ mod tests {
     #[test]
     fn after_a_failure_somebody_can_try_again() {
         let mut updates = ready();
-        updates.install();
+        updates.install("2.0.1");
         updates.handle(Event::Installed(Err(Problem::Declined)), 4, true);
         assert_eq!(updates.phase(), Phase::Ready);
         assert_eq!(updates.problem(), Some(&Problem::Declined));
-        assert!(updates.install().is_some());
+        assert!(updates.install("2.0.1").is_some());
         // This file is gone.
         updates.handle(Event::Installed(Err(Problem::Forged)), 5, true);
         assert_eq!(updates.phase(), Phase::Found);
@@ -347,6 +351,9 @@ mod tests {
         assert_eq!(next, Some(Order::Load(offer("2.0.2"))));
         updates.handle(Event::Loaded(Ok(())), 13, true);
         assert_eq!(updates.take_news().unwrap().1, "2.0.2");
+        // Whoever agreed to the first one gets no other.
+        assert_eq!(updates.install("2.0.1"), None);
+        assert!(updates.install("2.0.2").is_some());
     }
 
     #[test]

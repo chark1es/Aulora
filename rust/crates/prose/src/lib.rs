@@ -164,6 +164,7 @@ fn styled(id: &SharedString, spans: &[Span], colors: Colors, host: &Host) -> Any
     }
     let (ranges, addresses): (Vec<_>, Vec<_>) = line.links.into_iter().unzip();
     let host = host.clone();
+    // Mouse only: whoever shows a document has buttons for its links, see [`Prose::links`].
     InteractiveText::new(SharedString::from(format!("{id}.words")), styled)
         .on_click(ranges, move |link, _, cx| {
             host.open_external(&addresses[link], cx);

@@ -6,7 +6,7 @@ mod board;
 mod chat;
 mod commands;
 mod cover;
-pub use cover::AccountRequest;
+pub use cover::{AccountRequest, end_word};
 pub mod diagnostics;
 mod dialog;
 #[cfg(target_os = "linux")]

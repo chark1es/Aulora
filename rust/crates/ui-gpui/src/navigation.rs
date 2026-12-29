@@ -169,6 +169,7 @@ fn drag() -> Div {
             cx.stop_propagation();
         }
     })
+    // Mouse only: every system has keys of its own to move a window.
     .on_mouse_down(MouseButton::Left, |e, w, _| {
         if e.click_count == 2 && cfg!(target_os = "macos") {
             // Zoom, minimize or nothing, as set in System Settings.
@@ -247,6 +248,7 @@ fn search(colors: Colors, field: &Entity<input::TextInput>, cx: &Context<Shell>)
         .gap_2()
         .child(icon(colors, "search").ml_1())
         .child(spacer().min_w_0().child(input::themed(field, colors, cx)))
+        // Mouse only: the field in it takes the keyboard itself.
         .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&handle, cx))
 }
 impl Shell {

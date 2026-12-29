@@ -3,12 +3,13 @@
 use crate::{
     Event,
     calls::{self, BackToCall, Calling, CallsFeature, Float},
+    disk,
     instance::Handed,
     lapsed::Lapsed,
     licences::LicencesFeature,
     motion, notices, open,
     people::{Heard, People, Unsaved, id_of},
-    saving::Saving,
+    saving::{Saving, Waits},
     session,
     sign_in::SignIn,
     tray, unsaved,
@@ -44,6 +45,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -98,12 +100,14 @@ pub struct Desktop {
     updating: OnceCell<Entity<Updating>>,
     /// The question is about restarting, and not about quitting.
     restarting: Cell<bool>,
-    /// What somebody has agreed to lose for the new version.
+    /// The version that somebody wants to have then.
+    wanted: RefCell<String>,
+    /// What somebody has agreed to lose with this end.
     agreed: RefCell<Stake>,
     /// The app only waits for the disk now, and then ends.
     leaving: Cell<bool>,
-    /// The windows say that the app waits for the disk, and whether that is late.
-    saving: Cell<Option<bool>>,
+    /// The app is about to end, and nobody can begin anything in the windows.
+    saving: Cell<Option<Waits>>,
     /// Ends that waiting.
     gives_up: RefCell<Option<Sender<()>>>,
     /// Whether quitting would lose anything, as of the last change without a
@@ -120,11 +124,10 @@ struct Loss {
     work: bool,
     /// Some of that work can't move to another window.
     stuck: bool,
-    /// Unsent messages, which all windows share. `crates/account` will store
-    /// them, and then this goes away.
+    /// Unsent messages, which all windows share. Those of an account count when its server is left,
+    /// or if they are only in memory: everywhere else they are there again after a restart.
     drafts: bool,
-    /// What features keep and no server has. Only for leaving a server: everywhere else it is
-    /// there again after a restart.
+    /// What features keep and no server has, for the same cases.
     places: unsaved::There,
     /// Something of a feature is on its way to a server.
     busy: bool,
@@ -141,6 +144,27 @@ struct Stake {
     texts: BTreeSet<u64>,
     /// What features have on its way, in their words.
     busy: Vec<SharedString>,
+}
+
+/// The work that several tabs have together, if these windows have all of its tabs, or if `all` of
+/// it goes in any case.
+fn shared(
+    shells: &[Entity<Shell>],
+    all: bool,
+    server: Option<&str>,
+    cx: &App,
+) -> Vec<(EntityId, Work)> {
+    let there = |shell: &Entity<Shell>| {
+        let id = shell.entity_id();
+        let work = shell.read(cx).shared_work(server, cx).into_iter();
+        work.map(move |(what, tabs, work)| (what, tabs, (id, work)))
+    };
+    let there: Vec<_> = shells.iter().flat_map(there).collect();
+    let goes = |what: EntityId, tabs: usize| {
+        all || there.iter().filter(|(other, ..)| *other == what).count() >= tabs
+    };
+    let gone = there.iter().filter(|(what, tabs, _)| goes(*what, *tabs));
+    gone.map(|(.., work)| work.clone()).collect()
 }
 
 impl Stake {
@@ -338,6 +362,7 @@ impl Desktop {
             agreed: RefCell::default(),
             leaving: Cell::default(),
             saving: Cell::default(),
+            wanted: RefCell::default(),
             gives_up: RefCell::default(),
             loses: Cell::default(),
             events,
@@ -388,7 +413,7 @@ impl Desktop {
             // Whoever closes the last window ends the app, also after a restart that they
             // thought better of.
             self.restarting.set(false);
-            if self.saving.get() == Some(true) {
+            if self.saving.get() == Some(Waits::Late) {
                 self.give_up_saving();
             }
             // It goes on until the disk has everything.
@@ -722,8 +747,9 @@ impl Desktop {
             let wish = wish.clone();
             // The window that asks is busy now.
             cx.defer(move |cx| match wish {
-                Wish::Restart => desktop.request_restart(cx),
+                Wish::Restart(version) => desktop.request_restart_to(version, cx),
                 Wish::Finish(done) => desktop.finish_update(done, cx),
+                Wish::Stay => desktop.release(cx),
             });
         })
         .detach();
@@ -740,8 +766,11 @@ impl Desktop {
         };
         if let Some((phase, version)) = updating.update(cx, |it, _| it.take_news()) {
             let ready = phase == Phase::Ready;
-            let update = Notice::Update { version, ready };
-            self.notices.borrow_mut().push_back(update);
+            let mut notices = self.notices.borrow_mut();
+            // Nobody has to hear of an older one any more.
+            notices.retain(|notice| !matches!(notice, Notice::Update { .. }));
+            notices.push_back(Notice::Update { version, ready });
+            drop(notices);
             self.go_on(cx);
         }
     }
@@ -753,36 +782,48 @@ impl Desktop {
         self.call(cx).active || calling.is_some_and(|calling| calling.read(cx).is_busy())
     }
 
-    /// Somebody agreed to the new version. Asks first if anything would be lost, and never
-    /// ends a call.
+    /// Somebody agreed to the version that is ready now.
+    #[cfg(test)]
     pub(crate) fn request_restart(self: &Rc<Self>, cx: &mut App) {
+        let version = self.updating.get().and_then(|it| it.read(cx).offered());
+        self.request_restart_to(version.unwrap_or_default(), cx);
+    }
+
+    /// Somebody agreed to this version. Asks first if anything would be lost, and never ends a
+    /// call.
+    pub(crate) fn request_restart_to(self: &Rc<Self>, version: String, cx: &mut App) {
+        let Some(updating) = self.updating.get() else {
+            return;
+        };
         // One press is enough while it still waits for the disk.
-        let waits = self.gives_up.borrow().is_some();
-        if self.updating.get().is_some() && !waits && !self.in_call(cx) {
-            self.restarting.set(true);
-            self.leave(cx);
+        if self.saving.get().is_some() || self.in_call(cx) {
+            return;
         }
+        if updating.read(cx).offered().as_ref() != Some(&version) {
+            // They were asked about another one.
+            return self.tell_of_update(cx);
+        }
+        self.wanted.replace(version);
+        self.restarting.set(true);
+        self.leave(cx);
     }
 
     /// The new version is in its place, or its installer waits for this app to end.
     fn finish_update(self: &Rc<Self>, done: Done, cx: &mut App) {
+        self.hold(Waits::Installing, cx);
         let path = match done {
-            // The installer closes the app in any case, and it has just been asked.
+            // The installer closes the app in any case. Nobody could begin anything since the look
+            // right before it.
             Done::Quit => {
                 let desktop = self.clone();
-                self.once_saved(cx, move |cx| {
-                    desktop.close_alerts(cx);
-                    session::agree();
-                    cx.quit();
-                });
-                return;
+                return self.once_saved(cx, move |cx| desktop.quit_now(cx));
             }
             Done::Restart(path) => path,
         };
         if let Some(path) = path {
             cx.set_restart_path(path);
         }
-        // People can go on writing while the system asks for a password.
+        // Something of a server can have begun while the system asked for a password.
         let desktop = self.clone();
         self.once_saved(cx, move |cx| {
             let now = desktop.losing(None, cx).1;
@@ -790,9 +831,17 @@ impl Desktop {
                 desktop.close_alerts(cx);
                 session::agree();
                 cx.restart();
+            } else {
+                // The new version comes with the next start.
+                desktop.release(cx);
             }
-            // Otherwise the new version comes with the next start.
         });
+    }
+
+    fn quit_now(&self, cx: &mut App) {
+        self.close_alerts(cx);
+        session::agree();
+        cx.quit();
     }
 
     /// Shows a new window what the others show. The first one leaves the sample.
@@ -994,6 +1043,8 @@ impl Desktop {
         {
             stake.texts.extend(people.unsent_mark(account.number));
         }
+        let shared = shared(&self.shells(), true, Some(server), cx);
+        stake.work.extend(shared);
         stake.loss.work = !stake.work.is_empty();
         stake.loss.drafts = !stake.texts.is_empty();
         let account = self
@@ -1025,8 +1076,9 @@ impl Desktop {
         let Some(server) = shell.read(cx).shown_server(cx) else {
             return;
         };
-        let account = people.read(cx).account(&server);
-        let Some((number, name)) = account.map(|it| (it.number, it.name().to_owned())) else {
+        let known = people.read(cx);
+        let account = known.account(&server);
+        let Some((number, name)) = account.map(|it| (it.number, known.name_of(it))) else {
             return;
         };
         // What is written where nobody looks is only in the store.
@@ -1206,9 +1258,13 @@ impl Desktop {
             let work = shell.read(cx).work(which, cx);
             work.into_iter().map(move |work| (id, work))
         };
-        let work: Vec<_> = shells.iter().flat_map(work).collect();
+        let mut work: Vec<_> = shells.iter().flat_map(work).collect();
         // It belongs to no window, and only goes with the app.
         let ends = closing.is_none() || last && quits;
+        // With the last window in the tray, the next one goes on with it.
+        if ends || !last {
+            work.extend(shared(&shells, ends, None, cx));
+        }
         let busy = if ends { self.busy(cx) } else { vec![] };
         let mut loss = Loss {
             busy: !busy.is_empty(),
@@ -1236,6 +1292,7 @@ impl Desktop {
         }
         // These belong to no window. They only go with the app.
         if ends {
+            self.add_fleeting(&mut stake, cx);
             for text in &*self.refused.borrow() {
                 let mut mark = DefaultHasher::new();
                 text.hash(&mut mark);
@@ -1244,6 +1301,28 @@ impl Desktop {
             }
         }
         (ending, stake)
+    }
+
+    /// Adds what people have written and only the memory has, because the system refused an
+    /// account's store its key or its file.
+    fn add_fleeting(&self, stake: &mut Stake, cx: &App) {
+        let Some(people) = self.people.get().map(|people| people.read(cx)) else {
+            return;
+        };
+        for account in people.accounts().all() {
+            let number = account.number;
+            if let Some(mark) = people.fleeting_mark(number) {
+                stake.loss.drafts = true;
+                stake.texts.insert(mark);
+            }
+            if !people.is_lasting(number) {
+                let (there, marks) = unsaved::now(number, cx);
+                for (lost, there) in stake.loss.places.iter_mut().zip(there) {
+                    *lost |= there;
+                }
+                stake.texts.extend(marks);
+            }
+        }
     }
 
     /// What features still have on its way, for everyone who is signed in.
@@ -1261,7 +1340,12 @@ impl Desktop {
             if !self.in_call(cx) {
                 self.agreed.replace(self.losing(None, cx).1);
                 let desktop = self.clone();
-                self.once_saved(cx, move |cx| desktop.install_update(cx));
+                // The window that asked is still busy.
+                cx.defer(move |cx| {
+                    desktop.hold(Waits::Held, cx);
+                    let own = desktop.clone();
+                    desktop.once_saved(cx, move |cx| own.install_update(cx));
+                });
             }
             return false;
         }
@@ -1269,16 +1353,19 @@ impl Desktop {
         if waits && self.leaving.replace(true) {
             return true;
         }
+        self.agreed.replace(self.losing(None, cx).1);
         let calling = self.calling.get().cloned();
         let left = calling
             .and_then(|calling| calling.update(cx, |calling, cx| calling.leave_for_good(cx)));
         let desktop = self.clone();
         let ends = move |cx: &mut App| {
-            let own = desktop.clone();
-            desktop.once_saved(cx, move |cx| {
-                own.close_alerts(cx);
-                session::agree();
-                cx.quit();
+            if !waits {
+                return desktop.quit_now(cx);
+            }
+            cx.defer(move |cx| {
+                desktop.hold(Waits::Held, cx);
+                let own = desktop.clone();
+                desktop.once_saved(cx, move |cx| own.quit_if_agreed(cx));
             });
         };
         match left {
@@ -1293,14 +1380,85 @@ impl Desktop {
         waits
     }
 
+    /// The disk has everything, and nobody could type since. Something can have begun all the same:
+    /// before the windows were held, or by a server. Then this asks once more.
+    fn quit_if_agreed(self: &Rc<Self>, cx: &mut App) {
+        if self.agrees(cx) {
+            return self.quit_now(cx);
+        }
+        self.leaving.set(false);
+        self.release(cx);
+        self.leave(cx);
+    }
+
+    /// Whether the end costs no more now than somebody has agreed to.
+    fn agrees(&self, cx: &App) -> bool {
+        let now = self.losing(None, cx).1;
+        self.agreed.borrow().covers(&now)
+    }
+
     /// Lets the new version take the place of this one, if that still costs no more than
-    /// somebody has agreed to. The installer for Windows closes the app by itself.
-    fn install_update(&self, cx: &mut App) {
-        if let Some(updating) = self.updating.get()
-            && !self.in_call(cx)
-            && self.agreed.borrow().covers(&self.losing(None, cx).1)
-        {
-            updating.update(cx, |updating, cx| updating.install(cx));
+    /// somebody has agreed to. The installer for Windows closes the app by itself, so this is the
+    /// last look, and the windows stay held.
+    fn install_update(self: &Rc<Self>, cx: &mut App) {
+        if self.leaving.get() {
+            // Somebody has quit meanwhile. The new version comes with the next start.
+            return;
+        }
+        let Some(updating) = self.updating.get().filter(|_| !self.in_call(cx)) else {
+            return self.release(cx);
+        };
+        if !self.agrees(cx) {
+            self.release(cx);
+            self.restarting.set(true);
+            return self.leave(cx);
+        }
+        let version = self.wanted.borrow().clone();
+        if updating.update(cx, |updating, cx| updating.install(&version, cx)) {
+            self.hold(Waits::Installing, cx);
+        } else {
+            // There is another one meanwhile.
+            self.release(cx);
+            self.tell_of_update(cx);
+        }
+    }
+
+    /// From here on nobody can type, press or join anything. What an input method is composing
+    /// counts as chosen, so call this before [`Self::once_saved`]. No window may be busy.
+    fn hold(self: &Rc<Self>, waits: Waits, cx: &mut App) {
+        aulora_ui_gpui::end_word(cx);
+        if let Some(calling) = self.calling.get() {
+            calling.update(cx, |calling, cx| calling.hold(true, cx));
+        }
+        self.say_waits(waits, cx);
+    }
+
+    /// The app goes on after all, unless somebody has quit meanwhile.
+    fn release(self: &Rc<Self>, cx: &mut App) {
+        if self.leaving.get() || self.saving.take().is_none() {
+            return;
+        }
+        if let Some(calling) = self.calling.get() {
+            calling.update(cx, |calling, cx| calling.hold(false, cx));
+        }
+        for window in self.windows.handles() {
+            let _ = window.update(cx, |root, window, cx| {
+                if let Ok(shell) = root.downcast::<Shell>() {
+                    shell.update(cx, |shell, cx| shell.set_cover(None, window, cx));
+                    self.cover(&shell, window, cx);
+                }
+            });
+        }
+    }
+
+    fn say_waits(&self, waits: Waits, cx: &mut App) {
+        self.saving.set(Some(waits));
+        for window in self.windows.handles() {
+            let _ = window.update(cx, |root, window, cx| {
+                if let Ok(shell) = root.downcast::<Shell>() {
+                    self.cover_saving(&shell, window, cx);
+                }
+            });
         }
     }
 
@@ -1322,11 +1480,15 @@ impl Desktop {
             return then(cx);
         };
         let saved = people.read(cx).saved();
+        // GPUI only waits a moment for what the app itself keeps.
+        self.windows.keep(cx);
+        let files = disk::written(cx);
         let executor = cx.background_executor().clone();
         let (ends, ended) = async_channel::bounded::<()>(1);
         self.gives_up.replace(Some(ends.clone()));
         let writes = async move {
             saved.await;
+            files.await;
             let _ = ends.try_send(());
         };
         executor.spawn(writes).detach();
@@ -1343,17 +1505,6 @@ impl Desktop {
             drop(tells);
             cx.update(|cx| {
                 desktop.gives_up.take();
-                if desktop.saving.take().is_some() {
-                    // The app can go on after all.
-                    for window in desktop.windows.handles() {
-                        let _ = window.update(cx, |root, window, cx| {
-                            if let Ok(shell) = root.downcast::<Shell>() {
-                                shell.update(cx, |shell, cx| shell.set_cover(None, window, cx));
-                                desktop.cover(&shell, window, cx);
-                            }
-                        });
-                    }
-                }
                 then(cx);
             });
         })
@@ -1362,9 +1513,8 @@ impl Desktop {
 
     /// Says in every window that the app waits for the disk, or that this is `late`.
     fn tell_saving(self: &Rc<Self>, late: bool, cx: &mut App) {
-        self.saving.set(Some(late));
-        let windows = self.windows.handles();
-        if windows.is_empty() {
+        self.say_waits(if late { Waits::Late } else { Waits::Slow }, cx);
+        if self.windows.handles().is_empty() {
             if late {
                 // Nobody can be asked, so nobody waits for ever.
                 record(Level::Error, "storage", "gave up saving before the end");
@@ -1374,21 +1524,14 @@ impl Desktop {
                 self.show(cx);
             }
         }
-        for window in windows {
-            let _ = window.update(cx, |root, window, cx| {
-                if let Ok(shell) = root.downcast::<Shell>() {
-                    self.cover_saving(&shell, window, cx);
-                }
-            });
-        }
     }
 
     fn cover_saving(&self, shell: &Entity<Shell>, window: &mut Window, cx: &mut App) {
-        let (Some(late), Some(gives_up)) = (self.saving.get(), self.gives_up.borrow().clone())
-        else {
+        let Some(waits) = self.saving.get() else {
             return;
         };
-        let page = cx.new(|cx| Saving::new(shell.downgrade(), late, gives_up, cx));
+        let gives_up = self.gives_up.borrow().clone();
+        let page = cx.new(|cx| Saving::new(shell.downgrade(), waits, gives_up, cx));
         let focus = page.read(cx).focus_handle(cx);
         let cover = Some((page.into(), focus));
         shell.update(cx, |shell, cx| shell.set_cover(cover, window, cx));
@@ -1406,10 +1549,11 @@ impl Desktop {
         let last = self.windows.count() <= 1;
         // Without an account there is nothing to save.
         let people = self.people.get().map(|people| people.read(cx));
-        let writes = people.is_some_and(|people| !people.accounts().all().is_empty());
+        let writes =
+            people.is_some_and(|people| people.is_leaving() || !people.accounts().all().is_empty());
         let stays = last && writes && Settings::get(cx).quits_on_close();
         if stays {
-            if self.saving.get() == Some(true) {
+            if self.saving.get() == Some(Waits::Late) {
                 self.give_up_saving();
             }
             self.restarting.set(false);
@@ -1648,7 +1792,8 @@ impl Desktop {
                 Notice::Beside => (
                     "Aulora is already running",
                     "The other one doesn’t answer, so this one works without its files. It won’t \
-                     save settings or windows. To change that, quit both and start Aulora again.",
+                     save settings, windows or what you write, and you have to sign in again. To \
+                     change that, quit both and start Aulora once more.",
                 ),
                 Notice::Unasked => (
                     "Aulora is still running",
@@ -1678,11 +1823,14 @@ impl Desktop {
                     desktop.give_up();
                 }
                 cx.update(|cx| {
-                    if let (Ok(1), Notice::Update { ready, .. }) = (answer, notice) {
+                    if let (Ok(1), Notice::Update { ready, version }) = (answer, notice) {
                         if ready {
-                            return desktop.request_restart(cx);
+                            return desktop.request_restart_to(version, cx);
                         }
-                        if let Some(updating) = desktop.updating.get() {
+                        let updating = desktop.updating.get();
+                        if updating.is_some_and(|it| it.read(cx).offered() != Some(version)) {
+                            desktop.tell_of_update(cx);
+                        } else if let Some(updating) = updating {
                             updating.update(cx, |it, cx| it.load(cx));
                         }
                     }
@@ -2032,7 +2180,7 @@ impl Desktop {
 
     /// Loads the preferences and writes every change to them.
     fn keep_settings(self: Rc<Self>, cx: &mut App) {
-        let Some(file) = SettingsFile::for_this_run() else {
+        let Some(file) = SettingsFile::for_this_run().map(Arc::new) else {
             return;
         };
         let loaded = file.load().unwrap_or_else(|error| {
@@ -2054,15 +2202,18 @@ impl Desktop {
             if *written.borrow() == now {
                 return;
             }
-            let saved = file.save(&SavedSettings {
+            let settings = SavedSettings {
                 text_size: now.text_size,
                 reduce_motion: now.reduce_motion,
                 quit_on_close: now.quit_on_close,
                 keys: now.keys.clone(),
+            };
+            let file = file.clone();
+            disk::write("settings", cx, move || {
+                if let Err(error) = file.save(&settings) {
+                    record(Level::Error, "settings", format!("save: {error}"));
+                }
             });
-            if let Err(error) = saved {
-                record(Level::Error, "settings", format!("save: {error}"));
-            }
             let keys_changed = written.borrow().keys != now.keys;
             written.replace(now);
             if keys_changed && cfg!(target_os = "macos") {

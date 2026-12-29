@@ -10,7 +10,7 @@ mod windows;
 #[cfg(test)]
 pub(crate) use sound::PLAYED;
 
-use crate::{APP_ID, Event, desktop::Desktop, people::People};
+use crate::{APP_ID, Event, desktop::Desktop, disk, people::People};
 use async_channel::Sender;
 use aulora_client_notices::{Badge, Cue, Notice, Settings, Sounds, View};
 use aulora_for_you::{Model, Opened, System, Way, views, way};
@@ -21,11 +21,14 @@ use aulora_ui_gpui::{
     diagnostics::{Level, record},
 };
 use gpui::{App, Entity, SystemNotification};
-use std::rc::{Rc, Weak};
+use std::{
+    rc::{Rc, Weak},
+    sync::Arc,
+};
 
 struct Local {
     desktop: Weak<Desktop>,
-    file: Option<NoticesFile>,
+    file: Option<Arc<NoticesFile>>,
     player: sound::Player,
     /// GPUI can't take a notice away on Linux, and doesn't guard its text.
     #[cfg(target_os = "linux")]
@@ -51,9 +54,9 @@ pub fn start(desktop: &Rc<Desktop>, events: Sender<Event>, cx: &mut App) -> Enti
     let system = Local {
         desktop: Rc::downgrade(desktop),
         player: sound::Player::new(real),
+        file: file.map(Arc::new),
         #[cfg(target_os = "linux")]
         shade: real.then(|| linux::Shade::start(events)).flatten(),
-        file,
     };
     let settings = system.saved();
     let model = aulora_for_you::start(settings, system, cx);
@@ -130,7 +133,7 @@ fn take_sounds(file: &NoticesFile, people: &Entity<People>, model: &Entity<Model
 impl Local {
     /// What someone chose before, or what is usual if that can't be read.
     fn saved(&self) -> Settings {
-        let saved = self.file.as_ref().map(NoticesFile::load).transpose();
+        let saved = self.file.as_ref().map(|file| file.load()).transpose();
         let saved = saved.unwrap_or_else(|error| {
             record(Level::Warning, "notices", format!("load: {error}"));
             None
@@ -207,12 +210,16 @@ impl System for Local {
         Some(views(&seen, cx))
     }
 
-    fn keep(&self, settings: &Settings, _: &mut App) {
-        let Some(file) = &self.file else { return };
+    fn keep(&self, settings: &Settings, cx: &mut App) {
+        let Some(file) = self.file.clone() else {
+            return;
+        };
         let text = serde_json::to_string(settings).unwrap_or_default();
-        if let Err(error) = file.save(&text) {
-            record(Level::Error, "notices", format!("save: {error}"));
-        }
+        disk::write("notices", cx, move || {
+            if let Err(error) = file.save(&text) {
+                record(Level::Error, "notices", format!("save: {error}"));
+            }
+        });
     }
 
     fn tell(&self, words: &str, cx: &mut App) {

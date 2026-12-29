@@ -34,9 +34,12 @@ const EVERY: Duration = Duration::from_secs(60);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wish {
     /// Somebody agreed. See that nothing is lost, and then call [`Updating::install`].
-    Restart,
+    /// It is about this version, and no newer one.
+    Restart(String),
     /// The new version is in its place.
     Finish(Done),
+    /// It couldn't be installed, so this one goes on.
+    Stay,
 }
 
 pub struct Updating {
@@ -155,8 +158,12 @@ impl Updating {
     }
 
     pub(crate) fn hear(&mut self, event: Event, spare: bool, cx: &mut Context<Self>) {
+        let failed = matches!(event, Event::Installed(Err(_)));
         let order = self.updates.handle(event, now().unix, spare);
         self.give(order, cx);
+        if failed {
+            cx.emit(Wish::Stay);
+        }
         if let Some(problem) = self.updates.problem() {
             record(Level::Warning, "updates", problem.to_string());
         }
@@ -207,10 +214,19 @@ impl Updating {
         self.give(order, cx);
     }
 
-    /// Only after somebody agreed, and once nothing can be lost.
-    pub fn install(&mut self, cx: &mut Context<Self>) {
-        let order = self.updates.install();
+    /// The version that can be loaded or installed now.
+    pub fn offered(&self) -> Option<String> {
+        let offer = self.updates.offer()?;
+        Some(offer.version.to_string())
+    }
+
+    /// Only after somebody agreed to this version, and once nothing can be lost. False if there is
+    /// another one meanwhile.
+    pub fn install(&mut self, version: &str, cx: &mut Context<Self>) -> bool {
+        let order = self.updates.install(version);
+        let begins = order.is_some();
         self.give(order, cx);
+        begins
     }
 }
 
@@ -259,11 +275,12 @@ struct UpdatesView {
 }
 
 /// What a button does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Press {
     Ask,
     Load,
-    Restart,
+    /// For the version that the screen names.
+    Restart(String),
     Page,
 }
 
@@ -321,7 +338,11 @@ fn said(updating: &Updating) -> Said {
             };
             Said {
                 more: Some(more.into()),
-                button: Some(("Restart now", Press::Restart, !updating.in_call)),
+                button: Some((
+                    "Restart now",
+                    Press::Restart(next.clone()),
+                    !updating.in_call,
+                )),
                 ..say(format!("Aulora {next} is ready."))
             }
         }
@@ -335,7 +356,7 @@ impl UpdatesView {
         self.updating.update(cx, |updating, cx| match press {
             Press::Ask => updating.ask(cx),
             Press::Load => updating.load(cx),
-            Press::Restart => cx.emit(Wish::Restart),
+            Press::Restart(version) => cx.emit(Wish::Restart(version)),
             Press::Page => cx.open_url(PAGE),
         });
     }
@@ -365,7 +386,7 @@ impl Render for UpdatesView {
         let notes = notes.filter(|notes| !notes.is_empty());
         let button = button.map(|(words, press, enabled)| {
             kit::button(colors, id("updates.go"), words, Kind::Main, enabled).when(enabled, |x| {
-                x.on_click(cx.listener(move |this, _, _, cx| this.press(press, cx)))
+                x.on_click(cx.listener(move |this, _, _, cx| this.press(press.clone(), cx)))
             })
         });
         kit::page(id("updates"), "Updates")
@@ -428,6 +449,12 @@ pub(crate) mod tests {
         updating
     }
 
+    /// The one for Windows, which waits for the app to end.
+    pub fn installer_waits(updating: &Entity<Updating>, cx: &mut App) {
+        let done = Event::Installed(Ok(Done::Quit));
+        updating.update(cx, |updating, cx| updating.hear(done, true, cx));
+    }
+
     /// The new version is in its place now.
     pub fn exchange(updating: &Entity<Updating>, cx: &mut App) {
         let done = Event::Installed(Ok(Done::Restart(None)));
@@ -459,17 +486,16 @@ pub(crate) mod tests {
         hear(Event::Moved(Some(40)), false, cx);
         assert_eq!(look(cx).more.as_deref(), Some("40 %"));
         hear(Event::Loaded(Ok(())), false, cx);
-        assert_eq!(look(cx).button, Some(("Restart now", Press::Restart, true)));
+        let restart = |enabled| Some(("Restart now", Press::Restart("2.0.1".into()), enabled));
+        assert_eq!(look(cx).button, restart(true));
         // A call goes on in any case.
         updating.update(cx, |it, cx| it.set_call(true, cx));
-        assert_eq!(
-            look(cx).button,
-            Some(("Restart now", Press::Restart, false))
-        );
+        assert_eq!(look(cx).button, restart(false));
         updating.update(cx, |it, cx| it.set_call(false, cx));
-        updating.update(cx, Updating::install);
+        assert!(!updating.update(cx, |it, cx| it.install("2.0.0", cx)));
+        assert!(updating.update(cx, |it, cx| it.install("2.0.1", cx)));
         assert_eq!(look(cx).button, None);
         hear(Event::Installed(Err(Problem::Declined)), false, cx);
-        assert_eq!(look(cx).button, Some(("Restart now", Press::Restart, true)));
+        assert_eq!(look(cx).button, restart(true));
     }
 }

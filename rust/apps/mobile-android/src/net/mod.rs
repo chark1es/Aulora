@@ -29,14 +29,19 @@ pub fn start(env: &mut Env, folder: Option<&Path>) -> Result<Net> {
     load_bindings(env)?;
     let wake = waker(env, NEWS)?;
     let file = folder.map(|folder| folder.join("accounts"));
-    Net::start(
+    let left = file.as_deref().map(vault::left);
+    let net = Net::start(
         VERSION,
         format!("Aulora/{VERSION} (Android)"),
         move || Vault::new(file),
         AndroidTrust::new,
         wake,
-    )
-    .map_err(|_| Error::NullPtr("network thread"))
+    );
+    let net = net.map_err(|_| Error::NullPtr("network thread"))?;
+    Ok(match left {
+        Some(left) => net.noting(left),
+        None => net,
+    })
 }
 
 /// The accounts' stores, beside the sign-ins. Each has a thread of its own, which wakes the

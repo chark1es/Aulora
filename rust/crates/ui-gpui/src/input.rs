@@ -20,11 +20,11 @@ use std::{
 
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, Subscription, TextStyle,
-    UTF16Selection, UnderlineStyle, Window, WindowId, actions, div, fill, point, prelude::*, px,
-    relative, size,
+    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, Global,
+    GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style,
+    Subscription, TextStyle, UTF16Selection, UnderlineStyle, WeakEntity, Window, WindowId, actions,
+    div, fill, point, prelude::*, px, relative, size,
 };
 
 use history::Kind;
@@ -76,6 +76,19 @@ struct ImeReplay {
     commits: usize,
 }
 
+/// The field with the last word that an input method began.
+struct Composing(WeakEntity<TextInput>);
+impl Global for Composing {}
+
+/// Whoever is choosing a word has chosen the one that stands there. Nobody types in two windows
+/// at once, so there is at most one.
+pub(super) fn end_word(cx: &mut App) {
+    let field = cx.try_global::<Composing>().and_then(|it| it.0.upgrade());
+    if let Some(field) = field.filter(|field| field.read(cx).marked_range.is_some()) {
+        field.update(cx, TextInput::end_word);
+    }
+}
+
 pub(super) struct TextInput {
     replay: Option<ImeReplay>,
     focus_handle: FocusHandle,
@@ -89,6 +102,10 @@ pub(super) struct TextInput {
     /// See [`Caret`].
     leading: bool,
     pub(super) marked_range: Option<Range<usize>>,
+    /// The text before an input method began its word. Until that is chosen, nobody else gets it.
+    settled: SharedString,
+    /// What the text became elsewhere since then.
+    waiting: Option<SharedString>,
     /// How many lines show at most. A field of one never holds a line break, and
     /// scrolls to the side.
     pub(super) rows: usize,
@@ -761,6 +778,8 @@ pub(super) fn field(
         selection_reversed: false,
         leading: false,
         marked_range: None,
+        settled: "".into(),
+        waiting: None,
         rows: 1,
         enters: false,
         lends_arrows: false,
@@ -891,6 +910,37 @@ impl TextInput {
         self.restore(value, cx);
         self.selected_range = caret..caret;
         cx.notify();
+    }
+
+    /// The text without a word that somebody is still choosing.
+    pub(super) fn settled(&self) -> &SharedString {
+        if self.marked_range.is_some() {
+            &self.settled
+        } else {
+            &self.content
+        }
+    }
+
+    /// Takes what the text became elsewhere, once the word that is being composed is chosen.
+    pub(super) fn wait_with(&mut self, value: SharedString) {
+        self.waiting = Some(value);
+    }
+
+    /// The word is chosen, or gone. What changed elsewhere meanwhile comes in beside it.
+    fn catch_up(&mut self, cx: &mut Context<Self>) {
+        if let Some(theirs) = self.waiting.take() {
+            let (text, caret) = super::drafts::merge(&self.settled, &self.content, &theirs);
+            self.rejoin(text.into(), caret, cx);
+        }
+    }
+
+    /// Takes the word as it stands there, without asking the input method.
+    pub(super) fn end_word(&mut self, cx: &mut Context<Self>) {
+        if self.marked_range.take().is_some() {
+            self.history.composed(&self.content);
+            self.catch_up(cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn only_caret(&self) -> Option<usize> {

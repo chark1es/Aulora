@@ -727,6 +727,7 @@ pub trait Grids: Shows {
                     .right(bar)
                     .bottom(bar)
                     .overflow_hidden()
+                    // Mouse only: Shift and the arrow keys choose several cells too.
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::press_cells))
                     .child(self.measured(cx))
                     .children(cells),
@@ -929,6 +930,7 @@ pub trait Grids: Shows {
             .right_0()
             .bottom_0()
             .bg(kit::color(colors.surface_2))
+            // Mouse only: the arrow keys go through the cells, and what is seen follows.
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event, w, cx| {

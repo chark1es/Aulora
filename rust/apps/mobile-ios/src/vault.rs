@@ -6,9 +6,12 @@
 //! own folder, which iOS does delete, says that the item is ours. Without the file, the item
 //! is from an earlier installation and goes.
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
-use aulora_account::{Kept, Saved, Unopened, thread};
+use aulora_account::{Kept, Left, Saved, Unopened, thread};
 use aulora_api_client::Secret;
 
 /// The one item in the keychain.
@@ -31,12 +34,19 @@ pub struct Vault<I> {
     mark: PathBuf,
     /// Whose sign-ins the item holds, as far as this process knows.
     holds: Vec<Kept>,
+    left: Left,
+}
+
+/// Where it stands who has signed out, beside the `mark`.
+pub fn left(mark: &Path) -> Left {
+    Left::new(mark.with_file_name("signed-out"))
 }
 
 impl<I: Item> Vault<I> {
     /// `mark` is a file in a folder of the app that iOS deletes with it.
     pub fn new(item: I, mark: PathBuf) -> Self {
         Self {
+            left: left(&mark),
             item,
             mark,
             holds: Vec::new(),
@@ -60,6 +70,10 @@ impl<I: Item> Vault<I> {
 }
 
 impl<I: Item> thread::Vault for Vault<I> {
+    fn left(&self) -> Option<&Left> {
+        Some(&self.left)
+    }
+
     fn read(&mut self) -> Result<Saved, Unopened> {
         let found = self.item.read().map_err(|Locked| Unopened::Busy)?;
         let ours = self.mark.exists();

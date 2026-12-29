@@ -236,6 +236,7 @@ pub fn choices(
         .bg(c(colors.surface_1))
         .border_1()
         .border_color(c(colors.border))
+        // Mouse only: the press must not take the keyboard from the field.
         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
 }
 

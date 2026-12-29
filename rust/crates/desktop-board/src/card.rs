@@ -465,6 +465,12 @@ impl CardView {
                     .h(kit::space(room(&card.notes)))
                     .child(self.prose.show(&self.desk.host, tick, cx)),
             )
+            .children(self.opens(
+                "description",
+                &self.prose.links(colors),
+                "the description",
+                cx,
+            ))
         })
         .when(edits, |x| {
             x.child(

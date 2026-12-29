@@ -185,7 +185,7 @@ impl Accounts {
             name: gone.name().to_owned(),
             why,
         });
-        self.keep(Asked::Nothing)
+        self.keep_without(vec![gone.kept.session.clone()], Asked::Nothing)
     }
 
     /// After an account has lost its session, and stays.
@@ -228,6 +228,10 @@ impl Accounts {
     }
 
     fn keep(&mut self, then: Asked) -> Do {
+        self.keep_without(vec![], then)
+    }
+
+    fn keep_without(&mut self, gone: Vec<Id>, then: Asked) -> Do {
         let accounts = self.accounts.iter().map(|a| a.kept.clone()).collect();
         Do::Keep {
             ticket: self.tickets.ask(then),
@@ -235,6 +239,7 @@ impl Accounts {
                 accounts,
                 visit: self.visit.clone(),
             },
+            gone,
         }
     }
 
@@ -259,8 +264,14 @@ impl Accounts {
                 }
                 Some(Asked::Mark) => vec![],
                 _ => {
-                    if !kept && !self.accounts.is_empty() {
-                        self.told.push(Told::Unsaved);
+                    if !kept {
+                        let is_empty = self.accounts.is_empty();
+                        let told = if is_empty {
+                            Told::Undeleted
+                        } else {
+                            Told::Unsaved
+                        };
+                        self.told.push(told);
                     }
                     vec![]
                 }

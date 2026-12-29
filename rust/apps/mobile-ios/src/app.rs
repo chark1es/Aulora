@@ -66,7 +66,7 @@ use crate::{
     shared::{self, CHANCE, now, random, ticks},
     sound::{self, Interruptions},
     trust::AppleTrust,
-    vault::Vault,
+    vault::{self, Vault},
     visit::Visit,
 };
 
@@ -264,6 +264,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     }
     let folder = own_folder();
     let mark = folder.join("signed-in");
+    let left = vault::left(&mark);
     let net = Net::start(
         VERSION,
         format!("Aulora/{VERSION} (iOS)"),
@@ -275,7 +276,8 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         },
     )
     // Without this thread the app can do nothing, so a crash that iOS reports is better.
-    .expect("the network's thread starts");
+    .expect("the network's thread starts")
+    .noting(left);
     let messages = folder.join("stores");
     without_backup(&messages);
     let files = folder.join("files");

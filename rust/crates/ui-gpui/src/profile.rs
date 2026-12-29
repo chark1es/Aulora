@@ -332,6 +332,7 @@ impl Shell {
         let mut tabs = self.open_tabs().into_iter();
         let mut drafts = self.views.drafts.iter();
         tabs.any(|(server, tab)| server == slot && self.unsaved_in(tab, cx))
+            || !self.shared_work(Some(id), cx).is_empty()
             || drafts.any(|((server, _), text)| *server == slot && !text.trim().is_empty())
     }
 

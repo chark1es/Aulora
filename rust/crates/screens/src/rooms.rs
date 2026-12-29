@@ -115,7 +115,11 @@ impl Rooms {
             // Its store stays open, with what waits to be sent, for the next sign-in or to be
             // cleared. Its connection has said already that it is over.
             Told::Lapsed { .. } => vec![],
-            Told::Returned { .. } | Told::Version { .. } | Told::Unsaved | Told::Untold => vec![],
+            Told::Returned { .. }
+            | Told::Version { .. }
+            | Told::Unsaved
+            | Told::Untold
+            | Told::Undeleted => vec![],
         }
     }
 

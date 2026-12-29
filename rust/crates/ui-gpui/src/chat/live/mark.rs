@@ -155,6 +155,7 @@ impl Shell {
         let shell = self.views.timelines[&tab].shell.clone();
         let (down, up, out) = (shell.clone(), shell.clone(), shell.clone());
         let menu = shell;
+        // Mouse only: the menu of the message marks it as unread too.
         row.on_mouse_down(MouseButton::Left, move |e, w, cx| {
             // A control inside the row has already taken the press.
             let alt = e.modifiers == Modifiers::alt() && !w.default_prevented();
