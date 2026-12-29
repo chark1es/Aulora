@@ -844,6 +844,31 @@ impl Desks {
         let left = (MINUTE - server.rem_euclid(MINUTE)).unsigned_abs();
         desk.minute = front.as_ref().map(|_| now.ticks + left + 50);
 
+        // One from another version of the app isn't nothing, so nothing takes its place.
+        let kept = |draft: &str| desk.services.draft(draft).filter(|text| !text.is_empty());
+        let odd = [
+            (
+                Pane::Plan,
+                desk.plan.is_none(),
+                DRAFT,
+                kept(DRAFT).is_some_and(|text| Plan::read(text).is_none()),
+            ),
+            (
+                Pane::EventForm,
+                desk.event.is_none(),
+                EVENT,
+                kept(EVENT).is_some_and(|text| Writing::read(text).is_none()),
+            ),
+        ];
+        let odd = odd
+            .into_iter()
+            .find(|(pane, is_free, _, is_odd)| *is_free && *is_odd && open.contains(pane));
+        if let Some((_, _, draft, _)) = odd {
+            return self.call(accounts, account, now, |services, accounts, now| {
+                services.odd_draft(accounts, draft, now)
+            });
+        }
+
         // The form is only there while someone needs it, or while it has something.
         let has_plan = open.contains(&Pane::Plan);
         if !has_plan {

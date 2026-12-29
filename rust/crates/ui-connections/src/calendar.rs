@@ -254,8 +254,16 @@ impl CalendarView {
                 w.focus(&form.title.focus_handle(cx), cx);
                 self.side = Side::Form(Box::new(form));
             }
-            // It is from another version of the app.
-            None => self.forget(cx),
+            // It is from another version of the app. The page says so then.
+            None => {
+                if let Some(model) = &self.model {
+                    model.update(cx, |model, cx| {
+                        model.drive(cx, |services, accounts, now| {
+                            services.odd_draft(accounts, DRAFT, now)
+                        });
+                    });
+                }
+            }
         }
         cx.notify();
     }

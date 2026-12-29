@@ -337,7 +337,17 @@ impl MeetingsView {
         let Some(model) = &self.model else { return };
         let (offset, now) = clock(model, cx);
         let kept = self.draft(cx);
+        let is_there = kept.is_some();
         let kept = kept.and_then(|text| serde_json::from_str::<Rough>(&text).ok());
+        if is_there && kept.is_none() {
+            // It is from another version of the app. The page says so then.
+            model.update(cx, |model, cx| {
+                model.drive(cx, |services, accounts, now| {
+                    services.odd_draft(accounts, DRAFT, now)
+                });
+            });
+            return cx.notify();
+        }
         let rough = kept.unwrap_or_else(|| {
             let (first, from) = soon(now, &offset);
             let form = Form::new(first, from);

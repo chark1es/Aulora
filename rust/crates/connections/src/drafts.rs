@@ -175,6 +175,16 @@ impl Drafts {
         draft.is_some_and(|draft| draft.unknown)
     }
 
+    /// A form that this version of the app doesn't understand. It isn't nothing, so nothing takes
+    /// its place either.
+    pub fn odd(&mut self, ctx: &mut Ctx<'_>, name: &str) {
+        let draft = self.all.get_mut(&format!("{PREFIX}{name}"));
+        if let Some(draft) = draft.filter(|draft| draft.sending.is_none()) {
+            (draft.text, draft.unknown) = (None, true);
+            ctx.changed(Part::Drafts);
+        }
+    }
+
     /// Somebody goes on without what may be there.
     pub fn start_without(&mut self, ctx: &mut Ctx<'_>, name: &str) {
         if self.is_unknown(name) {

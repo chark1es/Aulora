@@ -1143,6 +1143,12 @@ impl Services {
         self.drafts.is_unknown(name)
     }
 
+    /// The view can't read the form in this draft, such as one from a newer version of the app. Then
+    /// it is unknown, too.
+    pub fn odd_draft(&mut self, accounts: &mut Accounts, name: &str, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| this.drafts.odd(ctx, name))
+    }
+
     /// Somebody has read that, and goes on without what may be there.
     pub fn start_without_draft(&mut self, accounts: &mut Accounts, name: &str, now: Now) -> Step {
         self.act(accounts, now, |this, ctx| {

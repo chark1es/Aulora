@@ -1118,6 +1118,22 @@ fn somebody_can_start_without_a_draft_that_nobody_can_read() {
 }
 
 #[test]
+fn a_form_from_another_version_is_only_given_up_by_somebody() {
+    let mut app = App::connected();
+    write(&mut app, "event", "{newer");
+    app.call(|services, accounts, now| services.odd_draft(accounts, "event", now));
+    assert!(app.services.is_draft_unknown("event"));
+    write(&mut app, "event", "{}");
+    app.restart();
+    assert_eq!(app.services.draft("event"), Some("{newer"));
+    app.call(|services, accounts, now| services.odd_draft(accounts, "event", now));
+    app.call(|services, accounts, now| services.start_without_draft(accounts, "event", now));
+    assert_eq!(app.services.draft("event"), Some(""));
+    write(&mut app, "event", "{}");
+    assert_eq!(app.services.draft("event"), Some("{}"));
+}
+
+#[test]
 fn whoever_types_before_the_device_has_answered_gets_both() {
     let mut app = App::connected();
     let name = comment_draft(&subject());
