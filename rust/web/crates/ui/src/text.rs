@@ -1,6 +1,7 @@
 //! What someone types where the server has something too.
 use crate::{Show, TextField};
 use leptos::prelude::*;
+use std::collections::BTreeSet;
 
 /// A text that follows the server until someone types into it. What was typed before the
 /// server's first answer stays. If somebody else changes it later, both stand there, and
@@ -47,9 +48,16 @@ impl Text {
         }
     }
 
+    /// The server takes the blanks around a text away, so they are no change.
     pub fn is_changed(self) -> bool {
         self.value
-            .with(|value| self.base.with(|base| value != base))
+            .with(|value| self.base.with(|base| value.trim() != base.trim()))
+    }
+
+    /// What to send, or nothing if they didn't change it: somebody else can have done that a
+    /// moment ago. Ask [`Text::ready`] before.
+    pub fn change(self) -> Option<String> {
+        untrack(|| self.is_changed()).then(|| self.value.get_untracked())
     }
 
     /// What to save, or nothing while somebody else's text waits for a choice.
@@ -61,7 +69,10 @@ impl Text {
     /// The server took this. The page can have heard of it before the answer, and then it isn't
     /// somebody else's.
     pub fn saved(self, text: String) {
-        let own = |theirs: &Option<String>| theirs.as_ref() == Some(&text);
+        let own = |theirs: &Option<String>| {
+            let theirs = theirs.as_ref();
+            theirs.is_some_and(|theirs| theirs.trim() == text.trim())
+        };
         if self.theirs.try_with_untracked(own) == Some(true) {
             self.theirs.set(None);
         }
@@ -127,5 +138,76 @@ impl Text {
             {self.meanwhile()}
         }
         .into_any()
+    }
+}
+
+/// The same for what is on or off. Two people who change it can only want the same, so nobody
+/// ever has to choose.
+#[derive(Clone, Copy)]
+pub struct Flag {
+    pub on: RwSignal<bool>,
+    base: RwSignal<bool>,
+}
+
+impl Flag {
+    pub fn new(now: bool) -> Self {
+        Self {
+            on: RwSignal::new(now),
+            base: RwSignal::new(now),
+        }
+    }
+
+    /// The server has this now.
+    pub fn follow(self, now: bool) {
+        if self.change().is_none() {
+            self.on.set(now);
+        }
+        self.base.set(now);
+    }
+
+    pub fn is_changed(self) -> bool {
+        self.on.get() != self.base.get()
+    }
+
+    /// What to send, or nothing if they didn't change it.
+    pub fn change(self) -> Option<bool> {
+        let on = self.on.get_untracked();
+        (on != self.base.get_untracked()).then_some(on)
+    }
+}
+
+/// A list as it is `now`, with what this person has added and taken out since they saw it.
+/// Whatever others did to it meanwhile stays.
+pub fn merged<T: Ord + Clone>(
+    now: &BTreeSet<T>,
+    seen: &BTreeSet<T>,
+    mine: &BTreeSet<T>,
+) -> BTreeSet<T> {
+    let stays = now
+        .iter()
+        .filter(|one| mine.contains(*one) || !seen.contains(*one));
+    stays.chain(mine.difference(seen)).cloned().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_keeps_what_others_did_to_it() {
+        let set = |names: &str| -> BTreeSet<String> {
+            names.split_whitespace().map(str::to_owned).collect()
+        };
+        let after = |now: &str, seen: &str, mine: &str| merged(&set(now), &set(seen), &set(mine));
+        // One takes Alice out, and the other adds Bob.
+        assert_eq!(
+            after("mira", "alice mira", "alice bob mira"),
+            set("bob mira")
+        );
+        // One adds Carol, and the other takes Alice out.
+        assert_eq!(after("alice carol", "alice", ""), set("carol"));
+        // Both do the same, or nobody does anything.
+        assert_eq!(after("bob", "alice", "bob"), set("bob"));
+        assert_eq!(after("alice", "alice", "alice"), set("alice"));
     }
 }

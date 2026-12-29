@@ -1,5 +1,5 @@
 //! What a board is called, its columns and labels, and who can see it.
-use crate::model::Open;
+use crate::{boards::PRIVATE, model::Open};
 use aulora_api::{
     Id,
     board::{ArchiveBoard, Board, Column, DeleteBoard, Label, MAX_COLUMNS, MAX_LABELS, ShareBoard},
@@ -9,7 +9,7 @@ use aulora_web_client::new_id;
 use aulora_web_identity::run;
 use aulora_web_shell::{Part, Route, piece};
 use aulora_web_ui::{
-    Confirm, Dialog, For, Show, Text, TextArea, TextField, Toggle, empties, fresh_id,
+    Confirm, Dialog, For, Show, Text, TextArea, TextField, Toggle, empties, fresh_id, merged,
 };
 use aulora_web_workspace::choose_people;
 use leptos::prelude::*;
@@ -92,18 +92,30 @@ fn Naming(open: Open) -> impl IntoView {
         (board.name.clone(), board.description.clone())
     });
     let (name, description) = now.get_untracked();
-    let (name, description) = (RwSignal::new(name), RwSignal::new(description));
+    let (name, description) = (Text::new(name), Text::new(description));
+    Effect::new(move |_| {
+        let (called, described) = now.get();
+        name.follow(called);
+        description.follow(described);
+    });
+    open.shell.protect(Signal::derive(move || {
+        name.is_changed() || description.is_changed()
+    }));
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let wanted = (name.get_untracked(), description.get_untracked());
+        // Both texts stand there while somebody has to choose.
+        let (Some(called), Some(described)) = (name.ready(), description.ready()) else {
+            return;
+        };
         open.set(
-            |board, change| {
-                // What someone else changed meanwhile stays.
-                change.name = Some(wanted.0).filter(|name| *name != board.name);
-                change.description = Some(wanted.1).filter(|text| *text != board.description);
+            |_, change| {
+                change.name = name.change();
+                change.description = description.change();
             },
             move |done| {
                 if done {
+                    name.saved(called);
+                    description.saved(described);
                     open.shell.say("Saved");
                 }
             },
@@ -111,8 +123,10 @@ fn Naming(open: Open) -> impl IntoView {
     };
     view! {
         <form on:submit=save>
-            <TextField label="Name of the board" value=name />
-            <TextArea label="What it is for" value=description />
+            <TextField label="Name of the board" value=name.value />
+            {name.meanwhile()}
+            <TextArea label="What it is for" value=description.value />
+            {description.meanwhile()}
             <button class="button primary" type="submit">
                 "Save"
             </button>
@@ -424,33 +438,81 @@ fn OneLabel(open: Open, labels: Memo<Vec<Label>>, label: Label) -> impl IntoView
     }
 }
 
+/// Whether it is private, and who is on the list.
+type Readers = (bool, BTreeSet<Id>);
+
+/// Who can see it now, with what this person has changed since `seen`. The server takes the
+/// whole list, so an old one would let somebody in again whom others have just taken off.
+fn with_changes(now: &Readers, seen: &Readers, mine: &Readers) -> Readers {
+    let private = if mine.0 == seen.0 { now.0 } else { mine.0 };
+    (private, merged(&now.1, &seen.1, &mine.1))
+}
+
 #[component]
 fn Sharing(open: Open) -> impl IntoView {
-    let now = part(open, |board| (board.private, board.members.clone()));
-    let (private, members) = now.get_untracked();
-    let private = RwSignal::new(private);
-    let members = RwSignal::new(members.into_iter().collect::<BTreeSet<Id>>());
+    let now = part(open, |board| -> Readers {
+        (board.private, board.members.iter().cloned().collect())
+    });
+    let first = now.get_untracked();
+    let seen = StoredValue::new(first.clone());
+    let sent = StoredValue::new(None::<Readers>);
+    let (private, members) = (RwSignal::new(first.0), RwSignal::new(first.1));
+    let mine = move || (private.get_untracked(), members.get_untracked());
+    let meanwhile = RwSignal::new(false);
+    Effect::new(move |_| {
+        let now = now.get();
+        let (before, own) = (seen.get_value(), mine());
+        if now == before {
+            return;
+        }
+        let next = with_changes(&now, &before, &own);
+        let is_ours = now == own || sent.with_value(|sent| sent.as_ref() == Some(&now));
+        if own != before && !is_ours {
+            meanwhile.set(true);
+        }
+        seen.set_value(now);
+        if next.0 != own.0 {
+            private.set(next.0);
+        }
+        if next.1 != own.1 {
+            members.set(next.1);
+        }
+    });
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let about = open.read(|live| (live.board().id.clone(), live.board().revision));
         let Some((board, revision)) = about else {
             return;
         };
+        let wanted = with_changes(&now.get_untracked(), &seen.get_value(), &mine());
+        sent.set_value(Some(wanted.clone()));
         let command = ShareBoard {
             board,
             revision,
-            private: private.get_untracked(),
-            members: members.get_untracked().into_iter().collect(),
+            private: wanted.0,
+            members: wanted.1.into_iter().collect(),
         };
-        run(open.shell, command, move |_| open.shell.say("Saved"));
+        run(open.shell, command, move |_| {
+            meanwhile.try_set(false);
+            open.shell.say("Saved");
+        });
     };
     let heading = fresh_id("sharing");
     view! {
         <section class="stack" aria-labelledby=heading.clone()>
             <h3 id=heading.clone()>"Who can see it"</h3>
             <form on:submit=save>
+                <p class="problem" role="alert">
+                    {move || {
+                        meanwhile
+                            .get()
+                            .then_some(
+                                "Somebody else has changed this meanwhile. You see it as it is now, with your changes. Look at it again before you save.",
+                            )
+                    }}
+                </p>
                 <Toggle
-                    label="Private: only people you add can see it"
+                    label=PRIVATE
                     checked=private
                     on_change=Callback::new(move |on| private.set(on))
                 />

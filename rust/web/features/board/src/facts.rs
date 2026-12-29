@@ -22,7 +22,7 @@ use aulora_web_attachments::{Arrived, Pick, Tray, attached};
 use aulora_web_connections::Picks;
 use aulora_web_identity::run;
 use aulora_web_shell::{Part, Route, Shell, piece};
-use aulora_web_ui::{Choice, Dialog, For, Show, TextField, Toggle, fresh_id};
+use aulora_web_ui::{Choice, Dialog, For, Show, TextField, Toggle, empties, fresh_id};
 use aulora_web_workspace::{choose_people, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use std::{collections::BTreeSet, time::Duration};
@@ -553,8 +553,13 @@ pub fn Links(whole: Whole) -> impl IntoView {
         if wrong.get_untracked() {
             return;
         }
-        whole.apply(Change::GithubLink(url, true));
-        address.set(String::new());
+        let empty = empties(address);
+        spawn_local(async move {
+            match whole.tried(Change::GithubLink(url, true)).await {
+                Ok(()) => empty(),
+                Err(why) => whole.open.shell.tell(why),
+            }
+        });
     };
     let choosing = RwSignal::new(false);
     let picks = move || {

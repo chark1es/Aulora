@@ -516,6 +516,108 @@ withBoard("a board gets its columns, labels and members", async ({ owner, member
   await expect(sheet(page, "Buy tar").getByRole("list", { name: "Labels" })).toContainText("wet");
 });
 
+withBoard("two managers of a board don't undo each other", async ({ owner, member, trail }) => {
+  const [theo, nora, ivy] = [
+    await member("Theo Park"),
+    await member("Nora Finch"),
+    await member("Ivy Quill"),
+  ];
+  const board = trail.id;
+  // A board comes only on its stream, so this hears what the page hears.
+  let shown = { revision: 0 };
+  /** What the other manager does, over the board as it is. */
+  const elsewhere = (name, args) =>
+    owner.run(`board.${name}`, { board, revision: shown.revision, ...args });
+  const page = await owner.context.newPage();
+  page.on("websocket", (socket) =>
+    socket.on("framereceived", ({ payload }) => {
+      const read = (one) => {
+        if (one?.id === board && Array.isArray(one.members)) shown = one;
+        else if (one && typeof one === "object") Object.values(one).forEach(read);
+      };
+      read(JSON.parse(String(payload)));
+    }),
+  );
+  await page.goto(`/board/${board}`);
+  await expect(heading(page)).toHaveText("Trail work");
+  await elsewhere("share", { private: true, members: [theo.user, nora.user] });
+  await expect.poll(() => shown.members?.length).toBe(2);
+  await press(view(page), "Board settings");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("checkbox", { name: /^Private.*whoever manages boards/ })).toBeChecked();
+  await expect(dialog.getByRole("checkbox", { name: "Theo Park" })).toBeChecked();
+
+  // One adds Ivy while the other takes Theo off.
+  await dialog.getByRole("textbox", { name: "Find by name" }).fill("Ivy Quill");
+  await dialog.getByRole("checkbox", { name: "Ivy Quill" }).check();
+  await elsewhere("share", { private: true, members: [nora.user] });
+  await expect(dialog.getByText(/^Somebody else has changed this meanwhile/)).toBeVisible();
+  await press(dialog, "Save who can see it");
+  await expect.poll(() => [...shown.members].sort()).toEqual([nora.user, ivy.user].sort());
+
+  // One changes the name while the other writes what it is for.
+  const [name, about] = ["Name of the board", "What it is for"].map((label) =>
+    dialog.getByRole("textbox", { name: label }),
+  );
+  await name.fill("Winter trails");
+  await elsewhere("update", { description: "All paths above the lake" });
+  await expect(about).toHaveValue("All paths above the lake");
+  await expect(name).toHaveValue("Winter trails");
+  await press(dialog, "Save");
+  await expect.poll(() => [shown.name, shown.description]).toEqual(["Winter trails", "All paths above the lake"]);
+
+  // Both change the same.
+  await about.fill("Paths and huts");
+  await elsewhere("update", { description: "Only the huts" });
+  await expect(dialog.getByText("Somebody else has changed this meanwhile.", { exact: true })).toBeVisible();
+  await expect(about).toHaveValue("Paths and huts");
+  await press(dialog, "Save");
+  expect(shown.description).toBe("Only the huts");
+  await press(dialog, "Keep mine");
+  await press(dialog, "Save");
+  await expect.poll(() => shown.description).toBe("Paths and huts");
+});
+
+withBoard("a line for the checklist that is refused comes back", async ({ owner, trail }) => {
+  const page = await owner.open(`/board/${trail.id}/card/${trail.cards["Buy tar"]}`);
+  const own = sheet(page, "Buy tar");
+  const field = own.getByRole("textbox", { name: "Add to the checklist" });
+  const long = "x".repeat(501);
+  await field.fill(long);
+  await field.press("Enter");
+  await expect(own.getByRole("alert").filter({ hasText: /./ })).toBeVisible();
+  await expect(field).toHaveValue(long);
+
+  // Whoever writes the next line already loses neither.
+  await stage(owner.context, "slow", { ms: 1_500 });
+  await field.press("Enter");
+  await expect(field).toHaveValue("");
+  await field.fill("Measure");
+  const left = own.getByRole("list", { name: "Lines that weren't added" });
+  await expect(left).toContainText(long, { timeout: 15_000 });
+  await expect(field).toHaveValue("Measure");
+  await stage(owner.context, "slow");
+  await field.press("Enter");
+  await expect(own.getByRole("checkbox", { name: "Measure" })).toBeVisible();
+  await press(left, "Discard");
+  await expect(left).toHaveCount(0);
+});
+
+withBoard("cards that were found go with their board", async ({ owner, member, trail }) => {
+  const theo = await worker(owner, member);
+  const share = (revision, members) =>
+    owner.run("board.share", { board: trail.id, revision, private: true, members });
+  await share(0, [theo.user]);
+  const page = await theo.open("/board");
+  await view(page).getByRole("textbox", { name: "In titles and descriptions" }).fill("Buy tar");
+  await press(view(page), "Search all boards");
+  const found = view(page).getByRole("list", { name: "Cards that were found" });
+  await expect(found.getByRole("link", { name: "Buy tar" })).toBeVisible();
+  await share(1, []);
+  await expect(view(page).getByRole("link", { name: "Trail work" })).toHaveCount(0);
+  await expect(found.getByRole("link")).toHaveCount(0);
+});
+
 withBoard("whoever loses a board or a card can copy what they hadn't sent", async ({
   owner,
   member,
