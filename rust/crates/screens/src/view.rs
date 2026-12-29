@@ -241,12 +241,10 @@ impl Action {
             Self::Call(_, act) => act.is_costly(),
             Self::Message(_, _, does) => matches!(does, Does::Anyway(_)),
             Self::Board(_, act) => matches!(act, board::Act::Anyway(_)),
-            Self::Drive(_, act) => match act {
-                drive::Act::Answer(_, take)
-                | drive::Act::Tell(_, take)
-                | drive::Act::Hand(_, take) => *take != Take::Leave,
-                _ => false,
-            },
+            Self::Drive(
+                _,
+                drive::Act::Answer(_, take) | drive::Act::Tell(_, take) | drive::Act::Hand(_, take),
+            ) => *take != Take::Leave,
             _ => false,
         }
     }

@@ -975,6 +975,8 @@ fn a_change_undone_during_its_save_survives_the_end_of_the_app() {
         }
         rig.arrives("card:c1", 9, whole(now));
         assert_eq!(rig.sheet().text(&Spot::Notes), "Bring nails");
+        // What the store still has from before counts too, until it is written down anew.
+        rig.waits(500);
         assert_eq!(rig.boards.has_unsaved(), Some(got_there));
         let state = got_there.then_some(&FormState::Writing);
         assert_eq!(rig.state(&Spot::Notes), state);

@@ -157,7 +157,8 @@ pub fn opens_late() {
     // The page itself, which has this title with its text and without it.
     app.shows("Edit note");
     let field = app.element(Kind::Area, TEXT);
-    let is_early = field.is_there();
+    // The field can be there already, empty and with a word about why.
+    let is_early = field.is_there() && !field.text().is_empty();
     hold.go_on();
     assert!(
         !is_early,

@@ -69,14 +69,17 @@ define_class!(
                     about.setContentLength(feed.size().cast_signed());
                     about.setByteRangeAccessSupported(true);
                 }
-                let Some(data) = request.dataRequest() else {
-                    request.finishLoading();
-                    return true;
-                };
-                feed.ask(Asked {
-                    request: request.retain(),
-                    data,
-                })
+                // Without `return`: the macro makes a `Bool` only of the last value.
+                match request.dataRequest() {
+                    Some(data) => feed.ask(Asked {
+                        request: request.retain(),
+                        data,
+                    }),
+                    None => {
+                        request.finishLoading();
+                        true
+                    }
+                }
             }
         }
 
