@@ -16,6 +16,7 @@ mod model;
 mod panel;
 mod search;
 mod settings;
+mod strays;
 mod tile;
 mod tools;
 mod words;

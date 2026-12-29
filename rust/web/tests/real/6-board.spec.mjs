@@ -637,6 +637,78 @@ withBoard("a line for the checklist outlives the page that sent it", async ({ ow
   await expect(left).toHaveCount(0);
 });
 
+/** Leaves a new board without the column "Backlog", as another manager does it. */
+const withoutBacklog = (owner, trail) => {
+  const columns = [
+    { id: "todo", name: "To do" },
+    { id: "done", name: "Done" },
+  ];
+  return owner.run("board.update", { board: trail.id, revision: 0, columns });
+};
+
+withBoard("a title whose column goes stays until somebody decides about it", async ({ owner, trail }) => {
+  const page = await owner.open(`/board/${trail.id}`);
+  const lost = view(page).getByRole("region", { name: "What didn't get in" });
+  const field = (name) => column(page, name).getByRole("textbox", { name: "Title of the new card" });
+  await column(page, "Backlog").getByRole("button", { name: "Add a card" }).click();
+  await field("Backlog").fill("Wax the skis");
+  await column(page, "Done").getByRole("button", { name: "Add a card" }).click();
+  await field("Done").fill("Count the ropes");
+  await withoutBacklog(owner, trail);
+  await expect(column(page, "Backlog")).toHaveCount(0);
+  await expect(lost.getByRole("listitem")).toHaveCount(1);
+  await expect(lost).toContainText("Wax the skis");
+  await expect(lost).toContainText("Its column isn't there any more.");
+  // Half a title is there after a reload too, in its field or without one.
+  await page.waitForTimeout(1_000);
+  await page.reload();
+  await expect(field("Done")).toHaveValue("Count the ropes");
+  await expect(lost.getByRole("listitem")).toHaveCount(1);
+  await press(lost, "Put into To do: Wax the skis");
+  await expect(card(page, "Wax the skis")).toBeVisible();
+  await expect(lost).toHaveCount(0);
+  await expect.poll(() => titles(page, "To do")).toContain("Wax the skis");
+});
+
+withBoard("a card that is refused without its column can be thrown away", async ({ owner, trail }) => {
+  const page = await owner.open(`/board/${trail.id}`);
+  const own = column(page, "Backlog");
+  await own.getByRole("button", { name: "Add a card" }).click();
+  await stage(owner.context, "outage", { on: true, only: "sync" });
+  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+  const field = own.getByRole("textbox", { name: "Title of the new card" });
+  await field.fill("Grease the lift");
+  await field.press("Enter");
+  await expect(own.getByRole("list", { name: "Cards on their way" })).toContainText("Grease the lift");
+  await withoutBacklog(owner, trail);
+  await stage(owner.context, "outage", { on: false });
+  const lost = view(page).getByRole("region", { name: "What didn't get in" });
+  const drop = lost.getByRole("button", { name: "Throw it away: Grease the lift" });
+  await expect(drop).toBeVisible({ timeout: 45_000 });
+  await drop.click();
+  await expect(lost).toHaveCount(0);
+  await page.waitForTimeout(1_000);
+  await page.reload();
+  await expect(column(page, "To do")).toBeVisible();
+  await expect(lost).toHaveCount(0);
+  await expect(card(page, "Grease the lift")).toHaveCount(0);
+});
+
+withBoard("an open board and its card come back with the right", async ({ owner, member, trail }) => {
+  const theo = await worker(owner, member);
+  const page = await theo.open(`/board/${trail.id}/card/${trail.cards["Buy tar"]}`);
+  await expect(sheet(page, "Buy tar")).toBeVisible();
+  const share = (revision, members) =>
+    owner.run("board.share", { board: trail.id, revision, private: true, members });
+  await share(0, [owner.user]);
+  await expect(heading(page)).toHaveText("Not available");
+  // Nothing tells the page of a private board that is there again. It asks by itself.
+  await share(1, [owner.user, theo.user]);
+  await expect(heading(page)).toHaveText("Trail work", { timeout: 40_000 });
+  await expect(sheet(page, "Buy tar")).toBeVisible();
+  await expect.poll(() => titles(page, "To do")).toContain("Repair the roof");
+});
+
 withBoard("cards that were found go with their board", async ({ owner, member, trail }) => {
   const theo = await worker(owner, member);
   const share = (revision, members) =>

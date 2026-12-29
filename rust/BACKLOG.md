@@ -155,14 +155,6 @@ What it would take:
 - **What can be done meanwhile.** Writing and sending would wait, as they do in an open page. Everything else would have to
   say why it can't.
 
-## Web client: what comes back while its page is open
-
-An open note, the library and the list of boards ask again when a right or an add-on returns. An open board, card,
-file or list of files doesn't: it says "Not available" until it is opened again after a reload, or after five other
-pages. Left out because a private board or a shared file comes back without any news about the person's rights, so
-each needs a signal of its own. The words that somebody wrote there aren't lost, because they were given back when the
-access ended.
-
 ## Files section of the native apps
 
 1.x has none of these, and the feature audit asks for none.
@@ -429,11 +421,3 @@ and note at A09 that they were dropped. An operator who builds their own apps co
 camera of someone who hid their room elsewhere stays off until they have agreed that it may be seen. With
 `crates/person` a phone could do it too. First measure its time and warmth on real ones, and leave out every other
 picture as computers do.
-
-## The web has no place for what didn't get in on a board
-
-The native apps list on the board what somebody wrote and that has no place there any more, or that the server refused
-(`Boards::strays`), and it stays on the device until they decide. In the browser, a new card is only in the page: if
-its column goes, a message says its title once, and what was being typed for that column is lost. The page asks before
-it is closed while a card is on its way. Left out of the second council's fixes, because the finding was about the
-native apps, and the browser first needs a draft for new cards. Then the same list can stand above the columns.
