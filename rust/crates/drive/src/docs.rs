@@ -14,13 +14,13 @@ use aulora_api::{
 };
 use aulora_client_edit::structure::{is_structure, waits};
 use aulora_client_files::{
-    session::{Draft, Effect, Request, Session, State, Stop, Target},
+    session::{Effect, Request, Session, State, Stop, Target},
     view::{self, Step},
 };
 
 use crate::{
     Fresh, Now, Rescued, Say,
-    file::{EDITS_SLOT, STILL_READING, UNSENT},
+    file::{EDITS_SLOT, PERHAPS_LOST, STILL_READING, UNREADABLE, UNSENT, recalled},
     hub::{Asked, Hub, NO_CHANCE, is_gone, later},
     keeper::Slot,
     words::{refusal, typed},
@@ -98,6 +98,8 @@ pub struct Doc {
     doubt: bool,
     /// The device has been asked for the draft, and hasn't answered.
     loading: bool,
+    /// It has answered, and can't read it. As for a [`Sheet`](crate::Sheet).
+    unknown: bool,
     /// It was gone before that, and why.
     late: Option<String>,
     look_at: Option<u64>,
@@ -160,7 +162,14 @@ impl Doc {
             Some(cells) => cells.can_edit,
             None => self.seen().is_some_and(|seen| seen.can_edit),
         };
-        may && !self.loading
+        may && !self.loading && !self.unknown
+    }
+
+    /// The device can't read what was typed here before, as for
+    /// [`Sheet::is_unknown`](crate::Sheet::is_unknown). Offer
+    /// [`Drive::start_doc_without_draft`](crate::Drive::start_doc_without_draft).
+    pub fn is_unknown(&self) -> bool {
+        self.unknown
     }
 
     /// Google's name for what is shown. Another one doesn't always read differently.
@@ -300,7 +309,7 @@ impl Docs {
         self.open
             .values()
             // One from before the restart counts until its draft has been read.
-            .filter(|doc| doc.is_open() || (doc.views == 0 && doc.loading))
+            .filter(|doc| doc.is_open() || doc.unknown || (doc.views == 0 && doc.loading))
             .map(|doc| doc.id.clone())
             .collect()
     }
@@ -328,6 +337,7 @@ impl Docs {
                 needs: 0,
                 doubt: false,
                 loading: true,
+                unknown: false,
                 late: None,
                 look_at: None,
                 looking: false,
@@ -362,21 +372,38 @@ impl Docs {
     }
 
     fn sweep(&mut self, id: &Id) {
-        let over = |doc: &Doc| doc.views == 0 && !doc.loading && !doc.is_open();
+        let over = |doc: &Doc| doc.views == 0 && !doc.loading && !doc.unknown && !doc.is_open();
         if self.open.get(id).is_some_and(over) {
             self.open.remove(id);
         }
     }
 
-    pub fn loaded(&mut self, hub: &mut Hub, slot: &Slot, text: &str, now: Now) {
+    /// Somebody goes on without what may be there.
+    pub fn start_without(&mut self, hub: &mut Hub, id: &Id) {
+        if let Some(doc) = self.open.get_mut(id).filter(|doc| doc.unknown) {
+            doc.unknown = false;
+            hub.give_up(doc.slot());
+            hub.say(Say::Doc(id.clone()));
+            self.sweep(id);
+        }
+    }
+
+    pub fn loaded(&mut self, hub: &mut Hub, slot: &Slot, text: Option<&str>, now: Now) {
         let id = slot.stream.strip_prefix("google:").and_then(Id::new);
         let Some(doc) = id.as_ref().and_then(|id| self.open.get_mut(id)) else {
             return;
         };
         doc.loading = false;
         hub.say(Say::Doc(doc.id.clone()));
+        let draft = recalled(text);
+        doc.unknown = doc.session.is_none() && draft.is_err();
+        if doc.unknown {
+            hub.unread(Some(slot.clone()), now);
+        } else {
+            hub.was_read(&Some(slot.clone()));
+        }
         if doc.session.is_none()
-            && let Ok(draft) = serde_json::from_str::<Draft>(text)
+            && let Ok(Some(draft)) = draft
         {
             let session = Session::restore(draft);
             if session.stop().is_some() && doc.views == 0 {
@@ -579,8 +606,13 @@ impl Docs {
         now: Now,
     ) -> Result<(), String> {
         let doc = self.open.get_mut(id).ok_or(CANT_EDIT)?;
-        if doc.loading {
-            return Err(STILL_READING.into());
+        if doc.loading || doc.unknown {
+            let why = if doc.unknown {
+                UNREADABLE
+            } else {
+                STILL_READING
+            };
+            return Err(why.into());
         }
         if !doc.can_edit() {
             return Err(CANT_EDIT.into());
@@ -778,6 +810,9 @@ impl Docs {
                 name,
                 text,
             });
+        }
+        if std::mem::take(&mut doc.unknown) {
+            hub.tell(PERHAPS_LOST);
         }
         hub.purge(vec![stream(id)]);
         (doc.opened, doc.cells) = (None, None);

@@ -66,6 +66,9 @@ Lists, files and Google documents are opened by each view and closed by each. Al
   without the question. If nobody could look at the file, nothing is shared.
 - **What somebody typed before a restart comes first.** A file can be shown before the store has given that back
   (`Sheet::is_unread`), but nobody can change it until then. A view that shows it already takes it over once it is there.
+- **What the device can't read isn't nothing.** Such a draft is `Sheet::is_unknown`: it is asked for again, after a while and
+  with each connection, and nothing takes its place. Only `Drive::start_without_draft` gives it up, after somebody has
+  chosen that. As long as nobody knows what was on its way before a restart, nothing new is written down either.
 - **Before the app ends, call `Drive::rest`,** and wait until the store has done all of its jobs. The newest words can
   still wait for the write before them, and then they are in the last of these jobs.
 - **When access ends, everything goes at once,** on screen and on the device. Only `News::Closed`, "not found" and

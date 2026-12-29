@@ -171,6 +171,31 @@ impl Store {
         Ok(DraftSave::Saved(next.revision))
     }
 
+    /// Empties a slot whatever is in it, also what is damaged and can't be read. **Only somebody
+    /// who knows that may choose it:** [`Store::draft`] can give the words back a moment later, such
+    /// as after the lease has gone on.
+    pub fn give_up_draft(&mut self, stream: &str, slot: &str) -> Result<()> {
+        self.readable()?;
+        if slot.len() > 256 {
+            return Err(Error::Invalid("draft"));
+        }
+        self.known_stream(stream)?;
+        if !self.carried.is_empty() {
+            self.commit(vec![])?;
+        }
+        let revision = match self.stored_draft(stream, slot) {
+            Ok(old) => old.revision,
+            Err(Error::Damaged(_)) => 0,
+            Err(error) => return Err(error),
+        };
+        let empty = Draft {
+            revision: revision + 1,
+            text: String::new(),
+        };
+        let write = self.draft_write(stream, slot, &empty)?;
+        self.commit(vec![write])
+    }
+
     /// The write that clears a submitted draft, if no other view changed it.
     pub(crate) fn submitted_draft(
         &self,

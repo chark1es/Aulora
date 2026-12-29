@@ -686,6 +686,8 @@ fn a_file_that_the_device_has_found_first_is_not_read_twice() {
 fn nobody_types_over_a_draft_that_is_still_being_read() {
     let mut app = App::online();
     app.open("a", 1, "tiles");
+    // Long enough for the device to keep what it has read.
+    app.passes(5_000);
     app.cut();
     edit_a(&mut app, "blue ");
     let mut app = App::beginning(app.store);
@@ -725,6 +727,77 @@ fn nobody_types_over_a_draft_that_is_still_being_read() {
     let app = app.restart();
     let kept = typed(&app.sheet("a").unsaved().unwrap());
     assert_eq!(kept, words);
+}
+
+/// The store can't say what is there, such as while its disk is gone.
+#[test]
+fn a_draft_that_cannot_be_read_is_not_taken_for_none() {
+    let mut app = App::online();
+    app.open("a", 1, "tiles");
+    app.open_doc("tiles");
+    app.cut();
+    edit_a(&mut app, "blue ");
+    app.type_into_doc("tiles", "red ");
+    // Once the disk is back it is asked again after a while, or as soon as there is a connection.
+    let mut store = app.store;
+    for waits in [true, false] {
+        let mut app = App::beginning(store);
+        (app.full, app.slow) = (true, false);
+        app.catch_up();
+        app.call(|drive, now| drive.open_file(&id("a"), now));
+        app.call(|drive, now| drive.open_doc(&id("plan"), now));
+        assert!(app.sheet("a").is_unknown() && app.doc().is_unknown());
+        assert!(!app.drive.is_ready() && app.drive.is_unkept());
+        let typed_now = app.with(|drive, now| drive.edit(&id("a"), typed_word("new "), now));
+        assert_eq!(typed_now.unwrap_err(), UNREADABLE);
+        app.passes(3_000);
+        assert!(app.sheet("a").is_unknown() && app.sheet("a").unsaved().is_none());
+
+        app.full = false;
+        if waits {
+            app.passes(60_000);
+        } else {
+            app.welcome(2);
+        }
+        assert!(app.drive.is_ready() && !app.drive.is_unkept());
+        assert!(!app.sheet("a").is_unknown() && !app.doc().is_unknown());
+        assert_eq!(typed(&app.sheet("a").unsaved().unwrap()), "blue ");
+        assert_eq!(typed(&app.doc().unsaved().unwrap()), "red ");
+        store = app.store;
+    }
+}
+
+#[test]
+fn only_somebody_who_chooses_it_starts_without_the_earlier_draft() {
+    const SLOT: (&str, &str) = ("file:a", "drive/edits");
+    let mut app = App::online();
+    app.open("a", 1, "tiles");
+    app.passes(5_000);
+    // Something that this version doesn't understand isn't nothing either.
+    let old = app.store.draft(SLOT.0, SLOT.1).unwrap().revision;
+    let saved = app.store.save_draft(SLOT.0, SLOT.1, old, "{later");
+    assert!(matches!(saved, Ok(DraftSave::Saved(_))));
+    let mut app = app.restart();
+    app.call(|drive, now| drive.open_file(&id("a"), now));
+    assert_eq!(app.text("a"), "tiles", "it can be read all the same");
+    let new = |app: &mut App| app.with(|drive, now| drive.edit(&id("a"), typed_word("new "), now));
+    assert_eq!(new(&mut app).unwrap_err(), UNREADABLE);
+    assert!(!app.sheet("a").shown().unwrap().edit);
+    app.passes(60_000);
+    app.call(|drive, now| drive.close_file(&id("a"), now));
+    app.call(|drive, now| drive.open_file(&id("a"), now));
+    assert!(app.sheet("a").is_unknown());
+    let kept = |app: &App| app.store.draft(SLOT.0, SLOT.1).unwrap().text;
+    assert_eq!(kept(&app), "{later", "nothing has replaced it");
+
+    app.says.clear();
+    app.call(|drive, now| drive.start_without_draft(&id("a"), now));
+    assert!(app.says.contains(&Say::File(id("a"))));
+    assert!(!app.sheet("a").is_unknown() && app.sheet("a").shown().unwrap().edit);
+    assert_eq!(kept(&app), "");
+    new(&mut app).unwrap();
+    assert!(kept(&app).contains("new "));
+    assert!(!app.drive.is_unkept());
 }
 
 #[test]

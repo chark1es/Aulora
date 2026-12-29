@@ -29,7 +29,12 @@ impl Job {
                 write: *write,
                 done: false,
             })),
-            Work::Load(_) | Work::Scan | Work::Purge(_) => None,
+            Work::Load(slot) => Some(Back(Came::Unread {
+                slot: slot.clone(),
+                damaged: false,
+            })),
+            Work::Scan => Some(Back(Came::Unscanned)),
+            Work::GiveUp(_) | Work::Purge(_) => None,
         }
     }
 }
@@ -45,6 +50,8 @@ pub(crate) enum Work {
         text: Arc<str>,
         write: u64,
     },
+    /// Somebody goes on without what is there, although nobody can read it.
+    GiveUp(Slot),
     /// Nobody may see these streams any more.
     Purge(Vec<String>),
 }
@@ -55,6 +62,7 @@ impl std::fmt::Debug for Work {
         match self {
             Self::Load(slot) => write!(f, "Load({slot:?})"),
             Self::Scan => f.write_str("Scan"),
+            Self::GiveUp(slot) => write!(f, "GiveUp({slot:?})"),
             Self::Save { slot, text, .. } => write!(f, "Save({slot:?}, {} bytes)", text.len()),
             Self::Purge(streams) => write!(f, "Purge({} streams)", streams.len()),
         }
@@ -93,6 +101,14 @@ pub(crate) enum Came {
         /// Empty if nothing is kept there.
         text: String,
     },
+    /// Nobody can say what is kept there, or whether anything is. It isn't the same as nothing.
+    Unread {
+        slot: Slot,
+        /// Waiting doesn't help, as far as anybody can say.
+        damaged: bool,
+    },
+    /// The same for everything of [`WORK`].
+    Unscanned,
     Scanned {
         texts: Vec<String>,
         /// Some of it can't be read any more.
@@ -109,6 +125,8 @@ impl std::fmt::Debug for Back {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.0 {
             Came::Loaded { slot, text } => write!(f, "Loaded({slot:?}, {} bytes)", text.len()),
+            Came::Unread { slot, damaged } => write!(f, "Unread({slot:?}, {damaged})"),
+            Came::Unscanned => f.write_str("Unscanned"),
             Came::Scanned { texts, damaged } => {
                 write!(f, "Scanned({}, damaged: {damaged})", texts.len())
             }
@@ -181,21 +199,24 @@ impl Keeper {
     /// back in any case: **nothing leaves for the server before it.**
     pub fn run(&mut self, store: &mut Store, job: Job) -> Option<Back> {
         Some(Back(match job.0 {
-            Work::Load(slot) => {
-                // Without it, the server is asked for everything.
-                let text = self.load(store, &slot).unwrap_or_default();
-                Came::Loaded { slot, text }
-            }
+            Work::Load(slot) => match self.load(store, &slot) {
+                Ok(text) => Came::Loaded { slot, text },
+                Err(error) => {
+                    let damaged = matches!(error, Error::Damaged(_));
+                    Came::Unread { slot, damaged }
+                }
+            },
             Work::Scan => match store.drafts(WORK) {
                 Ok(found) => Came::Scanned {
                     texts: found.texts,
                     damaged: found.damaged,
                 },
-                Err(_) => Came::Scanned {
-                    texts: vec![],
-                    damaged: true,
-                },
+                Err(_) => Came::Unscanned,
             },
+            Work::GiveUp(slot) => {
+                self.give_up(store, &slot);
+                return None;
+            }
             Work::Save { slot, text, write } => {
                 let done = self.save(store, &slot, &text);
                 Came::Wrote { write, done }
@@ -211,27 +232,43 @@ impl Keeper {
         }))
     }
 
-    fn read(&mut self, store: &Store, slot: &Slot) -> Option<String> {
-        let found = store.draft(&slot.stream, &slot.name).ok()?;
+    fn read(&mut self, store: &Store, slot: &Slot) -> Result<String> {
+        let found = store.draft(&slot.stream, &slot.name)?;
         self.known.insert(slot.clone(), found.revision);
-        Some(found.text)
+        Ok(found.text)
     }
 
-    fn load(&mut self, store: &Store, slot: &Slot) -> Option<String> {
+    fn load(&mut self, store: &Store, slot: &Slot) -> Result<String> {
         let text = self.read(store, slot)?;
         let Some(split) = Split::of(&text) else {
             self.split.remove(slot);
-            return Some(text);
+            return Ok(text);
         };
         self.split.insert(slot.clone(), split);
         let parts = (0..split.parts).map(|at| self.read(store, &slot.part(split.side, at)));
         parts.collect()
     }
 
+    /// If the disk refuses it, the next text isn't written either, and that is said.
+    fn give_up(&mut self, store: &mut Store, slot: &Slot) {
+        // The parts of a long one that is there, as far as anybody can say.
+        let head = self.read(store, slot).ok();
+        if let Some(split) = head.as_deref().and_then(Split::of) {
+            for at in 0..split.parts.min(MOST_PARTS) {
+                let part = slot.part(split.side, at);
+                let _ = store.give_up_draft(&part.stream, &part.name);
+                self.known.remove(&part);
+            }
+        }
+        let _ = store.give_up_draft(&slot.stream, &slot.name);
+        self.known.remove(slot);
+        self.split.remove(slot);
+    }
+
     /// Whether it is on the disk. If not, the text from before still is.
     fn save(&mut self, store: &mut Store, slot: &Slot, text: &str) -> bool {
         if !self.known.contains_key(slot) {
-            let old = self.read(store, slot);
+            let old = self.read(store, slot).ok();
             if let Some(split) = old.as_deref().and_then(Split::of) {
                 self.split.insert(slot.clone(), split);
             }

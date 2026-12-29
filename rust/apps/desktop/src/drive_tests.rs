@@ -1290,6 +1290,77 @@ fn a_draft_that_is_read_late_still_comes_into_the_text(cx: &mut TestAppContext) 
     says(&mut stage, "dark blue tiles", cx);
 }
 
+/// A text in a field, as in the app.
+fn open_text(words: &str, stage: &mut Stage, cx: &mut TestAppContext) {
+    stage.go("drive/file/lake", cx);
+    let opened = json!({"file": file(1), "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    stage.answer("files.open", &opened, cx);
+    let content = json!({"kind": "text", "holds": {"kind": "text", "text": [words]}});
+    let part = json!({"revision": 1, "parts": 1, "content": content});
+    stage.answer("files/view", &part, cx);
+    says(stage, words, cx);
+}
+
+#[gpui::test]
+fn an_unreadable_draft_goes_only_once_somebody_starts_without_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let odd = |store: &mut aulora_storage::Store| {
+        let saved = store.save_draft("file:lake", "drive/edits", 0, "{later");
+        assert!(matches!(saved, Ok(DraftSave::Saved(_))));
+    };
+    cx.update(|cx| access.store(odd, cx)).detach();
+    open_text("blue tiles", &mut stage, cx);
+    says(&mut stage, "can’t read what you may have typed here", cx);
+    assert!(!stage.page(cx).contains("Text of the file"));
+    press_on(&stage, "Start without the earlier draft", cx);
+    says(&mut stage, "Text of the file", cx);
+    let words = "Start without the earlier draft";
+    assert!(!stage.page(cx).contains(words));
+}
+
+/// Somebody types while the disk still writes what they typed before, and quits at once.
+#[gpui::test]
+fn the_newest_words_are_on_the_disk_before_the_app_ends(cx: &mut TestAppContext) {
+    use aulora_client_files::session::{Draft, Session};
+    let mut stage = Stage::new(cx);
+    open_text("tiles", &mut stage, cx);
+    says(&mut stage, "Text of the file", cx);
+    tab_until(&stage, "Text of the file", cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    // From here on the disk takes its time.
+    let (go_on, waits) = std::sync::mpsc::channel::<()>();
+    let busy = move |_: &mut aulora_storage::Store| {
+        let _ = waits.recv();
+    };
+    cx.update(|cx| access.store(busy, cx)).detach();
+    type_in(stage.window, "blue", cx);
+    type_in(stage.window, "dark", cx);
+    let desktop = stage.desktop.clone();
+    cx.update(|cx| desktop.request_quit(cx));
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt() && !crate::session::has_agreed());
+    // This comes behind all that the app waits for now. Whatever it gives the store later comes
+    // after this, and would be lost.
+    let (tell, told) = std::sync::mpsc::channel();
+    let look = move |store: &mut aulora_storage::Store| {
+        let kept = store.draft("file:lake", "drive/edits");
+        let _ = tell.send(kept.unwrap().text);
+    };
+    cx.update(|cx| access.store(look, cx)).detach();
+    go_on.send(()).unwrap();
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+    let kept = told.recv_timeout(Duration::from_secs(20)).unwrap();
+    let draft: Draft = serde_json::from_str(&kept).unwrap();
+    let words = aulora_drive::typed(&Session::restore(draft).unsaved().unwrap());
+    // Each letter can be a step of its own.
+    let words = words.replace('\n', "");
+    assert!(words.contains("bluedark"), "{words}");
+}
+
 #[gpui::test]
 fn two_versions_are_decided_between_with_the_keyboard_alone(cx: &mut TestAppContext) {
     let opened = json!({"file": file(3), "way": "edit_original", "reason": null,

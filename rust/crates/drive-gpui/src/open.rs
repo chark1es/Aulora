@@ -22,7 +22,7 @@ use aulora_client_files::{
     viewer::{Pdf, Shown, Viewer},
     words::{clean, size},
 };
-use aulora_drive::{Drive, Fresh, Say, Sheet, Take, typed};
+use aulora_drive::{Drive, Fresh, Say, Sheet, Take, UNREADABLE, typed};
 use aulora_ui_gpui::{
     Field,
     features::{Host, Place},
@@ -122,6 +122,33 @@ pub fn held_back<V: Shows>(view: &V, edits: &Edits, cx: &Context<V>, copied: fn(
             );
             div().flex().child(copy)
         }))
+}
+
+/// Nobody can say what was typed here before a restart. Nothing takes its place before somebody has
+/// chosen that.
+pub fn unknown<V: Shows>(
+    view: &V,
+    cx: &Context<V>,
+    start: impl Fn(&mut V, &mut Context<V>) + 'static,
+) -> Div {
+    let words = kit::status(view.at().colors(cx), view.part("unknown"), UNREADABLE, true);
+    let button = view.press(
+        "without",
+        "Start without the earlier draft",
+        true,
+        cx,
+        move |this, _, cx| start(this, cx),
+    );
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .items_start()
+        .gap_2()
+        .px_6()
+        .py_3()
+        .child(words)
+        .child(button)
 }
 
 /// What is beside the content.
@@ -1632,6 +1659,12 @@ impl Render for FileView {
             }))
             .children(self.drawn_question(cx))
             .children(self.drawn_form(account, w, cx))
+            .children(sheet.is_unknown().then(|| {
+                unknown(self, cx, |this, cx| {
+                    let id = this.id.clone();
+                    this.call(cx, |drive, now| drive.start_without_draft(&id, now));
+                })
+            }))
             .children(stop)
             .children(self.undo_question(cx))
             .children(self.drawn_find(w, cx))
