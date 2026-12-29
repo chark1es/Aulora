@@ -543,8 +543,23 @@ mod tests {
             assert_eq!(field.selection(cx), None);
             field.replace_and_select(0..1, "x", 0..0, w, cx);
             field.set_value_at("else", 0..0, cx);
-            assert_eq!(field.value(cx), "n地");
+            assert_eq!(field.input.read(cx).content, "n地");
+            // Nobody else gets the word yet, and the document says what it had before.
+            assert_eq!(field.value(cx), "no");
         });
+        // Once it is chosen it is in the document, beside what somebody else wrote meanwhile.
+        let choose = |v: &mut VisualTestContext| {
+            v.update(|w, cx| field.input.update(cx, |input, cx| input.unmark_text(w, cx)));
+        };
+        choose(&mut v);
+        assert_eq!(state(&mut v), ("else地".into(), 7..7));
+        v.update(|w, cx| {
+            field.input.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(None, "図", None, w, cx);
+            });
+        });
+        choose(&mut v);
+        assert_eq!(state(&mut v), ("else地図".into(), 10..10));
     }
 
     /// Prints how long each key takes, in microseconds, with a screen reader and without one.

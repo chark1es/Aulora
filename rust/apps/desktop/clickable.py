@@ -270,6 +270,9 @@ class App:
         those = self.named.get(name, [])
         if module and module not in ("Self", "self", "super", "crate"):
             those = [one for one in those if one[0].path.stem == module]
+        elif module == "super":
+            # The file itself can have another one of this name.
+            those = [one for one in those if one[0].crate == near.crate and one[0] is not near]
         else:
             here = [one for one in those if one[0] is near]
             those = here or [one for one in those if one[0].crate == near.crate]

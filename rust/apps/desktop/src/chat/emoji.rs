@@ -8,12 +8,12 @@ use aulora_client_emoji::{
 use aulora_ui_gpui::{
     Field,
     features::Host,
-    kit::{self, Kind},
+    kit::{self, Kind, Walk},
 };
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    Modifiers, Pixels, Role, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle,
-    Window, div, prelude::*, px, uniform_list,
+    Modifiers, Pixels, Role, ScrollStrategy, SharedString, Stateful, Subscription,
+    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 use std::{cell::OnceCell, ops::Range};
 
@@ -85,6 +85,9 @@ pub(super) struct Palette {
     grid: FocusHandle,
     scroll: UniformListScrollHandle,
     tones: Option<Tones>,
+    /// The buttons for the groups, and the ones for the skin tones.
+    groups: Walk,
+    all_tones: Walk,
     _follows: Subscription,
 }
 
@@ -113,6 +116,8 @@ impl Palette {
             grid: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             tones: None,
+            groups: Walk::default(),
+            all_tones: Walk::default(),
             _follows: follows,
         }
     }
@@ -314,6 +319,7 @@ impl Palette {
                     w.focus(&this.grid, cx);
                 });
                 Some(
+                    // Mouse only: the grid has the keyboard, and says which one it is at.
                     kit::cell(colors, id, cell.text.clone(), cell.spoken(), chosen)
                         .size(kit::space(SIDE))
                         .on_click(choose)
@@ -338,18 +344,34 @@ impl Palette {
         (above / kit::space(SIDE)).max(0.) as usize
     }
 
-    /// Leads to each group, by its picture.
-    fn groups(&self, cx: &Context<Self>) -> Div {
-        let colors = self.host.colors(cx);
+    /// A sign that is a button of its own, in a [`Walk`].
+    fn sign(
+        &self,
+        name: &str,
+        sign: impl Into<SharedString>,
+        about: impl Into<SharedString>,
+        chosen: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        kit::cell(self.host.colors(cx), self.id(name), sign, about, chosen)
+            .role(Role::Button)
+            .focusable()
+            // Whoever presses it with a mouse goes on typing where they were.
+            .on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default())
+    }
+
+    /// Leads to each group, by its picture. The arrow keys go from one to the next.
+    fn groups(&self, w: &Window, cx: &Context<Self>) -> Div {
         let now = self.picker.section_of(self.top());
-        let each = self.picker.sections().into_iter().map(|(section, row)| {
+        let sections = self.picker.sections();
+        let chosen = sections.iter().position(|(own, _)| now == Some(*own));
+        let each = sections.into_iter().map(|(section, row)| {
             let sign = match section {
                 Section::Group(group) => Group::sample(group),
                 Section::Recent | Section::Found => "🕘",
             };
-            let id = self.id(&format!("group.{row}"));
-            kit::cell(colors, id, sign, section.name(), now == Some(section))
-                .role(Role::Button)
+            let id = format!("group.{row}");
+            self.sign(&id, sign, section.name(), now == Some(section), cx)
                 .size(kit::space(9))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.tones = None;
@@ -360,14 +382,18 @@ impl Palette {
                     cx.notify();
                 }))
         });
-        div().flex().children(each.collect::<Vec<_>>())
+        let each = self.groups.all(each, chosen, |_| {}, w, cx);
+        div()
+            .flex()
+            .on_key_down(cx.listener(|this, event, w, cx| this.groups.key(event, w, cx)))
+            .children(each)
     }
 
     /// The skin tone of all emojis that take one.
-    fn all_tones(&self, cx: &Context<Self>) -> Div {
-        let colors = self.host.colors(cx);
-        let all = std::iter::once(None).chain(Tone::ALL.map(Some));
-        let each = all.enumerate().map(|(at, tone)| {
+    fn all_tones(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let all: Vec<_> = std::iter::once(None).chain(Tone::ALL.map(Some)).collect();
+        let chosen = all.iter().position(|tone| self.picker.tone() == *tone);
+        let each = all.into_iter().enumerate().map(|(at, tone)| {
             let (sign, name) = match tone {
                 Some(tone) => {
                     let sign = find("✋").map(|it| it.emoji.with(Some(tone)));
@@ -376,13 +402,16 @@ impl Palette {
                 None => (None, "No skin tone".into()),
             };
             let sign = sign.unwrap_or_else(|| "✋".into());
-            let id = self.id(&format!("tone.{at}"));
-            kit::cell(colors, id, sign, name, self.picker.tone() == tone)
-                .role(Role::Button)
+            let id = format!("tone.{at}");
+            self.sign(&id, sign, name, self.picker.tone() == tone, cx)
                 .size(kit::space(8))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_tone(tone, cx)))
         });
-        div().flex().children(each.collect::<Vec<_>>())
+        let each = self.all_tones.all(each, chosen, |_| {}, w, cx);
+        div()
+            .flex()
+            .on_key_down(cx.listener(|this, event, w, cx| this.all_tones.key(event, w, cx)))
+            .children(each)
     }
 
     /// Every tone of one emoji.
@@ -390,6 +419,7 @@ impl Palette {
         let colors = self.host.colors(cx);
         let each = tones.cells.iter().enumerate().map(|(at, cell)| {
             let id = self.id(&format!("own.{at}"));
+            // Mouse only: the grid has the keyboard here too.
             kit::cell(colors, id, cell.text.clone(), cell.spoken(), at == tones.at)
                 .size(kit::space(SIDE))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -455,14 +485,14 @@ impl Render for Palette {
             .border_1()
             .border_color(kit::color(colors.border))
             .child(self.search.show_bare(colors, w, cx))
-            .child(self.groups(cx))
+            .child(self.groups(w, cx))
             .child(grid)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(self.all_tones(cx).flex_none())
+                    .child(self.all_tones(w, cx).flex_none())
                     .child(kit::muted(colors, selected).flex_1().min_w_0().truncate())
                     .child(close),
             )

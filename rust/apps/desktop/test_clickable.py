@@ -51,6 +51,12 @@ class Clickable(unittest.TestCase):
         self.assertEqual(lacks(text % "B => { button(y) }" + BUTTON), [])
         self.assertEqual(len(lacks(text % "B => { div() }" + BUTTON)), 1)
 
+    def test_a_function_of_the_module_above_is_not_the_one_beside_it(self):
+        own = "pub fn row() { div().role(R).aria_label(x).focusable() }\n"
+        text = own + "pub fn cell() { super::row().role(R).aria_label(x) }\n"
+        text += "fn a() { cell().on_click(go) }"
+        self.assertEqual(lacks(text, "pub fn row() { div().flex() }"), [["the keyboard"]])
+
     def test_what_nobody_can_follow_counts_as_missing(self):
         self.assertEqual(len(lacks("fn a() { elsewhere::thing().on_click(go) }")), 1)
 
