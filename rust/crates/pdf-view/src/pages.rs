@@ -296,8 +296,8 @@ impl Pages {
             };
             let far = |page: &u32| (*page as usize).abs_diff(self.near.start);
             let ends = [self.placed.first(), self.placed.last()];
-            let ends = ends.into_iter().flatten().filter(|page| !is_kept(*page));
-            let Some(page) = ends.max_by_key(|page| far(*page)).copied() else {
+            let ends = ends.into_iter().flatten().filter(|page| !is_kept(page));
+            let Some(page) = ends.max_by_key(|page| far(page)).copied() else {
                 return;
             };
             self.placed.remove(&page);

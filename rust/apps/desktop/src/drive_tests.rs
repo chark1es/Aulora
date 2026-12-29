@@ -1291,7 +1291,7 @@ fn a_draft_that_is_read_late_still_comes_into_the_text(cx: &mut TestAppContext) 
 }
 
 /// A text in a field, as in the app.
-fn open_text(words: &str, stage: &mut Stage, cx: &mut TestAppContext) {
+fn open_text(words: &'static str, stage: &mut Stage, cx: &mut TestAppContext) {
     stage.go("drive/file/lake", cx);
     let opened = json!({"file": file(1), "way": "edit_original", "reason": null,
         "url": "/v2/files/content/a", "links": []});

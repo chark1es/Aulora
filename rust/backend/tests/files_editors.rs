@@ -658,8 +658,8 @@ async fn a_change_that_would_mean_something_else_now_is_not_saved() {
     assert!(why.contains("other rows"), "{why}");
 
     // A mark on a page that says something else.
-    let base = world.create(5, "a.pdf", Format::Pdf, &printed("Pay 10 on Monday"));
-    let base = base.await.head;
+    let first = printed("Pay 10 on Monday");
+    let base = world.create(5, "a.pdf", Format::Pdf, &first).await.head;
     let revised = printed("Pay 99 on Sunday");
     world.save("theo", 5, "theirs", base, &revised).await;
     let mine = Edits::Pdf(vec![Mark::Comment {

@@ -579,14 +579,18 @@ mod tests {
     #[test]
     fn a_link_is_not_a_diagnostic_argument() {
         let none = || std::iter::empty::<OsString>();
-        let count = |args: &[&str]| args.iter().filter(|arg| !is_link(OsStr::new(arg))).count();
-        assert!(!diagnostic(count(&["aulora://open/RS/drive"]), none()));
-        assert!(!diagnostic(count(&["AULORA://open/RS/drive"]), none()));
+        let args = |args: &[&str]| {
+            let owned: Vec<_> = args.iter().map(OsString::from).collect();
+            owned.into_iter()
+        };
+        assert!(!diagnostic(args(&["aulora://open/RS/drive"]), none()));
+        assert!(!diagnostic(args(&["AULORA://open/RS/drive"]), none()));
         assert!(diagnostic(
-            count(&["--reader", "aulora://open/RS/drive"]),
+            args(&["--reader", "aulora://open/RS/drive"]),
             none()
         ));
-        assert!(diagnostic(count(&["aulora:x"]), none()));
+        // Nor is anything else that nobody knows as a trial.
+        assert!(!diagnostic(args(&["aulora:x", "--help"]), none()));
     }
 
     /// A directory under `target` that is removed when the test ends.

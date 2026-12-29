@@ -115,9 +115,7 @@ impl Shaped {
             };
             let muted = crate::c(input.colors.get().text_muted);
             lines.push((all, shape(hint, muted.into())));
-        } else if input.hidden {
-            lines.push((all, shape(input.shown(), style.color)));
-        } else if input.rows == 1 {
+        } else if input.hidden || input.rows == 1 {
             lines.push((all, shape(input.shown(), style.color)));
         } else {
             let last = input.last_layout.as_ref().filter(|last| {

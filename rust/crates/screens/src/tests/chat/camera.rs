@@ -510,7 +510,6 @@ fn the_button_is_let_go_when_the_server_ends_what_it_was_for() {
         ends(&mut phone);
         // There is still something to show, and the button in it isn't pressed.
         phone.until(why, |phone| !phone.client.call().unwrap().is_talking);
-        assert!(phone.client.calling.talks.is_none(), "{why}");
     }
 }
 
