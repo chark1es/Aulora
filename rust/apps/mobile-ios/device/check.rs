@@ -171,13 +171,19 @@ fn finds_faults() {
 /// who couldn't read them. With the largest letters the way out and the first person stay too. The
 /// probe's title says what the app would tell the engine. If the run says "covered", another call
 /// rings on top of the sentences, and this has to fail. If it says "hidden", the app hides itself
-/// as for the app switcher, and neither this call nor one that rings then may be seen.
+/// as for the app switcher, and neither this call nor one that rings then may be seen. With
+/// "pages" there is no call, but a stack whose page is another one several times before anybody
+/// sees it.
 fn a_call_keeps_what_has_to_be_seen() {
     const LARGEST: &str = "UICTContentSizeCategoryAccessibilityXXXL";
     let what = given("AULORA_LOOK_FOR");
-    if what == "hidden" {
-        let app = App::open_call(&given("AULORA_APP"), &what, None);
-        return app.shows("Nothing can be seen");
+    let said = match what.as_str() {
+        "hidden" => Some("Nothing can be seen"),
+        "pages" => Some("The pages keep still"),
+        _ => None,
+    };
+    if let Some(said) = said {
+        return App::open_call(&given("AULORA_APP"), &what, None).shows(said);
     }
     for letters in [None, Some(LARGEST)] {
         let app = App::open_call(&given("AULORA_APP"), &what, letters);

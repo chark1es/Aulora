@@ -31,16 +31,38 @@ pub struct StackIvars {
     /// The app wants another number of screens, once the transition is over. What UIKit
     /// says until then is about what was there before.
     outdated: Cell<bool>,
+    /// Somebody sees it, or could if nothing lay over it.
+    is_shown: Cell<bool>,
+    /// What it had when UIKit said so last, or what it was given since. Never borrowed across a
+    /// call to UIKit.
+    latest: RefCell<Vec<Retained<UIViewController>>>,
 }
 
 define_class!(
-    // SAFETY: UINavigationController can be subclassed, and nothing here overrides what it
-    // needs. No Drop.
+    // SAFETY: UINavigationController can be subclassed, and the overrides call super. No Drop.
     #[unsafe(super(UINavigationController))]
     #[thread_kind = MainThreadOnly]
     #[name = "AuloraStack"]
     #[ivars = StackIvars]
     pub struct Stack;
+
+    impl Stack {
+        #[unsafe(method(viewDidAppear:))]
+        fn view_did_appear(&self, animated: bool) {
+            // SAFETY: matches UIViewController's declaration.
+            let _: () = unsafe { msg_send![super(self), viewDidAppear: animated] };
+            self.ivars().is_shown.set(true);
+        }
+
+        #[unsafe(method(viewDidDisappear:))]
+        fn view_did_disappear(&self, animated: bool) {
+            // SAFETY: matches UIViewController's declaration.
+            let _: () = unsafe { msg_send![super(self), viewDidDisappear: animated] };
+            let screens = self.viewControllers().to_vec();
+            self.ivars().latest.replace(screens);
+            self.ivars().is_shown.set(false);
+        }
+    }
 
     unsafe impl NSObjectProtocol for Stack {}
 
@@ -48,8 +70,10 @@ define_class!(
         // Not after a swipe that was let go halfway. The number decides in any case.
         #[unsafe(method(navigationController:didShowViewController:animated:))]
         fn did_show(&self, _: &UINavigationController, _: &UIViewController, _: bool) {
-            let screens = self.viewControllers().count();
+            let screens = self.viewControllers();
             let ivars = self.ivars();
+            ivars.latest.replace(screens.to_vec());
+            let screens = screens.count();
             if ivars.known.replace(screens) != screens && !ivars.outdated.get() {
                 (ivars.settled)(ivars.workspace, screens);
             }
@@ -71,6 +95,8 @@ impl Stack {
             known: Cell::new(screens.len()),
             waits: Cell::new(false),
             outdated: Cell::new(false),
+            is_shown: Cell::new(false),
+            latest: RefCell::new(screens.to_vec()),
         });
         // SAFETY: UINavigationController's plain initializer.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -83,7 +109,12 @@ impl Stack {
 
     /// From the bottom up. During a swipe back, the top one is already missing.
     pub fn screens(&self) -> Vec<Retained<UIViewController>> {
-        self.viewControllers().to_vec()
+        if self.ivars().is_shown.get() {
+            self.viewControllers().to_vec()
+        } else {
+            // UIKit can still name the ones from before.
+            self.ivars().latest.borrow().clone()
+        }
     }
 
     /// Whether a screen comes or goes right now. Nothing may be put on the stack then, and
@@ -116,9 +147,13 @@ impl Stack {
     }
 
     /// Replaces the screens. With `animated`, a new one on top slides in, and one that goes
-    /// slides out.
+    /// slides out, but only once the stack is on the screen: until then, UIKit would gather all
+    /// such changes, and let them slide in afterwards, one after the other.
     pub fn put(&self, screens: &[Retained<UIViewController>], animated: bool) {
-        self.ivars().known.set(screens.len());
+        let ivars = self.ivars();
+        let animated = animated && ivars.is_shown.get();
+        ivars.known.set(screens.len());
+        ivars.latest.replace(screens.to_vec());
         self.setViewControllers_animated(&NSArray::from_retained_slice(screens), animated);
         // UIKit says it by itself after a slide.
         let top = screens.last().filter(|_| !animated);
