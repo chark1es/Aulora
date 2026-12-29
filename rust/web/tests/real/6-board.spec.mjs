@@ -606,6 +606,37 @@ withBoard("a line for the checklist that is refused comes back", async ({ owner,
   await expect(left).toHaveCount(0);
 });
 
+withBoard("a line for the checklist outlives the page that sent it", async ({ owner, trail }) => {
+  const page = await owner.open(`/board/${trail.id}/card/${trail.cards["Buy tar"]}`);
+  const own = sheet(page, "Buy tar");
+  const field = own.getByRole("textbox", { name: "Add to the checklist" });
+  await expect(field).toBeVisible();
+  // The server never gets it.
+  await stage(owner.context, "mute", { on: true });
+  await field.fill("Measure the roof");
+  await field.press("Enter");
+  await expect(field).toHaveValue("");
+  await page.waitForTimeout(1_000);
+  await page.reload();
+  await stage(owner.context, "mute", { on: false });
+  // The page can have begun while nobody heard it.
+  await page.reload();
+  const left = own.getByRole("list", { name: "Lines that weren't added" });
+  await expect(left).toContainText("Measure the roof");
+  await expect(left).toContainText("The page was closed before the server had this.");
+  await press(left, "Try again");
+  await expect(own.getByRole("checkbox", { name: "Measure the roof" })).toHaveCount(1);
+  await expect(left).toHaveCount(0);
+  const lines = async () => {
+    const { checklist } = await owner.ask("board.card", { card: trail.cards["Buy tar"] });
+    return checklist.filter((item) => item.text === "Measure the roof").length;
+  };
+  await expect.poll(lines).toBe(1);
+  await page.reload();
+  await expect(own.getByRole("checkbox", { name: "Measure the roof" })).toHaveCount(1);
+  await expect(left).toHaveCount(0);
+});
+
 withBoard("cards that were found go with their board", async ({ owner, member, trail }) => {
   const theo = await worker(owner, member);
   const share = (revision, members) =>
