@@ -627,7 +627,13 @@ async fn a_comment_never_goes_out_with_another_account() {
         number: 1,
         body: "From work".into(),
     };
-    world.net.octo.lock().unwrap().person(4, "mira-at-home");
+    {
+        // The other account may comment there too, so only Aulora stops it.
+        let mut octo = world.net.octo.lock().unwrap();
+        octo.person(4, "mira-at-home");
+        let repo = octo.repos.get_mut("octo/app").unwrap();
+        repo.people.push(4);
+    }
     world.disconnect(&mira, Service::Github).await;
     world
         .connect(&mira, Service::Github, Access::Write, "4")
