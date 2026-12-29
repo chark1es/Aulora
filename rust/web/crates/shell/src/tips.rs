@@ -5,6 +5,7 @@
 //! mouse or the focus is there, and Escape takes them away. A finger brings none. Screen
 //! readers have the control's own label, so they don't hear these.
 use aulora_api::Id;
+use aulora_web_ui::follow;
 use leptos::{html, prelude::*};
 use std::time::Duration;
 use wasm_bindgen::{JsCast, JsValue};
@@ -151,10 +152,7 @@ pub fn tips(account: Signal<Option<Id>>) -> impl IntoView {
         }
     });
     // What it stood beside goes with the account, and the browser says nothing of that.
-    Effect::new(move |_| {
-        account.track();
-        hide(Duration::ZERO);
-    });
+    follow(move || account.get(), move || hide(Duration::ZERO));
     let node = NodeRef::<html::Div>::new();
     Effect::new(move |_| {
         let there = tip.with(Option::is_some);
