@@ -17,6 +17,8 @@ impl Phone {
             seqs: BTreeMap::new(),
             out: vec![],
             errands: vec![],
+            is_slow: false,
+            held: vec![],
         };
         phone.settle(out);
         phone

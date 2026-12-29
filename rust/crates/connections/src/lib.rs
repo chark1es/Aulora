@@ -39,7 +39,7 @@ pub use self::{
     loaded::{List, Loaded},
     making::Making,
     meetings::Meetings,
-    services::{Services, comment_draft, reply_draft},
+    services::{Services, comment_draft, correction_draft, reply_draft},
     transcripts::{Search, Sheet, Transcripts},
 };
 

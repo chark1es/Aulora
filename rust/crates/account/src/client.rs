@@ -13,10 +13,11 @@ use aulora_api_client::{
 };
 
 use crate::{
-    Account, Act, Ask, Asked, Bytes, Chance, Do, Enter, Event, Gone, Kept, Lapse, Now, Refusal,
-    Remembered, Saved, Tickets, Timer, Told, Unopened,
+    Account, Act, Ask, Asked, Bytes, Chance, Do, Enter, Event, Gone, Kept, Lapse, Now, Once,
+    Refusal, Remembered, Saved, Tickets, Timer, Told, Unopened,
     account::{Work, query, query_by_name},
     enter::Outcome,
+    once::Makes,
 };
 
 /// How long until the next try to delete a sign-in, in milliseconds.
@@ -50,6 +51,7 @@ pub struct Accounts {
     /// Those whose sign-in is neither deleted nor written down as left. The next start would sign
     /// them in again.
     unsettled: Vec<Id>,
+    makes: Makes,
     told: Vec<Told>,
 }
 
@@ -70,6 +72,7 @@ impl Accounts {
             arrived: None,
             leaving: BTreeMap::new(),
             unsettled: vec![],
+            makes: Makes::default(),
             told: vec![],
         };
         (this, vec![Do::Recall])
@@ -181,14 +184,16 @@ impl Accounts {
     fn pass_on(&mut self) {
         for account in &mut self.accounts {
             let number = account.number;
-            let news = account.news.drain(..);
-            self.told
-                .extend(news.map(|news| Told::News { number, news }));
+            for news in account.news.drain(..) {
+                self.makes.hear(number, &news);
+                self.told.push(Told::News { number, news });
+            }
         }
     }
 
     /// After an account is gone from the list. Its sign-in doesn't stay, here or on disk.
     fn left(&mut self, gone: &Account, why: Gone) -> Do {
+        self.makes.forget(gone.number);
         self.told.push(Told::Left {
             number: gone.number,
             name: gone.name().to_owned(),
@@ -200,6 +205,7 @@ impl Accounts {
     /// After an account has lost its session, and stays.
     fn lapsed(&mut self, at: usize, why: Lapse) -> Do {
         let account = &self.accounts[at];
+        self.makes.lose(account.number);
         self.told.push(Told::Lapsed {
             number: account.number,
             name: account.name().to_owned(),
@@ -954,8 +960,10 @@ impl Accounts {
     /// Changes something, under an operation of its own. It is sent again until there is an
     /// answer, which is [`News::Done`] or [`News::Failed`] with this ID. After
     /// [`DeleteAccount`], [`Told::Left`] says what became of the account. It is lost if the
-    /// app ends. For what has to survive that, see [`Accounts::transmit`]. Nothing without
-    /// the account, or if the system has no chance to give.
+    /// app ends. For what has to survive that, see [`Accounts::once`] and
+    /// [`Accounts::transmit`]. If it makes something new, and nobody knows what became of the
+    /// same one a moment ago, this is that one again. Nothing without the account, or if the
+    /// system has no chance to give.
     ///
     /// [`News::Done`]: aulora_api_client::News::Done
     /// [`News::Failed`]: aulora_api_client::News::Failed
@@ -990,7 +998,14 @@ impl Accounts {
         now: Now,
     ) -> Option<(Id, Vec<Do>)> {
         self.signed_in_as(number)?;
-        let op = self.new_id()?;
+        let op = match self.makes.again(number, name, &args, now.ticks) {
+            Some(op) => op,
+            None => {
+                let op = self.new_id()?;
+                self.makes.left(number, &op, name, &args, now.ticks);
+                op
+            }
+        };
         let own = op.clone();
         // Whoever sends it. An account that is deleted must not leave anything behind.
         let mut out = if name == DeleteAccount::NAME {
@@ -1006,6 +1021,29 @@ impl Accounts {
             }
         }));
         Some((op, out))
+    }
+
+    /// A command for [`Accounts::run`]. Write it down first. Nothing without the account, or if
+    /// the system has no chance to give.
+    pub fn once<C: Command>(&self, number: u64, command: &C, now: Now) -> Option<Once> {
+        // It is sent by its name later, and nobody hears of its size then.
+        const { assert!(!C::LARGE) };
+        let account = self.signed_in_as(number)?;
+        Some(Once {
+            op: self.new_id()?,
+            at: account.server_time(now.ticks).unwrap_or(now.unix),
+            name: C::NAME.to_owned(),
+            args: serde_json::to_value(command).ok()?,
+        })
+    }
+
+    /// Sends a command that the app has written down, as [`Accounts::change`] does, but under its
+    /// own ID. [`is_unclear`](crate::is_unclear) says whether to run the same one again after a
+    /// failure. Not while it has no answer yet. Nothing without the account.
+    pub fn run(&mut self, number: u64, once: &Once, now: Now) -> Option<Vec<Do>> {
+        self.signed_in_as(number)?;
+        let Once { op, name, args, .. } = once.clone();
+        Some(self.live(number, now, |live, now| live.command(op, &name, args, now)))
     }
 
     /// Before the command, in case the app ends now.

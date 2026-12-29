@@ -649,7 +649,7 @@ impl Client {
         out.extend(self.follow_services(now));
         out.extend(self.follow_people(now));
         out.extend(self.follow_drive(now));
-        self.follow_making(now);
+        out.extend(self.follow_making(now));
         out.extend(self.follow_boards(now));
         out.extend(self.name_readers());
         self.check_picker();

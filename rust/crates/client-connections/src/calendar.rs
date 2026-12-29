@@ -159,6 +159,15 @@ pub enum Key {
 }
 
 impl Key {
+    /// Of something in Google Calendar.
+    pub fn of(event: &Event) -> Self {
+        Self::Event {
+            calendar: event.calendar.clone(),
+            event: event.event.clone(),
+            start: event.start.clone(),
+        }
+    }
+
     /// Names it in an address, in letters and digits. The IDs of others can be too long for
     /// that, or have signs that an address can't.
     pub fn mark(&self) -> String {
@@ -260,11 +269,7 @@ pub fn entries(
             None => title(event).into(),
         };
         out.push(Entry {
-            key: Key::Event {
-                calendar: event.calendar.clone(),
-                event: event.event.clone(),
-                start: event.start.clone(),
-            },
+            key: Key::of(event),
             title,
             span,
             color: calendar.and_then(|calendar| calendar.color.clone()),

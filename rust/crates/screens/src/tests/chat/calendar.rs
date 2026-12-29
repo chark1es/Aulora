@@ -434,6 +434,75 @@ fn someone_answers_an_invitation_with_a_note() {
     assert_eq!(fill.text, "");
 }
 
+/// Mira is asked to come, and has said this before.
+fn asked(note: Option<&str>) -> Value {
+    let mut own = standup();
+    own["editable"] = json!(false);
+    own["invited"] = json!(true);
+    own["guests"] = json!([
+        {"email": "mira@example.org", "name": null, "answer": "accepted", "own": true,
+            "organizer": false, "note": note},
+    ]);
+    own
+}
+
+impl Phone {
+    /// At the answer to that.
+    fn answering(mut self, note: Option<&str>) -> Self {
+        self = self.with_events("write", &[asked(note)]);
+        self.press("Calendar");
+        self.answer(EVENTS, events(&[asked(note)]));
+        self.press("Standup");
+        self.press("Yes");
+        self
+    }
+
+    fn note(&self) -> String {
+        let field = self.sheet(&REPLY).fields.remove(0);
+        field.fill.unwrap().text
+    }
+}
+
+#[test]
+fn whoever_cancels_an_answer_keeps_a_note_that_they_have_not_seen() {
+    let mut phone = Phone::new().answering(None);
+    phone.put(&REPLY, 0, "I bring bread");
+    phone.act(&Action::Back);
+    phone.is_left();
+    // The next run is there before the phone's disk has said what somebody wrote.
+    let stores = phone.stores.into_iter();
+    let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
+    let mut phone = Phone::start_as(stores.collect(), true).answering(None);
+    let page = phone.sheet(&REPLY);
+    assert!(page.fields[0].is_locked);
+    let labels: Vec<&str> = page.buttons.iter().map(|one| one.label.as_str()).collect();
+    assert_eq!(labels, ["Cancel"]);
+    phone.button(&REPLY, "Cancel");
+    assert_eq!(phone.title(), "Standup");
+
+    phone.is_slow = false;
+    phone.settle(vec![]);
+    phone.press("Yes");
+    assert_eq!(phone.note(), "I bring bread");
+    assert!(!phone.sheet(&REPLY).fields[0].is_locked);
+}
+
+#[test]
+fn a_note_that_somebody_took_away_stays_away() {
+    let mut phone = Phone::new().answering(Some("I bring bread"));
+    assert_eq!(phone.note(), "I bring bread");
+    phone.put(&REPLY, 0, "");
+    phone.act(&Action::Back);
+    phone.press("Yes");
+    assert_eq!(phone.note(), "");
+    phone.act(&Action::Back);
+    phone.is_left();
+    let mut phone = phone.again().answering(Some("I bring bread"));
+    assert_eq!(phone.note(), "");
+    phone.button(&REPLY, "Send the answer");
+    assert_eq!(phone.args("calendar.respond")["note"], "");
+}
+
 #[test]
 fn a_calendar_that_only_says_when_somebody_is_busy_says_so() {
     let mut busy = standup();

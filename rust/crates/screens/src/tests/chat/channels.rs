@@ -192,6 +192,49 @@ fn whoever_may_not_make_channels_any_more_keeps_the_words() {
 }
 
 #[test]
+fn a_channel_that_was_sent_right_before_the_end_is_made_once() {
+    let paper = Paper::People(Text::NewChannel);
+    let mut phone = Phone::creating("plans");
+    let first = phone.left("access.create_channel").remove(0);
+    // The server has it, and the app ends before it hears of that.
+    let mut phone = phone.again();
+    phone.may(&MANAGES, &[general()]);
+    phone.channels(Of::New);
+    // The same one is on its way again, so nobody can send a second.
+    assert_eq!(status(&mut phone.client), "Creating…");
+    phone.button(&paper, "Create channel");
+    let mut later = phone.left("access.create_channel").into_iter();
+    assert!(later.all(|call| call["op"] == first["op"]));
+    phone.done(&first, json!("c2"));
+    // The next one begins empty.
+    phone.channels(Of::New);
+    assert!(phone.sheet(&paper).buttons.is_empty());
+}
+
+#[test]
+fn a_channel_without_an_answer_goes_again_as_it_was() {
+    let paper = Paper::People(Text::NewChannel);
+    let mut phone = Phone::creating("plans");
+    for _ in 0..6 {
+        phone.refuse("access.create_channel", Code::Unavailable);
+    }
+    assert!(status(&mut phone.client).contains("may have worked"));
+    phone.put(&paper, 0, "plans for May");
+    phone.button(&paper, "Create channel");
+    let all = phone.left("access.create_channel");
+    assert_eq!(all.len(), 2);
+    assert_eq!(
+        (&all[1]["op"], &all[1]["args"]),
+        (&all[0]["op"], &all[0]["args"])
+    );
+    phone.finish("access.create_channel", json!("c2"));
+    // What was written since then isn't in it, and isn't lost.
+    phone.channels(Of::New);
+    let fill = phone.sheet(&paper).fields.remove(0).fill.unwrap();
+    assert_eq!(fill.text, "plans for May");
+}
+
+#[test]
 fn nobody_closes_a_channel_without_reading_who_stays_in_it() {
     let mut phone = Phone::manager();
     phone.channels(Of::Edit(id("general")));

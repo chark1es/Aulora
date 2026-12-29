@@ -275,6 +275,10 @@ mod tests {
         assert_eq!(read.form, plan.form);
         assert_eq!(read.form.people, [id("nina")]);
         assert!(read.is_touched && read.of.is_none() && read.sent.is_none());
+        // The services write this into it, once a new one is there that somebody went on with.
+        let mut text: serde_json::Value = serde_json::from_str(&plan.text()).unwrap();
+        text["of"] = "m1".into();
+        assert_eq!(Plan::read(&text.to_string()).unwrap().of, Some(id("m1")));
         assert!(Plan::read("").is_none());
         assert!(Plan::read("{}").is_none());
     }

@@ -35,7 +35,8 @@ For everything beyond the lists, an app uses an account's connection through the
 | `signal` | Typing and the like, which nobody keeps |
 | `shown(false)` | No window is shown. Streams rest, but not the account's own, and not `calls` for an app that follows it: they ring, and one can be running. So a phone that follows it has to give it back by itself when it may rest |
 | `ask(number, &query)` | One question. `Told::Answer` brings the answer, or why there is none |
-| `change(number, &command, now)` | A change, sent again until there is an answer. Lost if the app ends |
+| `change(number, &command, now)` | A change, sent again until there is an answer. Lost if the app ends. If it makes something, such as a channel, and there was no clear answer, the same one within an hour has the same ID, so the server makes it once |
+| `once`, `run` | A change that may happen only once and has to outlast the app. Write the `Once` down with its form before `run`, and run the same one again until the answer isn't `is_unclear` |
 | `transmit`, `check` | An operation that the app keeps itself, for an outbox. It left if they return anything |
 
 While nobody is signed in, the app calls `begin` to add a workspace. It turns its fields and buttons into

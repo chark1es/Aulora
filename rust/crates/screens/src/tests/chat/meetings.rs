@@ -242,6 +242,62 @@ fn a_meeting_is_planned_from_lists_and_not_from_numbers() {
     assert_eq!(buttons(&mut phone), ["Plan a meeting"]);
 }
 
+/// Mira has sent a meeting with Theo.
+fn sending() -> (Phone, Value) {
+    let mut phone = planned(&[]);
+    phone.press("Meetings");
+    phone.press("Plan a meeting");
+    phone.put(&FORM, 0, "Roadmap");
+    phone.press("People");
+    let theo = person("theo", "Theo Park", None);
+    phone.answer(DIRECTORY, json!({"items": [theo], "next": null}));
+    phone.press("Theo Park");
+    phone.act(&Action::Back);
+    phone.button(&FORM, "Plan it");
+    let call = phone.left("meetings.create").remove(0);
+    (phone, call)
+}
+
+#[test]
+fn a_meeting_that_was_sent_right_before_the_end_is_planned_once() {
+    let (phone, first) = sending();
+    // The server has it, and the app ends before it hears of that.
+    let mut phone = with(phone.again(), &[], &[]);
+    phone.press("Meetings");
+    phone.press("Go on with your draft");
+    // The same one is on its way again, so nobody can send a second.
+    assert_eq!(status(&mut phone.client), "Saving…");
+    assert!(form(&phone).buttons.is_empty());
+    let made = json!({"id": "m9", "meeting": meeting("m9", NOW.unix + HOUR)});
+    phone.tell("meetings", "meeting", made);
+    phone.done(&first, json!("m9"));
+    assert_eq!(phone.title(), "m9");
+    phone.act(&Action::Back);
+    assert_eq!(buttons(&mut phone), ["Plan a meeting"]);
+}
+
+#[test]
+fn a_meeting_without_an_answer_goes_again_as_it_was() {
+    let (mut phone, first) = sending();
+    for _ in 0..6 {
+        phone.refuse("meetings.create", Code::Unavailable);
+    }
+    assert!(status(&mut phone.client).contains("won’t be planned twice"));
+    phone.put(&FORM, 0, "Roof");
+    phone.button(&FORM, "Plan it");
+    let again = phone.left("meetings.create").remove(1);
+    assert_eq!(
+        (&again["op"], &again["args"]),
+        (&first["op"], &first["args"])
+    );
+    phone.finish("meetings.create", json!("m9"));
+    // What was written since then is a change of the meeting that is there now.
+    assert!(status(&mut phone.client).starts_with("The meeting is saved."));
+    let page = form(&phone);
+    assert_eq!(page.fields[0].fill.as_ref().unwrap().text, "Roof");
+    assert_eq!(page.buttons[0].label, "Save");
+}
+
 #[test]
 fn a_draft_survives_the_end_of_the_app() {
     let mut phone = planned(&[]);

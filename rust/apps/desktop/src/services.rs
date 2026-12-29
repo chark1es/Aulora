@@ -95,9 +95,8 @@ fn a_comment_is_written_and_sent_with_the_keyboard_alone(cx: &mut TestAppContext
     assert!(page.contains("This conversation is locked."), "{page}");
 }
 
-#[gpui::test]
-fn a_transcript_is_read_and_corrected_with_the_keyboard_alone(cx: &mut TestAppContext) {
-    let mut stage = Stage::new(cx);
+/// The page of a transcript with one line, and that line.
+fn shows_transcript(stage: &mut Stage, cx: &mut TestAppContext) -> Value {
     stage.go("meetings/transcript/roof", cx);
     let transcript = json!({
         "id": "roof", "call": "c1", "channel": null, "meeting": null, "startedBy": "eli",
@@ -118,6 +117,15 @@ fn a_transcript_is_read_and_corrected_with_the_keyboard_alone(cx: &mut TestAppCo
     stage.answer("transcripts.get", &detail, cx);
     let lines = json!({"lines": [line], "next": null});
     stage.answer("transcripts.lines", &lines, cx);
+    // The device says whether somebody has begun a correction before.
+    stage.rests(cx);
+    line
+}
+
+#[gpui::test]
+fn a_transcript_is_read_and_corrected_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let line = shows_transcript(&mut stage, cx);
     let page = stage.page(cx);
     assert!(page.contains("Roof repairs"), "{page}");
     assert!(page.contains("We need new tyles"), "{page}");
@@ -175,6 +183,75 @@ fn a_transcript_is_read_and_corrected_with_the_keyboard_alone(cx: &mut TestAppCo
     let args = &stage.left("transcripts.edit_line")[1]["args"];
     assert_eq!(args["before"], "We need new tiles");
     assert!(args["text"].as_str().unwrap().contains("today"));
+}
+
+#[gpui::test]
+fn a_correction_outlasts_its_tab_and_an_earlier_save(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let line = shows_transcript(&mut stage, cx);
+    stage.tab_to("Correct what Eli said at 0:00", cx);
+    stage.press("enter", cx);
+    type_in(stage.window, " today", cx);
+    stage.rests(cx);
+    // The window keeps what was in its last tab, so there has to be another one.
+    stage.go("for-you", cx);
+    cx.run_until_parked();
+    let close = match cfg!(target_os = "macos") {
+        true => "cmd-w",
+        false => "ctrl-w",
+    };
+    stage.go("meetings/transcript/roof", cx);
+    stage.page(cx);
+    stage.press(close, cx);
+    assert!(!stage.page(cx).contains("What was said"));
+
+    shows_transcript(&mut stage, cx);
+    let page = stage.page(cx);
+    assert!(
+        page.contains("You began a correction here that isn’t saved."),
+        "{page}"
+    );
+    stage.tab_to("Go on with it", cx);
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Part 1");
+    assert!(stage.page(cx).contains("today"));
+    stage.tab_to("Save", cx);
+    stage.press("enter", cx);
+    stage.wait("the correction", cx, |this, _| {
+        this.left("transcripts.edit_line").len() == 1
+    });
+    let first = stage.left("transcripts.edit_line")[0]["args"]["text"].clone();
+
+    // They go on while that is on its way, and it arrives.
+    stage.tab_to("Part 1", cx);
+    type_in(stage.window, " or so", cx);
+    let mut now = line.clone();
+    now["text"] = first.clone();
+    let frame = Server::Event {
+        stream: "transcript:roof".into(),
+        seq: 2,
+        kind: "line".into(),
+        data: Some(now),
+    };
+    stage.hear(frame, cx);
+    done(&stage, "transcripts.edit_line", Value::Null, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("What you changed since then isn’t"), "{page}");
+    assert!(page.contains("or so"), "{page}");
+    stage.tab_to("Save", cx);
+    stage.press("enter", cx);
+    stage.wait("the second correction", cx, |this, _| {
+        this.left("transcripts.edit_line").len() == 2
+    });
+    let args = stage.left("transcripts.edit_line")[1]["args"].clone();
+    assert_eq!(args["before"], first);
+    assert!(args["text"].as_str().unwrap().contains("or so"));
+    done(&stage, "transcripts.edit_line", Value::Null, cx);
+    let page = stage.page(cx);
+    assert!(
+        !page.contains("Part 1") && !page.contains("You began"),
+        "{page}"
+    );
 }
 
 /// Mira may do this in a workspace with these addons.

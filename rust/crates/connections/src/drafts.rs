@@ -17,15 +17,19 @@ const PREFIX: &str = "connections.draft.";
 const TEXTS: [&str; 2] = ["connections.draft.comment.", "connections.draft.reply."];
 /// The names of those that aren't empty, because the store finds a draft only by its name.
 const WRITTEN: &str = "connections.drafts";
-/// Where this crate keeps something of its own among the drafts. Nobody has written that.
-pub const OWN_SLOTS: [&str; 1] = [WRITTEN];
+/// A new meeting on its way, with a copy of what its draft was. See [`FORMS`].
+const ON_ITS_WAY: &str = "connections.draft.meeting.once";
+/// Where this crate keeps something of its own among the drafts. Nobody has written that: the words
+/// of a meeting on its way are in its draft too, and nobody has to hear of them twice.
+pub const OWN_SLOTS: [&str; 2] = [WRITTEN, ON_ITS_WAY];
 const UNKEPT: &str = "What you write here can’t be saved on this device. It’s gone when you quit.";
 const AGAIN: &str = "What you began here before is back.";
 /// What a view says while [`Services::is_draft_unknown`](crate::Services::is_draft_unknown).
 pub const UNREADABLE: &str = "This device can’t read what you may have typed here before, so nothing can be changed yet. \
                               It tries again by itself.";
-/// The form for an event and the one for a meeting, which can be there without being in the list.
-const FORMS: [&str; 2] = ["event", "meeting"];
+/// The form for an event, the one for a meeting, and a meeting on its way, which can be there without
+/// being in the list.
+const FORMS: [&str; 3] = ["event", "meeting.once", "meeting"];
 
 /// Whether this device has a form or a comment that this person hasn't sent, or one that GitHub or
 /// Google has refused, also if nobody has looked at any since the start. Ask before all of it is deleted. Can wait for the disk.
@@ -168,6 +172,12 @@ impl Drafts {
     pub fn is_saved(&self, name: &str) -> bool {
         let draft = self.all.get(&format!("{PREFIX}{name}"));
         draft.is_none_or(|draft| draft.writing == 0 && draft.sending.is_none())
+    }
+
+    /// Whether the device was asked, and hasn't said yet what is there.
+    pub fn is_unread(&self, name: &str) -> bool {
+        let draft = self.all.get(&format!("{PREFIX}{name}"));
+        draft.is_some_and(|draft| draft.text.is_none())
     }
 
     /// Whether the device can't read what is there. It tries again by itself.

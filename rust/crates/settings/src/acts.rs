@@ -1,6 +1,6 @@
 //! Changes: sending one, asking for a proof first if the server wants one, and what came of it.
 
-use aulora_account::{Account, Accounts, Do, Now};
+use aulora_account::{Account, Accounts, Do, Now, Once, is_unclear};
 use aulora_api::{
     Code, Command, Failure, Id, Query,
     bots::SaveFiles,
@@ -98,6 +98,14 @@ impl Act {
             tries: 0,
             due: None,
         }
+    }
+
+    /// The same for one that the app has written down.
+    pub fn once(page: &Page, name: &'static str, once: Once) -> Self {
+        Self::other(page, name, move |accounts, number, now| {
+            let dos = accounts.run(number, &once, now)?;
+            Some((Sent::Op(once.op.clone()), dos))
+        })
     }
 
     /// For what is no command, because it carries a secret.
@@ -425,6 +433,10 @@ impl Settings {
             return;
         };
         let mut act = self.going.remove(at);
+        // Whoever tries again after a clear answer wants another one.
+        if !came.as_ref().is_err_and(is_unclear) {
+            self.forget_secret(act.name);
+        }
         let failure = match came {
             Ok(came) => {
                 for (field, text) in &act.saves {
@@ -450,6 +462,9 @@ impl Settings {
         if act.later(&failure, now) {
             self.going.push(act);
             return;
+        }
+        if let (Sent::Op(op), false) = (sent, is_unclear(&failure)) {
+            self.refused = Some(op.clone());
         }
         step.dos.extend(self.give_up(accounts, &act.then, now));
         let page = act.page.clone();

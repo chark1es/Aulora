@@ -94,6 +94,9 @@ struct Phone {
     /// Everything that left, since someone looked.
     out: Vec<Do>,
     errands: Vec<String>,
+    /// The phone's disk hasn't answered yet about what the calendar and GitHub keep there.
+    is_slow: bool,
+    held: Vec<Errand>,
 }
 
 impl Phone {
@@ -109,6 +112,8 @@ impl Phone {
             seqs: BTreeMap::new(),
             out: vec![],
             errands: vec![],
+            is_slow: false,
+            held: vec![],
         }
     }
 
@@ -118,8 +123,13 @@ impl Phone {
 
     /// With what an earlier run of the app has left.
     fn start(stores: BTreeMap<u64, (Store, Hands)>) -> Self {
+        Self::start_as(stores, false)
+    }
+
+    fn start_as(stores: BTreeMap<u64, (Store, Hands)>, is_slow: bool) -> Self {
         let (client, out) = one_account();
         let mut this = Self::before(client, &out, stores);
+        this.is_slow = is_slow;
         this.settle(out);
         this.hear(welcome());
         this.hear(snapshot("user:mira", user(true, &[], false)));
@@ -169,12 +179,20 @@ impl Phone {
         let now = self.now();
         self.out.extend(out);
         loop {
-            let errands = self.client.errands();
+            let mut errands = match self.is_slow {
+                true => vec![],
+                false => std::mem::take(&mut self.held),
+            };
+            errands.extend(self.client.errands());
             if errands.is_empty() {
                 return;
             }
             for errand in errands {
                 match errand {
+                    Errand::Run {
+                        account,
+                        work: work @ crate::stores::Work::Services { .. },
+                    } if self.is_slow => self.held.push(Errand::Run { account, work }),
                     Errand::Open { account, owner } => {
                         self.errands.push(format!("open {account}"));
                         self.stores.entry(account).or_insert_with(|| {

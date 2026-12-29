@@ -21,6 +21,7 @@ mod left;
 mod lists;
 #[cfg(feature = "device")]
 pub mod net;
+mod once;
 #[cfg(feature = "device")]
 mod progress;
 mod refusal;
@@ -45,6 +46,7 @@ pub use self::{
     client::Accounts,
     enter::{Act, Enter, Problem, explain},
     lists::{Entry, Group, GroupKind, Lists, Need, Remembered, Standing},
+    once::{Once, is_unclear},
     refusal::Refusal,
 };
 #[cfg(feature = "device")]
