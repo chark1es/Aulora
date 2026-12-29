@@ -12,6 +12,7 @@ use std::{
         mpsc::{Receiver, Sender, channel},
     },
     thread,
+    time::Duration,
 };
 
 use aulora_account::Bytes;
@@ -23,6 +24,7 @@ pub use aulora_settings::Picture;
 
 use crate::{
     copies::{self, Copies, Kept},
+    crew::{Crew, Piece, Pulse},
     drive::{self, Copied, Copying},
     files::{Chore, Lost, Read},
     playing::{self, Came, Track},
@@ -151,6 +153,30 @@ pub struct Helper {
     originals: Arc<Copies>,
     desk: Arc<Desk<Done>>,
     events: Receiver<Done>,
+    /// For the files that go to Drive.
+    crew: Crew,
+}
+
+/// So many files for Drive are opened and copied at the same time.
+const AT_ONCE: usize = 4;
+/// If nothing of a file has come for so long, the app that has it hangs.
+const PATIENCE: Duration = Duration::from_secs(120);
+
+/// What another app hands over. Each part that comes says that it doesn't hang.
+struct Moving {
+    stream: Box<dyn Stream + Send>,
+    pulse: Pulse,
+}
+
+impl Stream for Moving {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let count = self.stream.read(into)?;
+        if self.pulse.moves() {
+            Ok(count)
+        } else {
+            Err(ErrorKind::TimedOut.into())
+        }
+    }
 }
 
 impl Helper {
@@ -194,6 +220,7 @@ impl Helper {
             originals,
             desk,
             events,
+            crew: Crew::new("copy", AT_ONCE, PATIENCE),
         })
     }
 
@@ -215,8 +242,7 @@ impl Helper {
     /// Copies what someone picked, for the file with this number. `owner` is
     /// [`Client::owner`](crate::Client::owner), and `most` is what
     /// [`Client::largest`](crate::Client::largest) says now. Without it the file is copied all
-    /// the same, and whether it can be sent is decided afterwards. Each has a thread of its own,
-    /// because another app can take its time.
+    /// the same, and whether it can be sent is decided afterwards.
     ///
     /// The copy for a message loses the place where a photo or a film was taken. One for Drive,
     /// with a number of [`Client::add_file`](crate::Client::add_file), stays as it is.
@@ -229,7 +255,33 @@ impl Helper {
         random: [u8; 16],
     ) {
         let whose = self.whose(file, owner);
-        self.take_for((account, file), whose, source, most, random);
+        let temporary = match &source {
+            Source::File(path) | Source::Picture(path, _) => Some(path.clone()),
+            Source::Stream(_) => None,
+        };
+        let open = move || Ok(source);
+        self.copy((account, file), whose, open, temporary, most, random);
+    }
+
+    /// Does something for a file in another thread. `tell` gets what came of it there, or nothing
+    /// if it broke off, hangs, or could never begin. Files for Drive wait for each other, because
+    /// somebody can pick any number of them, so say its number if it is for one. Everything else
+    /// has a thread of its own: a message takes only a few files, and another app can take its time.
+    pub fn apart<T: 'static>(
+        &self,
+        file: Option<u64>,
+        work: impl FnOnce() -> T + Send + 'static,
+        tell: impl FnOnce(Option<T>) + Send + 'static,
+    ) {
+        self.begin(file, Piece::new(|_| work(), tell, drop));
+    }
+
+    fn begin(&self, file: Option<u64>, piece: Piece) {
+        if file.is_some_and(is_original) {
+            self.crew.give(piece);
+        } else {
+            piece.run();
+        }
     }
 
     fn copies(&self, file: u64) -> &Arc<Copies> {
@@ -246,20 +298,35 @@ impl Helper {
         Whose { owner, clears }
     }
 
-    /// The same as [`Helper::take`]. If they have signed out since they chose it, nothing is
-    /// copied, and a temporary file goes.
+    /// The same as [`Helper::take`]. `open` gets the file in the other thread, only once there is
+    /// time to copy it. If they have signed out since they chose it, nothing is copied, and a
+    /// temporary file goes.
     pub fn take_for(
         &self,
         (account, file): (u64, u64),
         whose: Whose,
-        source: Source,
+        open: impl FnOnce() -> Result<Source, Lost> + Send + 'static,
+        most: Option<u64>,
+        random: [u8; 16],
+    ) {
+        self.copy((account, file), whose, open, None, most, random);
+    }
+
+    /// `temporary` is a file that goes even if nothing is ever done with it.
+    fn copy(
+        &self,
+        (account, file): (u64, u64),
+        whose: Whose,
+        open: impl FnOnce() -> Result<Source, Lost> + Send + 'static,
+        temporary: Option<PathBuf>,
         most: Option<u64>,
         random: [u8; 16],
     ) {
         let is_original = is_original(file);
         let (copies, desk) = (self.copies(file).clone(), self.desk.clone());
         let Whose { owner, clears } = whose;
-        let started = thread::Builder::new().name("copy".into()).spawn(move || {
+        let (late, whose) = (copies.clone(), owner.clone());
+        let copy = move |source: Source, pulse: &Pulse| -> Result<Kept, Lost> {
             let is_theirs = copies.clears(&owner) == clears;
             let copy = match source {
                 Source::File(path) | Source::Picture(path, _) if !is_theirs => {
@@ -269,7 +336,8 @@ impl Helper {
                 Source::Stream(_) if !is_theirs => Err(ErrorKind::NotFound.into()),
                 Source::Stream(stream) => {
                     let most = most.unwrap_or(LARGEST_STREAM);
-                    copies.take(&owner, stream, most, random)
+                    let pulse = pulse.clone();
+                    copies.take(&owner, Moving { stream, pulse }, most, random)
                 }
                 Source::File(path) => take_file(&copies, &owner, &path, most, random),
                 // Drive makes no use of a small one.
@@ -285,27 +353,32 @@ impl Helper {
                         Ok(kept)
                     }),
             };
-            let copy = copy.map_err(|error| lost(&error)).and_then(|kept| {
-                if copies.clears(&owner) == clears {
-                    return Ok(kept);
-                }
-                // Someone signed out while it was being copied.
-                copies.free(&owner, &kept.source);
-                Err(Lost::Unreadable)
-            });
+            let kept = copy.map_err(|error| lost(&error))?;
+            if copies.clears(&owner) == clears {
+                return Ok(kept);
+            }
+            // Someone signed out while it was being copied.
+            copies.free(&owner, &kept.source);
+            Err(Lost::Unreadable)
+        };
+        let work = move |pulse: &Pulse| -> Result<Kept, Lost> { copy(open()?, pulse) };
+        let tell = move |copy: Option<Result<Kept, Lost>>| {
+            if let Some(path) = temporary.filter(|_| copy.is_none()) {
+                let _ = fs::remove_file(path);
+            }
             desk.tell(Done::Taken {
                 account,
                 file,
-                copy,
+                copy: copy.unwrap_or(Err(Lost::Unreadable)),
             });
-        });
-        if started.is_err() {
-            self.desk.tell(Done::Taken {
-                account,
-                file,
-                copy: Err(Lost::Unreadable),
-            });
-        }
+        };
+        // The person has read that it didn't work.
+        let late = move |copy: Result<Kept, Lost>| {
+            if let Ok(kept) = copy {
+                late.free(&whose, &kept.source);
+            }
+        };
+        self.begin(Some(file), Piece::new(work, tell, late));
     }
 
     /// Something is being loaded under the number of [`Client::load`](crate::Client::load).
@@ -736,7 +809,8 @@ impl Worker {
 mod tests {
     use std::{
         collections::BTreeSet,
-        time::{Duration, Instant},
+        sync::atomic::{AtomicUsize, Ordering::SeqCst},
+        time::Instant,
     };
 
     use super::*;
@@ -946,7 +1020,7 @@ mod tests {
                 (Source::Picture(photo.clone(), b"small".to_vec()), again),
             ];
             for (late, whose) in late {
-                helper.take_for((1, file), whose, late, None, [1; 16]);
+                helper.take_for((1, file), whose, move || Ok(late), None, [1; 16]);
                 let copy = Err(Lost::Unreadable);
                 let taken = Done::Taken {
                     account: 1,
@@ -960,9 +1034,117 @@ mod tests {
             // Whoever signs in again can choose one.
             let whose = helper.whose(file, MIRA.into());
             let letter = Source::Stream(Box::new(&b"a letter"[..]));
-            helper.take_for((1, file), whose, letter, None, [1; 16]);
+            helper.take_for((1, file), whose, move || Ok(letter), None, [1; 16]);
             assert!(matches!(wait(&helper), Done::Taken { copy: Ok(_), .. }));
         }
+    }
+
+    /// Each of them can be a file that a slow app hands over, and stays open while it is copied.
+    #[test]
+    fn hundreds_of_files_for_drive_are_opened_a_few_at_a_time() {
+        const ALL: u64 = 200;
+        /// It is empty, and says how many of them there are.
+        struct Open(Arc<AtomicUsize>);
+        impl Stream for Open {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                // Long enough for all the others to come too, if they may.
+                thread::sleep(Duration::from_millis(5));
+                Ok(0)
+            }
+        }
+        impl Drop for Open {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, SeqCst);
+            }
+        }
+        let phone = Phone::new("many");
+        let helper = phone.helper();
+        let (open, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        for at in 0..ALL {
+            let file = (1 << 62) + at;
+            let whose = helper.whose(file, MIRA.into());
+            let (open, most) = (open.clone(), most.clone());
+            let opens = move || {
+                most.fetch_max(open.fetch_add(1, SeqCst) + 1, SeqCst);
+                Ok(Source::Stream(Box::new(Open(open))))
+            };
+            let mut random = [0; 16];
+            random[..8].copy_from_slice(&at.to_be_bytes());
+            helper.take_for((1, file), whose, opens, None, random);
+        }
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut done = 0_u64;
+        while done < ALL {
+            assert!(Instant::now() < end, "only {done} are copied");
+            thread::sleep(Duration::from_millis(2));
+            for one in helper.events() {
+                assert!(matches!(one, Done::Taken { copy: Ok(_), .. }), "{one:?}");
+                done += 1;
+            }
+        }
+        let most = most.load(SeqCst);
+        assert!((1..=AT_ONCE).contains(&most), "{most} at once");
+    }
+
+    /// It gives a part, and then nothing more until the other end is gone.
+    struct Hangs(bool, Receiver<()>);
+
+    impl Stream for Hangs {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            if std::mem::replace(&mut self.0, true) {
+                let _ = self.1.recv();
+            }
+            into[0] = 7;
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn an_app_that_hangs_holds_up_no_other_file_for_drive() {
+        let phone = Phone::new("hangs");
+        let mut helper = phone.helper();
+        helper.crew = Crew::new("copy", 1, Duration::from_secs(1));
+        let (goes, hangs) = channel();
+        let first = 1 << 62;
+        let slow = Source::Stream(Box::new(Hangs(false, hangs)));
+        helper.take((1, first), MIRA.into(), slow, None, [1; 16]);
+        let letter = Source::Stream(Box::new(&b"a letter"[..]));
+        helper.take((1, first + 1), MIRA.into(), letter, None, [2; 16]);
+        let taken = Done::Taken {
+            account: 1,
+            file: first,
+            copy: Err(Lost::Unreadable),
+        };
+        let (mut is_lost, mut is_copied) = (false, false);
+        let end = Instant::now() + Duration::from_secs(20);
+        while !(is_lost && is_copied) {
+            assert!(Instant::now() < end, "lost: {is_lost}, copied: {is_copied}");
+            thread::sleep(Duration::from_millis(2));
+            for done in helper.events() {
+                if done == taken {
+                    is_lost = true;
+                } else {
+                    let Done::Taken { file, copy, .. } = done else {
+                        panic!("{done:?}")
+                    };
+                    assert_eq!((file, copy.is_ok()), (first + 1, true));
+                    is_copied = true;
+                }
+            }
+        }
+        // It goes on after all. Nobody hears of it again, and nothing of it stays.
+        drop(goes);
+        let half = phone
+            .0
+            .join("copies-drive")
+            .join(MIRA)
+            .join("01".repeat(16));
+        while half.with_extension("part").exists() {
+            assert!(Instant::now() < end, "it is still being copied");
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!half.exists());
+        assert!(helper.events().is_empty());
     }
 
     #[test]

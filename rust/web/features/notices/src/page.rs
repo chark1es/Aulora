@@ -11,7 +11,7 @@ use aulora_api::{
 use aulora_api_client::Reader;
 use aulora_client_chat::ById;
 use aulora_client_notices::{Host, Known, Roster};
-use aulora_web_client::{Link, new_id};
+use aulora_web_client::{Link, Order, new_id};
 use aulora_web_shell::Shell;
 use aulora_web_workspace::{Standing as Here, Workspace, workspace};
 use leptos::{prelude::*, task::spawn_local};
@@ -241,7 +241,7 @@ impl Host for Page {
         SENT.with_borrow_mut(|sent| sent.push(op.clone()));
         // The engine hears the answer with the other news.
         spawn_local(async move {
-            let _ = live.send(own, name, args).await;
+            let _ = live.send(own, Order::small(name), args).await;
         });
         Some((op, vec![]))
     }

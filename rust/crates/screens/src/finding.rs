@@ -402,10 +402,9 @@ fn messages(
     words: &str,
     list: &mut List<'_>,
 ) {
-    if search.messages.is_empty() {
-        return;
+    if !search.messages.is_empty() {
+        list.heading("Messages");
     }
-    list.heading("Messages");
     let lists = &account.lists;
     for message in &search.messages {
         let channel = lists.channel(&message.channel);
@@ -429,9 +428,14 @@ fn messages(
             face.of_author()
         });
     }
-    if search.has_more() {
+    // Also if none is left, because all that were shown are deleted by now.
+    if search.has_more() && !(search.is_busy && search.messages.is_empty()) {
         let more = Action::MoreResults(account.number);
-        list.tap("more results", "Show more", "", more, "Show");
+        let title = match search.problem {
+            Some(_) => "Try again",
+            None => "Show more",
+        };
+        list.tap("more results", title, "", more, "Show");
     }
 }
 
@@ -450,7 +454,7 @@ fn status(
         let waits = search.is_busy || finding.at.is_some() || !search.is_done;
         if waits {
             parts.push("Searching…".to_owned());
-        } else if !others {
+        } else if !others && !search.has_more() {
             parts.push("Nothing found.".to_owned());
         }
     } else if search.cut_short {

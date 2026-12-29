@@ -5,7 +5,7 @@ use gpui::{
     App, Font, Hsla, IndentAdjustment, LineFragment, Pixels, ShapedLine, SharedString, TextRun,
     TextStyle, Window, px,
 };
-use std::{cell::OnceCell, ops::Range, rc::Rc};
+use std::{borrow::Cow, cell::OnceCell, ops::Range, rc::Rc};
 
 /// What takes the place of each character of a password.
 pub(super) const DOT: &str = "•";
@@ -115,10 +115,8 @@ impl Shaped {
             };
             let muted = crate::c(input.colors.get().text_muted);
             lines.push((all, shape(hint, muted.into())));
-        } else if input.hidden {
+        } else if input.hidden || input.rows == 1 {
             lines.push((all, shape(input.shown(), style.color)));
-        } else if input.rows == 1 {
-            lines.push((all, shape(content.clone(), style.color)));
         } else {
             let last = input.last_layout.as_ref().filter(|last| {
                 last.made_for == made_for && !last.hidden && !last.content.is_empty()
@@ -203,15 +201,19 @@ impl Shaped {
 
     fn model(&self, bytes: &Range<usize>, line: &ShapedLine) -> Model {
         // An empty field shapes its placeholder, which has no caret stops.
-        let text = &self.content[bytes.clone()];
+        let mut text = Cow::Borrowed(&self.content[bytes.clone()]);
         if self.hidden {
-            return Model::dots(text, line.width().as_f32());
+            return Model::dots(&text, line.width().as_f32());
+        }
+        // Only a field of one line has breaks in a line, and shows them as spaces.
+        if text.contains(super::BREAKS) {
+            text = text.replace(super::BREAKS, " ").into();
         }
         let runs = line.runs.iter();
         let glyphs: Vec<_> = runs
             .flat_map(|run| run.glyphs.iter().map(|g| (g.index, g.position.x.as_f32())))
             .collect();
-        Model::from_glyphs(text, line.width().as_f32(), &glyphs)
+        Model::from_glyphs(&text, line.width().as_f32(), &glyphs)
     }
 }
 

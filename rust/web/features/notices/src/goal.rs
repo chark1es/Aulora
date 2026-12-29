@@ -11,9 +11,15 @@ const AHEAD: i64 = 28 * DAY;
 /// The address of a place. Nothing if this client has none for it.
 pub fn route(place: &Place) -> Option<Route> {
     Some(match place {
+        // One in a thread opens the thread there: see `Room::go_to`.
         Place::Channel {
             channel,
             message: Some(message),
+        }
+        | Place::Thread {
+            channel,
+            message: Some(message),
+            ..
         } => Route::Message {
             channel: channel.clone(),
             message: message.clone(),
@@ -147,6 +153,13 @@ mod tests {
             message: Some(id("m1")),
         };
         assert_eq!(path(message).unwrap(), "/chat/c1/message/m1");
+        let thread = |message: Option<&str>| Place::Thread {
+            channel: id("c1"),
+            thread: id("m1"),
+            message: message.map(id),
+        };
+        assert_eq!(path(thread(Some("m2"))).unwrap(), "/chat/c1/message/m2");
+        assert_eq!(path(thread(None)).unwrap(), "/chat/c1/thread/m1");
         let card = Place::Card {
             board: Some(id("b1")),
             card: id("k1"),

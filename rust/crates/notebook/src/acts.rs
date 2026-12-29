@@ -59,7 +59,7 @@ pub(crate) struct Change {
 pub(crate) enum What {
     File(Option<Id>),
     Tag(Id, bool),
-    /// An earlier title and text.
+    /// An earlier title and text. It goes over nothing but what the person has seen.
     Text(String, String),
 }
 
@@ -236,6 +236,10 @@ impl Notebook {
                     out.say(Say::Restored(change.note));
                 }
                 Ok(())
+            }
+            Err(error) if error.code == Code::Conflict && matches!(change.what, What::Text(..)) => {
+                self.outdated(&change.note);
+                Err(words::CHANGED.into())
             }
             Err(error) if error.code == Code::Conflict && change.tries < TRIES => {
                 change.tries += 1;

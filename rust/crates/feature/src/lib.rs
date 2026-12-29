@@ -150,6 +150,10 @@ pub struct TakenBack {
 }
 impl EventEmitter<TakenBack> for Hub {}
 
+/// The app ends soon, or another version takes its place.
+struct Rests;
+impl EventEmitter<Rests> for Hub {}
+
 struct Installed(Entity<Hub>);
 impl Global for Installed {}
 
@@ -241,6 +245,20 @@ pub fn hear_taken_back<T: 'static>(
     }))
 }
 
+/// Lets every model hand the store what it still has, see [`Access::on_rest`], and then calls
+/// `then`. Whatever is asked of a store in there comes after all of that. The app does this before
+/// it waits for the disk, each time that it is about to end.
+pub fn rest(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+    let hub = hub(cx);
+    // Whoever calls this can be one of them.
+    cx.defer(move |cx| {
+        if let Some(hub) = hub {
+            hub.update(cx, |_, cx| cx.emit(Rests));
+        }
+        cx.defer(then);
+    });
+}
+
 /// Something about the accounts looks different: their lists, their connections, or what the
 /// outbox has.
 pub fn touch(cx: &mut App) {
@@ -282,7 +300,8 @@ impl Hub {
             | Told::Returned { .. }
             | Told::Version { .. }
             | Told::Unsaved
-            | Told::Untold => {}
+            | Told::Untold
+            | Told::Undeleted => {}
         }
     }
 
@@ -307,7 +326,11 @@ fn number_of(told: &Told) -> Option<u64> {
         | Told::Answer { number, .. }
         | Told::Fetched { number, .. }
         | Told::Version { number, .. } => Some(*number),
-        Told::Ready { .. } | Told::Returned { .. } | Told::Unsaved | Told::Untold => None,
+        Told::Ready { .. }
+        | Told::Returned { .. }
+        | Told::Unsaved
+        | Told::Untold
+        | Told::Undeleted => None,
     }
 }
 
@@ -715,6 +738,18 @@ impl Access {
                 f(this, told, cx);
             }
         })
+    }
+
+    /// Calls `f` when the app is about to end. Write down what waits for a pause in the typing or
+    /// the like, with [`Self::store`] and before `f` returns: the app waits for that, and not for
+    /// anything later. It can go on after all, and then this comes again.
+    #[must_use = "nobody is asked without it"]
+    pub fn on_rest<T: 'static>(
+        &self,
+        cx: &mut Context<T>,
+        mut f: impl FnMut(&mut T, &mut Context<T>) + 'static,
+    ) -> Subscription {
+        cx.subscribe(&self.hub, move |this, _, _: &Rests, cx| f(this, cx))
     }
 
     /// Tells someone about something that they wait for or have to see, as a notice of the

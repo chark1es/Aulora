@@ -15,7 +15,7 @@ use aulora_api::{
     Code, Id,
     bots::{
         Bot, File, Language, MAX_DESCRIPTION, MAX_ENV, MAX_ENV_BYTES, MAX_FILE_BYTES, MAX_FILES,
-        MAX_LOG_LINES, MAX_NAME, MAX_TOTAL_BYTES, McpScope, Setting, Template,
+        MAX_LOG_LINES, MAX_NAME, MAX_TOTAL_BYTES, McpScope, Setting, Template, UpdateBot,
     },
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -142,13 +142,15 @@ fn tools(scope: McpScope) -> Vec<Tool> {
             "Create, overwrite and delete files in one step, as a new draft revision. A person \
              has to deploy it before it runs. Limits: {MAX_FILES} files, {MAX_FILE_BYTES} bytes \
              per file, {MAX_TOTAL_BYTES} bytes in total. Paths are relative and use only letters, \
-             digits, . _ - /."
+             digits, . _ - /. With baseRevision, the revision that you read, nothing is written \
+             if somebody has changed one of these files since."
         ),
         schema(
             json!({
                 "botId": bot,
                 "files": files,
                 "deletePaths": {"type": "array", "maxItems": MAX_FILES, "items": text},
+                "baseRevision": {"type": "integer", "minimum": 1},
             }),
             &["botId"],
         ),
@@ -335,6 +337,7 @@ async fn look(
             let file = file.ok_or_else(|| Error::new(Code::NotFound, "File not found"))?;
             Ok(json!({
                 "path": file.path,
+                "revision": bot.revision,
                 "bytes": file.content.len(),
                 "content": file.content,
             }))
@@ -385,6 +388,8 @@ struct WriteArgs {
     files: Vec<File>,
     #[serde(default)]
     delete_paths: Vec<String>,
+    #[serde(default)]
+    base_revision: Option<i64>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -448,8 +453,14 @@ async fn write(state: &State, hash: &[u8], name: &str, given: Value) -> Result<V
                 };
                 source::save(&mut ctx, &actor, &bot.id, change).await?;
             }
-            let (id, name, description) = (&bot.id, wanted.name, wanted.description);
-            manage::update(&mut ctx, &actor, id, name, description).await?;
+            let change = UpdateBot {
+                bot: bot.id.clone(),
+                name: wanted.name,
+                before_name: None,
+                description: wanted.description,
+                before_description: None,
+            };
+            manage::update(&mut ctx, &actor, change).await?;
             if wanted.enabled == Some(false) {
                 manage::switch(&mut ctx, &actor, &bot.id, false).await?;
                 revoked = true;
@@ -468,6 +479,7 @@ async fn write(state: &State, hash: &[u8], name: &str, given: Value) -> Result<V
             let change = Change {
                 files: wanted.files,
                 delete: wanted.delete_paths,
+                base: wanted.base_revision,
                 ..Change::default()
             };
             let revision = source::save(&mut ctx, &actor, &bot.id, change).await?;

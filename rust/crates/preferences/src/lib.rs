@@ -455,12 +455,9 @@ fn replace(dir: &Path, name: &str, contents: &str) -> io::Result<()> {
 /// Diagnostic windows have a fixed command list even on hosts without
 /// a config directory. Ordinary windows may share state in memory there.
 pub fn diagnostic_run() -> bool {
-    // Count arguments other than links. Their contents are never used.
+    // Only compared with the fixed names of `TRIALS`.
     // nosemgrep: rust.lang.security.args-os.args-os
-    let arguments = std::env::args_os()
-        .skip(1)
-        .filter(|argument| !is_link(argument))
-        .count();
+    let arguments = std::env::args_os().skip(1);
     let names = std::env::vars_os().map(|(name, _)| name);
     diagnostic(arguments, names)
 }
@@ -496,12 +493,28 @@ pub fn run_dir() -> Option<PathBuf> {
     config_dir(|name| std::env::var_os(name))
 }
 
-/// M0a runs pass a flag, and M0b and the X11 smoke check set variables. Any
-/// argument counts, so a new diagnostic flag is isolated from the start. Of the
-/// variables only these do: whoever runs a server can have its `AULORA_` settings
-/// around, and the app would keep nothing.
-fn diagnostic(arguments: usize, mut names: impl Iterator<Item = OsString>) -> bool {
-    arguments > 0
+/// What the shell knows of its trials. A test there compares its own flags with these.
+pub const TRIALS: [&str; 9] = [
+    "--trace",
+    "--calibrate",
+    "--long-chat",
+    "--reader",
+    "--ime-replay",
+    "--focus-observe",
+    "--focus-preflight",
+    "--focus-replay",
+    "--dxgi-check",
+];
+
+/// M0a runs pass a flag, and M0b and the X11 smoke check set variables. No other
+/// argument counts, or somebody who types one would find the sample instead of
+/// their servers. The same goes for the variables: whoever runs a server can have its
+/// `AULORA_` settings around, and the app would keep nothing.
+fn diagnostic(
+    mut arguments: impl Iterator<Item = OsString>,
+    mut names: impl Iterator<Item = OsString>,
+) -> bool {
+    arguments.any(|argument| TRIALS.iter().any(|trial| argument == *trial))
         || names.any(|name| {
             let name = name.to_string_lossy();
             name.starts_with("M0B_") || name == "AULORA_X11_SMOKE"
@@ -566,14 +579,18 @@ mod tests {
     #[test]
     fn a_link_is_not_a_diagnostic_argument() {
         let none = || std::iter::empty::<OsString>();
-        let count = |args: &[&str]| args.iter().filter(|arg| !is_link(OsStr::new(arg))).count();
-        assert!(!diagnostic(count(&["aulora://open/RS/drive"]), none()));
-        assert!(!diagnostic(count(&["AULORA://open/RS/drive"]), none()));
+        let args = |args: &[&str]| {
+            let owned: Vec<_> = args.iter().map(OsString::from).collect();
+            owned.into_iter()
+        };
+        assert!(!diagnostic(args(&["aulora://open/RS/drive"]), none()));
+        assert!(!diagnostic(args(&["AULORA://open/RS/drive"]), none()));
         assert!(diagnostic(
-            count(&["--reader", "aulora://open/RS/drive"]),
+            args(&["--reader", "aulora://open/RS/drive"]),
             none()
         ));
-        assert!(diagnostic(count(&["aulora:x"]), none()));
+        // Nor is anything else that nobody knows as a trial.
+        assert!(!diagnostic(args(&["aulora:x", "--help"]), none()));
     }
 
     /// A directory under `target` that is removed when the test ends.
@@ -881,15 +898,21 @@ mod tests {
 
     #[test]
     fn diagnostic_runs_are_isolated() {
-        let run = |arguments, names: &[&str]| {
+        let run = |arguments: &[&str], names: &[&str]| {
+            let arguments = arguments.iter().map(OsString::from);
             let names = names.iter().map(OsString::from);
             diagnostic(arguments, names)
         };
-        assert!(!run(0, &["HOME", "PATH", "WAYLAND_DISPLAY"]));
-        assert!(run(1, &["HOME"]));
-        assert!(run(0, &["HOME", "M0B_ORIGIN"]));
-        assert!(run(0, &["AULORA_X11_SMOKE"]));
-        assert!(!run(0, &["AULORA_SITE_URL", "AULORA_VERSION"]));
+        assert!(!run(&[], &["HOME", "PATH", "WAYLAND_DISPLAY"]));
+        assert!(run(&["--calibrate"], &["HOME"]));
+        assert!(run(&["aulora://open/a", "--trace"], &[]));
+        assert!(run(&[], &["HOME", "M0B_ORIGIN"]));
+        assert!(run(&[], &["AULORA_X11_SMOKE"]));
+        assert!(!run(&[], &["AULORA_SITE_URL", "AULORA_VERSION"]));
+        // Nobody meets the sample with something that they typed, or that a system adds.
+        for typed in ["--help", "--version", "-psn_0_1234", "notes.txt", "--Trace"] {
+            assert!(!run(&[typed], &["HOME"]), "{typed}");
+        }
     }
 
     /// No other test here asks for the real directory.

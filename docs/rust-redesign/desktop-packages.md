@@ -34,7 +34,9 @@ them, so that they are known to pass for packages that work. No check looks at w
 or if somebody ticks `signed` for a dry run.** A pull request that changes the packaging gets unsigned packages, and all
 checks below that need no identity.
 
-**Calls are left out** until a libwebrtc without H.264 is published. `FEATURES` in that workflow is the switch.
+**Calls are left out** until [our libwebrtc without H.264](../../rust/crates/media/webrtc-without-h264.md#publish-it) is
+published. Its digests in the engine's inventory are the switch: with them, the job `calls` turns calls on for all systems
+at once. Each program is then searched for what may not be in it.
 
 ### What the owner has to set up or confirm
 
@@ -56,6 +58,9 @@ Names only. The values are in the environment `release-signing` since 1.x, and n
       | Mac with an Intel chip | macOS 10.15 | macOS 12 |
       | Mac with an Apple chip | macOS 11 | macOS 12 |
       | Linux | glibc of Ubuntu 22.04 | the same, and a driver for Vulkan or EGL |
+
+      With calls, a Mac needs macOS 12.3: sharing a screen uses a part of the system that came with it, and without that
+      the app wouldn't start
 - [ ] `"ready": true` in `parts.json`, and then one dry run on `main` with `signed`. A dry run leaves out what isn't
       ready, so it can't come first. If it fails, set it back
 
@@ -63,7 +68,8 @@ Names only. The values are in the environment `release-signing` since 1.x, and n
 
 - **Signature** ✓. Sign the finished file with the update key of 1.x (`TAURI_SIGNING_PRIVATE_KEY`). The
   `.sig` beside it holds the base64 text that `tauri signer sign` writes, and goes into the feed as it is. If its
-  comment contains `version:`, that must be exactly the version of the release. Sign after everything
+  comment contains `version:`, that must be exactly the version of the release. The tool writes the name of the file
+  into that comment too, so sign it under the name that it has in the release. Sign after everything
   else, because the signature covers every byte.
 - **Version.** Higher than the installed one, without a `v`.
 - **The updater checks nothing else.** Not the system's version, not the processor's features, not whether the
@@ -87,7 +93,7 @@ Names only. The values are in the environment `release-signing` since 1.x, and n
 | Signing ✓ | Developer ID, hardened runtime with the entitlements for microphone and camera, notarized, and the ticket stapled **before** packing |
 | `Info.plist` ✓ | `CFBundleExecutable` (1.x starts whatever stands there), the link scheme `aulora`, the two texts for microphone and camera, `LSMinimumSystemVersion` |
 
-The old bundle is moved away and the new one takes its path, so nothing of the old app remains. That works
+The new bundle takes the path of the old one, so nothing of the old app remains. That works
 under another name of the bundle too. If the folder needs an administrator, macOS asks for the password.
 
 The `.dmg` is only for people who install by hand.
@@ -106,8 +112,11 @@ The `.dmg` is only for people who install by hand.
 | Shortcuts | App ID `dev.spwnd.aulora`, which notifications need |
 
 [Our installer](../../rust/apps/desktop/packaging/aulora.nsi) does this like the one that Tauri made for 1.x, with the same
-version of NSIS and the same values. It changes nothing if the old app doesn't end, or if Windows is older than Windows
-10, version 1809. In that case it starts the old app again.
+version of NSIS and the same values. The program stays as it was if the old app doesn't end, or if Windows is older than
+Windows 10, version 1809. In that case it starts the old app again.
+
+It writes the new program beside the old one and lets it start once. Then Windows gives it the name of the old one in one
+step. The old one is kept until the new one has started under that name too, and comes back if it doesn't.
 
 **What remains:** an update doesn't run the old uninstaller, so ours removes the folder `legal` of 1.x itself. WebView2 belongs to the system and stays. The data of the old
 web view stays in `%LOCALAPPDATA%\dev.spwnd.aulora`, and it has what somebody never sent.
@@ -140,10 +149,16 @@ entry starts the same path with the link as its argument, so 2.0 gets links if i
 **No new dependencies** ✓. `dpkg -i` fetches none. 1.x needs `libwebkit2gtk-4.1-0`, `libgtk-3-0` and
 `libayatana-appindicator3-1`. If 2.0 needs a package that they don't bring along, the installation fails
 halfway and the old app no longer starts. So put it into the package. What the program only looks for at runtime, such as a
-driver for Vulkan, belongs into `Recommends`, and the app has to say in words that it is missing. `libxkbcommon-x11`
+driver for Vulkan, belongs into `Recommends`, and the app has to say in words that it is missing. What it does need is
+`Pre-Depends` and not `Depends`: `dpkg` looks at the first before it touches a file, and at the second only when the old
+app is gone. `libxkbcommon-x11`
 isn't there with 1.x, so it comes along in `/usr/lib/aulora`, with the `libxkbcommon` that it was built with. The build
 stops if the program needs any other library that 1.x doesn't bring. The check
 installs 1.x and then 2.0 in fresh systems of Ubuntu 22.04, Ubuntu 24.04 and Debian 12.
+
+**With calls** the package also asks for `libasound2`, `libpulse0` and `libglib2.0-0`, before it is unpacked. 1.x needed
+the last two, and whoever hears anything on a computer has the first. If one is missing, the old app stays, names all of
+them, and shows the command that installs them together with the update. The AppImage takes them from the system as well.
 
 **Sound and video** ✓. The app looks for GStreamer while it runs and starts without it. So the package recommends
 these and never depends on them:
@@ -163,14 +178,26 @@ the app says at a film what is missing.
 [`aulora-client-update`](../../rust/crates/client-update/README.md) does it, with the same feed, key and packages. Three
 things are stricter than in 1.x:
 
-- **The signature has to name the version.** `signatures.sh` signs it with each package. So nobody who can change the feed
-  can hand out an old release as a new one.
-- **An AppImage and a Mac app are exchanged in one step,** beside the old one. If that fails, the old one is still there.
+- **The signature has to name the version and the file.** `signatures.sh` signs both with each package. The name of the
+  file says for which system and processor it is, and in which form, and an app takes only its own. So nobody who can
+  change the feed can hand out an old release as a new one, or the package of another computer. A package can't be
+  renamed after it was signed, and [the names](../../rust/deploy/release/parts.json) can't change without the app.
+- **At every moment there is an app that starts,** also if the power goes out or the disk is full. The new one is put
+  together beside the old one and checked there, and then it takes its place in one step:
+
+  | | How |
+  | --- | --- |
+  | AppImage | The new file is renamed over the old one |
+  | Mac | Both bundles change places, and then the old one goes. Only disks with APFS can do that, as every Mac's own has. On another one the app says that the new version has to be installed by hand. If an administrator has to allow it, the system runs `aulora-desktop --exchange-app` for them |
+  | Windows | [The installer](#windows) does it, and keeps the old program until the new one has started |
+  | `.deb` | `dpkg` unpacks everything first and then renames file by file. It refuses before that if something is missing |
 - **A `.deb` asks for the password only through the system** (`pkexec`). 1.x also asked in a window of its own, and passed
   the password on. Without `pkexec` the app says that the package has to be installed by hand.
 
 The job `exchange` tries this on each system with a feed on that machine: a good package, a changed one, one with the
-signature of another file, and an old one that calls itself new.
+signature of another file, a genuine one of another kind, and an old one that calls itself new. It also ends an update at
+each of its steps, fills the disk, and starts the app after each. For Windows it takes an installer that can be told where
+to end. No release has that one.
 
 ## Try before the release
 

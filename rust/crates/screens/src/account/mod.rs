@@ -348,7 +348,7 @@ impl<'a> Seen<'a> {
         }
         let detail = "Follows this phone’s light or dark mode and its text size";
         list.row("look", "Appearance", detail);
-        let detail = "Nobody sees there what you have open";
+        let detail = "Nobody sees there what you have open, except the small window of a call";
         let turn = self.act(Act::Hide(!self.hides));
         let row = list.tap("hiding", HIDING, detail, turn, "Change");
         row.check = Some(self.hides);

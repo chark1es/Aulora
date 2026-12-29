@@ -170,10 +170,21 @@ fn finds_faults() {
 /// The sentences about a transcript stay above everything that scrolls, or somebody would be heard
 /// who couldn't read them. With the largest letters the way out and the first person stay too. The
 /// probe's title says what the app would tell the engine. If the run says "covered", another call
-/// rings on top of the sentences, and this has to fail.
+/// rings on top of the sentences, and this has to fail. If it says "hidden", the app hides itself
+/// as for the app switcher, and neither this call nor one that rings then may be seen. With
+/// "pages" there is no call, but a stack whose page is another one several times before anybody
+/// sees it.
 fn a_call_keeps_what_has_to_be_seen() {
     const LARGEST: &str = "UICTContentSizeCategoryAccessibilityXXXL";
     let what = given("AULORA_LOOK_FOR");
+    let said = match what.as_str() {
+        "hidden" => Some("Nothing can be seen"),
+        "pages" => Some("The pages keep still"),
+        _ => None,
+    };
+    if let Some(said) = said {
+        return App::open_call(&given("AULORA_APP"), &what, None).shows(said);
+    }
     for letters in [None, Some(LARGEST)] {
         let app = App::open_call(&given("AULORA_APP"), &what, letters);
         let notice = app.with_words("This call is being transcribed.");
@@ -318,7 +329,7 @@ fn what_plays_stops_with_its_screen() {
     app.types("review@example.test");
     app.element(Kind::Secret, "Password").tap();
     app.types("any");
-    app.element(Kind::Button, "Sign in").tap();
+    app.signs_in();
     app.with_words("design").tap();
     for (file, kind, ending) in [
         ("Sunrise.mp4", "Video", "mp4"),

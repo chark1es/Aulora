@@ -107,10 +107,19 @@ else
 fi
 
 "$here/../ready.sh" "$out"
-adb reverse tcp:38443 tcp:38443
-adb reverse tcp:38444 tcp:38444
-adb reverse tcp:38446 tcp:38446
-if [[ $calls ]]; then adb reverse tcp:38445 tcp:38445; fi
+# In the phone, too, a connection of its own can have one of these ports just now.
+reach() {
+    for wait in 2 5 10 20 30 0; do
+        adb reverse "tcp:$1" "tcp:$1" && return
+        sleep "$wait"
+    done
+    echo "start.sh: the phone doesn't give port $1 free" >&2
+    return 1
+}
+reach 38443
+reach 38444
+reach 38446
+if [[ $calls ]]; then reach 38445; fi
 # Named as Android names the authorities that a person installs.
 name=$(openssl x509 -in "$work/ca.pem" -noout -subject_hash_old).0
 openssl x509 -in "$work/ca.pem" -outform DER -out "$work/$name"

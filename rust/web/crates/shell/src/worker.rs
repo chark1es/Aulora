@@ -11,6 +11,12 @@ use web_sys::{
 };
 
 const FIRST_SCREEN: Duration = Duration::from_secs(3);
+/// How long the first installation may take before nobody waits for it any more. It brings
+/// everything that the client has.
+const LONGEST: f64 = 60_000.;
+const LOOK: Duration = Duration::from_millis(200);
+/// Until it is tried again after it failed.
+const ANOTHER_TRY: Duration = Duration::from_secs(600);
 
 /// Hears what the worker says: its kind, and the message with everything in it.
 type Listener = Rc<dyn Fn(&str, &MessageEvent)>;
@@ -33,6 +39,38 @@ fn container() -> Option<ServiceWorkerContainer> {
         .ok()?
         .dyn_into()
         .ok()
+}
+
+/// This also replaces the 1.x worker, which had the same scope. For a worker that is there
+/// already, it only brings its registration.
+async fn register(container: &ServiceWorkerContainer) -> Option<ServiceWorkerRegistration> {
+    let found = JsFuture::from(container.register("/sw.js")).await.ok()?;
+    // A browser that is told to have no workers can answer with nothing.
+    found.dyn_into().ok()
+}
+
+/// Waits until this worker runs. False if its first installation failed, such as because one
+/// file didn't come. The browser says that nowhere else: its own `ready` waits for ever.
+async fn runs(registration: &ServiceWorkerRegistration) -> bool {
+    let began = js_sys::Date::now();
+    let mut missing = 0;
+    while registration.active().is_none() {
+        let comes = registration.installing().is_some() || registration.waiting().is_some();
+        // Between two steps it can be in none of them for a moment.
+        missing = if comes { 0 } else { missing + 1 };
+        if missing > 2 || js_sys::Date::now() - began > LONGEST {
+            return false;
+        }
+        pause(LOOK).await;
+    }
+    true
+}
+
+/// A worker that runs, for whoever can't do without one now. After a failure this is another
+/// try.
+pub(crate) async fn running() -> Option<ServiceWorkerRegistration> {
+    let registration = register(&container()?).await?;
+    runs(&registration).await.then_some(registration)
 }
 
 fn tell(worker: &ServiceWorker, kind: &str) {
@@ -115,15 +153,16 @@ impl Worker {
                 // later. The first screen has the network before that.
                 pause(FIRST_SCREEN).await;
             }
-            // This also replaces the 1.x worker, which had the same scope.
-            let Ok(registration) = JsFuture::from(container.register("/sw.js")).await else {
-                return;
+            let registration = loop {
+                let Some(registration) = register(&container).await else {
+                    return;
+                };
+                worker.registration.set_value(Some(registration.clone()));
+                if runs(&registration).await {
+                    break registration;
+                }
+                pause(ANOTHER_TRY).await;
             };
-            // A browser that is told to have no workers can answer with nothing.
-            let Ok(registration) = registration.dyn_into::<ServiceWorkerRegistration>() else {
-                return;
-            };
-            worker.registration.set_value(Some(registration.clone()));
             // A first visit has no controller, and its worker isn't an update.
             if container.controller().is_some() {
                 worker.ready.set(registration.waiting().is_some());

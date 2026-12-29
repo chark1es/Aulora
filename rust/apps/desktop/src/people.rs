@@ -60,16 +60,28 @@ const PAST_LOST: &str = "The earlier Aulora app may still have data of this acco
     app can’t read it now, so it can’t remove it.";
 const UNSAVED: &str = "This computer couldn’t save your sign-in. You’ll have to sign in again after \
     you quit Aulora.";
+const UNDELETED: &str = "This computer couldn’t delete your sign-in yet. Aulora tries again at its next \
+    start, and nobody is signed in until then.";
 const UNTOLD: &str = "You’re signed out on this computer, but the server couldn’t be told. End the \
     session from another device.";
 
 /// The key store of this computer. Tests leave it alone, and see one that isn't there.
-struct KeyStore;
+struct KeyStore {
+    /// Only the app that has the files may use it. Two would each write their own list of who is
+    /// signed in, and the later one would forget the accounts of the other.
+    is_ours: bool,
+}
 
 impl KeyStore {
-    fn there() -> Result<SystemVault, KeyError> {
-        if cfg!(test) {
-            Err(KeyError::Unavailable("a test has none".into()))
+    fn beside(files: Option<&Path>) -> Self {
+        Self {
+            is_ours: files.is_some(),
+        }
+    }
+
+    fn there(&self) -> Result<SystemVault, KeyError> {
+        if cfg!(test) || !self.is_ours {
+            Err(KeyError::Unavailable("it isn’t for this run".into()))
         } else {
             Ok(SystemVault)
         }
@@ -78,13 +90,13 @@ impl KeyStore {
 
 impl SecretVault for KeyStore {
     fn read(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeyError> {
-        Self::there()?.read(name)
+        self.there()?.read(name)
     }
     fn write(&self, name: &str, secret: &[u8]) -> Result<(), KeyError> {
-        Self::there()?.write(name, secret)
+        self.there()?.write(name, secret)
     }
     fn delete(&self, name: &str) -> Result<(), KeyError> {
-        Self::there()?.delete(name)
+        self.there()?.delete(name)
     }
 }
 
@@ -105,6 +117,19 @@ const SETTLE: Duration = Duration::from_secs(10);
 /// Between two looks for what is new in it, and at whether the computer can spare it.
 const AGAIN: Duration = Duration::from_secs(60);
 
+/// Drafts that a store couldn't write, by account: each stream with its slot.
+type Refused = BTreeMap<u64, Vec<(String, String)>>;
+
+/// Call it after everything that can write a draft, so that whoever wants to end the app hears of
+/// it at once and only once.
+fn note_refused(all: &Mutex<Refused>, number: u64, store: &Store) {
+    let refused = store.refused();
+    let refused = refused.map(|(stream, slot)| (stream.to_owned(), slot.to_owned()));
+    let refused = refused.collect();
+    let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
+    all.insert(number, refused);
+}
+
 pub struct People {
     desk: Desk<VaultKeys<KeyStore>>,
     /// Who the accounts are, once their servers said so.
@@ -122,6 +147,8 @@ pub struct People {
     /// The same about accounts whose person has to sign in again, by their servers. The page of
     /// each says it too.
     lapsed: Vec<(SharedString, String)>,
+    /// What the stores couldn't write down, as of the last thing that each did.
+    refused: Arc<Mutex<Refused>>,
     /// This computer has data and battery to spare. Not known at first.
     spare: bool,
     talking: BTreeMap<u64, Talking>,
@@ -291,9 +318,10 @@ impl People {
             device,
             version: VERSION,
             trust: SystemTrust::new,
+            vault: KeyStore::beside(folder.as_deref()),
             folder: folder.map(|folder| folder.join("accounts")),
-            keys: || VaultKeys(KeyStore),
-            vault: KeyStore,
+            // Nobody asks for them without a folder.
+            keys: || VaultKeys(KeyStore { is_ours: true }),
         };
         let cover = Own::default();
         let people = Self::with_desk(
@@ -385,6 +413,7 @@ impl People {
             desk,
             names: BTreeMap::new(),
             asked: BTreeMap::new(),
+            refused: Arc::default(),
             adding: None,
             lifted: vec![],
             arrived: None,
@@ -510,7 +539,7 @@ impl People {
             let waiting = self.waiting(account);
             Some(Server {
                 id: id_of(account)?,
-                name: account.name().to_owned().into(),
+                name: self.name_of(account).into(),
                 monogram: monogram(account.name()),
                 for_you: waiting.for_you,
                 unread: waiting.activity,
@@ -528,6 +557,34 @@ impl People {
         let mut profile = Profile::nobody();
         profile.servers = self.accounts().all().iter().filter_map(server).collect();
         profile
+    }
+
+    /// What to call the workspace of this account. Two people can be signed in to one server, and two
+    /// servers can have the same name. Then this says which one it is.
+    pub fn name_of(&self, account: &Account) -> String {
+        let name = account.name();
+        let others = self.accounts().all().iter();
+        let others = others.filter(|it| it.number != account.number && it.name() == name);
+        let (here, elsewhere): (Vec<_>, Vec<_>) =
+            others.partition(|it| it.kept.origin == account.kept.origin);
+        let mut more = vec![];
+        if !here.is_empty() {
+            // Until the server has said it, there is only the ID.
+            let called = |it: &Account| self.names.get(&it.number).map(|me| me.name.clone());
+            let own = called(account);
+            let is_clear = own.is_some() && here.iter().all(|it| called(it) != own);
+            more.extend(own);
+            if !is_clear {
+                more.push(account.kept.user.to_string());
+            }
+        }
+        if !elsewhere.is_empty() {
+            more.push(account.host().to_owned());
+        }
+        if more.is_empty() {
+            return name.to_owned();
+        }
+        format!("{name} ({})", more.join(", "))
     }
 
     /// What waits for the person in this account. The same numbers wherever they are shown.
@@ -621,14 +678,17 @@ impl People {
         }
         if !jobs.is_empty() {
             let (drawer, backs) = (talking.drawer.clone(), self.backs.clone());
+            let refused = self.refused.clone();
             self.desk.store(
                 number,
                 move |store| {
                     // If one job broke off, the others are still good.
                     let mut drawer = drawer.lock().unwrap_or_else(PoisonError::into_inner);
                     let jobs = jobs.into_iter();
-                    jobs.flat_map(|job| drawer.run(store, job))
-                        .collect::<Vec<_>>()
+                    let came = jobs.flat_map(|job| drawer.run(store, job));
+                    let came = came.collect::<Vec<_>>();
+                    note_refused(&refused, number, store);
+                    came
                 },
                 move |came| {
                     if !came.is_empty() {
@@ -753,6 +813,51 @@ impl People {
             writes = true;
         }
         (writes || !unsent.is_empty() || !posted.is_empty()).then(|| mark.finish())
+    }
+
+    /// What goes with the app, without any sign-out. Usually nothing: the disk has it, and it is
+    /// there again after the start. Nothing at all is there if the store is only in memory, because
+    /// the system refused its key or its file.
+    pub fn fleeting_mark(&self, number: u64) -> Option<u64> {
+        if !self.desk.is_lasting(number) {
+            return self.unsent_mark(number);
+        }
+        let unkept: Vec<&str> = self.talking.get(&number)?.talks.unkept().collect();
+        let mut mark = DefaultHasher::new();
+        unkept.hash(&mut mark);
+        (!unkept.is_empty()).then(|| mark.finish())
+    }
+
+    /// One for each place whose words the disk didn't take, whichever part of the app wrote them.
+    /// Unsent messages aren't among them if [`Self::fleeting_mark`] has them.
+    pub fn refused_marks(&self, number: u64) -> Vec<u64> {
+        // Nobody has written these.
+        let is_own = |slot: &str| {
+            slot == crate::workspace::closed::SLOT || aulora_client_notices::SLOTS.contains(&slot)
+        };
+        let talks = self.talking.get(&number).map(|talking| &talking.talks);
+        let knows = talks.is_some_and(|talks| talks.unkept().next().is_some());
+        let all = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        let refused = all.get(&number).into_iter().flatten();
+        let refused = refused
+            .filter(|(stream, slot)| !is_own(slot) && !(knows && stream.starts_with("chat:")));
+        let mark = |place: &(String, String)| {
+            let mut mark = DefaultHasher::new();
+            (number, place).hash(&mut mark);
+            mark.finish()
+        };
+        refused.map(mark).collect()
+    }
+
+    /// See [`Desk::is_lasting`].
+    pub fn is_lasting(&self, number: u64) -> bool {
+        self.desk.is_lasting(number)
+    }
+
+    /// See [`Desk::forgets`].
+    #[cfg(test)]
+    pub fn forgets(&mut self, number: u64) {
+        self.desk.forgets(number);
     }
 
     /// What the store has of that, also in conversations and notes that nobody has open. The
@@ -947,20 +1052,21 @@ impl People {
     }
 
     /// Ends once the disk has everything that was written until now, such as drafts and unsent
-    /// messages: each store has a thread of its own, which can be behind. Wait for it before
-    /// something replaces the app.
+    /// messages, and whoever signs out is gone: each store has a thread of its own, which can be
+    /// behind. Wait for it before something replaces the app. After it,
+    /// [`Self::refused_marks`] says what the disk didn't take.
     pub fn saved(&self) -> impl Future<Output = ()> + use<> {
         let (sender, waits) = async_channel::unbounded::<()>();
-        for account in self.accounts().all() {
-            let sender = sender.clone();
-            // It goes after all that was asked for before, and also without a store.
-            self.desk
-                .store(account.number, |_| (), move |()| drop(sender));
-        }
+        self.desk.finish(sender);
         async move {
             // Nobody sends anything. It fails once all of them are done.
             let _ = waits.recv().await;
         }
+    }
+
+    /// Whether somebody is still being signed out: their data goes, and the server hears of it.
+    pub fn is_leaving(&self) -> bool {
+        self.desk.is_leaving()
     }
 
     /// What is unsent and belongs to this account, and then what has no owner. Without an
@@ -1070,7 +1176,11 @@ impl People {
             talking.views.remove(channel);
             let files = talking.shown_files(channel);
             self.forget_pictures(number, &files, cx);
+            let is_lasting = self.desk.is_lasting(number);
             self.talk(number, cx, |talks, accounts, now| {
+                if !is_lasting {
+                    talks.remember(channel);
+                }
                 talks.close(accounts, channel, now)
             });
         }
@@ -1370,6 +1480,7 @@ impl People {
             }
             Told::Unsaved => self.say(UNSAVED, cx),
             Told::Untold => self.say(UNTOLD, cx),
+            Told::Undeleted => self.say(UNDELETED, cx),
             // Features hear of these themselves.
             Told::News { .. }
             | Told::Fetched { .. }
@@ -1508,6 +1619,16 @@ pub fn trouble(account: &Account) -> Option<SharedString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_beside_another_one_leaves_the_key_store_alone() {
+        assert!(!KeyStore::beside(None).is_ours);
+        assert!(KeyStore::beside(Some(Path::new("ours"))).is_ours);
+        let other = KeyStore::beside(None);
+        for done in [other.write("accounts", b"x"), other.delete("accounts")] {
+            assert!(matches!(done, Err(KeyError::Unavailable(_))));
+        }
+    }
 
     #[test]
     fn a_server_without_a_logo_has_two_letters() {

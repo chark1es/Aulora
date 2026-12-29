@@ -17,6 +17,8 @@ use crate::{android::*, call, voice::notification};
 /// What a window would be like.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wish {
+    /// Which call its buttons are for: [`Call::turn`].
+    turn: u64,
     /// It shows a screen, and not a person.
     is_wide: bool,
     is_muted: bool,
@@ -26,6 +28,7 @@ pub struct Wish {
 pub fn wish(call: &Call) -> Option<Wish> {
     let shown = one(&call.stage).filter(|_| call.is_on())?;
     Some(Wish {
+        turn: call.turn,
         is_wide: shown.is_whole(),
         is_muted: call.is_muted,
     })
@@ -95,7 +98,8 @@ fn describe<'local>(
         ("ic_audio", "Mute", call::MUTE)
     };
     for (icon, words, action) in [mute, ("ic_leave", "Leave call", call::LEAVE)] {
-        let button = button(env, activity.as_ref(), (icon, words, action))?;
+        let action = call::says(action, wish.turn);
+        let button = button(env, activity.as_ref(), (icon, words, &action))?;
         buttons.add(env, &button)?;
     }
     how.set_aspect_ratio(env, &shape)?

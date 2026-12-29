@@ -92,6 +92,30 @@ impl World {
     }
 }
 
+/// There is room for one process with a PDF and one engine, or for two engines. A PDF stays open
+/// for a minute after its last page, and nobody waits that long for its memory.
+#[tokio::test(flavor = "multi_thread")]
+async fn drawing_and_editing_share_the_memory_of_a_small_server() {
+    let Some(world) = drawing(&[("DOCUMENT_MEMORY_MB", "520")]).await else {
+        return;
+    };
+    let head = world.pdf(1, &simple("")).await;
+    let pages = world.pages("theo", 1, head).await.unwrap();
+    let begun = std::time::Instant::now();
+    for (round, widths) in [(0, [160, 320]), (1, [640, 960])] {
+        let _ = world.drawn(&pages, 0, widths[0]).await;
+        let (one, two, _) = tokio::join!(
+            world.document(10 + 2 * round, &["one"]),
+            world.document(11 + 2 * round, &["two"]),
+            world.drawn(&pages, 0, widths[1])
+        );
+        assert_eq!(world.paragraphs(10 + 2 * round, one.head).await, ["one"]);
+        assert_eq!(world.paragraphs(11 + 2 * round, two.head).await, ["two"]);
+    }
+    assert!(begun.elapsed() < std::time::Duration::from_secs(50));
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_without_a_renderer_gets_pictures_and_text() {
     let Some(world) = drawing(&[]).await else {
@@ -231,10 +255,13 @@ async fn whoever_loses_access_gets_no_more_pages() {
         upload: world.upload("mira", &simple("")).await,
     };
     let head = world.act("mira", &create).await.unwrap().head;
-    let share = |people| Share {
+    let share = |seen, people| Share {
         file: file(1),
+        seen,
         people,
+        looked: None,
     };
+    let only = || vec![theo.clone()];
     let refused = world.pages("owner", 1, head).await.unwrap_err();
     assert_eq!(refused.code, Code::NotFound);
     let ask = GetPageText {
@@ -245,16 +272,16 @@ async fn whoever_loses_access_gets_no_more_pages() {
     gate.shut();
     let (refused, ()) = tokio::join!(world.pages("theo", 1, head), async {
         gate.reached().await;
-        world.run("mira", share(Vec::new())).await;
+        world.run("mira", share(only(), Vec::new())).await;
         gate.open();
     });
     assert_eq!(refused.unwrap_err().code, Code::NotFound);
 
     // An address from before opens nothing either, also if the picture is still at hand.
-    world.run("mira", share(vec![theo])).await;
+    world.run("mira", share(Vec::new(), only())).await;
     let pages = world.pages("theo", 1, head).await.unwrap();
     world.drawn(&pages, 0, 320).await;
-    world.run("mira", share(Vec::new())).await;
+    world.run("mira", share(only(), Vec::new())).await;
     assert_eq!(world.page(&pages, 0, 320).await.0, StatusCode::NOT_FOUND);
     assert_eq!(world.page(&pages, 0, 640).await.0, StatusCode::NOT_FOUND);
     let refused = world.act("theo", &ask).await.unwrap_err();

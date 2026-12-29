@@ -1,7 +1,7 @@
 //! The workspace of a server: its categories, channels and conversations with what is unread
 //! in them, and the way in for someone who isn't a member yet. A tab shows the list beside
 //! one conversation.
-mod closed;
+pub mod closed;
 mod invite;
 mod menu;
 mod moves;
@@ -787,7 +787,10 @@ impl WorkspaceView {
             kit::column().child(kit::paragraph(id("gone"), GONE))
         } else {
             kit::column()
-                .child(kit::title(id("title"), account.name().to_owned()))
+                .child(kit::title(
+                    id("title"),
+                    self.people.read(cx).name_of(account),
+                ))
                 .child(kit::paragraph(
                     id("choose"),
                     "Choose a conversation from the list.",
@@ -863,6 +866,7 @@ mod rows {
             mass_mentions: 0,
             threads,
             last_at: None,
+            last_seq: None,
             last_author: None,
             cursor: 0,
         }

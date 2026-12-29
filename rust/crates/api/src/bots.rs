@@ -323,6 +323,14 @@ pub struct Events {
 }
 
 // All of these need `ManageBots`.
+/// What a bot may do, and where. `None` is every channel that the grants reach.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Granted {
+    pub grants: Permissions,
+    pub channels: Option<Vec<Id>>,
+}
+
 requests! { Command:
     /// It starts switched off and without any permission.
     CreateBot("bots.create") -> Id {
@@ -338,8 +346,15 @@ requests! { Command:
         bot: Id,
         #[serde(default)]
         name: Option<String>,
+        /// What the person saw when they changed it. See
+        /// [`UpdateWorkspace`](crate::access::UpdateWorkspace).
+        #[serde(default)]
+        before_name: Option<String>,
         #[serde(default)]
         description: Option<String>,
+        /// Empty if there was none.
+        #[serde(default)]
+        before_description: Option<String>,
     }
     /// Switching off ends its sessions at once and stops the hosted program.
     SwitchBot("bots.switch") -> () {
@@ -353,12 +368,21 @@ requests! { Command:
         grants: Permissions,
         /// `None` is every channel that the grants reach.
         channels: Option<Vec<Id>>,
+        /// What it had when the person changed it. If somebody else has changed that since, it is a
+        /// [`Conflict`](crate::Code::Conflict): an old set would give back what they took away.
+        /// Clients always send it.
+        #[serde(default)]
+        before: Option<Granted>,
     }
     /// Makes a new revision and returns its number. It doesn't run before
     /// [`Deploy`]. Saving what is there already changes nothing.
     ///
     /// A request can have [`MAX_LARGE_FRAME`](crate::MAX_LARGE_FRAME) bytes. Each file
     /// fits, and more than that goes in several. Each of them makes a revision.
+    ///
+    /// With `base` it is refused with [`Conflict`](crate::Code::Conflict) if one of these files,
+    /// or the language that it changes, isn't as in that revision any more. Whatever else has
+    /// changed since is kept, so several requests for one save all name the same base.
     SaveFiles("bots.save_files", LARGE = true) -> i64 {
         bot: Id,
         #[serde(default)]
@@ -369,6 +393,10 @@ requests! { Command:
         /// Also changes the language of the new revision.
         #[serde(default)]
         language: Option<Language>,
+        /// The revision that somebody looked at when they made these changes. Without one this
+        /// writes over whatever is there.
+        #[serde(default)]
+        base: Option<i64>,
     }
     /// Makes a new revision too, because a value can change what a bot does.
     SetEnv("bots.set_env") -> i64 {

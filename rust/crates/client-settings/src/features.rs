@@ -91,6 +91,7 @@ pub const UNCHANGED: UpdateSettings = UpdateSettings {
     video_reduction_enabled: None,
     max_call_participants: None,
     audit_days: None,
+    before_email_domains: None,
 };
 
 #[cfg(test)]

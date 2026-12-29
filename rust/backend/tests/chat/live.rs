@@ -4,14 +4,17 @@ use crate::{
     world::*,
 };
 use aulora_api::{Client, Code, Server, access::*, chat::*};
+use aulora_api_client::News;
 use aulora_backend::{execute, start};
+use aulora_client_chat::Track;
+use aulora_conversation::{Conversation, Now};
 use serde_json::{Value, json};
 use std::time::Duration;
 
 const MOMENT: Duration = Duration::from_millis(400);
 
 /// Reads events until this place. Returns each message once, with its latest
-/// text, and checks that no place is missing or repeated.
+/// text, in the order in which they came, and checks that no place is missing or repeated.
 async fn follow(socket: &mut Socket, from: i64, until: i64) -> Vec<Message> {
     let mut messages: Vec<Message> = Vec::new();
     for expected in from + 1..=until {
@@ -23,7 +26,6 @@ async fn follow(socket: &mut Socket, from: i64, until: i64) -> Vec<Message> {
             messages.push(message);
         }
     }
-    messages.sort_by_key(|message| message.seq);
     messages
 }
 
@@ -68,6 +70,7 @@ async fn a_reader_who_comes_back_misses_nothing_and_gets_nothing_twice() {
     let first = head(&server, "chat:general").await;
     let seen = follow(&mut theo, cursor, first).await;
     assert_eq!(seen.len(), 30);
+    assert!(seen.is_sorted_by_key(|message| message.seq));
     drop(theo);
     storm(2).await;
     let edited = seen[0].id.clone();
@@ -88,9 +91,10 @@ async fn a_reader_who_comes_back_misses_nothing_and_gets_nothing_twice() {
     let until = head(&server, "chat:general").await;
     let missed = follow(&mut theo, first, until).await;
     assert_eq!(missed.len(), 32);
-    assert_eq!(missed[0].id, edited);
-    assert_eq!(missed[0].body.as_deref(), Some("changed"));
-    assert!(missed[1].deleted_at.is_some() && missed[1].body.is_none());
+    assert!(missed[..30].is_sorted_by_key(|message| message.seq));
+    assert_eq!(missed[30].id, edited);
+    assert_eq!(missed[30].body.as_deref(), Some("changed"));
+    assert!(missed[31].deleted_at.is_some() && missed[31].body.is_none());
     let ready = Server::Ready {
         stream: "chat:general".into(),
         cursor: until,
@@ -104,6 +108,81 @@ async fn a_reader_who_comes_back_misses_nothing_and_gets_nothing_twice() {
     for message in missed {
         assert!(window.messages.contains(&message), "{message:?}");
     }
+    server.close().await;
+}
+
+/// The frames go into the clients as they come: into the line of messages that the web shows,
+/// and into the whole conversation of the apps.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_was_away_has_every_message_also_one_that_was_changed_since() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let first = say(&server, "mira", "general", "first").await;
+    let mut theo = connect(&server, "theo").await;
+    let (snapshot, cursor) = open::<ChannelSnapshot>(&mut theo, "chat:general").await;
+    drop(theo);
+    let now = Now {
+        ticks: 0,
+        server: server.now(),
+    };
+    let (mut native, _) = Conversation::new(id("general"), id("theo"));
+    native.opened(None, now);
+    let found = News::Snapshot {
+        stream: "chat:general".into(),
+        head: cursor,
+        data: serde_json::to_value(&snapshot).unwrap(),
+    };
+    native.hear(&found, now);
+    let mut web = Track::new(None, snapshot.window);
+
+    let one = say(&server, "mira", "general", "one").await;
+    let two = say(&server, "mira", "general", "two").await;
+    let like = react(&one, "👍", true);
+    run(&server, "mod", like).await.unwrap();
+    run(&server, "mod", reply(&two, "aside")).await.unwrap();
+    say(&server, "mod", "general", "three").await;
+    run(&server, "mira", edit(&one, "one, changed"))
+        .await
+        .unwrap();
+    run(&server, "mira", edit(&first, "first, changed"))
+        .await
+        .unwrap();
+
+    let mut theo = connect(&server, "theo").await;
+    theo.subscribe("chat:general", Some(cursor)).await;
+    loop {
+        let news = match theo.next().await {
+            Some(Server::Event {
+                stream,
+                seq,
+                kind,
+                data,
+            }) => {
+                if let Some(data) = &data {
+                    web.receive(&serde_json::from_value(data.clone()).unwrap());
+                }
+                News::Event {
+                    stream,
+                    seq,
+                    kind,
+                    data,
+                }
+            }
+            Some(Server::Ready { .. }) => break,
+            other => panic!("no event but {other:?}"),
+        };
+        native.hear(&news, now);
+    }
+    let window = ask(&server, "theo", history("general", Anchor::Newest))
+        .await
+        .unwrap();
+    let expected = ["first, changed", "one, changed", "two", "three"];
+    assert_eq!(bodies(&window.messages), expected);
+    assert!(web.messages().iter().eq(&window.messages));
+    let line = native.messages();
+    let shown = (0..line.len()).filter_map(|at| Some(line.row(at)?.message));
+    assert!(shown.eq(&window.messages));
     server.close().await;
 }
 
@@ -125,10 +204,10 @@ async fn a_burst_about_one_message_is_read_once() {
     .await;
     let mut theo = connect(&server, "theo").await;
     theo.subscribe("chat:general", Some(0)).await;
-    assert_eq!(event(&mut theo).await, (1, None));
-    assert_eq!(event(&mut theo).await, (2, None));
     let (_, data) = event(&mut theo).await;
     assert_eq!(data.unwrap()["body"], "three");
+    assert_eq!(event(&mut theo).await, (2, None));
+    assert_eq!(event(&mut theo).await, (3, None));
     assert_eq!(event(&mut theo).await, (4, Some(json!({"id": "x"}))));
     server.close().await;
 }
@@ -240,6 +319,7 @@ async fn nothing_arrives_once_access_is_lost() {
     let set = SetRolePermissions {
         role: id("everyone"),
         permissions: Permissions::of(&[Permission::ViewChannel, Permission::SendMessages]),
+        before: None,
     };
     run(&server, "owner", set).await.unwrap();
     // Both end at once, and which of them is first says nothing.
@@ -375,6 +455,7 @@ async fn a_list_of_channels_follows_counts_without_content() {
     let now = counted(data);
     assert_eq!((now.unread, now.mentions), (3, 1));
     assert_eq!(now.last_author, Some(id("mira")));
+    assert_eq!(now.last_seq, Some(sent.seq));
     run(&server, "mira", delete(&sent)).await.unwrap();
     let now = counted(event(&mut theo).await.1);
     assert_eq!((now.unread, now.mentions, now.cursor), (2, 0, 4));

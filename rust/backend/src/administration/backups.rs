@@ -35,9 +35,11 @@ pub(super) struct Facts {
     allowed: bool,
     /// An owner has turned them off.
     off: bool,
-    /// The last one that ended, and the last one that can be restored.
+    /// The last one that ended, and the last one that can be restored, even if it lacks something.
     last: Option<Run>,
     good: Option<Run>,
+    /// When the last one was made that lacks nothing, as far as anybody knows.
+    whole_at: Option<i64>,
     /// The last trial restore that found everything.
     checked_at: Option<i64>,
     /// How many files the storage had lost at the last good one, and whether they were fewer
@@ -99,6 +101,12 @@ pub(super) async fn read(env: &Env, db: &mut PgConnection) -> Result<Facts> {
     let off = sqlx::query_scalar("SELECT nights_off_since IS NOT NULL FROM installation")
         .fetch_one(&mut *db)
         .await?;
+    let whole_at = sqlx::query_scalar(
+        "SELECT max(finished_at) FROM backup_runs WHERE state = 'succeeded' AND NOT without_vault
+            AND check_passed IS NOT FALSE",
+    )
+    .fetch_one(&mut *db)
+    .await?;
     let (lost, newly) = sqlx::query_as::<_, (i64, bool)>(
         "SELECT l.lost_files, EXISTS (SELECT 1 FROM backup_runs e WHERE e.state = ANY($1)
                 AND e.finished_at >= l.finished_at - $2 AND e.lost_files < l.lost_files)
@@ -122,6 +130,7 @@ pub(super) async fn read(env: &Env, db: &mut PgConnection) -> Result<Facts> {
         off,
         last: newest(&mut *db, &["succeeded", "incomplete", "failed"]).await?,
         good: newest(db, &good).await?,
+        whole_at,
         checked_at,
         lost,
         newly,
@@ -202,8 +211,8 @@ pub(super) fn judge(facts: &Facts, first_at: i64, now: i64) -> Vec<Check> {
                 say(
                     Level::Broken,
                     format!(
-                        "Backups have stopped. The last good one was made {}. Check that the \
-                         backup service runs.",
+                        "Backups have stopped. The last one was made {}. Check that the backup \
+                         service runs.",
                         ago(now - good.at)
                     ),
                 );
@@ -235,11 +244,7 @@ pub(super) fn judge(facts: &Facts, first_at: i64, now: i64) -> Vec<Check> {
                      to have them back"
                 };
                 say(
-                    if facts.newly {
-                        Level::Broken
-                    } else {
-                        Level::Warning
-                    },
+                    if facts.newly { broken } else { Level::Warning },
                     format!("The storage has lost {} stored files, {what}.", facts.lost),
                 );
             }
@@ -286,7 +291,7 @@ pub(super) fn summary(facts: &Facts) -> Backups {
             bytes: last.bytes,
             message: last.message.clone(),
         }),
-        last_good_at: facts.good.as_ref().map(|good| good.at),
+        last_good_at: facts.whole_at,
         last_checked_at: facts.checked_at,
     }
 }
@@ -315,6 +320,7 @@ mod tests {
             allowed: true,
             off: false,
             last: Some(good.clone()),
+            whole_at: Some(good.at),
             good: Some(good),
             checked_at: Some(1),
             lost: 0,
@@ -430,6 +436,9 @@ mod tests {
                 assert_eq!(checks.len(), 1);
                 assert_eq!(checks[0].level, level);
                 assert!(checks[0].detail.contains("lost 2 stored files"));
+                // Like every other fault, it is no mail for whoever has turned them off.
+                let off = Facts { off: true, ..facts };
+                assert_eq!(levels(&off, 0), [Level::Warning, Level::Warning]);
             }
         }
         for tight in [true, false] {

@@ -23,6 +23,8 @@ use crate::{
 pub(crate) const TRIES: u32 = 5;
 /// Before the device keeps what is typed.
 const WRITE_MS: u64 = 300;
+/// Before the device tries again to keep what it couldn't.
+const AGAIN_MS: u64 = 30_000;
 /// For a question that asking again soon can't help.
 const SELDOM_MS: u64 = 60_000;
 
@@ -187,39 +189,29 @@ impl Notebook {
 
     /// The whole title, as it is now.
     pub fn typed_title(&mut self, note: &Id, title: String, now: Now) -> Out {
-        self.typed(note, now, |text| {
-            let new = text.title != title;
-            text.title = title;
-            new
-        })
+        let is_new = self.page(note).is_none_or(|page| page.title() != title);
+        self.typed(note, is_new, now, |text| text.title = title)
     }
 
     /// The whole text, as it is now.
     pub fn typed_body(&mut self, note: &Id, body: String, now: Now) -> Out {
-        self.typed(note, now, |text| {
-            let new = text.body != body;
-            text.body = body;
-            new
-        })
+        let is_new = self.page(note).is_none_or(|page| page.body() != body);
+        self.typed(note, is_new, now, |text| text.body = body)
     }
 
-    fn typed(&mut self, note: &Id, now: Now, change: impl FnOnce(&mut Text) -> bool) -> Out {
+    fn typed(&mut self, note: &Id, is_new: bool, now: Now, change: impl FnOnce(&mut Text)) -> Out {
         self.with(note, now, |page, _| {
             if page.editing.is_none() {
                 page.editing = page.note.as_ref().map(Editing::new);
             }
-            let Some(editing) = &mut page.editing else {
-                return;
-            };
-            if !change(&mut editing.text) {
+            if page.editing.is_none() || !is_new {
                 return;
             }
+            page.takes(change);
             (page.finishing, page.quick) = (false, false);
-            page.version += 1;
             page.problem = None;
             page.save_at = Some(now.ticks + page.pause());
             page.write_soon(now);
-            page.weigh();
         })
     }
 
@@ -302,12 +294,10 @@ impl Notebook {
                 page.editing = page.note.as_ref().map(Editing::new);
                 (page.finishing, page.quick) = (true, true);
             }
-            if let Some(editing) = &mut page.editing {
-                editing.text.body = body;
-                page.version += 1;
+            if page.editing.is_some() {
+                page.takes(|text| text.body = body);
                 page.save_at = Some(now.ticks);
                 page.write_soon(now);
-                page.weigh();
             }
         })
     }
@@ -371,7 +361,7 @@ impl Notebook {
             (page.finishing, page.quick) = (false, false);
             out.say(Say::Note(note.clone()));
         }
-        if page.views == 0 && page.write_at.is_none() {
+        if page.views == 0 && page.is_written_down() {
             self.pages.remove(note);
         }
     }
@@ -595,9 +585,12 @@ impl Notebook {
         }
     }
 
-    pub(crate) fn drafted(&mut self, note: &Id, mark: u64, kept: bool, out: &mut Out) {
+    pub(crate) fn drafted(&mut self, note: &Id, mark: u64, kept: bool, now: Now, out: &mut Out) {
         if let Some(page) = self.pages.get_mut(note).filter(|page| page.mark == mark) {
             page.kept = Some(kept);
+            if !kept {
+                page.write_at.get_or_insert(now.ticks + AGAIN_MS);
+            }
             out.say(Say::Note(note.clone()));
         }
     }
@@ -651,9 +644,10 @@ impl Page {
         self.composing = false;
         if self.is_unsaved() {
             self.save_at = Some(now.ticks);
-            if self.write_at.is_some() || self.kept == Some(false) {
-                self.write_now(now);
-            }
+        }
+        // Also what they took back: the device can still have it.
+        if self.write_at.is_some() {
+            self.write_now(now);
         }
     }
 }

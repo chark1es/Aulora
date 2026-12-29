@@ -41,6 +41,53 @@ the desktop app in `quick` of [52350940477](https://github.com/chark1es/Aulora/a
 | Everything can be done with the keyboard alone | Proved for a line, a cell, a slide, a shape, a picture, a mark in a PDF and a decision between two versions: `window`. The slides, the shapes, a shape's two lines of buttons and the names of a workbook's sheets are one stop for Tab each, with the arrow keys, Home and End inside: `window`, `slides_shapes_and_buttons_are_one_stop_each` ◦ |
 | Screen readers with documents | **Nothing.** Owner evidence |
 
+### Two at once: what is compared
+
+Somebody saves an edit that they began on an older version. It is made to the newest one only if that shows that it still
+means the same place and the same thing. Otherwise the server answers `Moved` and saves nothing, and the app says why,
+shows what was typed and offers to save it beside the other version. How a place is found is in
+[the engines' README](../../rust/backend/src/files/engines/README.md#what-a-later-version-does-to-a-place). The tests are
+in `server`, unless it says `engines`. `a_change_that_would_mean_something_else_now_is_not_saved` ◦ goes from the request to
+the history, for a formula, a cell in Word, a link, a column, a mark and a slide.
+
+| Kind of change | What is compared, next to the place | Test |
+| --- | --- | --- |
+| Word: typing, splitting | The paragraph's text | `an_old_edit_follows_its_paragraph_or_is_moved`, `an_old_edit_stays_out_of_a_paragraph_that_only_looks_the_same` ◦ |
+| Word: a new table | The text of the paragraph before it | The same |
+| Word: the look of a text | The text, and those things about its look that the edit sets | `an_old_edit_overwrites_no_link_and_no_look_of_somebody_else` ◦ |
+| Word: a link | The links that it touches, with their ends and addresses, and the colour and the line that it changes | The same |
+| Word: style, side and list | Those of the three that the edit sets | The same |
+| Word: joining two paragraphs | Both texts, and the style, side and list of the second, which go | The same |
+| Word: removing a paragraph, a row, a column | All that goes, down to the pictures | `an_old_edit_removes_nothing_that_was_changed_since` |
+| Word: a new row or column | The texts of the whole table | The same |
+| Slides: typing, splitting | The paragraph's text | `an_old_edit_follows_its_slide`, `an_old_edit_knows_two_slides_that_look_the_same_apart` ◦ |
+| Slides: the look of a text or a paragraph, joining | As in Word | `an_old_look_of_a_text_on_a_slide_overwrites_none_of_somebody_else` ◦ |
+| Slides: a new one, a copy | The slide that it goes in front of, or that is copied; for a new one all layouts | `an_old_edit_knows_two_slides_that_look_the_same_apart` ◦ |
+| Slides: moving one | The order of all slides | The same |
+| Slides: removing one | All of it, with its notes and pictures | `an_old_edit_removes_nothing_that_was_changed_since` for the comparison, `a_slide_goes_with_what_its_speaker_reads` in `engines` |
+| Slides: placing a shape | Where it was | `an_old_edit_overwrites_no_shape_of_somebody_else` ◦ |
+| Slides: filling and lining a shape | Its fill, and the colour and width of its line, as far as the edit sets them | The same |
+| Excel: a cell | What it held | `an_old_edit_of_a_cell_stays_out_of_a_sheet_that_shifted`, `rows_stand_only_if_nothing_else_could_have_happened` ◦ |
+| Excel: a formula | Also the cells that it reads, through names and tables, and that nothing shifted on their sheets. If that can't be told, as with `INDIRECT`, all sheets and names | `an_old_formula_is_only_written_if_it_reads_the_same_cells` ◦ |
+| Excel: the look of cells | Those things about their look that the edit sets | `an_old_edit_overwrites_no_look_of_somebody_else_in_a_sheet` ◦ |
+| Excel: widths and heights | The widths or heights that it sets | The same |
+| Excel: showing cells as one, or apart again | The cells there that are shown as one | The same |
+| Excel: new rows and columns | Nothing: none is replaced | `an_old_change_of_sheets_or_rows_needs_them_where_they_were` ◦ |
+| Excel: removing rows, columns, a sheet | All that goes | `an_old_edit_removes_nothing_that_was_changed_since` |
+| Excel: a new sheet, moving one | The names, numbers and order of all sheets | The same |
+| Excel: another name for a sheet | Its name and its number | The same |
+| PDF: a highlight, a drawing, a comment | What the page shows but for its marks | `an_old_mark_goes_only_onto_the_page_that_it_was_made_for` ◦, `a_page_shows_the_same_until_something_but_a_mark_changes_it` ◦ |
+| PDF: taking a mark off | Its name and its text | `a_mark_is_taken_off_again_unless_somebody_was_faster` |
+| A picture: turning, cutting | Nothing: with another version there it is always `Moved` | `an_old_change_of_a_picture_is_never_made_to_another` ◦ |
+| Text | The lines that it touches | `text_and_tables_keep_what_others_wrote`, `an_old_change_of_columns_fits_only_the_same_rows` ◦ |
+| CSV: a field, removing a row | The whole row | `text_and_tables_keep_what_others_wrote` |
+| CSV: a new row | The first row, and how many columns there are | `an_old_change_of_columns_fits_only_the_same_rows` ◦ |
+| CSV: a new column, removing one | The whole file | The same |
+| Google Docs, Sheets and Slides | The same questions, by what Google says of a document. For a new look or a link in a doc, all that Google says of the paragraph. Typing and new paragraphs, tables, rows and columns in a doc are put together by Google itself, as long as it still knows the revision | `a_stale_edit_of_a_google_doc_needs_the_same_place_and_the_same_look` ◦, `what_others_wrote_in_a_sheet_is_never_overwritten_unseen`, `a_slide_goes_only_if_all_of_it_is_what_the_person_saw` |
+
+What nothing can tell: a row of a workbook that was taken out while another one was put in between the same two rows. A
+file has no name for a row.
+
 ## Google Docs, Sheets and Slides
 
 | What the plan asks | State |
@@ -101,7 +148,7 @@ the desktop app in `quick` of [52350940477](https://github.com/chark1es/Aulora/a
 | Selecting and finding text | Proved: `rust/crates/pdf-view`, `a_selection_goes_over_pages_in_both_directions`, `words_are_found_over_lines_and_in_any_case` |
 | Highlight, drawing and comment, with the keyboard | Proved: `window`, `a_pdf_is_marked_with_the_keyboard_alone`. Drawing needs a pointer |
 | A saved mark is taken off again | Proved: `engines`, `a_mark_in_the_file_is_taken_off_and_the_rest_stays` |
-| Export with the marks | Saving the file keeps them as real annotations, which PDFium and qpdf read. A copy can have the highlights and drawings drawn into its pages: `engines`, `flattening_draws_what_shows_and_leaves_the_rest`; `server`, `marks_are_drawn_into_the_pages_of_a_copy_and_comments_stay` ◦; `window`, `a_copy_of_a_pdf_has_its_marks_drawn_in` ◦ |
+| Export with the marks | Saving the file keeps them as real annotations, which PDFium and qpdf read. A copy can have the highlights and drawings drawn into its pages: `engines`, `flattening_draws_what_shows_and_leaves_the_rest`. Whatever has a note or an answer stays a mark: `a_mark_with_words_or_an_answer_is_not_drawn_away` ◦; `server`, `marks_are_drawn_into_the_pages_of_a_copy_and_comments_stay` ◦; `window`, `a_copy_of_a_pdf_has_its_marks_drawn_in` ◦ |
 | No change of a signed file | Proved: `a_signature_is_found_wherever_it_stands`, `a_permissions_entry_is_a_signature` |
 | **Printing**, and the marks in Acrobat, Preview and browsers | **Nothing.** Owner evidence |
 | Damaged files end at most the process that reads them | Proved: `whatever_a_file_does_the_app_goes_on`; 300 seconds of damaged files passed on 28 December, and [two hours](../../rust/pdf-pages/README.md#in-depth-once-a-week) are under way |
@@ -112,7 +159,7 @@ the desktop app in `quick` of [52350940477](https://github.com/chark1es/Aulora/a
 | --- | --- |
 | PNG, JPEG and WebP at a bounded size | Proved: `a_picture_too_large_is_refused_before_it_is_decoded`, `damaged_pictures_do_not_panic` |
 | Turn, cut, and save as a version | Proved: `a_turned_and_cropped_picture_is_saved_in_its_own_format`; `window`, `a_picture_is_turned_and_nothing_is_lost_if_somebody_was_faster` |
-| A turned or cut picture keeps its colours and its size on paper | Proved: `colours_and_the_size_on_paper_survive` ◦, `sixteen_bits_and_a_colour_profile_survive`. A size that only a camera's note says goes with the note. The brighter light that some phones add to a JPEG is lost |
+| A turned or cut picture keeps its colours and its size on paper | Proved: `colours_and_the_size_on_paper_survive` ◦, `the_size_on_paper_follows_the_way_the_camera_was_held` ◦, `sixteen_bits_and_a_colour_profile_survive`. A size that only a camera's note says goes with the note. The brighter light that some phones add to a JPEG is lost |
 | **Zoom** | Proved: `window`, `a_picture_is_made_larger_and_scrolled_with_the_keyboard_alone` |
 
 ## Text, Markdown, CSV and code
@@ -122,7 +169,7 @@ the desktop app in `quick` of [52350940477](https://github.com/chark1es/Aulora/a
 | UTF-8 with its line ends | Proved: `engines`, `an_opened_file_is_saved_as_it_was`, `a_new_line_takes_the_form_of_those_around_it`. In the app: `a_text_from_windows_is_typed_into_and_keeps_its_line_ends`. Until 28 December letters behind a new line got into the wrong place there |
 | Undo | By code for text: the field has it. For the cells of a CSV file as for Office files |
 | Search | Proved: `window`, `words_are_found_in_a_text_and_can_be_typed_over`, `words_are_found_in_the_cells_of_a_table`. Curly quotes, a joined ﬁ and hyphens at the end of a line are found as somebody types them, in PDFs too: `rules`, `what_a_program_writes_is_found_as_somebody_types_it` ◦ |
-| A grid for CSV | Proved: `engines`, `tests/csv.rs`; `rules`, `a_table_of_text_stays_text`. A first line such as `sep=;`, which Excel reads, is no row: `the_line_that_names_the_delimiter_is_no_row` ◦ |
+| A grid for CSV | Proved: `engines`, `tests/csv.rs`; `rules`, `a_table_of_text_stays_text`. A first line such as `sep=;`, which Excel reads, is no row: `the_line_that_names_the_delimiter_is_no_row` ◦. After an edit every program still finds the same columns: `an_edit_leaves_it_clear_which_character_parts_the_columns` ◦, `a_last_row_that_becomes_empty_stays` ◦ |
 | Nothing in a file is ever run | By code: no engine has anything that could |
 
 ## The grid and the canvas (M0g)

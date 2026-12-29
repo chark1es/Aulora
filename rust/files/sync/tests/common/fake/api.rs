@@ -420,6 +420,10 @@ impl Drive for Fake {
         self.no_content_before_removal(uri);
         let last = chunk.offset + chunk.bytes.len() as u64 == chunk.total;
         if last {
+            let window = 0..=aulora_drive_sync::rules::WINDOW_MS;
+            if !chunk.leave_ms.is_some_and(|ms| window.contains(&ms)) {
+                self.violate("a final chunk that may leave at any time");
+            }
             let latency = self.state().final_latency_ms;
             self.state().final_in_flight = true;
             let arrived = self.in_flight(start, latency, call.timeout_ms).await;

@@ -48,7 +48,14 @@ impl Setup {
 
     fn checked(&self, offer: &Offer) -> Result<(), Problem> {
         let file = fs::File::open(self.file())?;
-        let good = check(file, &offer.package.signature, &offer.version, &self.key);
+        let (signature, version) = (&offer.package.signature, &offer.version);
+        let good = check(
+            file,
+            signature,
+            version,
+            &self.way.package(version),
+            &self.key,
+        );
         if good == Err(Problem::Forged) {
             let _ = fs::remove_file(self.file());
         }

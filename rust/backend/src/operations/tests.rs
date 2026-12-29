@@ -4,7 +4,7 @@ use super::{
     backup, coolify, database, host, jobs, may_delete_objects,
     replaced::set_aside,
     replaced_since,
-    restore::{exchange, quiet, renew_streams, returned, sealed_versions},
+    restore::{Restore, exchange, quiet, renew_streams, returned, sealed_versions},
     why_it_matters,
 };
 use crate::support::{Fixture, KEY, call, server_with};
@@ -184,6 +184,11 @@ impl Installation {
             outbound: Outbound::new(vault.clone()),
             ..settings
         }
+    }
+
+    async fn restore(&self) -> Restore<'_> {
+        let settings = self.settings("https://team.example");
+        Restore::with(&self.env, settings).await.unwrap()
     }
 
     async fn connect(&self) -> PgPool {
@@ -373,6 +378,119 @@ async fn two_databases_change_places_together_or_not_at_all() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn two_restores_at_once_never_take_each_others_database() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let (one, two) = (place.restore().await, place.restore().await);
+    // In the same second, and maybe of the same backup.
+    let (first, second) = tokio::join!(one.scratch(), two.scratch());
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert_ne!(first.name, second.name);
+    let there = async |name: &str| {
+        let there = database::database_exists(&place.admin, name).await;
+        there.unwrap()
+    };
+    // Whoever tidies up leaves both alone, and what another installation has here.
+    let other = format!("other_{}_restore_20261228t030000z", place.suffix);
+    let owner = format!("owner_{}", place.suffix);
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "CREATE DATABASE {other} OWNER {owner}"
+    )))
+    .execute(&place.admin)
+    .await
+    .unwrap();
+    let forget = async || place.restore().await.forget().await.unwrap();
+    assert!(forget().await.is_empty());
+    assert!(there(&first.name).await && there(&second.name).await);
+    // The first one loses its power. What it left goes, and nothing else.
+    let left = first.name.clone();
+    drop(first);
+    let gone = async {
+        while forget().await != std::slice::from_ref(&left) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let gone = tokio::time::timeout(Duration::from_secs(20), gone).await;
+    gone.expect("the rest of an interrupted restore stays");
+    assert!(!there(&left).await && there(&second.name).await && there(&other).await);
+    two.discard(second).await.unwrap();
+    assert!(forget().await.is_empty());
+    sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE {other}")))
+        .execute(&place.admin)
+        .await
+        .unwrap();
+    place.remove().await;
+}
+
+/// Coolify has no `auloractl` to say which backups lead back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_way_back_stays_until_the_next_version_has_proved_itself() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("aulora-{:032x}", rand::random::<u128>()));
+    let env = place
+        .env
+        .with("AULORA_SITE_URL", "https://team.example")
+        .with("BACKUP_DIR", root.to_str().unwrap());
+    let runner = backup::Runner::from_env(&env).await.unwrap();
+    let names = [1, 2, 3, 4].map(|day| format!("2026120{day}T030000Z"));
+    // One before each of two updates, one that somebody asked for, and one before a third.
+    for (at, (name, trigger)) in names
+        .iter()
+        .zip(["update", "update", "manual", "update"])
+        .enumerate()
+    {
+        let run = runner.archive.run(name);
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("manifest.json"), "{}").unwrap();
+        sqlx::query(
+            "INSERT INTO backup_runs (id, trigger, state, requested_at, name)
+             VALUES ($1, $2, 'succeeded', $3, $1)",
+        )
+        .bind(name)
+        .bind(trigger)
+        .bind(at as i64)
+        .execute(&place.server)
+        .await
+        .unwrap();
+    }
+    let accept = async |nth: usize| {
+        sqlx::query("UPDATE backup_runs SET accepted_at = $2 WHERE id = $1")
+            .bind(&names[nth])
+            .bind(nth as i64 + 10)
+            .execute(&place.server)
+            .await
+            .unwrap();
+    };
+    let pinned = || {
+        let pinned = [0, 1, 2, 3].map(|nth| runner.archive.pinned(&names[nth]));
+        pinned.map(u8::from)
+    };
+    // With `auloractl` nothing is ever accepted here, and its own pins stay.
+    runner.archive.pin(&[names[2].as_str()]).unwrap();
+    runner.follow_updates().await.unwrap();
+    assert_eq!(pinned(), [0, 0, 1, 0]);
+    accept(0).await;
+    runner.follow_updates().await.unwrap();
+    // The third update runs, and may still fail.
+    assert_eq!(pinned(), [1, 0, 0, 1]);
+    runner.keep_ways_back(Some(&names[3])).await.unwrap();
+    assert_eq!(pinned(), [1, 0, 0, 1]);
+    accept(3).await;
+    runner.follow_updates().await.unwrap();
+    assert_eq!(pinned(), [0, 0, 0, 1]);
+    // After a restore none of them says any more which version ran before this one.
+    quiet(&place.server, &names[0]).await.unwrap();
+    runner.follow_updates().await.unwrap();
+    assert_eq!(pinned(), [0, 0, 0, 1]);
+    drop(runner);
+    std::fs::remove_dir_all(root).unwrap();
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn after_a_restore_no_cursor_fits_any_more() {
     let Some(server) = claimed().await else {
         return;
@@ -501,27 +619,29 @@ async fn an_update_stops_for_files_that_were_lost_just_now() {
         return;
     };
     let pool = server.state.pool();
-    let add = async |id: &str, state: &str, at: i64, lost: i64| {
+    let add = async |id: &str, state: &str, lost: i64, new: Option<i64>| {
         sqlx::query(
-            "INSERT INTO backup_runs (id, trigger, state, requested_at, finished_at, lost_files)
-             VALUES ($1, 'update', $2, $3, $3, $4)",
+            "INSERT INTO backup_runs (id, trigger, state, requested_at, lost_files, newly_lost)
+             VALUES ($1, 'update', $2, 1, $3, $4)",
         )
         .bind(id)
         .bind(state)
-        .bind(at)
         .bind(lost)
+        .bind(new)
         .execute(pool)
         .await
         .unwrap();
         let state = coolify::backed_up(pool, id).await.unwrap();
         state.unwrap()
     };
-    assert_eq!(add("1", "incomplete", 1, 1).await, "incomplete");
-    assert_eq!(add("2", "incomplete", 2, 1).await, "succeeded");
-    assert_eq!(add("3", "incomplete", 3, 2).await, "incomplete");
-    assert_eq!(add("4", "failed", 4, 0).await, "failed");
-    assert_eq!(add("5", "succeeded", 5, 0).await, "succeeded");
-    assert_eq!(add("6", "incomplete", 6, 1).await, "incomplete");
+    assert_eq!(add("1", "incomplete", 1, Some(1)).await, "incomplete");
+    assert_eq!(add("2", "incomplete", 1, Some(0)).await, "succeeded");
+    // As many as before, but one of them came back and another one went.
+    assert_eq!(add("3", "incomplete", 1, Some(1)).await, "incomplete");
+    assert_eq!(add("4", "failed", 0, None).await, "failed");
+    assert_eq!(add("5", "succeeded", 0, Some(0)).await, "succeeded");
+    // Nobody has compared them.
+    assert_eq!(add("6", "incomplete", 1, None).await, "incomplete");
     server.close().await;
 }
 
@@ -823,6 +943,31 @@ async fn a_night_without_a_backup_is_what_an_owner_or_the_deployment_wanted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_backup_by_hand_waits_for_the_nightly_one() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let env = place.env.with("AULORA_SITE_URL", "https://team.example");
+    let runner = backup::Runner::from_env(&env).await.unwrap();
+    let night = runner.begin("scheduled", Duration::ZERO).await.unwrap();
+    let error = runner.begin("manual", Duration::ZERO).await.unwrap_err();
+    assert!(error.to_string().contains("another backup"), "{error}");
+    let ends = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        sqlx::query("UPDATE backup_runs SET state = 'succeeded' WHERE id = $1")
+            .bind(&night)
+            .execute(&place.server)
+            .await
+            .unwrap();
+    };
+    let by_hand = runner.begin("manual", Duration::from_secs(20));
+    let (by_hand, ()) = tokio::join!(by_hand, ends);
+    assert_ne!(by_hand.unwrap(), night);
+    drop(runner);
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn owners_ask_for_backups_once() {
     let Some(server) = claimed().await else {
         return;
@@ -1055,6 +1200,11 @@ async fn an_update_through_coolify_ends_with_the_new_server_and_one_deployment()
     work(&server.state).await;
     request(UpdateAction::Install).await;
     backed_up("succeeded").await;
+    let accepted = async || {
+        let accepted = "SELECT accepted_at IS NOT NULL FROM backup_runs ORDER BY requested_at";
+        let accepted = sqlx::query_scalar::<_, bool>(accepted).fetch_all(pool);
+        accepted.await.unwrap()
+    };
     work(&server.state).await;
     work(&server.state).await;
     assert_eq!(
@@ -1074,6 +1224,7 @@ async fn an_update_through_coolify_ends_with_the_new_server_and_one_deployment()
     *outside.status.lock().unwrap() = "finished";
     work(&server.state).await;
     assert_eq!(shown().await.phase, UpdatePhase::Installing);
+    assert_eq!(accepted().await, [false, false, false]);
     let new = Settings {
         version: "2.1.0".into(),
         ..server.state.settings().clone()
@@ -1083,6 +1234,8 @@ async fn an_update_through_coolify_ends_with_the_new_server_and_one_deployment()
     let updates = shown().await;
     assert_eq!((updates.phase, updates.error), (UpdatePhase::Idle, None));
     assert_eq!(deployed(), 1);
+    // Only now the backup from before this one takes over as the way back.
+    assert_eq!(accepted().await, [false, false, true]);
     server.close().await;
 }
 
@@ -1133,11 +1286,21 @@ async fn a_restore_finds_every_file_and_key_by_itself() {
     .execute(pool)
     .await
     .unwrap();
+    // Two older keys. The proof of the one that was removed on purpose asks nobody for it.
+    sqlx::raw_sql(
+        "INSERT INTO encryption_keys (version, provider, kek_id, status, key_check, retired_at,
+            unused_since, removed_at) VALUES
+            ('4', 'local', 'k', 'retired', 'aulora-sse-v1.4.aa.bb', now(), NULL, NULL),
+            ('5', 'local', 'k', 'retired', 'aulora-sse-v1.5.aa.bb', now(), 1, 2)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
     let versions = sealed_versions(pool).await.unwrap();
-    for version in ["7", "8", "9"] {
+    for version in ["4", "7", "8", "9"] {
         assert!(versions.contains(version), "{version}: {versions:?}");
     }
-    assert!(!versions.contains("6"));
+    assert!(!versions.contains("5") && !versions.contains("6"));
     let mut db = pool.acquire().await.unwrap();
     let found = backup::references(&mut db).await.unwrap();
     assert_eq!(found.len(), 2);

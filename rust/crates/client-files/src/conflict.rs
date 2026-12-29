@@ -82,6 +82,7 @@ impl Compared {
             file: new,
             name,
             place: file.place.clone(),
+            seen: file.people.clone(),
             people: match file.place {
                 // In a channel, sharing by name says less than the channel itself.
                 FilePlace::Channel(_) => Vec::new(),
@@ -169,6 +170,9 @@ mod tests {
         let seen = compared();
         let made = seen.keep_both(Side::Current, new(), "x".into(), &file);
         assert_eq!(readers(&made), file.people);
+        // The server compares it with who has the file by then.
+        let had = |made: &Decision| matches!(made, Decision::KeepBoth { seen, .. } if *seen == file.people);
+        assert!(had(&made));
         file.place = FilePlace::Channel(Id::new("c").unwrap());
         let made = seen.keep_both(Side::Current, new(), "x".into(), &file);
         assert!(readers(&made).is_empty());

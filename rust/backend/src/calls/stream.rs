@@ -117,6 +117,7 @@ async fn show(
                 silenced: silenced.contains(&key),
                 client: own.then_some(seat.client),
                 rights: own.then_some(seat.rights),
+                shares: seat.shares,
             });
     }
     let mut ringing: HashMap<Id, Vec<Id>> = HashMap::new();

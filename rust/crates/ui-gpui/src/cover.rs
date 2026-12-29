@@ -26,6 +26,12 @@ pub(super) struct StandIn {
     pub focus: FocusHandle,
 }
 
+/// Whoever is choosing a word with an input method has chosen the one that stands there. Call it
+/// before the app writes down what people have typed, because it ends.
+pub fn end_word(cx: &mut App) {
+    input::end_word(cx);
+}
+
 impl Shell {
     /// Leaves the sample, for an app that connects to servers. Until someone is signed in
     /// there is nothing to show, so cover the window.
@@ -143,6 +149,7 @@ impl Shell {
             .line_height(d(20.))
             .capture_key_down(cx.listener(Self::talk_down))
             .capture_key_up(cx.listener(Self::talk_up))
+            .capture_any_mouse_down(|_, _, cx| input::end_word(cx))
             .on_key_down(cx.listener(Self::key))
             .child(self.bare_chrome(w, cx))
             .children(

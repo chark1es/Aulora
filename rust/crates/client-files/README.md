@@ -61,9 +61,15 @@ one that is here already, the server looks at it:
 
 1. If `sharing::is_looked_at` and `sharing::opens` say so for the change, send `GetTells` first, and change nothing yet.
 2. Give the answer to `sharing::ask`. `None` means that the change can go. Else ask the person.
-3. `Take::AsItIs` is the change itself. `Take::Clean` is `CopyClean` instead of it: a second file, and the first one stays
+3. Send `Told::versions` with the change. The server lets nobody new read a version that nobody has looked at, so if
+   somebody has saved another one meanwhile, also one beside the current one, it refuses and you begin again.
+4. `Take::AsItIs` is the change itself. `Take::Clean` is `CopyClean` instead of it: a second file, and the first one stays
    where it is. Say so. If the file has a newer version than `Told::revision` by then, begin again.
-4. If nobody could look, change nothing and say why.
+5. If nobody could look, change nothing and say why.
+
+`Share`, `CopyClean` and "keep both" name all people at once. They also carry `seen`: who had the file by name in the list
+that the person changed. If that is another list by now, the server refuses it, because the new one would give access back
+to whoever has just lost it.
 
 ## Rules that are written twice
 

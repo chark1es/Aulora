@@ -10,11 +10,75 @@ use crate::{
     wire,
 };
 use aulora_drive_sync::{Call, Chunk, DriveError, Reply, SessionUri, UploadReply};
-use std::time::Duration;
-use tokio::time::Instant;
+use bytes::Bytes;
+use http_body::{Body, Frame, SizeHint};
+use std::{
+    pin::Pin,
+    sync::{Arc, OnceLock},
+    task::{Context, Poll},
+    time::Duration,
+};
+use tokio::time::{Instant, timeout_at};
 
 /// The completion body is a handful of fields.
 const MOST_BODY: usize = 64 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+#[error("too late to send this")]
+struct TooLate;
+
+/// When the content left. Nothing in it if it was refused then.
+type Left = Arc<OnceLock<Option<Instant>>>;
+
+/// Content that is asked for once there is a connection to send it on, and is refused if that is
+/// after `by`. Then the connection ends, and Google has none of it.
+struct Leaving {
+    bytes: Option<Bytes>,
+    by: Option<Instant>,
+    left: Left,
+}
+
+impl Body for Leaving {
+    type Data = Bytes;
+    type Error = TooLate;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, TooLate>>> {
+        let Some(bytes) = self.bytes.take() else {
+            return Poll::Ready(None);
+        };
+        let now = Instant::now();
+        let late = self.by.is_some_and(|by| now > by);
+        let _ = self.left.set((!late).then_some(now));
+        Poll::Ready(Some(match late {
+            true => Err(TooLate),
+            false => Ok(Frame::data(bytes)),
+        }))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.bytes.is_none()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.bytes.as_ref().map_or(0, |b| b.len() as u64))
+    }
+}
+
+/// One `PUT` to a session.
+struct Put<'a> {
+    method: &'static str,
+    range: String,
+    bytes: &'a [u8],
+    total: u64,
+    leave_ms: Option<i64>,
+}
+
+fn millis(ms: i64) -> Duration {
+    Duration::from_millis(u64::try_from(ms).unwrap_or(0))
+}
 
 impl GoogleDrive {
     /// Open a session, whose address comes in a header.
@@ -52,8 +116,14 @@ impl GoogleDrive {
             true => "upload final chunk",
             false => "upload chunk",
         };
-        self.put(call, uri, (method, range), chunk.bytes, chunk.total)
-            .await
+        let put = Put {
+            method,
+            range,
+            bytes: chunk.bytes,
+            total: chunk.total,
+            leave_ms: chunk.leave_ms,
+        };
+        self.put(call, uri, put).await
     }
 
     /// An empty `PUT` asks how much the session holds.
@@ -63,39 +133,49 @@ impl GoogleDrive {
         uri: &SessionUri,
         total: u64,
     ) -> Reply<UploadReply> {
-        let range = format!("bytes */{total}");
-        self.put(call, uri, ("upload status", range), &[], total)
-            .await
+        let put = Put {
+            method: "upload status",
+            range: format!("bytes */{total}"),
+            bytes: &[],
+            total,
+            leave_ms: None,
+        };
+        self.put(call, uri, put).await
     }
 
     /// One `PUT`, on a connection of its own that ends with it. It is made once: a
     /// 401 on bytes is the engine's to look into with a status query, like any
     /// other answer that does not say what arrived.
-    async fn put(
-        &self,
-        call: &Call,
-        uri: &SessionUri,
-        (method, range): (&'static str, String),
-        bytes: &[u8],
-        total: u64,
-    ) -> Reply<UploadReply> {
+    async fn put(&self, call: &Call, uri: &SessionUri, put: Put<'_>) -> Reply<UploadReply> {
         if !self.is_ours(&uri.0) {
             return Err(DriveError::Refused(400));
         }
         let started = Instant::now();
-        let until = started + Duration::from_millis(u64::try_from(call.timeout_ms).unwrap_or(0));
+        let until = started + millis(call.timeout_ms);
+        let by = put.leave_ms.map(|ms| started + millis(ms));
+        let left = Left::default();
         let mut status = None;
-        let reply = tokio::time::timeout_at(until, async {
-            let _slot = self
-                .quota
-                .enter(&call.grant, until)
-                .await
-                .ok_or(DriveError::RateLimited)?;
-            let token = self.token(call, None).await?;
-            let mut answer = self.put_once(uri, &range, bytes, &token).await?;
-            if answer.status == 401 && bytes.is_empty() {
+        let reply = timeout_at(until, async {
+            // Whatever has to be waited for comes out of the time that the content has to leave.
+            let wait = by.map_or(until, |by| by.min(until));
+            let slot = self.quota.enter(&call.grant, wait).await;
+            let _slot = slot.ok_or(match by {
+                Some(_) => DriveError::Unsent,
+                None => DriveError::RateLimited,
+            })?;
+            let token = timeout_at(wait, self.token(call, None)).await;
+            let token = token.map_err(|_| match by {
+                Some(_) => DriveError::Unsent,
+                None => DriveError::Timeout,
+            })??;
+            let answer = self.put_once(uri, &put, &token, (by, &left)).await;
+            if left.get() == Some(&None) {
+                return Err(DriveError::Unsent);
+            }
+            let mut answer = answer?;
+            if answer.status == 401 && put.bytes.is_empty() {
                 let token = self.token(call, Some(&token)).await?;
-                answer = self.put_once(uri, &range, bytes, &token).await?;
+                answer = self.put_once(uri, &put, &token, (by, &left)).await?;
             }
             status = Some(answer.status);
             match answer.status {
@@ -103,14 +183,14 @@ impl GoogleDrive {
                     self.quota.answered(&call.grant);
                     Ok(UploadReply::Done(completed(answer).await))
                 }
-                308 => held(&answer, total),
+                308 => held(&answer, put.total),
                 _ => Err(self.refused(call, answer, false).await),
             }
         })
         .await
         .unwrap_or(Err(DriveError::Timeout));
         self.trace.record(Event {
-            method,
+            method: put.method,
             // The session's address is no file ID, and no log's business.
             file: None,
             grant: call.grant.clone(),
@@ -120,6 +200,7 @@ impl GoogleDrive {
             status,
             outcome: outcome(&reply),
             took: started.elapsed(),
+            left: left.get().copied().flatten().map(|at| at - started),
         });
         reply
     }
@@ -127,17 +208,25 @@ impl GoogleDrive {
     async fn put_once(
         &self,
         uri: &SessionUri,
-        range: &str,
-        bytes: &[u8],
+        put: &Put<'_>,
         token: &AccessToken,
+        (by, left): (Option<Instant>, &Left),
     ) -> Reply<Answer> {
+        let body = match put.bytes.is_empty() {
+            true => reqwest::Body::from(Vec::<u8>::new()),
+            false => reqwest::Body::wrap(Leaving {
+                bytes: Some(Bytes::copy_from_slice(put.bytes)),
+                by,
+                left: left.clone(),
+            }),
+        };
         let response = self
             .uploads
             .put(&uri.0)
             .bearer_auth(&token.0)
-            .header("content-length", bytes.len().to_string())
-            .header("content-range", range)
-            .body(bytes.to_vec())
+            .header("content-length", put.bytes.len().to_string())
+            .header("content-range", &put.range)
+            .body(body)
             .send()
             .await
             .map_err(|e| error::failed(&e))?;
@@ -176,7 +265,39 @@ fn received(range: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::received;
+    use super::*;
+
+    fn leaving(by: Option<Instant>) -> (Result<Option<Bytes>, TooLate>, Option<Option<Instant>>) {
+        let left = Left::default();
+        let mut body = Leaving {
+            bytes: Some(Bytes::from_static(b"synthetic-U")),
+            by,
+            left: left.clone(),
+        };
+        assert_eq!(body.size_hint().exact(), Some(11));
+        let mut context = Context::from_waker(std::task::Waker::noop());
+        let Poll::Ready(frame) = Pin::new(&mut body).poll_frame(&mut context) else {
+            panic!("it is there");
+        };
+        let frame = frame.transpose();
+        assert!(body.is_end_stream());
+        let bytes = frame.map(|frame| frame.and_then(|frame| frame.into_data().ok()));
+        (bytes, left.get().copied())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn content_leaves_in_time_or_not_at_all() {
+        let by = Instant::now() + Duration::from_secs(2);
+        let (sent, left) = leaving(Some(by));
+        assert_eq!(sent.unwrap().unwrap(), &b"synthetic-U"[..]);
+        assert_eq!(left, Some(Some(Instant::now())));
+        // A connection can take longer than that.
+        tokio::time::advance(Duration::from_millis(2_001)).await;
+        let (sent, left) = leaving(Some(by));
+        assert!(sent.is_err());
+        assert_eq!(left, Some(None));
+        assert!(leaving(None).0.is_ok());
+    }
 
     #[test]
     fn a_range_is_read_from_its_start_or_not_at_all() {

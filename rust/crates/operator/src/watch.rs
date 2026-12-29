@@ -101,7 +101,7 @@ impl<'a> Watcher<'a> {
             "check" => {
                 self.tell(|report| report.phase = Phase::Checking);
                 self.checked.set(self.machine.now());
-                let release = updater.check()?;
+                let release = updater.check()?.release;
                 // What is shown next has to be what "Install" takes.
                 updater.keep_only_offered(&release)?;
                 let newer = release.is_newer_than(&updater.current()?);
@@ -150,8 +150,8 @@ impl<'a> Watcher<'a> {
     }
 
     /// Shows what is downloaded, and nothing that isn't there any more, such as after somebody
-    /// has changed the channel. Returns whether something waits.
-    fn show_what_waits(&self) -> bool {
+    /// has changed the channel or the key.
+    fn show_what_waits(&self) {
         let waiting = self.waiting();
         let (phase, shown) = {
             let report = self.report.borrow();
@@ -166,7 +166,6 @@ impl<'a> Watcher<'a> {
                         report.notes = Some(release.notes);
                     });
                 }
-                true
             }
             None => {
                 if phase == Phase::Ready {
@@ -178,7 +177,6 @@ impl<'a> Watcher<'a> {
                     // It isn't known what is offered now, so this looks at once.
                     self.checked.set(0);
                 }
-                false
             }
         }
     }
@@ -225,19 +223,20 @@ impl<'a> Watcher<'a> {
         if !request.is_empty() {
             return self.handle(&request);
         }
-        let waits = self.show_what_waits();
+        self.show_what_waits();
         let Ok(env) = self.folder.load() else { return };
         let every = env.get("AULORA_UPDATE_INTERVAL_SECONDS");
         let every = every.and_then(|text| text.parse::<i64>().ok());
         let every = every.unwrap_or(21_600).max(60) * 1000;
-        if waits || self.machine.now() - self.checked.get() < every {
+        // Also while something waits, because it may have been called back, or a newer one is out.
+        if self.machine.now() - self.checked.get() < every {
             return;
         }
         let automatic = env.get("AULORA_AUTO_UPDATE") == Some("true");
         self.report.borrow_mut().automatic = automatic;
         self.handle("check");
         let found = self.report.borrow().latest_version.is_some();
-        if automatic && found {
+        if automatic && found && self.waiting().is_none() {
             self.handle("download");
         }
     }
@@ -286,7 +285,7 @@ mod tests {
 
     fn installed(automatic: bool) -> (Temporary, String) {
         let place = Temporary::create();
-        let (private, public) = release::new_key().unwrap();
+        let (private, public) = release::example_key().clone();
         let mut env = EnvFile::default();
         env.set("AULORA_VERSION", "2.0.0");
         env.set("AULORA_UPDATE_MANIFEST_URL", "https://r.example/a.json");
@@ -412,7 +411,7 @@ mod tests {
             folder: &place.0,
             progress: &|_| {},
         };
-        updater.download(release::example("2.0.2")).unwrap();
+        updater.download(release::example_offer("2.0.2")).unwrap();
         ask(&watcher, "install");
         let error = watcher.report.borrow().error.clone().unwrap();
         assert!(error.contains("isn't the one that was shown"), "{error}");
@@ -480,6 +479,29 @@ mod tests {
         assert_eq!(watcher.report.borrow().phase, Phase::Ready);
         assert_eq!(fake.count("stop server"), 0);
         assert_eq!(place.0.load().unwrap().get("AULORA_VERSION"), Some("2.0.0"));
+        assert_eq!(fake.count("pull --quiet"), 3);
+
+        // It goes on looking, and doesn't fetch the same one again.
+        let later = || fake.clock.set(fake.clock.get() + 21_600_000);
+        later();
+        watcher.turn();
+        assert_eq!(fake.count("pull --quiet"), 3);
+        publish_at(&fake, &private, "https://r.example/a.json", "2.1.1");
+        watcher.turn();
+        assert_eq!(watcher.waiting().unwrap().version, "2.1.0");
+        later();
+        watcher.turn();
+        assert_eq!(watcher.waiting().unwrap().version, "2.1.1");
+
+        // With another key nothing of the old one waits any more.
+        let mut env = place.0.load().unwrap();
+        env.set("AULORA_RELEASE_PUBLIC_KEY", &release::new_key().unwrap().1);
+        env.save(&place.0.env()).unwrap();
+        watcher.turn();
+        let report = watcher.report.borrow().clone();
+        assert_eq!((report.phase, report.latest_version), (Phase::Idle, None));
+        assert!(report.error.unwrap().contains("isn't signed"));
+        assert_eq!(fake.count("stop server"), 0);
     }
 
     #[test]

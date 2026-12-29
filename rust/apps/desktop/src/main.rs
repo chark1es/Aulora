@@ -5,6 +5,7 @@ mod body;
 mod calls;
 mod chat;
 mod desktop;
+mod disk;
 #[cfg(test)]
 mod drive_tests;
 mod earlier;
@@ -52,7 +53,7 @@ use gpui::{
     WindowOptions, px, size,
 };
 use instance::Handed;
-use std::{cell::Cell, path::Path, rc::Rc};
+use std::{cell::Cell, path::Path, rc::Rc, sync::Arc};
 use window::{Opening, Windows};
 
 /// Names the app to the system, as its desktop entry in `packaging` does.
@@ -94,6 +95,7 @@ fn remember_theme(
     windows: Rc<Windows<Shell>>,
     cx: &mut App,
 ) {
+    let file = file.map(Arc::new);
     if let Some(file) = &file
         && windows.views().is_empty()
     {
@@ -112,10 +114,13 @@ fn remember_theme(
                 peer.update(cx, |other, cx| other.restore_theme(chosen.0, cx));
             }
         }
-        if let Some(file) = &file
-            && let Err(error) = file.save(chosen.0)
-        {
-            report("theme", format!("Could not save the theme: {error}"));
+        if let Some(file) = &file {
+            let (file, theme) = (file.clone(), chosen.0);
+            disk::write("theme", cx, move || {
+                if let Err(error) = file.save(theme) {
+                    report("theme", format!("Could not save the theme: {error}"));
+                }
+            });
         }
     })
     .detach();
@@ -364,6 +369,10 @@ fn prepare(cx: &mut App) {
 }
 
 fn main() {
+    // An update of a Mac app that only an administrator may change. Nothing else runs then.
+    if let Some(worked) = aulora_client_update::exchange_only() {
+        std::process::exit(i32::from(!worked));
+    }
     if aulora_ui_gpui::report_build_info(cfg!(debug_assertions)) {
         return;
     }
@@ -520,6 +529,39 @@ mod tests {
             // Reports go through this as well.
             assert_eq!(diagnostics::redact(&place), place);
         }
+    }
+
+    /// A trial that isn't in the list would run with the files of whoever started it.
+    #[test]
+    fn every_trial_of_the_shell_is_known_as_one() {
+        let shell = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/ui-gpui/src");
+        let mut folders = vec![shell];
+        let mut found = std::collections::BTreeSet::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|it| it == "rs") {
+                    let text = std::fs::read_to_string(path).unwrap();
+                    let words = text.split('"').filter(|word| word.starts_with("--"));
+                    let is_flag = |word: &&str| {
+                        word[2..]
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b == b'-')
+                    };
+                    let words = words.filter(is_flag).filter(|word| word.len() > 2);
+                    found.extend(words.map(str::to_owned));
+                }
+            }
+        }
+        // This one prints a line, and no app starts.
+        assert!(found.remove("--build-info"));
+        let known: std::collections::BTreeSet<String> = aulora_preferences::TRIALS
+            .iter()
+            .map(|&flag| flag.to_owned())
+            .collect();
+        assert_eq!(found, known);
     }
 
     #[test]

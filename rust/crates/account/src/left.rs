@@ -1,0 +1,177 @@
+//! Which sessions somebody has left on this device, until their sign-ins are gone from it too. The
+//! key store can take a while for that, or not answer, and the app can end at any moment. Without
+//! this, the next start would sign them in again.
+
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    path::PathBuf,
+};
+
+use crate::{Do, Saved, Unopened, thread::Vault};
+
+/// A folder with an empty file for each, by the session's ID. That says nothing about whose it is,
+/// and opens nothing.
+#[derive(Clone, Debug)]
+pub struct Left(PathBuf);
+
+impl Left {
+    /// `folder` is private to the app, left out of backups, and for nothing else.
+    pub fn new(folder: PathBuf) -> Self {
+        Self(folder)
+    }
+
+    /// Call it before this order goes to the thread that carries it out. Once it returns, the disk
+    /// has it.
+    pub fn note(&self, order: &Do) {
+        let Do::Keep { gone, .. } = order else { return };
+        if gone.is_empty() {
+            return;
+        }
+        // Without the disk, the sign-in itself is still deleted a moment later.
+        let _ = fs::create_dir_all(&self.0);
+        for session in gone {
+            let file = File::create(self.0.join(session.as_str()));
+            let _ = file.and_then(|file| file.sync_all());
+        }
+        // Not every system lets a folder be opened.
+        let _ = File::open(&self.0).and_then(|folder| folder.sync_all());
+    }
+
+    fn all(&self) -> BTreeSet<String> {
+        let files = fs::read_dir(&self.0).into_iter().flatten().flatten();
+        let names = files.filter_map(|file| file.file_name().into_string().ok());
+        names.collect()
+    }
+
+    fn done<'a>(&self, sessions: impl IntoIterator<Item = &'a str>) {
+        for session in sessions {
+            let _ = fs::remove_file(self.0.join(session));
+        }
+    }
+}
+
+/// The sign-ins without those that somebody has left. What is still there of them goes now.
+pub(crate) fn recall(vault: &mut impl Vault) -> Result<Saved, Unopened> {
+    let Some(left) = vault.left().cloned() else {
+        return vault.read();
+    };
+    let gone = left.all();
+    let mut saved = vault.read()?;
+    let before = saved.accounts.len();
+    let stays = |session: &str| !gone.contains(session);
+    saved.accounts.retain(|kept| stays(kept.session.as_str()));
+    if saved.accounts.len() == before || vault.write(&saved) {
+        left.done(gone.iter().map(String::as_str));
+    }
+    Ok(saved)
+}
+
+/// Writes these down. `gone` are sessions that were there before.
+pub(crate) fn keep(vault: &mut impl Vault, saved: &Saved, gone: &[aulora_api::Id]) -> bool {
+    let kept = vault.write(saved);
+    if kept && let Some(left) = vault.left() {
+        left.done(gone.iter().map(aulora_api::Id::as_str));
+    }
+    kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Kept, fixtures::id};
+    use aulora_api_client::{Origin, Secret};
+
+    /// One that outlives the app, as the key store does.
+    struct Slow {
+        has: Saved,
+        /// It doesn't delete anything now.
+        stuck: bool,
+        left: Left,
+    }
+
+    impl Vault for Slow {
+        fn read(&mut self) -> Result<Saved, Unopened> {
+            Ok(self.has.clone())
+        }
+        fn write(&mut self, saved: &Saved) -> bool {
+            if !self.stuck {
+                self.has = saved.clone();
+            }
+            !self.stuck
+        }
+        fn left(&self) -> Option<&Left> {
+            Some(&self.left)
+        }
+    }
+
+    fn saved(sessions: &[&str]) -> Saved {
+        let kept = |session: &&str| Kept {
+            origin: Origin::parse("https://chat.example.org").unwrap(),
+            user: id("mira"),
+            session: id(session),
+            token: Secret::new("t0ken"),
+            deleting: false,
+            lapsed: None,
+        };
+        Saved {
+            accounts: sessions.iter().map(kept).collect(),
+            visit: None,
+        }
+    }
+
+    fn vault(test: &str) -> Slow {
+        let name = format!("aulora-left-{test}-{}", std::process::id());
+        Slow {
+            has: saved(&["s1", "s2"]),
+            stuck: false,
+            left: Left::new(std::env::temp_dir().join(name)),
+        }
+    }
+
+    fn leaves(sessions: &[&str], stays: &[&str]) -> Do {
+        Do::Keep {
+            ticket: 1,
+            saved: saved(stays),
+            gone: sessions.iter().map(|one| id(one)).collect(),
+        }
+    }
+
+    #[test]
+    fn whoever_has_left_isnt_signed_in_again_after_a_restart() {
+        // The app ends before the key store has heard of it, or it doesn't answer.
+        for stuck in [false, true] {
+            let mut vault = vault(if stuck { "stuck" } else { "ends" });
+            vault.left.note(&leaves(&["s1"], &["s2"]));
+            vault.stuck = stuck;
+            assert_eq!(recall(&mut vault), Ok(saved(&["s2"])));
+            let still = if stuck { 1 } else { 0 };
+            assert_eq!(vault.left.all().len(), still);
+            // Also the last one of all.
+            vault.left.note(&leaves(&["s2"], &[]));
+            assert_eq!(recall(&mut vault), Ok(saved(&[])));
+            vault.stuck = false;
+            assert_eq!(recall(&mut vault), Ok(saved(&[])));
+            assert!(vault.has.accounts.is_empty() && vault.left.all().is_empty());
+            fs::remove_dir_all(&vault.left.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_mark_stays_until_its_own_sign_in_is_gone() {
+        let mut vault = vault("order");
+        let order = leaves(&["s1"], &["s2", "s3"]);
+        vault.left.note(&order);
+        // Something older is written first, and still has it.
+        assert!(keep(&mut vault, &saved(&["s1", "s2"]), &[]));
+        assert_eq!(vault.left.all().len(), 1);
+        let Do::Keep { saved, gone, .. } = &order else {
+            unreachable!()
+        };
+        assert!(keep(&mut vault, saved, gone));
+        assert!(vault.left.all().is_empty());
+        // The same person has signed in once more, which is another session.
+        assert_eq!(recall(&mut vault).as_ref(), Ok(saved));
+        fs::remove_dir_all(&vault.left.0).unwrap();
+    }
+}

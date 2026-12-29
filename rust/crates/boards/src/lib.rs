@@ -47,7 +47,7 @@ pub use self::{
     search::Search,
     settings::{COLORS, Setting},
     uploads::Read,
-    words::{github_name, refusal},
+    words::{github_name, meanwhile, refusal},
 };
 
 /// How much of what is shown is true now.

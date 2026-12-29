@@ -261,7 +261,7 @@ impl<'a> OffSite<'a> {
 
     /// Brings one run back, for a machine that lost its own.
     pub async fn bring(&self, archive: &Archive, called: &str) -> anyhow::Result<()> {
-        let Found { place, name, .. } = self.find(called).await?;
+        let Found { place, name, ours } = self.find(called).await?;
         let there = self.store;
         archive.sweep()?;
         let partial = archive.run(&format!("{name}.partial"));
@@ -272,15 +272,37 @@ impl<'a> OffSite<'a> {
             there.fetch(&key, &partial.join(file)).await
         };
         ensure!(fetch("manifest.json").await?.is_some(), damaged());
-        let manifest = read_manifest(&partial.join("manifest.json")).with_context(damaged)?;
+        let manifest = read_manifest(&partial.join("manifest.json"))
+            .and_then(|manifest| manifest.of(&name))
+            .with_context(damaged)?;
+        // The name is only a time, and another server can have made one in the same second.
+        if archive.run(&name).join("manifest.json").exists() {
+            let here = archive.manifest(&name);
+            let is_it = match &here {
+                Ok(here) => here.is_same_run(&manifest),
+                // Nobody can say what it was, unless it had to be this server's own.
+                Err(_) => ours,
+            };
+            ensure!(
+                is_it,
+                "there is another backup {name} on this machine, and it stays as it is. To fetch \
+                 this one, set BACKUP_PATH to an empty folder first"
+            );
+            if here.is_ok_and(|here| here == manifest)
+                && archive.damage(&manifest).await?.is_empty()
+            {
+                archive.sweep()?;
+                println!("{name} is here already, and whole");
+                return Ok(());
+            }
+        }
         let dump = fetch("postgres.dump").await?;
         let mut whole = dump.is_some_and(|dump| archive::File::from(dump) == manifest.dump);
         if let Some(wanted) = &manifest.vault {
             let storage = fetch(vault::FILE).await?;
             whole &= storage.is_some_and(|storage| archive::File::from(storage) == *wanted);
         }
-        let mut digests = manifest.objects.values().map(|object| &object.sha256);
-        ensure!(whole && digests.all(|s| archive::is_digest(s)), damaged());
+        ensure!(whole, damaged());
         let mut lost = 0;
         let incoming = partial.join("object");
         for object in manifest.objects.values() {
@@ -550,6 +572,7 @@ mod tests {
                 migration: 1,
                 dump: File::from(dump),
                 vault: Some(File::from(vault)),
+                without_vault: false,
                 objects,
                 missing: vec![],
                 altered: vec![],
@@ -598,7 +621,11 @@ mod tests {
         a.upload(&one.archive, &next, 1).await.unwrap();
         one.comes_back(&store, night, &next).await;
         two.comes_back(&store, NIGHT, &second).await;
-        assert!(a.bring(&one.archive, NIGHT).await.is_ok(), "the other's");
+        // The other's has the same name, and this one is gone off site. It stays here.
+        let refused = a.bring(&one.archive, NIGHT).await.unwrap_err();
+        assert!(refused.to_string().contains("another backup"), "{refused}");
+        assert_eq!(one.archive.manifest(NIGHT).unwrap(), first);
+        assert!(one.archive.damage(&first).await.unwrap().is_empty());
         let keys: Vec<String> = objects.lock().unwrap().keys().cloned().collect();
         let own = a.own().unwrap();
         let of = |part: &str| keys.iter().filter(|key| key.starts_with(part)).count();
@@ -685,9 +712,24 @@ mod tests {
         assert!(error.contains("team.example.com-") && error.contains("other.example.com-"));
         let copies = place.copies().await.unwrap();
         assert!(copies.iter().all(|copy| !copy.ours));
-        for copy in copies {
-            place.bring(&three.archive, &copy.called()).await.unwrap();
-        }
+        // The one of the first server is here now, and the other's doesn't take its place.
+        let (first, second) = (copies[0].called(), copies[1].called());
+        place.bring(&three.archive, &first).await.unwrap();
+        let here = three.archive.manifest(NIGHT).unwrap();
+        assert!(place.bring(&three.archive, &second).await.is_err());
+        assert_eq!(three.archive.manifest(NIGHT).unwrap(), here);
+        // Fetched again it repairs what is damaged, and leaves alone what is whole.
+        let dump = three.archive.run(NIGHT).join("postgres.dump");
+        let written = |file: &Path| std::fs::metadata(file).unwrap().modified().unwrap();
+        let before = written(&dump);
+        place.bring(&three.archive, &first).await.unwrap();
+        assert_eq!(written(&dump), before);
+        std::fs::write(&dump, "damaged").unwrap();
+        place.bring(&three.archive, &first).await.unwrap();
+        assert!(three.archive.damage(&here).await.unwrap().is_empty());
+        // With nothing readable here nobody can say whose it was.
+        std::fs::write(three.archive.run(NIGHT).join("manifest.json"), "{").unwrap();
+        assert!(place.bring(&three.archive, &first).await.is_err());
         assert!(place.bring(&three.archive, "../../x").await.is_err());
         assert!(
             place

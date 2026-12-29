@@ -11,7 +11,7 @@
 //!     }
 //! }
 //! ```
-use crate::{Icon, icon, once_drawn};
+use crate::{Icon, icon, once_drawn, px};
 use leptos::{
     ev::{FocusEvent, KeyboardEvent, MouseEvent},
     html,
@@ -180,8 +180,8 @@ impl Menu {
         let above = if above < MARGIN { f64::MAX } else { above };
         let top = fit(at.1, size.height(), page.client_height(), above);
         let style = HtmlElement::style(&node);
-        let _ = style.set_property("left", &format!("{left}px"));
-        let _ = style.set_property("top", &format!("{top}px"));
+        let _ = style.set_property("left", &px(left));
+        let _ = style.set_property("top", &px(top));
         if let Some(first) = self.items().first() {
             let _ = first.focus();
         }

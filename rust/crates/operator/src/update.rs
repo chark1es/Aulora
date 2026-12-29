@@ -9,11 +9,11 @@
 //! says how far the work came, so that after a power cut `auloractl resume` finishes or undoes
 //! it. While it is there, nothing else begins.
 use crate::{
-    env_file::{EnvFile, write_private},
+    env_file::{self, EnvFile, write_private},
     files::{self, Files},
     host::{Folder, Machine, download, have},
     import,
-    release::{self, Release},
+    release::{self, Offer, Release, Signed},
     vault,
 };
 use anyhow::{Context, bail, ensure};
@@ -27,6 +27,8 @@ use std::{
 /// How long a new version may take from its start to its first good answer,
 /// not counting the migrations.
 const PATIENCE_MS: i64 = 180_000;
+/// How long the proxy may take. It only reads its configuration.
+const PROXY_PATIENCE_MS: i64 = 60_000;
 /// How often in a row a new version must say that it is well.
 const STEADY: u32 = 5;
 /// What [`Release::variables`] sets.
@@ -81,17 +83,25 @@ impl Installed {
     }
 }
 
-/// An update whose images are here. It waits until somebody installs it.
+/// An update whose images are here, as it lies on the disk until somebody installs it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct Download {
+    /// With its signature, because the key can be replaced before somebody installs it.
+    signed: Signed,
+    files: Files,
+    from: String,
+    /// Where it was announced. Another channel can have another version, so then it doesn't
+    /// count any more.
+    source: String,
+}
+
+/// The same after everything about it was checked again.
+#[derive(Clone, Debug)]
 pub struct Waiting {
     release: Release,
     files: Files,
     from: String,
-    /// Where it was announced. Another channel can have another version, so then it doesn't
-    /// count any more. Nor without this, which an earlier program didn't write.
-    #[serde(default)]
-    source: Option<String>,
 }
 
 impl Waiting {
@@ -232,27 +242,36 @@ impl Updater<'_> {
         read(&self.journal_path())
     }
     /// The update that waits, unless another version came here since its download, or this
-    /// server takes its versions from elsewhere now.
+    /// server takes its versions from elsewhere now, or trusts another key.
     pub fn waiting(&self) -> anyhow::Result<Option<Waiting>> {
-        let waiting: Option<Waiting> = read(&self.waiting_path())?;
-        let (current, source) = (self.current()?, self.source()?);
-        Ok(waiting
-            .filter(|waiting| waiting.from == current && waiting.source.as_ref() == Some(&source)))
-    }
-
-    /// Where this server looks for new versions.
-    fn source(&self) -> anyhow::Result<String> {
+        // What can't be read was damaged, or comes from an earlier program without a signature.
+        let Ok(Some(download)) = read::<Download>(&self.waiting_path()) else {
+            return Ok(None);
+        };
+        let Download {
+            signed,
+            files,
+            from,
+            source,
+        } = download;
         let env = self.folder.load()?;
-        let own = env.get("AULORA_UPDATE_MANIFEST_URL");
-        Ok(release::address(own, env.get("AULORA_UPDATE_CHANNEL")).to_owned())
+        let keys = release::keys(env.get("AULORA_RELEASE_PUBLIC_KEY"));
+        let release = signed.verify(&keys).ok();
+        let release = release.filter(|_| source == address(&env));
+        let current = self.current()?;
+        Ok(release.filter(|_| from == current).map(|release| Waiting {
+            release,
+            files,
+            from,
+        }))
     }
 
     /// Forgets a download that isn't what is offered now. Otherwise somebody would read about
     /// one version and install the other.
     pub fn keep_only_offered(&self, offered: &Release) -> anyhow::Result<()> {
-        let waiting = read::<Waiting>(&self.waiting_path());
-        if !waiting.is_ok_and(|waiting| waiting.is_none_or(|own| own.release == *offered)) {
-            std::fs::remove_file(self.waiting_path())?;
+        let is_it = |waiting: Waiting| waiting.release == *offered;
+        if self.waiting_path().exists() && !self.waiting()?.is_some_and(is_it) {
+            env_file::remove(&self.waiting_path())?;
         }
         Ok(())
     }
@@ -283,7 +302,7 @@ impl Updater<'_> {
         self.write(&Journal::Update(Box::new(update.clone())))
     }
     fn done(&self) -> anyhow::Result<()> {
-        Ok(std::fs::remove_file(self.journal_path())?)
+        env_file::remove(&self.journal_path())
     }
     fn remember(&self, last: &Last) -> anyhow::Result<()> {
         write_private(&self.last_path(), &serde_json::to_vec_pretty(last)?)
@@ -354,10 +373,10 @@ impl Updater<'_> {
     }
 
     /// The newest release, if its signature is good.
-    pub fn check(&self) -> anyhow::Result<Release> {
+    pub fn check(&self) -> anyhow::Result<Offer> {
         let env = self.folder.load()?;
         let key = env.get("AULORA_RELEASE_PUBLIC_KEY");
-        fetch(self.machine, &self.source()?, key)
+        fetch(self.machine, address(&env), key)
     }
 
     pub fn current(&self) -> anyhow::Result<String> {
@@ -367,7 +386,8 @@ impl Updater<'_> {
 
     /// Fetches the images of a newer release and checks their digests, which
     /// Docker does because they are part of the names.
-    pub fn download(&self, release: Release) -> anyhow::Result<()> {
+    pub fn download(&self, offer: Offer) -> anyhow::Result<()> {
+        let Offer { release, signed } = offer;
         let from = self.current()?;
         ensure!(
             release.is_newer_than(&from),
@@ -383,11 +403,11 @@ impl Updater<'_> {
             download(self.machine, &["pull", "--quiet", image])?;
         }
         let files = files::of_image(self.machine, &release.images["tools"])?;
-        let waiting = Waiting {
-            release,
+        let waiting = Download {
+            signed,
             files,
             from,
-            source: Some(self.source()?),
+            source: address(&env).to_owned(),
         };
         write_private(&self.waiting_path(), &serde_json::to_vec_pretty(&waiting)?)
     }
@@ -412,7 +432,7 @@ impl Updater<'_> {
             schema: None,
         };
         self.note(&update)?;
-        std::fs::remove_file(self.waiting_path())?;
+        env_file::remove(&self.waiting_path())?;
         if let Err(e) = self.prepare(&mut update) {
             self.step("Nothing was changed. Starting the server again");
             let e = e.context("the update was called off before it changed anything");
@@ -450,7 +470,8 @@ impl Updater<'_> {
         let result = self
             .operator(&["trial", "begin"])
             .and_then(|_| self.switch(&update))
-            .and_then(|()| self.wait(&["health"], STEADY));
+            .and_then(|()| self.wait(&["health"], STEADY))
+            .and_then(|()| self.try_proxy());
         if let Err(e) = result {
             self.step("The new version doesn't work. Going back");
             self.rewind(&mut update)
@@ -473,6 +494,9 @@ impl Updater<'_> {
         self.end_trial()?;
         self.up(&["--remove-orphans"])?;
         self.gate()?;
+        // A proxy whose image stayed the same is still the old container.
+        self.maintenance(false);
+        self.way_in()?;
         let last = Last {
             from: update.from,
             to: update.release.version.clone(),
@@ -485,8 +509,6 @@ impl Updater<'_> {
         // What is there of an earlier version belongs to an earlier update.
         self.tidy()?;
         self.keep_only(Some(&last));
-        // A proxy whose image stayed the same is still the old container.
-        self.maintenance(false);
         self.done()?;
         self.step(&format!("Version {} runs", update.release.version));
         Ok(())
@@ -501,6 +523,57 @@ impl Updater<'_> {
         self.up(&["server"])
     }
 
+    /// Starts the new proxy while the server is still on trial. A server that nobody can reach
+    /// is no good version, and later there is no way back that loses nothing.
+    fn try_proxy(&self) -> anyhow::Result<()> {
+        if self.containers("proxy", &["--all"])?.is_empty() {
+            return Ok(());
+        }
+        self.step("Trying the new proxy");
+        self.up(&["proxy"])?;
+        // The server itself still turns everybody away.
+        self.maintenance(false);
+        self.way_in()?;
+        self.maintenance(true);
+        self.wait(&["health"], 1)
+    }
+
+    /// Waits until the proxy gives out the page and passes on what is meant for the server.
+    /// Without the bundled one somebody else has to look after that.
+    fn way_in(&self) -> anyhow::Result<()> {
+        if self.containers("proxy", &["--all"])?.is_empty() {
+            return Ok(());
+        }
+        // As its own health check asks, see proxy/start.sh.
+        let page = [
+            "exec",
+            "-T",
+            "proxy",
+            "curl",
+            "-fsS",
+            "-m",
+            "4",
+            "-o",
+            "/dev/null",
+            "-K",
+            "/tmp/aulora/health",
+        ];
+        self.wait_for("proxy", &page, 1, PROXY_PATIENCE_MS)?;
+        let server = [&page[..], &["--request-target", "/health/live"]].concat();
+        self.wait_for("proxy", &server, 1, PROXY_PATIENCE_MS)
+    }
+
+    /// The containers of one service of this installation.
+    fn containers(&self, service: &str, more: &[&str]) -> anyhow::Result<Vec<String>> {
+        let env = self.folder.load()?;
+        let project = env.get("COMPOSE_PROJECT_NAME").unwrap_or("aulora");
+        let project = format!("label=com.docker.compose.project={project}");
+        let service = format!("label=com.docker.compose.service={service}");
+        let list = ["ps", "--quiet", "--filter", &project, "--filter", &service];
+        let found = self.machine.docker(&[&list[..], more].concat(), None)?;
+        Ok(found.split_whitespace().map(str::to_owned).collect())
+    }
+
     /// Waits until the server is ready and lets people in.
     pub fn gate(&self) -> anyhow::Result<()> {
         vault::reopen(self.machine, self.folder);
@@ -509,11 +582,21 @@ impl Updater<'_> {
 
     /// Asks the server until it has said yes this often in a row.
     fn wait(&self, question: &[&str], often: u32) -> anyhow::Result<()> {
-        let until = self.machine.now() + PATIENCE_MS;
         let ask = [&["exec", "-T", "server", "/aulora"][..], question].concat();
+        self.wait_for("server", &ask, often, PATIENCE_MS)
+    }
+
+    fn wait_for(
+        &self,
+        service: &str,
+        ask: &[&str],
+        often: u32,
+        patience: i64,
+    ) -> anyhow::Result<()> {
+        let until = self.machine.now() + patience;
         let mut well = 0;
         loop {
-            if self.compose(&ask).is_ok() {
+            if self.compose(ask).is_ok() {
                 well += 1;
                 if well >= often {
                     return Ok(());
@@ -522,9 +605,10 @@ impl Updater<'_> {
                 well = 0;
             }
             if self.machine.now() >= until {
-                let log = self.compose(&["logs", "--no-color", "--tail=15", "server"]);
+                let log = self.compose(&["logs", "--no-color", "--tail=15", service]);
                 bail!(
-                    "the server isn't ready after three minutes. Its last words:\n{}",
+                    "the {service} isn't ready after {} seconds. Its last words:\n{}",
+                    patience / 1000,
                     log.unwrap_or_default()
                 );
             }
@@ -671,19 +755,9 @@ impl Updater<'_> {
     /// A command in a container outlives an `auloractl` that was killed. Two of them on one
     /// database would be in each other's way.
     fn end_leftovers(&self) -> anyhow::Result<()> {
-        let env = self.folder.load()?;
-        let project = env.get("COMPOSE_PROJECT_NAME").unwrap_or("aulora");
-        let project = format!("label=com.docker.compose.project={project}");
-        let mut list = vec!["ps", "--quiet"];
-        for label in [
-            project.as_str(),
-            "label=com.docker.compose.service=operator",
-            "label=com.docker.compose.oneoff=True",
-        ] {
-            list.extend(["--filter", label]);
-        }
-        let left = self.machine.docker(&list, None)?;
-        let left: Vec<&str> = left.split_whitespace().collect();
+        let single = ["--filter", "label=com.docker.compose.oneoff=True"];
+        let left = self.containers("operator", &single)?;
+        let left: Vec<&str> = left.iter().map(String::as_str).collect();
         if !left.is_empty() {
             let remove = [&["rm", "--force"][..], &left].concat();
             self.machine.docker(&remove, None)?;
@@ -818,7 +892,7 @@ impl Updater<'_> {
         self.gate()?;
         // There is no second way back.
         if self.last_path().exists() {
-            std::fs::remove_file(self.last_path())?;
+            env_file::remove(&self.last_path())?;
         }
         self.keep_only(None);
         self.maintenance(false);
@@ -930,8 +1004,14 @@ impl Updater<'_> {
     }
 }
 
+/// Where a server with these settings looks for new versions.
+fn address(env: &EnvFile) -> &str {
+    let own = env.get("AULORA_UPDATE_MANIFEST_URL");
+    release::address(own, env.get("AULORA_UPDATE_CHANNEL"))
+}
+
 /// Fetches a manifest with its signature and checks them.
-pub fn fetch(machine: &dyn Machine, url: &str, key: Option<&str>) -> anyhow::Result<Release> {
+pub fn fetch(machine: &dyn Machine, url: &str, key: Option<&str>) -> anyhow::Result<Offer> {
     // Twice, because a connection can break for once.
     let fetch = |url: &str| {
         machine.fetch(url).or_else(|_| {
@@ -941,13 +1021,16 @@ pub fn fetch(machine: &dyn Machine, url: &str, key: Option<&str>) -> anyhow::Res
     };
     let manifest = fetch(url).context("the release page can't be reached")?;
     let signature = fetch(&format!("{url}.sig")).context("the release has no signature")?;
-    Ok(release::verify(&manifest, &signature, &release::keys(key))?)
+    let signed = Signed::new(manifest, signature)?;
+    let release = signed.verify(&release::keys(key))?;
+    Ok(Offer { release, signed })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::host::fake::{Fake, Temporary};
+    use release::example_offer as offer;
     use std::{cell::RefCell, rc::Rc};
 
     const FIRST: &str = "20261228T030000Z";
@@ -972,6 +1055,10 @@ mod tests {
         migrates: bool,
         backup_fails: bool,
         restore_fails: bool,
+        /// Versions whose proxy reaches nothing.
+        blocked: Vec<&'static str>,
+        /// The version of the proxy that runs.
+        proxy: String,
         /// So many of the next questions for the schema get no answer.
         silent: u32,
         /// A backup took the place of the data, and people wrote since.
@@ -1045,6 +1132,22 @@ mod tests {
             if call.contains("up -d server") {
                 assert!(self.trial, "a new version always starts on trial");
             }
+            if call.contains("compose up -d") && !call.ends_with("server") && self.proxy != version
+            {
+                // A new container knows nothing of the maintenance.
+                (self.proxy, self.maintenance) = (version.into(), false);
+            }
+            if call.ends_with("up -d proxy") {
+                assert!(self.trial, "it is tried before anybody is let in");
+            }
+            if call.contains("service=proxy") {
+                return Ok("proxy-id".into());
+            }
+            if call.contains("exec -T proxy curl") {
+                ensure!(!self.blocked.contains(&self.proxy.as_str()), "no answer");
+                let through = call.ends_with("/health/live");
+                ensure!(!(through && self.maintenance), "HTTP 503");
+            }
             if call.contains("compose up -d") {
                 if version != "2.0.0" && self.migrates {
                     self.schema = "1700:10".into();
@@ -1072,10 +1175,12 @@ mod tests {
         let mut env = EnvFile::default();
         env.set("AULORA_VERSION", "2.0.0");
         env.set("S3_SECRET_KEY", "kept");
+        env.set("AULORA_RELEASE_PUBLIC_KEY", &release::example_key().1);
         env.save(&place.0.env()).unwrap();
         std::fs::write(place.0.compose(), "old").unwrap();
         world.borrow_mut().schema = "1601:9".into();
         world.borrow_mut().running = Some("2.0.0".into());
+        world.borrow_mut().proxy = "2.0.0".into();
         let folder = place.0.clone();
         let fake = Fake::new(move |call| {
             let mut world = world.borrow_mut();
@@ -1113,7 +1218,7 @@ mod tests {
     fn a_good_update_stops_backs_up_and_only_then_switches() {
         let (place, fake) = stage(Rc::default());
         let updater = updater(&place, &fake);
-        updater.download(release::example("2.1.0")).unwrap();
+        updater.download(offer("2.1.0")).unwrap();
         assert_eq!(fake.count("compose"), 0, "a download touches nothing");
         assert_eq!(fake.count("pull --quiet"), 3);
         updater.install().unwrap();
@@ -1124,14 +1229,17 @@ mod tests {
             "trial begin",
             "up -d server",
             "/aulora health",
+            "up -d proxy",
+            "/health/live",
             "trial end",
             "up -d --remove-orphans",
             "/aulora health --open",
-            "rm -f /tmp/aulora/maintenance",
         ]
         .map(|part| fake.position(part));
         assert!(order.is_sorted(), "{order:?}");
-        assert_eq!(fake.count("/aulora health"), STEADY as usize + 1);
+        assert_eq!(fake.count("/aulora health"), STEADY as usize + 2);
+        // Through the proxy once on trial, and once when people are let in.
+        assert_eq!(fake.count("/health/live"), 2);
         let env = place.0.load().unwrap();
         assert_eq!(env.get("AULORA_VERSION"), Some("2.1.0"));
         assert!(env.get("AULORA_SERVER_IMAGE").unwrap().contains("@sha256:"));
@@ -1139,13 +1247,13 @@ mod tests {
         assert_eq!(compose(&place), "new");
         assert!(updater.journal().unwrap().is_none());
         assert!(!updater.last().unwrap().unwrap().schema_changed);
-        assert!(updater.download(release::example("2.1.0")).is_err());
-        assert!(updater.download(release::example("2.0.0")).is_err());
+        assert!(updater.download(offer("2.1.0")).is_err());
+        assert!(updater.download(offer("2.0.0")).is_err());
         // An optional program comes along once it is on.
         let mut env = place.0.load().unwrap();
         env.set("COMPOSE_PROFILES", "push-relay");
         env.save(&place.0.env()).unwrap();
-        updater.download(release::example("2.2.0")).unwrap();
+        updater.download(offer("2.2.0")).unwrap();
         assert_eq!(fake.count("pull --quiet"), 3 + 4);
         assert_eq!(fake.count("aulora-push@"), 1);
         assert_eq!(fake.count("aulora-speech@"), 0);
@@ -1159,7 +1267,7 @@ mod tests {
         }));
         let (place, fake) = stage(world);
         let updater = updater(&place, &fake);
-        updater.download(release::example("2.1.0")).unwrap();
+        updater.download(offer("2.1.0")).unwrap();
         let error = updater.install().unwrap_err();
         assert!(format!("{error:#}").contains("the disk is full"));
         assert_eq!(updater.current().unwrap(), "2.0.0");
@@ -1179,7 +1287,7 @@ mod tests {
             }));
             let (place, fake) = stage(world.clone());
             let updater = updater(&place, &fake);
-            updater.download(release::example("2.1.0")).unwrap();
+            updater.download(offer("2.1.0")).unwrap();
             let error = updater.install().unwrap_err();
             assert!(
                 format!("{error:#}").contains("2.0.0 runs again"),
@@ -1194,6 +1302,71 @@ mod tests {
             assert!(updater.journal().unwrap().is_none());
             assert!(updater.last().unwrap().is_none());
         }
+    }
+
+    #[test]
+    fn a_version_whose_proxy_answers_nobody_is_undone() {
+        let world = Rc::new(RefCell::new(World {
+            blocked: vec!["2.1.0"],
+            migrates: true,
+            ..World::default()
+        }));
+        let (place, fake) = stage(world.clone());
+        let updater = updater(&place, &fake);
+        updater.download(offer("2.1.0")).unwrap();
+        let error = format!("{:#}", updater.install().unwrap_err());
+        for part in ["the proxy isn't ready", "2.0.0 runs again"] {
+            assert!(error.contains(part), "{part}: {error}");
+        }
+        assert_eq!(updater.current().unwrap(), "2.0.0");
+        let world = world.borrow();
+        assert_eq!(
+            (world.proxy.as_str(), world.schema.as_str()),
+            ("2.0.0", "1601:9")
+        );
+        assert!(!world.trial && !world.maintenance);
+        assert!(updater.last().unwrap().is_none());
+    }
+
+    /// Somebody else can have the key that signed what lies here.
+    #[test]
+    fn a_download_counts_only_as_long_as_its_key_does() {
+        let (place, fake) = stage(Rc::default());
+        let updater = updater(&place, &fake);
+        updater.download(offer("2.1.0")).unwrap();
+        assert_eq!(
+            updater.waiting().unwrap().unwrap().release().version,
+            "2.1.0"
+        );
+        let trust = |key: &str| {
+            let mut env = place.0.load().unwrap();
+            env.set("AULORA_RELEASE_PUBLIC_KEY", key);
+            env.save(&place.0.env()).unwrap();
+        };
+        trust(&release::new_key().unwrap().1);
+        assert!(updater.waiting().unwrap().is_none());
+        assert!(updater.install().is_err());
+        assert_eq!(fake.count("stop server"), 0);
+        assert_eq!(updater.current().unwrap(), "2.0.0");
+        // With the old one beside it, as while a key is being replaced, it still does.
+        let both = format!(
+            "{},{}",
+            release::new_key().unwrap().1,
+            release::example_key().1
+        );
+        trust(&both);
+        assert!(updater.waiting().unwrap().is_some());
+        // Nor does one count that somebody changed here, or that has no signature.
+        let path = updater.waiting_path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace("2.1.0", "2.1.1")).unwrap();
+        assert!(updater.waiting().unwrap().is_none());
+        std::fs::write(&path, r#"{"release":{},"files":{},"from":"2.0.0"}"#).unwrap();
+        assert!(updater.waiting().unwrap().is_none());
+        updater
+            .keep_only_offered(&release::example("2.1.0"))
+            .unwrap();
+        assert!(!path.exists());
     }
 
     #[test]
@@ -1236,7 +1409,7 @@ mod tests {
             });
             std::fs::write(place.0.compose(), "old").unwrap();
             EnvFile::default().save(&place.0.env()).unwrap();
-            let result = updater(&place, &fake).download(release::example("2.1.0"));
+            let result = updater(&place, &fake).download(offer("2.1.0"));
             assert_eq!(result.is_ok(), fetched, "{failures} failures");
         }
     }
@@ -1249,7 +1422,7 @@ mod tests {
         }));
         let (place, fake) = stage(world.clone());
         let updater = updater(&place, &fake);
-        updater.download(release::example("2.1.0")).unwrap();
+        updater.download(offer("2.1.0")).unwrap();
         assert!(updater.install().is_err());
         assert_eq!(updater.current().unwrap(), "2.0.0");
         assert!(!world.borrow().trial);
@@ -1260,13 +1433,13 @@ mod tests {
     fn an_accepted_version_never_goes_back() {
         // It is accepted, and breaks before the update is finished.
         let world = Rc::new(RefCell::new(World {
-            unwell: Some(("2.1.0", STEADY)),
+            unwell: Some(("2.1.0", STEADY + 1)),
             migrates: true,
             ..World::default()
         }));
         let (place, fake) = stage(world.clone());
         let updater = updater(&place, &fake);
-        updater.download(release::example("2.1.0")).unwrap();
+        updater.download(offer("2.1.0")).unwrap();
         let error = format!("{:#}", updater.install().unwrap_err());
         assert!(error.contains("auloractl resume"), "{error}");
         assert!(updater.resume().is_err());
@@ -1299,7 +1472,7 @@ mod tests {
         }));
         let (place, fake) = stage(world.clone());
         let updater = updater(&place, &fake);
-        updater.download(release::example("2.1.0")).unwrap();
+        updater.download(offer("2.1.0")).unwrap();
         if case.back {
             updater.install().unwrap();
         }
@@ -1421,7 +1594,7 @@ mod tests {
             }));
             let (place, fake) = stage(world.clone());
             let updater = updater(&place, &fake);
-            updater.download(release::example("2.1.0")).unwrap();
+            updater.download(offer("2.1.0")).unwrap();
             let begin = fake.calls.borrow().len();
             (world.borrow_mut().calls, world.borrow_mut().cut) = (0, Some((at, true)));
             let run = |work: &dyn Fn()| {
@@ -1466,7 +1639,7 @@ mod tests {
         let (place, fake) = stage(Rc::default());
         let updater = updater(&place, &fake);
         assert!(!updater.resume().unwrap());
-        updater.download(release::example("2.1.0")).unwrap();
+        updater.download(offer("2.1.0")).unwrap();
         // A download that waits for its owner isn't an interruption.
         assert!(!updater.resume().unwrap());
         updater
@@ -1479,7 +1652,7 @@ mod tests {
         for refused in [
             updater.install(),
             updater.rollback(true, true),
-            updater.download(release::example("2.2.0")),
+            updater.download(offer("2.2.0")),
         ] {
             let error = refused.unwrap_err().to_string();
             assert!(error.contains("a restore was interrupted"), "{error}");
@@ -1506,10 +1679,10 @@ mod tests {
         }));
         let (place, fake) = stage(world.clone());
         let updater = updater(&place, &fake);
-        updater.download(release::example("2.1.0")).unwrap();
+        updater.download(offer("2.1.0")).unwrap();
         updater.install().unwrap();
         assert_eq!(world.borrow().pinned, FIRST);
-        updater.download(release::example("2.2.0")).unwrap();
+        updater.download(offer("2.2.0")).unwrap();
         assert!(updater.install().is_err());
         assert_eq!(updater.current().unwrap(), "2.1.0");
         assert_eq!(world.borrow().pinned, FIRST);
@@ -1531,7 +1704,7 @@ mod tests {
         }));
         let (place, fake) = stage(world.clone());
         let updater = updater(&place, &fake);
-        updater.download(release::example("2.1.0")).unwrap();
+        updater.download(offer("2.1.0")).unwrap();
         updater.install().unwrap();
         world.borrow_mut().backups.clear();
         let error = updater.rollback(true, true).unwrap_err().to_string();
@@ -1574,7 +1747,7 @@ mod tests {
             let (place, fake) = stage(world);
             let updater = updater(&place, &fake);
             assert!(updater.rollback(false, false).is_err());
-            updater.download(release::example("2.1.0")).unwrap();
+            updater.download(offer("2.1.0")).unwrap();
             updater.install().unwrap();
             let mut env = place.0.load().unwrap();
             env.set("SMTP_HOST", "changed.since");
@@ -1606,7 +1779,7 @@ mod tests {
             ..World::default()
         })));
         let good = updater(&place, &fake);
-        good.download(release::example("2.1.0")).unwrap();
+        good.download(offer("2.1.0")).unwrap();
         good.install().unwrap();
         let (files, env) = (compose(&place), place.0.load().unwrap());
         let refusing = Fake::new(|call| {
@@ -1688,7 +1861,7 @@ mod tests {
         page("a.json", bytes.clone());
         assert!(updater.check().is_err(), "no signature");
         page("a.json.sig", signature.into_bytes());
-        assert_eq!(updater.check().unwrap().version, "2.1.0");
+        assert_eq!(updater.check().unwrap().release.version, "2.1.0");
         let mut changed = bytes;
         let at = changed.windows(5).position(|w| w == b"2.1.0").unwrap();
         changed[at] = b'3';
@@ -1710,7 +1883,7 @@ mod tests {
         assert!(updater.check().is_err(), "nothing finished is out");
         env.set("AULORA_UPDATE_CHANNEL", "beta");
         env.save(&place.0.env()).unwrap();
-        assert_eq!(updater.check().unwrap().version, "2.2.0-rc.1");
+        assert_eq!(updater.check().unwrap().release.version, "2.2.0-rc.1");
         assert_eq!(fake.calls.borrow().len(), 0);
     }
 }

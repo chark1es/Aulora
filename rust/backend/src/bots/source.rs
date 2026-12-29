@@ -172,6 +172,8 @@ pub(super) struct Change {
     pub language: Option<Language>,
     pub set: Vec<Setting>,
     pub remove: Vec<String>,
+    /// What the files and the language were changed from, see [`SaveFiles`].
+    pub base: Option<i64>,
 }
 
 impl Change {
@@ -205,6 +207,47 @@ impl Change {
             )));
         }
         Ok(())
+    }
+}
+
+/// Refuses to write over what somebody has changed after the revision `base`. The bot is locked,
+/// so nobody does it in between either.
+async fn still_as_in(
+    db: &mut PgConnection,
+    bot: &Bot,
+    base: i64,
+    paths: &[String],
+    new_language: bool,
+) -> Result<()> {
+    let changed = |what: &str| {
+        Error::conflict(format!(
+            "{what} changed after you began. Look at what is there now, and then save again."
+        ))
+    };
+    let language: Option<String> = sqlx::query_scalar(
+        "SELECT language FROM bot_revisions WHERE bot_id = $1 AND revision = $2",
+    )
+    .bind(bot.id.as_str())
+    .bind(base)
+    .fetch_optional(&mut *db)
+    .await?;
+    // So old that nobody can tell any more what was in it.
+    let language = language.ok_or_else(|| changed("This code was"))?;
+    if new_language && store::language(&language) != Some(bot.language) {
+        return Err(changed("The language was"));
+    }
+    let other: Option<String> = sqlx::query_scalar(
+        "SELECT path FROM bot_files WHERE bot_id = $1 AND path = ANY($2)
+         AND (since > $3 OR until > $3) ORDER BY path LIMIT 1",
+    )
+    .bind(bot.id.as_str())
+    .bind(paths)
+    .bind(base)
+    .fetch_optional(db)
+    .await?;
+    match other {
+        Some(path) => Err(changed(&format!("{path} was"))),
+        None => Ok(()),
     }
 }
 
@@ -261,6 +304,9 @@ pub(super) async fn save(ctx: &mut Ctx, actor: &Actor, bot: &Id, change: Change)
     let next = bot.revision + 1;
     let mut paths: Vec<String> = written.iter().map(|file| file.path.clone()).collect();
     paths.extend(deleted.iter().cloned());
+    if let Some(base) = change.base {
+        still_as_in(ctx.db(), &bot, base, &paths, language != bot.language).await?;
+    }
     sqlx::query(
         "UPDATE bot_files SET until = $2 WHERE bot_id = $1 AND until IS NULL AND path = ANY($3)",
     )
@@ -386,6 +432,7 @@ impl Handle for SaveFiles {
             files: self.files,
             delete: self.delete,
             language: self.language,
+            base: self.base,
             ..Change::default()
         };
         save(ctx, &actor, &self.bot, change).await

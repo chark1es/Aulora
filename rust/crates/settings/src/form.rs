@@ -68,6 +68,17 @@ pub(crate) struct Draft {
     /// The server has it. What it says next takes the place of this.
     #[serde(skip)]
     pub saved: bool,
+    /// What the page still showed when the server took a text of this field. For as long as it
+    /// shows that, it is older than `base`.
+    #[serde(skip)]
+    pub old: Option<String>,
+}
+
+impl Draft {
+    /// Whether the page doesn't show yet what was saved last.
+    pub fn is_ahead(&self, now: Option<&String>) -> bool {
+        self.old.is_some() && self.old.as_ref() == now
+    }
 }
 
 /// Words that nobody saved and nobody can save any more. Offer them for copying, once.
@@ -97,22 +108,34 @@ impl Drafts {
         pages
     }
 
-    pub fn write(&mut self, page: &Page, field: Field, now: Option<String>, text: String) {
+    /// `going` says that a text of this field is on its way. Then the one from before is a change
+    /// too, because the server is about to have another.
+    pub fn write(
+        &mut self,
+        page: &Page,
+        field: Field,
+        now: Option<String>,
+        text: String,
+        going: bool,
+    ) {
         let key = (page.clone(), field);
-        let base = match self.0.remove(&key) {
-            Some(draft) if !draft.saved => draft.base,
-            // What was saved is the newest that anybody knows.
-            Some(draft) => Some(draft.text),
-            None => now.clone(),
-        };
+        let before = self.0.remove(&key);
+        let ahead = before.as_ref().is_some_and(|d| d.is_ahead(now.as_ref()));
         // Back to what is there.
-        if now.as_deref() == Some(text.as_str()) {
+        if !going && !ahead && now.as_deref() == Some(text.as_str()) {
             return;
         }
+        let (base, old) = match before {
+            Some(draft) if !draft.saved => (draft.base, draft.old),
+            // What was saved is the newest that anybody knows.
+            Some(draft) => (Some(draft.text), draft.old),
+            None => (now, None),
+        };
         let draft = Draft {
             base,
             text,
             saved: false,
+            old,
         };
         self.0.insert(key, draft);
     }
@@ -120,16 +143,31 @@ impl Drafts {
     pub fn rebase(&mut self, page: &Page, field: &Field, now: Option<String>) {
         if let Some(draft) = self.0.get_mut(&(page.clone(), field.clone())) {
             draft.base = now;
+            draft.old = None;
         }
+    }
+
+    /// Back to what is there, and that is about to change.
+    pub fn go_back(&mut self, page: &Page, field: &Field) {
+        if let Some(draft) = self.0.get_mut(&(page.clone(), field.clone()))
+            && let Some(base) = &draft.base
+        {
+            draft.text.clone_from(base);
+            return;
+        }
+        self.forget(page, field);
     }
 
     pub fn forget(&mut self, page: &Page, field: &Field) {
         self.0.remove(&(page.clone(), field.clone()));
     }
 
-    /// The server took this text.
-    pub fn saved(&mut self, page: &Page, field: &Field, text: &str) {
+    /// The server took this text. `now` is what the page shows.
+    pub fn saved(&mut self, page: &Page, field: &Field, text: &str, now: Option<String>) {
         if let Some(draft) = self.0.get_mut(&(page.clone(), field.clone())) {
+            // A stream can be faster than the answer.
+            let is_old = now == draft.base || draft.is_ahead(now.as_ref());
+            draft.old = now.filter(|now| is_old && now != text);
             if draft.text == text {
                 draft.saved = true;
             } else {

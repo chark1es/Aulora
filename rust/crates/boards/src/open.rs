@@ -44,6 +44,8 @@ pub struct Row {
 #[derive(Debug)]
 pub(crate) struct Changing {
     pub setting: Setting,
+    /// The board that the person was looking at, with what they had changed before.
+    pub seen: Board,
     /// Where someone wrote it.
     pub spot: Option<BoardSpot>,
     pub tries: u8,

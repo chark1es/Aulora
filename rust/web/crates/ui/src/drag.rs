@@ -3,6 +3,7 @@
 //!
 //! Nothing moves before the pointer has gone a little, so that a click stays a
 //! click.
+use crate::px;
 use leptos::prelude::*;
 use std::time::Duration;
 use wasm_bindgen::JsCast;
@@ -160,7 +161,7 @@ impl Drag {
     // For a thing that follows the pointer. An empty value takes a style away.
 
     fn pixels(&self, key: &str, read: impl FnOnce(&Held) -> f64) -> String {
-        self.read(|held| (held.key == key).then(|| format!("{}px", read(held))))
+        self.read(|held| (held.key == key).then(|| px(read(held))))
             .unwrap_or_default()
     }
 

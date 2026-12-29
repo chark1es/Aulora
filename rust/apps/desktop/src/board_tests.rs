@@ -428,6 +428,30 @@ fn a_limit_that_someone_types_on_after_saving_it_stays(cx: &mut TestAppContext) 
     assert_eq!(second["args"]["columns"][1]["wipLimit"], 30);
 }
 
+#[gpui::test]
+fn a_limit_that_somebody_else_sets_meanwhile_is_seen_first(cx: &mut TestAppContext) {
+    let mut stage = stage("board/settings/b1", cx);
+    follows(&mut stage, "board:b1", cx);
+    stage.snapshot("board:b1", 1, board(&three()), cx);
+    tab_to(&stage, "Cards at most in In progress", cx);
+    type_in(stage.window, "3", cx);
+    let mut theirs = board(&three())["board"].clone();
+    theirs["columns"][1]["wipLimit"] = json!(5);
+    theirs["revision"] = json!(2);
+    let event = Server::Event {
+        stream: "board:b1".into(),
+        seq: 2,
+        kind: "board".into(),
+        data: Some(theirs),
+    };
+    stage.hear(event, cx);
+    reads(&stage, &["This was changed to 5 meanwhile."], cx);
+    stage.press("enter", cx);
+    let mine = sent(&mut stage, "board.update", cx);
+    assert_eq!(mine["args"]["columns"][1]["wipLimit"], 3);
+    assert_eq!(mine["args"]["revision"], 2);
+}
+
 /// Finds each of these where a screen reader does. Text without an ID isn't there.
 fn reads(stage: &Stage, all: &[&str], cx: &mut TestAppContext) {
     let page = stage.page(cx);
@@ -454,6 +478,24 @@ fn a_board_reads_out_what_is_not_there(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_link_in_a_description_opens_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let mut stage = stage("board/card/c1", cx);
+    follows(&mut stage, "card:c1", cx);
+    let notes = "Order it at https://roofs.test/tiles, please.";
+    stage.snapshot("card:c1", 1, whole(notes), cx);
+    follows(&mut stage, "board:b1", cx);
+    stage.snapshot("board:b1", 1, board(&three()), cx);
+    tab_to(
+        &stage,
+        "Open https://roofs.test/tiles from the description",
+        cx,
+    );
+    stage.press("enter", cx);
+    let opened = cx.opened_url();
+    assert_eq!(opened.as_deref(), Some("https://roofs.test/tiles"));
+}
+
+#[gpui::test]
 fn a_card_reads_out_its_comments_and_what_is_not_there(cx: &mut TestAppContext) {
     let mut stage = stage("board/card/c1", cx);
     follows(&mut stage, "card:c1", cx);
@@ -471,7 +513,8 @@ fn a_card_reads_out_its_comments_and_what_is_not_there(cx: &mut TestAppContext) 
     ];
     reads(&stage, &nothing, cx);
     let comment = json!({
-        "id": "k1", "author": "mira", "body": "The **long** ladder", "at": 5, "updatedAt": 5,
+        "id": "k1", "author": "mira", "at": 5, "updatedAt": 5,
+        "body": "The **long** ladder https://tools.test/ladder",
     });
     let event = Server::Event {
         stream: "card:c1".into(),
@@ -482,6 +525,11 @@ fn a_card_reads_out_its_comments_and_what_is_not_there(cx: &mut TestAppContext) 
     stage.hear(event, cx);
     // Who wrote it and what, without the marks.
     reads(&stage, &["You, on ", ". The long ladder"], cx);
+    let open = "Open https://tools.test/ladder from the comment of You";
+    tab_to(&stage, open, cx);
+    stage.press("enter", cx);
+    let opened = cx.opened_url();
+    assert_eq!(opened.as_deref(), Some("https://tools.test/ladder"));
 }
 
 #[gpui::test]

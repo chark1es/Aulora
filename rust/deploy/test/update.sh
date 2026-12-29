@@ -44,6 +44,16 @@ client alive "$token" || fail 'the way back ended sessions'
 [ "$(DATABASE=postgres sql "SELECT count(*) FILTER (WHERE datname LIKE 'aulora\\_failed\\_%') || ' ' ||
   count(*) FILTER (WHERE datname LIKE 'aulora\\_before\\_%') FROM pg_database")" = '1 0' ]
 
+step 'a version whose proxy answers nobody is undone too'
+announce blocked
+if ctl update --yes 2> "$work/errors"; then fail 'a version that nobody can reach was accepted'; fi
+grep -q "the proxy isn't ready" "$work/errors" || { cat "$work/errors"; fail 'it ended otherwise'; }
+grep -q "$from runs again with all its data" "$work/errors"
+proxy_ready
+[ "$(version)" = "$from" ]
+[ "$(migrated)" = f ] || fail 'the migration stayed'
+client alive "$token" || fail 'the way back ended sessions'
+
 step 'a version that fails on trial has sent nothing, and nobody got in'
 # A real letter waits, and becomes due while the new version is on trial.
 docker stop "$relay"

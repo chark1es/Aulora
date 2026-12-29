@@ -4,7 +4,7 @@
 use aulora_account::{Accounts, Do, Now};
 use aulora_api::{Code, Command, Failure, Id, Query, calls as api, meetings, transcripts};
 use aulora_media::control::{
-    AudioTicket, CallControl, CallId, Generation, Grant, JoinTarget, Joined, MediaFlags, Refusal,
+    AudioTicket, CallControl, CallId, Generation, Grant, JoinTarget, Joined, MediaNews, Refusal,
     ServerEvent, TranscriptId, VideoCodec,
 };
 use futures_util::future::{BoxFuture, join};
@@ -230,15 +230,15 @@ impl CallControl for Control {
         &self,
         call: CallId,
         seat: Generation,
-        flags: MediaFlags,
+        news: MediaNews,
     ) -> BoxFuture<'static, Result<(), Refusal>> {
         let command = id(&call.0).map(|call| api::SetMedia {
             call,
             generation: convert::signed(seat),
-            muted: Some(flags.muted),
-            deafened: Some(flags.deafened),
-            camera: Some(flags.camera),
-            sharing: Some(flags.sharing),
+            muted: Some(news.muted),
+            deafened: Some(news.deafened),
+            camera: Some(news.camera),
+            sharing: news.sharing,
         });
         self.change(command, convert::seat)
     }

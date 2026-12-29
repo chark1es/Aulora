@@ -24,6 +24,8 @@ const LOCK: &str = "SELECT pg_try_advisory_lock(hashtextextended('aulora.backup'
 /// how long somebody at the command line waits.
 const PATIENCE: Duration = Duration::from_secs(60 * 60);
 const SHORT: Duration = Duration::from_secs(60);
+/// How long the command line waits for another backup to end.
+const OTHERS: Duration = Duration::from_secs(10 * 60);
 const BEAT: Duration = Duration::from_secs(20);
 const SILENT_MS: i64 = 2 * 60 * 1000;
 /// The doctor writes and removes objects here.
@@ -159,6 +161,8 @@ pub(super) struct Runner {
     site: String,
     /// The run that this process works on.
     current: Mutex<Option<String>>,
+    /// The backup of the last update that proved itself, as far as this process knows.
+    accepted: Mutex<Option<String>>,
 }
 
 /// What the lists of one stored file take in memory while a backup is made, and what
@@ -285,6 +289,7 @@ impl Runner {
             settings: Settings::from_env(env)?,
             site: site(env)?,
             current: Mutex::default(),
+            accepted: Mutex::default(),
         })
     }
 
@@ -330,9 +335,45 @@ impl Runner {
             let update = trigger == "update";
             let done = self.run(&id, update, PATIENCE).await?;
             if update {
-                // Coolify's, which has no `auloractl` to say which one has to stay.
-                self.archive.pin(&[done.name.as_str()])?;
+                self.keep_ways_back(Some(&done.name)).await?;
             }
+        }
+        self.follow_updates().await
+    }
+
+    /// Coolify has no `auloractl` to say which backups have to stay, so this does. It is the one
+    /// from before the last update that proved itself, and the newest from before an update,
+    /// which may still have to. The older one goes only once the newer version runs.
+    pub async fn keep_ways_back(&self, made: Option<&str>) -> anyhow::Result<()> {
+        let mut names: Vec<String> = sqlx::query_scalar(
+            "(SELECT name FROM backup_runs WHERE accepted_at IS NOT NULL AND name IS NOT NULL
+                ORDER BY accepted_at DESC, requested_at DESC LIMIT 1)
+             UNION
+             (SELECT name FROM backup_runs WHERE trigger = 'update' AND name IS NOT NULL
+                ORDER BY requested_at DESC LIMIT 1)",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        names.extend(made.map(str::to_owned));
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.archive.pin(&names)
+    }
+
+    /// Hears from the server that an update has proved itself. Only one through Coolify does so.
+    pub async fn follow_updates(&self) -> anyhow::Result<()> {
+        let accepted: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM backup_runs WHERE accepted_at IS NOT NULL AND name IS NOT NULL
+             ORDER BY accepted_at DESC, requested_at DESC LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        let known = self.accepted.lock().ok().and_then(|known| known.clone());
+        if accepted.is_none() || accepted == known {
+            return Ok(());
+        }
+        self.keep_ways_back(None).await?;
+        if let Ok(mut known) = self.accepted.lock() {
+            *known = accepted;
         }
         Ok(())
     }
@@ -380,21 +421,7 @@ impl Runner {
     /// storage lost files since the backup before, because that is the moment to look for
     /// them. The next one knows about them and goes on.
     pub async fn once(&self, trigger: &str) -> anyhow::Result<String> {
-        self.bury_silent().await?;
-        let id = new_id(now()).to_string();
-        let started = sqlx::query(
-            "INSERT INTO backup_runs (id, trigger, state, requested_at, beat_at)
-             VALUES ($1, $2, 'running', $3, $3) ON CONFLICT DO NOTHING",
-        )
-        .bind(&id)
-        .bind(trigger)
-        .bind(now())
-        .execute(&self.pool)
-        .await?;
-        ensure!(
-            started.rows_affected() == 1,
-            "a backup is already running. Wait for it to finish"
-        );
+        let id = self.begin(trigger, OTHERS).await?;
         let update = trigger == "update";
         let done = self.run(&id, update, SHORT).await?;
         ensure!(
@@ -406,6 +433,38 @@ impl Runner {
             done.name
         );
         Ok(done.name)
+    }
+
+    /// Notes that a backup begins now, once no other one runs. The nightly one can have begun a
+    /// moment ago, also on a server that was only just set up.
+    pub async fn begin(&self, trigger: &str, patience: Duration) -> anyhow::Result<String> {
+        let until = tokio::time::Instant::now() + patience;
+        let mut told = false;
+        loop {
+            self.bury_silent().await?;
+            let id = new_id(now()).to_string();
+            let started = sqlx::query(
+                "INSERT INTO backup_runs (id, trigger, state, requested_at, beat_at)
+                 VALUES ($1, $2, 'running', $3, $3) ON CONFLICT DO NOTHING",
+            )
+            .bind(&id)
+            .bind(trigger)
+            .bind(now())
+            .execute(&self.pool)
+            .await?;
+            if started.rows_affected() == 1 {
+                return Ok(id);
+            }
+            ensure!(
+                tokio::time::Instant::now() < until,
+                "another backup is still running. Try it again when that one is done"
+            );
+            if !told {
+                eprintln!("another backup is running. Waiting for it");
+                told = true;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
 
     /// The process ends. Whoever makes the next backup needn't wait until this
@@ -441,7 +500,7 @@ impl Runner {
         sqlx::query(
             "UPDATE backup_runs SET state = $2, finished_at = $3, bytes = $4, name = $5,
                 one_disk = $6, message = $7, lost_files = $8, kept_bytes = $9, free_bytes = $10,
-                growing_bytes = $11, without_vault = $12 WHERE id = $1",
+                growing_bytes = $11, without_vault = $12, newly_lost = $13 WHERE id = $1",
         )
         .bind(id)
         .bind(state)
@@ -455,6 +514,7 @@ impl Runner {
         .bind(done.and_then(|done| done.free).map(|free| free as i64))
         .bind(done.map(|done| done.growing as i64))
         .bind(done.is_some_and(|done| done.without_vault.is_some()))
+        .bind(done.map(|done| done.new as i64))
         .execute(&self.pool)
         .await?;
         result
@@ -542,6 +602,7 @@ impl Runner {
                          machine is lost: {e:#}."
                     );
                     eprintln!("warning: {why}");
+                    manifest.without_vault = true;
                     without_vault = Some(why);
                 }
             }
@@ -671,6 +732,7 @@ impl Runner {
             migration,
             dump: digest_file(&file).await?.into(),
             vault: None,
+            without_vault: false,
             objects: BTreeMap::new(),
             missing: Vec::new(),
             altered: Vec::new(),
@@ -917,6 +979,7 @@ mod tests {
                 bytes: 0,
             },
             vault: None,
+            without_vault: false,
             objects: BTreeMap::new(),
             missing: vec![],
             altered: vec![],

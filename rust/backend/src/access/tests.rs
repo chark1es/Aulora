@@ -194,6 +194,7 @@ async fn an_open_workspace_admits_new_accounts_with_their_mapped_roles() {
         video_reduction_enabled: None,
         max_call_participants: None,
         audit_days: None,
+        before_email_domains: None,
     };
     run(&server, "owner", &open).await.unwrap();
     sign_up(&server, "late", &["eng", "x", "unknown"])
@@ -637,6 +638,7 @@ async fn a_bot_has_its_grants_and_nothing_from_everyone() {
             allow: Permissions::of(&[SendMessages]),
             deny: Permissions::NONE,
         }],
+        before: None,
     };
     run(&server, "owner", &overrides).await.unwrap();
     assert_eq!(
@@ -744,6 +746,8 @@ async fn without_view_channel_people_keep_what_they_are_in() {
         channel: private.clone(),
         name: Some(name.into()),
         topic: None,
+        before_name: None,
+        before_topic: None,
     };
     run(&server, "owner", &rename("plans")).await.unwrap();
     let live = next_channel(&mut socket, "channel").await;

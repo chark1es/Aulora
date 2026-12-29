@@ -8,7 +8,7 @@ use super::{
     MAX_FILE,
     act::{Act, version},
     busy,
-    engines::{self, WorkerHealth},
+    engines::{self, Place, Places, WorkerHealth},
     from_log, hold, log,
 };
 use crate::{
@@ -142,8 +142,14 @@ struct Failed {
     why: Failure,
 }
 
+/// A process with its file, and the memory that both have until it has ended.
+struct Process {
+    open: Open,
+    _place: Place,
+}
+
 /// A place for one process, and the PDF that it has open.
-struct Slot<P = Open> {
+struct Slot<P = Process> {
     open: Option<(PageSource, P)>,
     /// Counts every use, to tell later whether there was another.
     used: u64,
@@ -185,6 +191,8 @@ pub(super) struct Desk {
     /// For other letters that a font lacks. It is beside PDFium too.
     letters: Option<PathBuf>,
     slots: Vec<Arc<Turn<Slot>>>,
+    /// Memory for them, which the editors take theirs from too.
+    places: Arc<Places>,
     /// Whoever has something drawn, one place each. All of them have a file in memory at most, so
     /// there is only one more than processes.
     seats: Seats,
@@ -220,12 +228,19 @@ impl Desk {
                 font,
                 letters,
                 slots: (0..slots).map(|_| Arc::default()).collect(),
+                places: state.files().places(env),
                 seats: Seats::new(slots + 1, 1),
                 readers: Seats::new(READERS, READERS_EACH),
                 failed: Mutex::default(),
                 order: Mutex::new((0..slots).map(|at| (at, None)).collect()),
                 kept: Mutex::default(),
             });
+            let own = Arc::downgrade(&desk);
+            desk.places.lend(Box::new(move || {
+                if let Some(desk) = own.upgrade() {
+                    desk.give_back();
+                }
+            }));
             desk.listen(state.hub().subscribe());
             desk
         })
@@ -275,6 +290,16 @@ impl Desk {
             {
                 // This waits for the process to end.
                 tokio::task::spawn_blocking(move || drop(open));
+            }
+        }
+    }
+
+    /// Ends the processes that draw nothing right now, and waits for that. One that does gives
+    /// its memory back when it is done, if somebody still waits.
+    fn give_back(&self) {
+        for slot in &self.slots {
+            if let Ok(mut slot) = slot.clone().try_lock_owned() {
+                drop(slot.open.take());
             }
         }
     }
@@ -365,9 +390,8 @@ impl Desk {
         why
     }
 
-    fn setup(&self, bytes: usize) -> Setup {
-        // The file, and room for it to grow while it arrives.
-        let file = 2 * (bytes as u64 >> 20);
+    /// `memory` is in MiB.
+    fn setup(&self, memory: u64) -> Setup {
         Setup {
             worker: self.program.clone(),
             argument: Some(PAGE_WORKER),
@@ -375,7 +399,7 @@ impl Desk {
             fallback: self.font.clone(),
             letters: self.letters.clone(),
             limits: Limits {
-                memory: MEMORY + file,
+                memory,
                 open: OPENING,
                 ..Limits::default()
             },
@@ -410,6 +434,12 @@ impl Desk {
             kept.pop_front();
         }
     }
+}
+
+/// What a process may use for a file of so many bytes, in MiB: with room for it to grow while it
+/// arrives.
+fn needed(bytes: usize) -> u64 {
+    MEMORY + 2 * (bytes as u64 >> 20)
 }
 
 /// Ends the process if nobody asks for another page.
@@ -447,8 +477,10 @@ pub async fn examine_pages(state: &State) -> (WorkerHealth, String) {
                    PDFIUM_LIBRARY if it is set";
         return (WorkerHealth::Warning, why.into());
     }
-    let setup = desk.setup(0);
+    let own = desk.clone();
     let drawn = tokio::task::spawn_blocking(move || {
+        let place = own.places.take_some(needed(0), PATIENCE);
+        let setup = own.setup(place.as_ref().map_or(MEMORY, |place| place.memory));
         let mut open = Open::open(&setup, &aulora_pdf::blank(), None)?;
         draw(&mut open, 0, WIDTHS[0], Instant::now()).map(|_| open.guard())
     });
@@ -575,23 +607,30 @@ async fn with<T: Send + 'static>(
     // has gone.
     let done = tokio::task::spawn_blocking(move || {
         let _seat = seat;
-        let begun = Instant::now();
+        let mut begun = Instant::now();
         let (used, place) = (slot.used, OwnedMutexGuard::mutex(&slot).clone());
         if let Some(bytes) = bytes.filter(|_| !slot.holds(&of)) {
             // First, so that there are never two processes for one slot. This waits for its end.
             drop(slot.open.take());
-            let open = Open::open(&own.setup(bytes.len()), &bytes, None);
+            let memory = own.places.take_some(needed(bytes.len()), TURN);
+            let memory = memory.ok_or_else(busy)?;
+            begun = Instant::now();
+            let open = Open::open(&own.setup(memory.memory), &bytes, None);
             let open = open.map_err(|fault| own.fail(&of, None, now, &fault))?;
-            slot.open = Some((of.clone(), open));
+            let process = Process {
+                open,
+                _place: memory,
+            };
+            slot.open = Some((of.clone(), process));
         }
-        let Some((_, open)) = &mut slot.open else {
+        let Some((_, Process { open, .. })) = &mut slot.open else {
             return Err(faulty(&Fault::Ended));
         };
         let done = work(open, begun);
         let gone = done.as_ref().is_err_and(|e| !matches!(e, Fault::No(_)));
-        // Its process is gone, or somebody may not read the file any more. The next request
-        // gets a new one.
-        if gone || own.ends.load(Relaxed) != ends {
+        // Its process is gone, somebody may not read the file any more, or an editor waits for
+        // the memory. The next request gets a new one.
+        if gone || own.ends.load(Relaxed) != ends || own.places.is_wanted() {
             slot.open = None;
         }
         rest(&place, used, IDLE);
@@ -855,6 +894,7 @@ mod tests {
             font: None,
             letters: None,
             slots: (0..slots).map(|_| Arc::default()).collect(),
+            places: Places::new(1000),
             seats: Seats::new(slots + 1, 1),
             readers: Seats::new(READERS, READERS_EACH),
             failed: Mutex::default(),

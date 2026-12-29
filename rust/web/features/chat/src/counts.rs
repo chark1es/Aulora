@@ -7,7 +7,7 @@ use aulora_api::{
 };
 use aulora_client_chat::{
     ById,
-    unread::{Total, total},
+    unread::{Total, keep, total},
 };
 use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_shell::Shared;
@@ -161,7 +161,7 @@ impl Counts {
                     for one in found {
                         // It can be gone since the question.
                         if visible.with_untracked(|c| c.contains_key(&one.channel)) {
-                            unread.insert(one.channel.clone(), one);
+                            keep(unread, one);
                         }
                     }
                 });
@@ -188,9 +188,7 @@ impl Counts {
                 _ => return,
             };
             if let Some(one) = read::<Unread>(data) {
-                counts.unread.update(|unread| {
-                    unread.insert(one.channel.clone(), one);
-                });
+                counts.unread.update(|unread| keep(unread, one));
             }
         });
         self.following.update_value(|following| {

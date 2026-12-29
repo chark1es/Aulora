@@ -16,7 +16,7 @@ use aulora_api::{
     chat::{Anchor, ChannelSnapshot, TYPING_MS, Typing, Typist},
 };
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// A snapshot is one frame. A hundred messages usually take a few per cent of
 /// it, and nobody can fill it on purpose to keep others out of the channel.
@@ -64,16 +64,12 @@ impl Stream for Chat {
     }
 
     /// Reads each message once for the whole batch, as it is now. Of several
-    /// events about one message, the last says everything.
+    /// events about one message, the first says everything: a client adds new
+    /// messages in the order in which they come, so none may come after a newer one.
     async fn hydrate(view: &mut View, key: &str, events: &[Event]) -> Result<Vec<Option<Value>>> {
         let (state, user) = (view.state.clone(), view.caller.user.clone());
-        let mut last: HashMap<Id, usize> = HashMap::new();
-        for (at, event) in events.iter().enumerate() {
-            if let Some(id) = subject(event) {
-                last.insert(id, at);
-            }
-        }
-        let wanted: Vec<Id> = last.keys().cloned().collect();
+        let wanted: BTreeSet<Id> = events.iter().filter_map(subject).collect();
+        let wanted: Vec<Id> = wanted.into_iter().collect();
         let mut rows = Stored::many(view.db(), &names(&wanted)).await?;
         // An event can't bring in what is in another channel.
         rows.retain(|row| row.channel == key);
@@ -83,14 +79,11 @@ impl Stream for Chat {
         }
         events
             .iter()
-            .enumerate()
-            .map(|(at, event)| {
+            .map(|event| {
                 if event.kind != "message" {
                     return Ok(Some(event.data.clone()));
                 }
-                let message = subject(event)
-                    .filter(|id| last.get(id) == Some(&at))
-                    .and_then(|id| found.remove(&id));
+                let message = subject(event).and_then(|id| found.remove(&id));
                 Ok(message.map(serde_json::to_value).transpose()?)
             })
             .collect()

@@ -642,9 +642,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "aulora-api",
+ "aulora-api-client",
  "aulora-bot",
+ "aulora-client-chat",
  "aulora-client-clean",
  "aulora-client-emoji",
+ "aulora-conversation",
  "aulora-crypto",
  "aulora-documents",
  "aulora-drive-sync",
@@ -863,6 +866,7 @@ dependencies = [
  "bytes",
  "minisign-verify",
  "reqwest",
+ "rustix 1.1.6",
  "rustls",
  "semver",
  "serde",
@@ -1192,6 +1196,8 @@ name = "aulora-google-drive"
 version = "0.1.0"
 dependencies = [
  "aulora-drive-sync",
+ "bytes",
+ "http-body",
  "rand 0.9.5",
  "reqwest",
  "serde",
@@ -1254,6 +1260,8 @@ dependencies = [
  "aulora-conversation",
  "gpui",
  "image",
+ "rustix 1.1.6",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

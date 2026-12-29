@@ -3,9 +3,8 @@
 //! be read shows the least.
 
 use std::{
-    collections::BTreeMap,
-    fs::{self, File, OpenOptions},
-    io::{self, ErrorKind, Write},
+    fs::{self, OpenOptions},
+    io::{self, ErrorKind},
     path::{Path, PathBuf},
 };
 
@@ -13,7 +12,7 @@ use aulora_client_notices::{Content, Settings};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use super::ahead::Given;
+use super::listed::swap;
 use crate::{reach::Known, unified};
 
 /// For all accounts.
@@ -28,8 +27,6 @@ pub(super) struct Memory {
     pub unified: unified::Kept,
     /// The sounds of 1.x were looked at. That happens once.
     pub has_sounds_of_1x: bool,
-    /// The reminders that the system has, by the IDs of their notices.
-    pub reminders: BTreeMap<String, Given>,
 }
 
 impl Memory {
@@ -56,10 +53,14 @@ impl Memory {
             known: one(&all, "known").unwrap_or_default(),
             unified: one(&all, "unified").unwrap_or_default(),
             has_sounds_of_1x: one(&all, "hasSoundsOf1x").unwrap_or_default(),
-            reminders: one(&all, "reminders").unwrap_or_default(),
         };
         (memory, is_lost)
     }
+}
+
+/// What someone chose, from the text of the [`KeptFile`]. The least if it can't be read.
+pub(crate) fn chosen(text: &str) -> Settings {
+    Memory::read(Some(text)).0.settings
 }
 
 fn one<T: DeserializeOwned>(all: &Value, name: &str) -> Option<T> {
@@ -96,17 +97,9 @@ impl KeptFile {
         text: &str,
         rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
     ) -> bool {
-        let part = self.0.with_extension("part");
-        let write = || {
-            let mut file = File::create(&part)?;
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-            rename(&part, &self.0)
-        };
-        if write().is_ok() {
+        if swap(&self.0, text, rename) {
             return true;
         }
-        let _ = fs::remove_file(&part);
         let settings = |text: Option<&str>| {
             let (memory, is_lost) = Memory::read(text);
             (!is_lost).then_some(memory.settings)

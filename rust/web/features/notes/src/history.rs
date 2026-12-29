@@ -1,16 +1,18 @@
 //! What happened to a note, and its earlier versions.
 use crate::{actions::note_title, note::Page, write::Changes};
 use aulora_api::{
-    Id,
+    Code, Id,
     notes::{
         GetRevision, NoteHistory, NoteText, Revision, RevisionAction, RevisionEntry, UpdateNote,
     },
 };
-use aulora_web_identity::{act, moment};
+use aulora_web_identity::moment;
 use aulora_web_shell::{Place, Route, Shell};
 use aulora_web_ui::{Confirm, For, Show};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
+
+const CHANGED: &str = "Someone else has just changed this text. Look at it again.";
 
 fn action(action: RevisionAction) -> &'static str {
     match action {
@@ -168,25 +170,30 @@ fn Entry(
             .then(|| view! { <Changes before=before.body after=after.body /> });
         Some(view! { {renamed} {text} }.into_any())
     };
-    // The version after this change, over the note as it is now.
+    // The version after this change, over the note as it was when they were asked. Whatever
+    // somebody has written since then isn't replaced unseen.
+    let over = StoredValue::new(None::<i64>);
     let restore = Callback::new(move |()| {
         let after = found.with_untracked(|found| found.as_ref()?.after.clone());
-        let Some(after) = after else { return };
+        let (Some(after), Some(revision)) = (after, over.get_value()) else {
+            return;
+        };
+        if newest.get_untracked() != Some(revision) {
+            return shell.tell(CHANGED);
+        }
+        let note = page.id.get_value();
+        let mut command = UpdateNote::new(note.clone(), revision);
+        command.title = Some(after.title);
+        command.body = Some(after.body);
         spawn_local(async move {
-            let now = match page.ask().await {
-                Ok(now) => now,
-                Err(failure) => {
-                    shell.tell(failure.message);
-                    return;
+            match shell.live().run(&command).await {
+                Ok(_) => {
+                    shell.say("This version is the note's text again");
+                    let from = Route::NoteHistory(note.clone());
+                    shell.follow(Some(&from), &Route::Note(note));
                 }
-            };
-            let mut command = UpdateNote::new(now.summary.id.clone(), now.summary.revision);
-            command.title = Some(after.title);
-            command.body = Some(after.body);
-            if act(shell, &command).await.is_some() {
-                shell.say("This version is the note's text again");
-                let from = Route::NoteHistory(now.summary.id.clone());
-                shell.follow(Some(&from), &Route::Note(now.summary.id));
+                Err(failure) if failure.code == Code::Conflict => shell.tell(CHANGED),
+                Err(failure) => shell.tell(failure.message),
             }
         });
     });
@@ -215,7 +222,14 @@ fn Entry(
             <Show when=move || open.get()>
                 {changes}
                 <Show when=can>
-                    <button class="button" type="button" on:click=move |_| asking.set(true)>
+                    <button
+                        class="button"
+                        type="button"
+                        on:click=move |_| {
+                            over.set_value(newest.get_untracked());
+                            asking.set(true);
+                        }
+                    >
                         "Bring this version back"
                     </button>
                 </Show>

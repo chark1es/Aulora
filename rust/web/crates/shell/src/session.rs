@@ -45,13 +45,16 @@ fn read(key: &str) -> Option<String> {
     window().local_storage().ok()??.get_item(key).ok()?
 }
 
-fn write(key: &str, value: Option<&str>) {
-    if let Ok(Some(storage)) = window().local_storage() {
-        let _ = match value {
-            Some(value) => storage.set_item(key, value),
-            None => storage.remove_item(key),
-        };
-    }
+/// False if this browser didn't take it, because it has no storage for the page or no room.
+fn write(key: &str, value: Option<&str>) -> bool {
+    let Ok(Some(storage)) = window().local_storage() else {
+        return false;
+    };
+    let done = match value {
+        Some(value) => storage.set_item(key, value),
+        None => storage.remove_item(key),
+    };
+    done.is_ok()
 }
 
 /// Lets other work of the page run for a while.
@@ -72,11 +75,19 @@ impl Shell {
     /// any more. What this browser stored is deleted. Then the server ends the
     /// session. Until it has, also after a reload and in every tab, nobody
     /// gets past a page that says so, because the cookie still works.
+    ///
+    /// Without a place to remember that, this page does it alone, and says so.
     pub async fn sign_out(self) {
-        let local = self.local();
-        let name = local.as_ref().map(Local::name).unwrap_or_default();
-        write(LEAVING, Some(&name));
-        self.leave(local).await;
+        let name = self.store_name();
+        self.marked.set(write(LEAVING, Some(&name)));
+        self.leave(name, None).await;
+    }
+
+    /// What the store of whoever is signed in is called, also if it couldn't be opened.
+    fn store_name(&self) -> String {
+        let user = self.user().get_untracked();
+        let store = user.and_then(|user| Self::store_of(&user));
+        store.map(|store| store.storage_name()).unwrap_or_default()
     }
 
     /// Asks the server once to delete this account. After that nothing of it stays in this
@@ -86,22 +97,20 @@ impl Shell {
     ///
     /// Why not. After [`Code::SignInRequired`] the page says by itself what happened.
     pub async fn delete_account(self) -> Result<(), Failure> {
-        let store = self
-            .user()
-            .get_untracked()
-            .and_then(|user| Self::store_of(&user));
-        let name = store.map(|store| store.storage_name()).unwrap_or_default();
-        write(DELETING, Some(&name));
+        let name = self.store_name();
+        let marked = write(DELETING, Some(&name));
         self.deleting.set_value(true);
         let sent = self.live().run(&DeleteAccount {}).await;
         self.deleting.set_value(false);
         match &sent {
             Ok(()) => {
                 // The server also ends the session, and this page can have heard that first.
-                if read(DELETING).is_some() {
-                    self.clear(name, self.local());
+                let is_open = self.user().with_untracked(Option::is_some);
+                if read(DELETING).is_some() || !marked && is_open {
+                    self.clear(name, DELETED);
+                } else {
+                    self.tell(DELETED);
                 }
-                self.tell(DELETED);
             }
             // The page signs out by itself.
             Err(failure) if failure.code == Code::SignInRequired => {}
@@ -109,7 +118,9 @@ impl Shell {
             Err(failure) if matches!(failure.code, Code::Unavailable | Code::Expired) => {
                 self.clear_up();
             }
-            Err(_) => write(DELETING, None),
+            Err(_) => {
+                write(DELETING, None);
+            }
         }
         sent
     }
@@ -134,7 +145,9 @@ impl Shell {
     /// The session is over. True if that was while someone deleted the account, and then
     /// everything of it goes here too.
     pub(crate) fn ends_deletion(&self) -> bool {
-        let Some(name) = read(DELETING) else {
+        // Where nothing can be remembered, this page still knows it itself.
+        let own = || self.deleting.get_value().then(|| self.store_name());
+        let Some(name) = read(DELETING).or_else(own) else {
             return false;
         };
         let local = self.local();
@@ -143,8 +156,7 @@ impl Shell {
             write(DELETING, None);
             return false;
         }
-        self.tell(PERHAPS);
-        self.clear(name, local);
+        self.clear(name, PERHAPS);
         true
     }
 
@@ -155,44 +167,95 @@ impl Shell {
         }
     }
 
-    /// Signs out an account that has no session any more. Other tabs hear of it.
-    fn clear(&self, name: String, local: Option<Local>) {
-        write(LEAVING, Some(&name));
+    /// Signs out an account that has no session any more, and says why. Other tabs hear of it.
+    fn clear(&self, name: String, why: &'static str) {
+        self.marked.set(write(LEAVING, Some(&name)));
         write(DELETING, None);
         let shell = *self;
         spawn_local(async move {
-            if local.is_some() {
-                shell.leave(local).await;
+            if shell.user().with_untracked(Option::is_some) {
+                shell.leave(name.clone(), Some(why)).await;
                 // It is empty. Nobody comes back to it, so not even its name has to stay.
                 let _ = Local::forget(&name).await;
                 return;
             }
-            // Its store isn't open here, such as after a reload.
+            // After a reload nobody was let in here any more.
             shell.live().sign_out();
             shell.close();
+            shell.tell(why);
             shell.finish_leaving();
         });
     }
 
-    async fn leave(&self, local: Option<Local>) {
+    /// `name` is that of the store. `why` is said once nothing of the account is left on screen.
+    async fn leave(&self, name: String, why: Option<&'static str>) {
+        let local = self.local();
         self.leaving.set_value(true);
         self.phase.set(Phase::Leaving);
+        // The page hears of this at once, and closes the account.
         self.live().sign_out();
-        // Before the page hears of it and reads there again.
-        let user = self.user().get_untracked();
-        let name = user.and_then(|user| Self::store_of(&user));
         own::forget_tab();
-        self.forget_own(&name.map(|store| store.storage_name()).unwrap_or_default());
+        self.forget_own(&name);
         self.close();
         log::clear();
+        if let Some(why) = why {
+            self.tell(why);
+        }
+        // Another tab that has the store open deletes it, if it could hear of this.
+        let alone = !self.marked.get_untracked();
         let cleared = match local {
-            Some(local) => local.sign_out().await,
-            None => true,
+            Some(local) => {
+                let elsewhere = matches!(local.memory_only(), Some(Error::InUse));
+                local.sign_out().await && !(alone && elsewhere)
+            }
+            None => self.forget_store(&name).await,
         };
         if !cleared {
-            self.tell(REMAINS);
+            let why = why.map(|why| format!("{why} ")).unwrap_or_default();
+            self.tell(format!("{why}{REMAINS}"));
         }
         self.end_session().await;
+    }
+
+    /// Deletes a store that isn't open here, such as because it can't be read or took too long.
+    /// False if nobody can say that it is gone.
+    async fn forget_store(&self, name: &str) -> bool {
+        if name.is_empty() {
+            return true;
+        }
+        let opens = || {
+            self.opening
+                .with_value(|all| all.iter().any(|own| own == name))
+        };
+        loop {
+            let before = opens();
+            match Local::forget(name).await {
+                Ok(()) => return true,
+                Err(Error::InUse) if before && opens() => {
+                    // This page still opens it. It goes as soon as that is over.
+                    self.owed.set_value(Some(name.to_owned()));
+                    return false;
+                }
+                Err(Error::InUse) if before => {}
+                Err(Error::InUse) => return self.marked.get_untracked(),
+                Err(_) => return false,
+            }
+        }
+    }
+
+    /// This store has opened too late, or not at all. Whoever has signed out since wants it gone.
+    pub(crate) async fn opened_late(&self, store: Result<Local, Error>) {
+        let Some(name) = self.owed.try_update_value(Option::take).flatten() else {
+            return;
+        };
+        if let Ok(local) = store {
+            local.sign_out().await;
+        }
+        let is_said =
+            |told: &Option<String>| told.as_ref().is_some_and(|told| told.ends_with(REMAINS));
+        if Local::forget(&name).await.is_ok() && self.told().with_untracked(is_said) {
+            self.told().set(None);
+        }
     }
 
     fn forget_own(&self, name: &str) {
@@ -228,7 +291,7 @@ impl Shell {
         let Some(turn) = self.turn().await else {
             return;
         };
-        if read(LEAVING).is_none() {
+        if self.marked.get_untracked() && read(LEAVING).is_none() {
             // Another tab has done it meanwhile.
             self.left();
             return;
@@ -269,6 +332,7 @@ impl Shell {
             return false;
         };
         let shell = *self;
+        self.marked.set(true);
         self.leaving.set_value(true);
         self.phase.set(Phase::Leaving);
         self.forget_own(&name);
@@ -303,7 +367,7 @@ impl Shell {
     pub fn signed_in(&self) {
         write(LEAVING, None);
         // Any value that differs from the last one.
-        let now = js_sys::Date::now().to_string();
+        let now = (js_sys::Date::now() as u64).to_string();
         write(SIGNED_IN, Some(&now));
         self.live().signed_in();
     }
@@ -327,8 +391,8 @@ impl Shell {
             return;
         }
         let shell = *self;
-        let local = self.local();
-        spawn_local(async move { shell.leave(local).await });
+        self.marked.set(true);
+        spawn_local(async move { shell.leave(shell.store_name(), None).await });
     }
 
     /// The cookie belongs to another account now. Everything of the last one

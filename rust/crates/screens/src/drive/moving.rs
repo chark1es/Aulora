@@ -9,7 +9,7 @@ use aulora_drive::{Going, Stage};
 
 use super::{
     Act, Desk, Goes, Pane, Place, Way, action,
-    adding::{self, State},
+    adding::{self, MOST_AT_ONCE, State},
     changing::takes_files,
     listing, open,
 };
@@ -280,10 +280,26 @@ impl Client {
     /// Someone picked a file for Drive, after [`Hint::Files`]. As with
     /// [`attach`](Self::attach), the app makes a copy then, and calls
     /// [`picked`](Self::picked) or [`lost`](Self::lost) with this number. Nothing if no more
-    /// can go there.
+    /// can go there. If there are too many at once, that is said.
     pub fn add_file(&mut self, account: u64, goes: &Goes, name: String) -> Option<u64> {
         let desk = self.sections.drive.of_mut(account)?;
+        if desk.adding.is_full() {
+            self.tell(&format!(
+                "You can add {MOST_AT_ONCE} files at once. Add the others once these are there."
+            ));
+            return None;
+        }
         desk.adding.add(goes, name)
+    }
+
+    /// Whether so many files that someone picked together can go there. If they can't, that is
+    /// said, and none of them may be added: nobody could tell which one they meant.
+    pub fn takes_together(&mut self, goes: &Goes, count: usize) -> bool {
+        let takes = count <= 1 || !matches!(goes, Goes::Version(..));
+        if !takes {
+            self.tell("Choose only one file for the new version. Nothing was added.");
+        }
+        takes
     }
 
     pub(crate) fn fetching_for_drive(&mut self, account: u64, file: u64, fetched: Fetched) {

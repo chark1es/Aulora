@@ -137,9 +137,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                     foreign: found.foreign,
                 }),
                 _ => Some(Withheld {
-                    why: match found.foreign.is_empty() {
-                        true => "Drive did not share the copy as the original is",
-                        false => "somebody without access to the original can see the copy",
+                    why: match (found.foreign.is_empty(), found.unnamed) {
+                        (false, _) => "somebody without access to the original can see the copy",
+                        (true, true) => {
+                            "Drive does not say who somebody is that can see the original"
+                        }
+                        (true, false) => "Drive did not share the copy as the original is",
                     },
                     foreign: found.foreign,
                 }),

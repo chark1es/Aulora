@@ -57,7 +57,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.finish_delivery(claim).await
     }
 
-    /// The link and what a person decided about it, if nothing else is in the way.
+    /// The link and what a person decided about it, if nothing else is in the way. An edit of the
+    /// copy can have come since the job was queued: then it is queued again after that decision.
     async fn decided(&self, link: &str) -> Result<Option<(Link, Divergence)>, Error> {
         let mut db = self.pool.acquire().await?;
         let link = store::load_link(&mut db, link).await?;
@@ -65,7 +66,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             return Ok(None);
         };
         let delivered = divergence.delivered.is_some();
-        let clear = store::only_diverged(&mut db, &link.id, delivered).await?;
+        let clear = store::only_diverged(&mut db, &link.id, delivered).await?
+            && !store::copy_undecided(&mut db, &link.id).await?;
         let decided = divergence.resolved_by.is_some() || delivered;
         Ok((clear && decided).then_some((link, divergence)))
     }
@@ -174,6 +176,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if !now.divergence.as_ref().is_some_and(same) {
             db.rollback().await?;
             return Err(Error::Stale);
+        }
+        // A pull of the copy commits under its link's lock, so from here on none is missed.
+        if store::copy_undecided(&mut db, &link.id).await? {
+            db.rollback().await?;
+            return Ok(Outcome::Done);
         }
         let at = self.now();
         move_pair(&mut db, &now, pair, *version).await?;

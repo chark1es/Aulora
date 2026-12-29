@@ -6,14 +6,14 @@ use crate::{
 };
 use aulora_api::{
     Code,
-    notes::{MAX_BODY, UpdateNote},
+    notes::{MAX_BODY, Note, UpdateNote},
 };
 use aulora_client_chat::{
-    document::{Tick, ticked},
+    document::{Tick, found_again, ticked},
     text::{from_utf16, to_utf16},
 };
 use aulora_client_notes::{
-    Editing, Kind, Mark, Next, Part,
+    Editing, Kind, Mark, Next, Part, Text,
     edit::{COMPOSING_MS, PAUSE_MS, applied, draft_slot},
     folded, lines, mark,
 };
@@ -143,11 +143,15 @@ impl Writer {
     /// Ticks a box in the text without opening it. One goes after the other,
     /// over whatever the text is by then.
     pub fn tick(self, tick: Tick) {
+        let body = |note: &Option<Note>| note.as_ref().map(|note| note.body.clone());
+        let Some(seen) = self.page.note.with_untracked(body) else {
+            return;
+        };
         spawn_local(async move {
             if !self.wait_for_turn().await {
                 return;
             }
-            let done = self.send_tick(tick).await;
+            let done = self.send_tick(&seen, tick).await;
             self.saving.try_set_value(false);
             if let Err(why) = done {
                 self.page.shelf.shell.tell(why);
@@ -166,11 +170,13 @@ impl Writer {
         self.saving.try_set_value(true).is_none()
     }
 
-    async fn send_tick(&self, tick: Tick) -> Result<(), String> {
+    /// `seen` is the text that they saw. In another one, the same place can be another task.
+    async fn send_tick(&self, seen: &str, tick: Tick) -> Result<(), String> {
         for _ in 0..TRIES {
             let now = self.page.note.try_get_untracked().flatten();
             let Some(now) = now else { return Ok(()) };
-            let Some(body) = ticked(&now.body, tick) else {
+            let again = found_again(seen, &now.body, tick);
+            let Some(body) = again.and_then(|tick| ticked(&now.body, tick)) else {
                 return Err("Someone else has just changed this text. Look at it again.".into());
             };
             let mut own = Editing::new(&now);
@@ -183,10 +189,12 @@ impl Writer {
         Err(TOO_BUSY.into())
     }
 
-    fn type_in(self, change: impl FnOnce(&mut Editing)) {
+    fn type_in(self, change: impl FnOnce(&mut Text)) {
         self.editing.update(|own| {
             if let Some(own) = own {
-                change(own);
+                self.page.note.with_untracked(|note| {
+                    own.typed(note.as_ref(), change);
+                });
             }
         });
         self.state.set(State::Waiting);
@@ -285,25 +293,22 @@ impl Writer {
             if self.editing.is_disposed() {
                 return;
             }
-            match sent.map(|(state, _)| state) {
-                // They went back to the text that the server still has.
-                Err(_) if self.has_changes() == Some(false) => {
-                    self.state.set(State::Saved);
-                    return;
-                }
-                Err(why) => {
-                    self.state.set(State::Refused(why));
-                    return;
-                }
-                Ok(next) if next != State::Saved => {
-                    self.state.set(next);
-                    return;
-                }
-                Ok(_) => {}
-            }
-            let same = |now: &Option<Editing>| now.as_ref().is_none_or(|now| now.text == own.text);
-            if self.editing.with_untracked(same) {
+            // Also if they went back to the text that the server has.
+            if self.has_changes() == Some(false) {
                 self.state.set(State::Saved);
+                return;
+            }
+            // Whatever the answer was, it is about the text that was sent. The pause of a newer
+            // one can have ended during that save, and then nobody else saves it.
+            let same = |now: &Option<Editing>| now.as_ref().is_none_or(|now| now.text == own.text);
+            // Unless nobody knows whether the server has the one that was sent.
+            let unsure = |now: &Option<Editing>| now.as_ref().is_some_and(Editing::is_unsure);
+            let waits = sent.is_err() && self.editing.with_untracked(unsure);
+            if waits || self.editing.with_untracked(same) {
+                self.state.set(match sent {
+                    Ok((state, _)) => state,
+                    Err(why) => State::Refused(why),
+                });
                 return;
             }
             // Half a word has a pause of its own.
@@ -501,7 +506,7 @@ pub fn Form(writer: Writer, edits: Memo<bool>) -> impl IntoView {
         let typed = title.get();
         let differs = |own: &Option<Editing>| own.as_ref().is_some_and(|o| o.text.title != typed);
         if editing.with_untracked(differs) {
-            writer.type_in(|own| own.text.title = typed);
+            writer.type_in(|text| text.title = typed);
         }
     });
     Effect::new(move |_| {
@@ -632,7 +637,7 @@ pub fn Form(writer: Writer, edits: Memo<bool>) -> impl IntoView {
                     on:keydown=keys
                     on:input=move |event| {
                         let text = event_target_value(&event);
-                        writer.type_in(|own| own.text.body = text);
+                        writer.type_in(|own| own.body = text);
                     }
                 ></textarea>
             </div>

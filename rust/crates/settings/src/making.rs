@@ -605,7 +605,8 @@ impl Settings {
         key: &str,
         now: Now,
     ) -> Step {
-        self.undo(page, &crate::Field::Variable(key.to_owned()));
+        let field = crate::Field::Variable(key.to_owned());
+        self.drafts.forget(page, &field);
         let act = variables(page, vec![], vec![key.to_owned()]);
         self.start(accounts, vec![act], now)
     }

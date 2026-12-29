@@ -24,6 +24,28 @@ const dialog = (page) => page.getByRole("dialog");
 /** A message that names someone, as the composer sends it. */
 const name = (from, channel, to, words) =>
   from.say(channel, `@${OWNER.name} ${words}`, { mentions: { users: [to.user] } });
+/**
+ * A test has no push service, so the browser's half of a subscription is made up. The server's
+ * half, the service worker and the notification are real.
+ */
+const subscribes = () => {
+  const KEY = "test.subscription";
+  const made = (endpoint) =>
+    Object.create(PushSubscription.prototype, {
+      toJSON: { value: () => ({ endpoint, keys: { p256dh: "AA", auth: "AA" } }) },
+      unsubscribe: { value: async () => !localStorage.removeItem(KEY) },
+    });
+  PushManager.prototype.subscribe = async () => {
+    const known = localStorage.getItem(KEY);
+    const endpoint = known ?? `https://push.example.com/${crypto.randomUUID()}`;
+    localStorage.setItem(KEY, endpoint);
+    return made(endpoint);
+  };
+  PushManager.prototype.getSubscription = async () => {
+    const known = localStorage.getItem(KEY);
+    return known ? made(known) : null;
+  };
+};
 test("a mention shows a notice, and a message that isn't wanted doesn't count", async ({
   owner,
   member,
@@ -70,6 +92,25 @@ test("a mention shows a notice, and a message that isn't wanted doesn't count", 
   await expect(cards(page)).toHaveCount(0);
   // Whoever puts a notice away hasn't read the message.
   await expect(page).toHaveTitle(/^\(1\) levels/);
+});
+
+test("a notice about a reply leads to that reply", async ({ owner, member, newChannel }) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("replies");
+  await theo.run("access.join_channel", { channel: id });
+  const { id: root } = await owner.say(id, "Where do we meet?");
+  const page = await owner.open("/settings/notifications");
+  // In a new browser nothing is news that came before the rules were there. This waits for them.
+  const sounds = section(page, "Sounds in this browser");
+  await expect(sounds.getByRole("button", { name: /Someone leaves$/ })).toBeEnabled();
+  const mentions = { users: [owner.user] };
+  await theo.say(id, `@${OWNER.name} at the old mill`, { thread: root, mentions });
+  const own = cards(page).filter({ hasText: "at the old mill" });
+  await own.getByRole("button", { name: "Open" }).click();
+  await expect(page).toHaveURL(new RegExp(`/chat/${id}/thread/${root}$`));
+  const replies = view(page).getByRole("list", { name: "Replies" });
+  // The thread alone would open at its end, with the focus nowhere in it.
+  await expect(replies.getByRole("listitem").filter({ hasText: "at the old mill" })).toBeFocused();
 });
 
 test("a mute holds in every browser of a person", async ({ owner, member, newChannel, browser, contextOptions }) => {
@@ -174,6 +215,36 @@ test.describe("before the rules are here", () => {
   });
 });
 
+test("turning notifications on says so when the client didn't arrive whole, and works later", async ({
+  owner,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium" || phone(), "Only Chromium lets a test allow notifications.");
+  const full = await chromium.launch({ channel: "chromium" });
+  try {
+    const context = await full.newContext({ ignoreHTTPSErrors: true, baseURL: `${SITE}/` });
+    await context.grantPermissions(["notifications"], { origin: SITE });
+    await context.addInitScript(subscribes);
+    const person = new Person(context);
+    await person.post("/v2/auth/sign-in", { email: OWNER.email, password: PASSWORD });
+    // The page itself doesn't need this file. The worker keeps it, so without it it isn't installed.
+    const worker = await owner.context.request.get(`${SITE}/sw.js`);
+    expect(await worker.text()).toContain('"/licences.html"');
+    await stage(owner.context, "lose", { file: "licences.html" });
+    const page = await person.open("/settings/notifications");
+    const away = section(page, "When Aulora is closed");
+    await away.getByRole("button", { name: "Turn on notifications" }).click();
+    await expect(away.getByRole("alert")).toContainText("Try again", { timeout: 30_000 });
+    await stage(owner.context, "lose");
+    await away.getByRole("button", { name: "Turn on notifications" }).click();
+    await expect(away.getByText(/^On\. /)).toBeVisible({ timeout: 30_000 });
+    const all = await owner.ask("notifications.devices");
+    for (const { id: device } of all) await owner.run("notifications.revoke_device", { device });
+  } finally {
+    await full.close();
+  }
+});
+
 test("a push wakes the browser while no page is open, and says nothing of what it is about", async ({
   owner,
   member,
@@ -189,26 +260,7 @@ test("a push wakes the browser while no page is open, and says nothing of what i
   try {
     const context = await full.newContext({ ignoreHTTPSErrors: true, baseURL: `${SITE}/` });
     await context.grantPermissions(["notifications"], { origin: SITE });
-    // A test has no push service, so the browser's half of a subscription is made up. The
-    // server's half, the service worker and the notification are real.
-    await context.addInitScript(() => {
-      const KEY = "test.subscription";
-      const made = (endpoint) =>
-        Object.create(PushSubscription.prototype, {
-          toJSON: { value: () => ({ endpoint, keys: { p256dh: "AA", auth: "AA" } }) },
-          unsubscribe: { value: async () => !localStorage.removeItem(KEY) },
-        });
-      PushManager.prototype.subscribe = async () => {
-        const known = localStorage.getItem(KEY);
-        const endpoint = known ?? `https://push.example.com/${crypto.randomUUID()}`;
-        localStorage.setItem(KEY, endpoint);
-        return made(endpoint);
-      };
-      PushManager.prototype.getSubscription = async () => {
-        const known = localStorage.getItem(KEY);
-        return known ? made(known) : null;
-      };
-    });
+    await context.addInitScript(subscribes);
     const person = new Person(context);
     await person.post("/v2/auth/sign-in", { email: OWNER.email, password: PASSWORD });
     const page = await person.open("/settings/notifications");

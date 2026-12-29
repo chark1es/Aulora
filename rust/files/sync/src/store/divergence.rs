@@ -213,6 +213,19 @@ pub(crate) async fn close_divergence(
     store::lift(db, &link.id, halt_of(link), at).await.map(drop)
 }
 
+/// Whether somebody still has to decide about an edit of this link's conflicted copy. That edit is
+/// part of what the original's resolution was to settle.
+pub(crate) async fn copy_undecided(db: &mut PgConnection, link: &str) -> Result<bool, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM drive_links k JOIN drive_divergences e ON e.link_id=k.id
+           JOIN file_conflicts x ON x.id=e.conflict_id
+         WHERE k.copy_of=$1 AND e.closed_at IS NULL AND x.resolved_by IS NULL)",
+    )
+    .bind(link)
+    .fetch_one(db)
+    .await?)
+}
+
 /// The links whose resolution can go to Drive now, or is there and has the rest still to come: see
 /// [`only_diverged`]. An original waits until edits
 /// of its copy are resolved too: they are part of what was to be decided.

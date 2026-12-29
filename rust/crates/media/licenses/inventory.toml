@@ -506,8 +506,10 @@ kotlin_stdlib = "Apache-2.0"
 libunwind = "Apache-2.0 WITH LLVM-exception"
 
 # The same revision built by .github/workflows/webrtc-without-h264.yml, without
-# FFmpeg and OpenH264. Nothing uses it yet, and it has no archives until someone
-# runs that workflow, publishes what it built and records the digests here.
+# FFmpeg and OpenH264. **Its digests are the switch for calls on the desktop:** as soon
+# as linux-x64, win-x64, mac-arm64 and mac-x64 are below, the packages of a release have
+# calls, and the tests link this library too. So publish the archives first.
+# webrtc-without-h264.md says how.
 [libwebrtc-without-h264]
 url = "https://github.com/chark1es/Aulora/releases/download/webrtc-a6e4448-without-h264"
 

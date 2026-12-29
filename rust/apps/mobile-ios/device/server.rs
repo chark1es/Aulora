@@ -204,7 +204,7 @@ pub fn signs_in_as(app: &App, email: &str) {
     app.types(email);
     app.element(Kind::Secret, "Password").tap();
     app.types(PASSWORD);
-    app.element(Kind::Button, "Sign in").tap();
+    app.signs_in();
     app.begins(Kind::Row, LAKE).wait();
 }
 

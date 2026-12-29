@@ -188,6 +188,7 @@ pub fn call(room: &GuestRoom, version: i64) -> Call {
         silenced: one.silenced,
         client: one.own.then(me),
         rights: one.own.then_some(room.rights),
+        shares: 0,
     });
     Call {
         id: id("call"),
@@ -373,7 +374,7 @@ mod tests {
             ..room(people)
         };
         let effects = follow(&mut session, &moved, 2, 0);
-        assert_eq!(effects[0], Effect::Connect(2));
+        assert_eq!(effects[..2], [Effect::Disconnect(1), Effect::Connect(2)]);
         assert_eq!(effects.last(), Some(&allow(&["ana#1", "ben"], 2)));
         let sharer = session.call().and_then(|call| call.sharer.clone());
         assert_eq!(sharer, Some(person("ben")));

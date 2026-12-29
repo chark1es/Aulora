@@ -123,6 +123,34 @@ fn a_damaged_draft_costs_no_other_and_is_told() -> Result<()> {
 }
 
 #[test]
+fn a_damaged_draft_goes_only_if_somebody_gives_it_up() -> Result<()> {
+    let device = Device::new();
+    let (stream, slot) = ("secret-stream", "thread");
+    let mut store = device.open()?;
+    let _ = store.save_draft(stream, slot, 0, "a reply")?;
+    drop(store);
+    let sql = "UPDATE cells SET value = zeroblob(80) WHERE tbl = ?1";
+    assert!(database(&device).execute(sql, [DRAFT_TABLE]).unwrap() > 0);
+    let mut store = device.open()?;
+    // It isn't the same as an empty one, and nothing replaces it by itself.
+    assert!(matches!(store.draft(stream, slot), Err(Error::Damaged(_))));
+    let new = store.save_draft(stream, slot, 0, "new");
+    assert!(matches!(new, Err(Error::Damaged(_))));
+    assert_eq!(store.refused().count(), 1);
+    store.give_up_draft(stream, slot)?;
+    assert_eq!(store.refused().count(), 0, "nobody wants it any more");
+    let empty = store.draft(stream, slot)?;
+    assert_eq!(empty.text, "");
+    let saved = store.save_draft(stream, slot, empty.revision, "new")?;
+    assert!(matches!(saved, DraftSave::Saved(_)));
+    assert_eq!(store.draft(stream, slot)?.text, "new");
+    // One that can be read goes the same way.
+    store.give_up_draft(stream, slot)?;
+    assert_eq!(store.draft(stream, slot)?.text, "");
+    Ok(())
+}
+
+#[test]
 fn a_damaged_outbox_stops_the_store_from_opening() -> Result<()> {
     let device = Device::new();
     drop(seeded(&device)?);

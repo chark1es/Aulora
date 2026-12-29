@@ -181,6 +181,7 @@ fn person(shell: Shell, id: Id) -> AnyView {
     });
     let name = move || own.with_value(|id| workspace().name(id));
     let (bio, note) = (RwSignal::new(None::<String>), Text::new(""));
+    shell.protect(Signal::derive(move || note.is_changed()));
     // Which version of the note this is, and the words of another device that came between.
     let (seen, theirs) = (RwSignal::new(None::<i64>), RwSignal::new(None::<String>));
     let last_online = RwSignal::new(None::<i64>);
@@ -222,31 +223,47 @@ fn person(shell: Shell, id: Id) -> AnyView {
             }
         }
     });
-    let save_note = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
+    let save = move || async move {
         let command = WriteNote {
             about: user(),
             body: note.value.get_untracked(),
             seen: seen.get_untracked(),
         };
+        if let Some(saved) = act(shell, &command).await {
+            note.saved(command.body.clone());
+            seen.try_set(saved);
+            theirs.try_set(None);
+            shell.say("Saved");
+            return true;
+        }
+        // Perhaps because of another device. Then the next save replaces what is shown.
+        let about = command.about.clone();
+        let Ok(found) = shell.http().ask(&GetNote { about }).await else {
+            return false;
+        };
+        let now = found.as_ref().map(|found| found.updated_at);
+        if now != command.seen {
+            let text = found.and_then(|found| found.body).unwrap_or_default();
+            seen.try_set(now);
+            theirs.try_set((text != command.body).then_some(text));
+        }
+        false
+    };
+    let (saving, again) = (StoredValue::new(false), StoredValue::new(false));
+    let save_note = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        if saving.get_value() {
+            // Only the answer says which version the next one replaces.
+            again.set_value(true);
+            return;
+        }
+        saving.set_value(true);
         spawn_local(async move {
-            if let Some(saved) = act(shell, &command).await {
-                seen.try_set(saved);
-                theirs.try_set(None);
-                shell.say("Saved");
-                return;
+            again.try_set_value(false);
+            while save().await && again.try_get_value() == Some(true) {
+                again.try_set_value(false);
             }
-            // Perhaps because of another device. Then the next save replaces what is shown.
-            let about = command.about.clone();
-            let Ok(found) = shell.http().ask(&GetNote { about }).await else {
-                return;
-            };
-            let now = found.as_ref().map(|found| found.updated_at);
-            if now != command.seen {
-                let text = found.and_then(|found| found.body).unwrap_or_default();
-                seen.try_set(now);
-                theirs.try_set((text != command.body).then_some(text));
-            }
+            saving.try_set_value(false);
         });
     };
     let meanwhile = move || {
@@ -258,7 +275,7 @@ fn person(shell: Shell, id: Id) -> AnyView {
             };
             let shown = text.clone();
             let take = move |_| {
-                note.value.set(text.clone());
+                note.reset(text.clone());
                 theirs.set(None);
             };
             view! {
@@ -289,6 +306,7 @@ fn person(shell: Shell, id: Id) -> AnyView {
         let command = SetNickname {
             user: user(),
             nickname: (!text.is_empty()).then_some(text),
+            before: Some(nickname.seen()),
         };
         run(shell, command, move |()| {
             nickname.saved(typed);

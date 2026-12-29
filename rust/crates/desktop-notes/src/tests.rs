@@ -1,7 +1,7 @@
 //! The model of an account's notes, with a server that is the test. The whole pages are
 //! tested in `apps/desktop`.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::atomic::Ordering::Relaxed};
 
 use aulora_api::{
     access::{Permission, Permissions},
@@ -12,11 +12,12 @@ use aulora_feature::{
     fixtures::{Played, SERVER, id, workspace},
 };
 use aulora_notebook::{Notebook, State};
+use aulora_ui_gpui::features::Feature as _;
 use gpui::{App, Context, Entity, TestAppContext};
 use serde_json::json;
 
 use crate::{
-    attend,
+    Notes, attend,
     list::rows,
     model::{Model, Rescue},
 };
@@ -149,6 +150,29 @@ fn what_is_written_is_saved_after_its_tab_is_gone(cx: &mut TestAppContext) {
         server.done("notes.update", json!(2), cx);
     });
     assert_eq!(stage.unsaved(cx), 0);
+}
+
+#[gpui::test]
+fn whoever_quits_hears_of_a_closed_note_that_the_disk_did_not_take(cx: &mut TestAppContext) {
+    let stage = Stage::new(&[summary("a", 1)], cx);
+    let is_full = stage.server.update(cx, |server, _| server.gets_a_disk());
+    is_full.store(true, Relaxed);
+    stage.writes("a", "maps", "maps and rope", cx);
+    // As the app does it before it ends.
+    let asks = |cx: &mut TestAppContext| {
+        cx.update(|cx| aulora_feature::rest(cx, |_| {}));
+        cx.run_until_parked();
+        cx.update(|cx| Notes.busy(SERVER, cx)).is_some()
+    };
+    assert!(!asks(cx), "its tab says so by itself");
+    let own = id("a");
+    stage.model(cx, |model, cx| {
+        model.with(cx, |book, now| book.close(&own, now))
+    });
+    assert!(asks(cx));
+    is_full.store(false, Relaxed);
+    assert!(!asks(cx), "it is there again after the start");
+    assert_eq!(stage.unsaved(cx), 1);
 }
 
 #[gpui::test]

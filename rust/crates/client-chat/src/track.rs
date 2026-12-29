@@ -217,6 +217,12 @@ pub fn searchable(message: &Message) -> Option<&str> {
         .filter(|body| shown && !body.is_empty())
 }
 
+/// Whether the text of `one` is at least as new as that of `other`, of the same message. An
+/// answer and a stream can overtake each other.
+pub fn is_newer(one: &Message, other: &Message) -> bool {
+    one.deleted_at.is_some() || other.deleted_at.is_none() && one.edited_at >= other.edited_at
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

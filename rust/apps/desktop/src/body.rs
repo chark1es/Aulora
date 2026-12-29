@@ -21,6 +21,11 @@ pub fn plain(text: &str, names: &Names) -> String {
     markup::plain(&markup::parse(text, names))
 }
 
+/// The links in a text, for whoever doesn't use a mouse.
+pub fn links(text: &str) -> Vec<String> {
+    markup::links(&markup::parse(text, &Names::default()))
+}
+
 /// The words of a message outside of its conversation. `lists` are those of the account.
 pub fn words(message: &Message, lists: Option<&Lists>) -> String {
     if message.deleted_at.is_some() {
@@ -64,6 +69,7 @@ pub fn show(
             }
             let (ranges, addresses): (Vec<_>, Vec<_>) = links.into_iter().unzip();
             let host = host.clone();
+            // Mouse only: a link has no focus of its own, so each is among the buttons of its message.
             InteractiveText::new(SharedString::from(format!("{id}.{at}")), styled)
                 .on_click(ranges, move |link, _, cx| {
                     host.open_external(&addresses[link], cx)

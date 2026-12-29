@@ -144,7 +144,8 @@ What Android needs around a call is in every build:
 
 - [`call`](src/call.rs) keeps a service in the foreground with a notification: mute, leave, and a tap that opens the
   call. Android would take the microphone away behind another app without it. The service and the listeners are those
-  of the trial.
+  of the trial. Each button says which call it was shown for, here and in the small window, and does nothing to the next
+  one.
 - Android is asked for the microphone when someone wants to be heard, and for notifications after that. Whoever
   refuses the microphone can listen, and the service is then only for playback.
 - **Nobody answers a call by accident.** Everything that comes by itself waits 0.4 seconds for a finger
@@ -373,6 +374,9 @@ the checks refuse a package that has it.
 - While the phone sleeps deeply, they wait until it wakes up. One whose event has begun by then isn't shown.
 - After a restart of the phone, the same receiver sets them again as soon as someone has unlocked it. It needs neither
   the rest of the app nor a network. They are in a file for that, sealed with a key from Android's key store.
+- **What may be shown is only in the list of [`aulora-screens`](../../crates/screens/README.md#the-calendar).** It is
+  written before an alarm is set or cancelled. An alarm asks it when its moment comes, and so does the receiver after a
+  restart. So nothing comes back that somebody has cancelled, changed or left behind, wherever the app was ended.
 - After a "Force stop" there are none until someone opens Aulora. That is what Android means by it.
 
 **Phones without Google's services** run the app like any other. The checks with the real server switch those services

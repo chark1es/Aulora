@@ -621,6 +621,20 @@ mod tests {
     }
 
     #[test]
+    fn a_film_does_not_pass_for_sound_because_its_tracks_come_late() {
+        const PART: usize = 64 * 1024;
+        let film = samples::webm(Some(b"V_VP9"), samples::List::After(3 * PART));
+        let (coming, _place) = coming("webm", film.len(), PART as u64);
+        put(&coming, &film, 0);
+        assert_eq!(coming.look_at(), Ok(None));
+        // The one with the list comes next, and not all before it.
+        assert_eq!(coming.next(), Some(3 * PART as u64));
+        put(&coming, &film, 3 * PART as u64);
+        let kind = coming.look_at().unwrap().unwrap();
+        assert_eq!((kind.ending, kind.is_film), ("webm", true));
+    }
+
+    #[test]
     fn some_sounds_begin_with_their_end_where_the_player_needs_it() {
         // As in the apps, the first part is more than enough to know what it is.
         const PART: u64 = 64 * 1024;

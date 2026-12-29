@@ -8,7 +8,7 @@ use aulora_api::board::ChecklistItem;
 use aulora_client_board::{Change, ItemChange, Writing};
 use aulora_web_client::new_id;
 use aulora_web_ui::{Dialog, For, Show, TextField, Toggle, icon, icons};
-use leptos::prelude::*;
+use leptos::{prelude::*, task::spawn_local};
 
 #[component]
 pub fn Checklist(whole: Whole) -> impl IntoView {
@@ -90,26 +90,102 @@ pub fn Checklist(whole: Whole) -> impl IntoView {
     }
 }
 
+/// A line that wasn't added, with the reason, while somebody writes the next one.
+#[derive(Clone, PartialEq)]
+struct Left {
+    id: String,
+    text: String,
+    why: String,
+}
+
+/// The field is free at once for the next line. One that the server refuses comes back.
 #[component]
 fn NewItem(whole: Whole) -> impl IntoView {
     let text = RwSignal::new(String::new());
-    let add = move |event: leptos::ev::SubmitEvent| {
+    let problem = RwSignal::new(None::<String>);
+    let left = RwSignal::new(Vec::<Left>::new());
+    let shell = whole.open.shell;
+    let add = move |id: String, line: String| {
+        spawn_local(async move {
+            let change = ItemChange::Add {
+                id: id.clone(),
+                text: line.clone(),
+            };
+            let Err(why) = whole.tried(Change::Item(change)).await else {
+                return;
+            };
+            match text.try_with_untracked(String::is_empty) {
+                Some(true) => {
+                    text.set(line);
+                    problem.set(Some(why));
+                }
+                Some(false) => left.update(|left| {
+                    left.push(Left {
+                        id,
+                        text: line,
+                        why,
+                    });
+                }),
+                // The card is closed, and this with it.
+                None => shell.tell(format!("“{line}” wasn't added to the checklist. {why}")),
+            }
+        });
+    };
+    shell.protect(Signal::derive(move || {
+        !left.with(Vec::is_empty) || !text.with(String::is_empty)
+    }));
+    let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let wanted = text.get_untracked().trim().to_owned();
         if wanted.is_empty() {
             return;
         }
-        let id = new_id().to_string();
-        whole.apply(Change::Item(ItemChange::Add { id, text: wanted }));
+        problem.set(None);
         text.set(String::new());
+        add(new_id().to_string(), wanted);
+    };
+    let row = move |one: Left| {
+        let (id, again) = (one.id.clone(), one.clone());
+        let drop = move |id: &str| left.update(|left| left.retain(|own| own.id != id));
+        view! {
+            <li class="tile coming">
+                <span>{one.text}</span>
+                <span class="problem" role="alert">
+                    {one.why}
+                </span>
+                <div class="actions">
+                    <button
+                        class="link"
+                        type="button"
+                        on:click=move |_| {
+                            drop(&again.id);
+                            add(again.id.clone(), again.text.clone());
+                        }
+                    >
+                        "Try again"
+                    </button>
+                    <button class="link" type="button" on:click=move |_| drop(&id)>
+                        "Discard"
+                    </button>
+                </div>
+            </li>
+        }
     };
     view! {
-        <form class="inline" on:submit=add>
+        <form class="inline" on:submit=submit>
             <TextField label="Add to the checklist" value=text required=false />
             <button class="button" type="submit">
                 "Add"
             </button>
         </form>
+        <p class="problem" role="alert">
+            {move || problem.get()}
+        </p>
+        <Show when=move || !left.with(Vec::is_empty)>
+            <ul role="list" class="stack" aria-label="Lines that weren't added">
+                <For each=move || left.get() key=|one| one.id.clone() children=row />
+            </ul>
+        </Show>
     }
 }
 

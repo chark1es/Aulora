@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use aulora_account::{Kept, Saved, Unopened, thread};
+use aulora_account::{Kept, Left, Saved, Unopened, thread};
 use aulora_api_client::Secret;
 use jni::{
     Env,
@@ -53,11 +53,18 @@ pub struct Vault {
     file: Option<PathBuf>,
     /// Whose sign-ins the file holds, as far as this process knows.
     holds: Vec<Kept>,
+    left: Option<Left>,
+}
+
+/// Where it stands who has signed out, beside the `file`.
+pub fn left(file: &Path) -> Left {
+    Left::new(file.with_file_name("signed-out"))
 }
 
 impl Vault {
     pub fn new(file: Option<PathBuf>) -> Self {
         Self {
+            left: file.as_deref().map(left),
             file,
             holds: Vec::new(),
         }
@@ -65,6 +72,10 @@ impl Vault {
 }
 
 impl thread::Vault for Vault {
+    fn left(&self) -> Option<&Left> {
+        self.left.as_ref()
+    }
+
     fn read(&mut self) -> std::result::Result<Saved, Unopened> {
         let Some(file) = &self.file else {
             return Ok(Saved::default());

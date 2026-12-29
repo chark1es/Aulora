@@ -434,6 +434,7 @@ fn over(own: &Entity<Marking>, leaf: &Leaf, cx: &App) -> AnyElement {
     div()
         .size_full()
         .when(takes, |x| {
+            // Mouse only: nobody can draw by hand with keys. A comment has a button for its place.
             x.cursor(CursorStyle::Crosshair)
                 .on_mouse_down(MouseButton::Left, move |event, _, cx| {
                     down.update(cx, |this, cx| this.down(page, event.position, cx));
@@ -863,7 +864,7 @@ impl FileView {
             let id = self.id("marks-why");
             return bar.child(kit::status(colors, id, words, false));
         }
-        let selects = pdf.view.read(cx).selection(cx).is_some();
+        let selects = pdf.view.read(cx).has_selection(cx);
         let draws = marks.tool == Tool::Draw;
         let points = marks.tool == Tool::Point;
         let count = marks.added.len();
@@ -982,7 +983,14 @@ impl FileView {
         let pages = marks.about.as_ref()?.pages.iter();
         let is_drawn = |own: &Annotation| {
             let stays = ["Text", "Link", "Popup", "Widget"].contains(&own.kind.as_str());
-            !own.hidden && !stays
+            // One with words of its own stays a mark, or nobody could read them in the copy.
+            let shows = own.kind == "FreeText";
+            let speaks = !shows
+                && own
+                    .text
+                    .as_ref()
+                    .is_some_and(|text| !text.trim().is_empty());
+            !own.hidden && !stays && !speaks
         };
         let has = pages.flat_map(|page| &page.annotations).any(is_drawn);
         has.then(|| !marks.has_work(cx) && marks.sent.is_empty())

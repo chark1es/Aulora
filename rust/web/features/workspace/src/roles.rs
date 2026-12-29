@@ -1,5 +1,5 @@
 //! Roles: their order, their looks and what they allow.
-use crate::{permissions::RightsEditor, workspace};
+use crate::{channels::merged, permissions::RightsEditor, workspace};
 use aulora_api::access::{
     ArrangeRoles, CreateRole, DeleteRole, EVERYONE, Permission, Permissions, Role,
     SetRolePermissions, UpdateRole,
@@ -7,7 +7,7 @@ use aulora_api::access::{
 use aulora_client_settings::words::right;
 use aulora_web_identity::{act, run};
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Confirm, Dialog, Show, TextField, Toggle, empties};
+use aulora_web_ui::{Confirm, Dialog, Flag, Show, Text, TextField, Toggle, empties};
 use leptos::{prelude::*, task::spawn_local};
 
 #[component]
@@ -119,35 +119,82 @@ pub(crate) fn Roles(shell: Shell) -> impl IntoView {
 fn RoleEditor(shell: Shell, role: Role, open: RwSignal<bool>) -> impl IntoView {
     let everyone = role.id.as_str() == EVERYONE;
     let id = StoredValue::new(role.id);
-    let before = role.permissions;
-    let rights = RwSignal::new(before);
-    let name = RwSignal::new(role.name);
-    let color = RwSignal::new(role.color.clone().unwrap_or_else(|| "#9a9a9a".into()));
-    let colored = RwSignal::new(role.color.is_some());
-    let (hoisted, mentionable) = (RwSignal::new(role.hoisted), RwSignal::new(role.mentionable));
+    let before = RwSignal::new(role.permissions);
+    let rights = RwSignal::new(role.permissions);
+    // Without a color it is empty, here and on the server.
+    let (name, color) = (
+        Text::new(role.name),
+        Text::new(role.color.unwrap_or_default()),
+    );
+    let colored = Signal::derive(move || !color.value.with(String::is_empty));
+    let (hoisted, mentionable) = (Flag::new(role.hoisted), Flag::new(role.mentionable));
     let deleting = RwSignal::new(false);
+    // Somebody else can change the same role meanwhile. What they did to the rest of it stays.
+    Effect::new(move |_| {
+        let now = workspace().roles().with(|roles| {
+            let mut roles = roles.iter();
+            roles
+                .find(|role| id.with_value(|id| role.id == *id))
+                .cloned()
+        });
+        let Some(now) = now else { return };
+        name.follow(now.name);
+        color.follow(now.color.unwrap_or_default());
+        hoisted.follow(now.hoisted);
+        mentionable.follow(now.mentionable);
+        let ours = rights.get_untracked();
+        let alone = |rights| (rights, Permissions::NONE);
+        let (next, _) = merged(
+            alone(now.permissions),
+            alone(before.get_untracked()),
+            alone(ours),
+        );
+        before.set(now.permissions);
+        if next != ours {
+            rights.set(next);
+        }
+    });
+    shell.protect(Signal::derive(move || {
+        let looks = name.is_changed() || color.is_changed();
+        let flags = hoisted.is_changed() || mentionable.is_changed();
+        looks || flags || rights.get() != before.get()
+    }));
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
+        // Both stand there while somebody has to choose.
+        if name.ready().is_none() || color.ready().is_none() {
+            return;
+        }
+        let (new_name, before_name) = name.sends();
+        let (new_color, before_color) = color.sends();
         let look = UpdateRole {
             role: id.get_value(),
-            name: (!everyone).then(|| name.get_untracked()),
-            color: Some(if colored.get_untracked() {
-                color.get_untracked()
-            } else {
-                String::new()
-            }),
-            hoisted: Some(hoisted.get_untracked()),
-            mentionable: Some(mentionable.get_untracked()),
+            name: new_name,
+            before_name,
+            color: new_color,
+            before_color,
+            hoisted: hoisted.change(),
+            mentionable: mentionable.change(),
         };
+        let looks = look.name.is_some()
+            || look.color.is_some()
+            || look.hoisted.is_some()
+            || look.mentionable.is_some();
         let permissions = rights.get_untracked();
+        let seen = before.get_untracked();
+        let allows = permissions != seen;
         // Before anything is waited for: the dialog can be closed by then.
         let role = id.get_value();
         spawn_local(async move {
-            if !everyone && act(shell, &look).await.is_none() {
+            if !everyone && looks && act(shell, &look).await.is_none() {
                 return;
             }
-            let command = SetRolePermissions { role, permissions };
-            if permissions == before || act(shell, &command).await.is_some() {
+            let command = SetRolePermissions {
+                role,
+                permissions,
+                before: Some(seen),
+            };
+            if !allows || act(shell, &command).await.is_some() {
                 open.try_set(false);
             }
         });
@@ -166,24 +213,28 @@ fn RoleEditor(shell: Shell, role: Role, open: RwSignal<bool>) -> impl IntoView {
             {(!everyone)
                 .then(|| {
                     view! {
-                        <TextField label="Name" value=name />
+                        <TextField label="Name" value=name.value />
+                        {name.meanwhile()}
                         <Toggle
                             label="Has a color"
                             checked=colored
-                            on_change=Callback::new(move |on| colored.set(on))
+                            on_change=Callback::new(move |on: bool| {
+                                color.value.set(if on { "#9a9a9a".into() } else { String::new() });
+                            })
                         />
                         <Show when=move || colored.get()>
-                            <TextField label="Color" kind="color" value=color />
+                            <TextField label="Color" kind="color" value=color.value />
                         </Show>
+                        {color.meanwhile()}
                         <Toggle
                             label="Shown as a group of its own"
-                            checked=hoisted
-                            on_change=Callback::new(move |on| hoisted.set(on))
+                            checked=hoisted.on
+                            on_change=Callback::new(move |on| hoisted.on.set(on))
                         />
                         <Toggle
                             label="Anyone can mention it"
-                            checked=mentionable
-                            on_change=Callback::new(move |on| mentionable.set(on))
+                            checked=mentionable.on
+                            on_change=Callback::new(move |on| mentionable.on.set(on))
                         />
                     }
                 })}

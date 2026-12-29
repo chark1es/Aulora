@@ -22,7 +22,7 @@ use aulora_client_files::{
     viewer::{Pdf, Shown, Viewer},
     words::{clean, size},
 };
-use aulora_drive::{Drive, Fresh, Say, Sheet, Take, typed};
+use aulora_drive::{Drive, Fresh, Say, Sheet, Take, UNREADABLE, typed};
 use aulora_ui_gpui::{
     Field,
     features::{Host, Place},
@@ -124,6 +124,33 @@ pub fn held_back<V: Shows>(view: &V, edits: &Edits, cx: &Context<V>, copied: fn(
         }))
 }
 
+/// Nobody can say what was typed here before a restart. Nothing takes its place before somebody has
+/// chosen that.
+pub fn unknown<V: Shows>(
+    view: &V,
+    cx: &Context<V>,
+    start: impl Fn(&mut V, &mut Context<V>) + 'static,
+) -> Div {
+    let words = kit::status(view.at().colors(cx), view.part("unknown"), UNREADABLE, true);
+    let button = view.press(
+        "without",
+        "Start without the earlier draft",
+        true,
+        cx,
+        move |this, _, cx| start(this, cx),
+    );
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .items_start()
+        .gap_2()
+        .px_6()
+        .py_3()
+        .child(words)
+        .child(button)
+}
+
 /// What is beside the content.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Beside {
@@ -158,6 +185,8 @@ pub struct FileView {
     looking: Option<i64>,
     paper: Paper,
     writing: Option<Writing>,
+    /// The content was shown before it was known what somebody had typed there.
+    early: bool,
     /// Somebody looks for words in it.
     finding: Option<Finding>,
     /// The version of a picture that somebody wants to turn, until its size is here.
@@ -242,6 +271,7 @@ impl FileView {
             looking: None,
             paper: Paper::new(),
             writing: None,
+            early: false,
             finding: None,
             framing: None,
             frame: None,
@@ -402,9 +432,14 @@ impl FileView {
         let known = self.paper.held.as_ref().map(|held| held.version.clone());
         // Whoever types has more on screen than the server. That comes with a later version.
         let types = sheet.unsaved().is_some() && sheet.stop().is_none() && known.is_some();
-        let types = types || self.paper.is_changing(cx);
+        // What was typed before a restart can come after the text, which is the same version then.
+        // Nobody could type before that, so all of it is taken once more.
+        let unread = sheet.is_unread();
+        let late = self.early && !unread;
+        let types = (types || self.paper.is_changing(cx)) && !late;
         let new = content.map(|(revision, content)| (revision.to_string(), content));
-        let new = new.filter(|(version, _)| known.as_ref() != Some(version) && !types);
+        let is_new = |version: &String| late || known.as_ref() != Some(version);
+        let new = new.filter(|(version, _)| is_new(version) && !types);
         // A field that is composing takes no other text.
         let waits = composes && new.is_some();
         let new = new.filter(|_| !composes);
@@ -413,6 +448,7 @@ impl FileView {
         let picture = self.wanted_picture(sheet);
         if let Some((version, content)) = new {
             let held = Held::new(version, content, region(cx));
+            self.early = unread;
             let looks = self.looking.is_some();
             if let Content::Text(text) = &held.content {
                 let text = text.text.concat();
@@ -1623,6 +1659,12 @@ impl Render for FileView {
             }))
             .children(self.drawn_question(cx))
             .children(self.drawn_form(account, w, cx))
+            .children(sheet.is_unknown().then(|| {
+                unknown(self, cx, |this, cx| {
+                    let id = this.id.clone();
+                    this.call(cx, |drive, now| drive.start_without_draft(&id, now));
+                })
+            }))
             .children(stop)
             .children(self.undo_question(cx))
             .children(self.drawn_find(w, cx))

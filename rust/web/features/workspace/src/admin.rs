@@ -291,6 +291,9 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
             description.follow(about.description);
         }
     });
+    shell.protect(Signal::derive(move || {
+        name.is_changed() || description.is_changed()
+    }));
     let settings = Asked::new(shell, GetSettings {}).follow("workspace", &["workspace"]);
     let domains = Text::new("");
     Effect::new(move |_| {
@@ -304,9 +307,13 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
         let (Some(called), Some(described)) = (name.ready(), description.ready()) else {
             return shell.tell("Choose first which text to keep.");
         };
+        let (new_name, before_name) = name.sends();
+        let (new_description, before_description) = description.sends();
         let command = UpdateWorkspace {
-            name: Some(called.clone()),
-            description: Some(described.clone()),
+            name: new_name,
+            before_name,
+            description: new_description,
+            before_description,
             icon_seed: None,
         };
         run(shell, command, move |()| {
@@ -323,12 +330,13 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
         let Some(typed) = domains.ready() else {
             return shell.tell("Choose first which text to keep.");
         };
-        let list = typed
-            .split([',', ' '])
-            .map(str::trim)
-            .filter(|d| !d.is_empty());
+        let list = |text: &str| -> Vec<String> {
+            let words = text.split([',', ' ']).map(str::trim);
+            words.filter(|d| !d.is_empty()).map(str::to_owned).collect()
+        };
         let command = UpdateSettings {
-            allowed_email_domains: Some(list.map(str::to_owned).collect()),
+            allowed_email_domains: Some(list(&typed)),
+            before_email_domains: Some(list(&domains.seen())),
             ..UNCHANGED
         };
         settings.then(command, move |()| {

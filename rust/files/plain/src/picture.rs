@@ -182,6 +182,9 @@ fn why(error: ImageError) -> Refusal {
 struct Decoded {
     image: DynamicImage,
     profile: Option<Vec<u8>>,
+    /// By its camera's note the file holds it on its side, and it was put upright. The file's
+    /// sizes on paper are still those of what it holds.
+    aside: bool,
 }
 
 /// Decode what a header says is small enough, turned the way its camera's note
@@ -201,7 +204,18 @@ fn pixels(mut decoder: impl ImageDecoder, limits: &ImageLimits) -> Result<Decode
     let turned = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut image = DynamicImage::from_decoder(decoder).map_err(why)?;
     image.apply_orientation(turned);
-    Ok(Decoded { image, profile })
+    let aside = matches!(
+        turned,
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    );
+    Ok(Decoded {
+        image,
+        profile,
+        aside,
+    })
 }
 
 fn allowed(limits: &ImageLimits) -> Limits {
@@ -310,7 +324,7 @@ fn crc(data: &[u8]) -> u32 {
 }
 
 /// Those chunks of a PNG, to put behind the header of the edited one. `aside` says that it lies
-/// on its side now.
+/// on its side now, next to how this file holds it.
 fn said(bytes: &[u8], aside: bool) -> Vec<u8> {
     let (mut made, mut seen, mut at) = (Vec::new(), Vec::new(), HEAD);
     while let Some(length) = bytes.get(at..at + 4) {
@@ -388,6 +402,7 @@ pub struct Picture<'a> {
     limits: ImageLimits,
     image: DynamicImage,
     profile: Option<Vec<u8>>,
+    aside: bool,
     history: History<ImageEdit>,
 }
 
@@ -400,13 +415,18 @@ impl<'a> Picture<'a> {
         // The decoders are other people's code: one that gives up on a file
         // mustn't take the program with it.
         let decoded = std::panic::catch_unwind(AssertUnwindSafe(|| decode(kind, bytes, &limits)));
-        let Decoded { image, profile } = decoded.unwrap_or(Err(DAMAGED))?;
+        let Decoded {
+            image,
+            profile,
+            aside,
+        } = decoded.unwrap_or(Err(DAMAGED))?;
         Ok(Self {
             bytes,
             kind,
             limits,
             image,
             profile,
+            aside,
             history: History::default(),
         })
     }
@@ -500,7 +520,8 @@ impl<'a> Picture<'a> {
             });
         }
         let (image, profile) = (self.edited(), self.profile.as_ref());
-        let aside = self.view().turns % 2 == 1;
+        // Turned on its side twice, by the camera's note and by hand, it isn't.
+        let aside = self.aside != (self.view().turns % 2 == 1);
         let mut bytes = Vec::new();
         match self.kind {
             ImageKind::Png => {

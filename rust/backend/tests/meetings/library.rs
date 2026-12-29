@@ -46,6 +46,7 @@ fn rename(transcript: &Id, title: &str) -> RenameTranscript {
     RenameTranscript {
         transcript: transcript.clone(),
         title: title.into(),
+        before: None,
     }
 }
 
@@ -69,6 +70,7 @@ async fn whoever_may_not_read_transcripts_learns_nothing() {
     let edit = EditLine {
         line: Id::new(line).unwrap(),
         text: "x".into(),
+        before: None,
     };
     let summarize = Summarize {
         transcript: transcript.clone(),
@@ -134,6 +136,12 @@ async fn whoever_started_it_may_correct_it() {
         .unwrap();
     let change: Transcript = event(&mut socket, "transcript").await;
     assert_eq!(change.title.as_deref(), Some("Plan B"));
+    // It had no title when they began.
+    let late = RenameTranscript {
+        before: Some(String::new()),
+        ..rename(&transcript, "Plan C")
+    };
+    assert_eq!(code(hall.run(&mira, &late).await), Code::Conflict);
     assert!(!change.can_edit);
     let line = hall
         .ask(&theo, &page(&transcript, None))
@@ -144,6 +152,11 @@ async fn whoever_started_it_may_correct_it() {
     let edit = |text: &str| EditLine {
         line: line.id.clone(),
         text: text.into(),
+        before: None,
+    };
+    let over = |text: &str, before: &str| EditLine {
+        before: Some(before.into()),
+        ..edit(text)
     };
     assert_eq!(code(hall.run(&theo, &edit("x")).await), Code::Denied);
     assert_eq!(code(hall.run(&mira, &edit("  ")).await), Code::Invalid);
@@ -151,6 +164,16 @@ async fn whoever_started_it_may_correct_it() {
     let seen: Line = event(&mut socket, "line").await;
     assert_eq!((seen.text.as_str(), seen.edited), ("Hello.", true));
     assert_eq!(seen.name, "Mira");
+    // Somebody who still sees the old text doesn't replace the new one, unless it is the same.
+    let boss = hall.person("boss").await;
+    assert_eq!(
+        code(hall.run(&boss, &over("Hallo.", "Helo.")).await),
+        Code::Conflict
+    );
+    hall.run(&boss, &over("Hello.", "Helo.")).await.unwrap();
+    hall.run(&boss, &over("Hello!", " Hello. ")).await.unwrap();
+    let lines = hall.ask(&theo, &page(&transcript, None)).await.unwrap();
+    assert_eq!(lines.lines[0].text, "Hello!");
     let detail = hall.ask(&mira, &get(&transcript)).await.unwrap();
     assert!(detail.transcript.can_edit);
     assert_eq!((detail.summary, detail.summaries_go_to), (None, None));

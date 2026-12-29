@@ -176,6 +176,9 @@ fn fields(rows: &Rows, who: &'static str, what: &'static str) -> Vec<AnyView> {
     rows.iter().map(draw).collect()
 }
 
+const CHANGED: &str = "Somebody else has changed this summary meanwhile. Copy what you need and close \
+                       this to see theirs, or save again to put yours in its place.";
+
 fn form(sheet: Sheet, summary: Summary, editing: RwSignal<bool>) -> AnyView {
     let overview = RwSignal::new(summary.overview.clone());
     let (points, decisions) = (joined(&summary.key_points), joined(&summary.decisions));
@@ -193,6 +196,15 @@ fn form(sheet: Sheet, summary: Summary, editing: RwSignal<bool>) -> AnyView {
         event.prevent_default();
         if busy.get_untracked() {
             return;
+        }
+        let now = sheet
+            .detail
+            .with_untracked(|one| one.as_ref()?.summary.clone());
+        if let Some(now) = now
+            && kept.with_value(|(seen, ..)| *seen != now)
+        {
+            kept.update_value(|(seen, ..)| *seen = now);
+            return problem.set(Some(CHANGED.into()));
         }
         let new = kept.with_value(|(old, tasks, highlights)| {
             let read = |rows: &Rows| -> Vec<(String, String)> {
@@ -224,6 +236,7 @@ fn form(sheet: Sheet, summary: Summary, editing: RwSignal<bool>) -> AnyView {
         let command = EditSummary {
             transcript: sheet.id.get_value(),
             summary,
+            before: Some(kept.with_value(|(seen, ..)| seen.clone())),
         };
         problem.set(None);
         busy.set(true);
@@ -238,6 +251,8 @@ fn form(sheet: Sheet, summary: Summary, editing: RwSignal<bool>) -> AnyView {
                 }
                 Err(failure) => {
                     problem.try_set(Some(failure.message));
+                    // It can be another one by now, and then this says so with the next click.
+                    sheet.ask();
                 }
             }
         });

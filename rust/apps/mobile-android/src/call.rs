@@ -9,6 +9,7 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use aulora_screens::calling::{self, Act, Call, Sound};
@@ -35,7 +36,8 @@ const CHANNEL: &str = "ongoing-call";
 
 /// What the notification itself does in the activity: it opens the call.
 pub const OPEN: &str = "call";
-// What the service is told, by the app and by the buttons of the notification.
+// What the service is told, by the app and by the buttons of the notification. Those of the buttons
+// have the number of their call behind them: see [`says`].
 const BEGIN: &str = "call-begin";
 pub const MUTE: &str = "call-mute";
 pub const UNMUTE: &str = "call-unmute";
@@ -47,6 +49,9 @@ const ASKS_MICROPHONE: jint = 2;
 const ASKS_NOTIFICATIONS: jint = 3;
 const ASKS_CAMERA: jint = 4;
 const ASKS_PHOTO: jint = 5;
+
+/// When to try again, in milliseconds, to show something that Android has refused.
+pub const AGAIN: u64 = 2_000;
 
 /// What others see while the phone's screen is shared.
 const SHARES: &str = "Others see your screen.";
@@ -79,12 +84,17 @@ struct Held {
     choice: Choice,
     /// The one that Android says it uses.
     output: Option<Output>,
+    /// What Android shows. Nothing if it has refused it.
     notice: Option<Notice>,
+    /// It has refused another one, and when.
+    refused: Option<Instant>,
 }
 
 /// What the notification says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Notice {
+    /// Which call its buttons are for: [`Call::turn`].
+    turn: u64,
     title: String,
     text: String,
     /// What the button about the microphone does, if there is one.
@@ -116,6 +126,7 @@ impl Notice {
         let transcript = call.transcript.map(|about| about.sentence);
         let parts = [shares.then_some(SHARES), Some(how), transcript];
         Self {
+            turn: call.turn,
             title: call.title.clone(),
             text: parts.into_iter().flatten().collect::<Vec<_>>().join(" "),
             mute: allowed.then_some(!call.is_muted),
@@ -141,6 +152,14 @@ impl Notice {
             buttons.push(("Stop sharing", UNSHARE));
         }
         buttons.push(("Leave call", LEAVE));
+        let buttons = buttons.into_iter();
+        let buttons: Vec<_> = buttons
+            .map(|(name, action)| (name, says(action, self.turn)))
+            .collect();
+        let buttons: Vec<_> = buttons
+            .iter()
+            .map(|(name, action)| (*name, action.as_str()))
+            .collect();
         let content = notification::Content {
             channel: (CHANNEL, "Ongoing calls"),
             title: &self.title,
@@ -171,6 +190,25 @@ impl Notice {
         };
         service.start_foreground(env, NOTICE, &notice, kind)
     }
+}
+
+/// What a button outside of the app tells the service. Android can deliver it when that call is over
+/// and the next one is there, so it says which one it means.
+pub fn says(action: &str, turn: u64) -> String {
+    format!("{action} {turn}")
+}
+
+/// What a button wants, and of which call. Nothing if it is none of ours.
+fn wanted(action: &str) -> Option<(Act, u64)> {
+    let (action, turn) = action.split_once(' ')?;
+    let act = match action {
+        MUTE => Act::Mute(true),
+        UNMUTE => Act::Mute(false),
+        UNSHARE => Act::Share(false),
+        LEAVE => Act::Leave,
+        _ => return None,
+    };
+    Some((act, turn.parse().ok()?))
 }
 
 fn is_held() -> bool {
@@ -237,8 +275,16 @@ fn update(env: &mut Env, call: &Call) -> Result<()> {
     let context: &Context = service.as_ref();
     let allowed = is_allowed(env, context, voice::MICROPHONE)?;
     let new = Notice::of(call, allowed, screen::is_held());
-    let old = HELD.with_borrow_mut(|held| held.as_mut()?.notice.replace(new.clone()));
+    let (old, refused) = HELD.with_borrow(|held| {
+        let held = held.as_ref();
+        held.map_or((None, None), |held| (held.notice.clone(), held.refused))
+    });
+    let is_early = refused.is_some_and(|at| at.elapsed() < Duration::from_millis(AGAIN));
     if old.as_ref() == Some(&new) {
+        Held::update(|held| held.refused = None);
+        return Ok(());
+    }
+    if is_early {
         return Ok(());
     }
     let shown = if old.is_some_and(|old| (old.records, old.shares) == (new.records, new.shares)) {
@@ -247,11 +293,23 @@ fn update(env: &mut Env, call: &Call) -> Result<()> {
     } else {
         new.promote(env, &service)
     };
-    if shown.is_err() {
-        // The call goes on with the notification that there is.
+    let is_shown = shown.is_ok();
+    if !is_shown {
+        // The call goes on with the notification that there is, and this one is tried again.
         env.exception_clear();
     }
+    Held::update(|held| {
+        held.refused = (!is_shown).then(Instant::now);
+        if is_shown {
+            held.notice = Some(new);
+        }
+    });
     Ok(())
+}
+
+/// Whether Android has to be asked again to show how the call is.
+pub fn is_refused() -> bool {
+    HELD.with_borrow(|held| held.as_ref().is_some_and(|held| held.refused.is_some()))
 }
 
 /// Android started the service. False if that wasn't for a call.
@@ -263,16 +321,20 @@ pub fn began(env: &mut Env, id: jlong, service: &Service, intent: &Intent) -> Re
     if action.is_null() {
         return Ok(false);
     }
-    let act = match action.try_to_string(env)?.as_str() {
-        BEGIN => return begin(env, id, service).map(|()| true),
-        MUTE => Act::Mute(true),
-        UNMUTE => Act::Mute(false),
-        UNSHARE => Act::Share(false),
-        LEAVE => Act::Leave,
-        _ => return Ok(false),
+    let action = action.try_to_string(env)?;
+    if action == BEGIN {
+        return begin(env, id, service).map(|()| true);
+    }
+    let Some((act, turn)) = wanted(&action) else {
+        return Ok(false);
     };
     match app::running() {
-        Some(app) if is_mine(id) => app.act_in_call(env, act)?,
+        Some(app) if is_mine(id) => {
+            // Nobody has seen buttons for the next one yet.
+            if current(&app).is_some_and(|call| call.turn == turn) {
+                app.act_in_call(env, act)?;
+            }
+        }
         // A notification of a process that has ended, whose service Android started for this.
         _ => service.stop_self(env)?,
     }
@@ -289,6 +351,7 @@ fn begin(env: &mut Env, id: jlong, service: &Service) -> Result<()> {
         Some(call) => Notice::of(call, allowed, screen::is_held()),
         // It has ended meanwhile, and Android wants to see a notification all the same.
         None => Notice {
+            turn: 0,
             title: "Call".into(),
             text: "The call has ended.".into(),
             mute: None,
@@ -353,6 +416,7 @@ impl Held {
             choice: Choice::default(),
             output: None,
             notice: Some(notice),
+            refused: None,
         }));
         let sound = match answer {
             voice::AUDIOFOCUS_REQUEST_GRANTED => Sound::Began,
@@ -624,6 +688,7 @@ mod tests {
     fn call() -> Call {
         Call {
             account: 1,
+            turn: 1,
             title: "general".into(),
             state: None,
             since: None,
@@ -674,6 +739,27 @@ mod tests {
         // What others see comes first.
         let shares = Notice::of(&call(), true, true);
         assert_eq!(shares.text, "Others see your screen. You’re muted.");
+    }
+
+    #[test]
+    fn a_button_is_for_the_call_that_it_was_shown_with() {
+        let next = Call { turn: 2, ..call() };
+        // The same words, and still another notification.
+        assert_ne!(
+            Notice::of(&call(), true, false),
+            Notice::of(&next, true, false)
+        );
+        for (action, act) in [
+            (MUTE, Act::Mute(true)),
+            (UNMUTE, Act::Mute(false)),
+            (UNSHARE, Act::Share(false)),
+            (LEAVE, Act::Leave),
+        ] {
+            assert_eq!(wanted(&says(action, 2)), Some((act, 2)));
+        }
+        for other in [BEGIN, LEAVE, "call-leave ", "call-leave x", "audio-end 2"] {
+            assert_eq!(wanted(other), None, "{other}");
+        }
     }
 
     #[test]

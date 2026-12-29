@@ -238,6 +238,8 @@ struct Rig {
     /// What nobody has done yet. The store works at once.
     wants: Vec<Want>,
     says: Vec<Say>,
+    /// The store can't do anything now.
+    broken: bool,
     wake: Option<u64>,
     ids: u32,
     /// The outbox of the account, which outlives the app.
@@ -256,6 +258,7 @@ impl Rig {
             time,
             wants: vec![],
             says: vec![],
+            broken: false,
             wake: None,
             ids: 0,
             outbox: vec![],
@@ -317,7 +320,12 @@ impl Rig {
         self.wake = out.wake;
         for want in out.wants {
             if let Want::Store(job) = want {
-                if let Some(back) = self.cabinet.run(&mut self.store, job) {
+                let back = if self.broken {
+                    job.without_store()
+                } else {
+                    self.cabinet.run(&mut self.store, job)
+                };
+                if let Some(back) = back {
                     let out = self.boards.back(back, self.now());
                     self.take(out);
                 }
@@ -552,7 +560,8 @@ fn a_board_is_there_after_a_restart_and_says_how_old_it_is() {
     assert_eq!(rig.column("todo"), ["c2", "c1"]);
     let open = rig.boards.board(&id("b")).unwrap();
     assert_eq!(*open.fresh(), Fresh::Old(last));
-    // Only what came since is asked for.
+    // Only what came since is asked for, but all of the list: other roles can have hidden a
+    // board while the app was closed.
     let follows = |rig: &Rig, wanted: &str| {
         rig.wants.iter().find_map(|want| match want {
             Want::Follow { stream, from } if stream == wanted => Some(*from),
@@ -560,6 +569,7 @@ fn a_board_is_there_after_a_restart_and_says_how_old_it_is() {
         })
     };
     assert_eq!(follows(&rig, "board:b"), Some(Some(2)));
+    assert_eq!(follows(&rig, "boards"), Some(None));
 
     // The whole card is there too, by nothing but its ID.
     rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
@@ -947,6 +957,48 @@ fn what_someone_wrote_is_there_after_a_restart() {
     assert_eq!(rig.state(&Spot::Notes), Some(&FormState::Contested));
 }
 
+/// Handing words to the store isn't enough: it can be full or locked.
+#[test]
+fn words_count_as_kept_once_the_store_has_them() {
+    let why = "This device can’t keep what you write. Save it before you close Aulora.";
+    let kept = |rig: &Rig| has_unsaved(&rig.store).unwrap();
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.broken = true;
+    rig.write(Spot::Notes, "Bring");
+    rig.waits(500);
+    rig.write(Spot::Notes, "Bring tar");
+    rig.waits(500);
+    assert_eq!(rig.told(), [why], "it is said once");
+    assert!(rig.boards.is_busy() && !kept(&rig));
+    // The store doesn't have them, so whoever comes back finds them here.
+    rig.call(|boards, now| boards.close_card(&id("c1"), now));
+    rig.call(|boards, now| boards.close(&id("b"), now));
+    assert!(rig.boards.card(&id("c1")).is_none());
+    rig.open();
+    rig.call(|boards, now| boards.open_card(&id("c1"), Some(&id("b")), now));
+    assert_eq!(rig.sheet().text(&Spot::Notes), "Bring tar");
+    // It tries again by itself, less and less often.
+    let next = rig.wake.unwrap();
+    assert!((1..=2_000).contains(&next), "{next}");
+    rig.broken = false;
+    rig.waits(next);
+    assert!(!rig.boards.is_busy() && kept(&rig));
+
+    // What someone takes back is thrown away there too, and at the latest before the app ends.
+    rig.broken = true;
+    rig.quiet();
+    rig.call(|boards, now| boards.discard(&id("c1"), &Spot::Notes, now));
+    rig.waits(500);
+    assert!(rig.told().is_empty(), "nobody misses it");
+    assert!(kept(&rig));
+    rig.broken = false;
+    rig.call(Boards::pause);
+    assert!(!kept(&rig));
+    rig.restart();
+    assert_eq!(rig.boards.has_unsaved(), Some(false));
+}
+
 /// The app ends before the answer to a save, and what was typed since is the text from before.
 #[test]
 fn a_change_undone_during_its_save_survives_the_end_of_the_app() {
@@ -1227,6 +1279,50 @@ fn a_comment_that_was_changed_elsewhere_is_never_written_over_unseen() {
     assert_eq!(rig.sheet().saved(&spot), Some("Mine, best"));
 }
 
+/// The text of an older comment is only here once someone loads it.
+#[test]
+fn an_older_comment_is_never_written_over_unseen() {
+    let spot = Spot::EditComment(id("k0"));
+    let older = |body: &str, revision| {
+        let mut own = comment("k0", "mira", body);
+        (own.at, own.revision) = (1, revision);
+        CommentPage {
+            comments: vec![own],
+            next: None,
+        }
+    };
+    let begin = |rig: &mut Rig, head| {
+        rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+        let mut found = whole(card());
+        found.comments.next = Some(Cursor {
+            at: 5,
+            id: "k1".into(),
+        });
+        rig.arrives("card:c1", head, found);
+        rig.quiet();
+        rig.call(|boards, now| boards.load_older(&id("c1"), now));
+        rig.asked().0
+    };
+    let mut rig = Rig::ready();
+    let ask = begin(&mut rig, 1);
+    rig.answers(ask, older("Mine", 0));
+    rig.write(spot.clone(), "Mine, better");
+    rig.waits(500);
+
+    // The app starts again, and meanwhile the same person changed it on the phone.
+    rig.restart();
+    rig.enter();
+    rig.open();
+    let ask = begin(&mut rig, 2);
+    rig.answers(ask, older("From the phone", 1));
+    assert_eq!(rig.state(&spot), Some(&FormState::Contested));
+    assert_eq!(rig.sheet().text(&spot), "Mine, better");
+    rig.save(spot.clone());
+    rig.sends_nothing();
+    rig.call(|boards, now| boards.replace(&id("c1"), &spot, now));
+    assert_eq!(rig.sent().1.name(), "board.edit_comment");
+}
+
 /// Whoever signs out is asked about it, wherever it is.
 #[test]
 fn what_someone_wrote_is_known_until_the_server_has_it() {
@@ -1393,6 +1489,71 @@ fn what_is_in_the_outbox_goes_with_the_access_and_its_words_come_back() {
     assert_eq!(rig.rescued(), [("Comment on “Card c1”", "The long one")]);
     rig.posts();
     assert!(rig.outbox.is_empty());
+}
+
+#[test]
+fn a_new_card_whose_column_is_gone_comes_back() {
+    let without = |revision| {
+        let mut own = board();
+        own.columns.remove(1);
+        own.revision = revision;
+        own
+    };
+    let write = || {
+        let mut rig = Rig::ready();
+        let spot = BoardSpot::NewCard("doing".into());
+        rig.call(|boards, now| boards.write_board(&id("b"), &spot, "Paint".into(), now));
+        rig.call(|boards, now| boards.save_board(&id("b"), &spot, now));
+        rig.posts();
+        assert_eq!(rig.column("doing"), ["c3", "Paint"]);
+        rig.quiet();
+        rig
+    };
+    let words = [("New card on “Trail”", "Paint")];
+    // The column goes first, and then the server refuses the card.
+    let mut rig = write();
+    rig.event("board:b", 2, "board", without(2));
+    assert!(rig.rescued().is_empty(), "it can still arrive");
+    rig.takes(Some("That column is gone."));
+    assert_eq!(rig.rescued(), words);
+    rig.posts();
+    assert!(rig.outbox.is_empty());
+    // The other way round.
+    let mut rig = write();
+    rig.takes(Some("That column is full."));
+    assert!(rig.rescued().is_empty(), "it stands there with its reason");
+    assert_eq!(rig.column("doing"), ["c3", "Paint"]);
+    rig.event("board:b", 2, "board", without(2));
+    assert_eq!(rig.rescued(), words);
+    // Nobody had the board open.
+    let mut rig = write();
+    rig.takes(Some("That column is full."));
+    rig.restart();
+    rig.tells();
+    rig.enter();
+    rig.open();
+    assert!(rig.rescued().is_empty(), "this is from before");
+    let mut now = snapshot();
+    (now.board, now.cards) = (without(2), vec![]);
+    rig.hears_board(9, now);
+    assert_eq!(rig.rescued(), words);
+}
+
+#[test]
+fn an_answer_on_its_way_brings_no_card_of_a_lost_board_back() {
+    let mut rig = Rig::ready();
+    rig.call(|boards, now| boards.find_cards(1, wanted("card"), now));
+    let (ask, _) = rig.asked();
+    rig.closes("board:b");
+    let hit = |board: &str, name| CardHit {
+        board: id(board),
+        card: summary(name, "todo"),
+    };
+    let hits = vec![hit("b", "c1"), hit("other", "c9")];
+    rig.answers(ask, CardPage { hits, next: None });
+    let search = rig.boards.search(1).unwrap();
+    let found: Vec<&str> = search.hits.iter().map(|hit| hit.board.as_str()).collect();
+    assert_eq!((found, search.is_busy), (vec!["other"], false));
 }
 
 #[test]

@@ -42,3 +42,4 @@ serde_json = "1"
 aulora-account = { path = "../account", features = ["fixtures"] }
 aulora-calls = { path = "../calls", features = ["fixtures"] }
 aulora-media-kind = { path = "../media-kind", features = ["fixtures"] }
+aulora-storage = { path = "../storage", features = ["fixtures"] }

@@ -610,6 +610,39 @@ fn each_conversation_gets_its_own_answers() {
 }
 
 #[test]
+fn a_jump_into_the_past_leaves_no_hole_in_what_is_kept() {
+    let near = |talk: &mut Conversation, now: Now| talk.near_start(&Place::Channel, now);
+    let seqs = |app: &App| -> Vec<i64> {
+        let keys = app.talk("c").messages().keys();
+        keys.map(|key| key.seq).collect()
+    };
+    let mut app = App::online();
+    app.open("c");
+    app.has("c", 100, window(50..=60, true, false));
+    app.with("c", |talk, now| talk.go_to(id("m12"), now));
+    app.answer(
+        "chat.locate",
+        &json!({"message": message(12, "theo"), "root": null, "window": window(10..=15, true, true)}),
+    );
+    app.with("c", near);
+    app.answer("chat.history", &json!(window(1..=9, false, false)));
+    assert_eq!(seqs(&app), (1..=15).collect::<Vec<i64>>());
+
+    app.restart();
+    app.open("c");
+    assert_eq!(seqs(&app), (50..=60).collect::<Vec<i64>>());
+    // What comes before isn't here, though something older is.
+    app.with("c", near);
+    app.answer("chat.history", &json!(window(40..=49, true, false)));
+    assert_eq!(seqs(&app), (40..=60).collect::<Vec<i64>>());
+    assert!(app.talk("c").messages().has_older());
+    // That page touches what is here.
+    app.restart();
+    app.open("c");
+    assert_eq!(seqs(&app), (40..=60).collect::<Vec<i64>>());
+}
+
+#[test]
 fn a_closed_conversation_hears_nothing_more() {
     let mut app = App::online();
     app.open("c");
@@ -623,6 +656,22 @@ fn a_closed_conversation_hears_nothing_more() {
     // What was written is there the next time.
     app.open("c");
     assert_eq!(app.talk("c").draft(&Slot::Channel), "a thought");
+}
+
+/// Only for a store that goes with the app, see `Talks::remember`.
+#[test]
+fn a_closed_conversation_can_still_say_what_is_written_in_it() {
+    let mut app = App::online();
+    app.open("c");
+    app.has("c", 100, window(1..=3, false, false));
+    app.write("c", "a thought");
+    app.talks.remember(&id("c"));
+    app.call(|talks, accounts, now| talks.close(accounts, &id("c"), now));
+    assert_eq!(app.talks.written().collect::<Vec<_>>(), ["a thought"]);
+    // From here on the open one has it.
+    app.open("c");
+    app.write("c", "");
+    assert_eq!(app.talks.written().count(), 0);
 }
 
 #[test]
@@ -744,8 +793,26 @@ fn the_search_finds_what_nobody_has_opened() {
     // Someone may have changed it since, so only the server's word counts.
     app.answer("chat.messages", &json!([old]));
     let search = app.talks.search();
-    assert_eq!(search.messages, [old]);
+    assert_eq!(search.messages, std::slice::from_ref(&old));
     assert!(search.is_done && !search.is_busy);
+
+    // It is deleted while the results are on screen, and somebody has the channel open.
+    app.open("c");
+    app.has("c", 100, window(50..=60, true, false));
+    app.says.clear();
+    let gone = chat::Message {
+        body: None,
+        deleted_at: Some(1),
+        ..old
+    };
+    app.hear(Server::Event {
+        stream: "chat:c".into(),
+        seq: 101,
+        kind: "message".into(),
+        data: Some(serde_json::to_value(gone).unwrap()),
+    });
+    assert!(app.talks.search().messages.is_empty());
+    assert!(app.says.iter().any(|say| matches!(say, Say::Found)));
 
     // Someone who isn't in the workspace any more keeps none of it.
     app.belongs(fixtures::workspace(&[], &[]));
@@ -925,6 +992,55 @@ fn a_channel_that_was_lost_while_the_app_was_closed_goes_with_the_list() {
     assert!(app.talk("c").messages().is_empty());
     assert_eq!(app.draft("d"), "a thought about d");
     assert_eq!(app.draft("e"), "a thought about e");
+}
+
+#[test]
+fn whoever_was_removed_while_the_app_was_closed_keeps_nothing_of_it() {
+    let mut app = App::online();
+    app.belongs(fixtures::workspace(&[], &readable(&["c"])));
+    app.open("c");
+    app.has("c", 100, window(1..=3, false, false));
+    app.write("c", "a thought");
+    app.starts_again();
+    // Nobody follows the workspace now, so no stream of it ends.
+    app.hear(Server::Snapshot {
+        stream: "user:mira".into(),
+        head: 1,
+        data: fixtures::user(false, &[], false),
+    });
+    assert_eq!(app.rescued(), ["a thought"]);
+    app.restart();
+    assert_eq!(app.draft("c"), "");
+    assert!(app.talk("c").messages().is_empty());
+}
+
+#[test]
+fn a_group_that_someone_has_left_goes_from_the_device() {
+    let mut app = App::online();
+    app.belongs(fixtures::workspace(&[], &[]));
+    let mut group = readable(&["g"]).remove(0);
+    group["kind"] = json!("group_dm");
+    let event = |seq, kind: &str, data| Server::Event {
+        stream: "user:mira".into(),
+        seq,
+        kind: kind.into(),
+        data: Some(data),
+    };
+    app.hear(event(2, "direct", group));
+    app.open("g");
+    app.has("g", 100, window(1..=3, false, false));
+    app.write("g", "a thought");
+    app.close("g");
+    app.says.clear();
+    // The rights come first, and say nothing of conversations.
+    app.hear(event(3, "access", fixtures::access(&[], false)));
+    app.pass(5_000);
+    assert!(app.rescued().is_empty());
+    app.hear(event(4, "own", fixtures::user(true, &[], false)));
+    assert_eq!(app.rescued(), ["a thought"]);
+    app.restart();
+    assert_eq!(app.draft("g"), "");
+    assert!(app.talk("g").messages().is_empty());
 }
 
 #[test]

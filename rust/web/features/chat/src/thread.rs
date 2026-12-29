@@ -13,49 +13,88 @@ use aulora_api::{
     access::Permission,
     chat::{Anchor, FollowThread, Followed, GetThread, Message, SeeThreads, ThreadPage, Threads},
 };
+use aulora_web_client::Link;
 use aulora_web_identity::{act, run};
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{Show, Timeline};
+use aulora_web_ui::{Show, Timeline, fresh_id};
 use leptos::{prelude::*, task::spawn_local};
 
 #[component]
 pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
     let shell = room.shell;
     let line = Line::new(shell, room.id(), Some(root.clone()));
-    let id = StoredValue::new(root.clone());
+    let id = StoredValue::new(root);
     let following = RwSignal::new(false);
-    line.expect();
     room.root.set(None);
     room.thread.set(Some(line));
-    let target = room.target.try_update_value(Option::take).flatten();
-    spawn_local(async move {
-        let from = target
-            .as_ref()
-            .map_or(Anchor::Newest, |reply| Anchor::Around(reply.seq));
+    let target = StoredValue::new(room.target.try_update_value(Option::take).flatten());
+    let loading = StoredValue::new(false);
+    let load = move || {
+        if loading.get_value() {
+            return;
+        }
+        loading.set_value(true);
+        line.expect();
+        room.root_heard.set_value(false);
+        let reply = target.get_value();
+        let from = match (&reply, line.first()) {
+            (Some(reply), _) => Anchor::Around(reply.seq),
+            // Someone reads further up.
+            (None, Some(first)) if line.behind.get_untracked() => Anchor::Around(first.seq),
+            _ => Anchor::Newest,
+        };
         let question = GetThread {
-            thread: root,
+            thread: id.get_value(),
             from,
             limit: None,
         };
-        let found = shell.http().ask(&question).await;
-        if !line.alive() {
-            return;
-        }
-        match found {
-            Ok(found) => {
-                following.set(found.following);
-                line.show(found.replies);
-                // One from an event is as new or newer.
-                if room.root.with_untracked(Option::is_none) {
-                    room.root.set(Some(found.root));
+        spawn_local(async move {
+            let found = shell.http().ask(&question).await;
+            if !line.alive() {
+                return;
+            }
+            loading.set_value(false);
+            match found {
+                Ok(found) => {
+                    target.set_value(None);
+                    following.set(found.following);
+                    line.show(found.replies);
+                    // One from an event is as new or newer.
+                    if !room.root_heard.get_value() {
+                        room.root.set(Some(found.root));
+                    }
+                    let row = reply.and_then(|reply| line.row_of(&reply.id));
+                    if let Some(row) = row {
+                        line.rows.focus(row);
+                    }
                 }
-                let row = target.and_then(|reply| line.row_of(&reply.id));
-                if let Some(row) = row {
-                    line.rows.focus(row);
+                Err(failure) => {
+                    line.gave_up();
+                    // What is here stays, and is only not the newest.
+                    if line.loaded.get_untracked() {
+                        shell.tell(failure.message);
+                    } else {
+                        line.problem.set(Some(failure.message));
+                    }
                 }
             }
-            Err(failure) => line.problem.set(Some(failure.message)),
+        });
+    };
+    load();
+    let link = shell.link();
+    Effect::new(move |_| {
+        // It couldn't be loaded, such as without a connection.
+        let online = link.get() == Link::Online;
+        if online && !line.loaded.get_untracked() && line.problem.with_untracked(Option::is_some) {
+            load();
         }
+    });
+    Effect::new(move |before: Option<u32>| {
+        let now = room.renewed.get();
+        if before.is_some_and(|before| before != now) {
+            load();
+        }
+        now
     });
     on_cleanup(move || {
         // Another thread can be open already.
@@ -71,16 +110,13 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
     let first = room.root;
     // A memo, so that a reaction to the first message leaves the composer alone.
     let there = Memo::new(move |_| first.with(Option::is_some));
-    // What was mentioned here is seen once its end is on screen.
-    let seen = line.rows.seen();
+    // What was mentioned here is seen once its end has stayed on screen.
     let told = StoredValue::new(0_i64);
-    Effect::new(move |_| {
-        let Some(message) = seen.get().and_then(|row| line.message(row)) else {
-            return;
-        };
-        if message.seq > told.get_value() {
-            told.set_value(message.seq);
-            room.see_thread(id.get_value(), message.seq);
+    let loaded = Memo::new(move |_| line.loaded.get());
+    room.when_read(line, loaded, move |seq| {
+        if seq > told.get_value() {
+            told.set_value(seq);
+            room.see_thread(id.get_value(), seq);
         }
     });
     let actions = Actions::new(room, true);
@@ -111,10 +147,12 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
             }
         });
     };
+    // Several channels can be in the page, each with its thread.
+    let title = fresh_id("thread");
     view! {
         <section
             class="thread conversation"
-            aria-labelledby="thread-title"
+            aria-labelledby=title.clone()
             on:drop=move |event| {
                 if attaches.get_untracked() {
                     tray.get_untracked().dropped(&event);
@@ -122,7 +160,7 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
             }
         >
             <header>
-                <h2 id="thread-title">"Thread"</h2>
+                <h2 id=title.clone()>"Thread"</h2>
                 <button
                     class="button"
                     type="button"
@@ -139,6 +177,14 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
                 <Show when=move || line.problem.with(Option::is_some)>
                     <p class="problem" role="alert">
                         {move || line.problem.get()}
+                    </p>
+                    <button class="button" type="button" on:click=move |_| load()>
+                        "Try again"
+                    </button>
+                </Show>
+                <Show when=move || !line.loaded.get() && line.problem.with(Option::is_none)>
+                    <p class="hint" role="status">
+                        "Loading…"
                     </p>
                 </Show>
                 {move || {
@@ -218,7 +264,7 @@ pub fn ThreadList(shell: Shell) -> impl IntoView {
     let link = shell.link();
     Effect::new(move |_| {
         changed.track();
-        if link.get() == aulora_web_client::Link::Online {
+        if link.get() == Link::Online {
             load(false);
         }
     });

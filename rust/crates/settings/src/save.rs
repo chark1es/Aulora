@@ -2,14 +2,14 @@
 
 use aulora_account::{Account, Accounts, Now};
 use aulora_api::{
-    Id,
+    Command, Id,
     access::{
         GetOverrides, GetSettings, Override, Permissions, RenameCategory, Scope, SetNickname,
         SetOverrides, SetRolePermissions, Target, UpdateChannel, UpdateRole, UpdateSettings,
         UpdateWorkspace,
     },
     administration::{self, ChangeOverrides, GetEnvironment, GetOverview, SetStorage},
-    bots::{Bot, Bots, File, GetSource, SaveFiles, SetGrants, UpdateBot},
+    bots::{Bot, Bots, File, GetSource, Granted, SaveFiles, SetGrants, UpdateBot},
     identity::{
         self, ChangeMail, ChangeSettings, GetMailSettings, GetSignInSettings, MailProvider, Tls,
     },
@@ -21,8 +21,8 @@ use aulora_client_calls::transcript::retention;
 use aulora_client_settings::features::{PEOPLE_IN_A_CALL, people_in_a_call};
 
 use crate::{
-    Field, Grants, Page, Settings, Step, UNCHANGED, Why, acts::Act, making::Then, parse_rights,
-    words,
+    Field, Grants, Page, Settings, Step, UNCHANGED, Why, acts::Act, careful::WAIT, making::Then,
+    parse_rights, words,
 };
 
 const MEANWHILE: &str = "Somebody else has changed this since you began. Choose which one to keep, \
@@ -271,6 +271,13 @@ impl Settings {
             let own = changes.iter().filter(|(field, _)| fields.contains(field));
             own.cloned().collect()
         };
+        // What they changed it from. If the server has something else by now, it says so.
+        let seen = |field: &Field| {
+            text(field)?;
+            let draft = self.drafts.get(page, field);
+            let base = draft.and_then(|draft| draft.base.clone());
+            base.or_else(|| self.current(account, page, field))
+        };
         let mut acts = vec![];
         let mut add = |act: Act, saves: Vec<Change>| {
             if !saves.is_empty() {
@@ -300,13 +307,16 @@ impl Settings {
                 let command = SetNickname {
                     user: user.clone(),
                     nickname: nickname.filter(|name| !name.is_empty()),
+                    before: seen(&Field::Name),
                 };
                 add(Act::command(page, command), some(&[Field::Name]));
             }
             Page::Workspace => {
                 let command = UpdateWorkspace {
                     name: text(&Field::Name),
+                    before_name: seen(&Field::Name),
                     description: text(&Field::About),
+                    before_description: seen(&Field::About),
                     icon_seed: None,
                 };
                 let saves = some(&[Field::Name, Field::About]);
@@ -316,6 +326,7 @@ impl Settings {
                 let days = text(&Field::AuditDays).map(|text| whole_number(&text, DAYS));
                 let command = UpdateSettings {
                     allowed_email_domains: text(&Field::Domains).map(|text| list(&text)),
+                    before_email_domains: seen(&Field::Domains).map(|text| list(&text)),
                     max_call_participants: limit.transpose()?,
                     audit_days: days.transpose()?,
                     ..UNCHANGED
@@ -327,7 +338,9 @@ impl Settings {
                 let command = UpdateChannel {
                     channel: channel.clone(),
                     name: text(&Field::Name),
+                    before_name: seen(&Field::Name),
                     topic: text(&Field::About),
+                    before_topic: seen(&Field::About),
                 };
                 let saves = some(&[Field::Name, Field::About]);
                 add(Act::command(page, command), saves);
@@ -335,7 +348,12 @@ impl Settings {
             Page::Category(category) => {
                 if let Some(name) = text(&Field::Name) {
                     let category = category.clone();
-                    let command = RenameCategory { category, name };
+                    let before = seen(&Field::Name);
+                    let command = RenameCategory {
+                        category,
+                        name,
+                        before,
+                    };
                     add(Act::command(page, command), some(&[Field::Name]));
                 }
             }
@@ -343,7 +361,9 @@ impl Settings {
                 let command = UpdateRole {
                     role: role.clone(),
                     name: text(&Field::Name),
+                    before_name: seen(&Field::Name),
                     color: text(&Field::Color).map(|color| color.trim().to_owned()),
+                    before_color: seen(&Field::Color),
                     hoisted: None,
                     mentionable: None,
                 };
@@ -351,9 +371,12 @@ impl Settings {
                 add(Act::command(page, command), saves);
                 let saves = some(&[Field::Rights]);
                 if !saves.is_empty() {
+                    // They go over the ones that are known now, with what others did to them.
+                    let now = self.current(account, page, &Field::Rights);
                     let command = SetRolePermissions {
                         role: role.clone(),
                         permissions: self.merged_rights(account, page).ok_or_else(loading)?,
+                        before: now.as_deref().and_then(parse_rights),
                     };
                     add(Act::command(page, command), saves);
                 }
@@ -391,7 +414,9 @@ impl Settings {
                 let command = UpdateBot {
                     bot: bot.clone(),
                     name: text(&Field::Name),
+                    before_name: seen(&Field::Name),
                     description: text(&Field::About),
+                    before_description: seen(&Field::About),
                 };
                 let saves = some(&[Field::Name, Field::About]);
                 add(Act::command(page, command), saves);
@@ -399,10 +424,15 @@ impl Settings {
                 if !saves.is_empty() {
                     let places = whole(&Field::Places)?;
                     let ids = || list(&places).into_iter().filter_map(Id::new).collect();
+                    let before = self.bot(bot).map(|now| Granted {
+                        grants: now.grants,
+                        channels: now.channels.clone(),
+                    });
                     let command = SetGrants {
                         bot: bot.clone(),
                         grants: self.merged_rights(account, page).ok_or_else(loading)?,
                         channels: (places != EVERYWHERE).then(ids),
+                        before,
                     };
                     add(Act::command(page, command), saves);
                 }
@@ -415,13 +445,31 @@ impl Settings {
                     }),
                     _ => None,
                 });
-                let command = SaveFiles {
-                    bot: bot.clone(),
-                    files: files.collect(),
-                    delete: vec![],
-                    language: None,
-                };
-                add(Act::command(page, command), saves);
+                let files: Vec<File> = files.collect();
+                if !files.is_empty() {
+                    let question = GetSource {
+                        bot: bot.clone(),
+                        revision: None,
+                    };
+                    let source = self.answer(&question);
+                    let source = source.value.ok_or_else(loading)?;
+                    let base = source.revision.revision;
+                    let command = SaveFiles {
+                        bot: bot.clone(),
+                        files,
+                        delete: vec![],
+                        language: None,
+                        base: Some(base),
+                    };
+                    let act = Act::command(page, command);
+                    // Its base has to have what was saved before it, or it would be refused.
+                    let is_old = self.files_at.get(page).is_some_and(|saved| base < *saved);
+                    let again = self.under_way().any(|other| other.is_same(&act));
+                    if !again && (is_old || self.is_doing(page, SaveFiles::NAME)) {
+                        return Err(WAIT.into());
+                    }
+                    add(act, saves);
+                }
             }
             _ => {}
         }
@@ -431,7 +479,12 @@ impl Settings {
             let saves: Vec<Change> = changes.iter().filter(is_one).cloned().collect();
             if !saves.is_empty() {
                 let overrides = self.merged_overrides(page, &saves).ok_or_else(loading)?;
-                add(Act::command(page, SetOverrides { scope, overrides }), saves);
+                let command = SetOverrides {
+                    scope,
+                    overrides,
+                    before: self.overrides(page).cloned(),
+                };
+                add(Act::command(page, command), saves);
             }
         }
         Ok(acts)

@@ -12,7 +12,10 @@ use aulora_client_edit::{
     canvas::Look as Way,
     format::{self, Marks, Toggle},
     grid::Layout,
-    look::{Line, Look, Spot, Table, cell_change, line_change, lines, name_of, tables},
+    look::{
+        Line, Look, Spot, Table, cell_change, line_change, lines, name_of, tables, with_breaks_of,
+        with_plain_breaks,
+    },
     region::Region,
     structure::{Offer, add_sheet, at_cell, at_line, at_sheet, at_slide, rename_sheet},
 };
@@ -109,7 +112,7 @@ pub enum Place {
 pub struct Paper {
     pub held: Option<Held>,
     editing: Option<Editing>,
-    /// What stood in the line or the cell before.
+    /// What stood in the line or the cell before, as its field shows it.
     before: String,
     /// The slide whose options are open, counted from zero.
     slide: Option<usize>,
@@ -271,11 +274,12 @@ impl Paper {
         let same = |editing: &Editing| match editing {
             Editing::Line(spot, _) => {
                 let mut lines = held.lines.iter();
-                lines.any(|line| line.spot == Some(*spot) && line.text == self.before)
+                lines.any(|line| {
+                    line.spot == Some(*spot) && with_plain_breaks(&line.text) == self.before
+                })
             }
-            Editing::Cell(row, column, _) => {
-                table.is_some_and(|table| table.typed(*row, *column) == self.before)
-            }
+            Editing::Cell(row, column, _) => table
+                .is_some_and(|table| with_plain_breaks(&table.typed(*row, *column)) == self.before),
             Editing::Sheet(..) => false,
         };
         let is_there = |own: &Became| {
@@ -492,12 +496,14 @@ pub trait Shows: Sized + 'static {
         };
         let typed = table.typed(row, column);
         let label = format!("Content of {}", name_of(row, column));
-        let field = Field::line(self.part("cell"), label, cx);
+        // A cell can have several lines, in a workbook and in a CSV file.
+        let field = Field::text(self.part("cell"), label, 6, cx);
         self.enter(Editing::Cell(row, column, field), typed, w, cx);
     }
 
     fn enter(&mut self, editing: Editing, text: String, w: &mut Window, cx: &mut Context<Self>) {
         let field = editing.field();
+        let text = with_plain_breaks(&text);
         field.set_value(text.clone(), cx);
         w.focus(&field.focus_handle(cx), cx);
         // A field tells of every letter, and only a selection changes what is around it.
@@ -545,6 +551,21 @@ pub trait Shows: Sized + 'static {
             self.put_down(w, cx);
             return;
         }
+        let old = match &editing {
+            Editing::Sheet(..) => None,
+            Editing::Line(spot, _) => {
+                let line = held.lines.iter().find(|line| line.spot == Some(*spot));
+                line.map(|line| line.text.clone())
+            }
+            Editing::Cell(row, column, _) => {
+                let table = held.tables.get(paper.table);
+                table.map(|table| table.typed(*row, *column))
+            }
+        };
+        let value = match old {
+            Some(old) => with_breaks_of(&old, &value),
+            None => value,
+        };
         let edits = match &editing {
             Editing::Sheet(..) => None,
             Editing::Line(spot, _) => {

@@ -4,13 +4,13 @@
 use super::{
     Client, MINUTE_MS,
     accounts::{self, Identity, NewAccount, Resolved},
-    digest, email_key, secret, sessions, sign_in,
+    digest, email_key, hex, secret, sessions, sign_in,
 };
 use crate::{
     Caller, Ctx, Error, Result, State, access,
     http::Body,
     limit,
-    mail::{self, Letter},
+    mail::{self, About, Letter},
     stored_id,
 };
 use aulora_api::{
@@ -57,17 +57,33 @@ fn is_code(state: &State, proof: &str, code: &str, known: &[u8]) -> Result<bool>
     Ok(same.map_err(anyhow::Error::from)?)
 }
 
-fn code_letter(email: &str, code: &str, expires_at: i64) -> Letter {
+/// `number` counts the codes of this proof.
+fn code_letter(email: &str, proof: &[u8], number: i32, code: &str, expires_at: i64) -> Letter {
     Letter::new(
         email,
         "Your Aulora code",
         &format!(
             "Enter this code in Aulora to confirm your address:\n\n{code}\n\n\
-             It works for 30 minutes. If you didn't ask for it, ignore this mail and don't give \
-             the code to anyone."
+             If you didn't ask for it, ignore this mail and don't give the code to anyone."
         ),
     )
-    .until(expires_at)
+    .ending("The code", expires_at)
+    .about(About::Code {
+        proof: hex(proof),
+        number,
+    })
+}
+
+/// Whether this code still opens anything. It doesn't once there is a newer one, or once somebody
+/// has used it.
+pub(crate) async fn code_counts(db: &mut PgConnection, proof: &str, number: i32) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM email_proofs WHERE id = decode($1, 'hex') AND sent = $2)",
+    )
+    .bind(proof)
+    .bind(number)
+    .fetch_one(db)
+    .await?)
 }
 
 fn taken_letter(email: &str) -> Letter {
@@ -87,7 +103,7 @@ pub(super) async fn ask(ctx: &mut Ctx, email: &str, purpose: Purpose<'_>) -> Res
     let taken = matches!(purpose, Purpose::Register { .. })
         && accounts::by_email(ctx.db(), email).await?.is_some();
     let (proof, code) = (secret(), new_code());
-    let code_digest = digest_code(&ctx.state, &proof, &code)?;
+    let (id, code_digest) = (digest(&proof), digest_code(&ctx.state, &proof, &code)?);
     let expires_at = ctx.now + LIFE_MS;
     let (name, password_hash, identity, user) = match purpose {
         Purpose::Register {
@@ -101,7 +117,7 @@ pub(super) async fn ask(ctx: &mut Ctx, email: &str, purpose: Purpose<'_>) -> Res
         "INSERT INTO email_proofs (id, email, name, password_hash, identity, user_id,
             code_hash, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
-    .bind(digest(&proof))
+    .bind(&id)
     .bind(email)
     .bind(name)
     .bind(password_hash)
@@ -114,7 +130,7 @@ pub(super) async fn ask(ctx: &mut Ctx, email: &str, purpose: Purpose<'_>) -> Res
     let letter = if taken {
         taken_letter(email)
     } else {
-        code_letter(email, &code, expires_at)
+        code_letter(email, &id, 1, &code, expires_at)
     };
     mail::enqueue(ctx, &letter).await?;
     Ok(Mailed {
@@ -227,11 +243,11 @@ pub(super) async fn resend(
 ) -> Result<Json<()>> {
     let mut ctx = Ctx::begin(&state, None).await?;
     let (now, id, code) = (ctx.now, digest(&wire.proof), new_code());
-    let row: Option<(String, bool, i64)> = sqlx::query_as(
+    let row: Option<(String, bool, i64, i32)> = sqlx::query_as(
         "UPDATE email_proofs SET sent = sent + 1,
             code_hash = CASE WHEN code_hash IS NULL THEN NULL ELSE $3 END
          WHERE id = $1 AND expires_at > $2 AND sent < $4
-         RETURNING email, code_hash IS NOT NULL, expires_at",
+         RETURNING email, code_hash IS NOT NULL, expires_at, sent",
     )
     .bind(&id)
     .bind(now)
@@ -239,12 +255,12 @@ pub(super) async fn resend(
     .bind(MAX_SENT)
     .fetch_optional(ctx.db())
     .await?;
-    let (email, real, expires_at) =
+    let (email, real, expires_at, number) =
         row.ok_or_else(|| Error::conflict("Start again to get another code."))?;
     // The same work for an address that has an account, so that the time
     // doesn't tell the two apart.
     let letter = if real {
-        code_letter(&email, &code, expires_at)
+        code_letter(&email, &id, number, &code, expires_at)
     } else {
         taken_letter(&email)
     };
@@ -253,7 +269,8 @@ pub(super) async fn resend(
     Ok(Json(()))
 }
 
-/// Mails a code to the address of whoever is signed in.
+/// Mails a code to the address of whoever is signed in. Only the newest one works, so that a late
+/// letter from before doesn't look like it.
 pub(super) async fn verify_own(
     Shared(state): Shared<State>,
     caller: Caller,
@@ -269,6 +286,10 @@ pub(super) async fn verify_own(
     .await?;
     let email = email.ok_or_else(|| Error::conflict("Your address is already confirmed."))?;
     limit_mail(&state, ctx.db(), &email).await?;
+    sqlx::query("DELETE FROM email_proofs WHERE user_id = $1")
+        .bind(caller.user.as_str())
+        .execute(ctx.db())
+        .await?;
     let mailed = ask(&mut ctx, &email, Purpose::Own(&caller.user)).await?;
     ctx.commit().await?;
     Ok(super::Private(Json(mailed)))

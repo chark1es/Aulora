@@ -22,6 +22,8 @@ pub struct Event {
     /// How the engine is told, or `ok`.
     pub outcome: String,
     pub took: Duration,
+    /// How long content waited here before the first byte of it left, if any did.
+    pub left: Option<Duration>,
 }
 
 pub trait Trace: Send + Sync + 'static {

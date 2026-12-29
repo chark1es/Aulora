@@ -1,6 +1,7 @@
 //! What identity and bots report about accounts, and how anyone becomes a member.
 use super::{
-    Permissions, audit, audit_as, marks, member_changed, settings, someone_changed,
+    Permissions, audit, audit_as, conversations_changed, marks, member_changed, settings,
+    someone_changed,
     store::{self, bits, change},
     views,
 };
@@ -199,6 +200,8 @@ pub(super) async fn admit(ctx: &mut Ctx, user: &Id) -> Result<bool> {
     }
     member_changed(ctx, user);
     someone_changed(ctx, user);
+    // Whoever comes back finds their conversations again.
+    conversations_changed(ctx, user);
     Ok(true)
 }
 
@@ -238,6 +241,7 @@ pub(crate) async fn claim_owner(ctx: &mut Ctx, user: &Id, workspace: &str) -> Re
     audit_as(ctx, Some(user), "setup.claim", Some(user), json!({})).await?;
     member_changed(ctx, user);
     someone_changed(ctx, user);
+    conversations_changed(ctx, user);
     Ok(())
 }
 

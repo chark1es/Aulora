@@ -10,6 +10,7 @@ address are in [`aulora_api::files`](../../../crates/api/src/files.rs).
 | [`host.rs`](host.rs) | What the log asks the server: sessions, access, names, events |
 | [`rights.rs`](rights.rs) | Who may do what with a file |
 | [`act.rs`](act.rs) | Create, save, view, edit, restore, resolve, and downloads |
+| [`asked.rs`](asked.rs) | What a request asked for, kept with the version that came of it |
 | [`edit.rs`](edit.rs), [`engines`](engines/README.md) | What an editor is, and the document engines in their worker process |
 | [`pages.rs`](pages.rs) | Pages of a PDF as pictures, for clients without a renderer |
 | [`change.rs`](change.rs) | Rename, move, share, delete and bring back |
@@ -87,8 +88,13 @@ Edits of one file wait for each other in this process. What saves in between by 
 Drive or an upload, makes the edit a conflict, and neither is lost.
 
 **At most once.** `file_edits` keeps a keyed digest of what was asked under a save ID, and the log's
-receipt what came of it. A repeat gets the same answer, at any time and whatever is current by then. The
-same ID for something else is refused. A refused edit leaves its ID free.
+receipt what came of it. Both are written in one step, so there is no digest without a version. A repeat gets
+the same answer, at any time and whatever is current by then. The same ID for something else is refused. A
+refused edit leaves its ID free.
+
+`file_asked` does the same for a new file, a save, a restored version and a merged one. Their bytes come from an
+upload or an older version, and an upload is gone a day after its last use. A device that comes back after that
+still gets its answer, because the request is looked up before the bytes are.
 
 **One version of two.** `Decision::Edited` ends a conflict with one of the two versions and steps over it. The server's
 own editor writes the file, as for an edit, and a repeat gets the same answer. Both versions have to be the ones that
@@ -118,7 +124,9 @@ of what: a version of a file, or a PDF that a message or a card carries. Notes c
   page is drawn: that needs seccomp filters.
   Nothing it gives back is saved in a file: the server makes the picture from bare pixels.
 - **Two processes at most**, and one on a machine with less than 2 GB. Each has 256 MiB and twice the size of
-  its file. It stays for a minute after the last page, so that the next one doesn't load the file again.
+  its file, out of [the memory that the document engines have too](engines/README.md#memory), so `DOCUMENT_MEMORY_MB`
+  is the limit for all of it. It stays for a minute after the last page, so that the next one doesn't load the file
+  again, or until an engine waits for that memory.
 - **Nobody holds up everybody else.** One person has one process at a time, and only while it works: their other
   requests wait before that, and so does reading the file. A turn begins nothing new after 15 seconds, so whoever waits
   gets the next one. Each person has 240 answers at once and 600 a minute. A page or a file that a process failed at
@@ -213,13 +221,18 @@ here, the server does, so that no client has to fetch it for a question:
 - `GetTells` looks at the current version and at every other one that is kept, because whoever may read a file can
   open all of them. A picture that was cropped here says nothing any more, and its first version still can. Only
   people who may read the file get an answer.
+- Its answer says how many versions there were. `Share` and `Move` bring that along, and if somebody new could read the file
+  after them, it has to be the number under the lock. So no version slips in that nobody has looked at, also not a
+  conflict beside the current one.
+- **Known:** somebody who adds a photo to a file that is still private isn't asked about its place, also if another device
+  shares the file while the photo is on its way.
 - `CopyClean` makes a new file of one version without that data. The caller has to be able to read the one and to
   add files at the other's place. A file that can't be cleaned for certain is refused.
 - Films and sounds are looked at too, and so is `other`, because a photo from a phone can be one, such as a HEIC. Whatever
   can't say such things, such as an archive, brings no question.
 
 `CopyDrawn` makes a file in the same way out of one version of a PDF, with its highlights and drawings as a part of the
-pages. Comments stay comments. It is always the caller's own, and they share it like any other file.
+pages. Comments stay comments, and so does a mark that somebody has written something to. It is always the caller's own, and they share it like any other file.
 
 [`client-clean`](../../../crates/client-clean/README.md) looks and cleans. It is safe Rust without dependencies, reads at most
 256 KiB at once, and decodes nothing, so it runs in this process, away from the requests. At most 100 versions and

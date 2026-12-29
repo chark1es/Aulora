@@ -149,10 +149,10 @@ struct Prepared {
     requests: Vec<Value>,
     /// The tab that was written in, as it should read afterwards.
     expected: Option<Tab>,
-    /// It removes something, so it may only be made to the very revision that it names.
-    /// Google would put it together with what others have just written there, and remove
-    /// that too.
-    removes: bool,
+    /// It removes something or puts something else in its place, such as a link or a look, so it
+    /// may only be made to the very revision that it names. Google would put it together with
+    /// what others have just done there, and theirs would be gone without a word.
+    replaces: bool,
 }
 
 const TAB: &str = "that tab isn't in the document";
@@ -187,13 +187,28 @@ fn named<'a>(doc: &'a Doc, id: &str, seen: &str) -> Result<&'a Tab, Refusal> {
     }
 }
 
-fn prepare(doc: &Doc, change: &GoogleChange, mark: &str) -> Result<Prepared, Refusal> {
+/// Whether an earlier edit of the same person left this name, and `mark` is what the next one
+/// leaves. Other programs, other people and other servers have names there too.
+fn is_own(name: &str, mark: &str) -> bool {
+    let of = |name: &str| {
+        let (own, tag) = name.rsplit_once('-')?;
+        let fine = tag.len() == 24 && tag.bytes().all(|b| b.is_ascii_hexdigit());
+        fine.then(|| own.to_owned())
+    };
+    of(name).is_some_and(|own| of(mark) == Some(own))
+}
+
+/// `open` are the names that somebody can still need.
+fn prepare(
+    doc: &Doc,
+    change: &GoogleChange,
+    mark: &str,
+    open: &[String],
+) -> Result<Prepared, Refusal> {
     // Those of earlier edits, wherever they are.
-    let stale: Vec<String> = doc
-        .tabs
-        .iter()
-        .flat_map(|tab| tab.marks.iter().map(|(_, id)| id.clone()))
-        .collect();
+    let marks = doc.tabs.iter().flat_map(|tab| &tab.marks);
+    let stale = marks.filter(|(name, _)| is_own(name, mark) && !open.contains(name));
+    let stale: Vec<String> = stale.map(|(_, id)| id.clone()).collect();
     // Writes the marker into any tab but this one.
     let beside = |gone: Option<&str>| {
         let mut there = doc.tabs.iter().filter(|tab| tab.exact);
@@ -220,18 +235,22 @@ fn prepare(doc: &Doc, change: &GoogleChange, mark: &str) -> Result<Prepared, Ref
             }
             plan.mark(mark)?;
             let requests = plan.requests;
-            let gone = |step: &WordEdit| {
+            // Google puts these together with what others write, and the look at the result says
+            // if a paragraph reads differently than it should.
+            let adds = |step: &WordEdit| {
                 matches!(
                     step,
-                    WordEdit::RemoveParagraph { .. }
-                        | WordEdit::RemoveRow { .. }
-                        | WordEdit::RemoveColumn { .. }
+                    WordEdit::Type { .. }
+                        | WordEdit::SplitParagraph { .. }
+                        | WordEdit::InsertTable { .. }
+                        | WordEdit::InsertRow { .. }
+                        | WordEdit::InsertColumn { .. }
                 )
             };
             Prepared {
                 requests,
                 expected: Some(tab),
-                removes: steps.iter().any(gone),
+                replaces: !steps.iter().all(adds),
             }
         }
         GoogleChange::AddTab { title: name, after } => {
@@ -252,7 +271,7 @@ fn prepare(doc: &Doc, change: &GoogleChange, mark: &str) -> Result<Prepared, Ref
             Prepared {
                 requests,
                 expected: None,
-                removes: false,
+                replaces: false,
             }
         }
         GoogleChange::RenameTab {
@@ -268,7 +287,7 @@ fn prepare(doc: &Doc, change: &GoogleChange, mark: &str) -> Result<Prepared, Ref
             Prepared {
                 requests,
                 expected: None,
-                removes: false,
+                replaces: false,
             }
         }
         GoogleChange::RemoveTab { tab, seen } => {
@@ -287,7 +306,7 @@ fn prepare(doc: &Doc, change: &GoogleChange, mark: &str) -> Result<Prepared, Ref
             Prepared {
                 requests,
                 expected: None,
-                removes: true,
+                replaces: true,
             }
         }
     })
@@ -442,7 +461,9 @@ impl Trip<'_> {
             }
             let made = {
                 let (doc, change, mark) = (doc.clone(), change.clone(), self.mark.clone());
-                tokio::task::spawn_blocking(move || prepare(&doc, &change, &mark)).await
+                let open = self.edit.open_marks().await?;
+                let made = move || prepare(&doc, &change, &mark, &open);
+                tokio::task::spawn_blocking(made).await
             };
             let prepared = match made.map_err(anyhow::Error::from)? {
                 Ok(prepared) => prepared,
@@ -453,7 +474,7 @@ impl Trip<'_> {
             if !self.edit.send(&revision, before, at).await? {
                 return Err(on_its_way());
             }
-            let control = match prepared.removes {
+            let control = match prepared.replaces {
                 true => json!({"requiredRevisionId": revision}),
                 false => json!({"targetRevisionId": revision}),
             };

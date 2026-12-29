@@ -109,7 +109,8 @@ struct Speaker {
     last_start_ms: i64,
     left_at: Option<i64>,
     blocked: bool,
-    opted_out_at: Option<i64>,
+    /// When they kept their voice out, and until when.
+    silences: Vec<(i64, Option<i64>)>,
 }
 
 async fn lock_speaker(
@@ -117,20 +118,31 @@ async fn lock_speaker(
     transcript: &Id,
     speaker: &str,
 ) -> Result<Option<Speaker>> {
-    let found = sqlx::query_as::<_, (i64, i64, Option<i64>, bool, Option<i64>)>(
-        "SELECT last_seq, last_start_ms, left_at, blocked, opted_out_at FROM transcript_speakers
+    let found = sqlx::query_as::<_, (i64, i64, Option<i64>, bool)>(
+        "SELECT last_seq, last_start_ms, left_at, blocked FROM transcript_speakers
          WHERE transcript_id = $1 AND speaker = $2 FOR UPDATE",
     )
     .bind(transcript.as_str())
     .bind(speaker)
-    .fetch_optional(db)
+    .fetch_optional(&mut *db)
     .await?;
-    Ok(found.map(|row| Speaker {
-        last_seq: row.0,
-        last_start_ms: row.1,
-        left_at: row.2,
-        blocked: row.3,
-        opted_out_at: row.4,
+    let Some((last_seq, last_start_ms, left_at, blocked)) = found else {
+        return Ok(None);
+    };
+    let silences = sqlx::query_as::<_, (i64, Option<i64>)>(
+        "SELECT from_at, until_at FROM transcript_silences
+         WHERE transcript_id = $1 AND speaker = $2",
+    )
+    .bind(transcript.as_str())
+    .bind(speaker)
+    .fetch_all(db)
+    .await?;
+    Ok(Some(Speaker {
+        last_seq,
+        last_start_ms,
+        left_at,
+        blocked,
+        silences,
     }))
 }
 
@@ -266,7 +278,7 @@ pub(super) async fn store(state: &State, batch: Batch) -> Result<Option<usize>> 
         speaker_key: speaking,
         segments,
     } = batch;
-    let (Some(id), Some(heard)) = (Id::new(session_id), check(segments)) else {
+    let (Some(id), Some(mut heard)) = (Id::new(session_id), check(segments)) else {
         return Ok(None);
     };
     let mut ctx = Ctx::begin(state, None).await?;
@@ -292,6 +304,17 @@ pub(super) async fn store(state: &State, batch: Batch) -> Result<Option<usize>> 
     {
         return Ok(None);
     }
+    // Whoever keeps their voice out must not be written down, even if their client goes on
+    // sending. This comes before anything is compared, so that the same batch gets the same
+    // answer when it comes again.
+    heard.retain(|line| {
+        !speaker.silences.iter().any(|(from, until)| {
+            line.end_ms > since(*from) && until.is_none_or(|until| line.start_ms < since(until))
+        })
+    });
+    if heard.is_empty() {
+        return Ok(Some(0));
+    }
     let said = heard.iter().filter(|line| !line.text.is_empty()).count();
     match compare(ctx.db(), &id, &speaking, &speaker, &heard).await? {
         News::New => {}
@@ -300,12 +323,9 @@ pub(super) async fn store(state: &State, batch: Batch) -> Result<Option<usize>> 
     }
     let last_seq = heard.iter().map(|line| line.seq).max().unwrap_or(0);
     let last_start = heard.iter().map(|line| line.start_ms).max().unwrap_or(0);
-    // Whoever keeps their voice out must not be written down, even if their client
-    // goes on sending.
-    let out = speaker.opted_out_at.map(since);
     let kept: Vec<Heard> = heard
         .into_iter()
-        .filter(|line| !line.text.is_empty() && out.is_none_or(|out| line.end_ms <= out))
+        .filter(|line| !line.text.is_empty())
         .collect();
     let added = kept.len() as i64;
     if transcript.lines + added > MAX_LINES {

@@ -149,6 +149,32 @@ fn a_transcript_is_read_and_corrected_with_the_keyboard_alone(cx: &mut TestAppCo
     let page = stage.page(cx);
     assert!(page.contains("You can’t correct this any more."), "{page}");
     assert!(page.contains("today"), "{page}");
+
+    // Somebody else corrects the same. That is said before anything is sent, and then the
+    // server hears which text this goes over.
+    assert_eq!(sent["args"]["before"], "We need new tyles");
+    let mut theirs = line.clone();
+    theirs["text"] = json!("We need new tiles");
+    let frame = Server::Event {
+        stream: "transcript:roof".into(),
+        seq: 2,
+        kind: "line".into(),
+        data: Some(theirs),
+    };
+    stage.hear(frame, cx);
+    stage.tab_to("Save", cx);
+    stage.press("enter", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("It says “We need new tiles” now"), "{page}");
+    assert_eq!(stage.left("transcripts.edit_line").len(), 1);
+    stage.tab_to("Save", cx);
+    stage.press("enter", cx);
+    stage.wait("the second correction", cx, |this, _| {
+        this.left("transcripts.edit_line").len() == 2
+    });
+    let args = &stage.left("transcripts.edit_line")[1]["args"];
+    assert_eq!(args["before"], "We need new tiles");
+    assert!(args["text"].as_str().unwrap().contains("today"));
 }
 
 /// Mira may do this in a workspace with these addons.
@@ -282,4 +308,106 @@ fn a_meeting_gets_a_note_after_reading_who_sees_it(cx: &mut TestAppContext) {
         this.asked.iter().any(|(_, to)| to.ends_with("/notes.note"))
             || this.frames.iter().any(|frame| frame["stream"] == "notes")
     });
+}
+
+/// Google Calendar with one calendar, and these events in the days that are shown.
+fn shows_calendar(stage: &mut Stage, events: &Value, cx: &mut TestAppContext) {
+    let mut google = connection("active");
+    google[0]["service"] = json!("googleCalendar");
+    stage.answer("connections.list", &google, cx);
+    stage.go("calendar/day/2027-01-18", cx);
+    let work = json!([{
+        "id": "work", "name": "Work", "color": null, "timeZone": "Etc/UTC", "role": "owner",
+        "primary": true, "selected": true, "needsAccess": false, "syncedAt": 1, "limited": false,
+    }]);
+    stage.answer("calendar.list", &work, cx);
+    let list = json!({"events": events, "more": false, "since": null});
+    stage.answer("calendar.events", &list, cx);
+}
+
+#[gpui::test]
+fn an_event_begins_at_a_half_hour_that_was_chosen_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    shows_calendar(&mut stage, &json!([]), cx);
+    let page = stage.page(cx);
+    assert!(
+        page.contains("New event on Monday, 18 January, 14:30"),
+        "{page}"
+    );
+    let days = "Days and half hours. Left and right choose the day, up and down the time. Enter \
+                begins an event there.";
+    stage.tab_to(days, cx);
+    stage.press("down down right", cx);
+    let page = stage.page(cx);
+    assert!(
+        page.contains("Tuesday, 19 January, 10:00: nothing"),
+        "{page}"
+    );
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Title");
+    type_in(stage.window, "Lunch", cx);
+    stage.press("enter", cx);
+    stage.wait("the event", cx, |this, _| {
+        this.left("calendar.create").len() == 1
+    });
+    let draft = stage.left("calendar.create")[0]["args"]["draft"].clone();
+    assert_eq!(draft["title"], "Lunch");
+    let at = |end: &str| draft[end]["at"].as_i64().unwrap();
+    assert_eq!(at("end") - at("start"), 3_600_000);
+
+    // A month has days that say what they are.
+    stage.tab_to("Month", cx);
+    stage.press("enter", cx);
+    let page = stage.page(cx);
+    assert!(
+        page.contains("Wednesday, 20 January, nothing planned"),
+        "{page}"
+    );
+}
+
+#[gpui::test]
+fn the_note_for_an_answer_is_still_there_after_it_was_closed(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let day = 1_800_230_400_000_i64;
+    let guest = |email: &str, own: bool| {
+        json!({"email": email, "name": null, "answer": "needsAction", "note": null, "own": own,
+            "organizer": !own})
+    };
+    let dinner = json!({
+        "calendar": "work", "event": "dinner", "series": null, "title": "Dinner",
+        "description": null, "location": null,
+        "start": {"at": day + 43_200_000, "zone": "Etc/UTC"},
+        "end": {"at": day + 46_800_000, "zone": "Etc/UTC"},
+        "url": null, "guests": [guest("theo@example.com", false), guest("mira@example.com", true)],
+        "tentative": false, "private": false, "version": "v1", "editable": false,
+        "invited": true, "busy": false, "reaches": [], "incomplete": false, "meeting": null,
+    });
+    shows_calendar(&mut stage, &json!([dinner]), cx);
+    let page = stage.page(cx);
+    let label = page.split('"').find(|text| text.starts_with("Dinner"));
+    let label = label.expect("the event is there").to_owned();
+    stage.tab_to(&label, cx);
+    stage.press("enter", cx);
+    stage.page(cx);
+    stage.tab_to("Yes", cx);
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Note for everyone, optional");
+    type_in(stage.window, "I bring bread", cx);
+    stage.press("escape", cx);
+    assert!(!stage.page(cx).contains("Note for everyone"));
+
+    stage.tab_to(&label, cx);
+    stage.press("enter", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("You wrote a note"), "{page}");
+    stage.tab_to("Yes", cx);
+    stage.press("enter", cx);
+    stage.tab_to("Send the answer", cx);
+    stage.press("enter", cx);
+    stage.wait("the answer", cx, |this, _| {
+        this.left("calendar.respond").len() == 1
+    });
+    let args = stage.left("calendar.respond")[0]["args"].clone();
+    assert_eq!(args["note"], "I bring bread");
+    assert!(!stage.page(cx).contains("You wrote a note"));
 }

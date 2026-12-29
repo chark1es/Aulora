@@ -1,6 +1,9 @@
 //! The workspace's name, policies and switches.
 use super::{Permission, Scope, WORKSPACE, audit, everyone_changed, manage, maybe, store, text};
-use crate::{Answer, Ctx, Error, Handle, Result, View, connections};
+use crate::{
+    Answer, Ctx, Error, Handle, Result, View, connections,
+    seen::{check_list, check_text},
+};
 use aulora_api::{
     Code, Id,
     access::{Addon, GetSettings, SetAddon, Settings, UpdateSettings, UpdateWorkspace},
@@ -103,9 +106,14 @@ pub(crate) async fn require_addon(db: &mut PgConnection, addon: Addon) -> Result
 impl Handle for UpdateWorkspace {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         manage(ctx, Permission::ManageWorkspace, &Scope::Workspace).await?;
+        let (old, old_description): (String, String) =
+            sqlx::query_as("SELECT name, description FROM workspace")
+                .fetch_one(ctx.db())
+                .await?;
         let mut changed = Vec::new();
         if let Some(name) = &self.name {
             let name = text(name, "The name", 80, false)?;
+            check_text(self.before_name.as_deref(), &old, &name)?;
             sqlx::query("UPDATE workspace SET name = $1")
                 .bind(name)
                 .execute(ctx.db())
@@ -114,8 +122,11 @@ impl Handle for UpdateWorkspace {
         }
         if let Some(description) = &self.description {
             let description = maybe(Some(description), "The description", 1000, true)?;
+            let description = description.unwrap_or_default();
+            let seen = self.before_description.as_deref();
+            check_text(seen, &old_description, &description)?;
             sqlx::query("UPDATE workspace SET description = $1")
-                .bind(description.unwrap_or_default())
+                .bind(description)
                 .execute(ctx.db())
                 .await?;
             changed.push("description");
@@ -195,6 +206,8 @@ impl Handle for UpdateSettings {
                 .collect::<Result<Vec<_>>>()?;
             domains.sort();
             domains.dedup();
+            let seen = self.before_email_domains.as_deref();
+            check_list(seen, &before.allowed_email_domains, &domains)?;
             next.allowed_email_domains = domains;
         }
         if let Some(count) = self.max_call_participants {

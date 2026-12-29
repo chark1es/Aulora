@@ -2,9 +2,11 @@
 //! the clear. Whoever has both `.env` and `vault-unseal.json` still has the
 //! key, so the second file belongs somewhere else.
 use crate::{
+    check,
     env_file::{EnvFile, write_private},
     host::{Folder, Machine},
     install::random_key,
+    key,
     update::Updater,
 };
 use anyhow::{Context, bail, ensure};
@@ -13,6 +15,17 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 const POLICY: &str = "aulora";
+const VERSION: &str = "AULORA_ENCRYPTION_KEY_VERSION";
+/// What a root key in here needs, and gets new values in [`setup`].
+const CHANGED: [&str; 7] = [
+    "AULORA_EKM_PROVIDER",
+    "AULORA_EKM_KEY_ID",
+    "AULORA_KEK_WRAPPED",
+    "VAULT_ADDR",
+    "VAULT_TOKEN",
+    "VAULT_TRANSIT_MOUNT",
+    "VAULT_NAMESPACE",
+];
 
 struct Vault<'a> {
     machine: &'a dyn Machine,
@@ -160,6 +173,16 @@ pub fn setup(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<()> {
         env.get("AULORA_EKM_PROVIDER").is_none_or(|p| p == "local"),
         "this server's key is already in a key manager"
     );
+    // Everything that this server still reads has to be readable afterwards too.
+    let mut retired = key::retired(&env)?;
+    let mut versions: Vec<String> = retired.keys().cloned().collect();
+    if check::root_key(&env).is_some() {
+        versions.extend(key::versions(machine).context(
+            "the server has to run, because only it knows which keys it still needs. Run \
+             auloractl install first",
+        )?);
+        versions.push(env.get(VERSION).unwrap_or("1").to_owned());
+    }
     let vault = Vault { machine };
     machine.show(&["compose", "--profile", "vault", "up", "-d", "vault"])?;
     let status = vault.status()?;
@@ -198,25 +221,28 @@ pub fn setup(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<()> {
         &random_key()?,
     )?;
     ensure!(wrapped.starts_with("vault:"), "Vault sealed nothing");
-    if crate::check::root_key(&env).is_some() {
-        let old = env.get("AULORA_ENCRYPTION_KEY_VERSION").unwrap_or("1");
-        let new = old
-            .parse::<u32>()
-            .context("the key version isn't a number")?
-            + 1;
-        let mut retired: Value = match env.get("AULORA_RETIRED_KEYS") {
-            Some(text) => serde_json::from_str(text)?,
-            None => json!({}),
-        };
-        retired[old] = json!({"AULORA_EKM_PROVIDER": "local"});
-        env.set("AULORA_RETIRED_KEYS", &retired.to_string());
-        env.set("AULORA_ENCRYPTION_KEY_VERSION", &new.to_string());
+    if !versions.is_empty() {
+        let numbers = versions.iter().filter_map(|name| name.parse::<u32>().ok());
+        let new = numbers.max().unwrap_or(0) + 1;
+        for version in versions {
+            // An entry has only what differs from the settings, and those change below.
+            let entry = retired.entry(version).or_insert_with(|| json!({}));
+            key::pin(&env, entry, &CHANGED);
+        }
+        env.set("AULORA_RETIRED_KEYS", &Value::Object(retired).to_string());
+        env.set(VERSION, &new.to_string());
     }
     env.set("AULORA_EKM_PROVIDER", "vault");
     env.set("AULORA_EKM_KEY_ID", "aulora-kek");
     env.set("AULORA_KEK_WRAPPED", &wrapped);
     env.set("VAULT_ADDR", "http://vault:8200");
     env.set("VAULT_TOKEN", token.trim());
+    // Of another Vault, which an older key can still be in.
+    for name in ["VAULT_TRANSIT_MOUNT", "VAULT_NAMESPACE"] {
+        if env.get(name).is_some() {
+            env.set(name, "");
+        }
+    }
     add_profile(&mut env, "vault");
     env.save(&folder.env())?;
     machine.say("Vault holds the new key. Starting the server with both keys");
@@ -302,10 +328,12 @@ mod tests {
     use super::*;
     use crate::host::fake::{Fake, Temporary};
 
-    #[test]
-    fn an_existing_key_stays_readable_and_no_secret_is_an_argument() {
-        let fake = Fake::new(|call| {
-            Ok(if call.contains("vault status") {
+    /// A Vault that nobody has set up, and a server with these keys.
+    fn empty(keys: &'static str) -> Fake {
+        Fake::new(move |call| {
+            Ok(if call.contains("keys --json") {
+                keys.into()
+            } else if call.contains("vault status") {
                 r#"{"initialized": false, "sealed": true}"#.into()
             } else if call.contains("operator init") {
                 r#"{"unseal_keys_b64": ["dW5zZWFs"], "root_token": "root-token"}"#.into()
@@ -316,7 +344,75 @@ mod tests {
             } else {
                 String::new()
             })
-        });
+        })
+    }
+
+    #[test]
+    fn every_older_key_stays_readable_too() {
+        // The first has a key of its own, the second had the same as the one of now, and the
+        // third is in a Vault elsewhere, of which the settings of now still say the rest.
+        let fake = empty(
+            r#"{"active": "5", "older": [{"version": "1"}, {"version": "2"},
+            {"version": "3"}, {"version": "4"}]}"#,
+        );
+        let place = Temporary::create();
+        let mut env = EnvFile::default();
+        for (name, value) in [
+            ("AULORA_ENCRYPTION_KEY", "key-5"),
+            (VERSION, "5"),
+            ("VAULT_ADDR", "https://elsewhere.example"),
+            ("VAULT_TOKEN", "token-3"),
+            ("VAULT_NAMESPACE", "synthetic"),
+            (
+                "AULORA_RETIRED_KEYS",
+                r#"{"1":{"AULORA_ENCRYPTION_KEY":"key-1"},
+                    "3":{"AULORA_EKM_PROVIDER":"vault","AULORA_KEK_WRAPPED":"vault:v1:3"}}"#,
+            ),
+        ] {
+            env.set(name, value);
+        }
+        env.save(&place.0.env()).unwrap();
+        std::fs::write(place.0.compose(), "").unwrap();
+        setup(&fake, &place.0).unwrap();
+        let env = place.0.load().unwrap();
+        assert_eq!(env.get(VERSION), Some("6"));
+        assert_eq!(env.get("VAULT_NAMESPACE"), None);
+        let retired: Value = serde_json::from_str(env.get("AULORA_RETIRED_KEYS").unwrap()).unwrap();
+        let local = json!({"AULORA_EKM_PROVIDER": "local"});
+        assert_eq!(
+            retired,
+            json!({
+                "1": {"AULORA_EKM_PROVIDER": "local", "AULORA_ENCRYPTION_KEY": "key-1"},
+                "2": local,
+                "3": {
+                    "AULORA_EKM_PROVIDER": "vault", "AULORA_EKM_KEY_ID": "",
+                    "AULORA_KEK_WRAPPED": "vault:v1:3",
+                    "VAULT_ADDR": "https://elsewhere.example", "VAULT_TOKEN": "token-3",
+                    "VAULT_NAMESPACE": "synthetic", "VAULT_TRANSIT_MOUNT": "",
+                },
+                "4": local,
+                "5": local,
+            })
+        );
+    }
+
+    #[test]
+    fn a_server_that_does_not_say_which_keys_it_needs_keeps_its_own() {
+        let fake = empty("");
+        let place = Temporary::create();
+        let mut env = EnvFile::default();
+        env.set("AULORA_ENCRYPTION_KEY", "old-key");
+        env.save(&place.0.env()).unwrap();
+        std::fs::write(place.0.compose(), "").unwrap();
+        let error = format!("{:#}", setup(&fake, &place.0).unwrap_err());
+        assert!(error.contains("has to run"), "{error}");
+        assert_eq!(place.0.load().unwrap(), env);
+        assert_eq!(fake.count("operator init"), 0);
+    }
+
+    #[test]
+    fn an_existing_key_stays_readable_and_no_secret_is_an_argument() {
+        let fake = empty(r#"{"active": "1", "older": []}"#);
         let place = Temporary::create();
         let mut env = EnvFile::default();
         env.set("AULORA_ENCRYPTION_KEY", "old-key");

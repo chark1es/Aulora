@@ -227,6 +227,55 @@ test("a role is made and given to someone", async ({ owner, member }) => {
   await expect(view(page).getByRole("checkbox", { name: "Scouts" })).toBeChecked();
 });
 
+test("two people who change a role or a channel don't undo each other", async ({ owner, newChannel }) => {
+  const OTHERS = "Somebody else has changed this meanwhile.";
+  const name = `Guides ${Date.now().toString(36)}`;
+  // `AttachFiles`.
+  const attach = 1n << 15n;
+  const role = await owner.run("access.create_role", { name, permissions: "0" });
+  const page = await owner.open("/admin/roles");
+  const dialog = page.getByRole("dialog");
+  const box = (label) => dialog.getByRole("checkbox", { name: label, exact: true });
+  await view(page).getByRole("button", { name: `Change ${name}` }).click();
+  await dialog.getByRole("textbox", { name: "Name", exact: true }).fill(`${name} of the ridge`);
+  await box("Pin messages").check();
+  // The other one changes a color, a box and a right.
+  await owner.run("access.update_role", { role, color: "#1d4ed8", hoisted: true });
+  await owner.run("access.set_role_permissions", { role, permissions: String(attach) });
+  await expect(box("Shown as a group of its own")).toBeChecked();
+  await expect(box("Has a color")).toBeChecked();
+  const others = dialog.getByRole("group", { name: "Rights" }).getByRole("checkbox", { checked: true });
+  await expect(others).toHaveCount(2);
+  await expect(box("Pin messages")).toBeChecked();
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await view(page).getByRole("button", { name: `Change ${name} of the ridge` }).click();
+  await expect(box("Shown as a group of its own")).toBeChecked();
+  await expect(dialog.getByLabel("Color", { exact: true })).toHaveValue("#1d4ed8");
+  await expect(others).toHaveCount(2);
+  await owner.run("access.delete_role", { role });
+
+  const channel = await newChannel("shared");
+  await page.goto(`/chat/${channel}`);
+  await view(page).getByRole("button", { name: "Channel menu" }).click();
+  await dialog.getByRole("button", { name: "Channel settings" }).click();
+  const called = dialog.getByRole("textbox", { name: "Name", exact: true });
+  const topic = dialog.getByRole("textbox", { name: "Topic", exact: true });
+  await called.fill("our-paths");
+  await owner.run("access.update_channel", { channel, topic: "Above the lake" });
+  await expect(topic).toHaveValue("Above the lake");
+  await expect(called).toHaveValue("our-paths");
+  // Both write a name now.
+  await owner.run("access.update_channel", { channel, name: "their-paths" });
+  await expect(dialog.getByText(OTHERS)).toBeVisible();
+  await expect(called).toHaveValue("our-paths");
+  await dialog.getByRole("button", { name: "Keep mine" }).click();
+  await dialog.getByRole("button", { name: "Save", exact: true }).first().click();
+  await expect(heading(page)).toHaveText("our-paths");
+  const now = await owner.ask("access.channel", { channel });
+  expect([now.name, now.topic]).toEqual(["our-paths", "Above the lake"]);
+});
+
 test("a conversation starts from a person's page", async ({ owner, member }) => {
   const theo = await member("Theo Park");
   const page = await owner.open(`/people/${theo.user}`);
@@ -279,6 +328,102 @@ test.describe("without a service worker", () => {
     await expect.poll(unread).toBe(0);
     await owner.context.unrouteAll({ behavior: "wait" });
   });
+
+  test("a list that comes after a removal brings nothing back", async ({
+    owner,
+    member,
+    newChannel,
+  }) => {
+    const theo = await member("Theo Marsh");
+    await newChannel("marsh");
+    await owner.run("access.open_direct", { users: [theo.user] });
+    await theo.context.routeWebSocket(/\/v2\/sync$/, (page) => {
+      page.connectToServer().onMessage((text) => {
+        const frame = JSON.parse(text);
+        const isOwn = frame.stream?.startsWith("user:");
+        // This would bring the conversation in the right way, and hide where it is from.
+        if (isOwn && frame.type === "event" && frame.kind === "own") return;
+        if (isOwn && frame.type === "snapshot") {
+          Object.assign(frame.data, { directs: [], more: true });
+        }
+        page.send(JSON.stringify(frame));
+      });
+    });
+    let release;
+    const gate = new Promise((open) => (release = open));
+    let asked = false;
+    await theo.context.route("**/v2/query/access.directs", async (route) => {
+      const response = await route.fetch();
+      asked = true;
+      await gate;
+      await route.fulfill({ response });
+    });
+    const page = await theo.open("/chat");
+    await expect.poll(() => asked).toBe(true);
+    await owner.run("access.kick", { user: theo.user });
+    await expect(heading(page)).toHaveText("Join Ridgeline");
+    const late = page.waitForResponse("**/v2/query/access.directs");
+    release();
+    await late;
+    await view(page).getByRole("button", { name: "Join" }).click();
+    await expect(heading(page)).toHaveText("Chat");
+    // The channels are here, and nothing has told of the conversation yet.
+    await expect(page.getByRole("link", { name: /^marsh-/ })).toBeVisible();
+    const list = page.getByRole("list", { name: "Conversations" });
+    await expect(list.getByRole("link", { name: /Mira Solen/ })).toHaveCount(0);
+    await theo.context.unrouteAll({ behavior: "wait" });
+  });
+
+  test("what is hidden while the rest loads stays hidden", async ({ member, newChannel }) => {
+    const theo = await member("Theo Lake");
+    const [early, late] = [await newChannel("early"), await newChannel("late")];
+    await theo.run("access.hide_channel", { channel: early, hidden: true });
+    // As with more hidden channels than come at once.
+    await theo.context.routeWebSocket(/\/v2\/sync$/, (page) => {
+      page.connectToServer().onMessage((text) => {
+        const frame = JSON.parse(text);
+        const isOwn = frame.type === "snapshot" && frame.stream?.startsWith("user:");
+        if (!isOwn) return page.send(text);
+        Object.assign(frame.data, { preferences: [], morePreferences: true });
+        page.send(JSON.stringify(frame));
+      });
+    });
+    let release;
+    const gate = new Promise((open) => (release = open));
+    let asked = false;
+    await theo.context.route("**/v2/query/access.preferences", async (route) => {
+      const response = await route.fetch();
+      asked = true;
+      await gate;
+      await route.fulfill({ response });
+    });
+    const page = await theo.open("/chat");
+    await expect.poll(() => asked).toBe(true);
+    // The page has the list a second time, for the other width.
+    const hidden = page.locator("details").filter({ hasText: "Hidden and archived", visible: true });
+    const isHidden = (id) => hidden.locator(`[data-channel="${id}"]`);
+    await theo.run("access.hide_channel", { channel: late, hidden: true });
+    await expect(isHidden(late)).toHaveCount(1);
+    await expect(isHidden(early)).toHaveCount(0);
+    release();
+    await expect(isHidden(early)).toHaveCount(1);
+    await expect(isHidden(late)).toHaveCount(1);
+    await theo.context.unrouteAll({ behavior: "wait" });
+  });
+});
+
+test("whoever comes back finds their conversations again", async ({ owner, member }) => {
+  const theo = await member("Theo Brook");
+  await owner.run("access.open_direct", { users: [theo.user] });
+  const page = await theo.open("/chat");
+  const list = page.getByRole("list", { name: "Conversations" });
+  await expect(list.getByRole("link", { name: /Mira Solen/ })).toBeVisible();
+  await owner.run("access.kick", { user: theo.user });
+  await expect(heading(page)).toHaveText("Join Ridgeline");
+  // The same page goes on, without loading anew.
+  await view(page).getByRole("button", { name: "Join" }).click();
+  await expect(heading(page)).toHaveText("Chat");
+  await expect(list.getByRole("link", { name: /Mira Solen/ })).toBeVisible();
 });
 
 test("an invite lets someone in, and removal shuts the door", async ({

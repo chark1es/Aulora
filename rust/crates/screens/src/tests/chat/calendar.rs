@@ -1,11 +1,11 @@
 //! The calendar on the phone: its days, one event, the form for one, and the reminders that the
 //! system shows. The clock of these tests begins on Friday, 15 January 2027, at 08:00 UTC.
 
-use aulora_client_notices::{Notice, Place};
+use aulora_client_notices::{Content, Notice, Place, Settings};
 
 use super::{meetings::meeting, *};
 use crate::{
-    alerts::{Alert, Allowed},
+    alerts::{Alert, Allowed, Reminders, mark},
     paper::Paper,
     services::{Act, Pane as Of, Text},
 };
@@ -103,10 +103,15 @@ impl Phone {
         self.reminding_after(None)
     }
 
-    fn reminding_after(mut self, kept: Option<&str>) -> Self {
+    /// With the list that an earlier run has left.
+    fn reminding_after(mut self, list: Option<&str>) -> Self {
         // What the system is told is a time of day.
         self.has_clock = true;
-        self.client.use_notices(kept, 0);
+        self.client.use_notices(None, 0);
+        if let Some(list) = list {
+            self.client
+                .use_reminders(serde_json::from_str(list).unwrap());
+        }
         self.call(|client, now| client.allowed(Allowed::Yes, now));
         let chosen = json!({"workspace": {}, "dnd": "broadcasts", "noReviews": false,
             "noConnections": false, "channels": [], "next": null});
@@ -117,8 +122,28 @@ impl Phone {
         self
     }
 
+    /// Writes the list as an app does, or can't. Returns everything else, and the last list.
+    fn carried(&mut self, is_written: bool) -> (Vec<Alert>, Option<String>) {
+        let (mut all, mut list) = (vec![], None);
+        loop {
+            let alerts = self.client.alerts();
+            if alerts.is_empty() {
+                return (all, list);
+            }
+            for alert in alerts {
+                if let Alert::List(text) = alert {
+                    let now = self.now();
+                    self.client.listed(is_written, now);
+                    list = Some(text);
+                } else {
+                    all.push(alert);
+                }
+            }
+        }
+    }
+
     fn given(&mut self) -> Vec<(i64, Notice)> {
-        let alerts = self.client.alerts().into_iter();
+        let alerts = self.carried(true).0.into_iter();
         let given = alerts.filter_map(|alert| match alert {
             Alert::Later(at, notice) => Some((at, *notice)),
             _ => None,
@@ -127,7 +152,7 @@ impl Phone {
     }
 
     fn taken(&mut self) -> Vec<String> {
-        let alerts = self.client.alerts().into_iter();
+        let alerts = self.carried(true).0.into_iter();
         let taken = alerts.filter_map(|alert| match alert {
             Alert::TakeBack(id) => Some(id),
             _ => None,
@@ -362,8 +387,18 @@ fn someone_answers_an_invitation_with_a_note() {
     phone.press("Yes");
     phone.put(&REPLY, 0, &"x".repeat(1001));
     let labels = phone.sheet(&REPLY).buttons.into_iter();
-    assert_eq!(labels.map(|one| one.label).collect::<Vec<_>>(), ["Cancel"]);
+    assert_eq!(labels.map(|one| one.label).collect::<Vec<_>>(), ["Discard"]);
     phone.put(&REPLY, 0, "I bring bread");
+    // Whoever leaves the page finds the note again, also after the app has ended.
+    phone.act(&Action::Back);
+    phone.is_left();
+    let mut phone = phone.again().with_events("write", &[dinner()]);
+    phone.press("Calendar");
+    phone.answer(EVENTS, events(&[dinner()]));
+    phone.press("Standup");
+    phone.press("Yes");
+    let fill = phone.sheet(&REPLY).fields.remove(0).fill.unwrap();
+    assert_eq!(fill.text, "I bring bread");
     assert_eq!(
         phone.row("Let Google mail the organizer").check,
         Some(false)
@@ -378,6 +413,10 @@ fn someone_answers_an_invitation_with_a_note() {
     );
     assert_eq!(phone.title(), "Standup");
     assert_eq!(phone.row("Answering “Standup”").detail, "Not sent yet");
+    // The note is on its way, so it isn't there a second time.
+    phone.press("Maybe");
+    let fill = phone.sheet(&REPLY).fields.remove(0).fill.unwrap();
+    assert_eq!(fill.text, "");
 }
 
 #[test]
@@ -454,7 +493,7 @@ fn the_system_gets_reminders_before_the_app_ends() {
     // Another choice takes effect at once.
     phone.press("Calendar");
     phone.press("Calendars and reminders");
-    phone.client.alerts();
+    phone.carried(true);
     phone.press("30 min before");
     let given = phone.given();
     assert_eq!(given.len(), 1);
@@ -489,25 +528,99 @@ fn a_reminder_goes_with_its_event() {
 #[test]
 fn a_reminder_of_someone_who_left_is_taken_away_at_the_next_start() {
     let mut phone = Phone::new().scheduled("read").reminding();
-    let alerts = phone.client.alerts();
-    let id = alerts.iter().find_map(|alert| match alert {
-        Alert::Later(_, notice) => Some(notice.id.clone()),
-        _ => None,
-    });
-    let kept = alerts.iter().rev().find_map(|alert| match alert {
-        Alert::Keep(text) => Some(text.clone()),
-        _ => None,
-    });
-    let kept = kept.unwrap();
+    let (id, list) = the_only_one(&mut phone);
     // The file isn't sealed.
-    assert!(!kept.contains("Standup"), "{kept}");
+    assert!(!list.contains("Standup"), "{list}");
     // Until the server has said something, the system keeps what it has.
-    let mut phone = phone.again().with_calendar();
-    phone.client.use_notices(Some(&kept), 0);
-    phone.call(|client, now| client.allowed(Allowed::Yes, now));
+    let mut phone = started_again(phone, &list);
     assert!(phone.taken().is_empty());
     phone.links("notConnected", "read");
-    assert_eq!(phone.taken(), [id.unwrap()]);
+    assert_eq!(phone.taken(), [id]);
+}
+
+/// The ID of the one reminder that there is, and the list with it.
+fn the_only_one(phone: &mut Phone) -> (String, String) {
+    let (alerts, list) = phone.carried(true);
+    let id = alerts.into_iter().find_map(|alert| match alert {
+        Alert::Later(_, notice) => Some(notice.id),
+        _ => None,
+    });
+    (id.unwrap(), list.unwrap())
+}
+
+/// The app has this list, and the server hasn't said anything about the calendar yet.
+fn started_again(phone: Phone, list: &str) -> Phone {
+    let mut phone = phone.again().with_calendar();
+    phone.client.use_notices(None, 0);
+    phone
+        .client
+        .use_reminders(serde_json::from_str(list).unwrap());
+    phone.call(|client, now| client.allowed(Allowed::Yes, now));
+    phone
+}
+
+#[test]
+fn a_choice_on_this_phone_takes_reminders_away_without_the_server() {
+    /// What it is, whether the reminder goes, and how somebody chooses it.
+    type Choice = (&'static str, bool, fn(&mut Settings));
+    let choices: [Choice; 6] = [
+        ("off", true, |all| all.on = false),
+        ("less to read", true, |all| all.content = Content::Nothing),
+        ("no sound", true, |all| all.sounds.mention = false),
+        ("a pause", true, |all| {
+            all.paused_until = Some(NOW.unix + 2 * HOUR);
+        }),
+        ("a short pause", false, |all| {
+            all.paused_until = Some(NOW.unix + 5 * MINUTE);
+        }),
+        ("another volume", false, |all| all.sounds.volume = 10),
+    ];
+    for (what, goes, choose) in choices {
+        let mut phone = Phone::new().scheduled("read").reminding();
+        let (id, list) = the_only_one(&mut phone);
+        let mut phone = started_again(phone, &list);
+        assert!(phone.taken().is_empty());
+        let mut settings = phone.client.notice_settings().unwrap().clone();
+        choose(&mut settings);
+        phone.call(|client, now| client.set_notices(settings, now));
+        let wanted = if goes { vec![id] } else { vec![] };
+        assert_eq!(phone.taken(), wanted, "{what}");
+    }
+}
+
+#[test]
+fn the_system_gets_and_loses_a_reminder_only_after_the_list_is_written() {
+    let count = |alerts: &[Alert]| {
+        let mut own = (0, 0, 0);
+        for alert in alerts {
+            match alert {
+                Alert::List(_) => own.0 += 1,
+                Alert::Later(..) => own.1 += 1,
+                Alert::TakeBack(_) => own.2 += 1,
+                _ => {}
+            }
+        }
+        own
+    };
+    let written = |phone: &mut Phone, is_written: bool| {
+        let now = phone.now();
+        phone.client.listed(is_written, now);
+        count(&phone.client.alerts())
+    };
+    let mut phone = Phone::new().scheduled("read").reminding();
+    assert_eq!(count(&phone.client.alerts()), (1, 0, 0));
+    // The disk is full. A phone that starts again now has nothing of it.
+    assert_eq!(written(&mut phone, false), (0, 0, 0));
+    phone.pass(29_000);
+    assert_eq!(count(&phone.client.alerts()), (0, 0, 0));
+    phone.pass(1_000);
+    assert_eq!(count(&phone.client.alerts()), (1, 0, 0));
+    assert_eq!(written(&mut phone, true), (0, 1, 0));
+
+    phone.links("notConnected", "read");
+    assert_eq!(count(&phone.client.alerts()), (1, 0, 0));
+    // Without a list nothing is shown any more, so this one needn't wait.
+    assert_eq!(written(&mut phone, false), (0, 0, 1));
 }
 
 #[test]
@@ -535,15 +648,51 @@ fn a_reminder_that_may_have_come_is_not_given_again_after_a_start() {
     for (minutes, again) in [(15, 0), (40, 1)] {
         let all = [standup_at(NOW.unix + minutes * MINUTE)];
         let mut phone = Phone::new().with_events("read", &all).reminding();
-        let alerts = phone.client.alerts();
-        let kept = alerts.iter().rev().find_map(|alert| match alert {
-            Alert::Keep(text) => Some(text.clone()),
-            _ => None,
-        });
-        let kept = kept.unwrap();
+        let (_, list) = the_only_one(&mut phone);
         // Its moment is ten minutes before it begins, so this one is five or thirty minutes away.
         let mut phone = phone.again().with_events("read", &all);
-        phone = phone.reminding_after(Some(&kept));
+        phone = phone.reminding_after(Some(&list));
         assert_eq!(phone.given().len(), again, "{minutes} minutes before");
+    }
+}
+
+/// The phone has kept the old words. What the server says now can come before the notices look at
+/// them, or after.
+#[test]
+fn a_reminder_that_says_something_else_after_a_start_takes_the_place_of_the_old_one() {
+    for is_first in [true, false] {
+        let mut all = [standup_at(NOW.unix + 15 * MINUTE)];
+        let mut phone = Phone::new().with_events("read", &all).reminding();
+        let (id, list) = the_only_one(&mut phone);
+        let mut phone = phone.again().with_events("read", &all);
+        all[0]["title"] = json!("Retro");
+        let changes = |phone: &mut Phone| {
+            phone.tell("user:mira", "calendar", json!({}));
+            assert!(phone.answer(CALENDARS, work()));
+            assert!(phone.answer(EVENTS, events(&all)));
+        };
+        if is_first {
+            changes(&mut phone);
+        }
+        let mut phone = phone.reminding_after(Some(&list));
+        if !is_first {
+            assert!(phone.given().is_empty(), "it may have been shown already");
+            changes(&mut phone);
+        }
+        let (alerts, list) = phone.carried(true);
+        let given = alerts.iter().find_map(|alert| match alert {
+            Alert::Later(at, notice) => Some((*at, notice)),
+            _ => None,
+        });
+        let (at, notice) = given.expect("the new words");
+        assert_eq!((&notice.id, notice.title.as_str()), (&id, "Retro"));
+        // Whatever Android still has of the old one isn't in the list any more.
+        let list: Reminders = serde_json::from_str(&list.unwrap()).unwrap();
+        assert!(list.allows(&id, at, mark(notice)));
+        let old = Notice {
+            title: "Standup".into(),
+            ..(**notice).clone()
+        };
+        assert!(!list.allows(&id, at, mark(&old)));
     }
 }

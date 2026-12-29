@@ -327,6 +327,9 @@ impl Bot {
 
     /// The same with everything that a message can have. A name in the text
     /// alone tells nobody: `mentions` says whom it means.
+    ///
+    /// The server answers with the ID alone. So what comes back has no `reply_to`, even if it
+    /// quotes something. [`Message::reply`] has it, and so has what [`Bot::messages`] returns.
     pub async fn send_message(&self, message: SendMessage) -> Result<Message> {
         let author = self.me().await?.user;
         let Sent { id, seq, at } = self.order(message.clone()).await?;

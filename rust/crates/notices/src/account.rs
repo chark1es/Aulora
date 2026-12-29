@@ -75,8 +75,6 @@ pub(crate) struct Shared {
     /// How many minutes the local time is ahead of UTC.
     pub zone: i32,
     pub last_cue: Option<u64>,
-    /// There is more than one account, so a notice says whose it is.
-    pub many: bool,
 }
 
 /// What one call works with.
@@ -145,9 +143,11 @@ struct Over {
 /// What is known of a channel's counts.
 #[derive(Debug)]
 struct Watched {
-    /// Everything up to this time was looked at.
+    /// What was said until this time is no news.
+    since: i64,
+    /// Everything up to this message was looked at. Two can have the same time.
     looked: i64,
-    /// The question for everything up to this time is on its way.
+    /// The question for everything up to this message is on its way.
     asking: Option<i64>,
     read: i64,
     unread: u32,
@@ -683,7 +683,7 @@ impl One {
         let (Some(channel), Some(account)) = (channel_of(stream), account) else {
             return;
         };
-        let last = account.unread(&channel).and_then(|unread| unread.last_at);
+        let last = account.unread(&channel).and_then(|unread| unread.last_seq);
         if self.loose.contains_key(&channel) {
             self.loose_due.insert(channel.clone(), ());
             self.look_at_threads(PERHAPS, cx);
@@ -859,7 +859,8 @@ impl One {
                     continue;
                 };
                 let new = || Watched {
-                    looked: since.max(server - FRESH),
+                    since: since.max(server - FRESH),
+                    looked: 0,
                     asking: None,
                     read: counts.read,
                     unread: counts.unread,
@@ -874,7 +875,7 @@ impl One {
                 watched.threads = counts.threads;
                 watched.unread = counts.unread;
                 watched.read = counts.read;
-                let last = counts.last_at.unwrap_or(0);
+                let last = counts.last_seq.unwrap_or(0);
                 if last <= watched.looked || watched.asking.is_some() {
                     continue;
                 }
@@ -891,8 +892,10 @@ impl One {
                 let front = cx.shared.front.iter();
                 let mut front = front.filter(|view| view.account == self.number);
                 let visible = front.any(|view| view.place.shows(&place));
-                let own = counts.last_author.as_ref() == Some(&self.me);
-                if counts.unread == 0 || own || visible || !wanted {
+                let old = counts.last_at.unwrap_or(0) <= watched.since;
+                // The last one can be this person's own, from another device. What came before
+                // it is news all the same.
+                if counts.unread == 0 || old || visible || !wanted {
                     watched.looked = last;
                 } else {
                     watched.asking = Some(last);
@@ -982,7 +985,8 @@ impl One {
                 }
             }
         }
-        let who = self.people();
+        let mut who = self.people();
+        who.extend(self.unnamed(&*cx.accounts));
         let dos = cx.accounts.ask_names(self.number, who);
         cx.step.dos.extend(dos);
     }
@@ -1460,7 +1464,14 @@ fn known(account: &dyn Known) -> u64 {
     for channel in lists.channels() {
         (&channel.id, channel.joined).hash(&mut mark);
         if let Some(one) = account.unread(&channel.id) {
-            (one.read, one.unread, one.mentions, one.threads, one.last_at).hash(&mut mark);
+            (
+                one.read,
+                one.unread,
+                one.mentions,
+                one.threads,
+                one.last_seq,
+            )
+                .hash(&mut mark);
         }
     }
     mark.finish()

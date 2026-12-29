@@ -91,9 +91,7 @@ impl Client {
         }
         let mut out = vec![];
         self.settled(&mut out, now);
-        if self.editing.contains_key(room) {
-            out.extend(self.cancel(room, now));
-        }
+        self.leave_edit(room);
         out
     }
 

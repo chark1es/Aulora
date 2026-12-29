@@ -10,16 +10,16 @@ use aulora_api::{
     Code, Failure, Server,
     attachments::PART,
     documents::{
-        Block, CellContent, CellFormat, Content, Paragraph, SheetEdit, Text, TextFormat, TextKind,
-        Word, WordEdit,
+        Block, CellContent, CellFormat, Content, Edits, Paragraph, SheetEdit, Text, TextEdit,
+        TextFormat, TextKind, Word, WordEdit,
     },
     files::File,
 };
 use aulora_storage::DraftSave;
 use aulora_ui_gpui::kit;
 use gpui::{
-    Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, point, px,
+    Bounds, ClipboardItem, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, point, px,
 };
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, time::Duration};
@@ -1115,7 +1115,7 @@ fn a_picture_that_is_here_goes_to_others_only_after_an_answer(cx: &mut TestAppCo
     stage.tab_to("general", cx);
     stage.press("enter", cx);
     says(&mut stage, "Looking at the file first", cx);
-    let told = json!({"revision": 1, "current": {}, "older": {"place": true}});
+    let told = json!({"revision": 1, "versions": 2, "current": {}, "older": {"place": true}});
     stage.answer("files/tells", &told, cx);
     says(
         &mut stage,
@@ -1245,6 +1245,120 @@ fn a_text_from_windows_is_typed_into_and_keeps_its_line_ends(cx: &mut TestAppCon
         text.replace_range(start..end, step["new"].as_str().unwrap());
     }
     assert_eq!(text, "one\r\nxy\r\ntwo\r\n", "{edits}");
+}
+
+/// The store is still busy with something else when the server says already what is in the file.
+#[gpui::test]
+fn a_draft_that_is_read_late_still_comes_into_the_text(cx: &mut TestAppContext) {
+    use aulora_client_files::session::{Session, Target};
+    let mut session = Session::new(Target::File {
+        file: id("lake"),
+        base: 1,
+    });
+    let typed = Edits::Text(vec![TextEdit {
+        start: 0,
+        end: 0,
+        seen: String::new(),
+        new: "dark ".into(),
+    }]);
+    assert!(session.push(typed));
+    let draft = serde_json::to_string(session.draft().unwrap()).unwrap();
+
+    let mut stage = Stage::new(cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let (go_on, waits) = std::sync::mpsc::channel::<()>();
+    let busy = move |store: &mut aulora_storage::Store| {
+        let saved = store.save_draft("file:lake", "drive/edits", 0, &draft);
+        assert!(matches!(saved, Ok(DraftSave::Saved(_))));
+        let _ = waits.recv();
+    };
+    cx.update(|cx| access.store(busy, cx)).detach();
+    stage.go("drive/file/lake", cx);
+    let opened = json!({"file": file(1), "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    stage.answer("files.open", &opened, cx);
+    let content = json!({"kind": "text", "holds": {"kind": "text", "text": ["blue tiles"]}});
+    let part = json!({"revision": 1, "parts": 1, "content": content});
+    stage.answer("files/view", &part, cx);
+    says(&mut stage, "blue tiles", cx);
+    // Nobody can type into it before that is known.
+    assert!(!stage.page(cx).contains("Text of the file"));
+    go_on.send(()).unwrap();
+    says(&mut stage, "Text of the file", cx);
+    // It is the same version as before, and has the words from before the restart.
+    says(&mut stage, "dark blue tiles", cx);
+}
+
+/// A text in a field, as in the app.
+fn open_text(words: &'static str, stage: &mut Stage, cx: &mut TestAppContext) {
+    stage.go("drive/file/lake", cx);
+    let opened = json!({"file": file(1), "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    stage.answer("files.open", &opened, cx);
+    let content = json!({"kind": "text", "holds": {"kind": "text", "text": [words]}});
+    let part = json!({"revision": 1, "parts": 1, "content": content});
+    stage.answer("files/view", &part, cx);
+    says(stage, words, cx);
+}
+
+#[gpui::test]
+fn an_unreadable_draft_goes_only_once_somebody_starts_without_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    let odd = |store: &mut aulora_storage::Store| {
+        let saved = store.save_draft("file:lake", "drive/edits", 0, "{later");
+        assert!(matches!(saved, Ok(DraftSave::Saved(_))));
+    };
+    cx.update(|cx| access.store(odd, cx)).detach();
+    open_text("blue tiles", &mut stage, cx);
+    says(&mut stage, "can’t read what you may have typed here", cx);
+    assert!(!stage.page(cx).contains("Text of the file"));
+    press_on(&stage, "Start without the earlier draft", cx);
+    says(&mut stage, "Text of the file", cx);
+    let words = "Start without the earlier draft";
+    assert!(!stage.page(cx).contains(words));
+}
+
+/// Somebody types while the disk still writes what they typed before, and quits at once.
+#[gpui::test]
+fn the_newest_words_are_on_the_disk_before_the_app_ends(cx: &mut TestAppContext) {
+    use aulora_client_files::session::{Draft, Session};
+    let mut stage = Stage::new(cx);
+    open_text("tiles", &mut stage, cx);
+    says(&mut stage, "Text of the file", cx);
+    tab_until(&stage, "Text of the file", cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    // From here on the disk takes its time.
+    let (go_on, waits) = std::sync::mpsc::channel::<()>();
+    let busy = move |_: &mut aulora_storage::Store| {
+        let _ = waits.recv();
+    };
+    cx.update(|cx| access.store(busy, cx)).detach();
+    type_in(stage.window, "blue", cx);
+    type_in(stage.window, "dark", cx);
+    let desktop = stage.desktop.clone();
+    cx.update(|cx| desktop.request_quit(cx));
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt() && !crate::session::has_agreed());
+    // This comes behind all that the app waits for now. Whatever it gives the store later comes
+    // after this, and would be lost.
+    let (tell, told) = std::sync::mpsc::channel();
+    let look = move |store: &mut aulora_storage::Store| {
+        let kept = store.draft("file:lake", "drive/edits");
+        let _ = tell.send(kept.unwrap().text);
+    };
+    cx.update(|cx| access.store(look, cx)).detach();
+    go_on.send(()).unwrap();
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+    let kept = told.recv_timeout(Duration::from_secs(20)).unwrap();
+    let draft: Draft = serde_json::from_str(&kept).unwrap();
+    let words = aulora_drive::typed(&Session::restore(draft).unsaved().unwrap());
+    // Each letter can be a step of its own.
+    let words = words.replace('\n', "");
+    assert!(words.contains("bluedark"), "{words}");
 }
 
 #[gpui::test]
@@ -2004,6 +2118,50 @@ fn words_are_found_in_the_cells_of_a_table(cx: &mut TestAppContext) {
     assert!(!stage.page(cx).contains("Previous place"));
 }
 
+/// Opens the cell, leaves it, and then changes one letter of it. Returns the step that is saved.
+fn changes_a_letter(stage: &mut Stage, cell: &str, now: &Value, cx: &mut TestAppContext) -> Value {
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), format!("Content of {cell}"));
+    // Whoever only looks at it changes nothing.
+    stage.press("enter", cx);
+    settles(cx);
+    assert!(stage.question("files/edit").is_none());
+    stage.press("enter", cx);
+    type_in(stage.window, "!", cx);
+    stage.press("enter", cx);
+    let edits = saves(stage, now, cx);
+    assert_eq!(edits["steps"].as_array().unwrap().len(), 1, "{edits}");
+    edits["steps"][0].clone()
+}
+
+#[gpui::test]
+fn a_cell_with_several_lines_keeps_them(cx: &mut TestAppContext) {
+    let text = "First line\nSecond line";
+    let has = |own: &str| costs(&[("A1", own)]);
+    let mut stage = open_as("costs.xlsx", "xlsx", &has(text), cx);
+    says(&mut stage, "Second line", cx);
+    tab_until(&stage, "Table Costs", cx);
+    let new = format!("{text}!");
+    let now = json!({"revision": 2, "parts": 1, "content": has(&new)});
+    let step = changes_a_letter(&mut stage, "A1", &now, cx);
+    assert_eq!(step["seen"], json!(CellContent::Text(text.into())));
+    assert_eq!(step["content"], json!(CellContent::Text(new)));
+}
+
+#[gpui::test]
+fn a_field_of_a_csv_file_keeps_its_line_breaks(cx: &mut TestAppContext) {
+    // A program on Windows has written it.
+    let text = "First line\r\nSecond line";
+    let has = |own: &str| json!({"kind": "grid", "holds": {"rows": [[own, "12"]]}});
+    let mut stage = open_as("lake.csv", "text", &has(text), cx);
+    says(&mut stage, "Second line", cx);
+    tab_until(&stage, "Table", cx);
+    let new = format!("{text}!");
+    let now = json!({"revision": 2, "parts": 1, "content": has(&new)});
+    let step = changes_a_letter(&mut stage, "A1", &now, cx);
+    assert_eq!((&step["seen"], &step["value"]), (&json!(text), &json!(new)));
+}
+
 #[gpui::test]
 fn a_line_far_down_in_a_word_file_comes_into_view(cx: &mut TestAppContext) {
     let mut lines: Vec<String> = (0..300).map(|at| format!("Line {at}")).collect();
@@ -2304,6 +2462,71 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
 }
 
 /// Somebody else has highlighted something, and a copy has that drawn into its pages.
+/// Somebody selects on the first page, jumps to the last, and goes on there with Shift.
+#[gpui::test]
+fn a_selection_over_pages_that_nobody_has_seen_waits_for_them(cx: &mut TestAppContext) {
+    const PAGES: usize = 8;
+    const COPY: &str = if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    };
+    let text = |asked: &Value| {
+        let words = format!("part {}", asked["page"]);
+        let place = |at: usize| [10. + at as f32 * 5., 20., 15. + at as f32 * 5., 30.];
+        let boxes: Vec<[f32; 4]> = (0..words.len()).map(place).collect();
+        json!({"text": words, "boxes": boxes, "complete": true, "missing": false})
+    };
+    let sizes = vec![[600.0, 600.0]; PAGES];
+    let mut holds = walk_holds(1, &json!([]));
+    let one = holds["content"]["holds"]["pages"][0].clone();
+    holds["content"]["holds"]["pages"] = json!(vec![one; PAGES]);
+
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    stage.answer("files.open", &walk(1), cx);
+    let pages = json!({"sizes": sizes, "url": "/v2/files/pages/t1"});
+    stage.answer("files/pages", &pages, cx);
+    stage.answer("files/view", &holds, cx);
+    stage.page(cx);
+    stage.answer_each("files/page-text", text, cx);
+    says(&mut stage, "part 0", cx);
+
+    let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+    let room = view.update(|w, _| w.viewport_size());
+    let middle = point(room.width / 2., room.height / 2.);
+    view.simulate_click(middle, Modifiers::default());
+    stage.press("end", cx);
+    stage.page(cx);
+    stage.answer_each("files/page-text", text, cx);
+    says(&mut stage, "part 7", cx);
+    view.simulate_click(middle, Modifiers::shift());
+    says(&mut stage, "of what you selected is still loading.", cx);
+    // A part of it must not pass for all of it.
+    cx.write_to_clipboard(ClipboardItem::new_string("from before".into()));
+    stage.press(COPY, cx);
+    let copied = |cx: &mut TestAppContext| {
+        let item = cx.read_from_clipboard();
+        item.and_then(|item| item.text()).unwrap()
+    };
+    assert_eq!(copied(cx), "from before");
+
+    let waits = |stage: &Stage, cx: &mut TestAppContext| stage.page(cx).contains("still loading");
+    while waits(&stage, cx) {
+        stage.wait("the pages in between", cx, |this, cx| {
+            this.question("files/page-text").is_some() || !waits(this, cx)
+        });
+        if stage.question("files/page-text").is_some() {
+            stage.answer_each("files/page-text", text, cx);
+        }
+    }
+    stage.press(COPY, cx);
+    let all = copied(cx);
+    for page in 1..PAGES - 1 {
+        assert!(all.contains(&format!("part {page}")), "{page} in {all}");
+    }
+}
+
 #[gpui::test]
 fn a_copy_of_a_pdf_has_its_marks_drawn_in(cx: &mut TestAppContext) {
     let pages = walk_pages();

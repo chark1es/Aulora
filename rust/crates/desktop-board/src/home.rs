@@ -263,7 +263,7 @@ impl HomeView {
                     toggle(
                         colors,
                         self.desk.id("new.private"),
-                        "Private: only people you add can see it",
+                        "Private: only people you add and whoever manages boards can see it",
                         making.private,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {

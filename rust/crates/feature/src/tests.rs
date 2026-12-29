@@ -473,3 +473,36 @@ impl Access {
         found.take().unwrap()
     }
 }
+
+#[gpui::test]
+fn what_a_model_writes_when_the_app_rests_comes_before_the_end(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let access = stage.access.clone();
+    let writes = access.clone();
+    let model = cx.new(|cx| {
+        access.on_rest(cx, move |_, cx| {
+            let write = |store: &mut Store| store.save_draft("user:mira", "late", 0, "Half");
+            writes.store(write, cx).detach();
+        })
+    });
+    let read = |cx: &mut TestAppContext| {
+        let (access, got) = (stage.access.clone(), stage.got.clone());
+        cx.update(|cx| {
+            rest(cx, move |cx| {
+                let found = |store: &mut Store| store.draft("user:mira", "late").unwrap().text;
+                let found = access.store(found, cx);
+                cx.spawn(async move |_| {
+                    let found = found.await;
+                    got.borrow_mut().push(format!("{found:?}"));
+                })
+                .detach();
+            });
+        });
+    };
+    read(cx);
+    assert_eq!(stage.got(cx), ["Some(\"Half\")"]);
+    // Whoever has gone isn't asked, and the app ends all the same.
+    drop(model);
+    read(cx);
+    assert_eq!(stage.got(cx).len(), 1);
+}

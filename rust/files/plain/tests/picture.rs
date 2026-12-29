@@ -225,6 +225,42 @@ fn a_photo_is_shown_upright_and_saved_without_its_notes() {
     assert!(pixel(&shown, 13, 4)[0] > 200 && pixel(&shown, 2, 4)[0] < 60);
 }
 
+/// How many dots stand on an inch is said of the file's own sides, before anybody turns it.
+#[test]
+fn the_size_on_paper_follows_the_way_the_camera_was_held() {
+    let image = DynamicImage::from(marked(12, 8));
+    let size = |across: u32, down: u32| {
+        let both = [across.to_be_bytes(), down.to_be_bytes()].concat();
+        chunk(b"pHYs", &[&both[..], &[1]].concat())
+    };
+    let mut photo = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut photo, 95);
+    encoder.set_exif_metadata(held(6)).unwrap();
+    encoder.set_pixel_density(PixelDensity {
+        density: (300, 150),
+        unit: PixelDensityUnit::Inches,
+    });
+    let plain = DynamicImage::from(image.to_rgb8());
+    plain.write_with_encoder(encoder).unwrap();
+    let mut drawn = written(&image, ImageFormat::Png);
+    drawn.splice(33..33, [size(300, 150), chunk(b"eXIf", &held(6))].concat());
+    for (edit, across, down) in [(CROP, 150, 300), (ImageEdit::RotateRight, 300, 150)] {
+        let mut picture = open(&photo);
+        assert_eq!((picture.model().width, picture.model().height), (8, 12));
+        picture.apply(1, edit).unwrap();
+        let saved = picture.save().unwrap().bytes;
+        let said = [1, u8::try_from(across >> 8).unwrap(), across as u8];
+        assert_eq!(saved[13..16], said, "{edit:?}");
+        assert_eq!(saved[16..18], (down as u16).to_be_bytes(), "{edit:?}");
+
+        let mut picture = open(&drawn);
+        assert_eq!((picture.model().width, picture.model().height), (8, 12));
+        picture.apply(1, edit).unwrap();
+        let (saved, kept) = (picture.save().unwrap().bytes, size(across, down));
+        assert_eq!(&saved[33..33 + kept.len()], kept, "{edit:?}");
+    }
+}
+
 #[test]
 fn a_preview_is_no_larger_than_asked() {
     let before = written(&DynamicImage::from(marked(100, 50)), ImageFormat::Png);

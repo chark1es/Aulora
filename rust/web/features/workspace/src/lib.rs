@@ -8,7 +8,6 @@ mod bans;
 mod blocked;
 mod categories;
 mod channels;
-mod coming;
 mod dialogs;
 mod emoji;
 mod emoji_picker;

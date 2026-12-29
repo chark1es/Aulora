@@ -69,6 +69,42 @@ both!(
     }
 );
 
+// R24: the adapter had waited for a place or a token until it was too late, and sent nothing.
+both!(a_final_chunk_that_did_not_leave_is_sent_again, |shared| {
+    let world = World::new(shared).await;
+    let unsent = Effect::Fail(Failure::Unsent);
+    world.fake.fault(Kind::Final, 0, unsent);
+    world.push(U).await;
+    assert_eq!(world.fake.calls(Kind::Final), 2);
+    assert_eq!(world.fake.calls(Kind::Status), 0, "nothing is uncertain");
+    committed(&world).await;
+});
+
+both!(an_edit_while_the_final_chunk_waits_stops_it, |shared| {
+    let world = World::new(shared).await;
+    let unsent = Effect::Fail(Failure::Unsent);
+    world.fake.fault(Kind::Final, 0, unsent);
+    world.edit_when(Kind::Final, Side::Before, "synthetic-B");
+    world.push(U).await;
+    assert_eq!(world.fake.calls(Kind::Final), 1);
+    assert!(world.fake.aulora_writes(&world.drive_file).is_empty());
+    assert!(world.gaps().await.is_empty());
+    let reasons = world.status().await.reasons;
+    let diverged = reasons.iter().any(|r| r.starts_with("diverged"));
+    assert!(diverged, "{reasons:?}");
+    world.check().await;
+});
+
+both!(a_resumed_upload_has_to_leave_in_time_too, |shared| {
+    let world = World::single(shared).await;
+    world.fake.fault(Kind::Final, 0, Effect::Accept(8));
+    let unsent = Effect::Fail(Failure::Unsent);
+    world.fake.fault(Kind::Final, 0, unsent);
+    world.push(U).await;
+    assert_eq!(world.fake.calls(Kind::Final), 3);
+    committed(&world).await;
+});
+
 both!(k1_a_completion_body_and_its_listing_prove_u, |shared| {
     let world = World::new(shared).await;
     world.push(U).await;

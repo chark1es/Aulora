@@ -202,6 +202,28 @@ withNotes("two people write in one note, and nothing is lost", async ({ owner, m
   await expect(words(theirs)).toHaveCount(0);
 });
 
+withNotes("whoever takes their change back sees what the other one wrote", async ({ owner, member, write }) => {
+  const theo = await writer(owner, member);
+  const { id } = await write("Undone", "one");
+  const page = await theo.open(`/notes/${id}`);
+  await press(view(page), "Edit");
+  const { summary } = await owner.ask("notes.note", { note: id });
+  // The other one is faster than a save that is on its way.
+  await stage(owner.context, "slow", { ms: 4_000 });
+  await words(page).fill("mine");
+  await page.waitForTimeout(2_000);
+  await owner.run("notes.update", { note: id, revision: summary.revision, body: "theirs" });
+  const asks = view(page).getByText(/^Someone else has changed this meanwhile/);
+  await expect(asks).toBeVisible();
+  await stage(owner.context, "slow");
+  // That save has no answer yet, and it is about words that nobody wants any more.
+  await words(page).fill("one");
+  await expect(words(page)).toHaveValue("theirs");
+  await expect(asks).toHaveCount(0);
+  await words(page).fill("theirs and mine");
+  await expect.poll(() => text(owner, id)).toBe("theirs and mine");
+});
+
 withNotes("the same note in two tabs of one person loses nothing of either", async ({ owner, write }) => {
   const { id, title } = await write("Two tabs", "one\ntwo\nthree");
   const [first, second] = [await owner.open(`/notes/${id}`), await owner.open(`/notes/${id}`)];
@@ -305,6 +327,52 @@ withNotes("what is open in the history stays open when something changes", async
   await expect(changes).toHaveCount(1);
   await expect(changes).toContainText("Removed: twenty");
   expect(await button.evaluate((one) => one.isConnected && one.getAttribute("aria-expanded"))).toBe("true");
+});
+
+withNotes("a box is ticked where it was seen, or not at all", async ({ owner, write }) => {
+  const { id, title } = await write("Packing", "- [ ] maps\n- [ ] rope");
+  const page = await owner.open(`/notes/${id}`);
+  await expect(heading(page)).toHaveText(title);
+  const box = (name) => view(page).getByRole("checkbox", { name, exact: true });
+  await expect(box("maps")).toBeVisible();
+  const elsewhere = async (body) => {
+    const { summary } = await owner.ask("notes.note", { note: id });
+    await owner.run("notes.update", { note: id, revision: summary.revision, body });
+  };
+  // The click is on its way while another task comes to stand in the same place.
+  await stage(owner.context, "slow", { ms: 3_000, files: false });
+  await box("maps").click();
+  await elsewhere("- [ ] boat\n- [ ] maps\n- [ ] rope");
+  await expect.poll(() => text(owner, id), { timeout: 20_000 }).toBe("- [ ] boat\n- [x] maps\n- [ ] rope");
+  // This time it is another task by then.
+  await expect(box("rope")).toBeVisible();
+  await expect(box("maps")).toBeChecked();
+  await box("rope").click();
+  await elsewhere("- [ ] boat\n- [x] maps\n- [ ] knot");
+  await expect(page.getByText(/^Someone else has just changed this text/)).toBeVisible({ timeout: 20_000 });
+  expect(await text(owner, id)).toBe("- [ ] boat\n- [x] maps\n- [ ] knot");
+  await stage(owner.context, "slow");
+});
+
+withNotes("an earlier version doesn't replace what nobody has seen", async ({ owner, write }) => {
+  const { id } = await write("Recipe", "flour\nwater");
+  await owner.run("notes.update", { note: id, revision: 0, body: "flour\nmilk" });
+  const page = await owner.open(`/notes/${id}/history`);
+  const entries = list(page, "Changes of this note").locator("> li");
+  await expect(entries).toHaveCount(2);
+  const first = entries.last();
+  await first.getByRole("button").first().click();
+  await press(first, "Bring this version back");
+  // Somebody writes while the question stands there.
+  const { summary } = await owner.ask("notes.note", { note: id });
+  await owner.run("notes.update", { note: id, revision: summary.revision, body: "flour\nmilk\nsalt" });
+  await expect(entries).toHaveCount(3);
+  await press(page.getByRole("dialog"), "Bring it back");
+  await expect(page.getByText(/^Someone else has just changed this text/)).toBeVisible();
+  expect(await text(owner, id)).toBe("flour\nmilk\nsalt");
+  await press(entries.last(), "Bring this version back");
+  await press(page.getByRole("dialog"), "Bring it back");
+  await expect.poll(() => text(owner, id)).toBe("flour\nwater");
 });
 
 withNotes("an earlier version is compared and brought back", async ({ owner, write }) => {

@@ -54,6 +54,8 @@ pub enum Failure {
     PageExpired,
     Denied,
     Refused,
+    /// Nothing left: the adapter had waited for too long.
+    Unsent,
 }
 
 impl From<Failure> for DriveError {
@@ -68,6 +70,7 @@ impl From<Failure> for DriveError {
             Failure::PageExpired => Self::PageExpired,
             Failure::Denied => Self::Denied,
             Failure::Refused => Self::Refused(400),
+            Failure::Unsent => Self::Unsent,
         }
     }
 }

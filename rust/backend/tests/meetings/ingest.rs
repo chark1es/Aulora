@@ -218,15 +218,13 @@ async fn whoever_was_put_out_or_opted_out_is_not_written_down() {
         out,
     };
     hall.run(&mira, &opt(true)).await.unwrap();
-    // Their client goes on sending. Only what they said before is kept.
-    let (status, answer) = hall
-        .hear(
-            &transcript,
-            MIRA,
-            &[(1, 1000, 2000, "c"), (2, 60_500, 61_500, "secret")],
-        )
-        .await;
-    assert_eq!((status, &answer["accepted"]), (200, &json!(1)));
+    // Their client goes on sending. Only what they said before is kept, also if the
+    // transcriber never got the answer and says it again.
+    let mixed = [(1, 1000, 2000, "c"), (2, 60_500, 61_500, "secret")];
+    for _ in 0..2 {
+        let (status, answer) = hall.hear(&transcript, MIRA, &mixed).await;
+        assert_eq!((status, &answer["accepted"]), (200, &json!(1)));
+    }
     hall.server.advance(10 * SECOND);
     hall.run(&mira, &opt(true)).await.unwrap();
     let answer = hall
@@ -235,8 +233,24 @@ async fn whoever_was_put_out_or_opted_out_is_not_written_down() {
         .1;
     assert_eq!(answer["accepted"], 0);
     hall.run(&mira, &opt(false)).await.unwrap();
-    hall.hear(&transcript, MIRA, &[(4, 71_000, 72_000, "d")])
+    // What they said in between stays out: said again, for the first time, and also the end
+    // of it.
+    for late in [
+        (3, 65_000, 66_000, "secret"),
+        (4, 67_000, 68_000, "secret"),
+        (5, 69_500, 70_500, "secret"),
+    ] {
+        let (status, answer) = hall.hear(&transcript, MIRA, &[late]).await;
+        assert_eq!((status, &answer["accepted"]), (200, &json!(0)));
+    }
+    hall.hear(&transcript, MIRA, &[(6, 71_000, 72_000, "d")])
         .await;
+    // The second time that they keep out doesn't forget the first.
+    hall.server.advance(10 * SECOND);
+    hall.run(&mira, &opt(true)).await.unwrap();
+    hall.run(&mira, &opt(false)).await.unwrap();
+    let (status, answer) = hall.hear(&transcript, MIRA, &mixed).await;
+    assert_eq!((status, &answer["accepted"]), (200, &json!(1)));
     assert_eq!(texts(&hall, &transcript).await, ["c", "b", "d"]);
     // Nobody can speak for someone who was never there.
     let sam = hall.person("sam").await;

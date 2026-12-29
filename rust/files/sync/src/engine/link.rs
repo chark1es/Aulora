@@ -114,6 +114,7 @@ impl NewLink<'_> {
             at: self.at,
             ordered: true,
             by_seq: false,
+            still_gone: false,
         };
         let (head, listing) = (&self.original.head, &self.original.listing);
         let drive_file = &self.pick.drive_file;

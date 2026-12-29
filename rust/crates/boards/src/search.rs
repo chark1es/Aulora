@@ -20,6 +20,8 @@ pub struct Search {
     /// The question that the next answer belongs to.
     pub(crate) ask: u64,
     pub(crate) next: Option<aulora_api::access::Cursor>,
+    /// Boards that went while the answer was on its way. It can still have cards of them.
+    gone: Vec<Id>,
 }
 
 impl Search {
@@ -49,6 +51,7 @@ impl Search {
             },
         };
         (self.ask, self.is_busy, self.problem) = (ask, true, None);
+        self.gone.clear();
         Some(question)
     }
 
@@ -64,7 +67,9 @@ impl Search {
                 // A card that changed meanwhile moves up, and can come twice.
                 self.hits
                     .retain(|own| page.hits.iter().all(|hit| hit.card.id != own.card.id));
-                self.hits.extend(page.hits);
+                let hits = page.hits.into_iter();
+                self.hits
+                    .extend(hits.filter(|hit| !self.gone.contains(&hit.board)));
             }
             Err(failure) => self.problem = Some(failure.message),
         }
@@ -72,6 +77,9 @@ impl Search {
 
     /// Nothing of this board may be shown any more.
     pub(crate) fn forget(&mut self, board: &Id) -> bool {
+        if self.is_busy {
+            self.gone.push(board.clone());
+        }
         let before = self.hits.len();
         self.hits.retain(|hit| hit.board != *board);
         self.hits.len() != before

@@ -359,6 +359,7 @@ async fn nothing_works_without_the_right_for_it() {
         ("access.members_by_id", json!({"users": ["mira"]})),
         ("access.channels", channels),
         ("access.directs", json!({"before": null})),
+        ("access.preferences", json!({"after": null})),
     ] {
         assert_eq!(
             code(query(state, &stranger, name, args).await),
@@ -383,6 +384,8 @@ async fn nobody_reaches_above_their_own_role() {
         color: Some("#ABC".into()),
         hoisted: None,
         mentionable: None,
+        before_name: None,
+        before_color: None,
     };
     for above in ["mods", "bosses"] {
         assert_eq!(code(run(&server, "mod", rename(above)).await), Code::Denied);
@@ -404,6 +407,7 @@ async fn nobody_reaches_above_their_own_role() {
     let set = |role: &str, permissions| SetRolePermissions {
         role: id(role),
         permissions,
+        before: None,
     };
     assert_eq!(
         code(run(&server, "mod", set("low", audit)).await),
@@ -469,6 +473,7 @@ async fn nobody_reaches_above_their_own_role() {
             let nickname = SetNickname {
                 user: id(target),
                 nickname: Some("x".into()),
+                before: None,
             };
             assert_eq!(code(run(&server, "mod", nickname).await), Code::Denied);
         }
@@ -476,6 +481,7 @@ async fn nobody_reaches_above_their_own_role() {
     let own = SetNickname {
         user: id("mira"),
         nickname: Some("  Mira  ".into()),
+        before: None,
     };
     run(&server, "mira", own).await.unwrap();
     let found = MembersById {
@@ -629,6 +635,7 @@ async fn overrides_hand_out_only_what_their_author_has() {
     let set = |scope: &Scope, overrides: &[Override]| SetOverrides {
         scope: scope.clone(),
         overrides: overrides.to_vec(),
+        before: None,
     };
     // 1.x let a category hand out anything, and a new channel too.
     for scope in [
@@ -750,6 +757,7 @@ async fn imported_category_overrides_keep_their_effect() {
     let set = |overrides: &[Override]| SetOverrides {
         scope: category.clone(),
         overrides: overrides.to_vec(),
+        before: None,
     };
     list.push(Override {
         target: Target::Member(id("boss")),
@@ -772,6 +780,109 @@ async fn imported_category_overrides_keep_their_effect() {
     run(&server, "mod", clear).await.unwrap();
     assert!(!rights("mira").await.has(Permission::Ban));
     assert!(run(&server, "mod", set(&list)).await.is_err());
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_managers_do_not_undo_each_other() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let (speak, pin) = (Permission::Speak, Permission::PinMessages);
+    // One takes a right away. The other one's old list would give it back.
+    let allow = |list: &[Permission], before: &[Permission]| SetRolePermissions {
+        role: id("low"),
+        permissions: of(list),
+        before: Some(of(before)),
+    };
+    run(&server, "owner", allow(&[speak, pin], &[]))
+        .await
+        .unwrap();
+    run(&server, "owner", allow(&[speak], &[speak, pin]))
+        .await
+        .unwrap();
+    let more = [speak, pin, Permission::AttachFiles];
+    let late = run(&server, "owner", allow(&more, &[speak, pin])).await;
+    assert_eq!(code(late), Code::Conflict);
+    let more = [speak, Permission::AttachFiles];
+    run(&server, "owner", allow(&more, &[speak])).await.unwrap();
+
+    // The same with the exceptions of a category, whose order says nothing.
+    let name = "Trips".to_owned();
+    let trips = run(&server, "owner", CreateCategory { name }).await;
+    let trips = trips.unwrap();
+    let refuse = |role: &str| Override {
+        target: Target::Role(id(role)),
+        allow: Permissions::NONE,
+        deny: of(&[Permission::SendMessages]),
+    };
+    let set = |overrides: &[Override], before: &[Override]| SetOverrides {
+        scope: Scope::Category(trips.clone()),
+        overrides: overrides.to_vec(),
+        before: Some(before.to_vec()),
+    };
+    let (low, mods) = (refuse("low"), refuse("mods"));
+    let both = [mods.clone(), low.clone()];
+    run(&server, "owner", set(&both, &[])).await.unwrap();
+    let turned = [low.clone(), mods.clone()];
+    run(&server, "owner", set(std::slice::from_ref(&mods), &turned))
+        .await
+        .unwrap();
+    let late = run(&server, "owner", set(std::slice::from_ref(&low), &both)).await;
+    assert_eq!(code(late), Code::Conflict);
+
+    // Names, of which only the changed one is compared.
+    let rename = |name: &str, before: &str| RenameCategory {
+        category: trips.clone(),
+        name: name.into(),
+        before: Some(before.into()),
+    };
+    run(&server, "owner", rename("Journeys", "Trips"))
+        .await
+        .unwrap();
+    let late = run(&server, "owner", rename("Walks", "Trips")).await;
+    assert_eq!(code(late), Code::Conflict);
+    // Both wanted the same.
+    run(&server, "owner", rename("Journeys", "Trips"))
+        .await
+        .unwrap();
+    let role = |name: Option<&str>, color: Option<&str>| UpdateRole {
+        role: id("low"),
+        name: name.map(str::to_owned),
+        before_name: name.map(|_| "low".into()),
+        color: color.map(str::to_owned),
+        before_color: color.map(|_| String::new()),
+        hoisted: None,
+        mentionable: None,
+    };
+    run(&server, "owner", role(Some("guides"), None))
+        .await
+        .unwrap();
+    run(&server, "owner", role(None, Some("#1d4ed8")))
+        .await
+        .unwrap();
+    for late in [role(Some("scouts"), None), role(None, Some("#c2410c"))] {
+        assert_eq!(code(run(&server, "owner", late).await), Code::Conflict);
+    }
+    let call = |nickname: &str, before: &str| SetNickname {
+        user: id("mira"),
+        nickname: Some(nickname.into()),
+        before: Some(before.into()),
+    };
+    run(&server, "owner", call("Mi", "")).await.unwrap();
+    let late = run(&server, "mod", call("Mimi", "")).await;
+    assert_eq!(code(late), Code::Conflict);
+    run(&server, "mod", call("Mimi", "Mi")).await.unwrap();
+    let domains = |list: &[&str], before: &[&str]| UpdateSettings {
+        allowed_email_domains: Some(list.iter().map(|one| (*one).into()).collect()),
+        before_email_domains: Some(before.iter().map(|one| (*one).into()).collect()),
+        ..settings()
+    };
+    let (a, b) = ("a.example", "b.example");
+    run(&server, "owner", domains(&[b, a], &[])).await.unwrap();
+    run(&server, "owner", domains(&[a], &[b, a])).await.unwrap();
+    let late = run(&server, "owner", domains(&[a, b, "c.example"], &[a, b])).await;
+    assert_eq!(code(late), Code::Conflict);
     server.close().await;
 }
 
@@ -1475,6 +1586,8 @@ async fn the_same_people_share_one_conversation() {
         channel: direct.clone(),
         name: Some("x".into()),
         topic: None,
+        before_name: None,
+        before_topic: None,
     };
     assert_eq!(code(run(&server, "owner", rename).await), Code::NotFound);
 
@@ -1563,6 +1676,120 @@ async fn event(socket: &mut Socket) -> (String, Option<Value>) {
     }
 }
 
+/// Everything that is an account's own, which comes after its rights.
+async fn own(socket: &mut Socket) -> UserSnapshot {
+    loop {
+        if let (kind, Some(data)) = event(socket).await
+            && kind == "own"
+        {
+            return serde_json::from_value(data).unwrap();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_joins_or_leaves_is_told_what_conversations_they_have() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let open = |users: &[&str], group| OpenDirect {
+        users: ids(users),
+        group,
+    };
+    let direct = run(&server, "mira", open(&["theo"], false)).await.unwrap();
+    let group = run(&server, "mira", open(&["theo", "mod"], true))
+        .await
+        .unwrap();
+    let pin = PinDirect {
+        channel: direct.clone(),
+        pinned: true,
+    };
+    run(&server, "theo", pin).await.unwrap();
+    let (_, token) = server.sign_in("theo").await;
+    let mut theo = server.connect(&token).await;
+    let before: UserSnapshot = snapshot(&mut theo, "user:theo").await;
+    assert_eq!(before.directs.len(), 2);
+    let leave = LeaveChannel { channel: group };
+    run(&server, "theo", leave).await.unwrap();
+    let left = own(&mut theo).await;
+    let there = |own: &UserSnapshot| -> Vec<Id> {
+        own.directs
+            .iter()
+            .map(|channel| channel.id.clone())
+            .collect()
+    };
+    assert_eq!(there(&left), std::slice::from_ref(&direct));
+
+    run(&server, "owner", Kick { user: id("theo") })
+        .await
+        .unwrap();
+    let open = UpdateSettings {
+        invite_only: Some(false),
+        ..settings()
+    };
+    run(&server, "owner", open).await.unwrap();
+    assert!(run(&server, "theo", Join {}).await.unwrap());
+    let back = own(&mut theo).await;
+    assert!(back.member && !back.more && !back.more_preferences);
+    assert_eq!(there(&back), std::slice::from_ref(&direct));
+    assert_eq!(back.preferences.len(), 1);
+    assert!(back.preferences[0].pinned_at.is_some());
+
+    // Also whoever has none yet, so that they know it.
+    let (_, token) = server.sign_in("stranger").await;
+    let mut stranger = server.connect(&token).await;
+    let before: UserSnapshot = snapshot(&mut stranger, "user:stranger").await;
+    assert!(!before.member);
+    assert!(run(&server, "stranger", Join {}).await.unwrap());
+    let new = own(&mut stranger).await;
+    assert!(new.member && new.directs.is_empty());
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hidden_channels_beyond_one_snapshot_are_paged() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    sql(
+        &server,
+        "INSERT INTO channels (id, kind, created_at)
+            SELECT 'c' || lpad(i::text, 4, '0'), 'text', 1 FROM generate_series(1, 2001) i;
+         INSERT INTO channel_preferences (user_id, channel_id, hidden)
+            SELECT 'mira', id, id <> 'c0001' FROM channels",
+    )
+    .await;
+    let snapshot_of = async || {
+        let (_, token) = server.sign_in("mira").await;
+        let mut socket = server.connect(&token).await;
+        snapshot::<UserSnapshot>(&mut socket, "user:mira").await
+    };
+    // One says nothing, so these are exactly as many as fit.
+    let whole = snapshot_of().await;
+    assert_eq!(
+        (whole.preferences.len(), whole.more_preferences),
+        (2000, false)
+    );
+    let hide = HideChannel {
+        channel: id("c0001"),
+        hidden: true,
+    };
+    run(&server, "mira", hide).await.unwrap();
+    let first = snapshot_of().await;
+    assert_eq!(
+        (first.preferences.len(), first.more_preferences),
+        (2000, true)
+    );
+    let after = first.preferences.last().map(|last| last.channel.clone());
+    let rest = ask(&server, "mira", Preferences { after }).await.unwrap();
+    assert_eq!((rest.preferences.len(), rest.more), (1, false));
+    assert_eq!(rest.preferences[0].channel, id("c2001"));
+    // Nobody else sees them.
+    let theirs = ask(&server, "theo", Preferences { after: None }).await;
+    assert!(theirs.unwrap().preferences.is_empty());
+    server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn each_reader_follows_their_own_view_of_the_workspace() {
     let Some(server) = workspace().await else {
@@ -1615,6 +1842,7 @@ async fn each_reader_follows_their_own_view_of_the_workspace() {
             allow: Permissions::NONE,
             deny: of(&[Permission::ViewChannel]),
         }],
+        before: None,
     };
     run(&server, "owner", deny).await.unwrap();
     for (socket, expected) in [(&mut *mira, 0), (&mut *owner, 2)] {
@@ -1689,6 +1917,8 @@ async fn a_burst_of_changes_is_read_once() {
             name: Some(name.into()),
             description: None,
             icon_seed: None,
+            before_name: None,
+            before_description: None,
         };
         run(&server, "owner", settings).await.unwrap();
     }

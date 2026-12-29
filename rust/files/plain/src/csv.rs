@@ -88,6 +88,7 @@ pub enum CsvEdit {
 
 const DELIMITERS: [u8; 4] = *b",;\t|";
 const BIG: Refusal = Refusal("the table is too large to show as a grid");
+const UNCLEAR: Refusal = Refusal("after that the file would be read as a table with other columns");
 const QUOTES: Refusal = Refusal("the table's quotes don't match, so it can only be edited as text");
 /// Rows read to tell which delimiter a file uses.
 const SAMPLE: usize = 20;
@@ -204,16 +205,19 @@ fn read(
 }
 
 /// The delimiter that splits the first rows into the most columns, all rows
-/// alike if any does that.
+/// alike if any does that. One that cuts through a field in quotes, as `;` does in `a,"b;c"`,
+/// only if no other fits.
 fn delimiter(text: &str, limits: &CsvLimits) -> u8 {
     let judged = DELIMITERS.map(|delimiter| {
         let rows = read(text, (delimiter, 0), SAMPLE, limits).unwrap_or_default();
         let widths: Vec<usize> = rows.iter().map(|r| r.fields.len()).collect();
         let first = widths.first().copied().unwrap_or(0);
+        let cut = |field: &Field| !field.quoted && field.value.contains('"');
+        let whole = first > 1 && !rows.iter().flat_map(|row| &row.fields).any(cut);
         let even = first > 1 && widths.iter().all(|&w| w == first);
-        (even, first)
+        (whole, even, first)
     });
-    let (mut best, mut found) = ((false, 1), b',');
+    let (mut best, mut found) = ((false, false, 1), b',');
     for (judged, delimiter) in judged.into_iter().zip(DELIMITERS) {
         if judged > best {
             (best, found) = (judged, delimiter);
@@ -267,7 +271,7 @@ impl Grid {
     fn written(&self, value: &str, quoted: bool) -> String {
         let special = value.contains([self.delimiter, '"', '\r', '\n']);
         if special || quoted {
-            format!("\"{}\"", value.replace('"', "\"\""))
+            in_quotes(value)
         } else {
             value.to_owned()
         }
@@ -328,8 +332,10 @@ impl Grid {
     fn remove_row(&self, text: &str, row: usize) -> Result<TextEdit, Refusal> {
         let gone = self.rows.get(row).ok_or(Refusal("no such row"))?;
         let open = gone.end() == gone.next;
-        let before = row.checked_sub(1).filter(|_| open);
-        let start = before.map_or(gone.start(), |r| self.rows[r].end());
+        let before = row.checked_sub(1).map(|row| &self.rows[row]);
+        // An empty line is a row only as long as it is ended.
+        let before = before.filter(|row| open && row.start() < row.end());
+        let start = before.map_or(gone.start(), Row::end);
         Ok(over(text, start, gone.next, String::new()))
     }
 
@@ -361,15 +367,110 @@ impl Grid {
                 (None, 0) => (field.start, field.end),
                 (None, _) => (row.fields[column - 1].end, field.end),
             };
-            // A row of one field keeps its place, empty.
-            let alone = row.fields.len() == 1;
-            over(text, start, end, if alone { "\"\"" } else { "" }.to_owned())
+            // A row that has nothing left keeps its place, empty. If its line is ended, that
+            // shows it.
+            let left = match row.fields.as_slice() {
+                [_] => true,
+                [first, second] => {
+                    let left = if column == 0 { second } else { first };
+                    left.start == left.end && row.end() == row.next
+                }
+                _ => false,
+            };
+            over(text, start, end, if left { "\"\"" } else { "" }.to_owned())
         });
         Ok(edits.collect())
     }
 
+    /// Whether a text gives the same table to whoever isn't told this grid's delimiter. Every
+    /// program that opens the file has to find out for itself.
+    pub fn is_clear(&self, text: &str) -> bool {
+        let limits = CsvLimits::default();
+        let own = (self.byte(), self.start);
+        let likely = told(text).unwrap_or_else(|| (delimiter(text, &limits), 0));
+        let values = |from| -> Option<Vec<Vec<String>>> {
+            let rows = read(text, from, usize::MAX, &limits).ok()?.into_iter();
+            let values = |row: Row| row.fields.into_iter().map(|field| field.value).collect();
+            Some(rows.map(values).collect())
+        };
+        likely == own || values(own).is_some_and(|own| Some(own) == values(likely))
+    }
+
+    fn byte(&self) -> u8 {
+        u8::try_from(self.delimiter).unwrap_or(b',')
+    }
+
+    /// The same edits, which made `made` of `text`, and with them quotes round each field among
+    /// the first rows by which somebody could take another character for the delimiter.
+    fn cleared(&self, text: &str, edits: &[TextEdit], made: &str) -> Vec<TextEdit> {
+        let limits = CsvLimits::default();
+        let rows = read(made, (self.byte(), self.start), SAMPLE, &limits).unwrap_or_default();
+        let odd = |value: &str| {
+            value.contains(|c: char| {
+                c == '"' || (c != self.delimiter && DELIMITERS.map(char::from).contains(&c))
+            })
+        };
+        // A first row that reads as the line which names the delimiter would be none.
+        let names = self.start == 0 && told(made).is_some();
+        let fields = rows.iter().flat_map(|row| &row.fields).enumerate();
+        let fields = fields
+            .filter(|(at, field)| !field.quoted && (odd(&field.value) || (names && *at == 0)));
+        // Stretches of `made`: with what comes in place of it, or just what an edit has made.
+        let fields =
+            fields.map(|(_, field)| (field.start, field.end, Some(in_quotes(&field.value))));
+        let mut stretches: Vec<(usize, usize, Option<String>)> = fields.collect();
+        let mut grown = 0_isize;
+        for edit in edits {
+            let start = edit.start.saturating_add_signed(grown);
+            stretches.push((start, start + edit.text.len(), None));
+            grown += grows(edit);
+        }
+        stretches.sort_by_key(|(start, end, _)| (*start, *end));
+        let (mut found, mut grown, mut own) = (Vec::new(), 0_isize, edits.iter());
+        let mut stretches = stretches.into_iter().peekable();
+        while let Some(first) = stretches.next() {
+            let (from, mut to) = (first.0, first.1);
+            // Those that meet become one edit.
+            let mut all = vec![first];
+            while let Some(next) = stretches.next_if(|next| next.0 <= to) {
+                to = to.max(next.1);
+                all.push(next);
+            }
+            let start = from.saturating_add_signed(-grown);
+            let (mut new, mut at) = (String::new(), from);
+            for (start, end, with) in all {
+                if let Some(with) = with {
+                    new += &made[at..start];
+                    new += &with;
+                    at = end;
+                } else {
+                    grown += own.next().map_or(0, grows);
+                }
+            }
+            new += &made[at..to];
+            found.push(over(text, start, to.saturating_add_signed(-grown), new));
+        }
+        found
+    }
+
     /// The edits to `text`, which this grid was read from, that `edit` takes.
+    ///
+    /// A file doesn't say which character parts its columns. If it was clear from this text, it
+    /// still is afterwards, or the edit is refused.
     pub fn plan(&self, text: &str, edit: &CsvEdit) -> Result<Vec<TextEdit>, Refusal> {
+        let edits = self.planned(text, edit)?;
+        let Some(made) = after(text, &edits) else {
+            return Ok(edits);
+        };
+        if !self.is_clear(text) || self.is_clear(&made) {
+            return Ok(edits);
+        }
+        let edits = self.cleared(text, &edits, &made);
+        let clear = after(text, &edits).is_some_and(|made| self.is_clear(&made));
+        if clear { Ok(edits) } else { Err(UNCLEAR) }
+    }
+
+    fn planned(&self, text: &str, edit: &CsvEdit) -> Result<Vec<TextEdit>, Refusal> {
         if self.rows.last().map_or(self.start, |r| r.next) != text.len() {
             return Err(Refusal("the text changed since it was read"));
         }
@@ -386,6 +487,27 @@ impl Grid {
             CsvEdit::RemoveColumn { column } => self.remove_column(text, *column),
         }
     }
+}
+
+fn in_quotes(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+/// How much longer the text is after an edit.
+fn grows(edit: &TextEdit) -> isize {
+    edit.text.len() as isize - (edit.end - edit.start) as isize
+}
+
+/// The text after edits that stand in their order. None if they don't fit it.
+fn after(text: &str, edits: &[TextEdit]) -> Option<String> {
+    let (mut made, mut at) = (String::with_capacity(text.len()), 0);
+    for edit in edits {
+        made += text.get(at..edit.start)?;
+        made += &edit.text;
+        at = edit.end;
+    }
+    made += text.get(at..)?;
+    Some(made)
 }
 
 /// An edit of the text as it stands. A place the text doesn't have, as when it

@@ -231,13 +231,17 @@ pub(crate) struct Permission {
 
 impl Permission {
     pub fn permission(self) -> Option<aulora_drive_sync::Permission> {
-        // Without an address it is still somebody who can see the file. An empty
-        // one can be given nothing, so access never looks equal by leaving it out.
-        let address = self.email_address.unwrap_or_default();
+        let id = self.id?;
+        // Without an address it is still somebody who can see the file, and not the same one as
+        // the next without an address.
+        let named = |name: Option<String>, who: fn(String) -> Grantee| {
+            let name = name.filter(|name| !name.is_empty());
+            name.map_or_else(|| Grantee::Unnamed(id.clone()), who)
+        };
         let who = match self.kind?.as_str() {
-            "user" => Grantee::User(address),
-            "group" => Grantee::Group(address),
-            "domain" => Grantee::Domain(self.domain.unwrap_or_default()),
+            "user" => named(self.email_address, Grantee::User),
+            "group" => named(self.email_address, Grantee::Group),
+            "domain" => named(self.domain, Grantee::Domain),
             "anyone" => Grantee::Anyone,
             _ => return None,
         };
@@ -252,7 +256,7 @@ impl Permission {
         };
         let details = &self.permission_details;
         Some(aulora_drive_sync::Permission {
-            id: self.id?,
+            id,
             who,
             role,
             expires: self.expiration_time,
@@ -299,6 +303,7 @@ pub(crate) fn grant(grant: &Grant<'_>) -> Reply<Value> {
         Grantee::Group(address) => ("group", Some(("emailAddress", address))),
         Grantee::Domain(domain) => ("domain", Some(("domain", domain))),
         Grantee::Anyone => ("anyone", None),
+        Grantee::Unnamed(_) => return Err(DriveError::Refused(400)),
     };
     body["type"] = kind.into();
     if let Some((field, name)) = name {
@@ -356,7 +361,12 @@ mod tests {
     fn a_permission_that_cannot_be_read_hides_nobody() {
         let page = r#"{"permissions":[{"id":"1","type":"user","role":"reader"}]}"#;
         let page = parse::<Permissions>(page).page().unwrap();
-        assert_eq!(page.permissions[0].who, Grantee::User(String::new()));
+        assert_eq!(page.permissions[0].who, Grantee::Unnamed("1".into()));
+        let two = r#"{"permissions":[{"id":"1","type":"user","role":"reader","emailAddress":""},
+            {"id":"2","type":"group","role":"reader"},{"id":"3","type":"domain","role":"reader"}]}"#;
+        let two = parse::<Permissions>(two).page().unwrap();
+        let who: Vec<_> = two.permissions.into_iter().map(|p| p.who).collect();
+        assert_eq!(who, ["1", "2", "3"].map(|id| Grantee::Unnamed(id.into())));
         let odd = r#"{"permissions":[{"id":"1","type":"planet","role":"reader"}]}"#;
         assert!(parse::<Permissions>(odd).page().is_err());
         let gone = r#"{"permissions":[{"id":"1","type":"user","role":"reader","deleted":true}]}"#;
@@ -382,6 +392,13 @@ mod tests {
             grant(&made)
         };
         assert!(make(Role::Owner).is_err() && make(Role::Organizer).is_err());
+        let unnamed = Grant {
+            who: &Grantee::Unnamed("1".into()),
+            role: Role::Reader,
+            expires: None,
+            discoverable: false,
+        };
+        assert!(grant(&unnamed).is_err());
         let body = make(Role::Reader).unwrap();
         assert_eq!(
             body,

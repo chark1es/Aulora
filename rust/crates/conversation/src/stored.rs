@@ -191,6 +191,7 @@ fn the_next_start_shows_what_was_there() {
     assert!(older(&device, 200).is_none());
     device.keep(&Keep::Page {
         as_of: 102,
+        before: 200,
         window: window(150..=199, false, false),
     });
     let page = older(&device, 200).unwrap();
@@ -446,12 +447,17 @@ impl Device {
     }
 
     fn find(&mut self, search: &mut Search, words: &str) -> Option<Find> {
+        let find = search.find(words, vec![id("c")]);
+        self.look(search, find)
+    }
+
+    fn look(&mut self, search: &mut Search, find: Option<Find>) -> Option<Find> {
         let Some(Find::Look {
             ask,
             words,
             channels,
             after,
-        }) = search.find(words, vec![id("c")])
+        }) = find
         else {
             panic!("the index comes first")
         };
@@ -491,8 +497,8 @@ fn the_index_catches_up_and_then_reads_the_past() {
     let mut index = Index::default();
     let channels = vec![(id("c"), Some(5))];
     let (wants, _) = index.run(channels.clone(), BTreeSet::new(), NOW);
-    assert_eq!(wants, [Fill::Heads]);
-    let (wants, wake) = index.headed(heads(100), NOW);
+    assert_eq!(wants, [Fill::Heads(1)]);
+    let (wants, wake) = index.headed(1, heads(100), NOW);
     assert_eq!(wants, [Fill::Follow(id("c"))]);
     // It doesn't wait for one channel for ever.
     assert_eq!(wake, Some(5_000));
@@ -506,7 +512,7 @@ fn the_index_catches_up_and_then_reads_the_past() {
     };
     let (wants, _) = index.tick(later);
     let asked = device.fill(&mut index, wants, later);
-    let [Fill::Ask(question)] = &asked[..] else {
+    let [Fill::Ask(2, question)] = &asked[..] else {
         panic!("{asked:?}")
     };
     assert_eq!((&question.channel, question.before), (&id("c"), None));
@@ -520,7 +526,7 @@ fn the_index_catches_up_and_then_reads_the_past() {
         before: None,
     };
     let answer = Ok(serde_json::to_string(&page).unwrap());
-    let (wants, wake) = index.answered(answer, later);
+    let (wants, wake) = index.answered(2, answer, later);
     assert!(device.fill(&mut index, wants, later).is_empty());
     device.time.0.store(10_000, Relaxed);
     let last = Now {
@@ -532,8 +538,8 @@ fn the_index_catches_up_and_then_reads_the_past() {
     assert_eq!(index.progress(), (1, 1));
     // Everything is there, so another start of it asks for nothing.
     let (wants, _) = index.run(channels.clone(), BTreeSet::new(), last);
-    assert_eq!(wants, [Fill::Heads]);
-    let (wants, _) = index.headed(heads(100), last);
+    assert_eq!(wants, [Fill::Heads(3)]);
+    let (wants, _) = index.headed(3, heads(100), last);
     assert!(device.fill(&mut index, wants, last).is_empty());
 
     let mut search = Search::default();
@@ -542,7 +548,7 @@ fn the_index_catches_up_and_then_reads_the_past() {
     };
     assert!(matches!(question, Question::MessagesById(asked) if asked.messages == [id("m7")]));
     search.answered(ask, Ok(json!([old]).to_string()));
-    assert_eq!(search.messages, [old.clone()]);
+    assert_eq!(search.messages, std::slice::from_ref(&old));
     assert!(search.is_done && !search.is_busy && search.more().is_none());
 
     // An edit leaves the last message as it is. Whoever goes on searching finds it too.
@@ -552,8 +558,8 @@ fn the_index_catches_up_and_then_reads_the_past() {
         ..NOW
     };
     let (wants, _) = index.tick(next);
-    assert_eq!(wants, [Fill::Heads]);
-    let (wants, _) = index.headed(heads(101), next);
+    assert_eq!(wants, [Fill::Heads(4)]);
+    let (wants, _) = index.headed(4, heads(101), next);
     assert_eq!(wants, [Fill::Follow(id("c"))]);
     old.body = Some("The hut has an oven".into());
     let event = News::Event {
@@ -570,7 +576,8 @@ fn the_index_catches_up_and_then_reads_the_past() {
     // Nobody searches any more, and then nobody has to know so soon.
     index.set_slow(true, next);
     let (wants, wake) = index.run(channels, BTreeSet::new(), next);
-    assert!(!wants.contains(&Fill::Heads) && wake.is_some());
+    let counts = wants.iter().any(|want| matches!(want, Fill::Heads(_)));
+    assert!(!counts && wake.is_some());
 }
 
 /// An older server refuses the question, and a request can get lost.
@@ -579,12 +586,12 @@ fn without_word_of_what_is_new_the_index_goes_on() {
     let channels = || vec![(id("c"), Some(5))];
     let mut index = Index::default();
     index.run(channels(), BTreeSet::new(), NOW);
-    let (wants, _) = index.headed(Err(refusal(Code::NotFound, None)), NOW);
+    let (wants, _) = index.headed(1, Err(refusal(Code::NotFound, None)), NOW);
     assert_eq!(wants, [Fill::Follow(id("c"))]);
 
     let mut index = Index::default();
     let (wants, wake) = index.run(channels(), BTreeSet::new(), NOW);
-    assert_eq!(wants, [Fill::Heads]);
+    assert_eq!(wants, [Fill::Heads(1)]);
     let at = |ticks| Now { ticks, ..NOW };
     let end = wake.unwrap();
     assert!(index.tick(at(end - 1)).0.is_empty());
@@ -597,7 +604,7 @@ fn without_word_of_what_is_new_the_index_goes_on() {
     );
     assert_eq!(index.tick(at(end)).0, [Fill::Follow(id("c"))]);
     // Its answer comes too late, and changes nothing.
-    assert!(index.headed(heads(100), at(end + 1)).0.is_empty());
+    assert!(index.headed(1, heads(100), at(end + 1)).0.is_empty());
 }
 
 #[test]
@@ -624,22 +631,178 @@ fn a_page_is_given_back_when_the_connection_ends() {
     let open = BTreeSet::from([id("c")]);
     let channels = vec![(id("c"), None)];
     index.run(channels.clone(), open.clone(), NOW);
-    let (wants, _) = index.headed(heads(100), NOW);
+    let (wants, _) = index.headed(1, heads(100), NOW);
     let asked = device.fill(&mut index, wants, NOW);
-    assert!(matches!(asked[..], [Fill::Ask(_)]));
+    assert!(matches!(asked[..], [Fill::Ask(2, _)]));
     let (wants, wake) = index.hear(&News::Link(Link::Offline), NOW);
     assert_eq!((&wants[..], wake), (&[Fill::Save(None)][..], None));
     device.fill(&mut index, wants, NOW);
     // Nobody waits for the answer any more.
-    let late = index.answered(Ok("{}".into()), NOW);
+    let late = index.answered(2, Ok("{}".into()), NOW);
     assert_eq!(late, (vec![], None));
     // Later the same page is asked for again.
     device.time.0.store(600_000, Relaxed);
     index.run(channels, open, NOW);
     // A server that doesn't know the question changes nothing.
-    let (wants, _) = index.headed(Err(refusal(Code::NotFound, None)), NOW);
+    let (wants, _) = index.headed(3, Err(refusal(Code::NotFound, None)), NOW);
     let asked = device.fill(&mut index, wants, NOW);
-    assert!(matches!(asked[..], [Fill::Ask(_)]));
+    assert!(matches!(asked[..], [Fill::Ask(4, _)]));
+}
+
+/// The search was closed while a page of `c` was on its way, and opened again once `d` came
+/// first.
+#[test]
+fn a_late_page_never_becomes_the_past_of_another_channel() {
+    let mut device = Device::new();
+    device.snapshot(100, window(1..=3, true, false));
+    let mut other = window(4..=6, true, false);
+    for message in &mut other.messages {
+        message.channel = id("d");
+    }
+    let snapshot = ChannelSnapshot {
+        window: other,
+        read: 0,
+    };
+    let keep = Keep::Snapshot {
+        head: 100,
+        snapshot,
+    };
+    let shelf = &mut device.shelf;
+    shelf.keep(&mut device.store, &id("d"), &keep).unwrap();
+    let mut index = Index::default();
+    // Views keep both of them current.
+    let open = BTreeSet::from([id("c"), id("d")]);
+    let ask = |index: &mut Index, device: &mut Device, first: &str, second: &str| {
+        let channels = vec![(id(first), None), (id(second), None)];
+        let (wants, _) = index.run(channels, open.clone(), NOW);
+        let [Fill::Heads(ask)] = wants[..] else {
+            panic!("{wants:?}")
+        };
+        let (wants, _) = index.headed(ask, Ok("[]".into()), NOW);
+        let asked = device.fill(index, wants, NOW);
+        let [Fill::Ask(ask, archive)] = &asked[..] else {
+            panic!("{asked:?}")
+        };
+        assert_eq!(archive.channel, id(first));
+        *ask
+    };
+    let page = |channel: &str| {
+        let mut old = message(1, "nina");
+        old.id = id(&format!("old-{channel}"));
+        old.channel = id(channel);
+        let page = ArchivePage {
+            messages: vec![old],
+            before: None,
+        };
+        Ok(serde_json::to_string(&page).unwrap())
+    };
+    let early = ask(&mut index, &mut device, "c", "d");
+    let wants = index.stop();
+    device.fill(&mut index, wants, NOW);
+    device.time.0.store(600_000, Relaxed);
+    let late = ask(&mut index, &mut device, "d", "c");
+    assert_eq!(index.answered(early, page("c"), NOW), (vec![], None));
+    let done = |device: &Device, channel: &str| {
+        let (done, _) = device.archives.progress(&device.store, &[id(channel)]);
+        done == 1
+    };
+    assert!(!done(&device, "c") && !done(&device, "d"));
+    // Its own page is still welcome.
+    let (wants, _) = index.answered(late, page("d"), NOW);
+    device.fill(&mut index, wants, NOW);
+    assert!(!done(&device, "c") && done(&device, "d"));
+}
+
+/// The answer was on its way when they were changed, and says what they were before.
+#[test]
+fn a_late_answer_brings_nothing_back() {
+    let mut device = Device::new();
+    device.snapshot(100, window(1..=4, false, false));
+    let mut search = Search::default();
+    let Some(Find::Ask { ask, .. }) = device.find(&mut search, "text") else {
+        panic!("a question")
+    };
+    let deleted = Message {
+        body: None,
+        deleted_at: Some(9),
+        ..message(1, "theo")
+    };
+    let other = Message {
+        body: Some("other words".into()),
+        edited_at: Some(9),
+        ..message(2, "theo")
+    };
+    let edited = Message {
+        body: Some("text of today".into()),
+        edited_at: Some(9),
+        ..message(3, "theo")
+    };
+    for changed in [&deleted, &other, &edited] {
+        search.receive(changed);
+    }
+    let old = window(1..=4, false, false).messages;
+    search.answered(ask, Ok(json!(old).to_string()));
+    assert_eq!(search.messages, [message(4, "theo"), edited.clone()]);
+
+    // The same for what is on screen already. What is older than that changes nothing.
+    assert!(!search.receive(&message(3, "theo")));
+    let gone = Message {
+        body: None,
+        deleted_at: Some(10),
+        ..edited
+    };
+    assert!(search.receive(&gone));
+    assert_eq!(search.messages, [message(4, "theo")]);
+
+    // Nor does it bring back a channel that they have lost since.
+    let Some(Find::Ask { ask, .. }) = device.find(&mut search, "text") else {
+        panic!("a question")
+    };
+    search.forget(&id("c"));
+    search.answered(ask, Ok(json!(old).to_string()));
+    assert!(search.messages.is_empty() && search.is_done);
+}
+
+/// Everything on the first page has other words by now. That isn't the end of the results.
+#[test]
+fn a_page_without_results_leads_to_the_next_one() {
+    let mut device = Device::new();
+    device.snapshot(100, window(1..=60, false, false));
+    let mut search = Search::default();
+    let Some(Find::Ask { ask, .. }) = device.find(&mut search, "text") else {
+        panic!("a question")
+    };
+    let next = search.answered(ask, Ok("[]".into()));
+    let Some(Find::Ask { ask, question }) = device.look(&mut search, next) else {
+        panic!("it goes on by itself")
+    };
+    assert!(search.is_busy);
+    assert!(matches!(question, Question::MessagesById(asked) if asked.messages.len() == 10));
+    let answer = json!([message(10, "theo")]);
+    assert_eq!(search.answered(ask, Ok(answer.to_string())), None);
+    assert_eq!(search.messages, [message(10, "theo")]);
+    assert!(!search.has_more() && !search.is_further);
+}
+
+/// Whoever has nothing yet can try again too.
+#[test]
+fn a_first_page_that_fails_can_be_asked_for_again() {
+    let mut device = Device::new();
+    device.snapshot(100, window(1..=2, false, false));
+    let mut search = Search::default();
+    let Some(Find::Ask { ask, .. }) = device.find(&mut search, "text") else {
+        panic!("a question")
+    };
+    search.answered(ask, Err(refusal(Code::Unavailable, None)));
+    assert!(search.has_more());
+    let again = search.more();
+    let Some(Find::Ask { ask, .. }) = device.look(&mut search, again) else {
+        panic!("a question")
+    };
+    let answer = json!([message(2, "theo"), message(1, "theo")]);
+    search.answered(ask, Ok(answer.to_string()));
+    assert_eq!(search.messages, [message(2, "theo"), message(1, "theo")]);
+    assert!(search.problem.is_none() && !search.has_more());
 }
 
 #[test]
@@ -671,27 +834,26 @@ fn a_search_shows_only_what_the_server_still_gives() {
         |search: &Search| -> Vec<i64> { search.messages.iter().map(|one| one.seq).collect() };
     assert_eq!(seqs(&search), [60_i64, 58]);
 
-    // The other ten.
-    let Some(Find::Look {
-        ask,
-        words,
-        channels,
-        after,
-    }) = search.more()
-    else {
-        panic!("there is more")
-    };
-    let store = &mut device.store;
-    let found = device
-        .archives
-        .look(store, &words, &channels, after.as_ref());
-    let Some(Find::Ask { question, .. }) = search.looked(ask, found) else {
-        panic!("a question")
-    };
-    assert!(matches!(question, Question::MessagesById(asked) if asked.messages.len() == 10));
-    search.answered(ask, Err(refusal(Code::Unavailable, None)));
-    assert!(search.problem.is_some());
-    assert_eq!(seqs(&search), [60_i64, 58]);
+    // The other ten. Without a connection for a moment, they are asked for again.
+    for fails in [true, false] {
+        let more = search.more();
+        let Some(Find::Ask { ask, question }) = device.look(&mut search, more) else {
+            panic!("a question")
+        };
+        assert!(matches!(question, Question::MessagesById(asked) if asked.messages.len() == 10));
+        let answer = if fails {
+            Err(refusal(Code::Unavailable, None))
+        } else {
+            Ok(json!([message(10, "theo"), message(1, "theo")]).to_string())
+        };
+        search.answered(ask, answer);
+        assert_eq!(search.problem.is_some(), fails);
+        assert_eq!(search.has_more(), fails);
+        if fails {
+            assert_eq!(seqs(&search), [60_i64, 58]);
+        }
+    }
+    assert_eq!(seqs(&search), [60_i64, 58, 10, 1]);
     search.forget(&id("c"));
     assert!(search.messages.is_empty());
     assert!(search.find("  ", vec![id("c")]).is_none() && !search.is_done);

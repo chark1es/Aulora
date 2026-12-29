@@ -298,6 +298,72 @@ both!(a_paused_delivery_asks_drive_nothing, |shared| {
     converged(&world, LATER).await;
 });
 
+/// The original's conflict is resolved. While one worker stands at `point` of the delivery, with the
+/// link in its hands, somebody edits the copy, and another worker takes that in. The first point that
+/// it commits at is its claim of the job.
+async fn copy_edited_at(shared: bool, point: &'static str) -> (World, World) {
+    let world = diverged(shared).await;
+    let copy = world.copy().await;
+    world.sync().await;
+    world.resolve(Choice::Merged).await;
+    world.engine.schedule().await.unwrap();
+    let queued = "SELECT kind FROM drive_jobs WHERE link_id=$1 AND state='queued'";
+    assert_eq!(world.texts(queued).await, ["deliver"]);
+    let (first, held) = world.held(point, 0).await;
+    let one = async { while first.run_next("worker-a").await.unwrap().is_some() {} };
+    let other = async {
+        held.reached().await;
+        world
+            .fake
+            .edit(&copy.drive_file, &pdf("synthetic-in-the-copy"));
+        world.engine.poll().await.unwrap();
+        let taken_in = "SELECT id::text FROM drive_divergences
+                        WHERE link_id=$1 AND closed_at IS NULL";
+        for _ in 0..50 {
+            world.engine.run_next("worker-b").await.unwrap();
+            if !copy.texts(taken_in).await.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(copy.texts(taken_in).await.len(), 1);
+        held.release();
+    };
+    tokio::join!(one, other);
+    world.run().await;
+    let status = copy.status().await;
+    assert_eq!(status.state, LinkState::Blocked, "{status:?}");
+    assert!(status.reasons[0].contains("review it"), "{status:?}");
+    assert_ne!(world.status().await.state, LinkState::Active);
+    (world, copy)
+}
+
+both!(
+    an_edit_of_the_copy_stops_a_delivery_that_was_queued,
+    |shared| {
+        let (world, copy) = copy_edited_at(shared, "committed").await;
+        assert!(world.fake.aulora_writes(&world.drive_file).is_empty());
+        world.resolve(Choice::Head).await;
+        world.run().await;
+        converged(&world, "synthetic-merged").await;
+        copy.check().await;
+    }
+);
+
+both!(
+    an_edit_of_the_copy_keeps_a_delivery_from_its_end,
+    |shared| {
+        let (world, copy) = copy_edited_at(shared, "answer rename").await;
+        // Drive has the resolution, and the rest waits for the decision about the copy.
+        let head = world.fake.head_bytes(&world.drive_file);
+        assert_eq!(head, pdf("synthetic-merged"));
+        assert_eq!(world.texts(DELIVERED).await.len(), 1);
+        world.resolve(Choice::Head).await;
+        world.run().await;
+        converged(&world, "synthetic-merged").await;
+        copy.check().await;
+    }
+);
+
 // The same between the pre-check and the commit: D16 recovers it.
 both!(an_edit_during_the_delivery_is_captured, |shared| {
     let world = diverged(shared).await;

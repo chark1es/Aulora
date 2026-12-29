@@ -87,7 +87,9 @@ short code or an address. `state.keys().fingerprint` makes one that needs the se
 
 **People.** Check `access` for what someone may do. For a sensitive change also call
 `identity::confirmed`, which wants a password or second factor from the last ten minutes. Send
-mail with `mail::enqueue` inside the transaction.
+mail with `mail::enqueue` inside the transaction. If a letter can be void before it goes out, such as
+one with a code, say what it is about with [`About`](src/mail/about.rs). The mail job asks right before
+each try whether it still counts, and drops it if not.
 
 **Notices.** To wake people's devices, call `notifications::notify` in the transaction of what
 happened, see [its guide](src/notifications/README.md#send-a-notice).

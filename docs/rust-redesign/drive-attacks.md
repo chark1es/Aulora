@@ -91,7 +91,7 @@ the file was gone before the device had read that text back (`what_nobody_has_sa
 | Leave a field out, or answer with half a body | Holds: such an answer counts as unreadable, and nothing is guessed | `wire`, `google/tests/api`, `a_completion_that_lacks_a_field_names_nothing` |
 | Answer never, or slowly | Holds: each request has a deadline that closes the connection | `google/tests/api`, `a_deadline_closes_the_connection` |
 | Ask for an endless pause | Holds: at most 16 seconds and a bit. A request that would have to wait past its own deadline isn't sent | `quota`, `a_limit_pauses_that_user_alone` |
-| Leave out somebody who can see the original, or name them oddly | Holds: what can't be read shares the copy with nobody | `wire`, `a_permission_that_cannot_be_read_hides_nobody`, and `cases_sharing`, `an_original_that_cannot_be_read_restricts_the_copy` |
+| Leave out somebody who can see the original, or name them oddly | Holds: what can't be read shares the copy with nobody, and two people without an address are two people | `wire`, `a_permission_that_cannot_be_read_hides_nobody`, and `cases_sharing`, `a_reader_without_an_address_withholds_the_copy`, and `cases_sharing`, `an_original_that_cannot_be_read_restricts_the_copy` |
 | Lists of changes and of permissions without an end | Holds: both end with the ten minutes of their job | `cases_changes`, `a_list_of_changes_without_an_end_ends_with_its_job`, and `cases_sharing`, `a_list_of_people_without_an_end_shows_the_copy_to_nobody` |
 
 ## Huge, empty and wrong files

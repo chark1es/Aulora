@@ -286,15 +286,13 @@ enum Next {
     Installed,
 }
 
-/// The state of the backup before the update. One that has lost only what an earlier one had
-/// lost too counts as whole, because somebody has been told.
+/// The state of the backup before the update. One that has lost only what the one before it had
+/// lost too counts as whole, because somebody has been told. The runner compared the files by
+/// their names, because one can come back while another goes.
 pub(super) async fn backed_up(pool: &PgPool, id: &str) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar(
-        "SELECT CASE WHEN r.state = 'incomplete' AND r.lost_files <= (
-                SELECT e.lost_files FROM backup_runs e WHERE e.id <> r.id
-                    AND e.state IN ('succeeded', 'incomplete') AND e.finished_at <= r.finished_at
-                ORDER BY e.finished_at DESC LIMIT 1)
-            THEN 'succeeded' ELSE r.state END FROM backup_runs r WHERE r.id = $1",
+        "SELECT CASE WHEN state = 'incomplete' AND newly_lost = 0 THEN 'succeeded' ELSE state END
+         FROM backup_runs WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -420,7 +418,19 @@ impl Job for Step {
                 ctx.enqueue(&Self::Watch { version }, KEY, now + POLL_MS)
                     .await?;
             }
-            Ok(Next::Installed) => set(&mut ctx, "idle", None, None).await?,
+            Ok(Next::Installed) => {
+                // From now on this is the way back, and the one from the update before may go.
+                sqlx::query(
+                    "UPDATE backup_runs SET accepted_at = $1 WHERE id = (
+                        SELECT id FROM backup_runs WHERE trigger = 'update'
+                            AND state IN ('succeeded', 'incomplete')
+                        ORDER BY requested_at DESC LIMIT 1)",
+                )
+                .bind(now)
+                .execute(ctx.db())
+                .await?;
+                set(&mut ctx, "idle", None, None).await?;
+            }
             // An owner decides whether to try again, so the job itself is done.
             Err(e) => {
                 let message = e.into_failure().message;

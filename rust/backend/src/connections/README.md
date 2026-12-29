@@ -96,7 +96,8 @@ request and Pull request review. It needs no private key.
 ## GitHub
 
 Reads go to GitHub at once. Comments are stored first and sent by a job. GitHub has no key against
-doubles, so after a lost answer the job looks for the comment before it sends one.
+doubles, so after a lost answer the job looks for the comment before it sends one. A comment names the
+GitHub account that it was written with, and isn't sent if another one is connected by then.
 
 `github.queue` has open review requests, changes requested on one's own pull requests, and assigned
 issues and pull requests. A webhook only marks a queue as due. Its content is never stored or shown,
@@ -132,6 +133,10 @@ ask their owner to connect again before a calendar that only says when somebody 
   is made first, so nothing is lost if it breaks off. Its guests are asked again, because Google takes
   no answer from anybody else. Times that were changed on their own go back to the series, and those
   that were deleted stay deleted. A rule that Aulora doesn't know isn't cut or moved.
+- Others change the same events, also between a change and its retry. So nothing at Google is changed or
+  deleted that isn't as it was when the change was planned, and each change leaves its name in the event
+  (`auloraWrite`). A series that is cut stores how far it is. If a retry can't tell what the earlier try
+  has done, it stops, leaves everything where it is, and says so.
 - An answer to an invitation changes nothing but the person's own entry, with `attendeesOmitted`. If the
   event has moved since they looked, they are asked to look again.
 - Google mails guests only if the person says so, except guests without Google Calendar, whose copy

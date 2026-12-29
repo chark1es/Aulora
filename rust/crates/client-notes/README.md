@@ -17,7 +17,8 @@ clock.
 1. Make `Shelves` from the snapshot of `notes`, and give it every event. While `next` is set, ask for
    the next page and give it to `add`. After a new snapshot, make new ones.
 2. When someone begins to write, make an `Editing` from the note. Keep `stored()` as a draft in the
-   stream `notes`, under `draft_slot`, with every change.
+   stream `notes`, under `draft_slot`, with every change. Give what is typed to `typed`, with the note as it
+   is here: it says when the field has to show what others wrote instead.
 3. Save after `PAUSE_MS` without typing, one save at a time. `next` says what to send. After the
    answer, call `saved` and take over the note with `applied`.
 4. When the note's revision moves, ask for the note and call `follow`. Parts that nobody typed in then

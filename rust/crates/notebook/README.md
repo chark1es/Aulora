@@ -56,11 +56,14 @@ let (act, step) = runner.with(accounts, now, |book, now| book.file(&note, Some(f
 - **`open` and `close`** are for each view that shows a note. The last `close` saves at once.
 - **A field takes the text over** when `Page::version` is another one than before. Typing changes it too, for the
   other views of the same note. The field that someone types in has that text already: remember the new version right
-  after `typed_title` and `typed_body`, so that its caret stays where it is.
+  after `typed_title` and `typed_body`, so that its caret stays where it is. Only if the page then has another text than
+  that, take it over: whoever goes back to what they began from sees what others wrote since.
 - **The buttons for Markdown** are `mark` in `aulora-client-notes`, and `parse` in `aulora-client-chat` reads a text
   for display.
-- **Before the app goes out of sight**, call `pause`, and wait for `Say::Rested`.
-- **Ask first** before `discard`, `take_theirs`, `restore` and anything that deletes.
+- **Before the app goes out of sight**, call `pause`, and wait for `Say::Rested`. By then the device has what isn't
+  saved, and has deleted what somebody took back.
+- **Ask first** before `discard`, `take_theirs`, `restore` and anything that deletes. `restore` wants the revision that
+  the note had at that question, and stops if it has another one since.
 
 ## What it holds to
 

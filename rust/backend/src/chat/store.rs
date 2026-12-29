@@ -12,7 +12,6 @@ use std::collections::{HashMap, HashSet};
 /// People on one message that a reader gets by name. Someone who mentions more
 /// still reaches them all.
 const SHOWN_PEOPLE: usize = 100;
-const EXCERPT: usize = 200;
 const COLUMNS: &str = "m.id, m.channel_id, m.seq, m.author_id, m.created_at, m.body, m.thread_id,
     m.reply_to, m.attachments, m.mention_users, m.mention_roles, m.mention_channels,
     m.mention_categories, m.mention_everyone, m.mention_here, m.edited_at, m.deleted_at,
@@ -386,7 +385,7 @@ async fn quotes(
         let quote = Quote {
             id: stored_id(id.clone())?,
             author: stored_id(author)?,
-            excerpt: body.map(|text| text.chars().take(EXCERPT).collect()),
+            excerpt: body.map(|text| text.chars().take(Quote::EXCERPT).collect()),
         };
         Ok((id, quote))
     })

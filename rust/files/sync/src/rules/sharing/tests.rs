@@ -113,6 +113,18 @@ fn a_missing_reader_is_no_equality_either() {
 }
 
 #[test]
+fn two_without_an_address_are_not_the_same_reader() {
+    let unnamed = |id: &str| permission(id, Grantee::Unnamed(id.into()), Role::Reader);
+    let other = on(&[unnamed("1")], &[unnamed("2")], &[]);
+    assert!(other.unnamed && !other.equal());
+    assert!(other.repairs.is_empty(), "nobody can be given it");
+    assert_eq!(other.foreign[0].who, Grantee::Unnamed("2".into()));
+    let missing = on(&[unnamed("1")], &[], &[]);
+    assert!(missing.unnamed && !missing.equal());
+    assert!(on(&[unnamed("1")], &[unnamed("1")], &[]).equal());
+}
+
+#[test]
 fn the_next_look_is_at_the_first_end() {
     let original = [
         until(permission("1", user("theo"), Role::Reader), LATER),

@@ -440,6 +440,7 @@ impl Review {
             mass_mentions: 0,
             threads: 0,
             last_at: last.map(|last| last.at),
+            last_seq: last.map(|last| last.seq),
             last_author: last.map(|last| last.author.clone()),
             cursor: self.head(&format!("activity:{channel}")),
         }

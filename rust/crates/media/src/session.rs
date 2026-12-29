@@ -23,6 +23,9 @@ pub const ALONE_WARNING_MS: u64 = 60_000;
 /// How long a lost connection is retried. The server frees a seat that LiveKit
 /// doesn't have after 75 seconds, so trying much longer can't succeed.
 pub const GIVE_UP_MS: u64 = 60_000;
+/// How long a call that has ended is remembered, so that older news can't bring it back. The
+/// server forgets it after five minutes without a word.
+const ENDED_MS: u64 = 5 * 60_000;
 /// A grant this close to its end isn't worth connecting with.
 const GRANT_MARGIN_MS: u64 = 5_000;
 const BACKOFF_MS: [u64; 5] = [0, 1_000, 2_000, 4_000, 8_000];
@@ -42,7 +45,7 @@ pub enum Effect {
         call: CallId,
         seat: Generation,
     },
-    /// Replaces the connection there is, if any.
+    /// Replaces the connection there is, if any. One to another room is gone by then.
     Connect {
         epoch: Epoch,
         grant: Grant,
@@ -94,7 +97,8 @@ pub enum Link {
     Connected,
     /// Interrupted, and the SDK is repairing it.
     Resuming,
-    /// Gone. A new connection with a new grant is on its way.
+    /// Gone, or left because the call has moved to a new room. A new connection with a new grant
+    /// is on its way.
     Restarting,
 }
 
@@ -183,6 +187,8 @@ pub struct Session {
     /// The call that the notice or the refusal is about.
     about: Option<CallId>,
     calls: BTreeMap<CallId, CallSnapshot>,
+    /// Those that have ended, and when we first looked at each.
+    ended: BTreeMap<CallId, u64>,
 }
 
 impl Session {
@@ -198,6 +204,7 @@ impl Session {
             refusal: None,
             about: None,
             calls: BTreeMap::new(),
+            ended: BTreeMap::new(),
         }
     }
 
@@ -461,7 +468,7 @@ impl Session {
         active.follow_transcript();
         effects.extend([Effect::StartMedia, active.fetch()]);
         self.active = Some(active);
-        effects.extend(self.check_seat());
+        effects.extend(self.check_seat(now));
         effects
     }
 
@@ -475,13 +482,18 @@ impl Session {
         let Some(active) = self.current(epoch) else {
             return vec![];
         };
+        let is_up = matches!(active.link, Link::Connected | Link::Resuming);
         match answer {
+            // From before the connection that there is now. It would only replace that one.
+            Ok(_) | Err(Refusal::Unreachable) if is_up => vec![],
             Ok(grant) if grant.generation != active.seat => self.close(Some(Notice::Displaced)),
             Ok(grant) if server_now.is_some_and(|at| at + GRANT_MARGIN_MS >= grant.expires_at) => {
                 self.lost(now)
             }
+            // For a room that the call has left, to shut someone out. They can still be there.
+            Ok(grant) if grant.room_generation < active.room_generation => self.lost(now),
             Ok(grant) => {
-                active.room_generation = active.room_generation.max(grant.room_generation);
+                active.room_generation = grant.room_generation;
                 vec![Effect::Connect { epoch, grant }]
             }
             Err(refusal) => self.refused(refusal, now),
@@ -568,13 +580,32 @@ impl Session {
                 active.alone_at = alone_at(&call, now);
                 active.call = call;
                 active.follow_transcript();
-                self.check_seat()
+                self.check_seat(now)
             }
             _ => vec![],
         }
     }
 
+    /// Drops the calls that ended long ago, but for the one that somebody still reads about.
+    fn forget(&mut self, now: u64) {
+        let Self {
+            calls,
+            ended,
+            about,
+            ..
+        } = self;
+        calls.retain(|id, call| {
+            if call.status != CallStatus::Ended {
+                return true;
+            }
+            let since = *ended.entry(id.clone()).or_insert(now);
+            now.saturating_sub(since) < ENDED_MS || about.as_ref() == Some(id)
+        });
+        ended.retain(|id, _| calls.contains_key(id));
+    }
+
     pub fn tick(&mut self, now: u64) -> Vec<Effect> {
+        self.forget(now);
         let Some(active) = &mut self.active else {
             return vec![];
         };
@@ -640,11 +671,7 @@ impl Session {
         let Some(active) = &mut self.active else {
             return vec![];
         };
-        active.link = if active.was_connected {
-            Link::Restarting
-        } else {
-            Link::Connecting
-        };
+        active.link = active.without();
         let since = *active.lost_at.get_or_insert(now);
         if now.saturating_sub(since) >= GIVE_UP_MS {
             let leave = Effect::Leave {
@@ -681,7 +708,7 @@ impl Session {
     }
 
     /// Compares the newest roster with the seat we think we hold.
-    fn check_seat(&mut self) -> Vec<Effect> {
+    fn check_seat(&mut self, now: u64) -> Vec<Effect> {
         let Some(active) = &mut self.active else {
             return vec![];
         };
@@ -705,16 +732,28 @@ impl Session {
             Some(_) => {}
         }
         if call.room_generation > active.room_generation {
-            // The call moved to a new room to shut someone out. Follow it.
+            // The call moved to a new room to shut someone out, who can still hear and see
+            // whatever goes into the old one. So that ends first, and not once the new one is up.
             active.room_generation = call.room_generation;
             active.retry_at = None;
-            return vec![active.fetch()];
+            active.lost_at.get_or_insert(now);
+            active.link = active.without();
+            return vec![Effect::Disconnect, active.fetch()];
         }
         vec![]
     }
 }
 
 impl Active {
+    /// What the link is while there is no connection.
+    fn without(&self) -> Link {
+        if self.was_connected {
+            Link::Restarting
+        } else {
+            Link::Connecting
+        }
+    }
+
     /// Each transcript needs a notice of its own, and so does each time that we
     /// come into the call.
     fn follow_transcript(&mut self) {

@@ -126,6 +126,15 @@ impl Feature for Notes {
         }
     }
 
+    /// Only what this computer couldn't keep. Everything else is there again after a restart, and
+    /// a tab says it by itself.
+    fn busy(&self, server: &str, cx: &App) -> Option<SharedString> {
+        let model = Model::known(&account(server, cx)?, cx)?;
+        let mut unsaved = model.read(cx).book()?.unsaved();
+        let is_lost = unsaved.any(|(_, page)| page.is_refused_here() && !page.is_shown());
+        is_lost.then(|| "This computer couldn’t keep a note, and it isn’t saved yet.".into())
+    }
+
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
         let object = |kind: &str| route.id().filter(|_| route.kind() == Some(kind));
         let what = match object("note").and_then(Id::new) {

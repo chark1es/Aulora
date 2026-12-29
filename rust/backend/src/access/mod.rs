@@ -37,7 +37,7 @@ pub(crate) use channels::join_to_hear;
 #[allow(unused_imports)]
 pub(crate) use codes::CodeKey;
 pub(crate) use directs::{bot_leaves, bot_left};
-pub(crate) use invites::mailed as invite_mailed;
+pub(crate) use invites::{counts as invite_counts, mailed as invite_mailed};
 pub(crate) use marks::{Way, keep_out, refuse_banned};
 #[allow(unused_imports)]
 pub(crate) use settings::{
@@ -139,6 +139,7 @@ pub fn module() -> Module {
         .query::<api::GetChannel>()
         .query::<api::Channels>()
         .query::<api::Directs>()
+        .query::<api::Preferences>()
         .query::<api::GetOverrides>()
         .query::<api::ChannelMembers>()
         .query::<api::Staying>()
@@ -212,6 +213,11 @@ fn everyone_changed(ctx: &mut Ctx) {
 fn someone_changed(ctx: &mut Ctx, user: &Id) {
     ctx.emit(user_stream(user), "access", json!({}));
     ctx.access_changed(Some(user));
+}
+
+/// This account has other conversations than before. It gets all that is its own again.
+fn conversations_changed(ctx: &mut Ctx, user: &Id) {
+    ctx.emit(user_stream(user), "own", json!({}));
 }
 
 fn member_changed(ctx: &mut Ctx, user: &Id) {

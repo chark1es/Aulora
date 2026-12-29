@@ -13,10 +13,17 @@ fn main() {}
 
 #[cfg(target_os = "ios")]
 mod ios {
+    #[cfg(feature = "trial")]
+    use std::cell::Cell;
     use std::cell::OnceCell;
 
     use aulora_mobile_ios::{keychain::Keychain, vault::Item as _};
     use aulora_ui_uikit::input;
+    #[cfg(feature = "trial")]
+    use aulora_ui_uikit::{
+        deck::{Deck, Stack},
+        turn,
+    };
     use objc2::rc::{Allocated, Retained};
     use objc2::runtime::{AnyObject, NSObjectProtocol};
     use objc2::{
@@ -71,11 +78,66 @@ mod ios {
         UIApplication::main(None, Some(&delegate), mtm);
     }
 
+    #[cfg(feature = "trial")]
+    thread_local! {
+        static STACK: OnceCell<Retained<Stack>> = const { OnceCell::new() };
+        static SLIDES: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Several times another page before anybody sees the first one, as after a start that goes on
+    /// where someone was. The last one has to be there at once, and nothing may slide.
+    #[cfg(feature = "trial")]
+    fn pages(mtm: MainThreadMarker) -> Retained<UIWindow> {
+        /// How often it looks, and after how many milliseconds each time.
+        const LOOKS: (u64, u64) = (40, 50);
+        fn settled(_: u64, _: usize) {}
+        fn look(left: u64) {
+            let Some(stack) = STACK.with(|stack| stack.get().cloned()) else {
+                return;
+            };
+            SLIDES.set(SLIDES.get() || stack.is_moving());
+            if left > 0 {
+                return turn::pause(LOOKS.1, left - 1, look);
+            }
+            let words = if SLIDES.get() {
+                ns_string!("The pages slide")
+            } else {
+                ns_string!("The pages keep still")
+            };
+            if let Some(page) = stack.screens().last() {
+                page.setTitle(Some(words));
+            }
+        }
+        let deck = Deck::new(mtm);
+        let window = UIWindow::new(mtm);
+        window.setRootViewController(Some(&deck));
+        window.makeKeyAndVisible();
+        let stack = Stack::new(1, &[UIViewController::new(mtm)], settled, mtm);
+        deck.add(&stack);
+        deck.show(1);
+        for _ in 0..6 {
+            let page = UIViewController::new(mtm);
+            stack.put(std::slice::from_ref(&page), true);
+            assert!(stack.screens() == [page], "it names another page");
+        }
+        STACK.with(|own| {
+            let _ = own.set(stack);
+        });
+        look(LOOKS.0);
+        window
+    }
+
     /// The screen of a call, in place of everything else.
     #[cfg(feature = "trial")]
     fn trial(what: &str, mtm: MainThreadMarker) -> Retained<UIWindow> {
         use objc2_ui_kit::UINavigationController;
 
+        if what == "pages" {
+            return pages(mtm);
+        }
+        if what == "hidden" {
+            aulora_mobile_ios::trial::then_hides();
+        }
         let screen = aulora_mobile_ios::trial::in_a_call(what == "covered", mtm);
         let new = mtm.alloc::<UINavigationController>();
         let stack = UINavigationController::initWithRootViewController(new, &screen);

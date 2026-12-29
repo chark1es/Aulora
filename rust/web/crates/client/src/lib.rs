@@ -18,4 +18,4 @@ pub use aulora_api_client::{
 pub use crash::notice_crashes;
 pub use feature::{Badge, Feature, Owner, mistakes, owner};
 #[cfg(target_family = "wasm")]
-pub use web::{Http, Live, StreamUpdate, Subscription, new_id};
+pub use web::{Http, Live, Order, StreamUpdate, Subscription, new_id};

@@ -6,7 +6,7 @@ publish.workspace = true
 
 [features]
 # An account whose server is the test, for the tests of features.
-fixtures = ["dep:aulora-conversation", "aulora-account/fixtures"]
+fixtures = ["dep:aulora-conversation", "aulora-account/fixtures", "aulora-storage/fixtures"]
 
 [dependencies]
 aulora-account = { path = "../account" }

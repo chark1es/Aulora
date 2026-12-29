@@ -23,15 +23,14 @@ use crate::{
     Client, Errand, Pane, account, channels,
     chat::Room,
     input::Held,
+    keeping::{Keeper, What},
     paper::{self, At, Paper, Typing},
     sections::{Fits, Outcome, Part},
     stores::Work,
     view::{Action, Button, Typed},
 };
 
-/// How long after a change it is written down. Nobody waits for it.
-const SOON: u64 = 400;
-const SLOT: &str = "settings";
+pub(crate) const SLOT: &str = "settings";
 const OTHERS: &str = "Somebody else has changed this since you began. Choose which one to keep.";
 const SAVED: &str = "Saved.";
 
@@ -39,67 +38,45 @@ const SAVED: &str = "Saved.";
 /// no code is ever in it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Kept {
+struct Kept {
     /// Words that aren't saved, by their page.
     pages: Vec<(Page, String)>,
     /// Someone is at a provider in the browser, and the phone may end the app meanwhile.
     visit: Option<PendingVisit>,
 }
 
-#[derive(Debug, PartialEq)]
-enum Todo {
-    Open,
-    Keep(Kept),
-    /// Whether something in these channels is written and not sent. The number comes back.
-    Unsent(u64, Vec<Id>),
-    /// Comes back after everything that was given before it.
-    Rest,
+impl Kept {
+    /// Nothing if there is nothing to keep.
+    fn words(&self) -> String {
+        if *self == Self::default() {
+            return String::new();
+        }
+        serde_json::to_string(self).unwrap_or_default()
+    }
 }
 
-/// Work for an account's store, in its thread.
+/// Asks an account's store, in its thread, whether something in these channels is written and not
+/// sent.
 #[derive(Debug, PartialEq)]
 pub struct Job {
     me: Id,
-    todo: Todo,
+    number: u64,
+    channels: Vec<Id>,
 }
 
-/// What came of it.
+/// What it says to the question with this number. Nothing if nobody can tell now.
 #[derive(Debug, PartialEq)]
-pub enum Back {
-    Opened(Kept),
-    /// Nothing if nobody can tell now.
-    Unsent(u64, Option<bool>),
-    Rested,
+pub struct Back {
+    number: u64,
+    has: Option<bool>,
 }
 
 impl Job {
-    pub(crate) fn run(self, store: &mut Store) -> Option<Back> {
+    pub(crate) fn run(self, store: &mut Store) -> Back {
         let stream = format!("user:{}", self.me);
-        match self.todo {
-            Todo::Open => {
-                let draft = store.draft(&stream, SLOT).unwrap_or_default();
-                // What another version wrote, and this one can't read, is left alone.
-                Some(Back::Opened(
-                    serde_json::from_str(&draft.text).unwrap_or_default(),
-                ))
-            }
-            Todo::Keep(kept) => {
-                let draft = store.draft(&stream, SLOT).ok()?;
-                let text = if kept == Kept::default() {
-                    String::new()
-                } else {
-                    serde_json::to_string(&kept).ok()?
-                };
-                // Only this thread writes there, so nobody was faster. If the disk is full,
-                // the words last until the app ends.
-                let _ = store.save_draft(&stream, SLOT, draft.revision, &text);
-                None
-            }
-            Todo::Unsent(number, channels) => {
-                let has = has_unsent_words(store, &stream, &channels);
-                Some(Back::Unsent(number, has.ok()))
-            }
-            Todo::Rest => Some(Back::Rested),
+        Back {
+            number: self.number,
+            has: has_unsent_words(store, &stream, &self.channels).ok(),
         }
     }
 }
@@ -113,12 +90,10 @@ pub(crate) struct Desk {
     pages: BTreeSet<Page>,
     /// What the fields on the screens have.
     held: BTreeMap<(Page, Field), Held>,
-    /// What the store has.
-    kept: Kept,
-    /// The store has said what was there. Before that nothing may replace it.
-    is_open: bool,
-    keep_at: Option<u64>,
-    is_resting: bool,
+    /// What isn't saved.
+    keeper: Keeper,
+    /// The visit that the store was given last.
+    visit: Option<PendingVisit>,
     /// The screen for the password or code was opened.
     proves: bool,
     /// What the store was last asked about unsent words, while the account's screen is open.
@@ -141,10 +116,8 @@ impl Desk {
             wake: None,
             pages: BTreeSet::new(),
             held: BTreeMap::new(),
-            kept: Kept::default(),
-            is_open: false,
-            keep_at: None,
-            is_resting: false,
+            keeper: Keeper::new(account, SLOT),
+            visit: None,
             proves: false,
             asked: None,
             asks: 0,
@@ -164,15 +137,15 @@ impl Desk {
         self.unsent = None;
         self.asked.clone_from(&channels);
         self.asks += 1;
-        Some(self.job(account, Todo::Unsent(self.asks, channels?)))
-    }
-
-    fn job(&self, account: u64, todo: Todo) -> Errand {
-        let me = self.me.clone();
-        Errand::Run {
+        let job = Job {
+            me: self.me.clone(),
+            number: self.asks,
+            channels: channels?,
+        };
+        Some(Errand::Run {
             account,
-            work: Work::Settings(Box::new(Job { me, todo })),
-        }
+            work: Work::Settings(job),
+        })
     }
 
     fn current(&self) -> Kept {
@@ -188,29 +161,23 @@ impl Desk {
     }
 
     /// Writes down what isn't saved, if the store doesn't have it yet.
-    fn write_down(&mut self, account: u64) -> Option<Errand> {
-        self.keep_at = None;
-        let now = self.current();
-        if !self.is_open || now == self.kept {
-            return None;
+    fn write_down(&mut self) -> Option<Errand> {
+        let newer = self.current();
+        let errand = self.keeper.write_down(newer.words());
+        if self.keeper.is_open() {
+            self.visit = newer.visit;
         }
-        self.kept = now.clone();
-        Some(self.job(account, Todo::Keep(now)))
+        errand
     }
 
     /// Something can be another now.
-    fn remember(&mut self, account: u64, now: Now) -> Option<Errand> {
+    fn remember(&mut self, now: Now) -> Option<Errand> {
         let newer = self.current();
-        if newer == self.kept {
-            self.keep_at = None;
-            return None;
-        }
+        self.keeper.remember(&newer.words(), now);
         // The browser can come any moment, and with it the end of the app.
-        if newer.visit != self.kept.visit {
-            return self.write_down(account);
-        }
-        self.keep_at.get_or_insert(now.ticks + SOON);
-        None
+        (newer.visit != self.visit)
+            .then(|| self.write_down())
+            .flatten()
     }
 
     /// Passes on what a call wants.
@@ -265,7 +232,7 @@ impl Desk {
         if !self.settings.is_busy(&Page::Devices) {
             self.ending = None;
         }
-        out.errands.extend(self.remember(account, now));
+        out.errands.extend(self.remember(now));
         out
     }
 }
@@ -320,23 +287,25 @@ impl Desks {
         }
     }
 
-    /// The store of an account has something to say.
-    pub fn back(&mut self, accounts: &mut Accounts, account: u64, back: Back, now: Now) -> Outcome {
+    /// The store of an account has answered [`Desk::look_for_words`].
+    pub fn back(&mut self, account: u64, back: &Back) {
+        if let Some(desk) = self.desks.get_mut(&account)
+            && back.number == desk.asks
+            && desk.asked.is_some()
+        {
+            desk.unsent = back.has;
+        }
+    }
+
+    /// The store of an account says something about what isn't saved.
+    pub fn kept(&mut self, accounts: &mut Accounts, account: u64, what: What, now: Now) -> Outcome {
         let Some(desk) = self.desks.get_mut(&account) else {
             return Outcome::default();
         };
-        match back {
-            Back::Rested => {
-                desk.is_resting = false;
-                return Outcome::default();
-            }
-            Back::Unsent(number, has) => {
-                if number == desk.asks && desk.asked.is_some() {
-                    desk.unsent = has;
-                }
-                return Outcome::default();
-            }
-            Back::Opened(kept) => {
+        match what {
+            What::Opened(words) => {
+                // What another version wrote, and this one can't read, counts as nothing.
+                let kept: Kept = serde_json::from_str(&words).unwrap_or_default();
                 for (page, words) in &kept.pages {
                     desk.settings.restore(page, words);
                 }
@@ -344,11 +313,17 @@ impl Desks {
                 if let Some(visit) = visit.filter(|_| desk.settings.visit().is_none()) {
                     desk.settings.resume(visit);
                 }
-                desk.kept = kept;
-                desk.is_open = true;
+                desk.visit = kept.visit;
+                desk.keeper.opened(&words);
+            }
+            other => {
+                return Outcome {
+                    tells: desk.keeper.hear(other, now).into_iter().collect(),
+                    ..Outcome::default()
+                };
             }
         }
-        let waits = self.desks.values().any(|desk| !desk.is_open);
+        let waits = self.desks.values().any(|desk| !desk.keeper.is_open());
         let address = self.returned.clone();
         if !waits {
             self.returned = None;
@@ -422,7 +397,7 @@ impl Part for Desks {
                         continue;
                     }
                     let desk = Desk::new(account);
-                    out.errands.push(desk.job(number, Todo::Open));
+                    out.errands.push(desk.keeper.open());
                     self.desks.insert(number, desk);
                 }
                 out
@@ -437,7 +412,7 @@ impl Part for Desks {
                 })
             }
             Told::Returned { address } => {
-                if self.desks.values().any(|desk| !desk.is_open) {
+                if self.desks.values().any(|desk| !desk.keeper.is_open()) {
                     self.returned = Some(address.clone());
                 }
                 self.each(|this, account| {
@@ -450,13 +425,14 @@ impl Part for Desks {
             | Told::Fetched { .. }
             | Told::Version { .. }
             | Told::Unsaved
-            | Told::Untold => Outcome::default(),
+            | Told::Untold
+            | Told::Undeleted => Outcome::default(),
         }
     }
 
     fn wake(&self) -> Option<u64> {
         let desks = self.desks.values();
-        let wakes = desks.flat_map(|desk| [desk.wake, desk.keep_at]);
+        let wakes = desks.flat_map(|desk| [desk.wake, desk.keeper.wake()]);
         wakes.flatten().min()
     }
 
@@ -466,8 +442,8 @@ impl Part for Desks {
             let Some(desk) = this.desks.get_mut(&account) else {
                 return out;
             };
-            if desk.keep_at.is_some_and(|at| at <= now.ticks) {
-                out.errands.extend(desk.write_down(account));
+            if desk.keeper.is_due(now) {
+                out.errands.extend(desk.write_down());
             }
             if desk.wake.is_some_and(|at| at <= now.ticks) {
                 out.join(this.call(accounts, account, now, Settings::tick));
@@ -483,23 +459,23 @@ impl Part for Desks {
 
     fn pause(&mut self, _: &mut Accounts, _: Now) -> Outcome {
         let mut out = Outcome::default();
-        for (account, desk) in &mut self.desks {
-            if let Some(errand) = desk.write_down(*account) {
-                out.errands.push(errand);
-                out.errands.push(desk.job(*account, Todo::Rest));
-                desk.is_resting = true;
+        for desk in self.desks.values_mut() {
+            let newer = desk.current();
+            out.errands.extend(desk.keeper.rest(newer.words()));
+            if desk.keeper.is_open() {
+                desk.visit = newer.visit;
             }
         }
         out
     }
 
     fn is_resting(&self) -> bool {
-        self.desks.values().any(|desk| desk.is_resting)
+        self.desks.values().any(|desk| desk.keeper.is_resting())
     }
 
     fn go_on(&mut self, _: &mut Accounts, _: Now) -> Outcome {
         for desk in self.desks.values_mut() {
-            desk.is_resting = false;
+            desk.keeper.go_on();
         }
         Outcome::default()
     }
@@ -542,7 +518,7 @@ impl Part for Desks {
         let both = held.wrote(typing.text, typing.chosen, typing.is_composing, &known);
         if both != known {
             desk.settings.write(own, page, field.clone(), both);
-            out.errands.extend(desk.remember(account, now));
+            out.errands.extend(desk.remember(now));
         }
         out
     }

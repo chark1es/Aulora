@@ -3,6 +3,7 @@ use crate::{
     Answer, Ctx, Error, Handle, Result, View,
     access::{Permission, Scope, audit, require, visible_channels},
     bots::{belongs, digest, hint, name},
+    seen::{check_seen, check_text},
     stored_id,
 };
 use aulora_api::{
@@ -129,16 +130,21 @@ impl Handle for CreateWebhook {
 
 impl Handle for UpdateWebhook {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
+        // Locked, so what the caller saw can be compared.
         let (old, from) = open(ctx, &self.webhook).await?;
         let mut changed = Vec::new();
         let mut next = old.clone();
         if let Some(wanted) = &self.name {
             next = name(wanted, MAX_NAME)?;
+            check_text(self.before_name.as_deref(), &old, &next)?;
             if next != old {
                 changed.push("name");
             }
         }
         let mut channel = from.clone();
+        if let Some(to) = &self.channel {
+            check_seen(self.before_channel.as_ref(), &from, to)?;
+        }
         if let Some(to) = self.channel.filter(|to| *to != from) {
             check_target(ctx, &to).await?;
             channel = to;

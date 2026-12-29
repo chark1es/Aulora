@@ -363,6 +363,47 @@ fn a_link_explains_the_name_of_its_address_where_nothing_else_does() {
     assert_eq!(texts(&gone)[0], text);
 }
 
+/// One look for each word, as a file has it after years of comments. Whatever goes through all
+/// of it for each run takes minutes here, and nobody waits for that.
+#[test]
+fn a_paragraph_of_very_many_runs_is_changed_in_one_pass() {
+    const RUNS: usize = 20_000;
+    let started = std::time::Instant::now();
+    let word = |at: usize| {
+        let look = if at.is_multiple_of(2) {
+            "<w:rPr><w:i/></w:rPr>"
+        } else {
+            ""
+        };
+        format!("<w:r>{look}<w:t>ab</w:t></w:r>")
+    };
+    let words: String = (0..RUNS).map(word).collect();
+    let (before, seen) = (document(&paragraph(&words)), "ab".repeat(RUNS));
+    let end = seen.len() - 1;
+    let after = done(&before, format(&seen, 1, end, bold())).unwrap();
+    let found = listed(&model(&after).blocks).remove(0).runs;
+    assert_eq!(found.len(), RUNS + 2);
+    assert_eq!((found[1].start, found[1].format.bold), (1, Some(true)));
+    let after = done(&before, link(&seen, 1, end, "https://example.org/")).unwrap();
+    assert_eq!(links(&after), [(1, end, "https://example.org/".to_owned())]);
+    let after = done(&before, split(0, &seen, end)).unwrap();
+    assert_eq!(texts(&after)[1], "b");
+
+    // And as many links, all of which go.
+    let words: String = (0..RUNS / 2)
+        .map(|at| {
+            let (link, between) = (word(at), run("-"));
+            format!("<w:hyperlink w:anchor=\"a\">{link}</w:hyperlink>{between}")
+        })
+        .collect();
+    let (before, seen) = (document(&paragraph(&words)), "ab-".repeat(RUNS / 2));
+    assert_eq!(links(&before).len(), RUNS / 2);
+    let after = done(&before, link(&seen, 0, seen.len(), "")).unwrap();
+    assert!(links(&after).is_empty());
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(60), "{took:?}");
+}
+
 #[test]
 fn a_link_leads_only_to_a_page_or_a_person() {
     let before = document(&paragraph(&run("text")));

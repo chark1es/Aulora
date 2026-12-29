@@ -7,7 +7,7 @@ use crate::{
 };
 use aulora_web_client::{Gate, Link, OLD_SERVER, Owner, Route};
 use aulora_web_storage::Saving;
-use aulora_web_ui::{Icon, icon, icons};
+use aulora_web_ui::{For, Icon, Show, icon, icons};
 use leptos::prelude::*;
 use std::time::Duration;
 
@@ -101,7 +101,7 @@ fn frame(
         // An open page has its own, below what stands above the views.
         {told(shell, Signal::derive(move || !is_open.get()))}
         <p class="quiet" role="status">{move || announcement.get()}</p>
-        {tips()}
+        {tips(shell.account())}
     }
 }
 
@@ -180,16 +180,18 @@ fn someone_else(shell: Shell) -> AnyView {
 
 /// Until the server has ended the session, its cookie still opens the account.
 fn leaving(shell: Shell) -> AnyView {
-    let stuck = shell.stuck;
+    let (stuck, marked) = (shell.stuck, shell.marked);
     view! {
         <main class="starting">
             <h1>"Signing out"</h1>
             <p role="status">
-                {move || {
-                    if stuck.get() {
+                {move || match (stuck.get(), marked.get()) {
+                    (false, _) => "One moment…",
+                    (true, true) => {
                         "What this browser stored is gone. The server can't be reached to end your session. This finishes by itself once there is a connection, also if you close this page and open it again."
-                    } else {
-                        "One moment…"
+                    }
+                    (true, false) => {
+                        "The server can't be reached to end your session. Keep this page open until there is a connection. This browser can't remember that you signed out, so without this page you would still be signed in."
                     }
                 }}
             </p>
@@ -233,7 +235,12 @@ fn told(shell: Shell, is_here: Signal<bool>) -> impl IntoView {
         })
     };
     view! {
-        <div class="told" role="status" hidden=is_empty>
+        <div
+            class="told"
+            class:words=move || rescued.with(|words| !words.is_empty())
+            role="status"
+            hidden=is_empty
+        >
             <div class="stack">
                 {move || text().map(|text| view! { <p>{text}</p> })} {words}
             </div>

@@ -35,6 +35,9 @@ use crate::{
 /// The stream that everyone in a workspace can read.
 const WORKSPACE: &str = "workspace";
 
+/// How long the store has after it failed for the first time. It is twice as long each time.
+const AGAIN: u64 = 1_000;
+
 /// Whose answer it is.
 pub(crate) enum Asked {
     Search(u64),
@@ -68,6 +71,17 @@ impl Of {
     }
 }
 
+/// Words that were handed to the store, and that it hasn't kept yet.
+#[derive(Debug, Default)]
+struct Unkept {
+    /// Of the last time. An answer under another one is about older words.
+    mark: u64,
+    /// How often the store has failed.
+    tries: u32,
+    /// When to hand them over again. Nothing while the store has them.
+    again: Option<u64>,
+}
+
 /// One for each account.
 pub struct Boards {
     /// For what someone makes. Each is used once.
@@ -89,6 +103,11 @@ pub struct Boards {
     /// Every text that someone hasn't finished, as the store keeps it, also on boards and cards
     /// that nobody has open. When access ends, the store is empty before anyone can ask it.
     left: BTreeMap<(Id, Words), String>,
+    /// Those of `left` that the store doesn't have yet, and those that it still has although they
+    /// are gone from there.
+    unkept: BTreeMap<(Id, Words), Unkept>,
+    /// Someone knows that this device can't keep what they write.
+    warned: bool,
     /// The store has said what is in there.
     knows_left: bool,
     asks: BTreeMap<u64, Asked>,
@@ -126,6 +145,8 @@ impl Boards {
             uploads: vec![],
             mail: vec![],
             left: BTreeMap::new(),
+            unkept: BTreeMap::new(),
+            warned: false,
             knows_left: false,
             asks: BTreeMap::new(),
             acts: BTreeMap::new(),
@@ -217,12 +238,16 @@ impl Boards {
         rights::create(me, now.server).map_err(words::refusal)
     }
 
-    /// Whether something would be lost if the app ended now: changes without an answer, and
-    /// files on their way. Texts that someone writes are kept, and so are new cards and
-    /// comments. They don't count.
+    /// Whether something would be lost if the app ended now: changes without an answer, files on
+    /// their way, and whatever the store was given and hasn't kept yet. Texts, new cards and
+    /// comments that it has don't count.
     pub fn is_busy(&self) -> bool {
         let counts = |doing: &Doing| !matches!(doing, Doing::Discard);
         self.acts.values().any(|(doing, _)| counts(doing))
+            || self
+                .unkept
+                .keys()
+                .any(|place| self.left.contains_key(place))
             || !self.edits.is_empty()
             || self.has_loose_mail()
             || self.boards.values().any(Open::is_busy)
@@ -381,9 +406,10 @@ impl Boards {
     }
 
     /// The system stops the app soon, or it goes to the background. Everything that someone
-    /// wrote is handed to the store at once.
+    /// wrote is handed to the store at once, and what they took back is deleted there.
     pub fn pause(&mut self, now: Now) -> Out {
         self.write_down(now, true);
+        self.write_again(now, true);
         let current = self.current();
         self.seen(current, now);
         self.finish(now)
@@ -540,6 +566,7 @@ impl Boards {
                 if let Some(open) = self.boards.get_mut(board) {
                     open.meet(now.ticks);
                 }
+                self.hand_back_homeless();
             }
             Of::Card(card) => self.meet_card(card, now),
         }
@@ -695,6 +722,7 @@ impl Boards {
         (open.fresh, open.seq) = as_of;
         open.meet(now.ticks);
         self.out.say(Say::Board(board.clone()));
+        self.hand_back_homeless();
         self.go_settings(board, now);
     }
 
@@ -750,6 +778,9 @@ impl Boards {
         }
         self.name_all(people.iter());
         self.out.say(Say::Board(board.clone()));
+        if kind == "board" {
+            self.hand_back_homeless();
+        }
         self.go_settings(board, now);
     }
 
@@ -760,6 +791,7 @@ impl Boards {
         self.hand_back_board(board);
         let left = self.left.keys().filter(|(own, _)| own == board);
         let left: Vec<Words> = left.map(|(_, of)| of.clone()).collect();
+        self.unkept.retain(|(own, _), _| own != board);
         for (view, search) in &mut self.searches {
             if search.forget(board) {
                 self.out.say(Say::Search(*view));
@@ -867,13 +899,65 @@ impl Boards {
     }
 
     fn keep_words(&mut self, board: Id, of: Words, text: String) {
-        let place = (board.clone(), of.clone());
+        let place = (board, of);
         if text.is_empty() {
             self.left.remove(&place);
         } else {
-            self.left.insert(place, text.clone());
+            self.left.insert(place.clone(), text);
         }
-        self.store(Work::Words { board, of, text });
+        self.hand_over(place);
+    }
+
+    /// Gives the store what there is for this place now.
+    fn hand_over(&mut self, place: (Id, Words)) {
+        let mark = self.number();
+        let text = self.left.get(&place).cloned().unwrap_or_default();
+        let own = self.unkept.entry(place.clone()).or_default();
+        (own.mark, own.again) = (mark, None);
+        let (board, of) = place;
+        self.store(Work::Words {
+            board,
+            of,
+            text,
+            mark,
+        });
+    }
+
+    /// The store has these words, or couldn't take them.
+    fn words_kept(&mut self, place: &(Id, Words), mark: u64, kept: bool, now: Now) {
+        let own = self.unkept.get_mut(place);
+        let Some(own) = own.filter(|own| own.mark == mark) else {
+            return;
+        };
+        if kept {
+            self.unkept.remove(place);
+            self.warned &= self.unkept.values().any(|own| own.tries > 0);
+            return;
+        }
+        let pause = AGAIN << own.tries.min(6);
+        own.tries += 1;
+        own.again = Some(now.ticks + pause);
+        // Nobody misses what they took back.
+        if self.left.contains_key(place) && !std::mem::replace(&mut self.warned, true) {
+            self.out.tell(words::NOT_KEPT);
+        }
+    }
+
+    /// What the store couldn't take, once more.
+    fn write_again(&mut self, now: Now, at_once: bool) {
+        let due = |own: &Unkept| own.again.is_some_and(|at| at_once || at <= now.ticks);
+        let due = self.unkept.iter().filter(|(_, own)| due(own));
+        for place in due.map(|(place, _)| place.clone()).collect::<Vec<_>>() {
+            self.hand_over(place);
+        }
+    }
+
+    /// The words of this place. The store can still have older ones, and says `kept`.
+    fn newest(&self, place: &(Id, Words), kept: String) -> String {
+        if self.unkept.contains_key(place) {
+            return self.left.get(place).cloned().unwrap_or_default();
+        }
+        kept
     }
 
     pub(crate) fn rescue(&mut self, rescued: Vec<Rescued>) {
@@ -1068,17 +1152,24 @@ impl Boards {
                 }
                 if let Some(sheet) = self.cards.get_mut(&card) {
                     sheet.loading = false;
-                    match (page, &mut sheet.detail) {
-                        (Ok(page), Some(detail)) => detail.add_older(page),
-                        (Err(failure), _) => self.out.tell(failure.message),
-                        _ => {}
+                    match page {
+                        Ok(page) => {
+                            if let Some(detail) = &mut sheet.detail {
+                                detail.add_older(page);
+                            }
+                            // What an earlier start left can be about one of them.
+                            sheet.meet(now.ticks);
+                        }
+                        Err(failure) => self.out.tell(failure.message),
                     }
                     self.out.say(Say::Card(card));
                 }
             }
             Some(Asked::Files(card, ids)) => {
                 let found = parse::<Vec<Attachment>>(answer);
-                if let (Some(sheet), Ok(found)) = (self.cards.get_mut(&card), found) {
+                let sheet = self.cards.get_mut(&card);
+                let sheet = sheet.filter(|sheet| !sheet.fresh.is_gone());
+                if let (Some(sheet), Ok(found)) = (sheet, found) {
                     let mut found: BTreeMap<Id, Attachment> =
                         found.into_iter().map(|one| (one.id.clone(), one)).collect();
                     for id in ids {
@@ -1116,9 +1207,12 @@ impl Boards {
                 // Also if nothing was there: until now nobody knew.
                 self.out.say(Say::List);
                 for (board, of, text) in words {
-                    self.left.entry((board, of)).or_insert(text);
+                    let place = (board, of);
+                    // Someone can have thrown it away since.
+                    if !self.unkept.contains_key(&place) {
+                        self.left.entry(place).or_insert(text);
+                    }
                 }
-                let from = kept.as_ref().map(|kept| kept.cursor);
                 if let Some(kept) = kept
                     && self.fresh == Fresh::Loading
                 {
@@ -1127,7 +1221,9 @@ impl Boards {
                     (self.fresh, self.seq) = (Fresh::Old(kept.at), kept.cursor);
                 }
                 if !self.fresh.is_gone() {
-                    self.follow(LIST, from);
+                    // All of it, and not only what came since: roles can have changed while the
+                    // app was closed, and no event says which boards that hides.
+                    self.follow(LIST, None);
                 }
                 // Cards that were opened before the list was here.
                 let lost = self.cards.values().filter(|sheet| sheet.board.is_none());
@@ -1137,6 +1233,7 @@ impl Boards {
             }
             Came::Board { board, kept, words } => self.board_kept(&board, kept, words, now),
             Came::Card { card, kept, words } => self.card_kept(&card, kept, words, now),
+            Came::Words { place, mark, kept } => self.words_kept(&place, mark, kept, now),
             Came::Found { card, board: None } => self.not_kept(&card),
             Came::Found {
                 card,
@@ -1158,6 +1255,7 @@ impl Boards {
         words: String,
         now: Now,
     ) {
+        let words = self.newest(&(board.clone(), Words::Board), words);
         let Some(open) = self.boards.get_mut(board) else {
             return;
         };
@@ -1177,6 +1275,11 @@ impl Boards {
     }
 
     fn card_kept(&mut self, card: &Id, kept: Option<Box<KeptCard>>, words: String, now: Now) {
+        let board = self.cards.get(card).and_then(|sheet| sheet.board.clone());
+        let words = match board {
+            Some(board) => self.newest(&(board, Words::Card(card.clone())), words),
+            None => words,
+        };
         let Some(sheet) = self.cards.get_mut(card) else {
             return;
         };
@@ -1255,15 +1358,14 @@ impl Boards {
 
     /// Whatever someone wrote, and cards that changed.
     fn write_down(&mut self, now: Now, at_once: bool) {
-        let mut jobs = vec![];
+        let (mut texts, mut cards) = (vec![], vec![]);
         for (board, open) in &mut self.boards {
             // Before that the store can have words that aren't here.
             if open.loaded
                 && !open.fresh.is_gone()
                 && let Some(text) = open.forms.keep(now.ticks, at_once)
             {
-                let (board, of) = (board.clone(), Words::Board);
-                jobs.push(Work::Words { board, of, text });
+                texts.push((board.clone(), Words::Board, text));
             }
         }
         for (card, sheet) in &mut self.cards {
@@ -1274,8 +1376,7 @@ impl Boards {
                 continue;
             }
             if let Some(text) = sheet.forms.keep(now.ticks, at_once) {
-                let of = Words::Card(card.clone());
-                jobs.push(Work::Words { board, of, text });
+                texts.push((board, Words::Card(card.clone()), text));
             }
             if sheet.due.is_some_and(|due| at_once || due <= now.ticks) {
                 sheet.due = None;
@@ -1283,14 +1384,14 @@ impl Boards {
                     Fresh::Old(at) => at,
                     _ => now.server,
                 };
-                jobs.extend(sheet.kept(at).map(Work::KeepCard));
+                cards.extend(sheet.kept(at).map(Work::KeepCard));
             }
         }
-        for job in jobs {
-            match job {
-                Work::Words { board, of, text } => self.keep_words(board, of, text),
-                job => self.store(job),
-            }
+        for (board, of, text) in texts {
+            self.keep_words(board, of, text);
+        }
+        for card in cards {
+            self.store(card);
         }
     }
 
@@ -1337,6 +1438,7 @@ impl Boards {
         self.go_uploads(now);
         self.give_up_settings(now);
         self.write_down(now, false);
+        self.write_again(now, false);
         self.sweep(now);
         let boards = self.boards.values().flat_map(|open| {
             let beaten = match &open.sent {
@@ -1352,7 +1454,9 @@ impl Boards {
         let cards = cards.flat_map(|sheet| [sheet.forms.wake(), sheet.due]);
         let uploads = self.uploads.iter().filter(|_| self.online);
         let uploads = uploads.map(Sending::wake);
-        let next = boards.chain(cards).chain(uploads).flatten().min();
+        let again = self.unkept.values().map(|own| own.again);
+        let next = boards.chain(cards).chain(uploads).chain(again);
+        let next = next.flatten().min();
         let mut out = std::mem::take(&mut self.out);
         out.wake = next.map(|at| at.saturating_sub(now.ticks));
         out

@@ -324,8 +324,9 @@ impl People {
                 return;
             }
         }
-        for note in self.notes.values_mut() {
-            if note.answered(ticket, answer, now) {
+        for (about, note) in &mut self.notes {
+            let saving = is_saving(&self.going, about);
+            if note.answered(ticket, answer, saving, now) {
                 return;
             }
         }
@@ -368,8 +369,7 @@ impl People {
     }
 
     pub(crate) fn saves_note(&self, about: &Id) -> bool {
-        self.under_way()
-            .any(|doing| matches!(doing, Doing::Note(own, _) if own == about))
+        is_saving(&self.going, about)
     }
 
     pub(crate) fn is_opening(&self) -> bool {
@@ -534,4 +534,11 @@ impl People {
         let ends = ends.and_then(|ends| u64::try_from(ends).ok());
         asks.chain(ends).min()
     }
+}
+
+/// Whether a text of this note is on its way.
+fn is_saving(going: &[(Id, Doing)], about: &Id) -> bool {
+    going
+        .iter()
+        .any(|(_, doing)| matches!(doing, Doing::Note(own, _) if own == about))
 }

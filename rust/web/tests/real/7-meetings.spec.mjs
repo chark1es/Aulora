@@ -1,7 +1,7 @@
 // Planned meetings and guest links with the real server. It has no LiveKit here, so
 // everything goes as far as the call itself.
 import { watch } from "../support.mjs";
-import { expect, heading, test, view } from "./people.mjs";
+import { expect, heading, only, test, view } from "./people.mjs";
 
 const HOUR = 60 * 60 * 1000;
 const NO_CALLS = "Calls aren't set up on this server.";
@@ -34,7 +34,8 @@ test("a meeting is planned in the form, and an invited person waits at its door"
   owner,
   member,
 }) => {
-  const ivy = await member("Ivy Quill");
+  const name = only("Ivy Quill");
+  const ivy = await member(name);
   const page = await owner.open("/meetings");
   await expect(heading(page)).toHaveText("Meetings");
   await button(view(page), "Plan a meeting").click();
@@ -52,8 +53,8 @@ test("a meeting is planned in the form, and an invited person waits at its door"
   // Nobody is invited to a room of its own yet, and the form says so.
   await button(dialog, "Plan the meeting").click();
   await expect(dialog.getByRole("alert")).toHaveText("Invite at least one person or role.");
-  await dialog.getByRole("textbox", { name: "Find by name" }).fill("Ivy Quill");
-  await dialog.getByRole("checkbox", { name: "Ivy Quill" }).check();
+  await dialog.getByRole("textbox", { name: "Find by name" }).fill(name);
+  await dialog.getByRole("checkbox", { name }).check();
   await button(dialog, "Plan the meeting").click();
   await expect(heading(page)).toHaveText("Trail review");
   await expect(view(page).getByText("Tomorrow, 14:30 (45 min)")).toBeVisible();
@@ -69,8 +70,8 @@ test("a meeting is planned in the form, and an invited person waits at its door"
   await expect(button(view(theirs), "Stop waiting: Trail review")).toBeVisible();
 
   const waiting = view(page).getByRole("list", { name: "Waiting" });
-  await expect(waiting).toContainText("Ivy Quill waits for it to open.");
-  await button(waiting, "Let in Ivy Quill").click();
+  await expect(waiting).toContainText(`${name} waits for it to open.`);
+  await button(waiting, `Let in ${name}`).click();
   // Their page goes in by itself, and there it ends without LiveKit.
   await expect(theirs.getByRole("status").filter({ hasText: NO_CALLS }).first()).toBeVisible();
   await expect(waiting).toHaveCount(0);
@@ -168,6 +169,41 @@ test("a host changes a meeting, closes its door and cancels it", async ({ owner,
     await expect(view(one).getByText("This meeting was cancelled")).toBeVisible();
   }
   await expect(button(view(page), "Change")).toHaveCount(0);
+});
+
+test("two hosts who change a meeting don't undo each other", async ({ owner, member }) => {
+  const added = only("Ivy Quill");
+  const [nell, , theo] = [
+    await member("Nell Ortiz"),
+    await member(added),
+    await member("Theo Park"),
+  ];
+  const meeting = await planned(owner, "Gear check", { people: [nell.user, theo.user] });
+  const page = await owner.open(`/meetings/${meeting}`);
+  await button(view(page), "Change").click();
+  const dialog = page.getByRole("dialog", { name: "Change the meeting" });
+  await dialog.getByRole("textbox", { name: "Find by name" }).fill(added);
+  await dialog.getByRole("checkbox", { name: added }).check();
+  await dialog.getByRole("textbox", { name: "Title" }).fill("Gear check, part one");
+  // The other one takes Theo off, and writes a title and a description.
+  await owner.run("meetings.update", {
+    meeting,
+    people: [nell.user],
+    title: "Boat check",
+    description: "At the lake",
+  });
+  await expect(heading(page)).toHaveText("Boat check");
+  await button(dialog, "Save").click();
+  await expect(dialog.getByRole("alert")).toContainText("The title is “Boat check” now.");
+  await expect(dialog.getByRole("textbox", { name: /^Description/ })).toHaveValue("At the lake");
+  await button(dialog, "Save").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(heading(page)).toHaveText("Gear check, part one");
+  await button(view(page), "Change").click();
+  await expect(dialog.getByText(/^Invited: /)).toContainText(added);
+  await expect(dialog.getByText(/^Invited: /)).toContainText("Nell Ortiz");
+  await expect(dialog.getByText(/^Invited: /)).not.toContainText("Theo Park");
+  await expect(dialog.getByRole("textbox", { name: /^Description/ })).toHaveValue("At the lake");
 });
 
 test("a guest link is shown once, leads to the meeting, and can be revoked", async ({

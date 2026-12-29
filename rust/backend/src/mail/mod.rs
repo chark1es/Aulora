@@ -1,12 +1,15 @@
 //! Outgoing mail over SMTP or Resend.
 //!
 //! Another feature calls [`enqueue`] inside its transaction. The queued copy is
-//! sealed, because a mail can hold a code or a link that lets someone in.
+//! sealed, because a mail can hold a code or a link that lets someone in. A letter that can be
+//! void before it goes out says what it is [`About`].
+mod about;
 mod letter;
 mod mime;
 mod send;
 mod settings;
 
+pub(crate) use about::About;
 pub(crate) use letter::{Letter, address};
 pub(crate) use send::Seen;
 pub(crate) use settings::{configured, fingerprint};
@@ -14,15 +17,13 @@ pub(crate) use settings::{configured, fingerprint};
 use crate::{
     Address, Caller, Ctx, Error, Job, Module, Result, Run, State, access, http::Body, limit,
 };
-use aulora_api::{
-    Id,
-    access::InviteMail,
-    identity::{ChangeMail, GetMailSettings, TestMail, path},
-};
+use about::Fate;
+use aulora_api::identity::{ChangeMail, GetMailSettings, TestMail, path};
 use aulora_crypto::{Context, scope};
 use axum::{Json, Router, extract::State as Shared, routing::post};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sqlx::PgConnection;
 
 const LETTER: &str = "mail.letter";
 
@@ -30,28 +31,58 @@ fn context(id: &str) -> Context {
     Context::new(LETTER).record(id)
 }
 
+/// After a letter with a key gave up. Its owner writes it again for as long as there is a reason,
+/// and an address that no relay takes shouldn't get a try every hour for that.
+const REST_MS: i64 = 6 * 60 * 60 * 1000;
+
 /// Sends a letter soon after this transaction commits, and tries again if the
 /// relay is down. Refuses if no relay is configured.
 pub(crate) async fn enqueue(ctx: &mut Ctx, letter: &Letter) -> Result<()> {
-    queue(ctx, letter, None).await
-}
-
-/// Like [`enqueue`]. What becomes of it is noted at the invite.
-pub(crate) async fn enqueue_invite(ctx: &mut Ctx, letter: &Letter, invite: &Id) -> Result<()> {
-    queue(ctx, letter, Some(invite.clone())).await
-}
-
-async fn queue(ctx: &mut Ctx, letter: &Letter, invite: Option<Id>) -> Result<()> {
     let state = ctx.state.clone();
     configured(&state, ctx.db()).await?;
+    let now = ctx.now;
+    let key = letter.about.as_ref().and_then(About::key);
+    let at = match &key {
+        Some(key) => turn(ctx.db(), key, now).await?,
+        None => Some(now),
+    };
+    let Some(at) = at else {
+        return Ok(());
+    };
     let id = ctx.new_id().to_string();
     let sealed = state
         .keys()
         .seal_string(&context(&id), &serde_json::to_string(letter)?)
         .map_err(anyhow::Error::from)?;
-    let now = ctx.now;
-    let job = Outgoing { id, sealed, invite };
-    ctx.enqueue(&job, None, now).await
+    let about = letter.about.clone();
+    let job = Outgoing { id, sealed, about };
+    ctx.enqueue(&job, key.as_deref(), at).await
+}
+
+/// When a letter with this key goes out. One that waits gets the new words and keeps its turn.
+/// `None` while one is under way, and for a while after one gave up.
+///
+/// It never waits for a job that is ending, because that one may wait for a lock of the caller.
+async fn turn(db: &mut PgConnection, key: &str, now: i64) -> Result<Option<i64>> {
+    let known = sqlx::query_as::<_, (Option<String>, Option<i64>)>(
+        "WITH free AS (SELECT id, state, run_at FROM jobs WHERE kind = $1 AND key = $2
+            FOR UPDATE SKIP LOCKED)
+         SELECT f.state, f.run_at FROM jobs j LEFT JOIN free f ON f.id = j.id
+         WHERE j.kind = $1 AND j.key = $2",
+    )
+    .bind(Outgoing::KIND)
+    .bind(key)
+    .fetch_optional(db)
+    .await?;
+    Ok(match known {
+        None => Some(now),
+        Some((Some(state), Some(at))) => match state.as_str() {
+            "queued" => Some(at),
+            "dead" if now - at >= REST_MS => Some(now),
+            _ => None,
+        },
+        Some(_) => None,
+    })
 }
 
 /// Like [`enqueue`], for news that isn't worth failing over.
@@ -68,9 +99,8 @@ pub(crate) async fn notify(ctx: &mut Ctx, letter: &Letter) -> Result<()> {
 struct Outgoing {
     id: String,
     sealed: String,
-    /// The one that this letter brings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    invite: Option<Id>,
+    about: Option<About>,
 }
 
 impl Job for Outgoing {
@@ -82,51 +112,55 @@ impl Job for Outgoing {
 
     async fn run(self, run: &Run) -> Result<()> {
         let sent = self.send(&run.state).await;
-        let Some(invite) = &self.invite else {
-            return sent;
+        let Some(about) = &self.about else {
+            return sent.map(drop);
         };
-        let failure = sent.err().map(Error::into_failure);
-        let mail = match &failure {
-            None => InviteMail::Sent,
-            Some(failure) => {
+        let (fate, failure) = match sent {
+            Ok(fate) => (fate, None),
+            Err(e) => {
+                let failure = e.into_failure();
                 let reason = failure.message.clone();
-                if run.attempt >= Self::ATTEMPTS {
-                    InviteMail::Failed { reason }
+                let fate = if run.attempt >= Self::ATTEMPTS {
+                    Fate::Failed { reason }
                 } else {
-                    let reason = Some(reason);
-                    InviteMail::Waiting { reason }
-                }
+                    Fate::Waiting { reason }
+                };
+                (fate, Some(failure))
             }
         };
         let mut ctx = run.begin().await?;
-        access::invite_mailed(&mut ctx, invite, &mail).await?;
+        about.became(&mut ctx, fate).await?;
         ctx.commit().await?;
         failure.map_or(Ok(()), |failure| Err(Error::Failure(failure.into())))
     }
 }
 
 impl Outgoing {
-    async fn send(&self, state: &State) -> Result<()> {
+    async fn send(&self, state: &State) -> Result<Fate> {
         let text = state
             .keys()
             .open_string(&context(&self.id), &self.sealed)
             .map_err(anyhow::Error::from)?;
         let letter: Letter = serde_json::from_str(&text)?;
-        if letter.ends_at.is_some_and(|at| at <= state.now()) {
-            // Whoever waited for it has asked for another one, or gave up.
-            return match self.invite {
-                Some(_) => Err(Error::conflict("It expired before it could be sent.")),
-                None => Ok(()),
-            };
-        }
         let config = {
             let mut db = state.pool().acquire().await?;
+            if let Some(about) = &self.about
+                && !about.counts(state, &mut db).await?
+            {
+                return Ok(Fate::Void);
+            }
+            // Whoever waited for it has asked for another one, or gave up.
+            if letter.ends_at.is_some_and(|at| at <= state.now()) {
+                return Ok(Fate::Expired);
+            }
             configured(state, &mut db).await?
         };
+        let letter = letter.at_time(state.now());
         // Twice at worst: once more if the server stops right after sending.
         send::deliver(state, &config, &letter, &self.id)
             .await
-            .map_err(|e| Error::new(aulora_api::Code::Unavailable, e.message()))
+            .map_err(|e| Error::new(aulora_api::Code::Unavailable, e.message()))?;
+        Ok(Fate::Sent)
     }
 }
 

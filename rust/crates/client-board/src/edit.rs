@@ -147,6 +147,11 @@ pub(crate) fn moved<T: Clone + PartialEq>(
     (next != list).then_some(next)
 }
 
+fn text_of<'a>(list: &'a [ChecklistItem], id: &str) -> Option<&'a str> {
+    let item = list.iter().find(|item| item.id == id)?;
+    Some(&item.text)
+}
+
 impl ItemChange {
     /// `Err` means that somebody changed the same line.
     fn over(&self, list: &[ChecklistItem]) -> Result<Option<Vec<ChecklistItem>>, ()> {
@@ -223,6 +228,14 @@ impl Change {
         match self {
             Self::Title(writing) => write!(title, writing, new.title),
             Self::Notes(writing) => write!(notes, writing, now.notes),
+            // Whoever removes a line means the words that they saw.
+            Self::Item(ItemChange::Remove { id })
+                if text_of(&seen.checklist, id)
+                    .zip(text_of(&now.checklist, id))
+                    .is_some_and(|(old, new)| old != new) =>
+            {
+                return Next::Contested;
+            }
             Self::Item(change) => match change.over(&now.checklist) {
                 Ok(Some(list)) => next.checklist = Some(list),
                 Ok(None) => return Next::Nothing,
@@ -407,6 +420,21 @@ pub(crate) mod tests {
         assert_eq!(over(ItemChange::Write { id: id(), text }), Next::Contested);
         let (id, text) = ("2".to_owned(), write("Cord", "Long rope"));
         assert_eq!(over(ItemChange::Write { id, text }), Next::Contested);
+    }
+
+    #[test]
+    fn a_line_with_new_words_isnt_removed_with_the_old_ones() {
+        let (seen, mut now) = (card(), card());
+        let remove = |id: &str| Change::Item(ItemChange::Remove { id: id.to_owned() });
+        now.checklist[0].text = "Long ladder".into();
+        now.checklist[1].done = true;
+        assert_eq!(remove("1").over(&seen, &now), Next::Contested);
+        // Whoever has seen the new words means them.
+        let left = sent(remove("1").over(&now, &now)).checklist.unwrap();
+        assert_eq!(left, [item("2", "Rope", true)]);
+        // A tick changes nothing about what the line says.
+        let left = sent(remove("2").over(&seen, &now)).checklist.unwrap();
+        assert_eq!(left, [item("1", "Long ladder", false)]);
     }
 
     #[test]

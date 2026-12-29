@@ -23,8 +23,10 @@ nothing, plays nothing and draws nothing.
 2. **Whatever isn't on the list never reaches a player:** no playlist, no streaming manifest, and no Windows Media file.
 3. **`Refused::Elsewhere`** is a film that keeps a part of itself somewhere else. Playing it would tell that place who
    watches.
-4. **A kind that is known here can still be one that this system can't play.** Only the player finds that out.
-5. **`Reader::fill` waits for a part that isn't here.** So it is never for the interface's thread. Drop the `Leash`
+4. **What isn't found is never guessed.** The list of the tracks says whether there is a picture, wherever it stands in
+   the file. If it isn't here yet, its part comes next. A film without such a list isn't one.
+5. **A kind that is known here can still be one that this system can't play.** Only the player finds that out.
+6. **`Reader::fill` waits for a part that isn't here.** So it is never for the interface's thread. Drop the `Leash`
    before the player: whoever still waits is let go, and a player can't end before that.
 
 With the feature `fixtures`, `samples` makes small files for tests, and `while_it_comes` hands their parts out one after

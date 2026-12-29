@@ -67,9 +67,9 @@ fn read_bytes(value: JsValue) -> Vec<u8> {
     Uint8Array::new(&value).to_vec()
 }
 
-/// Holds the account's Web Lock until the returned function is called.
-/// `None` when another tab has it.
-async fn lock(name: &str) -> Result<Option<Function>> {
+/// Holds the account's Web Lock until the returned [`Turn`] is dropped, however the work under it
+/// ends. `None` when another tab has it.
+async fn lock(name: &str) -> Result<Option<Turn>> {
     let run = async {
         let navigator = Reflect::get(&js_sys::global(), &"navigator".into())?;
         let locks = Reflect::get(&navigator, &"locks".into())?;
@@ -98,7 +98,7 @@ async fn lock(name: &str) -> Result<Option<Function>> {
         });
         request.into_inner()?;
         let got = JsFuture::from(taken).await?.is_truthy();
-        Ok(release.into_inner().filter(|_| got))
+        Ok(release.into_inner().filter(|_| got).map(Turn))
     };
     run.await.map_err(|e: JsValue| failed(&e))
 }
@@ -110,7 +110,7 @@ pub struct Turn(Function);
 impl Turn {
     /// `None` while another tab has it.
     pub async fn take(name: &str) -> Result<Option<Self>> {
-        Ok(lock(name).await?.map(Self))
+        lock(name).await
     }
 }
 
@@ -120,10 +120,10 @@ impl Drop for Turn {
     }
 }
 
-async fn patiently_lock(name: &str) -> Result<Function> {
+async fn patiently_lock(name: &str) -> Result<Turn> {
     for _ in 0..LOCK_TRIES {
-        if let Some(unlock) = lock(name).await? {
-            return Ok(unlock);
+        if let Some(turn) = lock(name).await? {
+            return Ok(turn);
         }
         sleep(LOCK_WAIT).await;
     }
@@ -152,7 +152,8 @@ fn factory() -> Result<IdbFactory> {
 pub struct Database {
     database: IdbDatabase,
     account: String,
-    unlock: Function,
+    /// The next tab gets it once the database is closed.
+    _turn: Turn,
 }
 
 pub struct Loaded {
@@ -168,7 +169,7 @@ impl Database {
     /// tab holds the account.
     pub async fn open(account: String) -> Result<Loaded> {
         let name = format!("aulora-{account}");
-        let unlock = patiently_lock(&name).await?;
+        let turn = patiently_lock(&name).await?;
         let request = factory()?
             .open_with_u32(&name, FORMAT)
             .map_err(|e| failed(&e))?;
@@ -180,19 +181,12 @@ impl Database {
             }
         });
         request.set_onupgradeneeded(Some(upgrade.as_ref().unchecked_ref()));
-        let opened = answer(&request).await;
-        let database: IdbDatabase = match opened {
-            Ok(database) => database.unchecked_into(),
-            Err(error) => {
-                let _ = unlock.call0(&JsValue::NULL);
-                return Err(error);
-            }
-        };
-        // From here on, dropping it closes the database and frees the lock.
+        let database: IdbDatabase = answer(&request).await?.unchecked_into();
+        // From here on, dropping it closes the database, too.
         let database = Self {
             database,
             account,
-            unlock,
+            _turn: turn,
         };
         let mut mark = database.mark().await?;
         // What the last page couldn't store in time. The lock proves that it
@@ -301,19 +295,16 @@ impl Database {
     /// Deletes the whole database, for data that can't be opened any more.
     pub async fn delete(account: &str) -> Result<()> {
         let name = format!("aulora-{account}");
-        let unlock = lock(&name).await?.ok_or(Error::InUse)?;
+        let _turn = lock(&name).await?.ok_or(Error::InUse)?;
         journal::remove(account);
         let request = factory()?.delete_database(&name).map_err(|e| failed(&e))?;
-        let done = answer(&request).await;
-        let _ = unlock.call0(&JsValue::NULL);
-        done.map(|_| ())
+        answer(&request).await.map(|_| ())
     }
 }
 
 impl Drop for Database {
     fn drop(&mut self) {
         self.database.close();
-        let _ = self.unlock.call0(&JsValue::NULL);
     }
 }
 

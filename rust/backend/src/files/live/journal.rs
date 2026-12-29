@@ -77,6 +77,22 @@ impl Edit<'_> {
         Ok(done.rows_affected() == 1)
     }
 
+    /// The names of this document's edits of which nobody knows yet what came of them. Such a name
+    /// is all that can still tell.
+    pub async fn open_marks(&self) -> Result<Vec<String>> {
+        let saves: Vec<String> = sqlx::query_scalar(
+            "SELECT save_id FROM google_edits WHERE google_id = $1 AND answer IS NULL",
+        )
+        .bind(self.google.as_str())
+        .fetch_all(self.state.pool())
+        .await?;
+        let digests = super::super::log(self.state).await?.digests();
+        let names = saves
+            .iter()
+            .map(|save| super::mark(digests, self.google, save));
+        Ok(names.collect())
+    }
+
     /// Google refused it for certain, so nothing of it was done.
     pub async fn forget(&self) -> Result<()> {
         sqlx::query(

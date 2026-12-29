@@ -252,6 +252,7 @@ The [provisional defaults](#provisional-budgets-and-bounds) below give every ret
 
 - **R24 · No closing precondition.** No v3 write offers a condition on head or version (facts G, N and P). The window from pre-check to commit can be bounded but not closed.
   - Send the final chunk within the window bound after a passing pre-check. Otherwise run the pre-check again.
+  - The bound holds for the bytes, not for the call (corrected 29 December 2026). The adapter waits for a place in the quota, a token and a connection, and all of that counts. It hands the bytes over only once it has a connection, and refuses if it is too late by then. Such a chunk is certainly unsent, so the pre-check runs again. This also holds for the last chunk of a resumed upload.
   - Record the bound, each pre-check and every measured duration, as the fixture race tests require.
   - R10–R20 handle every revision committed inside the window. A non-final chunk does not create a revision (case U5).
 
@@ -268,7 +269,7 @@ These defaults are provisional. Fixture (m) measures the rate of `version` chang
 | Provider-error retries | 5 per push job, shared by every request in it, with backoff of 1–16 s and full jitter | The plan's limit of five retries per job for rate limits, transient failures and timeouts. Status queries, snapshot pages and pre-check reads draw from this one budget. 2 are reserved for post-commit reconciliation (K0 and R4 status queries, R11 traversals). |
 | Snapshot stability attempts (R9–R11) | 5 per snapshot, within the push deadline | A moved `version` is not a provider error, so it has its own count |
 | Pre-check freshness rereads (R23) | 3 at 250 ms, 500 ms and 1 s, within the push deadline | Replica lag should settle within seconds, and the push is still unsent. |
-| Window bound (R24) | 2 s from pre-check response to final-chunk send | Sending is meant to be immediate, so longer means a stalled scheduler. |
+| Window bound (R24) | 2 s from the pre-check's response until the final chunk leaves the adapter | Sending is meant to be immediate, so longer means a stalled scheduler. |
 | Resumes after 308 (R5) | 2 per session | Bounds repeated pre-checks on one session |
 | In-window head reads (R13) | About 1 per second, never overlapping and skipped under rate limits | Best-effort evidence at bounded quota cost |
 | Claim lease margin (R0, R8) | Lease ≥ longest request deadline + 30 s, renewed under the fence before any send that would fail it | Same scheduler assumption as the M0b delivery lease. A failed renewal stops the worker. |

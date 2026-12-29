@@ -1,6 +1,7 @@
 //! Reads a document into blocks. Formatting is what the text and paragraphs
 //! state themselves; what they take from a style is told with the style.
 
+use super::runs;
 use crate::{
     Refusal,
     parts::Parts,
@@ -235,13 +236,11 @@ pub(crate) fn links(
 ) -> Vec<(usize, TextLink)> {
     let all = xml.descendants(paragraph);
     let all = all.filter(|&n| xml.is(n, Ns::Word, "hyperlink"));
+    let mut elements = None;
     let found = all.filter_map(|node| {
-        let span = &xml.nodes[node].span;
-        let own = |n: usize| span.contains(&xml.nodes[n].span.start);
-        let items = runs.0.iter().zip(runs.spans());
-        let mut items = items.filter(|(item, _)| item.element.is_some_and(own));
-        let (_, (start, end)) = items.next()?;
-        let end = items.next_back().map_or(end, |(_, last)| last.1);
+        // Most paragraphs have no link.
+        let elements = elements.get_or_insert_with(|| runs::elements(xml, runs));
+        let (start, end) = runs::within(elements, &xml.nodes[node].span)?;
         let target = match xml.linked(node).next() {
             Some(id) => known.get(id).cloned(),
             None => xml.own(node, "anchor").map(|name| format!("#{name}")),

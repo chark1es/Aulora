@@ -22,7 +22,7 @@ use std::{
 use aulora_account::Bytes;
 use aulora_api::attachments::MAX_THUMBNAIL;
 use aulora_screens::{
-    chores::{self, Done as Helped, Goal, Helper, Loaded, Picture as Portrait, Source, Whose},
+    chores::{self, Done as Helped, Goal, Helper, Loaded, Picture as Portrait, Source},
     drive::Copied,
     files::{Chore, Fetched, File as Shown, Lost, Picked, Read},
     pictures::{Reading, What, shrink},
@@ -127,17 +127,6 @@ pub enum Done {
 
 pub type Picture = (Global<Bitmap<'static>>, usize);
 
-/// A file that is open and known, and can be copied.
-struct Ready {
-    account: u64,
-    file: u64,
-    whose: Whose,
-    about: About,
-    source: Source,
-    most: Option<u64>,
-    random: [u8; 16],
-}
-
 /// What the threads for files need.
 struct Desk {
     resolver: Global<ContentResolver<'static>>,
@@ -146,7 +135,8 @@ struct Desk {
     /// For pictures that this app has made, until they are copied.
     drafts: Option<PathBuf>,
     done: Sender<Done>,
-    ready: Sender<Ready>,
+    /// What another app says about a file that is copied next.
+    abouts: Sender<((u64, u64), About)>,
     wake: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
@@ -161,7 +151,7 @@ impl Desk {
 pub struct Files {
     desk: Arc<Desk>,
     done: Receiver<Done>,
-    ready: Receiver<Ready>,
+    abouts: Receiver<((u64, u64), About)>,
     /// Without a folder nothing is added or saved.
     helper: Option<Helper>,
     /// What other apps say about the files that are being copied, by account and file.
@@ -180,7 +170,7 @@ impl Files {
         let context = context.get_application_context(env)?;
         let resolver = context.get_content_resolver(env)?;
         let (sender, done) = channel();
-        let (opened, ready) = channel();
+        let (says, abouts) = channel();
         let drafts = folder.map(|folder| folder.join("drafts"));
         if let Some(drafts) = &drafts {
             // What an earlier run was making. There are only ever a few.
@@ -191,7 +181,7 @@ impl Files {
             package: context.get_package_name(env)?.try_to_string(env)?,
             drafts,
             done: sender,
-            ready: opened,
+            abouts: says,
             wake: Box::new(waker(env, NEWS)?),
         });
         let helper = match folder {
@@ -208,7 +198,7 @@ impl Files {
         Ok(Self {
             desk,
             done,
-            ready,
+            abouts,
             helper,
             picks: RefCell::default(),
             saves: RefCell::default(),
@@ -223,11 +213,11 @@ impl Files {
     }
 
     pub fn events(&self) -> Vec<Done> {
-        for ready in self.ready.try_iter() {
-            self.copy(ready);
-        }
+        // These first: what another app says about a file is sent before its copy is.
+        let helped: Vec<Helped> = self.helper.iter().flat_map(Helper::events).collect();
+        self.picks.borrow_mut().extend(self.abouts.try_iter());
         let mut all: Vec<Done> = self.done.try_iter().collect();
-        let helped = self.helper.iter().flat_map(Helper::events);
+        let helped = helped.into_iter();
         all.extend(helped.filter_map(|done| self.translate(done)));
         all
     }
@@ -353,39 +343,30 @@ impl Files {
         }
     }
 
-    /// Opens a file in a thread of its own, because another app can take its time for that.
+    /// Opens a file and copies it, away from the main thread, because another app can take its time
+    /// for that.
     pub fn take(&self, chosen: Chosen) {
-        let (account, file) = (chosen.account, chosen.file);
+        let key = (chosen.account, chosen.file);
         let desk = self.desk.clone();
         let Some(helper) = &self.helper else {
-            desk.tell(Done::Lost(account, file, Lost::Unreadable));
+            desk.tell(Done::Lost(key.0, key.1, Lost::Unreadable));
             return;
         };
         // They can sign out before the other app is done.
-        let whose = helper.whose(file, chosen.owner.clone());
-        let begun =
-            thread::Builder::new()
-                .name("pick".into())
-                .spawn(move || match desk.prepare(&chosen) {
-                    Ok((about, source)) => {
-                        let ready = Ready {
-                            account,
-                            file,
-                            whose,
-                            about,
-                            source,
-                            most: chosen.most,
-                            random: chosen.random,
-                        };
-                        if desk.ready.send(ready).is_ok() {
-                            (desk.wake)();
-                        }
-                    }
-                    Err(lost) => desk.tell(Done::Lost(account, file, lost)),
-                });
-        if begun.is_err() {
-            self.desk.tell(Done::Lost(account, file, Lost::Unreadable));
-        }
+        let whose = helper.whose(key.1, chosen.owner.clone());
+        let (most, random) = (chosen.most, chosen.random);
+        helper.take_for(
+            key,
+            whose,
+            move || {
+                let (about, source) = desk.prepare(&chosen)?;
+                // It has to be there before the copy is.
+                let _ = desk.abouts.send((key, about));
+                Ok(source)
+            },
+            most,
+            random,
+        );
     }
 
     /// Makes a picture for a profile of a file that another app has.
@@ -401,16 +382,6 @@ impl Files {
             let none = Err(NO_PORTRAIT.to_owned());
             self.desk.tell(Done::Portrait(account, none));
         }
-    }
-
-    fn copy(&self, ready: Ready) {
-        let key = (ready.account, ready.file);
-        let Some(helper) = &self.helper else {
-            self.desk.tell(Done::Lost(key.0, key.1, Lost::Unreadable));
-            return;
-        };
-        self.picks.borrow_mut().insert(key, ready.about);
-        helper.take_for(key, ready.whose, ready.source, ready.most, ready.random);
     }
 }
 

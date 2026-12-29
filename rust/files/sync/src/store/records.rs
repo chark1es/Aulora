@@ -143,9 +143,11 @@ pub(crate) async fn record_gap(db: &mut PgConnection, gap: Gap<'_>, at: i64) -> 
            'observations', (SELECT json_agg(json_build_object('seq', o.seq, 'source', o.source,
               'revision', o.revision_id, 'md5', o.md5, 'version', o.version, 'at', o.at,
               'modifiedTime', o.modified_time) ORDER BY o.seq)
-            FROM drive_observations o WHERE o.link_id=$1 AND o.seq>=(SELECT first_seq
-              FROM drive_revisions WHERE link_id=$1 AND revision_id=coalesce(
-                p.base_drive_revision, l.pair_drive_revision))))::text
+            FROM (SELECT DISTINCT ON (s.source, s.revision_id, s.md5, s.version, s.modified_time) s.*
+              FROM drive_observations s WHERE s.link_id=$1 AND s.seq>=(SELECT first_seq
+                FROM drive_revisions WHERE link_id=$1 AND revision_id=coalesce(
+                  p.base_drive_revision, l.pair_drive_revision))
+              ORDER BY s.source, s.revision_id, s.md5, s.version, s.modified_time, s.seq) o))::text
          FROM drive_links l LEFT JOIN drive_pushes p ON p.operation=$2 WHERE l.id=$1
          ON CONFLICT DO NOTHING",
     )

@@ -50,6 +50,31 @@ fn a_cleared_draft_cannot_be_restored_by_an_old_view() -> Result<()> {
     Ok(())
 }
 
+/// Too long is one reason of many. All of them end in the same place.
+#[test]
+fn a_store_knows_which_words_only_the_memory_has() -> Result<()> {
+    let mut store = Device::new().open()?;
+    let refused = |store: &Store| {
+        let all = store.refused().map(|(of, slot)| format!("{of}/{slot}"));
+        all.collect::<Vec<_>>()
+    };
+    let long = "a".repeat(MAX_DRAFT + 1);
+    assert!(store.save_draft("design", "main", 0, &long).is_err());
+    assert!(store.save_draft("design", "thread", 0, &long).is_err());
+    assert!(store.save_draft("random", "main", 0, &long).is_err());
+    assert_eq!(
+        refused(&store),
+        ["design/main", "design/thread", "random/main"]
+    );
+    // It worked in the end, or nobody may read the stream any more.
+    let _ = store.save_draft("design", "main", 0, "short")?;
+    let _ = store.purge(&["random"]);
+    assert_eq!(refused(&store), ["design/thread"]);
+    let _ = store.save_draft("design", "thread", 0, "")?;
+    assert!(refused(&store).is_empty());
+    Ok(())
+}
+
 fn submit<'a>(id: &'a str, revision: u64) -> Submission<'a> {
     Submission {
         draft: Some(("main", revision)),

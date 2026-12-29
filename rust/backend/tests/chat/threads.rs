@@ -222,6 +222,36 @@ async fn the_list_has_the_threads_that_concern_someone() {
     server.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_leaves_a_thread_isnt_brought_back_by_a_reply_that_goes() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let root = run(&server, "mira", naming("root", &["theo"]))
+        .await
+        .unwrap();
+    let only = run(&server, "mod", reply(&root, "one")).await.unwrap();
+    assert_eq!(list(&server, "theo").await, ["root*"]);
+    let leave = FollowThread {
+        thread: root.id.clone(),
+        following: false,
+    };
+    run(&server, "theo", leave).await.unwrap();
+    assert!(list(&server, "theo").await.is_empty());
+    run(&server, "mod", delete(&only)).await.unwrap();
+    // Again the first one, and not about them.
+    run(&server, "mod", reply(&root, "two")).await.unwrap();
+    assert!(!thread(&server, "theo", &root).await.following);
+    assert!(list(&server, "theo").await.is_empty());
+    assert_eq!(badge(&server, "theo").await, 0);
+    // Whoever is named in a reply is.
+    run(&server, "mod", calling(&root, "@theo", "theo"))
+        .await
+        .unwrap();
+    assert_eq!(list(&server, "theo").await, ["root*"]);
+    server.close().await;
+}
+
 /// What someone else says in a thread that the reader has nothing to do with.
 #[tokio::test(flavor = "multi_thread")]
 async fn replies_in_other_threads_can_be_asked_for() {

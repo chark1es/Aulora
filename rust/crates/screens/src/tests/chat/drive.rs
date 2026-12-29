@@ -11,7 +11,7 @@ use aulora_drive::{Finding, Take};
 
 use super::*;
 use crate::{
-    drive::{Act, Copied, Copying, Goes, Pane as Of, Place, Text as Field, Way},
+    drive::{Act, Copied, Copying, Goes, MOST_AT_ONCE, Pane as Of, Place, Text as Field, Way},
     files::{Chore, Lost, Part, Picked},
     paper::Paper,
     pictures::What,
@@ -807,7 +807,7 @@ fn whoever_may_only_read_a_file_changes_nothing() {
 fn nobody_sees_where_a_picture_was_taken_without_a_question() {
     let mut phone = Phone::new();
     phone.about(&file("lake.png", "png", "mira"));
-    let says = json!({"revision": 4, "current": {"place": true}, "older": {}});
+    let says = json!({"revision": 4, "versions": 5, "current": {"place": true}, "older": {}});
     let ask = |phone: &mut Phone| {
         phone.press("Move");
         phone.press("general");
@@ -830,7 +830,8 @@ fn nobody_sees_where_a_picture_was_taken_without_a_question() {
 
     let buttons = ask(&mut phone);
     phone.act(&buttons[1].action);
-    let args = json!({"file": "lake", "place": {"kind": "channel", "id": "general"}});
+    let place = json!({"kind": "channel", "id": "general"});
+    let args = json!({"file": "lake", "place": place, "looked": 5});
     assert_eq!(phone.args("files.move"), args);
     assert_eq!(phone.title(), "lake.png");
 }
@@ -1060,6 +1061,30 @@ fn whoever_signs_out_hears_of_files_that_are_not_in_drive_yet() {
     assert!(own::asks(&mut phone, "Sign out").starts_with(LOST));
 }
 
+#[test]
+fn only_so_many_files_come_at_once_and_a_version_is_one_file() {
+    let mut phone = Phone::new();
+    phone.copying();
+    let account = phone.account;
+    let goes = Goes::New(FilePlace::Private);
+    let add = |phone: &mut Phone| phone.client.add_file(account, &goes, "File".into());
+    for _ in 0..MOST_AT_ONCE {
+        assert!(add(&mut phone).is_some());
+    }
+    assert_eq!(phone.client.notice, None);
+    assert_eq!(add(&mut phone), None);
+    let said = phone.client.notice.take().unwrap();
+    assert!(said.starts_with("You can add 50 files at once."), "{said}");
+
+    let version = Goes::Version(id("lake"), 4);
+    assert!(phone.client.takes_together(&version, 1));
+    assert!(phone.client.takes_together(&goes, 2));
+    assert_eq!(phone.client.notice, None);
+    assert!(!phone.client.takes_together(&version, 2));
+    let said = phone.client.notice.take().unwrap();
+    assert!(said.starts_with("Choose only one file"), "{said}");
+}
+
 /// Someone picked it as a file. Others may not be able to show it, but it is the original.
 #[test]
 fn a_photo_of_a_phone_keeps_its_name_and_its_kind_in_drive() {
@@ -1173,7 +1198,7 @@ fn a_file_goes_to_the_right_one_of_two_who_are_called_the_same() {
     // Nothing is sent before someone has said what they may do.
     phone.lets("Theo Park", "", "Can read");
     let theo = json!({"user": "theo", "edit": false});
-    let args = json!({"file": "plan", "people": [theo]});
+    let args = json!({"file": "plan", "seen": [], "people": [theo]});
     assert_eq!(phone.args("files.share"), args);
 
     // A second change would name everybody without the first one.
@@ -1186,7 +1211,7 @@ fn a_file_goes_to_the_right_one_of_two_who_are_called_the_same() {
     assert_eq!(phone.sharers()[0], row("Theo Park", "Can read"));
     phone.lets("Theo Parker", "", "Can edit");
     let tess = json!({"user": "tess", "edit": true});
-    let args = json!({"file": "plan", "people": [theo, tess]});
+    let args = json!({"file": "plan", "seen": [theo], "people": [theo, tess]});
     assert_eq!(phone.args("files.share"), args);
     phone.shared(&mut plan, json!([theo, tess]));
     let both = [
@@ -1220,7 +1245,8 @@ fn a_file_is_taken_back_from_one_and_stays_with_the_other() {
     phone.lets("Theo Park", "Can edit", "Can edit");
     assert!(phone.left("files.share").is_empty());
     phone.lets("Theo Park", "Can edit", "No access by name");
-    let args = json!({"file": "plan", "people": [tess]});
+    // With the list that it was made of: the server refuses it if that is an old one.
+    let args = json!({"file": "plan", "seen": [theo, tess], "people": [tess]});
     assert_eq!(phone.args("files.share"), args);
     phone.shared(&mut plan, json!([tess]));
     let left: Vec<_> = phone.sharers();
@@ -1242,7 +1268,8 @@ fn a_refused_share_is_said_and_nobody_seems_to_have_the_file() {
     assert_eq!(phone.sharers(), before);
     // Another try begins with who really has it.
     phone.lets("Theo Park", "", "Can read");
-    let args = json!({"file": "plan", "people": [{"user": "theo", "edit": false}]});
+    let theo = json!({"user": "theo", "edit": false});
+    let args = json!({"file": "plan", "seen": [], "people": [theo]});
     assert_eq!(phone.args("files.share"), args);
 }
 

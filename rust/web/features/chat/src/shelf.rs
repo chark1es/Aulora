@@ -3,13 +3,16 @@
 //!
 //! The stored messages between the *floor* and the end have no gaps, so they
 //! can be shown as they are. Older ones get here through an event about them,
-//! and only the search uses those.
+//! or after a jump into the past, and only the search uses those.
 use aulora_api::{
     Id,
     chat::{ChannelSnapshot, Message, Quote, Window},
 };
-use aulora_client_chat::track::{quote_of, searchable};
-use aulora_storage::{Change, Collection, Document, Edge, Event, Record, SearchText};
+use aulora_client_chat::{
+    Floor,
+    track::{quote_of, searchable},
+};
+use aulora_storage::{Change, Collection, Document, Edge, Event, Record, SearchText, Store};
 use aulora_web_client::decode;
 use aulora_web_shell::clear_draft;
 use aulora_web_storage::Local;
@@ -63,29 +66,38 @@ fn change(message: &Message, revision: i64) -> Change {
 }
 
 /// Each floor has a key of its own. The lowest one counts.
-fn floor(window: &Window, revision: i64) -> Option<Change> {
-    let first = window.messages.first()?.seq;
-    Some(Change::Put {
+fn put_floor(floor: Floor, revision: i64) -> Change {
+    Change::Put {
         collection: FLOOR,
         record: Record {
-            key: first.to_string(),
+            key: floor.at.to_string(),
             revision,
-            position: first,
-            // Whether the channel begins here.
-            body: vec![u8::from(!window.older)],
+            position: floor.at,
+            body: vec![u8::from(floor.whole)],
         },
         search: None,
+    }
+}
+
+fn floor(store: &Store, stream: &str) -> Option<Floor> {
+    let lowest = store.records(stream, FLOOR, Edge::Oldest, 1).ok()?;
+    let lowest = lowest.first()?;
+    Some(Floor {
+        at: lowest.position,
+        whole: lowest.body.first() == Some(&1),
     })
 }
 
-fn changes(window: &Window, revision: i64) -> Vec<Change> {
+/// The messages of a window, and where complete history begins with them, if that changes.
+fn changes(window: &Window, floor: Option<Floor>, revision: i64) -> Vec<Change> {
     let messages = window.messages.iter().map(|m| change(m, revision));
-    messages.chain(floor(window, revision)).collect()
+    let floor = floor.map(|floor| put_floor(floor, revision));
+    messages.chain(floor).collect()
 }
 
 /// Replaces what was kept of the channel.
 pub fn snapshot(local: &Local, stream: &str, head: i64, found: &ChannelSnapshot) {
-    let changes = changes(&found.window, head);
+    let changes = changes(&found.window, Floor::of(&found.window), head);
     // Without it, the next start asks for everything again.
     let _ = local.with(|store| store.snapshot(stream, head, &changes));
 }
@@ -98,11 +110,14 @@ pub fn event(local: &Local, stream: &str, seq: i64, message: Option<&Message>) {
     }
 }
 
-/// Keeps a page that joins what is kept already. The server read it when the
-/// stream was at `as_of` or later.
-pub fn page(local: &Local, stream: &str, as_of: i64, window: &Window) {
-    let changes = changes(window, as_of);
-    let _ = local.with(|store| store.history(stream, as_of, &changes));
+/// Keeps the page before the message with the seq `before`. The server read it
+/// when the stream was at `as_of` or later. It joins what is kept only if it
+/// touches that.
+pub fn page(local: &Local, stream: &str, as_of: i64, before: i64, window: &Window) {
+    let _ = local.with(|store| {
+        let floor = floor(store, stream).and_then(|old| old.lowered(before, window));
+        store.history(stream, as_of, &changes(window, floor, as_of))
+    });
 }
 
 pub fn cursor(local: &Local, stream: &str) -> Option<i64> {
@@ -113,8 +128,7 @@ pub fn cursor(local: &Local, stream: &str) -> Option<i64> {
 /// `None` if there are none.
 fn read(local: &Local, stream: &str, end: Option<&Record>, limit: usize) -> Option<Window> {
     local.with(|store| {
-        let floor = store.records(stream, FLOOR, Edge::Oldest, 1).ok()?;
-        let floor = floor.into_iter().next()?;
+        let floor = floor(store, stream)?;
         let mut found: Vec<Message> = vec![];
         let mut end = end.cloned();
         let mut start = false;
@@ -123,9 +137,9 @@ fn read(local: &Local, stream: &str, end: Option<&Record>, limit: usize) -> Opti
             let page = store
                 .records(stream, Collection::MESSAGES, edge, FIRST)
                 .ok()?;
-            start = page.len() < FIRST || page[0].position <= floor.position;
+            start = page.len() < FIRST || page[0].position <= floor.at;
             end = page.first().cloned().or(end);
-            for record in page.iter().rev().filter(|r| r.position >= floor.position) {
+            for record in page.iter().rev().filter(|r| r.position >= floor.at) {
                 let message: Option<Message> = decode(&record.body);
                 found.extend(message.filter(|m| m.thread.is_none()));
             }
@@ -144,7 +158,7 @@ fn read(local: &Local, stream: &str, end: Option<&Record>, limit: usize) -> Opti
             }
         }
         let first = found.first()?.seq;
-        let whole = floor.body.first() == Some(&1) && first <= floor.position;
+        let whole = floor.whole && first <= floor.at;
         Some(Window {
             messages: found,
             older: !whole,

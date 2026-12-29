@@ -2,8 +2,8 @@
 //! they say. It draws nothing.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    ops::Range,
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    ops::{Range, RangeInclusive},
     sync::Arc,
 };
 
@@ -15,7 +15,7 @@ use aulora_api_client::sign_in::Request;
 use aulora_client_files::pages::{Column, MOST_BYTES, Picture, ask};
 use aulora_feature::Access;
 use aulora_local_files::picture;
-use gpui::{App, Context, RenderImage, Subscription, Task};
+use gpui::{App, Context, EventEmitter, RenderImage, Subscription, Task};
 
 /// Older graphics cards take no longer side than that.
 const LONGEST: u32 = 8_192;
@@ -24,6 +24,10 @@ const LONGEST: u32 = 8_192;
 const AT_ONCE: usize = 3;
 /// So many pages before and after those in view keep their pictures.
 const NEAR: usize = 3;
+/// The places of so many letters stay here, which are 16 bytes each. Beyond that only the words stay
+/// of pages that nobody sees or has selected. A search needs no more, and the places can be asked
+/// for again.
+const LETTERS: usize = if cfg!(test) { 40 } else { 1_000_000 };
 const GONE: &str = "You aren’t signed in here any more.";
 const TOO_OLD: &str = "This version of Aulora can’t read the server’s answer. Update it.";
 
@@ -56,18 +60,73 @@ impl Sheet {
     }
 }
 
+/// The server has said what is on this page, or that it can't.
+pub struct Answered(pub usize);
+impl EventEmitter<Answered> for Pages {}
+
+/// What a page says, for a search.
+#[derive(Clone)]
+pub enum Words {
+    Placed(Arc<PageText>),
+    /// Without the places of the letters, and whether that is all of the text.
+    Bare(Arc<str>, bool),
+}
+
+impl Words {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Placed(text) => &text.text,
+            Self::Bare(text, _) => text,
+        }
+    }
+
+    pub fn is_complete(&self) -> bool {
+        match self {
+            Self::Placed(text) => text.complete,
+            Self::Bare(_, complete) => *complete,
+        }
+    }
+}
+
+/// What is known of the text of one page.
+#[derive(Default)]
+struct Said {
+    words: Option<Words>,
+    has_failed: bool,
+}
+
+impl Said {
+    fn placed(&self) -> Option<&PageText> {
+        match &self.words {
+            Some(Words::Placed(text)) => Some(text),
+            _ => None,
+        }
+    }
+}
+
 pub struct Pages {
     access: Access,
     of: PageSource,
     state: State,
     column: Option<Column>,
     sheets: BTreeMap<u32, Sheet>,
-    /// Nothing while the server hasn't said what is on the page.
-    texts: BTreeMap<u32, Option<PageText>>,
+    texts: BTreeMap<u32, Said>,
     /// Pages whose text is on its way.
     reading: BTreeSet<u32>,
-    /// Somebody searches, so the text of every page is needed.
+    /// Those whose letters have their places here, and how many letters that are.
+    placed: BTreeSet<u32>,
+    letters: usize,
+    /// Pages that have said something, and those that have only failed.
+    known: usize,
+    unread: usize,
+    /// Somebody searches, so the text of every page is needed. All before `next` are asked for.
     reads_all: bool,
+    next: u32,
+    /// Somebody has selected these. Their letters stay, and `waits` has those that are missing.
+    needed: Option<RangeInclusive<usize>>,
+    waits: VecDeque<u32>,
+    /// Pages around those that somebody sees.
+    near: Range<usize>,
     /// Pages whose picture was refused once. The address may have ended, so it is asked for
     /// again, and the next time counts.
     refused: BTreeSet<u32>,
@@ -113,7 +172,15 @@ impl Pages {
             sheets: BTreeMap::new(),
             texts: BTreeMap::new(),
             reading: BTreeSet::new(),
+            placed: BTreeSet::new(),
+            letters: 0,
+            known: 0,
+            unread: 0,
             reads_all: false,
+            next: 0,
+            needed: None,
+            waits: VecDeque::new(),
+            near: 0..0,
             refused: BTreeSet::new(),
             stuck: false,
             asking: false,
@@ -138,8 +205,28 @@ impl Pages {
         self.sheets.get(&u32::try_from(page).ok()?)
     }
 
+    fn said(&self, page: usize) -> Option<&Said> {
+        self.texts.get(&u32::try_from(page).ok()?)
+    }
+
+    /// What is on a page, with the place of every letter.
     pub fn text(&self, page: usize) -> Option<&PageText> {
-        self.texts.get(&u32::try_from(page).ok()?)?.as_ref()
+        self.said(page)?.placed()
+    }
+
+    pub fn words(&self, page: usize) -> Option<Words> {
+        self.said(page)?.words.clone()
+    }
+
+    /// Whether the text of this page was asked for and didn't come.
+    pub fn is_unread(&self, page: usize) -> bool {
+        self.said(page).is_some_and(|said| said.has_failed)
+    }
+
+    /// The pages that have said something, in their order.
+    pub fn known(&self) -> Vec<usize> {
+        let known = self.texts.iter().filter(|(_, said)| said.words.is_some());
+        known.map(|(page, _)| *page as usize).collect()
     }
 
     /// Reads what every page says, a few at a time.
@@ -148,30 +235,79 @@ impl Pages {
         self.read_on(cx);
     }
 
-    /// How many pages have been read or have failed, and how many of them have failed.
+    /// Nobody searches any more. What is on its way still arrives.
+    pub fn stop(&mut self) {
+        self.reads_all = false;
+    }
+
+    /// How many pages could be read, and how many couldn't.
     pub fn read_so_far(&self) -> (usize, usize) {
-        let done = self
-            .texts
-            .keys()
-            .filter(|page| !self.reading.contains(page));
-        let failed = self
-            .texts
-            .iter()
-            .filter(|(page, text)| text.is_none() && !self.reading.contains(page));
-        (done.count(), failed.count())
+        (self.known, self.unread)
+    }
+
+    /// Reads these pages before all others, and keeps their letters for as long as they are
+    /// needed.
+    pub fn need(&mut self, pages: Option<RangeInclusive<usize>>, cx: &mut Context<Self>) {
+        if self.needed == pages {
+            return;
+        }
+        self.needed = pages;
+        self.wait_for_needed();
+        self.read_on(cx);
+    }
+
+    fn wait_for_needed(&mut self) {
+        let pages = self.needed.clone().into_iter().flatten();
+        let missing = pages.filter(|page| self.text(*page).is_none());
+        self.waits = missing
+            .filter_map(|page| u32::try_from(page).ok())
+            .collect();
     }
 
     fn read_on(&mut self, cx: &mut Context<Self>) {
-        let Some(column) = self.column.as_ref().filter(|_| self.reads_all) else {
-            return;
-        };
-        let count = u32::try_from(column.len()).unwrap_or(u32::MAX);
-        let next = (0..count).filter(|page| !self.texts.contains_key(page));
-        let next: Vec<u32> = next
-            .take(AT_ONCE.saturating_sub(self.reading.len()))
-            .collect();
-        for page in next {
-            self.read_page(page, cx);
+        let count = self.column.as_ref().map_or(0, Column::len);
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        while self.reading.len() < AT_ONCE {
+            if let Some(page) = self.waits.pop_front() {
+                if page < count {
+                    self.read_page(page, cx);
+                }
+            } else if self.reads_all && self.next < count {
+                let page = self.next;
+                self.next += 1;
+                // The words are enough here.
+                let said = self.texts.get(&page);
+                if said.is_none_or(|said| said.words.is_none()) {
+                    self.read_page(page, cx);
+                }
+            } else {
+                return;
+            }
+        }
+    }
+
+    /// Drops the places of the letters far away from what somebody sees, if there are too many.
+    fn make_room(&mut self) {
+        while self.letters > LETTERS {
+            let is_kept = |page: &u32| {
+                let page = *page as usize;
+                let needed = self.needed.as_ref();
+                self.near.contains(&page) || needed.is_some_and(|own| own.contains(&page))
+            };
+            let far = |page: &u32| (*page as usize).abs_diff(self.near.start);
+            let ends = [self.placed.first(), self.placed.last()];
+            let ends = ends.into_iter().flatten().filter(|page| !is_kept(page));
+            let Some(page) = ends.max_by_key(|page| far(page)).copied() else {
+                return;
+            };
+            self.placed.remove(&page);
+            let Some(said) = self.texts.get_mut(&page) else {
+                continue;
+            };
+            if let Some(Words::Placed(text)) = &said.words {
+                self.letters -= text.boxes.len();
+                said.words = Some(Words::Bare(text.text.as_str().into(), text.complete));
+            }
         }
     }
 
@@ -188,9 +324,11 @@ impl Pages {
             sheet.failed = false;
         }
         // What a page says can have been refused too.
-        let reading = &self.reading;
-        self.texts
-            .retain(|page, text| text.is_some() || reading.contains(page));
+        for said in self.texts.values_mut() {
+            said.has_failed = false;
+        }
+        (self.unread, self.next) = (0, 0);
+        self.wait_for_needed();
         self.read_on(cx);
         if matches!(self.state, State::Failed(_)) {
             self.state = State::Asking;
@@ -206,6 +344,10 @@ impl Pages {
                 drop_pictures(std::mem::take(&mut self.sheets).into_values(), cx);
                 self.texts.clear();
                 self.reading.clear();
+                self.placed.clear();
+                self.waits.clear();
+                (self.letters, self.known, self.unread) = (0, 0, 0);
+                (self.next, self.needed) = (0, None);
                 (self.column, self.asks) = (None, None);
                 self.state = State::Failed(GONE.into());
                 cx.notify();
@@ -271,8 +413,8 @@ impl Pages {
             }
             return;
         }
-        let near = view.start.saturating_sub(NEAR)..view.end + NEAR;
-        let is_far = |page: &u32| !near.contains(&(*page as usize));
+        self.near = view.start.saturating_sub(NEAR)..view.end + NEAR;
+        let is_far = |page: &u32| !self.near.contains(&(*page as usize));
         let far: Vec<u32> = self.sheets.keys().copied().filter(is_far).collect();
         let far: Vec<Sheet> = far
             .iter()
@@ -348,12 +490,15 @@ impl Pages {
         cx.notify();
     }
 
+    /// Asks for the letters of a page and their places, unless they are here or on their way, or
+    /// that has failed.
     fn read_page(&mut self, page: u32, cx: &mut Context<Self>) {
-        if self.texts.contains_key(&page) {
+        let said = self.texts.get(&page);
+        let is_done = said.is_some_and(|said| said.has_failed || said.placed().is_some());
+        if is_done || self.reading.contains(&page) {
             return;
         }
         let Some(column) = &self.column else { return };
-        self.texts.insert(page, None);
         self.reading.insert(page);
         let request = Request::post(GetPageText::PATH, &column.text(page));
         let answer = self.access.call(request, cx);
@@ -363,13 +508,31 @@ impl Pages {
             let _ = this.update(cx, |this, cx| {
                 this.reading.remove(&page);
                 if this.column.is_some() {
-                    this.texts.insert(page, text);
+                    this.took(page, text);
+                    this.make_room();
+                    cx.emit(Answered(page as usize));
                     this.read_on(cx);
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    fn took(&mut self, page: u32, text: Option<PageText>) {
+        let said = self.texts.entry(page).or_default();
+        let is_new = said.words.is_none();
+        let Some(text) = text else {
+            // Its words can be here from before.
+            self.unread += usize::from(is_new);
+            said.has_failed = true;
+            return;
+        };
+        self.known += usize::from(is_new);
+        if self.placed.insert(page) {
+            self.letters += text.boxes.len();
+            said.words = Some(Words::Placed(Arc::new(text)));
+        }
     }
 }
 
@@ -504,10 +667,85 @@ mod tests {
         });
         let so_far =
             |cx: &mut TestAppContext| stage.pages.read_with(cx, |pages, _| pages.read_so_far());
-        assert_eq!(so_far(cx), (8, 1));
+        assert_eq!(so_far(cx), (7, 1));
         stage.pages.update(cx, Pages::try_again);
         cx.run_until_parked();
         assert_eq!((asked(&stage, cx), so_far(cx)), (1, (7, 0)));
+    }
+
+    /// How many questions about texts are open.
+    fn open(stage: &Stage, cx: &mut TestAppContext) -> usize {
+        stage.server.read_with(cx, |server, _| {
+            let paths = server.asked.iter().map(|(_, path)| path);
+            paths.filter(|path| path.ends_with("page-text")).count()
+        })
+    }
+
+    /// Ten letters on each page, so four pages fill what a test has room for.
+    fn ten() -> Value {
+        json!({"text": "Tiles, old", "boxes": vec![[1., 1., 2., 2.]; 10], "complete": true})
+    }
+
+    fn answer(stage: &Stage, count: usize, cx: &mut TestAppContext) {
+        for _ in 0..count {
+            stage.play(cx, |server, cx| {
+                server.answer("files/page-text", &ten(), cx);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn nothing_more_is_read_once_nobody_searches(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        stage.play(cx, |server, cx| {
+            server.answer("files/pages", &sizes("/v2/p"), cx)
+        });
+        stage.pages.update(cx, Pages::read_all);
+        cx.run_until_parked();
+        stage.pages.update(cx, |pages, _| pages.stop());
+        answer(&stage, AT_ONCE, cx);
+        assert_eq!(open(&stage, cx), 0);
+        // The next search goes on where this one was.
+        stage.pages.update(cx, Pages::read_all);
+        cx.run_until_parked();
+        assert_eq!(open(&stage, cx), AT_ONCE);
+        answer(&stage, 5, cx);
+        let known = stage.pages.read_with(cx, |pages, _| pages.known());
+        assert_eq!((open(&stage, cx), known.len()), (0, 8));
+    }
+
+    #[gpui::test]
+    fn far_pages_keep_their_words_and_lose_the_places_of_the_letters(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        stage.play(cx, |server, cx| {
+            server.answer("files/pages", &sizes("/v2/p"), cx)
+        });
+        stage.look(0..1, cx);
+        stage.pages.update(cx, Pages::read_all);
+        cx.run_until_parked();
+        answer(&stage, 8, cx);
+        let placed = |cx: &mut TestAppContext| {
+            stage.pages.read_with(cx, |pages, _| {
+                let all = (0..8).filter(|page| pages.text(*page).is_some());
+                all.collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(placed(cx), [0, 1, 2, 3]);
+        stage.pages.read_with(cx, |pages, _| {
+            assert_eq!(pages.words(7).unwrap().as_str(), "Tiles, old");
+            assert_eq!(pages.read_so_far(), (8, 0));
+        });
+        // Whoever selects them gets them back, however many that are.
+        let need = |pages: &mut Pages, cx: &mut Context<Pages>| pages.need(Some(2..=7), cx);
+        stage.pages.update(cx, need);
+        cx.run_until_parked();
+        assert_eq!(open(&stage, cx), AT_ONCE);
+        answer(&stage, 4, cx);
+        assert_eq!(placed(cx), [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(open(&stage, cx), 0);
+        // They count once.
+        let so_far = stage.pages.read_with(cx, |pages, _| pages.read_so_far());
+        assert_eq!(so_far, (8, 0));
     }
 
     #[gpui::test]

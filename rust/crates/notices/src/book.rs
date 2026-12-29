@@ -15,6 +15,8 @@ use crate::{
 /// Under the person's own stream, so it goes away with everything else of the account.
 const SLOT: &str = ":notices";
 const LIST: &str = ":for-you";
+/// Where this keeps something of its own among the drafts of a person. Nobody has written that.
+pub const SLOTS: [&str; 2] = [SLOT, LIST];
 /// How the IDs of notices from the app itself begin.
 pub(crate) const OWN: &str = "own:";
 const DECIDED: usize = 600;

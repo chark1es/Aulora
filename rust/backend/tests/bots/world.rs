@@ -146,6 +146,7 @@ pub async fn grant(
         bot: bot.clone(),
         grants,
         channels: channels.map(|channels| channels.iter().map(|channel| id(channel)).collect()),
+        before: None,
     };
     run(server, user, command).await
 }
@@ -259,6 +260,7 @@ pub fn save(bot: &Id, files: Vec<File>) -> SaveFiles {
         files,
         delete: vec![],
         language: None,
+        base: None,
     }
 }
 

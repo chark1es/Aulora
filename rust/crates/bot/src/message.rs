@@ -1,5 +1,5 @@
 use crate::{Bot, Result};
-use aulora_api::chat::{self, Mentions, SendMessage};
+use aulora_api::chat::{self, Mentions, Quote, SendMessage};
 use std::ops::Deref;
 
 /// A message as it was when it arrived, with the fields of
@@ -29,16 +29,23 @@ impl Message {
 
     /// Answers with a quote, in the same thread if the message is in one.
     pub async fn reply(&self, body: impl Into<String>) -> Result<Message> {
-        self.bot
-            .send_message(SendMessage {
-                channel: self.data.channel.clone(),
-                body: body.into(),
-                thread: self.data.thread.clone(),
-                reply_to: Some(self.data.id.clone()),
-                attachments: Vec::new(),
-                mentions: Mentions::default(),
-            })
-            .await
+        let reply = SendMessage {
+            channel: self.data.channel.clone(),
+            body: body.into(),
+            thread: self.data.thread.clone(),
+            reply_to: Some(self.data.id.clone()),
+            attachments: Vec::new(),
+            mentions: Mentions::default(),
+        };
+        let mut sent = self.bot.send_message(reply).await?;
+        // The server answers with the ID alone, and only this message knows what it said.
+        let text = self.data.body.as_ref();
+        sent.data.reply_to = Some(Quote {
+            id: self.data.id.clone(),
+            author: self.data.author.clone(),
+            excerpt: text.map(|text| text.chars().take(Quote::EXCERPT).collect()),
+        });
+        Ok(sent)
     }
 
     pub async fn react(&self, emoji: &str) -> Result<()> {

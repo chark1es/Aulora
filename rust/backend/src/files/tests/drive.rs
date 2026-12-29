@@ -11,7 +11,7 @@ use crate::{
 use aulora_api::access::{Addon, SetAddon};
 use aulora_api::files::{
     Decide, DriveLink, Ending, FilePlace, GetLink, GetNotices, GetPicked, GetTerms, Link,
-    LinkState, LinkStep, PreviewDisconnect, Share,
+    LinkState, LinkStep, PreviewDisconnect,
 };
 use aulora_api::notifications::{Deed, GetForYou, NoticeKind};
 use google::{Does, Google};
@@ -174,10 +174,7 @@ async fn a_linked_file_is_the_same_here_and_in_drive() {
     }
 
     // Another audience: nothing goes to Drive before somebody has looked at it.
-    let share = Share {
-        file: file(1),
-        people: vec![person("theo", true)],
-    };
+    let share = world.share(1, vec![person("theo", true)]).await;
     world.run("mira", share).await.unwrap();
     let head = world.open("theo", 1).await.unwrap().file.revision;
     world
@@ -270,6 +267,7 @@ async fn new_people_in_a_channel_wait_for_whose_account_it_is() {
     let into = |place| Move {
         file: file(1),
         place,
+        looked: None,
     };
     let turn = async |text: &str| {
         google.write("drive-file", &pdf(text), "account-mira");
@@ -707,6 +705,7 @@ async fn a_link_ends_for_good_after_a_look_at_what_is_open() {
     let into = Move {
         file: file(1),
         place: open_channel(),
+        looked: None,
     };
     world.run("mira", into).await.unwrap();
     let seen_by = async |user: &str| {
@@ -799,7 +798,12 @@ async fn nobody_agrees_for_a_channel_by_moving_the_file_meanwhile() {
     };
     let into = async |place| {
         let file = file(1);
-        world.run("mira", Move { file, place }).await.unwrap();
+        let into = Move {
+            file,
+            place,
+            looked: None,
+        };
+        world.run("mira", into).await.unwrap();
     };
     settle(&world).await;
     into(open_channel()).await;

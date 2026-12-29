@@ -161,9 +161,10 @@ impl Stage {
 
 fn counts(unread: u32, cursor: i64) -> Value {
     let last = (unread > 0).then_some(NOW + 1);
+    let seq = (unread > 0).then_some(1);
     json!({"channel": "general", "read": 0, "unread": unread, "mentions": 0,
-        "massMentions": 0, "threads": 0, "lastAt": last, "lastAuthor": "theo",
-        "cursor": cursor})
+        "massMentions": 0, "threads": 0, "lastAt": last, "lastSeq": seq,
+        "lastAuthor": "theo", "cursor": cursor})
 }
 
 fn general() -> Place {

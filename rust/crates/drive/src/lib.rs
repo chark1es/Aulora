@@ -48,7 +48,7 @@ pub use self::{
     changes::Change,
     docs::{Cells, Doc},
     drive::Drive,
-    file::Sheet,
+    file::{Sheet, UNREADABLE},
     google::Google,
     keeper::{Back, Job, Keeper},
     lists::List,

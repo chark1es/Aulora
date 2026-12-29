@@ -143,6 +143,36 @@ pub fn verify(manifest: &[u8], signature: &[u8], keys: &[String]) -> Result<Rele
     }
 }
 
+/// The bytes that prove a release. Whoever keeps them can ask again later whether that key still
+/// counts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Signed {
+    manifest: String,
+    signature: String,
+}
+
+impl Signed {
+    pub fn new(manifest: Vec<u8>, signature: Vec<u8>) -> Result<Self, Refused> {
+        // Nobody signs anything but text.
+        let text = |bytes| String::from_utf8(bytes).map_err(|_| Refused::Signature);
+        Ok(Self {
+            manifest: text(manifest)?,
+            signature: text(signature)?,
+        })
+    }
+
+    pub fn verify(&self, keys: &[String]) -> Result<Release, Refused> {
+        verify(self.manifest.as_bytes(), self.signature.as_bytes(), keys)
+    }
+}
+
+/// What a release page offers, after its signature was checked.
+#[derive(Clone, Debug)]
+pub struct Offer {
+    pub release: Release,
+    pub signed: Signed,
+}
+
 fn is_hex(text: &str, length: usize) -> bool {
     text.len() == length && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -247,6 +277,22 @@ pub fn example(version: &str) -> Release {
         images: IMAGES.iter().map(image).collect(),
         needs: Vec::new(),
     }
+}
+
+/// The key of all offers in tests: private, then public.
+#[cfg(test)]
+pub(crate) fn example_key() -> &'static (String, String) {
+    static KEY: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| new_key().unwrap())
+}
+
+#[cfg(test)]
+pub(crate) fn example_offer(version: &str) -> Offer {
+    let release = example(version);
+    let manifest = serde_json::to_vec(&release).unwrap();
+    let signature = sign(&manifest, &example_key().0).unwrap();
+    let signed = Signed::new(manifest, signature.into_bytes()).unwrap();
+    Offer { release, signed }
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! What was open is there again at the next start. A page can end the app, such as by a file that
 //! somebody has made for that, and would then do it at every start. So a [`Note`] lies on the disk
-//! while the app tries. If the next start finds it, that try ended badly, and the lists are opened
-//! instead. An app that the system ended for its memory looks the same.
+//! while the app tries to show it. If the next start finds that, the try ended badly, and the lists
+//! are opened instead. An app that the system ended for its memory looks the same.
 
 use std::{
     fs,
@@ -32,10 +32,12 @@ pub(crate) enum Trial {
     Open(Option<u64>),
 }
 
-/// Lies on the disk while the app tries to open what was open.
+/// Lies on the disk while the app tries to show what was open.
 pub struct Note {
     path: PathBuf,
     is_there: bool,
+    /// An earlier run has left it, and this one hasn't shown anything yet.
+    is_old: bool,
 }
 
 fn write(path: &Path) -> io::Result<()> {
@@ -47,30 +49,48 @@ fn write(path: &Path) -> io::Result<()> {
 
 impl Note {
     /// Takes the place of [`Client::resume`], and has to come before anything else as well.
-    /// `path` is a file of the app that nobody else uses.
+    /// `path` is a file of the app that nobody else uses. A system can start the app only for a
+    /// push, and end it again without a word, so nothing is tried before [`Note::try_now`].
     pub fn begin(path: PathBuf, before: Option<Place>, client: &mut Client) -> Self {
-        let has_failed = path.exists();
-        let mut before = before.unwrap_or_default();
-        let mut is_there = has_failed;
-        if before.has_pages() {
-            if has_failed {
-                before.close();
-                client.trial = Trial::Closes;
-            } else if write(&path).is_ok() {
-                is_there = true;
-                client.trial = Trial::Waits;
-            } else {
-                // Nobody could tell next time that it went wrong.
-                before.close();
-            }
+        let is_there = path.exists();
+        let before = before.unwrap_or_default();
+        let has_pages = before.has_pages();
+        if has_pages {
+            client.trial = Trial::Waits;
         }
         client.resume(before);
-        Self { path, is_there }
+        Self {
+            path,
+            is_there,
+            is_old: is_there && has_pages,
+        }
+    }
+
+    /// Somebody is about to see the app. Call it before it draws anything for that.
+    pub fn try_now(&mut self, client: &mut Client) {
+        if !matches!(client.trial, Trial::Waits | Trial::Open(_)) {
+            return;
+        }
+        if std::mem::take(&mut self.is_old) {
+            client.give_up_pages(true);
+        } else if !self.is_there {
+            self.is_there = write(&self.path).is_ok();
+            if !self.is_there {
+                // Nobody could tell next time that it went wrong.
+                client.give_up_pages(false);
+            }
+        }
     }
 
     /// Call it after everything that the client did, once its [`Client::place`] is written down.
     pub fn follow(&mut self, client: &Client) {
-        if self.is_there && client.trial == Trial::Over {
+        let is_over = match client.trial {
+            Trial::Over => true,
+            Trial::Closes => false,
+            // Nobody sees the pages now, so nothing is tried until they do again.
+            Trial::Waits | Trial::Open(_) => !client.is_shown && !self.is_old,
+        };
+        if self.is_there && is_over {
             let gone = fs::remove_file(&self.path);
             // If that fails, the next call tries again.
             self.is_there = gone.is_err_and(|why| why.kind() != ErrorKind::NotFound);
@@ -90,6 +110,20 @@ impl Place {
 }
 
 impl Client {
+    /// The pages of the last run aren't shown. If they have `ended` the app, that is said.
+    fn give_up_pages(&mut self, ended: bool) {
+        let is_open = matches!(self.trial, Trial::Open(_));
+        self.before.close();
+        if is_open {
+            // Nobody has seen them, because the app has only been in the background.
+            self.panes.cut(|_| true);
+        }
+        self.trial = if ended { Trial::Closes } else { Trial::Over };
+        if is_open {
+            self.begin_trial();
+        }
+    }
+
     /// The accounts are here, and so are the pages, if they were to be opened.
     pub(crate) fn begin_trial(&mut self) {
         match std::mem::take(&mut self.trial) {

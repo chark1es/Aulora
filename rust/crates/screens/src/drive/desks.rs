@@ -395,12 +395,13 @@ impl Desk {
         }
     }
 
-    /// Lets these people have the file by name, and nobody else.
+    /// Lets these people have the file by name, and nobody else. `seen` is who had it when
+    /// somebody decided that.
     pub(super) fn share(
         &mut self,
         accounts: &mut Accounts,
         file: &Id,
-        people: Vec<Person>,
+        (seen, people): (Vec<Person>, Vec<Person>),
         now: Now,
     ) -> Outcome {
         let before = self.known(file).map(|own| own.people.clone());
@@ -408,7 +409,7 @@ impl Desk {
             before: before.unwrap_or_default(),
             now: people.clone(),
         };
-        let change = Change::Share(people);
+        let change = Change::Share { seen, people };
         let (act, step) = self
             .runner
             .with(accounts, now, |drive, now| drive.change(file, change, now));
@@ -1341,13 +1342,10 @@ impl Desks {
         self.0.keys().copied().collect()
     }
 
-    /// The store has the names that somebody typed.
-    pub fn kept(&mut self, account: u64, what: Kept) {
-        let Some(desk) = self.0.get_mut(&account) else {
-            return;
-        };
+    /// The store has the names that somebody typed. Returns what the person has to know of it.
+    pub fn kept(&mut self, account: u64, what: Kept, now: Now) -> Option<String> {
+        let desk = self.0.get_mut(&account)?;
         match what {
-            Kept::Rested => desk.keeper.rested(),
             Kept::Opened(words) => {
                 let names: Vec<(Id, String)> = serde_json::from_str(&words).unwrap_or_default();
                 // Nothing that was typed since is replaced.
@@ -1355,7 +1353,10 @@ impl Desks {
                     desk.names.entry(file).or_insert(name);
                 }
                 desk.keeper.opened(&words);
+                desk.remember(now);
+                None
             }
+            other => desk.keeper.hear(other, now),
         }
     }
 
@@ -1469,16 +1470,18 @@ impl sections::Part for Desks {
     }
 
     fn is_busy(&self) -> bool {
-        self.0
-            .values()
-            .any(|desk| desk.drive().has_changes() || desk.is_moving())
+        self.0.values().any(|desk| {
+            let drive = desk.drive();
+            drive.has_changes() || drive.is_writing() || desk.is_moving()
+        })
     }
 
-    /// The shared state writes down each thing as soon as it happens. Only what is typed here
-    /// waits.
-    fn pause(&mut self, _: &mut Accounts, _: Now) -> Outcome {
+    /// The shared state writes down each thing as soon as the store is done with the one before.
+    fn pause(&mut self, accounts: &mut Accounts, now: Now) -> Outcome {
         let mut out = Outcome::default();
         for desk in self.0.values_mut() {
+            // Before the mark that says when the store has everything.
+            out.join(desk.call(accounts, now, Drive::rest));
             let words = desk.words();
             out.errands.extend(desk.keeper.rest(words));
             desk.is_resting = true;
@@ -1495,7 +1498,7 @@ impl sections::Part for Desks {
     fn go_on(&mut self, _: &mut Accounts, _: Now) -> Outcome {
         for desk in self.0.values_mut() {
             desk.is_resting = false;
-            desk.keeper.rested();
+            desk.keeper.go_on();
         }
         Outcome::default()
     }

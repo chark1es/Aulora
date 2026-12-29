@@ -148,6 +148,7 @@ fn whoever_joins_stays_on_the_screen_of_the_call_and_is_heard() {
 fn call() -> Call {
     Call {
         account: 1,
+        turn: 1,
         title: "general".into(),
         state: None,
         since: Some(0),

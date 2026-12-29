@@ -208,6 +208,39 @@ fn the_question_before_signing_out_hears_of_every_letter(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn the_last_words_are_on_the_disk_before_the_app_ends(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.open(cx);
+    let spot = BoardSpot::NewCard("todo".into());
+    let kept = |cx: &mut TestAppContext| {
+        let found = Arc::new(Mutex::new(None));
+        let into = found.clone();
+        cx.update(|cx| {
+            let access = account(SERVER, cx).unwrap();
+            aulora_feature::rest(cx, move |cx| {
+                let looks = access.store(|store| crate::has_unsaved(store).unwrap(), cx);
+                cx.spawn(async move |_| *into.lock().unwrap() = looks.await)
+                    .detach();
+            });
+        });
+        cx.run_until_parked();
+        let found = *found.lock().unwrap();
+        found.unwrap()
+    };
+    assert!(!kept(cx));
+    // The app ends while someone types.
+    stage.with(cx, |boards, now| {
+        boards.write_board(&id("b1"), &spot, "Paint the hut".into(), now)
+    });
+    assert!(kept(cx));
+    // It went on after all, and they took it back.
+    stage.with(cx, |boards, now| {
+        boards.discard_board(&id("b1"), &spot, now)
+    });
+    assert!(!kept(cx));
+}
+
+#[gpui::test]
 fn asking_for_what_is_unsaved_opens_no_boards(cx: &mut TestAppContext) {
     let server = cx.update(Played::start);
     let number = cx.update(|cx| account(SERVER, cx).unwrap().number());

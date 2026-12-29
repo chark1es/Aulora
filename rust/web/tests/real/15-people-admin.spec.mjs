@@ -123,6 +123,28 @@ test("two browsers never overwrite each other's note without a word", async ({
   await second.context.close();
 });
 
+test("what is typed while a note is being saved can be saved right after it", async ({
+  owner,
+  member,
+}) => {
+  const theo = await member(unique("Theo"));
+  const known = owner.context.waitForEvent("response", (one) =>
+    one.url().endsWith("/v2/query/people.note"),
+  );
+  const page = await owner.open(`/people/${theo.user}`);
+  await (await known).finished();
+  const kept = async () => (await owner.ask("people.note", { about: theo.user }))?.body ?? null;
+  // The first one is still on its way to the server when the second one is saved.
+  await stage(owner.context, "slow", { ms: 2_000 });
+  for (const words of ["Has the key", "Has a boat"]) {
+    await field(page, "Your private note").fill(words);
+    await press(page, "Save the note");
+  }
+  await stage(owner.context, "slow");
+  await expect.poll(kept, { timeout: 20_000 }).toBe("Has a boat");
+  await expect(view(page).getByText(/^Your saved note says this/)).toHaveCount(0);
+});
+
 test("someone is banned for a week with a reason, and the log says so", async ({
   owner,
   member,

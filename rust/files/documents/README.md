@@ -186,7 +186,12 @@ program does that, the stored result stays, and a client shows the old one.
 `Document::loses` says all that an edit takes away for good: a removed paragraph, row, column, slide or sheet with
 its looks, the very pictures, the speaker's notes and whatever else goes along. Compare it before an edit that
 somebody made for one version is made to a newer one. If it isn't the same, somebody else has changed what would go.
-The server does that in [`fit.rs`](../../backend/src/files/engines/fit.rs) and refuses the edit.
+The server does that in [`fit`](../../backend/src/files/engines/fit/mod.rs) and refuses the edit.
+
+Three more questions belong to it. `Document::ids` gives the numbers that a file keeps for its slides or its sheets:
+two slides can look the same, and a sheet can get the name of another one. `Document::reads` says which cells a new
+formula would read, and by which sheets, because only the formulas that were there move along when rows do. What an
+edit puts something else in place of, such as a link or a colour, is in the models.
 
 Files that go through another program in between can differ in their markup alone. They are refused too, and the
 person makes the edit again in the newest version. Parts such as pictures are compared by their size and checksum.

@@ -4,10 +4,12 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use aulora_account::Chance;
 use aulora_api::{Code, Failure, Id, files::Shelf};
+use aulora_client_files::trouble::again;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     Act, Change, Now, Order, Out, Question, Rescued, Say, Want,
+    drive::SLOT,
     keeper::{Job, Slot, Work},
     ledger::Ledger,
 };
@@ -140,6 +142,9 @@ pub(crate) struct Hub {
     due: Option<u64>,
     ledger: Ledger,
     was_failing: bool,
+    /// What the store couldn't read, or `None` for all that was on its way before a restart. With
+    /// how often that was, and when to ask again. Without a time it was asked.
+    unread: BTreeMap<Option<Slot>, (u32, Option<u64>)>,
     /// What nobody received any more, until somebody has taken it.
     pub rescued: Vec<Rescued>,
 }
@@ -157,6 +162,7 @@ impl Hub {
             due: None,
             ledger: Ledger::default(),
             was_failing: false,
+            unread: BTreeMap::new(),
             rescued: vec![],
         }
     }
@@ -244,6 +250,52 @@ impl Hub {
         self.want(Want::Store(Job(Work::Load(slot))));
     }
 
+    /// The store couldn't read it. It is asked again after a while, and at once when there is a
+    /// connection: that lets a store go on that waited for the server's word.
+    pub fn unread(&mut self, what: Option<Slot>, now: Now) {
+        let entry = self.unread.entry(what).or_default();
+        entry.0 = entry.0.saturating_add(1);
+        entry.1 = Some(again(entry.0, None, now.ticks));
+    }
+
+    /// It is known now, or nobody needs it any more.
+    pub fn was_read(&mut self, what: &Option<Slot>) {
+        self.unread.remove(what);
+    }
+
+    pub fn read_again(&mut self) {
+        for (_, at) in self.unread.values_mut() {
+            *at = at.map(|_| 0);
+        }
+    }
+
+    /// Somebody goes on without what is there. Only from here on may anything take its place.
+    pub fn give_up(&mut self, slot: Slot) {
+        self.unread.remove(&Some(slot.clone()));
+        self.want(Want::Store(Job(Work::GiveUp(slot))));
+    }
+
+    /// Asks once more for all whose time has come.
+    fn ask_store(&mut self, now: Now) {
+        let mut due = vec![];
+        for (what, (_, at)) in &mut self.unread {
+            match *at {
+                Some(time) if time <= now.ticks => {
+                    *at = None;
+                    due.push(what.clone());
+                }
+                Some(time) => self.due = Some(self.due.map_or(time, |due| due.min(time))),
+                None => {}
+            }
+        }
+        for what in due {
+            match what {
+                Some(slot) => self.load(slot),
+                None => self.want(Want::Store(Job(Work::Scan))),
+            }
+        }
+    }
+
     /// Writes something down in place of what was there. [`is_down`](Self::is_down) takes the
     /// number that this gives.
     pub fn keep(&mut self, slot: Slot, what: &impl Serialize) -> u64 {
@@ -270,18 +322,32 @@ impl Hub {
         self.ledger.wrote(write, done, now.ticks);
     }
 
-    /// The device refuses to write something.
+    /// The device refuses to write something, or can't say what was on its way before a restart.
+    /// Nothing new is written down before that is known, because it could take its place.
     pub fn is_failing(&self) -> bool {
-        self.ledger.is_failing()
+        let of_all = |what: &Option<Slot>| what.as_ref().is_none_or(|slot| slot.name == SLOT);
+        self.ledger.is_failing() || self.unread.keys().any(of_all)
     }
 
-    /// Something is nowhere but in memory.
+    /// The device hasn't written down everything yet.
     pub fn is_behind(&self) -> bool {
         self.ledger.is_behind()
     }
 
+    /// The app is about to end, so the store gets all that waits.
+    pub fn rest(&mut self) {
+        for job in self.ledger.rest() {
+            self.want(Want::Store(job));
+        }
+    }
+
     pub fn purge(&mut self, streams: Vec<String>) {
         self.ledger.purge(&streams);
+        let stays = |what: &Option<Slot>| {
+            what.as_ref()
+                .is_none_or(|slot| !streams.contains(&slot.stream))
+        };
+        self.unread.retain(|what, _| stays(what));
         self.want(Want::Store(Job(Work::Purge(streams))));
     }
 
@@ -300,6 +366,7 @@ impl Hub {
 
     /// The answer to a call.
     pub fn finish(&mut self, now: Now) -> Out {
+        self.ask_store(now);
         let (jobs, due) = self.ledger.pump(now.ticks);
         for job in jobs {
             self.want(Want::Store(job));
@@ -307,7 +374,7 @@ impl Hub {
         if let Some(at) = due {
             self.wake(at);
         }
-        let failing = self.ledger.is_failing();
+        let failing = self.is_failing();
         if std::mem::replace(&mut self.was_failing, failing) != failing {
             self.say(Say::Unkept);
         }

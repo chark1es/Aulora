@@ -593,12 +593,19 @@ impl Boards {
                 rights.change_comment(one, own)
             })
         })?;
-        // If it isn't what someone began from, the text is contested and doesn't come here.
         let revision = found.map_or(0, |one| one.revision);
+        let theirs = found.and_then(|one| one.body.clone()).unwrap_or_default();
         fits(&text)?;
         let board = self.board_of(card).ok_or(words::NOT_HERE)?;
         let spot = Spot::EditComment(comment.clone());
         if let Some(sheet) = self.cards.get_mut(card) {
+            // It isn't what someone began from, so they have to see it first.
+            let form = sheet.forms.get(&spot);
+            if form.is_some_and(|form| form.writing.is_contested(&theirs)) {
+                sheet.forms.set(&spot, FormState::Contested, now.ticks);
+                self.out.say(Say::Card(card.clone()));
+                return Ok(());
+            }
             sheet.forms.sends(&spot, now.ticks);
         }
         let command = EditComment {
@@ -765,18 +772,21 @@ impl Boards {
         let Some(open) = self.boards.get_mut(board) else {
             return Ok(());
         };
-        if let Some(live) = &open.live {
-            // The server says so too, and this is faster.
-            match &setting {
-                Setting::RemoveColumn { id } if any_card(live, |card| card.column == *id) => {
-                    return Err(COLUMN_USED.to_owned());
-                }
-                Setting::RemoveLabel { id } if any_card(live, |card| card.labels.contains(id)) => {
-                    return Err(LABEL_USED.to_owned());
-                }
-                _ => {}
+        let Some(live) = &open.live else {
+            return Err(words::NOT_HERE.to_owned());
+        };
+        // The server says so too, and this is faster.
+        match &setting {
+            Setting::RemoveColumn { id } if any_card(live, |card| card.column == *id) => {
+                return Err(COLUMN_USED.to_owned());
             }
+            Setting::RemoveLabel { id } if any_card(live, |card| card.labels.contains(id)) => {
+                return Err(LABEL_USED.to_owned());
+            }
+            _ => {}
         }
+        let before = open.changing.iter();
+        let seen = before.fold(live.board().clone(), |board, own| own.setting.after(board));
         if let Some(spot) = &spot {
             if matches!(spot, BoardSpot::NewColumn | BoardSpot::NewLabel) {
                 open.forms.set(spot, FormState::Saving, now.ticks);
@@ -786,6 +796,7 @@ impl Boards {
         }
         open.changing.push_back(Changing {
             setting,
+            seen,
             spot,
             tries: 0,
         });
@@ -805,7 +816,7 @@ impl Boards {
                 Sent::Beaten { revision, .. } if live.board().revision <= *revision => return,
                 _ => {}
             }
-            let next = first.setting.over(live.board());
+            let next = first.setting.over(&first.seen, live.board());
             open.sent = Sent::Nothing;
             match next {
                 settings::Next::Send(act) => {

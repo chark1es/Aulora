@@ -15,12 +15,12 @@ use aulora_client_connections::{
     invite,
 };
 use aulora_web_connections::offset;
-use aulora_web_identity::act;
+use aulora_web_identity::{End, Once, act};
 use aulora_web_ui::{Choice, Dialog, Show, TextArea, TextField, Toggle, fresh_id};
 use js_sys::{Array, Intl::DateTimeFormat, Object, Reflect};
 use leptos::{prelude::*, task::spawn_local};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +32,9 @@ struct Rough {
     /// Others are invited.
     guests: bool,
     notify: bool,
+    /// It is on its way to the server, which can have it already.
+    #[serde(default)]
+    once: Option<Once>,
     /// It is on its way to Google under this ID, so it must not be sent again.
     sent: Option<Id>,
     /// What the change can be for, if it is one of a series, and what it is for.
@@ -56,7 +59,12 @@ enum Leaving {
 impl Rough {
     /// Whether anything would be lost with it.
     fn is_worth(&self) -> bool {
-        self.sent.is_some() || self.form.is_changed(&offset)
+        self.is_leaving() || self.form.is_changed(&offset)
+    }
+
+    /// Nobody may change it now, or send it a second time.
+    fn is_leaving(&self) -> bool {
+        self.once.is_some() || self.sent.is_some()
     }
 }
 
@@ -70,9 +78,13 @@ pub struct Desk {
     /// The server doesn't have it yet.
     sending: RwSignal<bool>,
     leaving: StoredValue<Vec<(Id, Leaving)>>,
-    /// Notes of answers that Google didn't take, by their events.
-    notes: StoredValue<BTreeMap<String, String>>,
+    /// Somebody looks again in a moment, and how often that was so.
+    waits: StoredValue<bool>,
+    tries: StoredValue<u32>,
 }
+
+const UNSURE: &str =
+    "Aulora doesn’t know whether this arrived. Look in the calendar before you save it again.";
 
 /// The name of this browser's time zone, such as `Europe/Berlin`.
 fn zone() -> String {
@@ -94,21 +106,29 @@ impl Desk {
             problem: RwSignal::new(None),
             sending: RwSignal::new(false),
             leaving: StoredValue::new(vec![]),
-            notes: StoredValue::new(BTreeMap::new()),
+            waits: StoredValue::new(false),
+            tries: StoredValue::new(0),
         };
         Effect::new(move |_| {
-            let text = desk.rough.with(|rough| {
-                let worth = rough.as_ref().filter(|rough| rough.is_worth());
-                worth.and_then(|rough| serde_json::to_string(rough).ok())
-            });
-            let text = text.unwrap_or_default();
-            if draft.with_untracked(|there| *there != text) {
-                draft.set(text);
+            desk.rough.track();
+            desk.write_down();
+        });
+        // This browser can have been without the server for so long that it says only now what it
+        // has. That comes first, and what was typed meanwhile stands behind it.
+        Effect::new(move |_| {
+            let text = draft.get();
+            if text.is_empty() || text == desk.words() {
+                return;
+            }
+            let first = text.split("\n\n").next().unwrap_or_default();
+            if let Some(there) = aulora_api::decode(first.as_bytes()) {
+                desk.rough.set(Some(there));
             }
         });
         // Also at the start: the page can have been closed while something was on its way.
         Effect::new(move |_| {
             face.answers();
+            desk.tries.set_value(0);
             desk.look();
         });
         Effect::new(move |_| {
@@ -117,6 +137,22 @@ impl Desk {
             }
         });
         desk
+    }
+
+    /// What there is to keep.
+    fn words(self) -> String {
+        let text = self.rough.with_untracked(|rough| {
+            let worth = rough.as_ref().filter(|rough| rough.is_worth());
+            worth.and_then(|rough| serde_json::to_string(rough).ok())
+        });
+        text.unwrap_or_default()
+    }
+
+    fn write_down(self) {
+        let (draft, text) = (self.face.draft.text, self.words());
+        if draft.with_untracked(|there| *there != text) {
+            draft.set(text);
+        }
     }
 
     fn is_worth_untracked(self) -> bool {
@@ -159,6 +195,7 @@ impl Desk {
             of: None,
             guests: false,
             notify: false,
+            once: None,
             sent: None,
             reaches: vec![],
             reach: Reach::One,
@@ -180,6 +217,7 @@ impl Desk {
             guests: invite::has_guests(event),
             // Nobody gets a mail before somebody says so.
             notify: false,
+            once: None,
             sent: None,
             reaches: event.reaches.clone(),
             reach: Reach::One,
@@ -203,46 +241,107 @@ impl Desk {
         let Some(rough) = self.rough.get_untracked() else {
             return;
         };
-        if self.sending.get_untracked() || rough.sent.is_some() {
+        if self.sending.get_untracked() || rough.is_leaving() {
             return;
         }
         let draft = match rough.form.draft(&offset) {
             Ok(draft) => draft,
             Err(problem) => return self.problem.set(Some(problem.words().into())),
         };
-        self.problem.set(None);
-        self.sending.set(true);
         let shell = self.face.shell;
+        let calendar = rough.calendar;
+        let once = match rough.of {
+            None => Once::new(shell, &Create { calendar, draft }),
+            Some((event, version)) => {
+                let update = Rewrite {
+                    calendar,
+                    event,
+                    version,
+                    draft,
+                    notify: rough.notify,
+                    reach: rough.reach,
+                    at: rough.at,
+                };
+                Once::new(shell, &update)
+            }
+        };
+        self.mark(|rough| rough.once = Some(once));
+        self.leave();
+    }
+
+    fn mark(self, change: impl FnOnce(&mut Rough)) {
+        self.rough.update(|rough| {
+            if let Some(rough) = rough {
+                change(rough);
+            }
+        });
+    }
+
+    /// Sends what is marked for it, also after the page was loaded again. The server does the same
+    /// one only once.
+    fn leave(self) {
+        let once = self
+            .rough
+            .with_untracked(|rough| rough.as_ref().and_then(|rough| rough.once.clone()));
+        let Some(once) = once.filter(|_| !self.sending.get_untracked()) else {
+            return;
+        };
+        self.problem.set(None);
+        let shell = self.face.shell;
+        if once.is_old(shell) {
+            self.mark(|rough| rough.once = None);
+            return self.problem.set(Some(UNSURE.into()));
+        }
+        self.sending.set(true);
+        self.write_down();
         spawn_local(async move {
-            let calendar = rough.calendar.clone();
-            let write = match rough.of.clone() {
-                None => act(shell, &Create { calendar, draft }).await,
-                Some((event, version)) => {
-                    let update = Rewrite {
-                        calendar,
-                        event,
-                        version,
-                        draft,
-                        notify: rough.notify,
-                        reach: rough.reach,
-                        at: rough.at.clone(),
-                    };
-                    act(shell, &update).await
-                }
-            };
+            self.face.draft.stored().await;
+            let end = once.run(shell).await;
+            // Then the next view goes on with it.
             if self.sending.try_set(false).is_some() {
                 return;
             }
-            let Some(Write { id, .. }) = write else {
-                return;
-            };
-            self.rough.update(|there| {
-                if let Some(there) = there {
-                    there.sent = Some(id);
+            match end {
+                End::Done(output) => {
+                    let write = aulora_api::read::<Write>(&output);
+                    if write.is_none() {
+                        self.problem.set(Some(UNSURE.into()));
+                    }
+                    self.mark(|rough| {
+                        rough.once = None;
+                        rough.sent = write.map(|write| write.id);
+                    });
+                    self.look();
                 }
-            });
-            self.look();
+                End::Refused(why) => {
+                    self.mark(|rough| rough.once = None);
+                    if !self.open.get_untracked() {
+                        shell.tell(format!("Your event wasn’t saved. {why}"));
+                    }
+                    self.problem.set(Some(why));
+                }
+                End::Unclear => self.later(),
+            }
         });
+    }
+
+    /// Looks again in a moment, and each time a bit later. Not every end is heard, and a question
+    /// can fail.
+    fn later(self) {
+        if self.waits.get_value() {
+            return;
+        }
+        self.waits.set_value(true);
+        let tries = self.tries.get_value();
+        self.tries.set_value(tries + 1);
+        let pause = (3_u64 << tries.min(7)).min(300);
+        let again = move || {
+            if !self.waits.is_disposed() {
+                self.waits.set_value(false);
+                self.look();
+            }
+        };
+        set_timeout(again, Duration::from_secs(pause));
     }
 
     pub fn delete(self, event: &Event, reach: Reach, notify: bool) {
@@ -260,11 +359,40 @@ impl Desk {
 
     /// What someone wrote to an invitation before.
     pub fn note(self, event: &Event) -> String {
-        let kept = self
-            .notes
-            .with_value(|notes| notes.get(&event.event).cloned());
+        let kept = self.notes().remove(&event.event);
         let before = || invite::own(event).and_then(|own| own.note.clone());
         kept.or_else(before).unwrap_or_default()
+    }
+
+    fn notes(self) -> BTreeMap<String, String> {
+        let text = self.face.notes.text;
+        let all = text.with_untracked(|text| aulora_api::decode(text.as_bytes()));
+        all.unwrap_or_default()
+    }
+
+    /// Keeps the note for an answer, also if the page is closed. Nothing forgets it.
+    fn keep(self, event: &str, note: Option<&str>) {
+        let mut all = self.notes();
+        match note {
+            Some(note) => all.insert(event.to_owned(), note.to_owned()),
+            None => all.remove(event),
+        };
+        let text = match all.is_empty() {
+            true => String::new(),
+            false => serde_json::to_string(&all).unwrap_or_default(),
+        };
+        let there = self.face.notes.text;
+        if there.with_untracked(|there| *there != text) {
+            there.set(text);
+        }
+    }
+
+    /// Someone writes this for an answer.
+    pub fn noted(self, event: &Event, note: &str) {
+        let before = invite::own(event).and_then(|own| own.note.as_deref());
+        // The note that is there already is nothing to come back to.
+        let is_other = note != before.unwrap_or_default();
+        self.keep(&event.event, is_other.then_some(note));
     }
 
     /// Sends the answer to an invitation. False if the note is too long.
@@ -307,22 +435,21 @@ impl Desk {
                         .update_value(|all| all.push((write.id, leaving)));
                     self.look();
                 }
-                None => self.keep(&leaving),
+                None => self.come_back(&leaving),
             }
         });
     }
 
     /// Nobody writes the same note twice.
-    fn keep(self, leaving: &Leaving) {
+    fn come_back(self, leaving: &Leaving) {
         if let Leaving::Answered(_, event, note) = leaving {
-            self.notes.update_value(|notes| {
-                notes.insert(event.clone(), note.clone());
-            });
+            self.keep(event, Some(note));
         }
     }
 
     /// Asks what Google said to everything that is on its way.
     fn look(self) {
+        self.leave();
         let sent = self
             .rough
             .with_untracked(|rough| rough.as_ref().and_then(|rough| rough.sent.clone()));
@@ -342,7 +469,7 @@ impl Desk {
                 return;
             }
             let problem = match found {
-                Ok(Written::Sending) => return,
+                Ok(Written::Sending) => return self.later(),
                 Ok(Written::Done) => None,
                 Ok(Written::Failed { message }) => Some(message),
                 // Nobody will ever know more about it.
@@ -350,7 +477,7 @@ impl Desk {
                     "Aulora doesn’t know whether Google took it. Look in the calendar first."
                         .into(),
                 ),
-                Err(_) => return,
+                Err(_) => return self.later(),
             };
             match leaving {
                 Some(leaving) => self.left(&id, &leaving, problem),
@@ -377,13 +504,11 @@ impl Desk {
                 shell.tell(format!("“{title}” wasn’t deleted. {why}"));
             }
             (Leaving::Answered(_, event, _), None) => {
-                self.notes.update_value(|notes| {
-                    notes.remove(event);
-                });
+                self.keep(event, None);
                 shell.say("Your answer is in Google Calendar");
             }
             (Leaving::Answered(title, ..), Some(why)) => {
-                self.keep(leaving);
+                self.come_back(leaving);
                 shell.tell(format!("Your answer to “{title}” wasn’t sent. {why}"));
             }
         }
@@ -427,7 +552,7 @@ pub fn kept(desk: Desk) -> AnyView {
     };
     let sent = move || {
         desk.rough
-            .with(|rough| rough.as_ref().is_some_and(|rough| rough.sent.is_some()))
+            .with(|rough| rough.as_ref().is_some_and(Rough::is_leaving))
     };
     view! {
         <Show when=some>
@@ -581,7 +706,7 @@ fn form(desk: Desk) -> AnyView {
     };
     let (whole, notify) = (is(|rough| rough.form.times.whole), is(|rough| rough.notify));
     let shifted = is(|rough| rough.form.is_shifted(&offset));
-    let sent = is(|rough| rough.sent.is_some());
+    let sent = is(Rough::is_leaving);
     let busy = move || desk.sending.get() || sent.get();
     let calendars = Signal::derive(move || {
         desk.face.calendars.with(|all| {

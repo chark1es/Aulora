@@ -634,28 +634,39 @@ impl Services {
         self.fill_in(accounts, now, &command, Part::Transcripts, "")
     }
 
-    /// Without a title, the next summary chooses one.
+    /// Without a title, the next summary chooses one. `before` is the title that they changed, or
+    /// nothing. As in the next two, the server refuses this if there is another one by now.
     pub fn rename_transcript(
         &mut self,
         accounts: &mut Accounts,
         transcript: Id,
+        before: &str,
         title: &str,
         now: Now,
     ) -> (Option<Id>, Step) {
-        let title = title.trim().to_owned();
-        let command = RenameTranscript { transcript, title };
+        let command = RenameTranscript {
+            transcript,
+            title: title.trim().to_owned(),
+            before: Some(before.to_owned()),
+        };
         self.fill_in(accounts, now, &command, Part::Transcripts, "")
     }
 
+    /// `before` is the text that they corrected. The server refuses this if somebody else has
+    /// made another one of it since.
     pub fn correct_line(
         &mut self,
         accounts: &mut Accounts,
         line: Id,
+        before: &str,
         text: &str,
         now: Now,
     ) -> (Option<Id>, Step) {
-        let text = text.trim().to_owned();
-        let command = EditLine { line, text };
+        let command = EditLine {
+            line,
+            text: text.trim().to_owned(),
+            before: Some(before.to_owned()),
+        };
         self.fill_in(accounts, now, &command, Part::Transcripts, "")
     }
 
@@ -664,12 +675,14 @@ impl Services {
         &mut self,
         accounts: &mut Accounts,
         transcript: Id,
+        before: &Summary,
         summary: Summary,
         now: Now,
     ) -> (Option<Id>, Step) {
         let command = EditSummary {
             transcript,
             summary,
+            before: Some(before.clone()),
         };
         self.fill_in(accounts, now, &command, Part::Transcripts, "")
     }

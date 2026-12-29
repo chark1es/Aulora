@@ -6,7 +6,7 @@ use aulora_client_connections::{
     day::{Offset, local},
     words::{ago, as_of},
 };
-use aulora_connections::{Letter, List, Loaded, Standing, Wish};
+use aulora_connections::{Letter, List, Loaded, Services, Standing, UNREADABLE, Wish};
 use aulora_feature::HostAccount as _;
 use aulora_tokens::Palette;
 use aulora_ui_gpui::{
@@ -142,6 +142,25 @@ impl Look {
             .py_3()
             .border_b_1()
             .border_color(kit::color(self.colors.border))
+    }
+
+    /// Nobody can say what was typed there before. Nothing takes its place before somebody has
+    /// chosen that. Nothing if the draft can be read.
+    pub fn unknown(&self, model: &Entity<Model>, services: &Services, draft: &str) -> Option<Div> {
+        let own = draft.to_owned();
+        let start = press(model, move |services, accounts, now| {
+            services.start_without_draft(accounts, &own, now)
+        });
+        services.is_draft_unknown(draft).then(|| {
+            stack()
+                .child(self.problem("draft.unknown", UNREADABLE))
+                .child(line().child(self.button(
+                    "draft.without",
+                    "Start without the earlier draft",
+                    Kind::Other,
+                    start,
+                )))
+        })
     }
 
     /// The part that scrolls.

@@ -16,6 +16,7 @@ const CHOICES: [(&str, &str, Wanted); 4] = [
 #[component]
 pub fn StatusForm(shell: Shell) -> impl IntoView {
     let (says, status) = (Text::new(""), Text::new("automatic"));
+    shell.protect(Signal::derive(move || says.is_changed()));
     spawn_local(async move {
         // Someone who isn't a member yet has none.
         if let Ok(found) = shell.http().ask(&GetStatus {}).await {
@@ -27,12 +28,16 @@ pub fn StatusForm(shell: Shell) -> impl IntoView {
     });
     let tell = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let text = says.value.get_untracked().trim().to_owned();
+        let typed = says.value.get_untracked();
+        let text = typed.trim().to_owned();
         let command = SetStatusText {
             text: (!text.is_empty()).then_some(text),
             until: None,
         };
-        run(shell, command, move |()| shell.say("Saved"));
+        run(shell, command, move |()| {
+            says.saved(typed);
+            shell.say("Saved");
+        });
     };
     let options = Signal::derive(|| {
         CHOICES

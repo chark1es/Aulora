@@ -11,7 +11,7 @@
 | [`guard.rs`](guard.rs) | What a worker gives up first, and how an operator learns of it |
 | [`view.rs`](view.rs) | What a file holds, in the wire's words and in parts |
 | [`change.rs`](change.rs) | Edits, one step after another |
-| [`fit.rs`](fit.rs) | Where a place of one version is in a later one |
+| [`fit`](fit/mod.rs) | Whether an edit means the same in a later version, and where |
 
 ## A process of its own for every request
 
@@ -59,16 +59,18 @@ could still give a wrong view of itself. macOS and Windows have none of this.
 ## Memory
 
 All workers together get **half of the machine's memory**, or of what the container may use, and never
-more than 2 GiB. One worker gets at most 1 GiB. So with 4 GB two run at once, whatever they read.
+more than 2 GiB. The processes that [draw pages of a PDF](../README.md#pages-of-a-pdf) take theirs from the same.
+One worker gets at most 1 GiB. So with 4 GB two run at once, whatever they read.
 
 A smaller server divides the half: with 2 GB, two small files are read at once with about 500 MiB each. A
 file that is large gets all of it and runs alone, and so does one that broke with its share, in a second
 try. A picture always does. It waits until the others are done, and nobody who came later goes first. Who has waited for a
-minute is told that the server is busy, and can ask again.
+minute is told that the server is busy, and can ask again. A process that draws pages keeps its memory while
+its file is open, up to a minute after the last page. If anybody waits, it ends as soon as it isn't drawing.
 
 | Setting | Meaning | Default |
 | --- | --- | --- |
-| `DOCUMENT_MEMORY_MB` | Memory of all workers together, from 128 to 2048 | Half of the machine's |
+| `DOCUMENT_MEMORY_MB` | Memory of all workers and of the processes that draw pages, together, from 128 to 2048 | Half of the machine's |
 | `DOCUMENT_SECONDS` | Time for one request, at least 1 | 30 |
 | `DOCUMENT_WORKER` | The program to start, with the arguments that `aulora` would get | This one |
 
@@ -83,15 +85,28 @@ them, because each writes the file anew and checks it.
 
 ## What a later version does to a place
 
+If somebody else has saved since, an edit is only made to their version if it certainly means the same place and the
+same thing there. Otherwise the answer is `Moved`, with the reason, and the app keeps what was typed. Three questions:
+
+1. **Where is it now?** Something that others look like is never guessed at.
+2. **What would be overwritten or removed?** That has to be as the person saw it.
+3. **What does it name elsewhere?** A formula has to read the same cells.
+
 | What | Is found again if |
 | --- | --- |
-| A paragraph | its text is the same, and so is its order among those that stayed |
+| A paragraph | its text is there once, or there are as many like it as before between two that are |
+| A cell of a table in Word | the table has as many rows and columns, and none of them moved; or its text is there once |
 | A table | it holds the same |
-| A slide | it is the same, or it was changed between two that are the same. To remove one, nothing in it may have changed |
-| A cell, row or column | no row or column of its sheet has shifted, as far as what they hold can tell |
-| A new sheet or a moved one | nobody added, moved, renamed or removed one |
-| Text | nobody changed those characters. Lines are compared, so a change elsewhere in the same line counts |
-| A mark in a PDF | the pages are the same |
+| A slide | the presentation has the same number for it |
+| A shape | its number, its kind and its name are the same, and no other has that number |
+| A cell, row or column | what stands there once shows that nothing has shifted, and behind the last of those as many rows or columns hold something as before. The sheet has the same name and number |
+| A new sheet or a moved one, and a moved slide | nobody added, moved, renamed or removed one |
+| Text and rows of a CSV file | its lines are the same. Lines are compared, so a change elsewhere in the same line counts |
+| A column of a CSV file | nobody changed anything at all, since it goes through every row |
+| A mark in a PDF | the page shows the same but for its marks |
 | A picture | never |
+
+If there was something and none of it is left, nothing is found. [The gate document](../../../../../docs/rust-redesign/documents-gate.md#two-at-once-what-is-compared)
+lists every kind of change with what is compared and its test.
 
 The engine then compares what the edit says it saw, as for every other edit.

@@ -2,7 +2,7 @@
 //! against every session digest (R7).
 
 use super::{
-    Engine,
+    Engine, Planted,
     call::{Budget, point, request},
     worker::Claim,
 };
@@ -104,6 +104,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             at: self.now(),
             ordered: self.ordered(),
             by_seq: self.by_seq(),
+            still_gone: self.planted(Planted::StillGone),
         }
     }
 

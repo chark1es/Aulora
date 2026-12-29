@@ -71,6 +71,39 @@ pub fn ticked(text: &str, tick: Tick) -> Option<String> {
         .then(|| format!("{before}{mark}{after}"))
 }
 
+/// The same box in the text as it is `now`, for whoever chose it while they saw another one. It is
+/// known by its line. `None` if that line isn't there any more, or if there is another number of
+/// lines like it, so that nobody can say which of them was meant.
+pub fn found_again(seen: &str, now: &str, tick: Tick) -> Option<Tick> {
+    if seen == now {
+        return Some(tick);
+    }
+    let start = seen.get(..tick.at)?.rfind('\n').map_or(0, |end| end + 1);
+    let within = tick.at - start;
+    // What stands before the box and after it. Whether it is ticked is a question of its own.
+    let around = |line: &str| -> Option<(String, String)> {
+        let mark = line.get(within..=within)?;
+        let (before, after) = (line.get(..within)?, line.get(within + 1..)?);
+        matches!(mark, " " | "x" | "X").then(|| (before.to_owned(), after.trim_end().to_owned()))
+    };
+    let own = around(seen[start..].split('\n').next()?)?;
+    let places = |text: &str| -> Vec<usize> {
+        let mut at = 0;
+        let mut found = vec![];
+        for line in text.split('\n') {
+            if around(line).as_ref() == Some(&own) {
+                found.push(at);
+            }
+            at += line.len() + 1;
+        }
+        found
+    };
+    let (before, after) = (places(seen), places(now));
+    let number = before.iter().position(|at| *at == start)?;
+    let at = (before.len() == after.len()).then(|| after[number] + within)?;
+    Some(Tick { at, ..tick })
+}
+
 fn spans(text: &str) -> Vec<Span> {
     let mut spans = inline(text, &prose(text), &Names::default());
     name_links(&mut spans);
@@ -418,6 +451,43 @@ mod tests {
         assert_eq!(ticked(&once, found[0]), None);
         assert_eq!(ticked("ü", Tick { done: false, at: 1 }), None);
         assert_eq!(ticked("", found[0]), None);
+    }
+
+    #[test]
+    fn a_box_is_found_again_after_others_have_written() {
+        let seen = "Für den Weg\n- [ ] water\n- [ ] map";
+        let map = Tick {
+            done: false,
+            at: seen.rfind("[ ]").unwrap() + 1,
+        };
+        let after = |now: &str| {
+            let tick = found_again(seen, now, map)?;
+            ticked(now, tick)
+        };
+        assert_eq!(after(seen).unwrap(), "Für den Weg\n- [ ] water\n- [x] map");
+        // Another one of the same form stands at the old place now.
+        let above = "Für den Weg\n- [ ] ropes\n- [ ] water\n- [ ] map";
+        assert_eq!(after(above).unwrap(), above.replace("[ ] map", "[x] map"));
+        let other = "Für den Weg\n- [ ] ropes\n- [ ] map";
+        assert_eq!(after(other).unwrap(), other.replace("[ ] map", "[x] map"));
+        // It is another task, it is gone, somebody was quicker, or it is there twice.
+        for now in [
+            "Für den Weg\n- [ ] water\n- [ ] mop",
+            "Für den Weg\n- [ ] water",
+            "Für den Weg\n- [ ] water\n- [x] map",
+            "Für den Weg\n- [ ] map\n- [ ] map",
+        ] {
+            assert_eq!(after(now), None, "{now}");
+        }
+        // Of two that are the same, the second one stays the second one.
+        let twice = "- [ ] map\n- [ ] map";
+        let second = Tick {
+            done: false,
+            at: 13,
+        };
+        let now = format!("Now\n{twice}");
+        let found = found_again(twice, &now, second).unwrap();
+        assert_eq!(ticked(&now, found).unwrap(), "Now\n- [ ] map\n- [x] map");
     }
 
     #[test]

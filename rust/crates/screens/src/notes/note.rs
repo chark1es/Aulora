@@ -505,8 +505,10 @@ impl Seen<'_> {
         }
         let act = self.act(Act::Turn(id.clone(), version));
         list.tap("turn", turn, "", act, "Compare");
-        if self.may(Doing::Edit) && history.version().is_some() {
-            let ask = self.ask(Sure::Restore(id.clone(), version));
+        let now = self.page(id).and_then(Page::note);
+        let now = now.filter(|_| self.may(Doing::Edit) && history.version().is_some());
+        if let Some(now) = now {
+            let ask = self.ask(Sure::Restore(id.clone(), now.summary.revision));
             let detail = "The note gets this title and text again.";
             list.tap("restore", "Bring this version back", detail, ask, "Choose");
         }

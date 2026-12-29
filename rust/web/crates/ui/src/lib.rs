@@ -27,7 +27,7 @@ pub use menu::{Menu, MenuItem};
 pub use near::{follows, when_near};
 pub use once::{For, Show};
 pub use rows::{Rows, Timeline};
-pub use text::Text;
+pub use text::{Flag, Text, merged};
 
 use leptos::{
     prelude::{Effect, untrack},
@@ -61,6 +61,20 @@ pub fn follow<T: PartialEq + 'static>(what: impl Fn() -> T + 'static, then: impl
         }
         now
     });
+}
+
+/// A number as text, by the browser. Rust's own way (`{}` or `to_string()` of an `f64`) brings
+/// 20 kB that nothing else in the first screen needs, about 7 kB of what is downloaded.
+pub fn decimal(value: f64) -> String {
+    let text = js_sys::Number::from(value).to_string_with_radix(10);
+    text.map(String::from).unwrap_or_default()
+}
+
+/// The same as a length for a style.
+pub fn px(value: f64) -> String {
+    let mut text = decimal(value);
+    text.push_str("px");
+    text
 }
 
 /// An element ID that nothing else in the page has.

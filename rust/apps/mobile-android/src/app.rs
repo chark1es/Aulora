@@ -5,6 +5,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     ffi::OsStr,
     fs,
     io::ErrorKind,
@@ -351,6 +352,7 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
     }
     let own = notices::Files::new(folder.as_deref());
     client.use_notices(own.kept().as_deref(), notices::zone(unix()));
+    client.use_reminders(own.reminders());
     client.use_zone(notices::zone_name(env)?, notices::offset);
     client.use_region(&notices::region(env)?);
     let context = context.get_application_context(env)?;
@@ -605,6 +607,9 @@ impl App {
         call::follow(env, self)?;
         self.follow_ring(env)?;
         let beat = play::follow(env, self)?.then_some(now.ticks + BEAT);
+        // A bit later than it may, or it would have to wait for another one.
+        let again = now.ticks + call::AGAIN + BEAT;
+        let beat = beat.or_else(|| call::is_refused().then_some(again));
         self.beat.set(env, beat)?;
         self.load_pictures(env)
     }
@@ -684,7 +689,17 @@ impl App {
             self.stores.borrow_mut().carry_out(errand);
         }
         let mut wake = wake;
-        for alert in alerts {
+        let mut alerts = VecDeque::from(alerts);
+        while let Some(alert) = alerts.pop_front() {
+            if let Alert::List(text) = &alert {
+                let is_written = self.notice_files().list(text);
+                let now = now(env)?;
+                let mut client = self.client.borrow_mut();
+                client.listed(is_written, now);
+                // What has waited for the list.
+                alerts.extend(client.alerts());
+                wake = client.wake();
+            }
             if let Alert::Keep(text) = &alert {
                 let is_written = self.notice_files().keep(text);
                 let now = now(env)?;
@@ -1078,7 +1093,9 @@ impl App {
             let name = random::<16>()?.map(|byte| format!("{byte:02x}")).concat();
             Some(folder.join(name))
         });
-        if pick(env, activity, photo.as_deref()).is_ok() {
+        // A file has one next version.
+        let several = !matches!(goal, Goal::Drive(_, Goes::Version(..)));
+        if pick(env, activity, photo.as_deref(), several).is_ok() {
             self.picking.replace(Some((goal.clone(), photo)));
             // The server says how large a file can be, while someone chooses.
             return self.run(env, |client, now| client.choosing(goal.account(), now));
@@ -1186,6 +1203,12 @@ impl App {
         let mut chosen = Vec::new();
         self.run(env, |client, now| {
             let mut todo = Vec::new();
+            // Another app can hand over several, even if it was asked for one.
+            if let Goal::Drive(_, goes) = goal
+                && !client.takes_together(goes, found.len())
+            {
+                return todo;
+            }
             let owner = client.owner(goal.account()).map(str::to_owned);
             let most = client.largest(goal.account());
             for from in found {
@@ -1794,10 +1817,6 @@ impl App {
             client.zone(notices::zone(unix()), now)
         })?;
         notices::hide_unknown(env, &self.context)?;
-        let begins = self.client.borrow().begins();
-        if let Some(begins) = begins {
-            notices::hide_left_over(env, &self.context, &begins)?;
-        }
         self.look_at_permission(env)?;
         // Android can only ask while the app is in front, so the question may have waited.
         let waits = self.call().is_some_and(|call| call.wants_microphone);
@@ -2078,15 +2097,15 @@ fn photo_authority(env: &mut Env, context: &Context) -> Result<String> {
 /// Offers the phone's own app for picking files, and beside it the camera if there is a place
 /// for a `photo`. Neither needs a permission. This app can read only what someone picks, and
 /// the camera app can write only this one file.
-fn pick(env: &mut Env, activity: &Activity, photo: Option<&Path>) -> Result<()> {
+fn pick(env: &mut Env, activity: &Activity, photo: Option<&Path>, several: bool) -> Result<()> {
     let action = env.new_string(ACTION_OPEN_DOCUMENT)?;
     let category = env.new_string(CATEGORY_OPENABLE)?;
-    let several = env.new_string(EXTRA_ALLOW_MULTIPLE)?;
+    let multiple = env.new_string(EXTRA_ALLOW_MULTIPLE)?;
     let any = env.new_string("*/*")?;
     let files = Intent::new(env)?
         .set_action(env, &action)?
         .add_category(env, &category)?
-        .put_flag(env, &several, true)?
+        .put_flag(env, &multiple, several)?
         .set_type(env, &any)?;
     let camera = photo.map(|photo| camera(env, activity.as_ref(), photo));
     let intent = if let Some(Ok(camera)) = camera {

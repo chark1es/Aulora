@@ -48,6 +48,35 @@ fn a_conversation_needs_no_place_and_ones_own_words_no_notice() {
     assert_eq!(app.shown.len(), 1);
 }
 
+/// They wrote on another device while this one was away.
+#[test]
+fn ones_own_last_words_hide_nobody_elses() {
+    let mut app = App::start();
+    app.cut();
+    app.write("general", "theo", "@Mira look", |message| {
+        message.mentions_me = true;
+    });
+    app.say("general", "mira", "On my way");
+    app.reconnect();
+    assert_eq!(app.sees(), [("Theo Park in #general", "@Mira look")]);
+    // Once is enough, however much they write.
+    app.say("general", "mira", "Nearly there");
+    assert_eq!(app.shown.len(), 1);
+}
+
+#[test]
+fn two_messages_of_one_moment_are_both_announced() {
+    let mut app = App::start();
+    app.say("general", "mira", "Who has the key?");
+    app.at_once("general", "theo", "I do");
+    app.at_once("general", "nina", "Me too");
+    let seen = [
+        ("Theo Park in #general", "I do"),
+        ("Nina Finch in #general", "Me too"),
+    ];
+    assert_eq!(app.sees(), seen);
+}
+
 #[test]
 fn what_was_there_before_the_first_sign_in_is_only_unread() {
     let mut app = App::start();
@@ -342,6 +371,29 @@ fn two_accounts_say_whose_it_is() {
     assert!(app.screen.iter().all(|one| one.account != gone));
     assert_eq!(app.screen.len(), 2);
     assert_eq!(app.badge(), (1, true));
+}
+
+/// The workspace has one name for both, so a notice has theirs too.
+#[test]
+fn two_people_on_one_server_are_told_apart() {
+    let mut app = App::start();
+    app.say("general", "theo", "one");
+    assert_eq!(app.sees()[0].0, "Theo Park in #general");
+    app.quit();
+    app.other_person = Some("theo");
+    app.world.people.insert("mira".into(), "Mira Solen".into());
+    app.slow.insert("people.by_id");
+    app.launch();
+    app.say("trips", "nina", "two");
+    assert_eq!(app.shown.len(), 1);
+    // The names don't come. That is no reason to say nothing.
+    app.pass(5_000);
+    let late = &app.shown[1];
+    assert_eq!(late.title, "Someone in #trips · Ridgeline (mira)");
+    app.answer_all();
+    app.say("trips", "nina", "three");
+    let named = &app.shown[2];
+    assert_eq!(named.title, "Nina Finch in #trips · Ridgeline (Mira Solen)");
 }
 
 #[test]

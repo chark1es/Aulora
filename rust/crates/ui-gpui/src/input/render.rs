@@ -429,14 +429,18 @@ impl TextInput {
         scale: f32,
         cx: &Context<Self>,
     ) -> crate::Control {
-        let text = self.content.clone();
+        let current_text = self.content.clone();
+        let text = if self.is_area() {
+            current_text.clone()
+        } else {
+            self.shown()
+        };
         let hidden = self.hidden;
         let focus = self.caret();
         let anchor = self.selection_anchor();
         let entity = cx.weak_entity();
         let runs: Rc<RefCell<Vec<AccessibleRun>>> = Rc::default();
         let current_runs = runs.clone();
-        let current_text = text.clone();
         self.editor(cx)
             .a11y_synthetic_children(move |builder| {
                 let Some(drawn) = current.take().filter(|_| !hidden) else {

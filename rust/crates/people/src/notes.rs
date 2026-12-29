@@ -114,8 +114,14 @@ impl Note {
         dos
     }
 
-    /// True if it was the answer to this one.
-    pub fn answered(&mut self, ticket: u64, answer: &Result<String, Failure>, now: Now) -> bool {
+    /// True if it was the answer to this one. `saving` says that its text is on its way.
+    pub fn answered(
+        &mut self,
+        ticket: u64,
+        answer: &Result<String, Failure>,
+        saving: bool,
+        now: Now,
+    ) -> bool {
         if self.ticket.take_if(|own| *own == ticket).is_none() {
             return false;
         }
@@ -127,7 +133,7 @@ impl Note {
                     self.damaged = found.as_ref().is_some_and(|note| note.body.is_none());
                     let revision = found.as_ref().map(|note| note.updated_at);
                     let text = found.and_then(|note| note.body);
-                    self.has(text.unwrap_or_default(), revision);
+                    self.has(text.unwrap_or_default(), revision, saving);
                     self.problem = None;
                 }
                 None => self.problem = Some(NEWER.to_owned()),
@@ -143,11 +149,12 @@ impl Note {
         true
     }
 
-    fn has(&mut self, text: String, revision: Option<i64>) {
+    fn has(&mut self, text: String, revision: Option<i64>, saving: bool) {
         // The server removes a note of mere spaces.
         let is_same =
             |draft: &Draft| draft.text == text || (text.is_empty() && draft.text.trim().is_empty());
-        if self.draft.as_ref().is_some_and(is_same) {
+        // What is on its way takes the place of this, and then the draft is a change again.
+        if !saving && self.draft.as_ref().is_some_and(is_same) {
             self.draft = None;
         }
         self.here = Some(text);
@@ -161,7 +168,17 @@ impl Note {
             // Someone may have gone on typing.
             draft.base = Some(text.clone());
         }
-        self.has(text, revision);
+        self.has(text, revision, false);
+    }
+
+    /// Back to what the server has. That is about to change while a text is on its way, so the
+    /// old one stays as a draft.
+    fn go_back(&mut self, saving: bool) {
+        self.problem = None;
+        self.draft = self.here.clone().filter(|_| saving).map(|text| Draft {
+            base: Some(text.clone()),
+            text,
+        });
     }
 
     /// Nothing in it may be seen any more. Its views stay open.
@@ -217,12 +234,13 @@ impl People {
 
     /// Someone typed. Nothing is sent before [`People::save_note`].
     pub fn write_note(&mut self, about: &Id, text: String) {
+        let saving = self.saves_note(about);
         let note = self.notes.entry(about.clone()).or_default();
-        note.problem = None;
         if note.here.as_ref() == Some(&text) {
-            note.draft = None;
+            note.go_back(saving);
             return;
         }
+        note.problem = None;
         match &mut note.draft {
             Some(draft) => draft.text = text,
             None => {
@@ -234,9 +252,9 @@ impl People {
 
     /// Back to what the server has.
     pub fn undo_note(&mut self, about: &Id) {
+        let saving = self.saves_note(about);
         if let Some(note) = self.notes.get_mut(about) {
-            note.draft = None;
-            note.problem = None;
+            note.go_back(saving);
         }
     }
 

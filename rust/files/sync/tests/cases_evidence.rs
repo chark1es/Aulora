@@ -475,6 +475,72 @@ both!(
 
 // So is it once Drive has said again and again that the revision is gone, since a
 // head is never deleted.
+/// Three requests in a row met a copy of Drive that hadn't heard of the edit, so it counts as gone.
+/// Listings show it again from here on. The save that waited for it has not been sent.
+async fn gone_and_back(world: &World) -> String {
+    let extra = listed_only(world, "2099-12-31T23:59:59.999Z").await;
+    world.save(&pdf(U)).await;
+    world.engine.schedule().await.unwrap();
+    for _ in 0..2 {
+        world.engine.run_next("worker-a").await.unwrap();
+    }
+    assert_eq!(world.status().await.state, LinkState::Blocked);
+    world.fake.hide(&extra);
+    {
+        let mut state = world.fake.state();
+        let file = state.files.get_mut(&world.drive_file).unwrap();
+        let there = file.revisions.iter_mut().find(|r| r.id == extra);
+        there.unwrap().unknown_left = 3;
+    }
+    for _ in 0..100 {
+        if world.texts(LOST).await == ["G2"] {
+            break;
+        }
+        world.engine.schedule().await.unwrap();
+        let ran = world.engine.run_next("worker-a").await.unwrap();
+        if ran.is_none() {
+            let next = world.engine.next_due().await.unwrap();
+            let wait = next.expect("it is asked for again") - world.clock.now();
+            world.clock.advance(wait.max(0));
+        }
+    }
+    assert_eq!(world.texts(LOST).await, ["G2"]);
+    assert_eq!(world.fake.calls(Kind::Final), 0);
+    world.clock.advance(1_000);
+    world.fake.list_everything();
+    extra
+}
+
+both!(r12_a_version_that_comes_back_is_kept_first, |shared| {
+    let world = World::single(shared).await;
+    let extra = gone_and_back(&world).await;
+    world.run().await;
+    let capture = world.capture_of(&extra).await;
+    assert_eq!(world.bytes(capture.revision).await, pdf(X));
+    let status = world.status().await;
+    assert_eq!(status.state, LinkState::Active, "{status:?}");
+    assert_eq!(world.fake.head_bytes(&world.drive_file), pdf(U));
+    world.check().await;
+});
+
+/// The gap that said it was gone is still there, and excuses nothing any more.
+#[tokio::test]
+async fn catches_going_over_a_version_that_came_back() {
+    let shape = Shape {
+        bug: Some(Planted::StillGone),
+        chunk: 4096,
+        ..Shape::default()
+    };
+    let world = World::shaped(Base::new().await, shape).await;
+    let extra = gone_and_back(&world).await;
+    world.run().await;
+    assert_eq!(world.texts(LOST).await, ["G2"], "the bug is not planted");
+    assert_eq!(world.fake.calls(Kind::Final), 1, "nothing went over it");
+    let judged = check::invariants(&world).await;
+    let why = judged.expect_err("the bug went unseen");
+    assert!(why.starts_with(&extra), "{why}");
+}
+
 // Every attempt has to say so. One such answer after failures of another kind may come from a copy
 // that has not heard of the revision, while it is the head.
 both!(
@@ -516,6 +582,36 @@ both!(
         assert_eq!(world.status().await.state, LinkState::Active);
     }
 );
+
+// The history is read every hour once Aulora has written, and mostly it is what it was.
+both!(an_unchanged_history_is_written_down_once, |shared| {
+    let world = World::single(shared).await;
+    world.push(U).await;
+    world.clock.advance(61 * MINUTE);
+    world.sync().await;
+    let rows = "SELECT count(*) FROM drive_observations
+                WHERE link_id=$1 AND source='snapshot' AND version IS NULL";
+    let (before, lists) = (world.count(rows).await, world.fake.calls(Kind::List));
+    for _ in 0..24 {
+        world.clock.advance(61 * MINUTE);
+        world.sync().await;
+    }
+    assert!(world.fake.calls(Kind::List) >= lists + 24, "it is read");
+    assert_eq!(world.count(rows).await, before);
+    // Whatever is new about a revision is written, and what is read of it once more isn't.
+    let first = world.fake.revisions_of(&world.drive_file)[0].clone();
+    world.fake.pin(&world.drive_file, &first);
+    for _ in 0..3 {
+        world.clock.advance(61 * MINUTE);
+        world.sync().await;
+    }
+    assert_eq!(world.count(rows).await, before + 1);
+    // The proof of the next upload rests on the same facts.
+    let next = world.push("synthetic-U2").await;
+    let status = world.status().await;
+    assert_eq!((status.state, status.revision), (LinkState::Active, next));
+    world.check().await;
+});
 
 both!(r12_a_revision_that_is_gone_blocks_nothing, |shared| {
     let world = World::single(shared).await;

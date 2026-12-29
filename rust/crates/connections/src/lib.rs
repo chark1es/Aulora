@@ -31,7 +31,7 @@ pub use self::{
     agenda::Agenda,
     cabinet::{Back, Cabinet, Job},
     cards::Linked,
-    drafts::has_unsaved,
+    drafts::{UNREADABLE, has_unsaved},
     github::{GitHub, Shown, Subject, Thread},
     guests::{Guests, Hosted, NewLink},
     letters::{Letter, Standing, Wish},
@@ -39,7 +39,7 @@ pub use self::{
     loaded::{List, Loaded},
     making::Making,
     meetings::Meetings,
-    services::{Services, comment_draft},
+    services::{Services, comment_draft, reply_draft},
     transcripts::{Search, Sheet, Transcripts},
 };
 

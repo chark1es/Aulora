@@ -219,6 +219,10 @@ pub struct Question {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Call {
     pub account: u64,
+    /// Another number for each call that they come into, also while nobody knows yet which one it
+    /// is. A button outside of the app belongs to one of them, and what it says can come when the
+    /// next one is there already.
+    pub turn: u64,
     pub title: String,
     /// What is happening, such as that it connects again.
     pub state: Option<&'static str>,
@@ -389,8 +393,8 @@ pub(crate) struct Calling {
     notice_drawn: bool,
     /// Why the last thing that they did went nowhere.
     unsent: Option<&'static str>,
-    /// They hold the button of push-to-talk.
-    talks: bool,
+    /// The call in which they hold the button of push-to-talk.
+    talks: Option<CallId>,
     /// They want the sound back, and hear of it if that doesn't work.
     wants_sound: bool,
     /// What they have read about their camera, and don't want to undo.
@@ -407,6 +411,22 @@ pub(crate) struct Calling {
     next: Option<u64>,
     /// Whether this person was connected at the last look, and who else was there.
     heard: Option<BTreeSet<String>>,
+    /// See [`Call::turn`], and which call that was at the last look.
+    turn: u64,
+    turned: Option<Which>,
+}
+
+/// The account of a call, and its ID as soon as the server has said it.
+type Which = (u64, Option<CallId>);
+
+/// Whether someone has come into another call since the last look.
+fn is_another(before: Option<&Which>, now: Option<&Which>) -> bool {
+    match (before, now) {
+        (_, None) => false,
+        // It got its ID.
+        (Some((own, None)), Some((account, _))) => own != account,
+        _ => before != now,
+    }
 }
 
 impl Client {
@@ -567,6 +587,7 @@ impl Client {
             None => vec![],
         };
         self.look_at_stage();
+        self.follow_talk();
         self.follow_seats();
         self.follow_hushed();
         self.follow_coming();
@@ -615,6 +636,7 @@ impl Client {
         let stage = self.stage(account, &view);
         Some(Call {
             account: number,
+            turn: calling.turn,
             title: match self.meeting_in(number, &view) {
                 Some(meeting) => meeting.title.clone(),
                 None => title(account, channel.as_ref()),
@@ -638,7 +660,7 @@ impl Client {
                 && !view.media.muted
                 && !view.media.deafened
                 && !view.interrupted,
-            is_talking: calling.talks,
+            is_talking: calling.talks.is_some(),
             is_reduced: goes_on && reduced.is_some(),
             camera: calling.camera.describe(&view),
             screen: calling.screen.describe(&view),
@@ -768,17 +790,15 @@ impl Client {
             Act::Reveal => self.reveal(account),
             Act::Float => self.hints.push(Hint::Float),
             Act::Mute(true) => {
-                self.calling.wants = false;
-                // Whoever mutes themselves doesn't want to be heard in the next one either.
-                if let Some(coming) = &mut self.calling.coming {
-                    coming.heard = false;
-                }
-                // Its button goes, and nobody may be heard later because a finger was on it.
-                self.hold_to_talk(false);
+                self.fall_silent();
                 self.order(account, Command::Mute(true));
             }
             Act::Mute(false) => self.speak(account),
             Act::Deafen(deafened) => {
+                // Whoever hears nothing isn't heard either.
+                if *deafened {
+                    self.fall_silent();
+                }
                 self.hold_to_talk(false);
                 self.order(account, Command::Deafen(*deafened));
             }
@@ -938,6 +958,17 @@ impl Client {
         }
     }
 
+    /// They don't want to be heard any more. Nothing that they wanted before may change that
+    /// later: no late answer about the microphone, no call that they are on their way into, and
+    /// no finger that is still on the button.
+    fn fall_silent(&mut self) {
+        self.calling.wants = false;
+        if let Some(coming) = &mut self.calling.coming {
+            coming.heard = false;
+        }
+        self.hold_to_talk(false);
+    }
+
     /// Someone wants to be heard.
     fn speak(&mut self, account: u64) {
         match self.calling.microphone {
@@ -954,15 +985,34 @@ impl Client {
 
     /// The button of push-to-talk went down or up.
     pub(crate) fn hold_to_talk(&mut self, on: bool) {
-        if self.calling.talks == on {
+        if self.calling.talks.is_some() == on {
             return;
         }
         let view = self.calling.calls.as_ref().and_then(Calls::view);
         let view = view.filter(|(_, view)| view.phase != Phase::Idle);
         // Whoever lets go is quiet, whatever has become of the call or of the choice.
-        self.calling.talks = on && view.is_some() && self.calling.tuning.settings.push_to_talk;
+        let may = on && self.calling.tuning.settings.push_to_talk;
+        let call = view.as_ref().and_then(|(_, view)| view.call.as_ref());
+        self.calling.talks = call.filter(|_| may).map(|call| call.id.clone());
         if let Some((account, _)) = view {
-            self.order(account, Command::Talk(self.calling.talks));
+            self.order(account, Command::Talk(self.calling.talks.is_some()));
+        }
+    }
+
+    /// The button is let go with the call that it was held in, and as soon as nobody could be
+    /// heard by holding it. The server can decide both, and then no finger tells it.
+    fn follow_talk(&mut self) {
+        let Some(held) = &self.calling.talks else {
+            return;
+        };
+        let view = self.calling.calls.as_ref().and_then(Calls::view);
+        let is_heard = view.is_some_and(|(_, view)| {
+            let is_silent = view.media.muted || view.media.deafened || view.interrupted;
+            let is_there = view.call.as_ref().is_some_and(|call| call.id == *held);
+            view.phase != Phase::Idle && is_there && !is_silent
+        });
+        if !is_heard {
+            self.hold_to_talk(false);
         }
     }
 
@@ -1167,9 +1217,17 @@ impl Client {
 
     /// Closes the screen of a call that is over and has nothing more to say.
     pub(crate) fn check_call(&mut self) {
-        let on = self.call().map(|call| call.account);
+        let call = self.call();
+        let is_on = call.as_ref().is_some_and(Call::is_on);
+        let on = call.map(|call| call.account);
         let view = self.calling.calls.as_ref().and_then(Calls::view);
-        let own = view.map(|(number, _)| number);
+        let which = view.map(|(number, view)| (number, view.call.map(|call| call.id)));
+        let own = which.as_ref().map(|(number, _)| *number);
+        let which = which.filter(|_| is_on);
+        if is_another(self.calling.turned.as_ref(), which.as_ref()) {
+            self.calling.turn += 1;
+        }
+        self.calling.turned = which;
         self.calling
             .next
             .take_if(|next| own.is_none() || own == Some(*next));
@@ -1241,4 +1299,26 @@ fn people(account: &Account, view: &CallView) -> Vec<Person> {
         }
     });
     each.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_call_has_a_number_of_its_own() {
+        let call = |account, name: Option<&str>| (account, name.map(|name| CallId(name.into())));
+        let turns =
+            |before: Option<Which>, now: Option<Which>| is_another(before.as_ref(), now.as_ref());
+        assert!(turns(None, Some(call(1, None))));
+        // Nobody knows which one it is at first.
+        assert!(!turns(Some(call(1, None)), Some(call(1, Some("a")))));
+        assert!(!turns(Some(call(1, Some("a"))), Some(call(1, Some("a")))));
+        assert!(turns(Some(call(1, Some("a"))), Some(call(1, Some("b")))));
+        assert!(turns(Some(call(1, Some("a"))), Some(call(1, None))));
+        assert!(turns(Some(call(1, None)), Some(call(2, Some("a")))));
+        // The end of one isn't the next one yet.
+        assert!(!turns(Some(call(1, Some("a"))), None));
+        assert!(turns(None, Some(call(1, Some("a")))));
+    }
 }

@@ -67,7 +67,10 @@ jobs:
           AULORA_IOS_PAGE: ${{ vars.AULORA_IOS_PAGE }}
           AULORA_IOS_GROUP: ${{ vars.AULORA_IOS_GROUP }}
           AULORA_RELEASE_CALLS: ${{ vars.AULORA_RELEASE_CALLS }}
+          # Where 1.x is, so that 2.x never goes there.
           PLAY_TRACK: ${{ vars.PLAY_TRACK }}
+          AULORA_1X_ANDROID_TRACK: ${{ vars.AULORA_1X_ANDROID_TRACK }}
+          AULORA_1X_IOS_GROUP: ${{ vars.AULORA_1X_IOS_GROUP }}
           TZ: UTC
         run: |
           git fetch -q origin main:refs/remotes/origin/main
@@ -101,6 +104,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
+      # So that one run shows everything that has to be repaired.
+      fail-fast: false
       matrix:
         include:
           - arch: amd64
@@ -212,6 +217,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { name: auloractl-linux-x86_64, runner: ubuntu-24.04, target: x86_64-unknown-linux-musl, runs: true }
@@ -418,6 +424,28 @@ jobs:
         with: { name: release-files, path: "${{ runner.temp }}/release" }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: release-images, path: "${{ runner.temp }}" }
+      - name: A server believes what the release is signed with
+        # The key is of this job. The real one never meets a program of ours, so nobody would
+        # see before a release that the two don't understand each other.
+        run: |
+          mkdir "$RUNNER_TEMP/signed"
+          cp "$RUNNER_TEMP/release/aulora-server.json" "$RUNNER_TEMP/signed/"
+          install -m 755 "$RUNNER_TEMP/release/$PROGRAM" "$RUNNER_TEMP/signed/auloractl"
+          cd "$RUNNER_TEMP/signed"
+          keys=$(./auloractl release new-key)
+          other=$(./auloractl release new-key | sed -n 's/^AULORA_RELEASE_PUBLIC_KEY=//p')
+          AULORA_RELEASE_PRIVATE_KEY=$(sed -n 's/^AULORA_RELEASE_PRIVATE_KEY=//p' <<< "$keys")
+          public=$(sed -n 's/^AULORA_RELEASE_PUBLIC_KEY=//p' <<< "$keys")
+          echo "::add-mask::$AULORA_RELEASE_PRIVATE_KEY"
+          export AULORA_RELEASE_PRIVATE_KEY
+          release="$GITHUB_WORKSPACE/rust/deploy/release/release.py"
+          python3 -B "$release" sign aulora-server.json
+          AULORA_RELEASE_KEYS=$public,$other python3 -B "$release" verify aulora-server.json
+          AULORA_RELEASE_PUBLIC_KEY=$public ./auloractl release show --url "file://$PWD/aulora-server.json" > shown
+          grep -qx "AULORA_VERSION=$VERSION" shown
+          if AULORA_RELEASE_PUBLIC_KEY=$other ./auloractl release show --url "file://$PWD/aulora-server.json"; then
+            echo '::error::a server believes another key'; exit 1
+          fi
       - name: Install the release
         run: |
           python3 -B rust/deploy/release/release.py sums "$RUNNER_TEMP/release" --check
@@ -444,15 +472,79 @@ jobs:
       version: ${{ needs.plan.outputs.version }}
       unsigned: ${{ needs.plan.outputs.publish != 'true' && !inputs.signed }}
 
-  publish:
+  sign:
+    # The signing key is in this job alone, and no program that this run has built: only
+    # release.py and the openssl of the machine. It can't change anything on GitHub.
     needs: [plan, assemble, try, packages]
     if: >-
       ${{ !cancelled() && !failure() && needs.plan.outputs.publish == 'true' && needs.try.result == 'success' &&
       (needs.packages.result == 'success' || !contains(fromJSON(needs.plan.outputs.parts), 'desktop')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    # A person has to let this go on, and only here is the signing key.
+    timeout-minutes: 10
+    # A person has to let this go on, and with it everything after it.
     environment: rust-release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release-files, path: "${{ runner.temp }}/release" }
+      - name: Sign what servers look at
+        env:
+          AULORA_RELEASE_PRIVATE_KEY: ${{ secrets.AULORA_RELEASE_PRIVATE_KEY }}
+        run: |
+          test -n "$AULORA_RELEASE_PRIVATE_KEY"
+          python3 -B rust/deploy/release/release.py sums "$RUNNER_TEMP/release" --check
+          mkdir -p "$RUNNER_TEMP/signature"
+          cp "$RUNNER_TEMP/release/aulora-server.json" "$RUNNER_TEMP/signature/"
+          python3 -B rust/deploy/release/release.py sign "$RUNNER_TEMP/signature/aulora-server.json"
+          rm "$RUNNER_TEMP/signature/aulora-server.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-signature
+          path: ${{ runner.temp }}/signature
+          if-no-files-found: error
+          retention-days: 30
+
+  signed:
+    # Looks at the signature with two other programs, without the key and without any right.
+    needs: [plan, sign]
+    if: ${{ !cancelled() && !failure() && needs.sign.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      AULORA_RELEASE_KEYS: ${{ vars.AULORA_RELEASE_KEYS }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release-files, path: "${{ runner.temp }}/release" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release-signature, path: "${{ runner.temp }}/signature" }
+      - name: Check it with the keys that are built in
+        run: |
+          python3 -B rust/deploy/release/release.py sums "$RUNNER_TEMP/release" --check
+          mkdir "$RUNNER_TEMP/seen"
+          cp "$RUNNER_TEMP/release/aulora-server.json" "$RUNNER_TEMP/signature/aulora-server.json.sig" "$RUNNER_TEMP/seen/"
+          python3 -B rust/deploy/release/release.py verify "$RUNNER_TEMP/seen/aulora-server.json"
+          # This is what every installed server will do.
+          install -m 755 "$RUNNER_TEMP/release/auloractl-linux-x86_64" "$RUNNER_TEMP/seen/auloractl"
+          "$RUNNER_TEMP/seen/auloractl" release show --url "file://$RUNNER_TEMP/seen/aulora-server.json" | tee "$RUNNER_TEMP/shown"
+          grep -qx "AULORA_VERSION=$VERSION" "$RUNNER_TEMP/shown"
+
+  publish:
+    # Has the rights, and neither the key nor a program that this run has built. It begins only
+    # after somebody has agreed to the job `sign`, and after the signature was checked.
+    needs: [plan, sign, signed]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.publish == 'true' && needs.signed.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
       contents: write # The release and its files.
       packages: write # The images.
@@ -464,6 +556,7 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       TAG: ${{ needs.plan.outputs.tag }}
       PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+      AULORA_RELEASE_KEYS: ${{ vars.AULORA_RELEASE_KEYS }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -472,6 +565,8 @@ jobs:
         with: { name: release-files, path: "${{ runner.temp }}/release" }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: release-images, path: "${{ runner.temp }}" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: release-signature, path: "${{ runner.temp }}/signature" }
       - name: Look again, because the approval can come days later
         id: before
         run: |
@@ -495,24 +590,15 @@ jobs:
           python3 -B rust/deploy/release/release.py same "$RUNNER_TEMP/release" "$RUNNER_TEMP/public"
           rm -r -- "${RUNNER_TEMP:?}/release"
           mv "$RUNNER_TEMP/public" "$RUNNER_TEMP/release"
-      - name: Sign what servers look at
+      - name: Put the signature beside the approved files
         if: steps.before.outputs.out != 'true'
-        env:
-          AULORA_RELEASE_PRIVATE_KEY: ${{ secrets.AULORA_RELEASE_PRIVATE_KEY }}
         run: |
-          test -n "$AULORA_RELEASE_PRIVATE_KEY"
-          cd "$RUNNER_TEMP/release"
-          chmod +x auloractl-linux-x86_64
-          ./auloractl-linux-x86_64 release sign aulora-server.json
-      - name: Check it with the key that is built in
+          cp "$RUNNER_TEMP/signature/aulora-server.json.sig" "$RUNNER_TEMP/release/"
+      - name: Check the signature again
         run: |
-          cd "$RUNNER_TEMP/release"
-          chmod +x auloractl-linux-x86_64
-          # This is what every installed server will do.
-          ./auloractl-linux-x86_64 release show --url "file://$PWD/aulora-server.json" | tee shown
-          grep -qx "AULORA_VERSION=$VERSION" shown
-          rm shown
-          python3 -B "$GITHUB_WORKSPACE/rust/deploy/release/release.py" sums .
+          python3 -B rust/deploy/release/release.py verify "$RUNNER_TEMP/release/aulora-server.json"
+          # The signature belongs into the list too.
+          python3 -B rust/deploy/release/release.py sums "$RUNNER_TEMP/release"
       - name: Push the images
         if: steps.before.outputs.out != 'true'
         id: push
@@ -585,13 +671,20 @@ jobs:
         if: steps.before.outputs.out != 'true'
         run: |
           cd "$RUNNER_TEMP/release"
-          if ! gh release view "$TAG" > /dev/null 2>&1; then
+          # Only a draft is ever filled. This asks for the release itself, whatever was found before.
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> "$RUNNER_TEMP/why"); then
+            if [ "$draft" != true ]; then
+              echo "::error::$TAG is public already, and nobody may change a release"; exit 1
+            fi
+          elif grep -q 'release not found' "$RUNNER_TEMP/why"; then
             gh release create "$TAG" --draft --verify-tag --title "Aulora $VERSION" --notes-file RELEASE_NOTES.md
+          else
+            cat "$RUNNER_TEMP/why" >&2; exit 1
           fi
           gh release upload "$TAG" --clobber ./*
-          # What GitHub gives back has to be what was approved.
+          # What GitHub gives back has to be what is here, file by file. Its own list proves nothing.
           gh release download "$TAG" --dir "$RUNNER_TEMP/back"
-          python3 -B "$GITHUB_WORKSPACE/rust/deploy/release/release.py" sums "$RUNNER_TEMP/back" --check
+          python3 -B "$GITHUB_WORKSPACE/rust/deploy/release/release.py" back . "$RUNNER_TEMP/back"
           # Never the latest, a final one neither: 1.x would offer it to everybody.
           gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE" --latest=false
       - name: Tell the apps

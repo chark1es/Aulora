@@ -16,6 +16,8 @@ mod visit;
 
 pub(crate) use accounts::{rename, ways_in};
 pub(crate) use oidc::Cache;
+pub(crate) use proof::code_counts;
+pub(crate) use reset::reset_counts;
 pub(crate) use sessions::{confirmed, end_for_bot, start_for_bot};
 pub(crate) use settings::{can_be_saved, for_legacy, group_role_map, offered};
 pub use {

@@ -382,7 +382,7 @@ fn a_visit_is_saved_before_the_browser_opens_and_survives_the_app() {
     let mut client = at_the_ways();
     let google = Action::Provider("google".into());
     let out = client.act(&google, &Typed::default(), NOW);
-    let [Do::Keep { ticket, saved }] = &out[..] else {
+    let [Do::Keep { ticket, saved, .. }] = &out[..] else {
         panic!("{out:?}")
     };
     assert!(saved.visit.is_some());
@@ -934,7 +934,8 @@ fn a_page_that_ended_the_app_is_not_opened_again() {
     let _ = std::fs::remove_file(&path);
     let run_at = |path: &std::path::Path, place: Option<Place>| {
         let (mut client, _) = Client::new(Device::default(), chance(), AUTHORITY);
-        let note = Note::begin(path.to_owned(), place, &mut client);
+        let mut note = Note::begin(path.to_owned(), place, &mut client);
+        note.try_now(&mut client);
         client.shown(true, NOW);
         let saved = Saved {
             accounts: vec![kept("mira")],
@@ -990,11 +991,71 @@ fn a_page_that_ended_the_app_is_not_opened_again() {
     note.follow(&client);
     assert!(!path.exists());
 
+    // Someone left it before the accounts were there.
+    let (mut client, _) = Client::new(Device::default(), chance(), AUTHORITY);
+    let mut note = Note::begin(path.clone(), place.clone(), &mut client);
+    note.try_now(&mut client);
+    client.shown(true, NOW);
+    note.follow(&client);
+    assert!(path.exists());
+    client.shown(false, NOW);
+    note.follow(&client);
+    assert!(!path.exists());
+
     // Without a note nobody could tell next time, so nothing is tried. This folder is a file.
     std::fs::write(&path, b"").unwrap();
     let (mut client, _) = run_at(&path.join("note"), place);
     assert_eq!(stack(&mut client), list);
     std::fs::remove_file(&path).unwrap();
+}
+
+/// iOS starts it for a push that shows nothing, and ends it again without a word.
+#[test]
+fn a_start_that_nobody_sees_says_nothing_about_the_open_pages() {
+    use crate::reopening::{CLOSED, Note};
+    let name = format!("aulora-unseen-{}", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let _ = std::fs::remove_file(&path);
+    let unseen = |place: &Option<Place>| {
+        let (mut client, _) = Client::new(Device::default(), chance(), AUTHORITY);
+        let mut note = Note::begin(path.clone(), place.clone(), &mut client);
+        let saved = Saved {
+            accounts: vec![kept("mira")],
+            visit: None,
+        };
+        client.handle(Event::Recalled(Ok(saved)), NOW);
+        note.follow(&client);
+        (client, note)
+    };
+    let (list, page) = (["chat.example.org"], ["chat.example.org", "Account"]);
+    let (mut client, _) = unseen(&None);
+    let own = client.accounts.all()[0].number;
+    tap(&mut client, Action::OpenAccount(own));
+    let place = client.place();
+
+    let (client, _) = unseen(&place);
+    assert!(!path.exists(), "nobody saw it");
+    assert_eq!(client.place(), place);
+    // The next one goes on until somebody opens the app, and shows the page then.
+    let (mut client, mut note) = unseen(&place);
+    note.try_now(&mut client);
+    assert!(path.exists());
+    client.shown(true, NOW);
+    note.follow(&client);
+    assert!(path.exists());
+    assert_eq!(stack(&mut client), page);
+
+    // That page has ended the app. A start for a push leaves this as it is.
+    let (client, _) = unseen(&place);
+    assert!(path.exists());
+    assert_eq!(client.place(), place);
+    let (mut client, mut note) = unseen(&place);
+    note.try_now(&mut client);
+    client.shown(true, NOW);
+    assert_eq!(stack(&mut client), list);
+    assert_eq!(status(&mut client), CLOSED);
+    note.follow(&client);
+    assert!(!path.exists());
 }
 
 mod chat;

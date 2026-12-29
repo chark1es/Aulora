@@ -76,6 +76,46 @@ fn words_that_are_typed_while_it_is_saved_stay_unsaved() {
     assert_eq!(app.last("people.write_note").1["seen"], START + 1);
 }
 
+/// What they save is about to be what the server has, so the text from before it is a change.
+#[test]
+fn going_back_to_the_old_words_while_it_is_saved_is_a_change_too() {
+    let backs: [fn(&mut App); 2] = [|app| app.write(""), |app| app.people.undo_note(&id("theo"))];
+    for back in backs {
+        let mut app = opened(None);
+        app.write("one");
+        app.save_note();
+        back(&mut app);
+        // The server says once more what it had before.
+        app.event("user:mira", "note", json!({"id": "theo"}));
+        app.answer("people.note", 200, &Value::Null);
+        app.done("people.write_note", json!(START + 1));
+        let still = app.note();
+        assert_eq!((still.text.as_str(), still.changed), ("", true));
+        assert_eq!(still.meanwhile, None);
+        app.save_note();
+        let (_, args) = app.last("people.write_note");
+        assert_eq!(
+            (&args["body"], &args["seen"]),
+            (&json!(""), &json!(START + 1))
+        );
+        app.done("people.write_note", Value::Null);
+        assert!(!app.note().changed);
+    }
+}
+
+/// The server took nothing, so the old words are no change.
+#[test]
+fn going_back_from_words_that_are_refused_leaves_nothing_to_save() {
+    let mut app = opened(None);
+    app.write("one");
+    app.save_note();
+    app.write("");
+    app.fail("people.write_note", Code::Conflict);
+    app.answer("people.note", 200, &Value::Null);
+    assert!(!app.note().changed);
+    assert_eq!(app.people.keep(), None);
+}
+
 /// The other device was faster, and nobody has heard of it here yet.
 #[test]
 fn a_save_that_the_server_refuses_shows_the_other_words() {

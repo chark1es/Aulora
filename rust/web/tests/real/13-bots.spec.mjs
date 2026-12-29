@@ -1,4 +1,5 @@
 // Webhooks, bots, and the tokens with which AI clients work on bots.
+import { randomBytes } from "node:crypto";
 import { SITE, expect, heading, messages, phone, row, stage, test, view } from "./people.mjs";
 
 const part = (page, name) => view(page).getByRole("region", { name, exact: true });
@@ -53,6 +54,48 @@ test("a webhook posts until its address is replaced", async ({ owner, newChannel
   await page.goto(`/chat/${channel}`);
   await expect(row(page, "Rain by noon")).toBeVisible();
   await expect(messages(page).getByText("Too late")).toHaveCount(0);
+});
+
+test("two people who change a webhook don't undo each other", async ({ owner, newChannel }) => {
+  const [here, there, third] = [await newChannel("weather"), await newChannel("alarms"), await newChannel("news")];
+  const label = async (channel) => (await owner.ask("access.channel", { channel })).name;
+  const name = unique("Station");
+  const token = `awh_${randomBytes(32).toString("base64url")}`;
+  const webhook = await owner.run("webhooks.create", { channel: here, name, token });
+  const now = async () => {
+    const own = (await owner.ask("webhooks.list")).find((one) => one.id === webhook);
+    return [own.name, own.channel];
+  };
+  const page = await owner.open("/admin/webhooks");
+  await press(page, `Change: ${name}`);
+  const dialog = page.getByRole("dialog", { name: "Change the webhook" });
+  const called = dialog.getByRole("textbox", { name: "Name", exact: true });
+  const save = () => dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await called.fill(`${name} on the ridge`);
+  // Nothing tells this page of it, so the server has to notice.
+  await owner.run("webhooks.update", { webhook, name: `${name} at the lake`, channel: there });
+  await save();
+  await expect(dialog.getByText("Somebody else has changed this meanwhile.")).toBeVisible();
+  await expect(called).toHaveValue(`${name} on the ridge`);
+  // Where they moved it is taken over, because nobody chose a channel here.
+  await expect(dialog.getByRole("combobox", { name: "Posts in" })).toHaveValue(there);
+  expect(await now()).toEqual([`${name} at the lake`, there]);
+  await dialog.getByRole("button", { name: "Keep mine" }).click();
+  await save();
+  await expect(dialog).toHaveCount(0);
+  expect(await now()).toEqual([`${name} on the ridge`, there]);
+
+  // The same with the channel.
+  await press(page, `Change: ${name} on the ridge`);
+  await dialog.getByRole("combobox", { name: "Posts in" }).selectOption({ label: await label(here) });
+  await owner.run("webhooks.update", { webhook, channel: third });
+  await save();
+  await expect(dialog.getByText(/^Somebody else has moved it to news/)).toBeVisible();
+  expect((await now())[1]).toBe(third);
+  await save();
+  await expect(dialog).toHaveCount(0);
+  expect((await now())[1]).toBe(here);
+  await owner.run("webhooks.delete", { webhook });
 });
 
 /** Makes a bot without the client. */
@@ -302,6 +345,93 @@ test("two people write the same file", async ({ owner }) => {
   await expect(code(page)).toHaveValue("// theirs\n");
   await owner.run("bots.delete", { bot });
   await expect(view(page).getByText("This bot isn't here any more.")).toBeVisible();
+});
+
+test("two people save the same file at once", async ({ owner }) => {
+  const bot = await newBot(owner, "Race");
+  const page = await owner.open(`/admin/bots/${bot}`);
+  await expect(code(page)).toHaveValue(/new Bot/);
+  // This page hears of the other text only after it has sent its own.
+  let holds = true;
+  const held = [];
+  await page.route(/\/v2\/query\/bots\.source$/, async (route) => {
+    if (holds) await new Promise((go) => held.push(go));
+    await route.continue();
+  });
+  const theirs = [{ path: "main.ts", content: "// theirs\n" }];
+  await owner.run("bots.save_files", { bot, files: theirs });
+  await code(page).fill("// mine\n");
+  await press(page, "Save the code");
+  await expect(page.getByText(/^main\.ts was changed after you began/).first()).toBeVisible();
+  const newest = async () => (await owner.ask("bots.source", { bot })).files[0].content;
+  expect(await newest()).toBe("// theirs\n");
+  holds = false;
+  for (const go of held.splice(0)) go();
+  const words = view(page).getByText("Somebody else has changed this file meanwhile.");
+  await expect(words).toBeVisible();
+  await expect(code(page)).toHaveValue("// mine\n");
+  await press(page, "Keep mine");
+  await press(page, "Save the code");
+  await expect.poll(newest).toBe("// mine\n");
+  await page.unrouteAll({ behavior: "wait" });
+  await owner.run("bots.delete", { bot });
+});
+
+test("a text that is taken back while it is saved can be saved too", async ({ owner }) => {
+  const bot = await newBot(owner, "Undone");
+  const { held, hold, release } = await slow(owner);
+  const page = await owner.open(`/admin/bots/${bot}`);
+  await expect(code(page)).toHaveValue(/new Bot/);
+  const before = await code(page).inputValue();
+  const about = part(page, "What it is").getByRole("textbox", { name: "Description", exact: true });
+  await code(page).fill("// another\n");
+  hold();
+  await press(page, "Save the code");
+  await expect.poll(() => held.length).toBe(1);
+  await code(page).fill(before);
+  release();
+  const save = view(page).getByRole("button", { name: "Save the code" });
+  await expect(save).toBeEnabled();
+  await expect(code(page)).toHaveValue(before);
+  await save.click();
+  const newest = async () => (await owner.ask("bots.source", { bot })).files[0].content;
+  await expect.poll(newest).toBe(before);
+  await expect(save).toBeDisabled();
+
+  // The same for one line, whose new text comes back before the answer.
+  await about.fill("Another");
+  const heard = page.waitForResponse((one) => one.url().endsWith("/v2/query/bots.list"));
+  hold();
+  await about.press("Enter");
+  await expect.poll(() => held.length).toBe(1);
+  await about.fill("");
+  await heard;
+  release();
+  await expect(about).toHaveValue("");
+  await about.press("Enter");
+  const described = async () =>
+    (await owner.ask("bots.list")).find((one) => one.id === bot).description ?? "";
+  await expect.poll(described).toBe("");
+  await owner.run("bots.delete", { bot });
+});
+
+test("large files are saved together", async ({ owner }) => {
+  const bot = await newBot(owner, "Heavy");
+  const page = await owner.open(`/admin/bots/${bot}`);
+  await expect(code(page)).toHaveValue(/new Bot/);
+  // As large as one may be, which is more than an ordinary command can carry.
+  const sizes = [256 * 1024, 150 * 1024];
+  await code(page).fill("a".repeat(sizes[0]));
+  await field(page, "Path of a file, such as lib/words.ts").fill("more.ts");
+  await press(page, "Add it");
+  await field(page, "Code of more.ts").fill("b".repeat(sizes[1]));
+  await press(page, "Save the code");
+  const lengths = async () => {
+    const { files } = await owner.ask("bots.source", { bot });
+    return files.map((file) => file.content.length);
+  };
+  await expect.poll(lengths).toEqual(sizes);
+  await owner.run("bots.delete", { bot });
 });
 
 test("what is typed stays while there is no connection", async ({ owner }) => {

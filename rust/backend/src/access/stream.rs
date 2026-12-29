@@ -3,12 +3,13 @@ use super::{
     WORKSPACE, directs, invites, store,
     views::{self, access, browse, channels},
 };
-use crate::{Error, Event, Result, Stream, View};
+use crate::{Error, Event, Result, State, Stream, View};
 use aulora_api::{
     Id,
     access::{InviteChange, MemberChange, UserSnapshot, WorkspaceSnapshot},
 };
 use serde_json::Value;
+use sqlx::PgConnection;
 use std::collections::HashMap;
 
 /// Leaves out an event when the same one follows in this batch. Each is read
@@ -119,6 +120,20 @@ impl Stream for Workspace {
     }
 }
 
+/// The conversations of an account, and how it arranges its channels.
+async fn own(state: &State, db: &mut PgConnection, user: &Id, now: i64) -> Result<UserSnapshot> {
+    let person = store::person(db, user, now).await?;
+    let (directs, more) = directs::recent(state, db, &person).await?;
+    let arranged = directs::preferences(db, user, None).await?;
+    Ok(UserSnapshot {
+        member: person.active(),
+        directs,
+        more,
+        preferences: arranged.preferences,
+        more_preferences: arranged.more,
+    })
+}
+
 /// `user:<id>`, for that account alone, also before it is a member. Another
 /// feature may add events of its own: unknown kinds are passed on as stored.
 pub(super) struct User;
@@ -135,15 +150,9 @@ impl Stream for User {
 
     async fn snapshot(view: &mut View, _: &str) -> Result<Value> {
         let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
-        let db = view.db();
-        let person = store::person(db, &user, now).await?;
-        let (directs, more) = directs::recent(&state, db, &person).await?;
-        Ok(serde_json::to_value(UserSnapshot {
-            member: person.active(),
-            directs,
-            more,
-            preferences: directs::preferences(db, &user, None).await?,
-        })?)
+        Ok(serde_json::to_value(
+            own(&state, view.db(), &user, now).await?,
+        )?)
     }
 
     async fn hydrate(view: &mut View, _: &str, events: &[Event]) -> Result<Vec<Option<Value>>> {
@@ -168,13 +177,13 @@ impl Stream for User {
                     None => None,
                 },
                 "preference" => match subject(event) {
-                    Some(id) => directs::preferences(db, &user, Some(&id))
+                    Some(id) => directs::preference_of(db, &user, &id)
                         .await?
-                        .pop()
                         .map(serde_json::to_value)
                         .transpose()?,
                     None => None,
                 },
+                "own" => Some(serde_json::to_value(own(&state, db, &user, now).await?)?),
                 _ => Some(event.data.clone()),
             });
         }

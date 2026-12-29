@@ -405,7 +405,9 @@ pub struct WorkspaceSnapshot {
 }
 
 /// The snapshot of `user:<id>`. Its events are `access`, `direct` ([`Channel`])
-/// and `preference` ([`Preference`]).
+/// and `preference` ([`Preference`]). `own` has all of this again, because which
+/// conversations there are has changed: after joining, and after leaving one. It
+/// replaces what the client holds, as a snapshot does.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserSnapshot {
@@ -413,7 +415,10 @@ pub struct UserSnapshot {
     /// The pinned ones and the newest others. If `more`, continue with [`Directs`].
     pub directs: Vec<Channel>,
     pub more: bool,
+    /// By channel ID. If `more_preferences`, continue with [`Preferences`].
     pub preferences: Vec<Preference>,
+    #[serde(default)]
+    pub more_preferences: bool,
 }
 
 /// One person's own arrangement of a channel. Nobody else sees it.
@@ -423,6 +428,15 @@ pub struct Preference {
     pub channel: Id,
     pub pinned_at: Option<i64>,
     pub hidden: bool,
+}
+
+/// A part of how one person arranges their channels, by channel ID. If `more`,
+/// continue with [`Preferences`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Arrangement {
+    pub preferences: Vec<Preference>,
+    pub more: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -568,7 +582,8 @@ pub enum InviteMail {
     Waiting { reason: Option<String> },
     /// The mail relay has taken it. Whether it arrived, the server can't know.
     Sent,
-    /// Nobody tries again. The link still works, and a new invite sends a new mail.
+    /// Nobody tries again. The link works for as long as the invite does, and a new invite sends a
+    /// new mail.
     Failed { reason: String },
 }
 
@@ -591,7 +606,7 @@ pub struct Invite {
     /// The last characters of the code, to tell invites apart.
     pub hint: String,
     pub email: Option<String>,
-    /// `None` if the server sent no mail for it.
+    /// `None` if the server sent no mail for it, also because it was over before that.
     pub mail: Option<InviteMail>,
     /// Zero is unlimited.
     pub max_uses: i32,
@@ -709,11 +724,19 @@ macro_rules! requests {
 
 requests! { Command:
     /// Fields left out stay as they are.
+    ///
+    /// Here and in every command below, a field that begins with `before` is what the person saw
+    /// when they made this change. If somebody else has made something else of it since, it is a
+    /// [`Conflict`](crate::Code::Conflict), and nothing is changed. Without it nobody compares.
     UpdateWorkspace("access.update_workspace") -> () {
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
+        before_name: Option<String>,
+        #[serde(default)]
         description: Option<String>,
+        #[serde(default)]
+        before_description: Option<String>,
         #[serde(default)]
         icon_seed: Option<String>,
     }
@@ -725,6 +748,8 @@ requests! { Command:
         invite_only: Option<bool>,
         #[serde(default)]
         allowed_email_domains: Option<Vec<String>>,
+        #[serde(default)]
+        before_email_domains: Option<Vec<String>>,
         #[serde(default)]
         voice_enabled: Option<bool>,
         #[serde(default)]
@@ -774,15 +799,24 @@ requests! { Command:
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
+        before_name: Option<String>,
+        #[serde(default)]
         color: Option<String>,
+        /// Empty if it had none.
+        #[serde(default)]
+        before_color: Option<String>,
         #[serde(default)]
         hoisted: Option<bool>,
         #[serde(default)]
         mentionable: Option<bool>,
     }
+    /// Replaces all of them, so an old set would give back what somebody has just taken away.
+    /// Clients always send `before`.
     SetRolePermissions("access.set_role_permissions") -> () {
         role: Id,
         permissions: Permissions,
+        #[serde(default)]
+        before: Option<Permissions>,
     }
     /// Every role below the caller's highest, highest first.
     ArrangeRoles("access.arrange_roles") -> () {
@@ -804,6 +838,9 @@ requests! { Command:
     SetNickname("access.set_nickname") -> () {
         user: Id,
         nickname: Option<String>,
+        /// Empty if there was none.
+        #[serde(default)]
+        before: Option<String>,
     }
     /// Someone in a timeout can read and do nothing else. Without a duration
     /// the timeout ends.
@@ -832,6 +869,8 @@ requests! { Command:
     RenameCategory("access.rename_category") -> () {
         category: Id,
         name: String,
+        #[serde(default)]
+        before: Option<String>,
     }
     /// The named categories change places among themselves, first to last.
     ArrangeCategories("access.arrange_categories") -> () {
@@ -845,6 +884,10 @@ requests! { Command:
     SetOverrides("access.set_overrides") -> () {
         scope: Scope,
         overrides: Vec<Override>,
+        /// All that there were. Clients always send it: an old list would give back what somebody
+        /// has just taken away.
+        #[serde(default)]
+        before: Option<Vec<Override>>,
     }
     ClearOverride("access.clear_override") -> () {
         scope: Scope,
@@ -876,7 +919,12 @@ requests! { Command:
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
+        before_name: Option<String>,
+        #[serde(default)]
         topic: Option<String>,
+        /// Empty if there was none.
+        #[serde(default)]
+        before_topic: Option<String>,
     }
     ArchiveChannel("access.archive_channel") -> () {
         channel: Id,
@@ -1009,6 +1057,10 @@ requests! { Query:
     /// The caller's conversations, newest first.
     Directs("access.directs") -> Page<Channel> {
         before: Option<Cursor>,
+    }
+    /// How the caller arranges their channels: what they have hidden or pinned.
+    Preferences("access.preferences") -> Arrangement {
+        after: Option<Id>,
     }
     GetOverrides("access.overrides") -> Vec<Override> {
         scope: Scope,

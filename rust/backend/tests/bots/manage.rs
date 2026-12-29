@@ -141,6 +141,8 @@ async fn a_new_bot_can_do_nothing() {
         bot: made.clone(),
         name: Some(name.into()),
         description: Some(" Waves. ".into()),
+        before_name: None,
+        before_description: None,
     };
     assert_eq!(
         code(run(&server, "admin", rename("7")).await),
@@ -229,6 +231,58 @@ async fn nobody_gives_a_bot_more_than_they_hold() {
 
 /// A bot reads as much as somebody in the room. So whoever can't read there gets neither
 /// its token nor its code nor what it prints, also as an owner.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_managers_do_not_undo_what_a_bot_may() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let bot = run(&server, "owner", new_bot("Helper")).await.unwrap();
+    let send = Permissions::of(&[Permission::SendMessages]);
+    let react = Permissions::of(&[Permission::AddReactions]);
+    let here = || Some(vec![id("general")]);
+    let give = |now: (Permissions, Option<Vec<Id>>), seen: (Permissions, Option<Vec<Id>>)| {
+        let before = Some(Granted {
+            grants: seen.0,
+            channels: seen.1,
+        });
+        SetGrants {
+            bot: bot.clone(),
+            grants: now.0,
+            channels: now.1,
+            before,
+        }
+    };
+    let none = Permissions::NONE;
+    let both = send.with(react);
+    run(&server, "owner", give((both, here()), (none, None)))
+        .await
+        .unwrap();
+    // One takes a right away, and the old list of another one would give it back.
+    run(&server, "owner", give((send, here()), (both, here())))
+        .await
+        .unwrap();
+    let late = run(&server, "owner", give((both, None), (both, here()))).await;
+    assert_eq!(code(late), Code::Conflict);
+    let late = run(&server, "owner", give((send, Some(vec![])), (send, None))).await;
+    assert_eq!(code(late), Code::Conflict);
+    run(&server, "owner", give((none, here()), (send, here())))
+        .await
+        .unwrap();
+    let rename = |name: &str, before: &str| UpdateBot {
+        bot: bot.clone(),
+        name: Some(name.into()),
+        before_name: Some(before.into()),
+        description: None,
+        before_description: None,
+    };
+    run(&server, "owner", rename("Porter", "Helper"))
+        .await
+        .unwrap();
+    let late = run(&server, "owner", rename("Guide", "Helper")).await;
+    assert_eq!(code(late), Code::Conflict);
+    server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn nobody_reads_a_channel_through_a_bot() {
     let Some(server) = workspace().await else {
@@ -483,7 +537,14 @@ async fn a_bot_that_leaves_bothers_nobody_outside() {
             .await
             .unwrap();
     }
+    let own = format!(
+        "SELECT count(*) FROM stream_events WHERE stream = 'user:{}' AND kind = 'own'",
+        bot.user
+    );
+    assert_eq!(count(&server, &own).await, 0);
     give_token(&server, &bot.id).await;
+    // It is told itself which conversations it still has.
+    assert_eq!(count(&server, &own).await, 1);
     let mut news = PgListener::connect_with(server.state.pool()).await.unwrap();
     news.listen("aulora").await.unwrap();
     drain(&server).await;

@@ -30,7 +30,7 @@ use tokio::{
 };
 
 use crate::{
-    Do, Event, Saved, Timer, Unopened,
+    Do, Event, Left, Saved, Timer, Unopened, left,
     net::{End, Server, Trust},
 };
 
@@ -50,6 +50,10 @@ pub trait Vault {
     /// False if these sign-ins last only until the app ends. Never writes anything in the
     /// clear.
     fn write(&mut self, saved: &Saved) -> bool;
+    /// Where it stands who has left. It has to be the folder of [`Net::noting`].
+    fn left(&self) -> Option<&Left> {
+        None
+    }
 }
 
 /// The main thread's end.
@@ -57,6 +61,7 @@ pub struct Net {
     orders: UnboundedSender<Do>,
     events: Receiver<Posted>,
     posted: Arc<AtomicBool>,
+    left: Option<Left>,
 }
 
 /// An event on its way to the main thread.
@@ -122,11 +127,25 @@ impl Net {
             orders,
             events,
             posted,
+            left: None,
         })
+    }
+
+    /// Writes down who leaves before [`Net::order`] returns, for the next start. The vault needs
+    /// the same folder.
+    #[must_use]
+    pub fn noting(self, left: Left) -> Self {
+        Self {
+            left: Some(left),
+            ..self
+        }
     }
 
     /// Everything but [`Do::Browse`], which the main thread does itself.
     pub fn order(&self, order: Do) {
+        if let Some(left) = &self.left {
+            left.note(&order);
+        }
         // The thread lives as long as this.
         let _ = self.orders.send(order);
     }
@@ -257,9 +276,13 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
         match order {
             // Neither takes longer than the system's key store does, and nothing else
             // should happen before it is done.
-            Do::Recall => desk.tell(Event::Recalled(self.vault.read())),
-            Do::Keep { ticket, saved } => {
-                let kept = self.vault.write(&saved);
+            Do::Recall => desk.tell(Event::Recalled(left::recall(&mut self.vault))),
+            Do::Keep {
+                ticket,
+                saved,
+                gone,
+            } => {
+                let kept = left::keep(&mut self.vault, &saved, &gone);
                 desk.tell(Event::Saved { ticket, kept });
             }
             Do::Check { ticket, origin } => {
@@ -506,7 +529,12 @@ mod tests {
 
     fn keep(ticket: u64) -> Do {
         let saved = Saved::default();
-        Do::Keep { ticket, saved }
+        let gone = vec![];
+        Do::Keep {
+            ticket,
+            saved,
+            gone,
+        }
     }
 
     #[test]

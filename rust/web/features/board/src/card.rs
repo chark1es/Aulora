@@ -235,15 +235,20 @@ impl Whole {
     /// For a click, where nothing that was typed can get lost.
     pub fn apply(self, change: Change) {
         spawn_local(async move {
-            match self.change(change).await {
-                Ok(()) => {}
-                Err(Unsaved::Contested) => self
-                    .open
-                    .shell
-                    .tell("Someone else changed this at the same moment. The card shows theirs."),
-                Err(Unsaved::Refused(why)) => self.open.shell.tell(why),
+            if let Err(why) = self.tried(change).await {
+                self.open.shell.tell(why);
             }
         });
+    }
+
+    /// The same for whoever has something to do after that. An error is why it isn't saved.
+    pub async fn tried(self, change: Change) -> Result<(), String> {
+        self.change(change).await.map_err(|unsaved| match unsaved {
+            Unsaved::Contested => {
+                "Someone else changed this at the same moment. The card shows theirs.".into()
+            }
+            Unsaved::Refused(why) => why,
+        })
     }
 
     pub fn has_older(&self) -> bool {

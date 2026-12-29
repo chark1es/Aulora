@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::{Account, Accounts, Do, Now as Clock, Told};
 use aulora_api::{Id, board::SearchCards};
-use aulora_boards::{Back, Boards, Carrier, Now, Out, Picked, Say, Setting, Spot, Step};
+use aulora_boards::{Back, Boards, Carrier, Now, Out, Picked, Say, Setting, Spot, Step, meanwhile};
 use aulora_client_board::{Change, ItemChange, Slot};
 
 use super::{Act, Ask, Pane, Seen, Text, When, columns::Looking};
@@ -50,6 +50,8 @@ pub(crate) struct Desk {
     pub looking: BTreeMap<Id, Looking>,
     /// Texts that only this phone knows, such as a filter.
     pub own: BTreeMap<Text, String>,
+    /// What was set there when someone began each of them.
+    began: BTreeMap<Text, String>,
     pub problems: BTreeMap<Text, String>,
     /// The field on the screen, and what it is for.
     pub held: Option<(Text, Held)>,
@@ -65,6 +67,32 @@ pub(crate) struct Desk {
 impl Desk {
     pub fn boards(&self) -> &Boards {
         self.carrier.boards()
+    }
+
+    /// Keeps a text that only this phone knows.
+    fn keep(&mut self, text: &Text, words: String) {
+        if !self.own.contains_key(text) {
+            let now = self.set(text);
+            self.began.insert(text.clone(), now);
+        }
+        self.own.insert(text.clone(), words);
+    }
+
+    fn forget(&mut self, text: &Text) {
+        self.own.remove(text);
+        self.began.remove(text);
+    }
+
+    /// What somebody else has set there since someone began to write. Only once: whoever saves
+    /// after that has seen it.
+    fn beaten(&mut self, text: &Text) -> Option<String> {
+        let (own, began) = (self.own.get(text)?, self.began.get(text)?);
+        let now = self.set(text);
+        if now == *began || now == own.trim() {
+            return None;
+        }
+        self.began.insert(text.clone(), now.clone());
+        Some(now)
     }
 }
 
@@ -108,7 +136,7 @@ fn carried(account: u64, desk: &mut Desk, step: Step, now: Clock) -> Outcome {
             Say::Tell(why) => out.tells.push(why),
             Say::Speak(words) => out.hints.push(Hint::Say(words)),
             Say::MadeBoard(board) => {
-                desk.own.remove(&Text::NewBoard);
+                desk.forget(&Text::NewBoard);
                 desk.is_private = false;
                 out.closes
                     .push((account, |pane| *pane == crate::Pane::Board(Pane::New)));
@@ -176,7 +204,7 @@ impl Desks {
             _ => {
                 if let Some(desk) = self.desks.get_mut(&account) {
                     desk.problems.remove(text);
-                    desk.own.insert(text.clone(), words);
+                    desk.keep(text, words);
                 }
                 Outcome::default()
             }
@@ -239,6 +267,7 @@ impl Desks {
                 cards: BTreeSet::new(),
                 looking: BTreeMap::new(),
                 own: BTreeMap::new(),
+                began: BTreeMap::new(),
                 problems: BTreeMap::new(),
                 held: None,
                 is_private: false,
@@ -714,11 +743,14 @@ impl Client {
     fn save_text(&mut self, account: u64, text: &Text, now: Clock) -> Vec<Do> {
         let own = self.sections.board.get(account);
         let own = own.map(|desk| desk.text(text)).unwrap_or_default();
-        let mut problem = None;
+        let theirs = self.sections.board.get_mut(account);
+        let theirs = theirs.and_then(|desk| desk.beaten(text));
+        let mut problem = theirs.map(|now| meanwhile(&now));
         let mut out = vec![];
         // Several cards are often made one after the other.
         let mut stays = false;
         match text {
+            _ if problem.is_some() => {}
             Text::Card(card, Spot::Comment) => {
                 let lists = self.accounts.account(account).map(|own| &own.lists);
                 let names = lists.map(|lists| aulora_conversation::nameable(lists, None, false));
@@ -804,7 +836,7 @@ impl Client {
                     self.hints.push(Hint::Tick);
                 }
                 if !stays {
-                    desk.own.remove(text);
+                    desk.forget(text);
                 }
             }
         }
@@ -841,7 +873,7 @@ impl Client {
             _ => vec![],
         };
         if let Some(desk) = self.sections.board.get_mut(account) {
-            desk.own.remove(text);
+            desk.forget(text);
             desk.problems.remove(text);
         }
         self.leave_text(account, text);

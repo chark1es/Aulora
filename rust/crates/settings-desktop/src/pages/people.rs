@@ -125,6 +125,8 @@ pub fn role(view: &mut View, id: &Id, form: &mut Form) {
             color: None,
             hoisted,
             mentionable,
+            before_name: None,
+            before_color: None,
         };
         let command = update(Some(!role.hoisted), None);
         let note = "Its members have a heading of their own in the list of people.";
@@ -803,9 +805,7 @@ fn row_of(view: &View, form: &mut Form, invite: &Invite, ends: May) {
     if let Some(note) = &invite.note {
         detail.push(note.clone());
     }
-    if let Some(mail) = &invite.mail {
-        detail.push(words::invite_mail(mail));
-    }
+    detail.extend(words::invite_mail(invite));
     let came: Vec<String> = invite
         .redemptions
         .iter()

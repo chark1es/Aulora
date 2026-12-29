@@ -523,6 +523,7 @@ impl FileView {
                 .border_color(kit::color(if here { colors.text } else { colors.chat }))
                 .children(SIDES.map(half));
             match row.change {
+                // Mouse only: the arrow keys and two buttons go from change to change.
                 Some(change) => line
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.go_to_change(change, cx)))

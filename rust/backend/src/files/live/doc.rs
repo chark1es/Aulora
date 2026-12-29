@@ -5,7 +5,7 @@
 //! the size of everything. If the sizes don't add up to the places that Google gave, the
 //! tab is shown and can't be edited: a wrong place would change something else.
 use super::{
-    super::edit::Refusal,
+    super::{edit::Refusal, engines::Part},
     whole::{Whole, whole},
 };
 use aulora_api::documents::{
@@ -843,37 +843,37 @@ impl Tab {
         found
     }
 
-    /// What each table holds, in the order that the wire counts them.
-    pub fn tables(&self) -> Vec<String> {
-        fn walk(body: &[Node], found: &mut Vec<String>) {
-            for node in body {
-                let Node::Table(grid) = node else { continue };
-                let own = found.len();
-                found.push(String::new());
-                let mut all = String::new();
-                for row in &grid.rows {
-                    all.push('\u{1e}');
-                    for cell in row {
-                        all.push('\u{1f}');
-                        for node in &cell.body {
-                            if let Node::Paragraph(par) = node {
-                                all.push('\u{1d}');
-                                all.push_str(&par.text());
-                            }
-                        }
-                        walk(&cell.body, found);
-                    }
+    /// Its paragraphs and tables as they stand in each other, in the order that the wire counts
+    /// them.
+    pub fn parts(&self) -> Vec<Part> {
+        fn walk(body: &[Node], (paragraphs, tables): (&mut usize, &mut usize)) -> Vec<Part> {
+            let each = body.iter().map(|node| match node {
+                Node::Paragraph(par) => {
+                    *paragraphs += 1;
+                    Part::Paragraph(*paragraphs - 1, par.text())
                 }
-                found[own] = all;
-            }
+                Node::Table(grid) => {
+                    *tables += 1;
+                    let own = *tables - 1;
+                    let mut rows = Vec::with_capacity(grid.rows.len());
+                    for row in &grid.rows {
+                        let cells = row.iter();
+                        let cells =
+                            cells.map(|cell| walk(&cell.body, (&mut *paragraphs, &mut *tables)));
+                        rows.push(cells.collect());
+                    }
+                    Part::Table(own, rows)
+                }
+                Node::Fixed(_) => Part::Other,
+            });
+            each.collect()
         }
-        let mut found = Vec::new();
-        walk(&self.body, &mut found);
-        found
+        walk(&self.body, (&mut 0, &mut 0))
     }
 
-    /// Everything that a removed paragraph, row or column takes with it. None for any other
-    /// step, and for a place that isn't there.
+    /// Everything that a removed paragraph, row or column takes with it. For a new look or a
+    /// link, all that the paragraph has, since something in it gets another one. None for any
+    /// other step, and for a place that isn't there.
     pub fn loses(&self, edit: &WordEdit) -> Option<Vec<Whole>> {
         fn paragraphs<'a>(body: &'a [Node], found: &mut Vec<&'a Par>) {
             for node in body {
@@ -904,9 +904,17 @@ impl Tab {
         };
         let mut gone = Vec::new();
         match edit {
-            WordEdit::RemoveParagraph { paragraph, .. } => {
+            WordEdit::RemoveParagraph { paragraph, .. }
+            | WordEdit::FormatText { paragraph, .. }
+            | WordEdit::FormatParagraph { paragraph, .. }
+            | WordEdit::Link { paragraph, .. } => {
                 paragraphs(&self.body, &mut gone);
                 gone = vec![gone.get(*paragraph).copied()?];
+            }
+            // The look of the second goes.
+            WordEdit::JoinParagraphs { paragraph, .. } => {
+                paragraphs(&self.body, &mut gone);
+                gone = vec![gone.get(*paragraph + 1).copied()?];
             }
             WordEdit::RemoveRow { table, row, .. } => {
                 for cell in grid(*table)?.rows.get(*row)? {

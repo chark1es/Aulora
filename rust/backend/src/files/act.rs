@@ -2,7 +2,9 @@
 //! to the storage or to Drive, which no command may do while it holds its locks. The
 //! log applies each at most once for its save ID.
 use super::{
-    MAX_FILE, busy, drive,
+    MAX_FILE,
+    asked::{Asked, Noted},
+    busy, drive,
     edit::{self, Author, Change, Changed, Refusal},
     engines, format_of, from_log,
     host::{access, actor, fork_access, open_name},
@@ -22,7 +24,7 @@ use aulora_api::{
     documents::TextKind,
     files::{self as api, Action, Decision, Edited, Once, Saved, Side, Viewed},
 };
-use aulora_files::{Actor, Choice, Fork, Receipt, detect, settled};
+use aulora_files::{Actor, Attach, Choice, Fork, Receipt, detect, settled};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State as Shared},
@@ -125,6 +127,19 @@ async fn uploaded(state: &State, caller: &Caller, upload: &Id) -> Result<Vec<u8>
 impl Act for api::Create {
     async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
         let actor = author(state, caller, &self.once)?;
+        let (name, upload) = (&self.name, &self.upload);
+        let asked = (
+            "create",
+            name,
+            self.format,
+            &self.place,
+            &self.people,
+            upload,
+        );
+        let asked = Asked::new(state, caller, (&self.file, &self.once.save), &asked).await?;
+        if let Some(done) = asked.done(state, caller).await? {
+            return Ok(done);
+        }
         let _room = state.files().room(&caller.user).await?;
         let bytes = uploaded(state, caller, &self.upload).await?;
         let format = settled(to_format(self.format), &bytes)
@@ -138,7 +153,8 @@ impl Act for api::Create {
             format,
             access: access(&caller.user, &self.place, &self.people),
         };
-        let done = log(state).await?.create(&actor, command, &bytes).await;
+        let log = log(state).await?;
+        let done = log.create_with(&actor, command, &bytes, &asked).await;
         saved(done.map_err(from_log)?)
     }
 }
@@ -167,7 +183,7 @@ async fn save(
     file: &Id,
     once: &Once,
     base: i64,
-    bytes: &[u8],
+    (bytes, attach): (&[u8], &dyn Attach),
 ) -> Result<Saved> {
     let command = aulora_files::Save {
         file: file.to_string(),
@@ -175,7 +191,8 @@ async fn save(
         epoch: once.epoch,
         base,
     };
-    let done = log(state).await?.save(actor, command, bytes).await;
+    let log = log(state).await?;
+    let done = log.save_with(actor, command, bytes, attach).await;
     let done = saved(done.map_err(from_log)?)?;
     drive::wake(state, file).await?;
     Ok(done)
@@ -184,9 +201,16 @@ async fn save(
 impl Act for api::Save {
     async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
         let actor = author(state, caller, &self.once)?;
+        let asked = ("save", self.base, &self.upload);
+        let asked = Asked::new(state, caller, (&self.file, &self.once.save), &asked).await?;
+        if let Some(done) = asked.done(state, caller).await? {
+            drive::wake(state, &self.file).await?;
+            return Ok(done);
+        }
         let _room = state.files().room(&caller.user).await?;
         let bytes = uploaded(state, caller, &self.upload).await?;
-        save(state, &actor, &self.file, &self.once, self.base, &bytes).await
+        let new = (&bytes[..], &asked as &dyn Attach);
+        save(state, &actor, &self.file, &self.once, self.base, new).await
     }
 }
 
@@ -207,9 +231,16 @@ pub(super) async fn version(
 impl Act for api::Restore {
     async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
         let actor = author(state, caller, &self.once)?;
+        let asked = ("restore", self.base, self.revision);
+        let asked = Asked::new(state, caller, (&self.file, &self.once.save), &asked).await?;
+        if let Some(done) = asked.done(state, caller).await? {
+            drive::wake(state, &self.file).await?;
+            return Ok(done);
+        }
         let _room = state.files().room(&caller.user).await?;
         let bytes = version(state, &actor, &self.file, self.revision).await?;
-        save(state, &actor, &self.file, &self.once, self.base, &bytes).await
+        let new = (&bytes[..], &asked as &dyn Attach);
+        save(state, &actor, &self.file, &self.once, self.base, new).await
     }
 }
 
@@ -395,19 +426,15 @@ impl Act for api::Edit {
             });
         }
         drop(before);
-        sqlx::query(
-            "INSERT INTO file_edits VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (file_id, save_id) DO UPDATE
-                SET merged = excluded.merged, stale_charts = excluded.stale_charts",
-        )
-        .bind(self.file.as_str())
-        .bind(self.once.save.as_str())
-        .bind(&digest)
-        .bind(merged)
-        .bind(stale_charts)
-        .execute(state.pool())
-        .await?;
-        let saved = save(state, &actor, &self.file, &self.once, on, &done.bytes).await?;
+        let noted = Noted {
+            file: self.file.clone(),
+            save: self.once.save.clone(),
+            digest,
+            merged,
+            stale_charts,
+        };
+        let new = (&done.bytes[..], &noted as &dyn Attach);
+        let saved = save(state, &actor, &self.file, &self.once, on, new).await?;
         Ok(Edited::Saved {
             saved,
             merged,
@@ -478,7 +505,7 @@ async fn made_of_both(
     caller: &Caller,
     resolve: &api::Resolve,
     (side, edits): (Side, &aulora_api::documents::Edits),
-) -> Result<std::result::Result<Vec<u8>, Saved>> {
+) -> Result<std::result::Result<(Vec<u8>, Noted), Saved>> {
     let (log, save) = (log(state).await?, &resolve.once.save);
     let sides = (resolve.conflict, resolve.head, resolve.tip, side);
     let asked = serde_json::to_vec(&(&caller.user, sides, edits))?;
@@ -503,18 +530,14 @@ async fn made_of_both(
     let _room = state.files().room(&caller.user).await?;
     let (_, made) = make(state, actor, caller, &edit, None).await?;
     let made = made.map_err(refused)?;
-    // The log's receipt says whether the save came to something. This says what was asked.
-    sqlx::query(
-        "INSERT INTO file_edits VALUES ($1, $2, $3, TRUE, $4)
-         ON CONFLICT (file_id, save_id) DO UPDATE SET stale_charts = excluded.stale_charts",
-    )
-    .bind(resolve.file.as_str())
-    .bind(save.as_str())
-    .bind(&digest)
-    .bind(made.stale_charts)
-    .execute(state.pool())
-    .await?;
-    Ok(Ok(made.bytes))
+    let noted = Noted {
+        file: resolve.file.clone(),
+        save: save.clone(),
+        digest,
+        merged: true,
+        stale_charts: made.stale_charts,
+    };
+    Ok(Ok((made.bytes, noted)))
 }
 
 impl Act for api::Resolve {
@@ -523,6 +546,7 @@ impl Act for api::Resolve {
         // One after another, as for edits: a repeat waits for the first and gets its answer.
         let mut turn = None;
         let mut merged = None;
+        let mut attach: Option<Box<dyn Attach>> = None;
         if let Decision::Edited { side, edits } = &self.decision {
             // Nobody has the server work on a file that they may not change.
             let right = {
@@ -535,7 +559,10 @@ impl Act for api::Resolve {
             }
             turn = Some(state.files().turn(format!("edit:{}", self.file)).await?);
             match made_of_both(state, &actor, caller, &self, (*side, edits)).await? {
-                Ok(bytes) => merged = Some(bytes),
+                Ok((bytes, noted)) => {
+                    merged = Some(bytes);
+                    attach = Some(Box::new(noted));
+                }
                 Err(done) => {
                     return Ok(Saved {
                         conflict: None,
@@ -552,7 +579,19 @@ impl Act for api::Resolve {
             } => Choice::Head,
             Decision::Keep { side: Side::Other } => Choice::Branch,
             Decision::Merged { upload } => {
+                let sides = (self.conflict, self.head, self.tip);
+                let asked = ("merge", sides, &upload);
+                let request = (&self.file, &self.once.save);
+                let asked = Asked::new(state, caller, request, &asked).await?;
+                if let Some(done) = asked.done(state, caller).await? {
+                    drive::wake(state, &self.file).await?;
+                    return Ok(Saved {
+                        conflict: None,
+                        ..done
+                    });
+                }
                 merged = Some(uploaded(state, caller, &upload).await?);
+                attach = Some(Box::new(asked));
                 Choice::Merged
             }
             Decision::KeepBoth {
@@ -560,6 +599,7 @@ impl Act for api::Resolve {
                 file,
                 name,
                 place,
+                seen,
                 people,
             } => Choice::KeepBoth(Fork {
                 keep: match side {
@@ -568,7 +608,7 @@ impl Act for api::Resolve {
                 },
                 file: file.to_string(),
                 name: name.trim().to_owned(),
-                access: fork_access(&caller.user, &place, &people, &self.file),
+                access: fork_access(&caller.user, &place, (&seen, &people), &self.file),
             }),
         };
         let command = aulora_files::Resolve {
@@ -581,7 +621,8 @@ impl Act for api::Resolve {
             choice,
         };
         let log = log(state).await?;
-        let done = log.resolve(&actor, command, merged.as_deref()).await;
+        let done = log.resolve_with(&actor, command, merged.as_deref(), attach.as_deref());
+        let done = done.await;
         let done = Saved {
             // The log names the one that has ended. Nobody has to decide about it any more.
             conflict: None,

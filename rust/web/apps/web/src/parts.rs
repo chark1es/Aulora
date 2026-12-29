@@ -50,6 +50,9 @@ part!(settings, end_visit, VISIT, |shell, _| {
     aulora_web_identity::finish_visit(shell);
     ().into_any()
 });
+part!(settings, ask_proof, PROOF, |shell, _| {
+    aulora_web_identity::proof(shell)
+});
 part!(
     people,
     draw_people,

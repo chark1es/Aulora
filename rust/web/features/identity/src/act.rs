@@ -1,20 +1,23 @@
 //! Commands from a view. Some want a recent proof that it's really this
 //! person, and then the server says so. This asks for it and tries again.
 use aulora_api::{
-    Code, Command, Failure,
+    Code, Command, EPOCH_MS, Failure, Id,
     identity::{Confirm, GetMe, Me, path},
 };
-use aulora_web_client::new_id;
-use aulora_web_shell::Shell;
+use aulora_web_client::{Order, new_id};
+use aulora_web_shell::{Part, Shell, on_first_use};
 use aulora_web_ui::{Dialog, TextField, follow, set_back};
 use futures_channel::oneshot;
 use leptos::{prelude::*, task::spawn_local};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{cell::Cell, time::Duration};
 
 /// The page's one dialog for a proof.
 #[derive(Clone, Copy)]
 struct Prover {
+    /// Draws [`proof`]. Few visits need it.
+    part: Part,
     open: RwSignal<bool>,
     /// Tells whoever waits. Dropping it means no.
     waiting: StoredValue<Option<oneshot::Sender<()>>, LocalStorage>,
@@ -24,8 +27,9 @@ thread_local! {
     static PROVER: Cell<Option<Prover>> = const { Cell::new(None) };
 }
 
-pub(crate) fn begin(shell: Shell) {
+pub(crate) fn begin(shell: Shell, part: Part) {
     let prover = Prover {
+        part,
         open: RwSignal::new(false),
         waiting: StoredValue::new_local(None),
     };
@@ -93,10 +97,11 @@ fn redraw_soon() {
 
 /// Every command goes through here, whatever its type is, so that the client
 /// has this code once.
-async fn act_as(shell: Shell, name: &'static str, args: Value) -> Option<Value> {
+async fn act_as(shell: Shell, order: Order, args: Value) -> Option<Value> {
     let live = shell.live();
+    let user = shell.user().get_untracked();
     UNDER_WAY.set(UNDER_WAY.get() + 1);
-    let answer = with_proof(|| live.send(new_id(), name, args.clone())).await;
+    let answer = with_proof(|| live.send(new_id(), order, args.clone())).await;
     UNDER_WAY.set(UNDER_WAY.get() - 1);
     match answer {
         Ok(output) => {
@@ -105,8 +110,10 @@ async fn act_as(shell: Shell, name: &'static str, args: Value) -> Option<Value> 
         }
         Err(failure) => {
             set_back();
-            // The page says by itself that nobody is signed in any more.
-            if failure.code != Code::SignInRequired {
+            // The page says by itself that nobody is signed in any more, and whoever is here now
+            // didn't want this.
+            let same = shell.user().get_untracked() == user;
+            if same && failure.code != Code::SignInRequired {
                 shell.tell(failure.message);
             }
             None
@@ -114,9 +121,62 @@ async fn act_as(shell: Shell, name: &'static str, args: Value) -> Option<Value> 
     }
 }
 
-fn run_as(shell: Shell, name: &'static str, args: Value, done: Box<dyn FnOnce(&Value)>) {
+/// A command for something outside of Aulora, such as a comment on GitHub. Store it before it
+/// leaves: if the page is closed before its answer comes, the next page runs the same one, and the
+/// server does it only once.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Once {
+    pub op: Id,
+    /// When somebody wanted it, by the server's clock.
+    at: i64,
+    name: String,
+    args: Value,
+}
+
+/// What came of a [`Once`].
+pub enum End {
+    Done(Value),
+    /// The server did nothing, and says why.
+    Refused(String),
+    /// Nobody can say it now. Run the same one again.
+    Unclear,
+}
+
+impl Once {
+    pub fn new<C: Command>(shell: Shell, command: &C) -> Self {
+        // It is stored by its name, and nobody hears of its size then.
+        const { assert!(!C::LARGE) };
+        Self {
+            op: new_id(),
+            at: shell.live().server_time(),
+            name: C::NAME.into(),
+            args: serde_json::to_value(command).unwrap_or_default(),
+        }
+    }
+
+    /// The server may have forgotten what became of it. Then it could be done twice, so somebody
+    /// has to look.
+    pub fn is_old(&self, shell: Shell) -> bool {
+        shell.live().server_time() - self.at > EPOCH_MS / 2
+    }
+
+    /// Without a connection it waits for one.
+    pub async fn run(&self, shell: Shell) -> End {
+        let live = shell.live();
+        let answer = live.send_stored(self.op.clone(), &self.name, self.args.clone());
+        match answer.await {
+            Ok(output) => End::Done(output),
+            Err(failure) => match failure.code {
+                Code::Unavailable | Code::SignInRequired => End::Unclear,
+                _ => End::Refused(failure.message),
+            },
+        }
+    }
+}
+
+fn run_as(shell: Shell, order: Order, args: Value, done: Box<dyn FnOnce(&Value)>) {
     spawn_local(async move {
-        if let Some(output) = act_as(shell, name, args).await {
+        if let Some(output) = act_as(shell, order, args).await {
             done(&output);
         }
     });
@@ -134,7 +194,7 @@ fn read<C: Command>(shell: Shell, output: &Value) -> Option<C::Output> {
 /// connection it waits for one.
 pub async fn act<C: Command>(shell: Shell, command: &C) -> Option<C::Output> {
     let args = serde_json::to_value(command).unwrap_or_default();
-    let output = act_as(shell, C::NAME, args).await?;
+    let output = act_as(shell, Order::of::<C>(), args).await?;
     read::<C>(shell, &output)
 }
 
@@ -146,7 +206,7 @@ pub fn run<C: Command>(shell: Shell, command: C, done: impl FnOnce(C::Output) + 
             done(output);
         }
     };
-    run_as(shell, C::NAME, args, Box::new(done));
+    run_as(shell, Order::of::<C>(), args, Box::new(done));
 }
 
 /// Deletes the account. Whatever comes of it, the shell clears this browser if the account is
@@ -161,8 +221,21 @@ pub(crate) fn delete_account(shell: Shell) {
     });
 }
 
+/// Above every view: nothing until the server wants a proof for the first time. If the dialog
+/// can't be loaded, whatever waits for the proof is refused as if somebody had closed it, and the
+/// next click tries again.
+pub(crate) fn above(shell: Shell) -> AnyView {
+    let prover = PROVER.get().expect("begin ran first");
+    on_first_use(shell, prover.part, vec![prover.open], Box::new(|| {}))
+}
+
+/// The dialog. Only for the part.
+pub fn proof(shell: Shell) -> AnyView {
+    view! { <Prove shell /> }.into_any()
+}
+
 #[component]
-pub(crate) fn Prove(shell: Shell) -> impl IntoView {
+fn Prove(shell: Shell) -> impl IntoView {
     let prover = PROVER.get().expect("begin ran first");
     let me = RwSignal::new(None::<Me>);
     let (secret, problem) = (RwSignal::new(String::new()), RwSignal::new(None::<String>));

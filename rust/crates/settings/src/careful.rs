@@ -16,7 +16,7 @@ use crate::{
     making::UNREADABLE,
 };
 
-const WAIT: &str = "Wait until the last change here is done.";
+pub(crate) const WAIT: &str = "Wait until the last change here is done.";
 const UNSAVED: &str = "Save your changes of this file first, or take them back.";
 const TAKEN: &str = "A file with that name is there already.";
 const GONE: &str = "That file isn’t there any more.";
@@ -118,6 +118,7 @@ impl Settings {
                 }],
                 delete: from.iter().cloned().collect(),
                 language: None,
+                base: Some(source.revision.revision),
             };
             Ok(Some(Act::command(page, command)))
         });

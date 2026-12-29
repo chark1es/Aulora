@@ -17,6 +17,42 @@ use crate::{
     words::ahead,
 };
 
+/// How many people to invite are offered at once.
+const OFFERED: usize = 40;
+
+/// Whom someone can press in the form for a meeting.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Invitees<'a> {
+    /// All who are invited, also if the search doesn't name them.
+    pub chosen: Vec<(&'a Id, &'a str)>,
+    /// Others whose names have the words, by name.
+    pub found: Vec<(&'a Id, &'a str)>,
+    /// More have them than are here.
+    pub more: bool,
+}
+
+/// `words` is what somebody writes to find people.
+pub fn invitees<'a>(
+    people: impl Iterator<Item = (&'a Id, &'a str)>,
+    chosen: &[Id],
+    words: &str,
+) -> Invitees<'a> {
+    let words = words.trim().to_lowercase();
+    let (mut own, others): (Vec<_>, Vec<_>) = people.partition(|(id, _)| chosen.contains(id));
+    let fits = |name: &str| !words.is_empty() && name.to_lowercase().contains(&words);
+    let mut found: Vec<_> = others.into_iter().filter(|(_, name)| fits(name)).collect();
+    for all in [&mut own, &mut found] {
+        all.sort_by_key(|(_, name)| name.to_lowercase());
+    }
+    let more = found.len() > OFFERED;
+    found.truncate(OFFERED);
+    Invitees {
+        chosen: own,
+        found,
+        more,
+    }
+}
+
 /// The stream that has them.
 pub const STREAM: &str = "meetings";
 /// The server lets a start be so much in the past.
@@ -515,6 +551,18 @@ impl Form {
             people: list(&self.people, &was.people),
             roles: list(&self.roles, &was.roles),
             invite_only: only.then_some(self.invite_only),
+            before_title: None,
+            before_description: None,
+            before_people: None,
+            before_roles: None,
+        };
+        // What it goes over, so that the server can say if there is something else by now.
+        let update = UpdateMeeting {
+            before_title: update.title.is_some().then_some(was.title),
+            before_description: update.description.is_some().then_some(was.description),
+            before_people: update.people.is_some().then_some(was.people),
+            before_roles: update.roles.is_some().then_some(was.roles),
+            ..update
         };
         let nothing = UpdateMeeting {
             meeting: meeting.id.clone(),
@@ -526,6 +574,10 @@ impl Form {
             people: None,
             roles: None,
             invite_only: None,
+            before_title: None,
+            before_description: None,
+            before_people: None,
+            before_roles: None,
         };
         Ok((update != nothing).then_some(update))
     }
@@ -706,6 +758,10 @@ mod tests {
         let update = form.update(&meeting, now, &utc).unwrap().unwrap();
         assert_eq!(update.title.as_deref(), Some("Plan"));
         assert_eq!(update.people.map(|people| people.len()), Some(2));
+        // With what was there, for what has changed.
+        assert_eq!(update.before_title.as_deref(), Some("Roadmap"));
+        assert_eq!(update.before_people.map(|people| people.len()), Some(1));
+        assert!(update.before_description.is_none() && update.before_roles.is_none());
         assert_eq!((update.starts_at, update.duration_minutes), (None, None));
         form.from = 60;
         assert!(form.update(&meeting, now, &utc).is_err());
@@ -722,5 +778,23 @@ mod tests {
         assert_eq!(words(&meeting, start), "Running now");
         assert!(put_out(1).starts_with("One person"));
         assert!(put_out(3).starts_with("3 people"));
+    }
+
+    #[test]
+    fn whoever_has_invited_many_still_finds_others() {
+        let ids: Vec<Id> = (0..260)
+            .map(|at| Id::new(format!("p{at:03}")).unwrap())
+            .collect();
+        let names: Vec<String> = (0..260).map(|at| format!("Person {at:03}")).collect();
+        let people = || ids.iter().zip(names.iter().map(String::as_str));
+        let chosen = &ids[..200];
+        let one = invitees(people(), chosen, "person 201");
+        // All of them can be taken out again.
+        assert_eq!(one.chosen.len(), 200);
+        assert_eq!(one.found, [(&ids[201], "Person 201")]);
+        assert!(!one.more);
+        let many = invitees(people(), chosen, "person");
+        assert_eq!((many.found.len(), many.more), (40, true));
+        assert!(invitees(people(), &[], " ").found.is_empty());
     }
 }

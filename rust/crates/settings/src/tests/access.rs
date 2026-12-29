@@ -191,7 +191,9 @@ fn two_windows_share_what_is_typed_until_it_is_saved() {
     assert!(app.settings.is_saving(&page, &Field::Name));
     let (_, args) = app.last("access.update_workspace");
     assert_eq!(args["name"], "Ridge");
+    assert!(args["beforeName"].is_string());
     assert_eq!(args["description"], Value::Null);
+    assert_eq!(args["beforeDescription"], Value::Null);
     app.done("access.update_workspace", Value::Null);
     assert!(!app.settings.is_changed(&page));
     assert_eq!(app.field(&page, &Field::Name).text, "Ridge");
@@ -200,6 +202,53 @@ fn two_windows_share_what_is_typed_until_it_is_saved() {
     app.event("workspace", "workspace", app.workspace["workspace"].clone());
     let name = app.field(&page, &Field::Name);
     assert_eq!((name.text.as_str(), name.changed), ("Ridge Ltd", false));
+}
+
+/// What they save is about to be what the server has, so the text from before it is a change.
+#[test]
+fn going_back_to_the_old_text_while_it_is_saved_is_a_change_too() {
+    let page = Page::Workspace;
+    let backs: [fn(&mut App, &str); 3] = [
+        |app, old| app.write(&Page::Workspace, Field::Name, old),
+        |app, _| app.settings.undo(&Page::Workspace, &Field::Name),
+        |app, _| app.settings.undo_all(&Page::Workspace),
+    ];
+    for back in backs {
+        let mut app = App::member(false, &[Permission::ManageWorkspace]);
+        app.server.insert("access.settings", settings(&[]));
+        app.open(&page);
+        let old = app.field(&page, &Field::Name).text;
+        app.write(&page, Field::Name, "Ridge");
+        app.save(&page);
+        back(&mut app, &old);
+        // Something else about the workspace comes first.
+        app.event("workspace", "workspace", app.workspace["workspace"].clone());
+        app.workspace["workspace"]["name"] = "Ridge".into();
+        app.event("workspace", "workspace", app.workspace["workspace"].clone());
+        app.done("access.update_workspace", Value::Null);
+        let name = app.field(&page, &Field::Name);
+        assert_eq!((name.text.as_str(), name.changed), (old.as_str(), true));
+        assert_eq!(name.meanwhile, None);
+        app.save(&page);
+        let (_, args) = app.last("access.update_workspace");
+        assert_eq!(args["name"], old.as_str());
+        assert_eq!(args["beforeName"], "Ridge");
+    }
+}
+
+/// The server took nothing, so the old text is no change.
+#[test]
+fn going_back_from_a_text_that_is_refused_leaves_nothing_to_save() {
+    let mut app = App::member(false, &[Permission::ManageWorkspace]);
+    app.server.insert("access.settings", settings(&[]));
+    let page = Page::Workspace;
+    app.open(&page);
+    let old = app.field(&page, &Field::Name).text;
+    app.write(&page, Field::Name, "Ridge");
+    app.save(&page);
+    app.write(&page, Field::Name, &old);
+    app.fail("access.update_workspace", Code::Invalid);
+    assert!(!app.settings.is_changed(&page));
 }
 
 #[test]
@@ -243,6 +292,7 @@ fn two_people_can_change_different_rights_of_a_role() {
     app.save(&page);
     let (_, args) = app.last("access.set_role_permissions");
     assert_eq!(args["permissions"], rights(&[P::Speak, P::Connect]));
+    assert_eq!(args["before"], rights(&[P::Connect]));
 }
 
 #[test]
@@ -271,6 +321,7 @@ fn a_change_in_a_channel_leaves_every_other_override_alone() {
     let (_, args) = app.last("access.set_overrides");
     assert_eq!(args["scope"], json!({"type": "channel", "id": "c"}));
     assert_eq!(args["overrides"], json!([theo]));
+    assert_eq!(args["before"], json!([theo, guest]));
     assert_eq!(app.last("access.update_channel").1["topic"], "All about it");
     assert_eq!(app.count("access.set_overrides"), 1);
     let scope = Scope::Channel(id("c"));

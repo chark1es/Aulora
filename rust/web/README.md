@@ -351,7 +351,9 @@ where it was taken.
 
 Most of a view's weight is generic code that the compiler writes again for each use. So take
 [`Show` and `For`](crates/ui/src/once.rs) from `aulora-web-ui`, commands through `act` and `run`, and no
-`parse::<f64>()`, which brings 13 kB of tables. Read
+`parse::<f64>()`, which brings 13 kB of tables. Write an `f64` with [`px` or `decimal`](crates/ui/src/lib.rs) and
+never with `{}` or `to_string()`: that brings 20 kB, about 7 kB of what is downloaded. So does an `f64::clamp` whose
+limits the compiler doesn't know, because its panic writes them. Read
 JSON only with `read` and `decode` from [`aulora-api`](../crates/api/src/plain.rs). The readers of `serde_json` write
 code for each type to take a struct from a list too, and to say in words what is wrong. The first screen lost 30 kB
 without that and with [the facts of calls](apps/web/src/lib.rs) in their part. A single call of one brings all of it back:
@@ -362,13 +364,13 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | --- | --- |
 | First screen of the signed-in client, Wasm | 550 kB (now 546 kB) |
 | Guest page, Wasm | 69.9 kB (now 69.4 kB) |
-| Guest page, later: the call | 93.6 kB (now 92 kB) |
+| Guest page, later: the call | 95.9 kB (now 94 kB) |
 | Guest page, when chosen: what covers a room | 8.4 kB (now 8.2 kB) |
 | Fonts | 120 kB (now 118 kB) |
 | When chosen: the noise network | 175 kB (now 170 kB) |
 | When chosen: what finds a person | 211 kB (now 205 kB) |
 | When chosen: what covers a room | 7.9 kB (now 7.7 kB) |
-| Later: signing in | 25.7 kB (now 25 kB) |
+| Later: signing in | 26.3 kB (now 26 kB) |
 | Later: people and invites | 37 kB (now 32 kB) |
 | Later: pictures of people and the logo | 32.5 kB (now 32 kB) |
 | Later: settings, with groups and other servers | 48 kB (now 43 kB) |
@@ -391,10 +393,10 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: one card | 85 kB (now 57 kB) |
 | Later: the list of boards, and the search in it | 25 kB (now 21 kB) |
 | Later: changing a card, and the filter's choices | 27 kB (now 25 kB) |
-| Later: settings of a board | 20 kB (now 16 kB) |
+| Later: settings of a board | 21.7 kB (now 21 kB) |
 | Later: the library of notes | 47.7 kB (now 47 kB) |
 | Later: one note | 50 kB (now 39 kB) |
-| Later: calls | 63.2 kB (now 62 kB) |
+| Later: calls | 64.6 kB (now 63 kB) |
 | Later: choosing devices | 28 kB (now 28 kB) |
 | With the first call: its engine | 58.6 kB (now 57 kB) |
 | With the first call: its small window | 15 kB (now 14.5 kB) |
@@ -417,7 +419,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: lists of files | 30 kB (now 27 kB) |
 | Later: the pages of a PDF | 26 kB (now 24 kB) |
 | Later: documents and slides | 22 kB (now 20 kB) |
-| Later: tables | 31.9 kB (now 31.3 kB, and 27 kB before it wrote numbers as their format says) |
+| Later: tables | 32.6 kB (now 32.0 kB, and 27 kB before it wrote numbers as their format says) |
 | Later: the versions of a file | 15.5 kB (now 13.5 kB) |
 | Later: name, place and people of a file | 22.5 kB (now 21 kB) |
 | Later: what a search for files finds | 9 kB (now 8 kB) |
@@ -459,7 +461,7 @@ signing in, one card, a call, a table, one bot and the dialogs of a channel are 
 | Administration | 713 kB (now 702 kB) |
 | Settings | 716.6 kB (now 706 kB) |
 | Calls, before one is open | 721.5 kB (now 711 kB) |
-| A table, by its link | 717 kB (now 713 kB) |
+| A table, by its link | 724 kB (now 717 kB) |
 | One bot, by its link | 705.5 kB (now 702 kB) |
 | A dialog of a channel or message | 703.5 kB (now 700 kB) |
 | Any other page | 700 kB (now at most 694 kB, for GitHub) |

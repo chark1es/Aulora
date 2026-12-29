@@ -34,6 +34,10 @@ Who speaks and how good a connection is they learn from LiveKit, as in 1.x.
 | A token works | for 10 minutes. LiveKit accepts it for one minute longer |
 | An ended call is forgotten | after 5 minutes |
 
+**One share at a time.** The newest one wins. A client may never see itself as the `sharer`, because the stream
+leaves out states in between. So each participant has `shares`, which counts how often their seat has begun
+to share: once it has counted a client's own share, any other `sharer` means that somebody took over.
+
 **Codecs.** Each client says what it can show when it enters, in `decodes`. Every [`Call`](../../../crates/api/src/calls.rs)
 has the `codecs` that all of them share, and it changes as people come and go. VP8 is always in it, also for a
 client that says nothing. A client that finds out later that it can show less says so with `calls.set_decodes`, as a
@@ -55,6 +59,10 @@ Media can still flow, because the apps have connections of their own. So the ser
 
 An app that doesn't know `calls.report` counts as gone. Ending is the safer answer there: the server
 couldn't tell a call from an empty room, and nobody could be put out of it.
+
+The fourth rule holds without an outage too: LiveKit can answer everything else and fail only at putting
+someone out. How long that takes is counted from the first time that it was asked, and it is forgotten only
+once it is done or the call has left that room.
 
 ## What LiveKit needs
 

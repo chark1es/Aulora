@@ -3,6 +3,7 @@
 //! describes. iOS can take the window away and give another one, and nothing is lost,
 //! because all of it is here.
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -65,7 +66,7 @@ use crate::{
     shared::{self, CHANCE, now, random, ticks},
     sound::{self, Interruptions},
     trust::AppleTrust,
-    vault::Vault,
+    vault::{self, Vault},
     visit::Visit,
 };
 
@@ -263,6 +264,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     }
     let folder = own_folder();
     let mark = folder.join("signed-in");
+    let left = vault::left(&mark);
     let net = Net::start(
         VERSION,
         format!("Aulora/{VERSION} (iOS)"),
@@ -274,7 +276,8 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         },
     )
     // Without this thread the app can do nothing, so a crash that iOS reports is better.
-    .expect("the network's thread starts");
+    .expect("the network's thread starts")
+    .noting(left);
     let messages = folder.join("stores");
     without_backup(&messages);
     let files = folder.join("files");
@@ -295,6 +298,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     let notices = Notices::new(folder.join("notices"));
     without_backup(notices.folder());
     client.use_notices(notices.kept().as_deref(), shared::zone());
+    client.use_reminders(notices.reminders());
     client.use_zone(shared::zone_name(), shared::offset);
     client.use_region(&shared::region());
     let file = File::new(folder.join("open"));
@@ -1107,9 +1111,6 @@ pub fn take_offer(at: At<'_>, name: &str) {
 
 // Files in messages.
 
-/// So many photos can be added to Drive at once.
-const MOST_AT_ONCE: usize = 50;
-
 /// Someone wants to add files to what they write here. `has` is how many it has already.
 pub fn choose(goal: &Goal, from: pick::Origin, has: usize) {
     let Some(app) = running() else { return };
@@ -1119,7 +1120,7 @@ pub fn choose(goal: &Goal, from: pick::Origin, has: usize) {
     let most = match goal {
         Goal::Message(_) => MAX_ATTACHMENTS,
         Goal::Card(..) => MAX_FILES,
-        Goal::Drive(_, Goes::New(_)) => MOST_AT_ONCE,
+        Goal::Drive(_, Goes::New(_)) => drive::MOST_AT_ONCE,
         Goal::Drive(_, Goes::Version(..)) | Goal::Portrait(_) => 1,
     };
     app.pick(&window, from, goal.clone(), most.saturating_sub(has));
@@ -1513,10 +1514,17 @@ impl App {
         for errand in errands {
             self.stores.borrow_mut().carry_out(errand);
         }
-        let alerts = self.client.borrow_mut().alerts();
         if let Some(mtm) = MainThreadMarker::new() {
-            for alert in alerts {
+            let mut alerts = VecDeque::from(self.client.borrow_mut().alerts());
+            while let Some(alert) = alerts.pop_front() {
                 match &alert {
+                    Alert::List(text) => {
+                        let is_written = self.notices.list(text);
+                        let mut client = self.client.borrow_mut();
+                        client.listed(is_written, now());
+                        // What has waited for the list.
+                        alerts.extend(client.alerts());
+                    }
                     Alert::Keep(text) => {
                         let is_written = self.notices.keep(text);
                         self.client.borrow_mut().kept_notices(is_written, now());
@@ -1747,13 +1755,14 @@ impl App {
         let Some(window) = self.window.borrow().clone() else {
             return;
         };
-        if !hides {
-            window.uncover();
-        } else if window.call().is_none() {
+        if hides {
             self.cover(&window);
+        } else {
+            window.uncover();
+            if let Some(call) = window.call() {
+                call.say_notice();
+            }
         }
-        // The small window of a call grows out of the call's page, and iOS needs to see it for
-        // that. So this one page is covered only once the app is away.
     }
 
     /// Whatever lay over the app is gone, such as a phone call that never took all of the screen.
@@ -1774,13 +1783,27 @@ impl App {
 
     fn cover(&self, window: &Window) {
         let hides = self.client.borrow().hides_itself();
-        if hides {
-            window.cover();
+        if !hides {
+            return;
+        }
+        window.cover();
+        // Nobody can read there now that somebody writes down what is said.
+        if let Some(call) = window.call() {
+            call.say_notice();
+            self.run(|_, _| vec![]);
         }
     }
 
+    /// Somebody is about to see the app. Until then, what was open before is left alone.
+    pub fn comes(&self) {
+        let mut client = self.client.borrow_mut();
+        self.note.borrow_mut().try_now(&mut client);
+    }
+
     pub fn shown(&self, shown: bool) {
-        if !shown {
+        if shown {
+            self.comes();
+        } else {
             let window = self.window.borrow().clone();
             if let Some(window) = window {
                 window.leave();

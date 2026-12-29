@@ -473,7 +473,7 @@ others in that folder after it.
 | `drive_grants` | Holder and an opaque reference to the credential |
 | `drive_links`, `drive_link_grants` | One authority per workspace, Aulora file and Drive file; the common pair, with the version that confirmed it; claim |
 | `drive_halts` | Why a link does not go on, one row for each reason |
-| `drive_observations` | The ledger. Only added to |
+| `drive_observations` | The ledger. Only added to. A listing that says of a revision what the last one said adds nothing, so a link that nobody uses grows by its hourly head reads and not by its history |
 | `drive_revisions` | One row per revision ever seen: first sighting, attribution, import, the interval it is a candidate of, annotation |
 | `drive_imports` | `(link, drive file, remote revision)`, once |
 | `drive_cursors`, `drive_jobs` | Changes tokens; queued work with deadlines and retry counters |
@@ -608,7 +608,8 @@ What an attacker could try against linked files, and what stops them, is in
   has its shortest history: saving the cursor before its jobs
   (`changes::catches_…`: the link says that all is well for up to an hour while Drive
   is ahead), and taking a gap for the end of the doubt (`evidence::catches_…`: a push
-  goes over an edit it knew of, once Drive's listing leaves that out). Both simulations fail for R12's
+  goes over an edit it knew of, once Drive's listing leaves that out). `StillGone`, which goes on
+  taking a version for gone after Drive has shown it again, has one there too. Both simulations fail for R12's
   first rule, which took whatever was recorded before the send for older:
   once with an edit seen before the send, once with one first seen after the
   watch. The interleaved one also finds the edit lost without (a) and (b).

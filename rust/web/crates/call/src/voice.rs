@@ -12,7 +12,7 @@ use std::rc::{Rc, Weak};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{
-    AudioContext, AudioContextState, AudioWorkletNode, CloseEvent, MediaStream,
+    AudioContext, AudioContextState, AudioWorkletNode, CloseEvent, Element, MediaStream,
     MediaStreamAudioSourceNode, MediaStreamTrack, MessageEvent, MessagePort, WebSocket,
 };
 
@@ -38,6 +38,9 @@ pub trait Writer {
     fn look(&self, transcript: Option<&Id>, heard: bool);
     /// The microphone as it is sent, or that there is none now.
     fn microphone(&self, stream: Option<&MediaStream>);
+    /// Whether the person can see the notice now: [`notice_is_seen`]. Say it about once a
+    /// second, and at once when the page goes out of sight.
+    fn sees(&self, seen: bool);
     /// About once a second.
     fn tick(&self);
     fn ticket(&self, line: u32, answer: Result<String, Refusal>);
@@ -141,6 +144,24 @@ pub fn named(what: &str) -> Option<String> {
         .query_selector(&format!("meta[name={what}]"))
         .ok()??;
     named.get_attribute("content")
+}
+
+/// Whether something that says that the call is being transcribed is drawn now, in a page that
+/// is in front. Whatever says it has the attribute `data-transcribed`.
+#[must_use]
+pub fn notice_is_seen() -> bool {
+    let document = web_sys::window().and_then(|window| window.document());
+    let Some(document) = document.filter(|document| !document.hidden()) else {
+        return false;
+    };
+    let Ok(all) = document.query_selector_all("[data-transcribed]") else {
+        return false;
+    };
+    (0..all.length()).filter_map(|at| all.get(at)).any(|node| {
+        let element: &Element = node.unchecked_ref();
+        let area = element.get_bounding_client_rect();
+        area.width() > 0.0 && area.height() > 0.0
+    })
 }
 
 /// One socket to the transcriber.
@@ -263,7 +284,7 @@ impl Voice {
         }
         let is_new = {
             let mut held = self.held.borrow_mut();
-            let state = held.scribe.state(now());
+            let state = held.scribe.state();
             core::mem::replace(&mut held.shown, state) != state
         };
         if is_new {
@@ -401,6 +422,10 @@ impl Writer for Voice {
             held.tap = None;
         }
         self.start();
+    }
+
+    fn sees(&self, seen: bool) {
+        self.act(|scribe, now| scribe.sees(seen, now));
     }
 
     fn tick(&self) {

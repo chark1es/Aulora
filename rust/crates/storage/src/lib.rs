@@ -8,6 +8,12 @@ mod codec;
 mod deferred;
 mod drafts;
 mod error;
+#[cfg(all(
+    feature = "fixtures",
+    feature = "unicode-tables",
+    not(target_family = "wasm")
+))]
+pub mod fixtures;
 mod keys;
 mod lease;
 mod memory;

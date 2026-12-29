@@ -48,7 +48,7 @@ pub use {
     preview::Preview,
     sending::Covering,
     trouble::Trouble,
-    voice::{Clerk, Voice, Writer, named},
+    voice::{Clerk, Voice, Writer, named, notice_is_seen},
 };
 pub use {
     hearing::Sound,

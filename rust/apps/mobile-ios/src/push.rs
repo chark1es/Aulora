@@ -12,7 +12,10 @@ use std::{
     time::Duration,
 };
 
-use aulora_account::{Saved, Unopened, thread as network, thread::Net};
+use aulora_account::{
+    Saved, Unopened, thread as network,
+    thread::{Net, Vault as _},
+};
 use aulora_api::{Id, identity::Device};
 use aulora_client_notices::Outcome;
 use aulora_screens::apart::Apart;
@@ -167,7 +170,7 @@ fn ask(server: &str, wake: Option<Id>) -> Option<Outcome> {
     let (mut apart, mut todo) = Apart::new(
         (device, shared::CHANCE),
         (&kept, shared::zone()),
-        shared::Files(folder),
+        shared::Files(folder.clone()),
         (server, wake),
         start,
     );
@@ -176,7 +179,10 @@ fn ask(server: &str, wake: Option<Id>) -> Option<Outcome> {
             net.order(order);
         }
         if let Some(outcome) = apart.outcome() {
-            return Some(outcome);
+            // Somebody can have signed out meanwhile, or chosen to show less. The app hides what is
+            // there by then, and couldn't hide this any more.
+            let (saved, kept) = (Borrowed.read().ok(), shared::kept(&folder).read());
+            return Some(apart.still(outcome, (saved.as_ref(), kept.as_deref())));
         }
         let now = shared::ticks();
         if now >= end {

@@ -5,7 +5,8 @@ use super::{
     settings, summary, writer,
 };
 use crate::{
-    Answer, Ctx, Error, Handle, Result, State, View, access, limit, meetings::one_line, stored_id,
+    Answer, Ctx, Error, Handle, Result, State, View, access, limit, meetings::one_line,
+    seen::check_text, stored_id,
 };
 use aulora_api::{
     Id,
@@ -40,13 +41,16 @@ pub(super) fn seal_title(state: &State, transcript: &Id, title: &str) -> Result<
     Ok(sealed.map_err(anyhow::Error::from)?)
 }
 
+/// The transcript is still there without its title.
+fn title(state: &State, row: &Row) -> Option<String> {
+    let opened = state
+        .keys()
+        .open_string(&title_context(&row.id), row.title.as_deref()?);
+    opened.ok()
+}
+
 /// What a member sees of a transcript.
 pub(super) fn show(state: &State, reader: Reader, user: &Id, row: &Row) -> Transcript {
-    let title = row.title.as_deref().and_then(|sealed| {
-        let opened = state.keys().open_string(&title_context(&row.id), sealed);
-        // The transcript is still there without its title.
-        opened.ok()
-    });
     Transcript {
         id: row.id.clone(),
         call: row.call.clone(),
@@ -56,7 +60,7 @@ pub(super) fn show(state: &State, reader: Reader, user: &Id, row: &Row) -> Trans
         started_at: row.started_at,
         ended_at: row.ended_at,
         status: row.status,
-        title,
+        title: title(state, row),
         lines: row.lines,
         summary: row.summary_status,
         expires_at: row.expires_at,
@@ -405,6 +409,8 @@ impl Handle for RenameTranscript {
                 "The title can have at most {MAX_TITLE} characters."
             )));
         }
+        let now = self::title(&ctx.state, &found).unwrap_or_default();
+        check_text(self.before.as_deref(), &now, &title)?;
         let sealed = match title.is_empty() {
             true => None,
             false => Some(seal_title(&ctx.state, &found.id, &title)?),
@@ -439,6 +445,17 @@ impl Handle for EditLine {
             return Err(Error::invalid(format!(
                 "A line has 1 to {MAX_LINE} characters."
             )));
+        }
+        if let Some(before) = &self.before {
+            // The transcript is locked, so nobody else corrects it meanwhile.
+            let sealed: Option<String> =
+                sqlx::query_scalar("SELECT text FROM transcript_lines WHERE id = $1")
+                    .bind(self.line.as_str())
+                    .fetch_optional(ctx.db())
+                    .await?;
+            let sealed = sealed.ok_or_else(Error::not_found)?;
+            let now = ingest::open(&ctx.state, &self.line, &sealed);
+            check_text(Some(before), &now, text)?;
         }
         let context = ingest::context(&self.line);
         let sealed = ctx.state.keys().seal_string(&context, text);

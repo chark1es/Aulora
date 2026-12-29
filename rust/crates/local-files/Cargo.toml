@@ -13,3 +13,10 @@ aulora-conversation = { path = "../conversation" }
 gpui.workspace = true
 # Small pictures of what someone sends, and those that others sent. GPUI has it already.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+
+# Giving a file its name only if no other one has it. The standard library always replaces.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }

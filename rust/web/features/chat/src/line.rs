@@ -7,6 +7,7 @@ use aulora_api::{
 };
 // Under another name, because Leptos has a trait `Track`.
 use aulora_client_chat::{Track as Messages, track::together};
+use aulora_web_client::Link;
 use aulora_web_shell::Shell;
 use aulora_web_ui::Rows;
 use leptos::{prelude::*, task::spawn_local};
@@ -21,7 +22,10 @@ struct Inner {
     first: i64,
     /// The messages that are in the page now, by row.
     drawn: HashMap<i64, RwSignal<Message>>,
+    /// A page is on its way. There is never more than one.
     loading: bool,
+    /// Another one was wanted meanwhile.
+    missed: bool,
     /// Events since the question whose answer will replace everything.
     pending: Option<Vec<Message>>,
     /// Counts replacements, so that a late page isn't joined to another list.
@@ -68,6 +72,7 @@ impl Line {
                 first: 0,
                 drawn: HashMap::new(),
                 loading: false,
+                missed: false,
                 pending: None,
                 round: 0,
             }),
@@ -79,15 +84,16 @@ impl Line {
             mark: RwSignal::new(None),
         };
         let (start, end) = (line.rows.near_start(), line.rows.near_end());
+        let link = shell.link();
+        let online = Memo::new(move |_| link.get() == Link::Online);
         Effect::new(move |_| {
-            if start.get() {
-                line.load_older();
-            }
-        });
-        Effect::new(move |_| {
-            if end.get() && line.behind.get() {
-                line.load_newer();
-            }
+            start.track();
+            end.track();
+            // Set by whatever takes the place of the list, too.
+            line.behind.track();
+            // What failed without a connection is asked for again.
+            let _ = online.get();
+            line.fill();
         });
         line
     }
@@ -132,6 +138,7 @@ impl Line {
             i.first = first;
             i.drawn.clear();
             i.loading = false;
+            i.missed = false;
             i.round += 1;
         });
         self.behind.set(behind);
@@ -142,13 +149,18 @@ impl Line {
         }
     }
 
-    /// Takes a message from an event. Returns whether it is new here.
+    /// Takes a message from an event. Returns whether it is new here. As long as
+    /// nothing is loaded, it only waits for that.
     pub fn receive(&self, message: &Message) -> bool {
+        let loaded = self.loaded.get_untracked();
         let mut changed = vec![];
         let mut appended = false;
         self.inner.update_value(|i| {
             if let Some(pending) = &mut i.pending {
                 pending.push(message.clone());
+            }
+            if !loaded {
+                return;
             }
             let found = i.track.receive(message);
             appended = found.appended;
@@ -182,6 +194,10 @@ impl Line {
     pub fn row_of(&self, message: &Id) -> Option<i64> {
         self.inner
             .with_value(|i| Some(i.first + i.track.position(message)? as i64))
+    }
+
+    pub fn first(&self) -> Option<Message> {
+        self.inner.with_value(|i| i.track.first().cloned())
     }
 
     pub fn last(&self) -> Option<Message> {
@@ -284,6 +300,7 @@ impl Line {
     fn begin(&self) -> Option<u32> {
         self.inner
             .try_update_value(|i| {
+                i.missed = i.loading;
                 if i.loading {
                     return None;
                 }
@@ -307,6 +324,30 @@ impl Line {
             .unwrap_or(false)
     }
 
+    /// Loads the page at an edge that is near. The edge says only once that it is,
+    /// so this has to run again after each page.
+    fn fill(&self) {
+        let older = self.inner.with_value(|i| i.track.older);
+        if older && self.rows.near_start().get_untracked() {
+            self.load_older();
+        } else if self.behind.get_untracked() && self.rows.near_end().get_untracked() {
+            self.load_newer();
+        }
+    }
+
+    /// The page didn't come. Only one that was wanted meanwhile is asked for now,
+    /// or this would go on for as long as nothing answers.
+    fn failed(&self) {
+        let mut missed = false;
+        self.inner.update_value(|i| {
+            i.track.gave_up();
+            missed = std::mem::take(&mut i.missed);
+        });
+        if missed {
+            self.fill();
+        }
+    }
+
     fn load_older(&self) {
         let first = self
             .inner
@@ -327,7 +368,7 @@ impl Line {
                 let as_of = local.as_ref().and_then(|l| shelf::cursor(l, &stream));
                 let page = line.ask(Anchor::Before(first.seq)).await;
                 if let (Some(local), Some(as_of), Ok(page)) = (&local, as_of, &page) {
-                    shelf::page(local, &stream, as_of, page);
+                    shelf::page(local, &stream, as_of, first.seq, page);
                 }
                 page
             };
@@ -346,11 +387,9 @@ impl Line {
                         line.edge.update(|n| *n = n.wrapping_add(1));
                     }
                     // A page of replies only, or a short one.
-                    if line.rows.near_start().get_untracked() {
-                        line.load_older();
-                    }
+                    line.fill();
                 }
-                Err(_) => line.inner.update_value(|i| i.track.gave_up()),
+                Err(_) => line.failed(),
             }
         });
     }
@@ -366,7 +405,7 @@ impl Line {
                 return;
             }
             let Ok(page) = page else {
-                line.inner.update_value(|i| i.track.gave_up());
+                line.failed();
                 return;
             };
             let live = !page.newer;
@@ -376,6 +415,8 @@ impl Line {
             // After the rows are there, or the list would jump to their end.
             line.rows.set_live(live);
             line.behind.set(!live);
+            // Someone can have gone to the start meanwhile.
+            line.fill();
         });
     }
 

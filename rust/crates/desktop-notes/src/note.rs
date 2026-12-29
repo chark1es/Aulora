@@ -321,7 +321,7 @@ impl NoteView {
         }
         let page = self.page(cx);
         let is_same = |page: &&Page| *page.title() == *self.had.0 && *page.body() == *self.had.1;
-        if !is_behind || page.filter(is_same).is_some() {
+        if page.filter(is_same).is_some() {
             // These fields have it already. Those of other views take it over.
             self.shown = page.map(Page::version);
         } else {
@@ -829,14 +829,18 @@ impl NoteView {
                 Kind::Main,
                 cx,
                 |this, w, cx| {
+                    let note = this.page(cx).and_then(Page::note);
+                    let Some(seen) = note.map(|note| note.summary.revision) else {
+                        return;
+                    };
                     let ask = (
                         "Bring this version back?",
                         "The note gets this title and text again. What it has now stays in the \
                          history.",
                         "Bring it back",
                     );
-                    this.ask(ask, w, cx, |this, cx| {
-                        this.act(cx, |book, note, now| book.restore(note, now));
+                    this.ask(ask, w, cx, move |this, cx| {
+                        this.act(cx, move |book, note, now| book.restore(note, seen, now));
                     });
                 },
             )

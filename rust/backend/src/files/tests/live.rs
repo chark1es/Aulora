@@ -596,6 +596,93 @@ async fn nothing_that_somebody_has_just_written_is_removed_unseen() {
     rig.world.server.close().await;
 }
 
+/// Somebody has just given the same words another address or look, and the text says nothing of
+/// it. Or the document is too new for Google to find a place, and there are two that look alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_edit_of_a_google_doc_needs_the_same_place_and_the_same_look() {
+    let Some(rig) = Rig::new(&["one", "", "two", "end"]).await else {
+        return;
+    };
+    let at = |index: u32| json!({"index": index, "tabId": "t.0"});
+    let moved = |answer: Result<EditedGoogle, Failure>| {
+        let answer = answer.unwrap();
+        assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+    };
+    let link = |target: &str| {
+        vec![WordEdit::Link {
+            paragraph: 0,
+            seen: "one".into(),
+            start: 0,
+            end: 3,
+            target: target.into(),
+        }]
+    };
+    let seen = rig.revision().await;
+    let theirs = rig.steps("a", &seen, link("https://example.org/new"));
+    alone(&rig.send(&theirs).await.unwrap());
+    moved(
+        rig.send(&rig.steps("b", &seen, link("https://example.org/old")))
+            .await,
+    );
+    let now = rig.read(None).await;
+    let links = &parts(&now).0[0].links;
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].target, "https://example.org/new");
+    let bold = |paragraph: usize, seen: &str, on: bool| {
+        vec![WordEdit::FormatText {
+            paragraph,
+            seen: seen.into(),
+            start: 0,
+            end: 3,
+            format: TextFormat {
+                bold: Some(on),
+                ..TextFormat::default()
+            },
+            clear: false,
+        }]
+    };
+    let seen = rig.revision().await;
+    let range = json!({"startIndex": 1, "endIndex": 4, "tabId": "t.0"});
+    rig.theirs(json!([{"updateTextStyle":
+        {"range": range, "textStyle": {"bold": true}, "fields": "bold"}}]));
+    moved(
+        rig.send(&rig.steps("c", &seen, bold(0, "one", false)))
+            .await,
+    );
+    // The look of other words is as it was, wherever they are now.
+    let answer = rig.send(&rig.steps("d", &seen, bold(2, "two", true))).await;
+    let answer = answer.unwrap();
+    assert!(matches!(answer, EditedGoogle::Saved { .. }), "{answer:?}");
+
+    let seen = rig.revision().await;
+    rig.theirs(json!([{"insertText": {"location": at(1), "text": "x"}}]));
+    let edit = rig.steps("e", &seen, vec![typed(1, "", 0, 0, "first")]);
+    let answer = rig.send(&edit).await.unwrap();
+    assert!(matches!(answer, EditedGoogle::Saved { .. }), "{answer:?}");
+    assert!(
+        rig.text().starts_with("xone\nfirst\ntwo\n"),
+        "{}",
+        rig.text()
+    );
+    let seen = rig.revision().await;
+    let steps = vec![WordEdit::SplitParagraph {
+        paragraph: 1,
+        seen: "first".into(),
+        at: 5,
+    }];
+    alone(&rig.send(&rig.steps("f", &seen, steps)).await.unwrap());
+    let seen = rig.revision().await;
+    let before = "xone\nfirst\n\ntwo\n";
+    assert!(rig.text().starts_with(before), "{}", rig.text());
+    // Google would still know where that empty line is. Without it: which of them was it?
+    rig.google.in_doc("plan", |doc| doc.reach = 0);
+    rig.theirs(json!([{"insertText": {"location": at(12), "text": "\n"}}]));
+    let edit = rig.steps("g", &seen, vec![typed(2, "", 0, 0, "mine")]);
+    moved(rig.send(&edit).await);
+    assert!(!rig.text().contains("mine"));
+    rig.world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edit_is_made_once_also_when_google_s_answer_is_lost() {
     let Some(rig) = Rig::new(&["one"]).await else {
@@ -680,6 +767,58 @@ async fn an_edit_is_made_once_also_when_google_s_answer_is_lost() {
     assert_eq!(rig.world.count(left).await, 0);
     let expired = rig.send(&edit).await.unwrap_err();
     assert_eq!(expired.code, Code::Expired);
+    rig.world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_takes_away_no_name_that_somebody_needs() {
+    let Some(rig) = Rig::new(&["one"]).await else {
+        return;
+    };
+    // Another program's, another person's, and one that only looks like this server's.
+    let other = format!("aulora-{}-{}", "0".repeat(32), "a".repeat(24));
+    let short = format!("aulora-{}-total", rig.doc.id);
+    let theirs = ["aulora-total", other.as_str(), short.as_str()];
+    for name in theirs {
+        let range = json!({"startIndex": 1, "endIndex": 2, "tabId": "t.0"});
+        rig.theirs(json!([{"createNamedRange": {"name": name, "range": range}}]));
+    }
+    let names = || rig.google.in_doc("plan", |doc| doc.names());
+
+    // This one arrives, and Google says neither that nor what the document holds then.
+    let seen = rig.revision().await;
+    let lost = rig.steps("a", &seen, vec![typed(0, "one", 3, 3, "!")]);
+    rig.google.fault("POST", ":batchUpdate", Does::Lose);
+    let silent = Does::Fail(500, "internalError");
+    rig.google.fault("GET", "/v1/documents/", silent);
+    assert!(rig.send(&lost).await.is_err());
+    assert_eq!(rig.text(), "one!\n");
+    // Two more edits, and it can still be told that the first one is in.
+    for (save, seen_text) in [("b", "one!"), ("c", "one!!")] {
+        let seen = rig.revision().await;
+        let end = seen_text.len();
+        let more = rig.steps(save, &seen, vec![typed(0, seen_text, end, end, "!")]);
+        let answer = rig.send(&more).await.unwrap();
+        assert!(matches!(answer, EditedGoogle::Saved { .. }), "{answer:?}");
+    }
+    assert_eq!(
+        names().len(),
+        5,
+        "theirs, the lost one's and the last one's"
+    );
+    let answer = rig.send(&lost).await.unwrap();
+    assert!(matches!(answer, EditedGoogle::Saved { .. }), "{answer:?}");
+    assert_eq!(rig.text(), "one!!!\n");
+
+    // Nobody needs it any more now.
+    let seen = rig.revision().await;
+    let last = rig.steps("d", &seen, vec![typed(0, "one!!!", 0, 0, "x")]);
+    rig.send(&last).await.unwrap();
+    let left = names();
+    assert_eq!(left.len(), 4, "{left:?}");
+    for name in theirs {
+        assert!(left.iter().any(|one| one == name), "{name}: {left:?}");
+    }
     rig.world.server.close().await;
 }
 

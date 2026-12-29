@@ -193,7 +193,8 @@ auloractl rollback
 1. The release's signature and the images' digests are checked, and the images are fetched.
 2. The proxy tells visitors to wait, the server stops, and a backup is made.
 3. The new version migrates the database and starts **on trial**: it answers only health checks, runs
-   no jobs and sends nothing. If it isn't well within three minutes, and stays so for some seconds, the
+   no jobs and sends nothing. Then the new proxy starts, and has to give out the page and reach the server. If the
+   server isn't well within three minutes, and stays so for some seconds, or the proxy within one, the
    old version **and its database** come back by themselves. Nobody could write in between, so nothing
    is lost, and nothing was sent twice.
 4. Then it is accepted: it starts its work and lets people in, without a restart. From here on
@@ -212,8 +213,8 @@ interrupted. `auloractl watch` does that by itself when the machine is back, and
 
 `auloractl watch` carries out what owners ask for. It listens on nothing and takes only `check`,
 `download` and `install`. `auloractl service install` keeps it running with launchd or systemd. What it installs is
-the version that the app shows as ready: a newer offer or another channel makes a download void, and it has to be
-downloaded again.
+the version that the app shows as ready: a newer offer, another channel or another release key makes a download void,
+and it has to be downloaded again. It goes on looking while one waits.
 
 **On Linux the service ends when you sign out,** also in the middle of an update, unless you allow it to go on once:
 `sudo loginctl enable-linger <your user>`. `service install` and `check` warn as long as that is missing.
@@ -239,10 +240,11 @@ auloractl go-live
 ```
 
 - The trial compares every file that the database names with its recorded digest, and checks that each
-  key version in use can be opened. Owners see its result. Run one now and then.
-- **`BACKUP_RETENTION` never deletes the last whole backup.** It counts only backups without lost files, and
+  key version in use can be opened. Owners see its result. Run one now and then. Several can run at once.
+- **`BACKUP_RETENTION` never deletes the last whole backup.** It counts only backups without lost files and, with the
+  bundled Vault, only those that have its storage. It
   keeps the last one of each day for itself, so that many on one day don't push out the days before. A
-  file that the storage lost is taken over from an earlier backup into each new one. Owners get mail then,
+  file that the storage lost is taken over from an earlier backup into each new one. Owners get mail then, unless the nightly backups are off,
   and restoring the newest backup puts it back. **A file that no backup has** makes every later backup
   incomplete, and owners read that in the overview, until somebody gives it up: `auloractl restore
   <the last backup> --replace --force` and then `auloractl go-live`. Backups after that are whole again. If the file
@@ -267,7 +269,9 @@ auloractl go-live
   behind holds up nothing, and `--forget` removes it too.
 - **Files that are lost are named, and stop a restore.** The server keeps the data that it had. `--force`
   goes on without them, for good: their versions then say that they are lost, and older ones can be
-  brought back. The same goes for `--undo` and for `auloractl rollback --restore-backup`.
+  brought back. The same goes for `--undo` and for `auloractl rollback --restore-backup`. Both read every file whole,
+  so with many files they take a while.
+- **The backup of another server** needs `--force`, because its data would take the place of yours.
 - **A storage limit counts right after a restore.** Files from after the backup take up space without
   belonging to anyone, so they count as deleted ones. If those are more than the limit, nobody can upload
   until `--forget`, or until an owner raises the limit.
@@ -278,7 +282,8 @@ auloractl go-live
   the second store.
 - **Several servers can share a second store.** Each has a place of its own there, `servers/<its host>-<a number>/`, and
   writes and removes nothing outside of it. `auloractl backup list` marks those of others, and `backup fetch` takes
-  them by the name that it prints. The place belongs to the workspace and the public address. So a copy that goes
+  them by the name that it prints. Names are only times, so two servers can have the same one. A fetched backup never
+  takes the place of another one here: set `BACKUP_PATH` to an empty folder first. The place belongs to the workspace and the public address. So a copy that goes
   live at another address doesn't touch the backups of the real server. After a change of the address, the old place
   stays until you delete it. The first previews wrote `runs/` and `objects/` at the top of the store. Those can still
   be fetched, and each server removes its own there in their time. The first backup after such a preview sends every
@@ -394,8 +399,8 @@ docker compose restart server
 
 Everything that people wrote since that backup is lost. If you deploy the older version first, `setup` says that the
 database is newer and nothing starts. That does no harm: go on with step 1. If the update didn't change the database, step 3
-alone is enough. If the app made the update, retention never removes the backup from before it. Before an update by
-hand, make one, and remember its name.
+alone is enough. If the app made the update, retention doesn't remove the backup from before it until the next update
+from the app has succeeded. Before an update by hand, make one, and remember its name.
 
 ## Changing the root key
 
@@ -416,7 +421,8 @@ restart or another server goes on where it stopped. Two things take time:
 
 **The old key can go** once the server has looked through the whole database and found nothing of it.
 `auloractl key remove 1` then says which backups still need the key, saves it to `old-key-1.json`, and takes
-it out of `.env`. With Coolify, run `aulora remove-key 1` in the server and take it out of the variables by
+it out of `.env`. The file has that key in it and no other secret, unless the old key was in a key manager: then it
+also has what opens that. If a file with this name is there and has something else in it, nothing is changed. With Coolify, run `aulora remove-key 1` in the server and take it out of the variables by
 hand.
 
 > **Every backup from before still needs the old key.** Without it nobody can open them, and nobody can help.
@@ -428,13 +434,15 @@ If some values can't be opened, the overview says how many, and the old key stay
 ## The bundled Vault
 
 `auloractl vault setup` makes a root key that only Vault can open, under a new key version, and lets the
-server use it. The old key stays [until nothing needs it](#changing-the-root-key). Move
+server use it. The server has to run, because it says which older keys it still needs. All of them stay readable, and
+the old key stays [until nothing needs it](#changing-the-root-key). Move
 `vault-unseal.json` to another machine, because whoever has it and `.env` has
 the key.
 
 **What a new machine needs, if this one is lost:** `.env`, `vault-unseal.json`, and a backup from the second store. `.env` has the root key only wrapped, and what unwraps it is in Vault's storage alone. So every backup has a copy of
 that storage, closed as it is on the disk. The service `vault-copy` makes it, and it is always from after the dump.
 Backups from before `vault setup`, and those of the first previews, don't have it. So run `auloractl backup` after the setup. `auloractl check` warns if the newest backup lacks it. If one from after the setup does, owners also read so in the server settings and get mail.
+Such a backup pushes no other out, and the last ones that have the storage stay.
 `auloractl restore <name> --replace` puts it back first, opens Vault, and only then goes on with the data. It never
 touches a Vault that has a key already.
 
@@ -526,9 +534,10 @@ digests of `server`, `tools` and `proxy`. A release also fills in `@VERSION@` an
 ## Tests
 
 [rust-deploy.yml](../../.github/workflows/rust-deploy.yml) builds two versions of the images once and
-signs them with a key that ends with that job. Then four jobs run `test/` on the real stack, each
+signs them with a key that ends with that job. Then six jobs run `test/` on the real stack, each
 with an installation of its own: install, the guard of second factors, update, a broken version, an
-interruption, rollback and the systemd service; backup, damage, restore and the bundled Vault; an owner with
+interruption, rollback and the systemd service; backup, damage, restore and the bundled Vault; several changes of the
+root key, a move to Vault and a machine that is lost; a database and a storage somewhere else; an owner with
 an awkward password, a rehearsed move from 1.x, TLS, the old addresses, calls, the transcriber and the
 push relay; the web client in Chromium, with a guest's link and an update while a page is open. The second
 version has a client with next to nothing in it, so that all files of the first are gone from it.

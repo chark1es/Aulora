@@ -18,7 +18,7 @@ use aulora_api::{
     identity::{Device, Return},
 };
 use aulora_api_client::{News, Origin, Reply, Secret};
-use aulora_client_chat::outbox::Posted;
+use aulora_client_chat::outbox::{self, Posted, Posting};
 use aulora_client_connections::{
     day::{DAY, HOUR, MINUTE, local},
     meeting::Form,
@@ -28,7 +28,7 @@ use aulora_storage::{
 };
 use serde_json::{Value, json};
 
-use crate::*;
+use crate::{cabinet::Came, *};
 
 const ORIGIN: &str = "https://chat.example.org";
 const START: i64 = 1_800_000_000_000;
@@ -83,6 +83,15 @@ struct App {
     pages: Vec<String>,
     /// What the account's outbox has.
     outbox: Vec<Posted>,
+    /// The outbox is slow, and these are on their way to it.
+    late: bool,
+    posts: VecDeque<Posting>,
+    /// Why the outbox takes nothing.
+    full: Option<String>,
+    /// The store can't be read or written, as after a long time without the server.
+    locked: bool,
+    /// Nobody can read this draft until somebody gives it up.
+    damaged: Option<String>,
 }
 
 fn at(ticks: u64) -> Now {
@@ -143,6 +152,11 @@ impl App {
             asked: vec![],
             pages: vec![],
             outbox: vec![],
+            late: false,
+            posts: VecDeque::new(),
+            full: None,
+            locked: false,
+            damaged: None,
         };
         this.carry(first);
         this.take(step);
@@ -178,6 +192,7 @@ impl App {
         self.services = services;
         self.cabinet = Cabinet::new(&me);
         self.jobs.clear();
+        self.posts.clear();
         self.says.clear();
         self.asked.clear();
         self.take(step);
@@ -217,18 +232,8 @@ impl App {
         self.wake = step.wake.map(|after| self.ticks + after);
         for order in step.orders {
             match order {
-                Order::Post(posting) => {
-                    self.outbox.push(Posted {
-                        id: posting.id.clone(),
-                        stream: posting.stream,
-                        name: posting.name,
-                        args: posting.args,
-                        failed: None,
-                    });
-                    self.call(|services, accounts, now| {
-                        services.written(accounts, &posting.id, Ok(()), now)
-                    });
-                }
+                Order::Post(posting) if self.late => self.posts.push_back(posting),
+                Order::Post(posting) => self.post(posting),
                 Order::Again(old) => {
                     let failed = self.outbox.iter_mut().find(|one| one.id == old);
                     let failed = failed.expect("it is in the outbox");
@@ -239,6 +244,33 @@ impl App {
             }
             self.hand_outbox();
         }
+    }
+
+    /// What the outbox of an account does, which takes the draft in the same step.
+    fn post(&mut self, posting: Posting) {
+        let result = match self.full.clone() {
+            Some(why) => Err(why),
+            None => outbox::post(&mut self.store, &posting).map_err(|error| format!("{error:?}")),
+        };
+        if result.is_ok() {
+            self.outbox.push(Posted {
+                id: posting.id.clone(),
+                stream: posting.stream,
+                name: posting.name,
+                args: posting.args,
+                failed: None,
+            });
+        }
+        self.call(|services, accounts, now| services.written(accounts, &posting.id, result, now));
+    }
+
+    /// The slow outbox has caught up.
+    fn catch_up(&mut self) {
+        self.late = false;
+        while let Some(posting) = self.posts.pop_front() {
+            self.post(posting);
+        }
+        self.hand_outbox();
     }
 
     fn hand_outbox(&mut self) {
@@ -263,7 +295,31 @@ impl App {
             let Some(job) = self.jobs.pop_front() else {
                 return;
             };
-            let back = self.cabinet.run(&mut self.store, job);
+            let is_damaged = |name: &String| job.slot().ends_with(name.as_str());
+            let is_damaged = self.damaged.as_ref().is_some_and(is_damaged);
+            if is_damaged && job.gives_up() {
+                self.damaged = None;
+            }
+            let back = if is_damaged && self.damaged.is_some() && job.is_read() {
+                Back {
+                    slot: job.slot().to_owned(),
+                    came: Came::Unread { damaged: true },
+                    revision: 0,
+                }
+            } else if self.locked {
+                let came = if job.is_read() {
+                    Came::Unread { damaged: false }
+                } else {
+                    Came::Lost
+                };
+                Back {
+                    slot: job.slot().to_owned(),
+                    came,
+                    revision: 0,
+                }
+            } else {
+                self.cabinet.run(&mut self.store, job)
+            };
             let now = self.now();
             let step = self.services.back(&mut self.accounts, vec![back], now);
             self.take(step);
@@ -855,7 +911,8 @@ fn a_draft_that_nobody_has_opened_is_known_after_a_start() {
     app.restart();
     assert!(unsaved(&app) && app.services.unsaved_mark().is_some());
     assert_eq!(app.services.has_drafts(), Some(true));
-    assert_eq!(app.services.draft(&name), None);
+    // It was read, so nobody writes over it without knowing.
+    assert_eq!(app.services.draft(&name), Some("Fine!"));
     app.call(|services, accounts, now| services.typed(accounts, "meeting", "{}".into(), now));
     app.call(|services, accounts, now| services.typed(accounts, &name, String::new(), now));
     assert_eq!(app.services.has_drafts(), Some(true));
@@ -910,6 +967,274 @@ fn what_github_refuses_is_still_there_after_a_start() {
     app.call(|services, accounts, now| services.give_up(accounts, &op, now));
     app.restart();
     assert!(app.services.letters().is_empty() && !unsaved(&app));
+}
+
+fn write(app: &mut App, name: &str, text: &str) {
+    app.call(|services, accounts, now| services.typed(accounts, name, text.into(), now));
+}
+
+fn send(app: &mut App) {
+    app.call(|services, accounts, now| services.comment(accounts, &subject(), now));
+}
+
+#[test]
+fn a_comment_is_in_the_draft_or_in_the_outbox_whenever_the_app_ends() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    write(&mut app, &name, "Fine.");
+    app.late = true;
+    send(&mut app);
+    // The field is empty at once, and nobody can send it twice.
+    assert_eq!(app.services.draft(&name), Some(""));
+    assert!(app.services.is_sending(&name));
+    send(&mut app);
+    assert_eq!(app.posts.len(), 1);
+    app.restart();
+    assert!(app.outbox.is_empty());
+    assert_eq!(app.services.draft(&name), Some("Fine."));
+
+    // Now it ends right after the outbox has it, before anybody hears of that.
+    app.late = true;
+    send(&mut app);
+    let posting = app.posts.pop_front().unwrap();
+    outbox::post(&mut app.store, &posting).unwrap();
+    app.restart();
+    assert_eq!(app.services.draft(&name), Some(""));
+    assert_eq!(app.services.has_drafts(), Some(false));
+    assert!(!has_unsaved(&app.store, &id("mira")).unwrap());
+}
+
+#[test]
+fn a_comment_waits_until_the_device_has_all_of_it() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    app.slow = true;
+    write(&mut app, &name, "Fine.");
+    send(&mut app);
+    assert!(app.outbox.is_empty());
+    app.slow = false;
+    app.settle();
+    assert_eq!(app.outbox[0].args["body"], "Fine.");
+    assert_eq!(app.outbox[0].args["account"], "7");
+    assert_eq!(app.services.draft(&name), Some(""));
+    app.restart();
+    assert_eq!(app.services.has_drafts(), Some(false));
+    // Only what is in the list of drafts is read by itself. A page asks for its own.
+    app.call(|services, accounts, now| services.open_draft(accounts, &name, now));
+    assert_eq!(app.services.draft(&name), Some(""));
+}
+
+#[test]
+fn a_full_outbox_gives_the_words_back() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    write(&mut app, &name, "Fine.");
+    app.full = Some("Too many changes are waiting.".into());
+    send(&mut app);
+    assert_eq!(app.services.draft(&name), Some("Fine."));
+    assert!(app.services.letters().is_empty());
+    assert_eq!(app.told(), ["Too many changes are waiting."]);
+
+    // Somebody has written the next one meanwhile. Then the first can be sent from the page.
+    app.late = true;
+    send(&mut app);
+    write(&mut app, &name, "And another.");
+    app.catch_up();
+    assert_eq!(app.services.draft(&name), Some("And another."));
+    let refused = |app: &App| {
+        let letter = &app.services.letters()[0];
+        assert_eq!(letter.standing.words(), "Too many changes are waiting.");
+        letter.op.clone()
+    };
+    refused(&app);
+    app.restart();
+    assert_eq!(app.services.draft(&name), Some("And another."));
+    let op = refused(&app);
+    app.full = None;
+    app.call(|services, accounts, now| services.try_again(accounts, &op, now));
+    assert_eq!(app.outbox[0].args["body"], "Fine.");
+    app.restart();
+    assert_eq!(app.services.letters().len(), 1);
+    assert_eq!(app.services.letters()[0].standing, Standing::Waiting);
+}
+
+#[test]
+fn what_is_written_while_a_comment_leaves_stays() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    write(&mut app, &name, "Fine.");
+    app.late = true;
+    send(&mut app);
+    write(&mut app, &name, "And another.");
+    app.catch_up();
+    assert_eq!(app.outbox[0].args["body"], "Fine.");
+    assert_eq!(app.services.draft(&name), Some("And another."));
+    app.restart();
+    assert_eq!(app.services.draft(&name), Some("And another."));
+}
+
+#[test]
+fn a_draft_that_could_not_be_read_is_not_written_over() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    write(&mut app, &name, "From before.");
+    app.locked = true;
+    app.restart();
+    // Nobody knows, and nobody says that there is nothing.
+    app.call(|services, accounts, now| services.open_draft(accounts, &name, now));
+    assert_eq!(app.services.draft(&name), None);
+    assert_eq!(app.services.has_drafts(), None);
+    assert!(app.services.is_draft_unknown(&name));
+    write(&mut app, &name, "And now.");
+    send(&mut app);
+    assert_eq!(app.services.draft(&name), None);
+    // Nobody can give up what the device doesn't even let anybody touch.
+    let start = |app: &mut App| {
+        app.call(|services, accounts, now| services.start_without_draft(accounts, &name, now));
+    };
+    start(&mut app);
+    assert!(app.services.is_draft_unknown(&name));
+    app.locked = false;
+    app.reconnect();
+    assert!(!app.services.is_draft_unknown(&name));
+    assert_eq!(app.services.draft(&name), Some("From before."));
+    // It can be read, so nothing is given up any more.
+    start(&mut app);
+    assert_eq!(app.services.draft(&name), Some("From before."));
+}
+
+#[test]
+fn somebody_can_start_without_a_draft_that_nobody_can_read() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    write(&mut app, &name, "From before.");
+    app.damaged = Some(name.clone());
+    app.restart();
+    assert!(app.services.is_draft_unknown(&name));
+    // Whoever signs out is still asked.
+    assert_eq!(app.services.has_drafts(), Some(true));
+    app.call(|services, accounts, now| services.start_without_draft(accounts, &name, now));
+    assert_eq!(app.services.draft(&name), Some(""));
+    write(&mut app, &name, "Anew.");
+    app.restart();
+    assert_eq!(app.services.draft(&name), Some("Anew."));
+}
+
+#[test]
+fn a_form_from_another_version_is_only_given_up_by_somebody() {
+    let mut app = App::connected();
+    write(&mut app, "event", "{newer");
+    app.call(|services, accounts, now| services.odd_draft(accounts, "event", now));
+    assert!(app.services.is_draft_unknown("event"));
+    write(&mut app, "event", "{}");
+    app.restart();
+    assert_eq!(app.services.draft("event"), Some("{newer"));
+    app.call(|services, accounts, now| services.odd_draft(accounts, "event", now));
+    app.call(|services, accounts, now| services.start_without_draft(accounts, "event", now));
+    assert_eq!(app.services.draft("event"), Some(""));
+    write(&mut app, "event", "{}");
+    assert_eq!(app.services.draft("event"), Some("{}"));
+}
+
+#[test]
+fn whoever_types_before_the_device_has_answered_gets_both() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    write(&mut app, &name, "From before.");
+    app.slow = true;
+    app.restart();
+    write(&mut app, &name, "And now.");
+    app.slow = false;
+    app.settle();
+    let both = "From before.\n\nAnd now.";
+    assert_eq!(app.services.draft(&name), Some(both));
+    app.restart();
+    assert_eq!(app.services.draft(&name), Some(both));
+}
+
+#[test]
+fn the_store_can_open_a_moment_after_the_connection() {
+    let mut app = App::connected();
+    write(&mut app, "event", "{}");
+    app.locked = true;
+    app.restart();
+    app.reconnect();
+    assert_eq!(app.services.has_drafts(), None);
+    app.locked = false;
+    app.pass(1000);
+    assert_eq!(app.services.has_drafts(), Some(true));
+    assert_eq!(app.services.draft("event"), Some("{}"));
+}
+
+#[test]
+fn many_long_comments_that_github_refuses_are_all_kept() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    let long = "x".repeat(63_000);
+    for number in 0..20 {
+        write(&mut app, &name, &format!("{number} {long}"));
+        send(&mut app);
+        app.deliver(json!(format!("m{number}")));
+        let refused = json!({"state": "failed", "message": "This conversation is locked."});
+        app.answer("github.sent", refused);
+    }
+    app.restart();
+    assert_eq!(app.services.letters().len(), 20);
+    // One goes, and the others stay.
+    let op = app.services.letters()[3].op.clone();
+    app.call(|services, accounts, now| services.give_up(accounts, &op, now));
+    app.restart();
+    assert_eq!(app.services.letters().len(), 19);
+    assert!(app.services.letters().iter().all(|one| one.op != op));
+    for letter in app.services.letters().to_vec() {
+        app.call(|services, accounts, now| services.give_up(accounts, &letter.op, now));
+    }
+    assert!(!has_unsaved(&app.store, &id("mira")).unwrap());
+}
+
+#[test]
+fn a_question_that_fails_is_asked_again_until_somebody_knows() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    write(&mut app, &name, "Fine.");
+    send(&mut app);
+    app.deliver(json!("m1"));
+    app.answer("github.sent", json!({"state": "sending"}));
+    app.event("user:mira", "github.comment", json!({"id": "m1"}));
+    // The end was heard, and only the question about it fails.
+    let busy = failure(Code::Unavailable, "Not now.");
+    app.refuse("github.sent", &busy);
+    assert!(!app.is_asked("github.sent"));
+    for _ in 0..3 {
+        app.pass(MINUTE);
+        app.refuse("github.sent", &busy);
+    }
+    app.pass(MINUTE);
+    let done = json!({"state": "sent", "url": "https://x.example"});
+    app.answer("github.sent", done);
+    assert!(app.services.letters().is_empty());
+    app.pass(HOUR);
+    assert!(!app.is_asked("github.sent"));
+}
+
+#[test]
+fn a_comment_goes_out_with_another_account_only_if_somebody_says_so() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    write(&mut app, &name, "Fine.");
+    send(&mut app);
+    // The server refuses it, because the account is another one by now.
+    let mut other = github("c9");
+    other["account"] = json!({"id": "8", "name": "mira-at-home"});
+    app.event("user:mira", "connection", json!({}));
+    app.links(&[other]);
+    app.outbox[0].failed = Some("This was written with another account.".into());
+    app.hand_outbox();
+    let op = app.services.letters()[0].op.clone();
+    app.call(|services, accounts, now| services.try_again(accounts, &op, now));
+    let accounts: Vec<_> = app.outbox.iter().map(|one| &one.args["account"]).collect();
+    assert_eq!(accounts, ["8"]);
+    assert_eq!(app.services.letters().len(), 1);
 }
 
 #[test]
@@ -1471,6 +1796,22 @@ fn a_meeting_that_the_server_has_leaves_no_draft_to_send_again() {
     // Nobody has the form open any more.
     app.done("meetings.create", json!("m1"));
     assert_eq!(app.services.draft("meeting"), Some(""));
+}
+
+#[test]
+fn what_is_changed_while_a_meeting_is_saved_stays() {
+    let mut app = App::online();
+    let mut form = Form::new(local(START + DAY, &|_| 0).0, 600);
+    form.title = "Roadmap".into();
+    form.people = vec![id("eli")];
+    let create = form.create(START, &|_| 0).unwrap();
+    write(&mut app, "meeting", "{}");
+    app.call(|services, accounts, now| services.plan(accounts, &create, "meeting", now).1);
+    assert!(app.services.is_sending("meeting"));
+    write(&mut app, "meeting", "{\"newer\":1}");
+    app.done("meetings.create", json!("m1"));
+    assert!(!app.services.is_sending("meeting"));
+    assert_eq!(app.services.draft("meeting"), Some("{\"newer\":1}"));
 }
 
 #[test]

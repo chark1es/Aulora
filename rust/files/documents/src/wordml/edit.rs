@@ -17,7 +17,7 @@ use crate::{
     word::{self, Body},
     xml::{Ns, Splices, Xml, escape_value, writable},
 };
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 
 const NO_PARAGRAPH: Refusal = Refusal("no such paragraph");
 const NO_RANGE: Refusal = Refusal("the range isn't in the paragraph");
@@ -139,7 +139,7 @@ impl<'a, 'x> Editing<'a, 'x> {
         out: &mut Splices,
     ) -> Result<(), Refusal> {
         let found = &self.body.runs[index];
-        runs::locked(found, range)?;
+        runs::locked(found, std::slice::from_ref(range))?;
         for (node, made) in runs::formatted(self.xml, found, range, format, clear)? {
             out.replace(self.xml.nodes[node].span.clone(), made);
         }
@@ -162,11 +162,16 @@ impl<'a, 'x> Editing<'a, 'x> {
         let touched: Vec<_> = touched.collect();
         match (&linking.id, touched.as_slice()) {
             (None, []) => Err(Refusal("no link is there")),
-            (None, all) => all.iter().try_for_each(|(node, link)| {
-                self.unlink(*node, &(link.start..link.end), found, linking, out)
-            }),
+            (None, all) => {
+                let ranges = all.iter().map(|(_, link)| link.start..link.end);
+                runs::locked(found, &ranges.collect::<Vec<_>>())?;
+                let runs = runs::listed(found);
+                let mut each = all.iter();
+                each.try_for_each(|(node, _)| self.unlink(*node, &runs, linking, out))
+            }
             (Some(id), [(node, link)]) if link.start <= range.start && range.end <= link.end => {
-                runs::locked(found, &(link.start..link.end))?;
+                let whole = link.start..link.end;
+                runs::locked(found, std::slice::from_ref(&whole))?;
                 self.relink(*node, id, linking, out)
             }
             (Some(id), []) => self.new_link(paragraph, range, id, linking, found, out),
@@ -206,7 +211,7 @@ impl<'a, 'x> Editing<'a, 'x> {
         found: &Runs,
         out: &mut Splices,
     ) -> Result<(), Refusal> {
-        runs::locked(found, range)?;
+        runs::locked(found, std::slice::from_ref(range))?;
         let own = &self.xml.nodes[paragraph];
         let (prefix, declared) = self.link_prefix(paragraph, linking);
         let name = format!("{}hyperlink", own.prefix());
@@ -214,8 +219,9 @@ impl<'a, 'x> Editing<'a, 'x> {
         let close = format!("</{name}>");
         let look = link_look();
         let made = runs::wrapped(self.xml, found, range, (&look, false), (&open, &close))?;
+        let children: HashSet<usize> = own.children.iter().copied().collect();
         for (node, made) in made {
-            if !own.children.contains(&node) {
+            if !children.contains(&node) {
                 let why = "a link can't begin, end or go through a control or a change";
                 return Err(Refusal(why));
             }
@@ -256,12 +262,10 @@ impl<'a, 'x> Editing<'a, 'x> {
     fn unlink(
         &self,
         node: usize,
-        range: &Range<usize>,
-        found: &Runs,
+        runs: &[runs::Run],
         linking: &Linking,
         out: &mut Splices,
     ) -> Result<(), Refusal> {
-        runs::locked(found, range)?;
         let (xml, element) = (self.xml, &self.xml.nodes[node]);
         // What stands in it may need a name that only it explains. The text itself needs none.
         let used = |name: &str| {
@@ -282,10 +286,13 @@ impl<'a, 'x> Editing<'a, 'x> {
         }
         out.replace(element.span.start..element.content.start, "");
         out.replace(element.content.end..element.span.end, "");
-        for run in runs::listed(found) {
-            let inside = element.span.contains(&xml.nodes[run.node].span.start);
-            let own = xml.child(run.node, Ns::Word, "rPr").filter(|_| inside);
-            let Some(own) = own else { continue };
+        let from = runs.partition_point(|run| xml.nodes[run.node].span.start < element.span.start);
+        let inside = runs[from..].iter();
+        let inside = inside.take_while(|run| xml.nodes[run.node].span.start < element.span.end);
+        for run in inside {
+            let Some(own) = xml.child(run.node, Ns::Word, "rPr") else {
+                continue;
+            };
             let mut sets: Vec<props::Set> = vec![("color", None), ("u", None)];
             let style = xml.child(own, Ns::Word, "rStyle");
             let style = style.and_then(|style| xml.own(style, "val"));
@@ -318,17 +325,9 @@ impl<'a, 'x> Editing<'a, 'x> {
     /// The offsets a paragraph's child covers, by what is shown of it. This has to
     /// count as the model does: an element this editor doesn't know is one
     /// character there, whether or not it is a run.
-    fn extent(&self, index: usize, child: usize, at: usize) -> Range<usize> {
-        let span = &self.xml.nodes[child].span;
-        let runs = &self.body.runs[index];
-        let own = |n: usize| span.contains(&self.xml.nodes[n].span.start);
-        let inside = runs.0.iter().zip(runs.spans());
-        let inside = inside.filter(|(item, _)| item.element.is_some_and(own));
-        let ends: Vec<(usize, usize)> = inside.map(|(_, ends)| ends).collect();
-        match (ends.first(), ends.last()) {
-            (Some(first), Some(last)) => first.0..last.1,
-            _ => at..at,
-        }
+    fn extent(&self, elements: &[runs::Element], child: usize, at: usize) -> Range<usize> {
+        let inside = runs::within(elements, &self.xml.nodes[child].span);
+        inside.map_or(at..at, |(start, end)| start..end)
     }
 
     fn split(
@@ -365,8 +364,9 @@ impl<'a, 'x> Editing<'a, 'x> {
             self.format_paragraph(node, &[("sectPr", None)], out)?;
         }
         let (mut offset, mut place) = (0, element.content.end);
+        let elements = runs::elements(xml, found);
         for child in xml.children(node).filter(|&n| Some(n) != props) {
-            let extent = self.extent(index, child, offset);
+            let extent = self.extent(&elements, child, offset);
             let span = &xml.nodes[child].span;
             offset = extent.end;
             if extent.start < at && at < extent.end {
@@ -379,9 +379,9 @@ impl<'a, 'x> Editing<'a, 'x> {
                     start: extent.start,
                     end: extent.end,
                 };
-                let own = runs::properties(xml, child);
-                let before = runs::part(xml, found, &run, &(extent.start..at), own)?;
-                let after = runs::part(xml, found, &run, &(at..extent.end), own)?;
+                let (own, places) = (runs::properties(xml, child), runs::places(found));
+                let before = runs::part(xml, &places, &run, &(extent.start..at), own)?;
+                let after = runs::part(xml, &places, &run, &(at..extent.end), own)?;
                 out.replace(span.clone(), format!("{before}{between}{after}"));
                 return Ok(());
             }

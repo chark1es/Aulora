@@ -308,7 +308,7 @@ test("the camera goes on and off, and moves to a new room", async ({ page, serve
   expect(await calls.pictures()).toEqual([["camera", 1280, 720]]);
   await expect
     .poll(async () => (await calls.sent("calls.set_media")).at(-1))
-    .toMatchObject({ camera: true, sharing: false, muted: false });
+    .toMatchObject({ camera: true, sharing: null, muted: false });
   await calls.change(calls.call(seated(), { room: 2 }));
   await expect.poll(() => calls.pictures(1)).toEqual([["camera", 1280, 720]]);
   await calls.says(1, "connected");
@@ -518,8 +518,18 @@ test("a screen is shared until somebody else shares or the browser ends it", asy
   await expect(share).toHaveAttribute("aria-pressed", "false");
   await share.click();
   await expect(share).toHaveAttribute("aria-pressed", "true");
-  await calls.change(calls.call(seated(), { sharer: "eli" }));
+  // Said again with anything else, it would take the screen back from whoever has it by then.
+  await expect
+    .poll(async () => (await calls.sent("calls.set_media")).filter(({ sharing }) => sharing).length)
+    .toBe(2);
+  await button(page, "Mute").click();
+  await expect
+    .poll(async () => (await calls.sent("calls.set_media")).at(-1))
+    .toMatchObject({ muted: true, sharing: null });
+  // Mira was faster than any news of it. Only the count says that the server had taken it.
   await calls.change(calls.call(seated(), { sharer: "mira" }));
+  const counted = [person("mira", 1, { shares: 1 }), eli(7, { shares: 2 })];
+  await calls.change(calls.call(counted, { sharer: "mira" }));
   await expect(share).toHaveAttribute("aria-pressed", "false");
   expect((await calls.pictures()).at(-1)).toEqual(["stop", "share"]);
   // A new connection needs a new click.
@@ -625,6 +635,8 @@ test("it rings above every view, and stops for a no", async ({ page, server, rus
   await expect(card).toContainText("Mira Solen is calling.");
   await expect(card.getByRole("button", { name: "Answer" })).toBeVisible();
   await expect(card.getByRole("button", { name: "Decline" })).toBeVisible();
+  // They are unseen anyway, unless they chose something else.
+  await expect(card.getByRole("button")).toHaveCount(2);
   await expect(heading(page)).toBeFocused();
   await card.getByRole("button", { name: "Decline" }).click();
   await expect(card).toHaveCount(0);
@@ -705,15 +717,29 @@ test("a lost connection is repaired, and given up with a way back", async ({
   expect(again).toMatchObject([{ call: "call", client, takeover: false }]);
 });
 
-test("a new room is connected before the old one is left", async ({ page, server, rust }) => {
+test("the old room is left before anything of the new one", async ({ page, server, rust }) => {
   const calls = await arrive(page, server, rust);
   await join(page, calls);
   await calls.change(calls.call(seated(), { room: 2 }));
-  await expect.poll(async () => (await calls.heard()).length).toBe(2);
-  expect((await calls.heard())[0]).not.toContainEqual(["leave"]);
-  await calls.says(1, "connected");
+  // Not only once the new one works: somebody can be left behind there.
   await expect.poll(async () => (await calls.heard())[0].at(-1)).toEqual(["leave"]);
-  await expect(bar(page)).toBeVisible();
+  await expect.poll(async () => (await calls.heard()).length).toBe(2);
+  await expect(bar(page)).toContainText("Reconnecting");
+  // The new one has everything that the first one got, with a microphone of its own.
+  const same = [
+    ["join"],
+    ["mute", "microphone", false],
+    ["deafen", false],
+    ["allow", ["mira#1"]],
+    ["microphone"],
+  ];
+  await expect.poll(async () => (await calls.heard())[1]).toEqual(same);
+  await calls.says(1, "connected");
+  await expect(bar(page)).not.toContainText("Reconnecting");
+  // A grant that still leads to the old room isn't used.
+  await calls.says(1, "grant");
+  await page.waitForTimeout(500);
+  expect((await calls.heard())[1].map(([what]) => what)).not.toContain("grant");
 });
 
 test("everyone knows what a share may be sent in", async ({ page, server, rust }) => {
@@ -752,6 +778,24 @@ test("whoever enters a call that is being transcribed is told before any sound l
   expect((await quiet(calls))[0]).toBe(true);
   await expect.poll(async () => (await quiet(calls)).at(-1)).toBe(false);
   expect(Date.now() - began).toBeGreaterThanOrEqual(2_900);
+});
+
+test("a notice that nobody can see doesn't count", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  // As if another tab were in front.
+  const hide = (hidden) =>
+    page.evaluate((hidden) => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    }, hidden);
+  await hide(true);
+  await join(page, calls, 0, { transcript: "t" });
+  await page.waitForTimeout(4_500);
+  expect((await quiet(calls)).at(-1)).toBe(true);
+  const seen = Date.now();
+  await hide(false);
+  await expect.poll(async () => (await quiet(calls)).at(-1)).toBe(false);
+  expect(Date.now() - seen).toBeGreaterThanOrEqual(2_900);
 });
 
 // What the transcriber gets is another stream, which waits for the notice by itself.
@@ -1145,6 +1189,87 @@ test("with push-to-talk one is heard only while something is held", async ({
   await button(page, "Mute").click();
   await expect(hold).toHaveCount(0);
   await text.fill("");
+});
+
+test("nothing is held for longer than it can be, and never into the next call", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page, { pushToTalk: true });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const quiet = async (line) =>
+    (await calls.heard())[line]
+      .filter(([what, which]) => what === "mute" && which === "microphone")
+      .at(-1)[2];
+  const hold = button(page, "Hold to talk");
+  // A help program can only click, and then it goes on until the next one.
+  const click = () => hold.evaluate((button) => button.click());
+  await click();
+  await expect(hold).toHaveAttribute("aria-pressed", "true");
+  expect(await quiet(0)).toBe(false);
+  // Whoever mutes in between holds nothing after it.
+  await button(page, "Mute").click();
+  await expect(hold).toHaveCount(0);
+  await button(page, "Mute").click();
+  await expect(hold).toHaveAttribute("aria-pressed", "false");
+  expect(await quiet(0)).toBe(true);
+  // Nor after the right to speak was gone.
+  await click();
+  await calls.change(calls.call([person("mira", 1), eli(7, { silenced: true })]));
+  await expect(hold).toHaveCount(0);
+  await calls.change(calls.call(seated()));
+  await button(page, "Mute").click();
+  await expect(hold).toHaveAttribute("aria-pressed", "false");
+  // Nor in another call.
+  await click();
+  await expect(hold).toHaveAttribute("aria-pressed", "true");
+  await button(page, "Leave").click();
+  await calls.change(calls.call([person("mira", 1)]));
+  await expect(strip(page)).toBeVisible();
+  await join(page, calls, 1);
+  await expect(hold).toHaveAttribute("aria-pressed", "false");
+  expect(await quiet(1)).toBe(true);
+});
+
+test("whoever joins with their camera on can answer one call without it", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page, { joinWithCamera: true, backgroundOffered: true });
+  const calls = await arrive(page, server, rust);
+  await calls.change(
+    calls.call([person("mira", 1)], {
+      channel: "mira",
+      status: "ringing",
+      ringing: ["eli"],
+      startedAt: Date.now(),
+    }),
+  );
+  await calls.answer("calls.join", {
+    type: "elsewhere",
+    call: "call",
+    channel: "mira",
+  });
+  const card = page.getByRole("region", { name: "Incoming call" });
+  await card.getByRole("button", { name: "Answer without camera" }).click();
+  // It still holds after a question.
+  const question = page.getByRole("dialog");
+  await expect(question).toBeVisible();
+  await calls.answer("calls.join", {
+    type: "joined",
+    call: calls.call(seated(), { channel: "mira" }),
+    generation: 7,
+    created: false,
+  });
+  await question.getByRole("button", { name: "Move it here" }).click();
+  await expect(bar(page)).toBeVisible();
+  await calls.says(0, "connected");
+  await expect(button(page, "Camera")).toHaveAttribute("aria-pressed", "false");
+  expect(await calls.pictures()).toEqual([]);
+  expect((await calls.sent("calls.join")).at(-1)).toMatchObject({ takeover: true });
 });
 
 for (const kind of ["voice", "video"]) {

@@ -3,7 +3,7 @@
 
 use aulora_api::{
     Code, Failure, Id,
-    chat::{ChannelSnapshot, Mentions, Message, Quote, Unread, Window},
+    chat::{Anchor, ChannelSnapshot, Mentions, Message, Quote, Unread, Window},
 };
 use aulora_api_client::{Link, News};
 use aulora_client_chat::{Names, Unsent, mentions::READERS_STAY, text::Unsendable};
@@ -319,6 +319,7 @@ fn nothing_counts_as_read_before_it_is_known_where_someone_left_off() {
         mass_mentions: 0,
         threads: 0,
         last_at: None,
+        last_seq: None,
         last_author: None,
         cursor: 90,
     };
@@ -337,6 +338,56 @@ fn a_mark_that_is_on_its_way_isnt_taken_back_by_a_snapshot() {
     screen.look(21, 700);
     screen.tick(1_200);
     assert_eq!(screen.marks(), [20_i64, 21]);
+}
+
+#[test]
+fn what_was_read_on_another_device_is_read_here_too() {
+    let read = |channel: &str, seq: i64| News::Event {
+        stream: "user:mira".into(),
+        seq,
+        kind: "read".into(),
+        data: Some(json!({"id": channel, "seq": seq})),
+    };
+    let counts = |read: i64| {
+        json!([{"channel": "c", "read": read, "unread": 1, "mentions": 0, "massMentions": 0,
+            "threads": 0, "lastAt": null, "lastAuthor": null, "cursor": 100}])
+    };
+    let mut screen = Screen::with(window(1..=20, false, false), 5);
+    screen.look(8, 0);
+    screen.hear(&read("d", 20), 100);
+    screen.hear(&read("c", 15), 100);
+    // The line stays while someone looks at it.
+    assert_eq!(screen.fresh(), Some(6));
+    let back = |screen: &mut Screen| {
+        screen.run(|talk| talk.hide(1, at(200)));
+        screen.look(8, 200);
+        screen.fresh()
+    };
+    assert_eq!(back(&mut screen), Some(16));
+    screen.hear(&read("c", 9), 300);
+    assert_eq!(back(&mut screen), Some(16));
+
+    // After a long break nobody says what was read in it.
+    let mine = News::Snapshot {
+        stream: "user:mira".into(),
+        head: 50,
+        data: json!({}),
+    };
+    screen.hear(&mine, 400);
+    let (ask, question) = screen.asked();
+    assert!(matches!(question, Question::UnreadCounts(_)));
+    screen.answer(ask, &counts(18));
+    assert_eq!(back(&mut screen), Some(19));
+
+    // An answer that is older than what the other device said.
+    let mut screen = Screen::new();
+    let kept = Some((90, window(1..=20, false, false)));
+    screen.run(|talk| talk.opened(kept, at(0)));
+    screen.hear(&ready(), 0);
+    let (ask, _) = screen.asked();
+    screen.hear(&read("c", 18), 0);
+    screen.answer(ask, &counts(15));
+    assert_eq!(screen.fresh(), Some(19));
 }
 
 #[test]
@@ -839,6 +890,61 @@ fn a_link_to_a_reply_opens_its_thread_there() {
     assert!(matches!(screen.asked().1, Question::GetThread(_)));
 }
 
+/// As from a notice: the thread is open, and newer replies fill what is loaded of it.
+#[test]
+fn a_reply_further_up_is_found_in_its_open_thread() {
+    let root = message(55, "theo");
+    let reply = |seq| Message {
+        thread: Some(root.id.clone()),
+        ..message(seq, "nina")
+    };
+    let view = |replies: Vec<Message>, older| {
+        let replies = Window {
+            messages: replies,
+            older,
+            newer: !older,
+        };
+        json!({"root": root, "replies": replies, "following": true})
+    };
+    let wanted = reply(58);
+    let place = Place::Thread(root.id.clone());
+    let show = Want::Show {
+        place: place.clone(),
+        message: wanted.id.clone(),
+    };
+    let mut screen = Screen::with(window(50..=60, true, false), 60);
+    screen.run(|talk| talk.open_thread(root.id.clone(), at(0)));
+    let (ask, _) = screen.asked();
+    screen.answer(ask, &view(vec![reply(90), reply(91)], true));
+    let (own, target) = (root.id.clone(), wanted.id.clone());
+    screen.run(|talk| talk.go_to_reply(own, target, at(0)));
+    let (ask, question) = screen.asked();
+    assert!(matches!(&question, Question::Locate(one) if one.message == wanted.id));
+    let found = json!({"message": wanted, "root": root, "window": window(50..=60, true, false)});
+    screen.answer(ask, &found);
+    let (ask, question) = screen.asked();
+    assert!(matches!(&question, Question::GetThread(one) if one.from == Anchor::Around(58)));
+    screen.answer(ask, &view(vec![wanted.clone(), reply(59)], false));
+    assert_eq!(screen.wants.last(), Some(&show));
+    // The channel behind it didn't move, or the app would open that over the thread.
+    let moved = |want: &Want| {
+        matches!(
+            want,
+            Want::Show {
+                place: Place::Channel,
+                ..
+            }
+        )
+    };
+    assert!(!screen.wants.iter().any(moved));
+
+    // It is there now, so nobody has to be asked.
+    screen.wants.clear();
+    let (own, target) = (root.id.clone(), wanted.id.clone());
+    screen.run(|talk| talk.go_to_reply(own, target, at(0)));
+    assert_eq!(screen.wants, [show]);
+}
+
 #[test]
 fn kept_messages_learn_what_they_quote() {
     let quoting = Message {
@@ -881,6 +987,33 @@ fn pins_come_newest_first_and_stay_current() {
     };
     assert_eq!(ids(&screen), [2_i64, 3]);
     screen.hear(&event(102, &message(3, "theo")), 0);
+    assert_eq!(ids(&screen), [2_i64]);
+}
+
+#[test]
+fn a_late_page_of_pins_doesnt_undo_what_happened_meanwhile() {
+    let mut screen = Screen::with(window(1..=9, false, false), 9);
+    let pinned = |seq: i64, at: i64| Message {
+        pinned_at: Some(at),
+        ..message(seq, "theo")
+    };
+    let ids = |screen: &Screen| -> Vec<i64> {
+        let pins = &screen.talk.pinned().messages;
+        pins.iter().map(|one| one.seq).collect()
+    };
+    screen.run(|talk| talk.pins(false, at(0)));
+    let (ask, _) = screen.asked();
+    screen.hear(&event(101, &message(3, "theo")), 0);
+    screen.hear(&event(102, &pinned(4, 40)), 0);
+    // The server read it before both.
+    let page = json!({"items": [pinned(3, 30), pinned(2, 20)], "next": null});
+    screen.answer(ask, &page);
+    assert_eq!(ids(&screen), [4_i64, 2]);
+    // The events were too many, so nobody says which pins have changed.
+    screen.hear(&snapshot(200, window(1..=9, false, false), 9), 0);
+    let (ask, question) = screen.asked();
+    assert!(matches!(question, Question::Pins(_)));
+    screen.answer(ask, &json!({"items": [pinned(2, 20)], "next": null}));
     assert_eq!(ids(&screen), [2_i64]);
 }
 

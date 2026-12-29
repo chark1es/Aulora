@@ -66,6 +66,15 @@ pub fn Search(shell: Shell, boards: RwSignal<Option<Vec<BoardSummary>>>) -> impl
             }
         });
     };
+    // One that this person has lost meanwhile shows nothing any more, whenever its cards came.
+    let shown = Memo::new(move |_| {
+        let mut shown = hits.get();
+        boards.with(|boards| {
+            let is_open = |id: &Id| boards.iter().flatten().any(|board| board.id == *id);
+            shown.retain(|hit| is_open(&hit.board));
+        });
+        shown
+    });
     let search = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let wanted = Wanted {
@@ -85,7 +94,7 @@ pub fn Search(shell: Shell, boards: RwSignal<Option<Vec<BoardSummary>>>) -> impl
         if busy.get() {
             return "Searching…";
         }
-        let none = hits.with(Vec::is_empty);
+        let none = shown.with(Vec::is_empty);
         match (
             asked.with(Option::is_some),
             none,
@@ -153,7 +162,7 @@ pub fn Search(shell: Shell, boards: RwSignal<Option<Vec<BoardSummary>>>) -> impl
                 {move || problem.get()}
             </p>
             <ul role="list" class="rows" aria-label="Cards that were found">
-                {move || hits.get().into_iter().map(row).collect_view()}
+                {move || shown.get().into_iter().map(row).collect_view()}
             </ul>
             <p class="hint" role="status">
                 {state}

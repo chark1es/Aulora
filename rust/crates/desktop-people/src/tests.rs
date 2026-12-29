@@ -1,7 +1,7 @@
 //! The model of an account's people, with a server that is the test. Whole pages are tested in
 //! `apps/desktop`.
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, sync::atomic::Ordering::Relaxed, time::Duration};
 
 use aulora_feature::{
     Access, account,
@@ -103,6 +103,77 @@ fn a_note_that_nobody_saved_is_there_at_the_next_start(cx: &mut TestAppContext) 
     cx.run_until_parked();
     let model = stage.model(cx);
     assert_eq!(note(&model, cx), "");
+}
+
+#[gpui::test]
+fn a_note_that_the_disk_did_not_take_is_written_down_once_it_has_room(cx: &mut TestAppContext) {
+    const FULL: &str = "This computer can’t save your note right now.";
+    let stage = Stage::new(cx);
+    let is_full = stage.server.update(cx, |server, _| server.gets_a_disk());
+    let access = cx.update(|cx| account(SERVER, cx).unwrap());
+    let model = stage.model(cx);
+    let is_warned = |cx: &mut TestAppContext| {
+        let notice = model.read_with(cx, |model, _| model.notice());
+        notice.is_some_and(|notice| notice.starts_with(FULL))
+    };
+    let pass = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+    };
+    is_full.store(true, Relaxed);
+    write(&model, "Knows the boat house", cx);
+    assert!(is_warned(cx));
+    assert!(!is_kept(&access, cx));
+    pass(cx);
+    assert!(!is_kept(&access, cx));
+    // Nobody writes anything more.
+    is_full.store(false, Relaxed);
+    pass(cx);
+    assert!(is_kept(&access, cx) && !is_warned(cx));
+
+    // The same for a note that somebody takes back.
+    is_full.store(true, Relaxed);
+    model.update(cx, |model, cx| {
+        model.change(cx, |people| people.undo_note(&id("theo")));
+    });
+    cx.run_until_parked();
+    assert!(is_warned(cx) && is_kept(&access, cx));
+    is_full.store(false, Relaxed);
+    pass(cx);
+    assert!(!is_kept(&access, cx));
+}
+
+#[gpui::test]
+fn a_note_that_is_not_kept_yet_outlives_the_last_view(cx: &mut TestAppContext) {
+    for quits in [false, true] {
+        let stage = Stage::new(cx);
+        let is_full = stage.server.update(cx, |server, _| server.gets_a_disk());
+        let access = cx.update(|cx| account(SERVER, cx).unwrap());
+        let model = stage.model(cx);
+        is_full.store(true, Relaxed);
+        write(&model, "Knows the boat house", cx);
+        let left = model.downgrade();
+        drop(model);
+        cx.run_until_parked();
+        // Whoever signs out now is still asked about it.
+        let mark = cx.update(|cx| crate::unsaved_mark(access.number(), cx));
+        assert!(mark.is_some());
+        assert!(!is_kept(&access, cx));
+        // And so is whoever quits.
+        assert!(cx.update(|cx| crate::unkept(SERVER, cx)).is_some());
+
+        is_full.store(false, Relaxed);
+        if quits {
+            // Nobody waits for the next try then.
+            cx.update(|cx| aulora_feature::rest(cx, |_| {}));
+        } else {
+            cx.executor().advance_clock(Duration::from_secs(5));
+        }
+        cx.run_until_parked();
+        assert!(is_kept(&access, cx));
+        assert!(cx.update(|cx| crate::unkept(SERVER, cx)).is_none());
+        assert!(left.upgrade().is_none(), "nothing needs it any more");
+    }
 }
 
 #[gpui::test]

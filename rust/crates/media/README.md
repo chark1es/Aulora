@@ -189,13 +189,17 @@ the same between starts.
 | `leave`, `decline`, `stay` | `calls.leave`, `calls.decline`, `calls.stay` |
 | `end` | `calls.end` |
 | `connected` | `calls.report`. The engine calls it only while the server asks |
-| `media` | `calls.set_media` with all four fields |
+| `media` | `calls.set_media`. Leave `sharing` out if it is nothing, or it would take the share back from someone else |
 | `audio_ticket` | The query `transcripts.ticket`. `url` is the site's address with `wss://` and `transcripts::SOCKET`. A denied request is `Forbidden`. A conflict and not found are `Ended` |
 | `opt_out` | `transcripts.opt_out`. Not found is `Ended` |
 | `events` | The stream `calls`. For its snapshot and the event `calls`, send `Reset` and then each call. For the event `call`, send `Call` or `Gone` |
 
 - No answer from the server is always `Unreachable`, which the engine tries again.
-- `Call.room` is `room_generation`. Times are the server's, in milliseconds.
+- `Call.room` is `room_generation`. Times are the server's, in milliseconds. When it grows, the call
+  has moved to shut someone out, who can still be in the old room. The engine leaves that one at
+  once and connects with a new grant. A share ends with it, and says why.
+- `Participant.shares` counts how often a seat has begun to share. By it the engine knows that
+  somebody took over, also if no call ever named us as the `sharer`.
 - `Call.codecs` is what everyone in the call can show, and a share uses nothing else.
   Leave out names that the engine doesn't have.
 - `Participant.identity` is who a seat is in LiveKit. **Pass it on as it is.** Nobody

@@ -8,7 +8,9 @@ use std::io::{self, Read, Seek, SeekFrom};
 const MOST: u64 = 48 * 1024 * 1024;
 /// A film in parts has many boxes, but not more than this.
 const BOXES: usize = 100_000;
-/// What describes the tracks of other files stands at their beginning.
+/// The list of the tracks in a WebM file. Real ones have a few hundred bytes.
+const LIST: u64 = 4 * 1024 * 1024;
+/// What describes the sound of other files stands at their beginning.
 const START: u64 = 64 * 1024;
 
 /// How far a picture has to be turned to stand upright, clockwise.
@@ -75,7 +77,9 @@ pub enum Refused {
     Unread,
 }
 
-const FILMS: [&str; 9] = [
+/// A track with pictures whose codec has no name here. The player finds out what it is.
+const OTHER: &str = "an unknown kind of video";
+const FILMS: [&str; 10] = [
     "H.264 video",
     "H.265 video",
     "AV1 video",
@@ -85,6 +89,7 @@ const FILMS: [&str; 9] = [
     "MPEG-4 video",
     "ProRes video",
     "Motion JPEG video",
+    OTHER,
 ];
 
 /// By the names in MP4 and QuickTime files.
@@ -109,8 +114,8 @@ fn by_code(code: &[u8]) -> Option<&'static str> {
     })
 }
 
-/// By the names in WebM and Matroska files.
-const IN_WEBM: [(&[u8], &str); 11] = [
+/// By the names in WebM and Matroska files, which can go on with a profile.
+const IN_WEBM: [(&[u8], &str); 12] = [
     (b"V_VP8", "VP8 video"),
     (b"V_VP9", "VP9 video"),
     (b"V_AV1", "AV1 video"),
@@ -122,6 +127,7 @@ const IN_WEBM: [(&[u8], &str); 11] = [
     (b"A_FLAC", "FLAC sound"),
     (b"A_MPEG/L3", "MP3 sound"),
     (b"A_AC3", "Dolby sound"),
+    (b"A_EAC3", "Dolby sound"),
 ];
 const IN_OGG: [(&[u8], &str); 5] = [
     (b"\x80theora", "Theora video"),
@@ -153,9 +159,7 @@ fn kind(file: &mut (impl Read + Seek)) -> io::Result<Result<Kind, Refused>> {
     let begins = |with: &[u8]| start.starts_with(with);
     let at = |from: usize, with: &[u8]| start.get(from..).is_some_and(|x| x.starts_with(with));
     let found = if begins(&[0x1a, 0x45, 0xdf, 0xa3]) {
-        let is_webm = start.windows(4).any(|some| some == b"webm");
-        let ending = if is_webm { "webm" } else { "mkv" };
-        Kind::of(ending, named(&start, &IN_WEBM))
+        return webm(file);
     } else if begins(b"OggS") {
         Kind::of("ogg", named(&start, &IN_OGG))
     } else if begins(b"RIFF") && at(8, b"WAVE") {
@@ -183,6 +187,181 @@ fn kind(file: &mut (impl Read + Seek)) -> io::Result<Result<Kind, Refused>> {
         return Ok(Err(Refused::Unknown));
     };
     Ok(Ok(found))
+}
+
+// In WebM and Matroska files.
+const DOC_TYPE: u32 = 0x4282;
+const SEGMENT: u32 = 0x1853_8067;
+const SEEK_HEAD: u32 = 0x114d_9b74;
+const SEEK: u32 = 0x4dbb;
+const SEEK_ID: u32 = 0x53ab;
+const SEEK_POSITION: u32 = 0x53ac;
+const TRACKS: u32 = 0x1654_ae6b;
+const CLUSTER: u32 = 0x1f43_b675;
+const TRACK: u32 = 0xae;
+const TRACK_TYPE: u32 = 0x83;
+const CODEC: u32 = 0x86;
+
+/// An element of such a file. Without an end it was written before anybody knew its length.
+struct Element {
+    id: u32,
+    body: u64,
+    end: Option<u64>,
+}
+
+/// What an element begins with: its number, its length if that is known, and how many bytes both
+/// take.
+fn element_head(bytes: &[u8]) -> Option<(u32, Option<u64>, usize)> {
+    let wide = bytes.first()?.leading_zeros() as usize + 1;
+    if wide > 4 {
+        return None;
+    }
+    let id = bytes.get(..wide)?.iter();
+    let id = id.fold(0, |id, byte| (id << 8) | u32::from(*byte));
+    let first = *bytes.get(wide)?;
+    let long = first.leading_zeros() as usize + 1;
+    if long > 8 {
+        return None;
+    }
+    let first = u64::from(first) & ((1_u64 << (8 - long)) - 1);
+    let rest = bytes.get(wide + 1..wide + long)?.iter();
+    let length = rest.fold(first, |length, byte| (length << 8) | u64::from(*byte));
+    let is_known = length != (1_u64 << (7 * long)) - 1;
+    Some((id, is_known.then_some(length), wide + long))
+}
+
+/// The element that begins here. Nothing at the end, or if it makes no sense.
+fn element(file: &mut (impl Read + Seek), at: u64, limit: u64) -> io::Result<Option<Element>> {
+    if at >= limit {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(at))?;
+    let mut head = vec![];
+    file.by_ref()
+        .take((limit - at).min(12))
+        .read_to_end(&mut head)?;
+    Ok(element_head(&head).map(|(id, length, size)| {
+        let body = at + size as u64;
+        let end = length.map(|length| body.saturating_add(length));
+        Element { id, body, end }
+    }))
+}
+
+/// All that a short element holds. Nothing if it isn't short.
+fn held(file: &mut (impl Read + Seek), own: &Element) -> io::Result<Option<Vec<u8>>> {
+    let Some(size) = own
+        .end
+        .map(|end| end - own.body)
+        .filter(|size| *size <= LIST)
+    else {
+        return Ok(None);
+    };
+    file.seek(SeekFrom::Start(own.body))?;
+    let mut held = vec![];
+    file.by_ref().take(size).read_to_end(&mut held)?;
+    Ok(Some(held))
+}
+
+/// The elements in this one, by their numbers. It ends at the first one that makes no sense.
+fn elements(mut rest: &[u8]) -> impl Iterator<Item = (u32, &[u8])> {
+    std::iter::from_fn(move || {
+        let (id, length, size) = element_head(rest)?;
+        let end = size.checked_add(usize::try_from(length?).ok()?)?;
+        let inside = rest.get(size..end)?;
+        rest = &rest[end..];
+        Some((id, inside))
+    })
+}
+
+fn of_number(bytes: &[u8], number: u32) -> Option<&[u8]> {
+    let mut all = elements(bytes);
+    all.find_map(|(id, inside)| (id == number).then_some(inside))
+}
+
+/// Where the list of the tracks stands, as the index says, counted from the start of the segment.
+fn told(index: &[u8]) -> Option<u64> {
+    let seeks = elements(index).filter(|(id, _)| *id == SEEK);
+    let mut seeks = seeks.map(|(_, seek)| seek);
+    let seek =
+        seeks.find(|seek| of_number(seek, SEEK_ID).is_some_and(|id| id == TRACKS.to_be_bytes()))?;
+    let place = of_number(seek, SEEK_POSITION).filter(|place| place.len() <= 8)?;
+    Some(
+        place
+            .iter()
+            .fold(0, |at, byte| (at << 8) | u64::from(*byte)),
+    )
+}
+
+/// WebM and Matroska. The list of the tracks says what is in it. It mostly stands at the beginning,
+/// but anything can come before it, such as room for an index, and it can be at the very end.
+fn webm(file: &mut (impl Read + Seek)) -> io::Result<Result<Kind, Refused>> {
+    const UNKNOWN: Result<Kind, Refused> = Err(Refused::Unknown);
+    let all = file.seek(SeekFrom::End(0))?;
+    let Some(header) = element(file, 0, all)? else {
+        return Ok(UNKNOWN);
+    };
+    let (Some(end), Some(about)) = (header.end, held(file, &header)?) else {
+        return Ok(UNKNOWN);
+    };
+    let is_webm = of_number(&about, DOC_TYPE).is_some_and(|kind| kind.starts_with(b"webm"));
+    let segment = element(file, end, all)?.filter(|own| own.id == SEGMENT);
+    let Some(segment) = segment else {
+        return Ok(UNKNOWN);
+    };
+    let limit = segment.end.map_or(all, |end| end.min(all));
+    let (mut at, mut index) = (segment.body, None);
+    for _ in 0..BOXES {
+        let Some(own) = element(file, at, limit)? else {
+            break;
+        };
+        match own.id {
+            TRACKS => {
+                let list = held(file, &own)?.unwrap_or_default();
+                return Ok(tracks(&list, if is_webm { "webm" } else { "mkv" }));
+            }
+            SEEK_HEAD => index = index.or(held(file, &own)?.as_deref().and_then(told)),
+            // The pictures begin, and the list wasn't before them. They can be very long.
+            CLUSTER => {
+                let place = index
+                    .take()
+                    .and_then(|place| segment.body.checked_add(place));
+                if let Some(place) = place.filter(|place| *place > at)
+                    && element(file, place, limit)?.is_some_and(|own| own.id == TRACKS)
+                {
+                    at = place;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        // What has no length ends where something begins that can't be in it.
+        at = own.end.unwrap_or(own.body);
+    }
+    Ok(UNKNOWN)
+}
+
+fn tracks(list: &[u8], ending: &'static str) -> Result<Kind, Refused> {
+    let names = &IN_WEBM;
+    let mut codecs = vec![];
+    let mut plays = false;
+    for (_, track) in elements(list).filter(|(id, _)| *id == TRACK) {
+        let kind = of_number(track, TRACK_TYPE).and_then(<[u8]>::last);
+        let name = of_number(track, CODEC).unwrap_or_default();
+        let known = names.iter().find(|(own, _)| name.starts_with(own));
+        let codec = match (kind, known) {
+            (Some(1 | 2), Some((_, codec))) => Some(*codec),
+            (Some(1), None) => Some(OTHER),
+            _ => None,
+        };
+        plays |= matches!(kind, Some(1 | 2));
+        codecs.extend(codec.filter(|codec| !codecs.contains(codec)));
+    }
+    if !plays {
+        return Err(Refused::Unknown);
+    }
+    // The picture first, as people say it.
+    codecs.sort_by_key(|codec| !FILMS.contains(codec));
+    Ok(Kind::of(ending, codecs))
 }
 
 fn number(bytes: &[u8], at: usize) -> Option<u32> {
@@ -282,6 +461,11 @@ fn describe(moov: &[u8], found: &mut Kind) -> Result<(), Refused> {
     }
     for track in inside(moov, b"trak") {
         let mut is_film = false;
+        // A track of pictures, whatever its codec. One that is off has the pictures of chapters.
+        let is_on = inside(track, b"tkhd").any(|head| head.get(3).is_some_and(|x| x & 1 == 1));
+        let mut handlers = inside(track, b"mdia").flat_map(|media| inside(media, b"hdlr"));
+        let has_pictures =
+            is_on && handlers.any(|own| own.get(8..12).is_some_and(|kind| kind == b"vide"));
         for media in inside(track, b"mdia").flat_map(|media| inside(media, b"minf")) {
             for place in inside(media, b"dinf").flat_map(|places| inside(places, b"dref")) {
                 let entries = place.get(8..).unwrap_or_default();
@@ -300,6 +484,12 @@ fn describe(moov: &[u8], found: &mut Kind) -> Result<(), Refused> {
                         found.codecs.push(codec);
                     }
                 }
+            }
+        }
+        if has_pictures && !is_film {
+            is_film = true;
+            if !found.codecs.contains(&OTHER) {
+                found.codecs.push(OTHER);
             }
         }
         if let Some(head) = inside(track, b"tkhd").next().filter(|_| is_film) {
@@ -346,7 +536,7 @@ pub mod samples {
         };
         let matrix: Vec<u8> = matrix.into_iter().flat_map(i32::to_be_bytes).collect();
         let sides = [(640_u32 << 16).to_be_bytes(), (360_u32 << 16).to_be_bytes()].concat();
-        let head = boxed(b"tkhd", &[&[0; 40], &matrix, &sides]);
+        let head = boxed(b"tkhd", &[&[0, 0, 0, 1], &[0; 36], &matrix, &sides]);
         let count: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 1];
         let place = boxed(b"url ", &[&[0, 0, 0, flags]]);
         let places = boxed(b"dinf", &[&boxed(b"dref", &[&count, &place])]);
@@ -356,11 +546,12 @@ pub mod samples {
                 &[&boxed(b"stsd", &[&count, &boxed(codec, &[&[0; 78]])])],
             )
         };
-        let track = |head: &[u8], codec| {
+        let track = |head: &[u8], handler: &[u8; 4], codec| {
+            let handler = boxed(b"hdlr", &[&[0; 8], handler, &[0; 13]]);
             let media = boxed(b"minf", &[&places, &table(codec)]);
-            boxed(b"trak", &[head, &boxed(b"mdia", &[&media])])
+            boxed(b"trak", &[head, &boxed(b"mdia", &[&handler, &media])])
         };
-        let tracks = [track(&[], b"mp4a"), track(&head, codec)].concat();
+        let tracks = [track(&[], b"soun", b"mp4a"), track(&head, b"vide", codec)].concat();
         let kind = boxed(b"ftyp", &[b"isom", &[0; 4]]);
         [
             kind,
@@ -377,6 +568,54 @@ pub mod samples {
         let kind = boxed(b"ftyp", &[b"isom", &[0; 4]]);
         let rest = &film[kind.len() + 40..];
         [&kind[..], &boxed(b"mdat", &[&vec![7; size]]), rest].concat()
+    }
+
+    fn element(id: &[u8], parts: &[&[u8]]) -> Vec<u8> {
+        let inside = parts.concat();
+        let size = (inside.len() as u64) | (1 << 56);
+        [id, &size.to_be_bytes(), &inside].concat()
+    }
+
+    /// Where the list of the tracks stands in a [`webm`].
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum List {
+        /// Behind so many bytes that are left free.
+        After(usize),
+        /// Behind the pictures, and an index at the beginning says so, or nobody does.
+        Last { told: bool },
+    }
+
+    /// A film with sound, or only sound if there is no codec for pictures.
+    pub fn webm(codec: Option<&[u8]>, list: List) -> Vec<u8> {
+        let track = |kind: u8, codec: &[u8]| {
+            let parts = [element(b"\x83", &[&[kind]]), element(b"\x86", &[codec])];
+            element(b"\xae", &[&parts.concat()])
+        };
+        let film = codec.map(|codec| track(1, codec)).unwrap_or_default();
+        let tracks = element(b"\x16\x54\xae\x6b", &[&track(2, b"A_OPUS"), &film]);
+        // It has no length, as in what a browser records, and names a codec that isn't in there.
+        let block = element(b"\xa3", &[&[7; 2_000], b"V_THEORA"]);
+        let pictures = [&b"\x1f\x43\xb6\x75\xff"[..], &block].concat();
+        let index = |place: u64| {
+            let parts = [
+                element(b"\x53\xab", &[b"\x16\x54\xae\x6b"]),
+                element(b"\x53\xac", &[&place.to_be_bytes()]),
+            ];
+            element(
+                b"\x11\x4d\x9b\x74",
+                &[&element(b"\x4d\xbb", &[&parts.concat()])],
+            )
+        };
+        let inside = match list {
+            List::After(free) => [element(b"\xec", &[&vec![0; free]]), tracks, pictures].concat(),
+            List::Last { told } => {
+                let place = (index(0).len() + pictures.len()) as u64;
+                let index = if told { index(place) } else { vec![] };
+                [index, pictures, tracks].concat()
+            }
+        };
+        let header = element(b"\x1a\x45\xdf\xa3", &[&element(b"\x42\x82", &[b"webm"])]);
+        [&header[..], b"\x18\x53\x80\x67\xff", &inside].concat()
     }
 
     /// A quarter of a second of silence.
@@ -411,7 +650,7 @@ pub mod samples {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{samples::List, *};
     use std::io::Cursor;
 
     fn of(bytes: &[u8]) -> Result<Kind, Refused> {
@@ -462,24 +701,55 @@ mod tests {
         let voice = of(b"OggS\0\x02\0\0\0\0\0\0\0\0OpusHead\x01").unwrap();
         assert_eq!((voice.ending, voice.is_film), ("ogg", false));
         assert_eq!(voice.words(), "Opus sound");
-        let film = of(b"\x1a\x45\xdf\xa3\x42\x82\x84webm\x86\x85V_VP9\x86\x86A_OPUS").unwrap();
-        assert_eq!((film.ending, film.is_film), ("webm", true));
-        assert_eq!(film.words(), "VP9 video and Opus sound");
         // A photo is no sound.
         assert_eq!(of(&[0xff, 0xd8, 0xff, 0xe0]), Err(Refused::Unknown));
     }
 
     #[test]
-    fn broken_files_end_quietly() {
-        let film = samples::film(b"avc1", 1, false);
-        for end in 0..film.len() {
-            let _ = of(&film[..end]);
+    fn a_film_is_one_wherever_the_list_of_its_tracks_stands() {
+        // Far behind what is read of other files, and behind the pictures.
+        let far = List::After(200 * 1024);
+        let last = [true, false].map(|told| List::Last { told });
+        for list in [List::After(0), far].into_iter().chain(last) {
+            let film = of(&samples::webm(Some(b"V_VP9"), list)).unwrap();
+            assert_eq!((film.ending, film.is_film), ("webm", true), "{list:?}");
+            assert_eq!(film.words(), "VP9 video and Opus sound", "{list:?}");
+            let sound = of(&samples::webm(None, list)).unwrap();
+            assert_eq!((sound.ending, sound.is_film), ("webm", false), "{list:?}");
+            assert_eq!(sound.words(), "Opus sound", "{list:?}");
         }
-        for at in 0..film.len() {
-            for with in [0, 1, 0x7f, 0xff] {
-                let mut film = film.clone();
-                film[at] = with;
-                let _ = of(&film);
+        // Without such a list nobody knows, and that isn't the same as sound.
+        let film = samples::webm(Some(b"V_VP9"), List::Last { told: true });
+        assert_eq!(of(&film[..1_000]), Err(Refused::Unknown));
+    }
+
+    #[test]
+    fn pictures_in_a_codec_without_a_name_are_a_film_too() {
+        let words = "an unknown kind of video and AAC sound";
+        let film = of(&samples::film(b"vvc1", 1, true)).unwrap();
+        assert_eq!((film.is_film, film.words()), (true, words.into()));
+        assert_eq!(film.upright(), Some((360, 640)));
+        let film = of(&samples::webm(Some(b"V_MPEG2"), List::After(0))).unwrap();
+        assert!(film.is_film && film.words().starts_with("an unknown kind of video"));
+    }
+
+    #[test]
+    fn broken_files_end_quietly() {
+        let films = [
+            samples::film(b"avc1", 1, false),
+            samples::webm(Some(b"V_VP9"), List::After(8)),
+            samples::webm(Some(b"V_VP9"), List::Last { told: true }),
+        ];
+        for film in films {
+            for end in 0..film.len() {
+                let _ = of(&film[..end]);
+            }
+            for at in 0..film.len() {
+                for with in [0, 1, 0x7f, 0xff] {
+                    let mut film = film.clone();
+                    film[at] = with;
+                    let _ = of(&film);
+                }
             }
         }
     }

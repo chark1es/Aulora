@@ -237,11 +237,17 @@ finds_faults() {
   return 1
 }
 
-# <folder> <simulator> <app>. The screen of a made-up call, and once with another call that rings
-# on top of what somebody has to read, which has to be noticed.
+# <folder> <simulator> <app>. The screen of a made-up call, once while the app hides itself, once
+# pages in place of it that change before anybody sees them, and once with another call that rings on
+# top of what somebody has to read, which has to be noticed.
 call_stays() {
   run_checks "$1" "$2" "$3" "" AuloraProbeChecks/testCall
   [[ "$passed/$failed" == 1/0 ]] || return 1
+  local what
+  for what in hidden pages; do
+    run_checks "$1" "$2" "$3" "$what" AuloraProbeChecks/testCall
+    [[ "$passed/$failed" == 1/0 ]] || return 1
+  done
   run_checks "$1" "$2" "$3" covered AuloraProbeChecks/testCall
   [[ "$passed/$failed" == 0/1 ]] && grep -q "It can be read" "$1/summary.json"
 }

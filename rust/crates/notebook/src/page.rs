@@ -1,7 +1,7 @@
 //! One note that someone looks at or writes in.
 
 use aulora_api::notes::{MAX_BODY, MAX_TITLE, Note, UpdateNote};
-use aulora_client_notes::{Editing, Kind, Next, lines};
+use aulora_client_notes::{Editing, Kind, Next, Text, lines};
 
 use crate::History;
 
@@ -124,10 +124,21 @@ impl Page {
         !self.is_unsaved() || (self.write_at.is_none() && self.kept == Some(true))
     }
 
+    /// The device has done all that it was given of this page. What somebody took back is deleted
+    /// there then, and doesn't come back with the next start.
+    pub(crate) fn is_written_down(&self) -> bool {
+        self.write_at.is_none() && (self.mark == 0 || self.kept == Some(true))
+    }
+
     /// This device can't keep what isn't saved, such as because its disk is full. Then it is
     /// nowhere but in memory.
     pub fn is_refused_here(&self) -> bool {
         self.kept == Some(false)
+    }
+
+    /// Whether a view shows it.
+    pub fn is_shown(&self) -> bool {
+        self.views > 0
     }
 
     /// Someone deleted it.
@@ -202,6 +213,16 @@ impl Page {
     /// What there is to send now, if anything.
     pub(crate) fn next(&self) -> Option<Next> {
         Some(self.editing.as_ref()?.next(self.note.as_ref()?))
+    }
+
+    /// Someone typed this.
+    pub(crate) fn takes(&mut self, change: impl FnOnce(&mut Text)) {
+        if let Some(editing) = &mut self.editing {
+            let moved = editing.typed(self.note.as_ref(), change);
+            // The field that someone typed in has to show the new text too then.
+            self.version += 1 + u64::from(moved);
+            self.weigh();
+        }
     }
 
     /// Whether somebody else changed the same part, now that either text is another one.

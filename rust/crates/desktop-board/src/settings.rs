@@ -6,7 +6,7 @@ use aulora_api::{
     Id,
     board::{Board, Column, Label, MAX_COLUMNS, MAX_LABELS},
 };
-use aulora_boards::{BoardSpot, Fresh, Open, Setting};
+use aulora_boards::{BoardSpot, Fresh, Open, Setting, meanwhile};
 use aulora_client_board::Refusal;
 use aulora_ui_gpui::{
     Field,
@@ -48,7 +48,9 @@ struct Bound {
 struct Limit {
     field: Field,
     saved: SharedString,
-    problem: bool,
+    /// What was sent last. It comes back as what the board has.
+    sent: Option<SharedString>,
+    problem: Option<SharedString>,
     _follows: Subscription,
 }
 
@@ -190,10 +192,14 @@ impl SettingsView {
             if let Some(own) = self.limits.get_mut(&column) {
                 if own.saved != now {
                     let before = std::mem::replace(&mut own.saved, now.clone());
+                    let mine = own.field.value(cx);
+                    let mine = mine.trim();
                     // What someone has typed since they saved stays.
-                    if own.field.value(cx).trim() == before.as_ref() {
-                        own.problem = false;
+                    if mine == before.as_ref() || mine == now.as_ref() {
+                        own.problem = None;
                         own.field.set_value(now, cx);
+                    } else if own.sent.take().as_ref() != Some(&now) {
+                        own.problem = Some(meanwhile(&now).into());
                     }
                 }
                 continue;
@@ -206,7 +212,8 @@ impl SettingsView {
                 _follows: field.observe(cx, |_, cx| cx.notify()),
                 field,
                 saved: now,
-                problem: false,
+                sent: None,
+                problem: None,
             };
             self.limits.insert(column, own);
         }
@@ -263,8 +270,9 @@ impl SettingsView {
             return;
         };
         let wanted = limit(&own.field.value(cx));
-        own.problem = wanted.is_err();
+        own.problem = wanted.is_err().then(|| NO_LIMIT.into());
         if let Ok(limit) = wanted {
+            own.sent = Some(written(limit));
             let id = column.to_owned();
             self.set(Setting::Limit { id, limit }, cx);
         }
@@ -355,9 +363,8 @@ impl SettingsView {
         let own = self.limits.get(&column.id).map(|own| {
             let different = own.field.value(cx).trim() != own.saved.as_ref();
             let column = column.id.clone();
-            let problem = own
-                .problem
-                .then(|| kit::status(colors, id("problem"), NO_LIMIT, true));
+            let problem = own.problem.clone();
+            let problem = problem.map(|why| kit::status(colors, id("problem"), why, true));
             col()
                 .w_full()
                 .gap_1()
@@ -499,7 +506,7 @@ impl SettingsView {
                 toggle(
                     colors,
                     self.desk.id("share.private"),
-                    "Private: only its members can see it",
+                    "Private: only people you add and whoever manages boards can see it",
                     private,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {

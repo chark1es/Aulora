@@ -99,6 +99,8 @@ pub struct Backups {
     pub can_switch: bool,
     /// The last one that ended, however it ended.
     pub last: Option<LastBackup>,
+    /// The last one that lacks nothing, as far as anybody knows. A later one can lack files, or
+    /// have failed its trial restore.
     pub last_good_at: Option<i64>,
     /// The last trial restore that found everything.
     pub last_checked_at: Option<i64>,

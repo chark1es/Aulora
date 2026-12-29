@@ -65,13 +65,10 @@ impl Searches {
         }
     }
 
-    /// What the store has said.
-    pub fn back(&mut self, account: u64, what: What, now: Now) {
-        let Some(recent) = self.0.get_mut(&account) else {
-            return;
-        };
+    /// What the store has said. Returns what the person has to know of it.
+    pub fn back(&mut self, account: u64, what: What, now: Now) -> Option<String> {
+        let recent = self.0.get_mut(&account)?;
         match what {
-            What::Rested => recent.keeper.rested(),
             What::Opened(text) => {
                 // What this version can't read counts as nothing.
                 let kept: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
@@ -83,7 +80,9 @@ impl Searches {
                 recent.words.truncate(MOST);
                 recent.keeper.opened(&text);
                 recent.changed(now);
+                None
             }
+            other => recent.keeper.hear(other, now),
         }
     }
 }
@@ -155,7 +154,7 @@ impl Part for Searches {
 
     fn go_on(&mut self, _: &mut Accounts, _: Now) -> Outcome {
         for recent in self.0.values_mut() {
-            recent.keeper.rested();
+            recent.keeper.go_on();
         }
         Outcome::default()
     }

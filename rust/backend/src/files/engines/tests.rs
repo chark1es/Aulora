@@ -910,6 +910,582 @@ fn a_mark_is_taken_off_again_unless_somebody_was_faster() {
     assert!(matches!(late, Err(Refusal::Moved(_))), "{late:?}");
 }
 
+fn is_moved(answer: &Result<Vec<u8>, Refusal>) -> bool {
+    matches!(answer, Err(Refusal::Moved(_)))
+}
+
+/// The council's table: names in the first column, and nothing in the second.
+#[test]
+fn an_old_edit_stays_out_of_a_paragraph_that_only_looks_the_same() {
+    let steps = vec![
+        WordEdit::InsertTable {
+            paragraph: 0,
+            seen: "t".into(),
+            rows: 2,
+            columns: 2,
+        },
+        typing(1, "", 0, "Alice"),
+        typing(3, "", 0, "Bob"),
+    ];
+    let base = made(Format::Docx, &document(&["t"]), None, Edits::Word(steps)).unwrap();
+    let after = |step| made(Format::Docx, &base, None, Edits::Word(vec![step])).unwrap();
+    let mine = |head: &[u8], step| made(Format::Docx, &base, Some(head), Edits::Word(vec![step]));
+    let cells = |bytes: &[u8]| -> Vec<Vec<String>> {
+        let Content::Word(word) = seen(Format::Docx, TextKind::Text, bytes) else {
+            panic!("not Word");
+        };
+        let table = word.blocks.into_iter().find_map(|block| match block {
+            Block::Table(table) => Some(table),
+            _ => None,
+        });
+        let text = |blocks: Vec<Block>| match blocks.into_iter().next() {
+            Some(Block::Paragraph(paragraph)) => paragraph.text,
+            _ => panic!("no text"),
+        };
+        let rows = table.unwrap().rows.into_iter();
+        rows.map(|row| {
+            row.cells
+                .into_iter()
+                .map(|cell| text(cell.blocks))
+                .collect()
+        })
+        .collect()
+    };
+    let wider = after(WordEdit::InsertColumn {
+        table: 0,
+        seen: 2,
+        column: 1,
+    });
+    assert!(is_moved(&mine(&wider, typing(2, "", 0, "5"))));
+    let done = mine(&wider, typing(3, "Bob", 3, " B")).unwrap();
+    assert_eq!(cells(&done), [["Alice", "", ""], ["Bob B", "", ""]]);
+    // Two people fill in the same table.
+    let done = mine(&after(typing(4, "", 0, "7")), typing(2, "", 0, "5")).unwrap();
+    assert_eq!(cells(&done), [["Alice", "5"], ["Bob", "7"]]);
+
+    let base = document(&["a", "same", "same", "b"]);
+    let gone = WordEdit::RemoveParagraph {
+        paragraph: 1,
+        seen: "same".into(),
+    };
+    let head = made(Format::Docx, &base, None, Edits::Word(vec![gone])).unwrap();
+    let step = Edits::Word(vec![typing(2, "same", 4, "!")]);
+    assert!(is_moved(&made(Format::Docx, &base, Some(&head), step)));
+}
+
+#[test]
+fn an_old_edit_knows_two_slides_that_look_the_same_apart() {
+    let blank = blank(Format::Pptx).unwrap();
+    let copy = |seen, slide| SlideEdit::DuplicateSlide { seen, slide };
+    let add = |seen, at| SlideEdit::AddSlide {
+        seen,
+        at,
+        layout: 1,
+    };
+    let write = |slide, new: &str| SlideEdit::Type {
+        slide,
+        text: 0,
+        paragraph: 0,
+        seen: String::new(),
+        start: 0,
+        end: 0,
+        new: new.into(),
+    };
+    let base = made(Format::Pptx, &blank, None, Edits::Deck(vec![copy(1, 0)])).unwrap();
+    let after = |steps| made(Format::Pptx, &base, None, Edits::Deck(steps)).unwrap();
+    let mine = |head: &[u8], steps| made(Format::Pptx, &base, Some(head), Edits::Deck(steps));
+    let titles = |bytes: &[u8]| -> Vec<String> {
+        let Content::Deck(deck) = seen(Format::Pptx, TextKind::Text, bytes) else {
+            panic!("not a deck");
+        };
+        let slides = deck.slides.iter();
+        slides
+            .map(|slide| slide.shapes[0].paragraphs[0].text.clone())
+            .collect()
+    };
+    let head = after(vec![copy(2, 0)]);
+    let done = mine(&head, vec![write(1, "Second")]).unwrap();
+    assert_eq!(titles(&done), ["", "", "Second"]);
+    // Both added one, and the files may give both the same number.
+    let head = after(vec![add(2, 2), write(2, "Theirs")]);
+    let done = mine(&head, vec![add(2, 2), write(2, "Mine")]).unwrap();
+    assert_eq!(titles(&done), ["", "", "Theirs", "Mine"]);
+    // Where a slide goes means something only among the slides that somebody saw.
+    let shift = SlideEdit::MoveSlide {
+        seen: 2,
+        from: 0,
+        to: 1,
+    };
+    assert!(is_moved(&mine(&head, vec![shift])));
+}
+
+#[test]
+fn an_old_formula_is_only_written_if_it_reads_the_same_cells() {
+    let costs = |cell: &str, seen, content| SheetEdit::Set {
+        sheet: "Costs".into(),
+        cell: cell.into(),
+        seen,
+        content,
+    };
+    let word = |text: &str| CellContent::Text(text.into());
+    let start = vec![
+        SheetEdit::AddSheet {
+            name: "Costs".into(),
+            at: 1,
+        },
+        costs("A1", CellContent::Empty, word("Rent")),
+        costs("A2", CellContent::Empty, word("Food")),
+        costs("B1", CellContent::Empty, number(900.0)),
+        costs("B2", CellContent::Empty, number(80.0)),
+    ];
+    let blank = blank(Format::Xlsx).unwrap();
+    let base = made(Format::Xlsx, &blank, None, Edits::Workbook(start)).unwrap();
+    let mine = |theirs: SheetEdit, text: &str| {
+        let head = made(Format::Xlsx, &base, None, Edits::Workbook(vec![theirs])).unwrap();
+        let steps = Edits::Workbook(vec![set("A1", CellContent::Empty, formula(text))]);
+        made(Format::Xlsx, &base, Some(&head), steps)
+    };
+    let shifted = || SheetEdit::InsertRows {
+        sheet: "Costs".into(),
+        rows: "1".into(),
+    };
+    for text in ["Costs!B2*5", "SUM(B1:B2,Costs!$B$2)", "INDIRECT(\"B2\")"] {
+        assert!(is_moved(&mine(shifted(), text)), "{text}");
+    }
+    // This one reads nothing there.
+    assert!(mine(shifted(), "B2*5").is_ok());
+    // Another amount is still that amount.
+    let other = costs("B2", number(80.0), number(90.0));
+    let done = mine(other, "Costs!B2*5").unwrap();
+    let found = cells(&done);
+    assert_eq!(found[0].1, formula("Costs!B2*5"));
+    let renamed = SheetEdit::RenameSheet {
+        sheet: "Costs".into(),
+        name: "Other".into(),
+    };
+    assert!(is_moved(&mine(renamed, "Costs!B2*5")));
+}
+
+/// What a change would put something else in place of has to be what the person saw.
+#[test]
+fn an_old_edit_overwrites_no_link_and_no_look_of_somebody_else() {
+    let link = |paragraph: usize, seen: &str, target: &str| WordEdit::Link {
+        paragraph,
+        seen: seen.into(),
+        start: 0,
+        end: 3,
+        target: target.into(),
+    };
+    let format = |format: TextFormat| WordEdit::FormatText {
+        paragraph: 1,
+        seen: "two".into(),
+        start: 0,
+        end: 3,
+        format,
+        clear: false,
+    };
+    let color = |color: &str| TextFormat {
+        color: Some(color.into()),
+        ..TextFormat::default()
+    };
+    let paragraph = |align: Option<Align>, style: Option<&str>| WordEdit::FormatParagraph {
+        paragraph: 2,
+        seen: "three".into(),
+        style: style.map(Into::into),
+        align,
+        list: None,
+        no_list: false,
+    };
+    let base = document(&["one", "two", "three", "four"]);
+    let steps = Edits::Word(vec![link(0, "one", "https://example.org/a")]);
+    let base = made(Format::Docx, &base, None, steps).unwrap();
+    let theirs = vec![
+        link(0, "one", "https://example.org/b"),
+        format(color("C00000")),
+        paragraph(Some(Align::Center), None),
+    ];
+    let head = made(Format::Docx, &base, None, Edits::Word(theirs)).unwrap();
+    let mine = |step| made(Format::Docx, &base, Some(&head), Edits::Word(vec![step]));
+    for step in [
+        link(0, "one", "https://example.org/c"),
+        link(0, "one", ""),
+        format(color("0000C0")),
+        paragraph(Some(Align::Right), None),
+        WordEdit::JoinParagraphs {
+            paragraph: 1,
+            seen: "two".into(),
+        },
+    ] {
+        assert!(is_moved(&mine(step.clone())), "{step:?}");
+    }
+    // Something else about the same words, and the same about others.
+    let bold = TextFormat {
+        bold: Some(true),
+        ..TextFormat::default()
+    };
+    for step in [
+        format(bold),
+        paragraph(None, Some("Heading1")),
+        link(3, "four", "https://example.org/c"),
+    ] {
+        assert!(mine(step.clone()).is_ok(), "{step:?}");
+    }
+}
+
+#[test]
+fn an_old_edit_overwrites_no_shape_of_somebody_else() {
+    let base = blank(Format::Pptx).unwrap();
+    let Content::Deck(deck) = seen(Format::Pptx, TextKind::Text, &base) else {
+        panic!("not a deck");
+    };
+    let (shape, was) = (
+        deck.slides[0].shapes[0].id,
+        deck.slides[0].shapes[0].geometry,
+    );
+    let place = |x: i64| SlideEdit::PlaceShape {
+        slide: 0,
+        shape,
+        seen: was,
+        geometry: Geometry {
+            x,
+            y: 0,
+            width: 900_000,
+            height: 900_000,
+            rotation: 0,
+            flip_horizontal: false,
+            flip_vertical: false,
+        },
+    };
+    let style = |color: Option<&str>, width: Option<u32>| SlideEdit::StyleShape {
+        slide: 0,
+        shape,
+        fill: color.map(|color| Paint::Solid {
+            color: color.into(),
+        }),
+        line: width.map(|width| Line {
+            paint: None,
+            width: Some(width),
+        }),
+    };
+    let theirs = Edits::Deck(vec![place(1000), style(Some("C00000"), None)]);
+    let head = made(Format::Pptx, &base, None, theirs).unwrap();
+    let mine = |step| made(Format::Pptx, &base, Some(&head), Edits::Deck(vec![step]));
+    assert!(is_moved(&mine(place(2000))));
+    assert!(is_moved(&mine(style(Some("0000C0"), None))));
+    assert!(mine(style(None, Some(12_700))).is_ok());
+}
+
+#[test]
+fn an_old_edit_overwrites_no_look_of_somebody_else_in_a_sheet() {
+    let sheet = || String::from("Sheet1");
+    let format = |format: CellFormat| SheetEdit::FormatCells {
+        sheet: sheet(),
+        range: "A1:B2".into(),
+        format,
+    };
+    let fill = |color: &str| {
+        format(CellFormat {
+            fill: Some(color.into()),
+            ..CellFormat::default()
+        })
+    };
+    let width = |columns: &str, width: f64| SheetEdit::SetColumnWidth {
+        sheet: sheet(),
+        columns: columns.into(),
+        width: Some(width),
+    };
+    let height = |rows: &str, height: f64| SheetEdit::SetRowHeight {
+        sheet: sheet(),
+        rows: rows.into(),
+        height: Some(height),
+    };
+    let merge = |range: &str| SheetEdit::MergeCells {
+        sheet: sheet(),
+        range: range.into(),
+    };
+    let blank = blank(Format::Xlsx).unwrap();
+    let start = Edits::Workbook(vec![set("A1", CellContent::Empty, number(1.0))]);
+    let base = made(Format::Xlsx, &blank, None, start).unwrap();
+    let theirs = vec![
+        fill("C00000"),
+        width("B", 20.0),
+        height("3", 30.0),
+        merge("C5:D5"),
+    ];
+    let head = made(Format::Xlsx, &base, None, Edits::Workbook(theirs)).unwrap();
+    let mine = |step| {
+        made(
+            Format::Xlsx,
+            &base,
+            Some(&head),
+            Edits::Workbook(vec![step]),
+        )
+    };
+    for step in [
+        fill("0000C0"),
+        width("A:C", 9.0),
+        height("2:3", 9.0),
+        merge("C5:C6"),
+    ] {
+        assert!(is_moved(&mine(step.clone())), "{step:?}");
+    }
+    let bold = CellFormat {
+        bold: Some(true),
+        ..CellFormat::default()
+    };
+    for step in [
+        format(bold),
+        width("C", 9.0),
+        height("4", 9.0),
+        merge("C6:D6"),
+    ] {
+        assert!(mine(step.clone()).is_ok(), "{step:?}");
+    }
+}
+
+#[test]
+fn an_old_change_of_sheets_or_rows_needs_them_where_they_were() {
+    let new = |name: &str, at| SheetEdit::AddSheet {
+        name: name.into(),
+        at,
+    };
+    let rename = |sheet: &str, name: &str| SheetEdit::RenameSheet {
+        sheet: sheet.into(),
+        name: name.into(),
+    };
+    let turn = || SheetEdit::MoveSheet {
+        sheet: "Two".into(),
+        to: 0,
+    };
+    let rows = |sheet: &str| SheetEdit::InsertRows {
+        sheet: sheet.into(),
+        rows: "1".into(),
+    };
+    let columns = |sheet: &str| SheetEdit::InsertColumns {
+        sheet: sheet.into(),
+        columns: "A".into(),
+    };
+    let blank = blank(Format::Xlsx).unwrap();
+    let start = vec![new("Two", 1), set("A1", CellContent::Empty, number(1.0))];
+    let base = made(Format::Xlsx, &blank, None, Edits::Workbook(start)).unwrap();
+    let mine = |theirs: Vec<SheetEdit>, step: SheetEdit| {
+        let head = made(Format::Xlsx, &base, None, Edits::Workbook(theirs)).unwrap();
+        made(
+            Format::Xlsx,
+            &base,
+            Some(&head),
+            Edits::Workbook(vec![step]),
+        )
+    };
+    for step in [new("Mine", 1), turn()] {
+        assert!(
+            is_moved(&mine(vec![new("Theirs", 2)], step.clone())),
+            "{step:?}"
+        );
+        assert!(mine(vec![rows("Two")], step.clone()).is_ok(), "{step:?}");
+    }
+    for step in [rows("Sheet1"), columns("Sheet1")] {
+        assert!(
+            is_moved(&mine(vec![rows("Sheet1")], step.clone())),
+            "{step:?}"
+        );
+        assert!(mine(vec![rows("Two")], step.clone()).is_ok(), "{step:?}");
+    }
+    // Another sheet has got its name, and holds as little.
+    let taken = vec![rename("Two", "Old"), new("Two", 2)];
+    assert!(is_moved(&mine(taken.clone(), rename("Two", "Mine"))));
+    assert!(is_moved(&mine(taken, rows("Two"))));
+}
+
+#[test]
+fn an_old_look_of_a_text_on_a_slide_overwrites_none_of_somebody_else() {
+    let blank = blank(Format::Pptx).unwrap();
+    let seen = || String::from("one");
+    let steps = vec![
+        SlideEdit::Type {
+            slide: 0,
+            text: 0,
+            paragraph: 0,
+            seen: String::new(),
+            start: 0,
+            end: 0,
+            new: "one".into(),
+        },
+        SlideEdit::SplitParagraph {
+            slide: 0,
+            text: 0,
+            paragraph: 0,
+            seen: seen(),
+            at: 3,
+        },
+    ];
+    let base = made(Format::Pptx, &blank, None, Edits::Deck(steps)).unwrap();
+    let format = |format: TextFormat| SlideEdit::FormatText {
+        slide: 0,
+        text: 0,
+        paragraph: 0,
+        seen: seen(),
+        start: 0,
+        end: 3,
+        format,
+        clear: false,
+    };
+    let color = |color: &str| {
+        format(TextFormat {
+            color: Some(color.into()),
+            ..TextFormat::default()
+        })
+    };
+    let paragraph = |paragraph, seen: &str, align, level| SlideEdit::FormatParagraph {
+        slide: 0,
+        text: 0,
+        paragraph,
+        seen: seen.into(),
+        align,
+        level,
+        list: None,
+        no_list: false,
+    };
+    let join = || SlideEdit::JoinParagraphs {
+        slide: 0,
+        text: 0,
+        paragraph: 0,
+        seen: seen(),
+    };
+    let mine = |theirs: SlideEdit, step: SlideEdit| {
+        let head = made(Format::Pptx, &base, None, Edits::Deck(vec![theirs])).unwrap();
+        made(Format::Pptx, &base, Some(&head), Edits::Deck(vec![step]))
+    };
+    let center = || paragraph(0, "one", Some(Align::Center), None);
+    assert!(is_moved(&mine(color("C00000"), color("0000C0"))));
+    assert!(mine(center(), color("0000C0")).is_ok());
+    assert!(is_moved(&mine(
+        center(),
+        paragraph(0, "one", Some(Align::Right), None)
+    )));
+    assert!(mine(center(), paragraph(0, "one", None, Some(1))).is_ok());
+    let second = paragraph(1, "", Some(Align::Center), None);
+    assert!(is_moved(&mine(second, join())) && mine(center(), join()).is_ok());
+}
+
+/// A part of a picture means nothing in another one, and neither does a turn.
+#[test]
+fn an_old_change_of_a_picture_is_never_made_to_another() {
+    use image::{ExtendedColorType, ImageEncoder as _, codecs::webp::WebPEncoder};
+    let picture = |light: u8| {
+        let mut made = Vec::new();
+        let encoder = WebPEncoder::new_lossless(&mut made);
+        let pixels = [light; 12];
+        encoder
+            .write_image(&pixels, 2, 2, ExtendedColorType::Rgb8)
+            .unwrap();
+        made
+    };
+    let turn = || Edits::Picture(vec![aulora_api::documents::PictureEdit::RotateRight]);
+    let (base, head) = (picture(1), picture(9));
+    assert!(made(Format::Webp, &base, None, turn()).is_ok());
+    assert!(is_moved(&made(Format::Webp, &base, Some(&head), turn())));
+}
+
+#[test]
+fn an_old_change_of_columns_fits_only_the_same_rows() {
+    let base = b"Name,Amount\na,1\nb,2\n";
+    let edit = |head: &[u8], step| made(Format::Text, base, Some(head), Edits::Grid(vec![step]));
+    let row = || GridEdit::InsertRow {
+        row: 3,
+        values: vec!["c".into(), "4".into()],
+    };
+    let head = b"Name,Amount\na,1\nnew,3\nb,2\n";
+    assert!(is_moved(&edit(head, GridEdit::InsertColumn { column: 1 })));
+    assert!(is_moved(&edit(head, GridEdit::RemoveColumn { column: 0 })));
+    let done = edit(head, row()).unwrap();
+    assert_eq!(done, b"Name,Amount\na,1\nnew,3\nb,2\nc,4\n");
+    // The second value isn't an amount any more.
+    let head = b"Name,Kind,Amount\na,x,1\nb,x,2\n";
+    assert!(is_moved(&edit(head, row())));
+    // The file is read with the same character from one step to the next, and afterwards.
+    let put = |column, seen: &str, value: &str| GridEdit::Set {
+        row: 0,
+        column,
+        seen: seen.into(),
+        value: value.into(),
+    };
+    let steps = Edits::Grid(vec![put(0, "A", "x;y;z"), put(1, "B", "C")]);
+    let done = made(Format::Text, b"A,B", None, steps).unwrap();
+    assert_eq!(done, b"\"x;y;z\",C");
+    let Content::Grid(grid) = seen(Format::Text, TextKind::Csv, &done) else {
+        panic!("not a table");
+    };
+    assert_eq!(grid.rows, [["x;y;z", "C"]]);
+    // One of three lines that are the same.
+    let typed = Edits::Text(vec![TextEdit {
+        start: 2,
+        end: 3,
+        seen: "x".into(),
+        new: "y".into(),
+    }]);
+    let head = b"x\nx\nx\nend\n";
+    assert!(is_moved(&made(
+        Format::Text,
+        b"x\nx\nend\n",
+        Some(head),
+        typed
+    )));
+}
+
+/// A PDF of one page with this line. Whatever it says, its objects and its size are the same.
+fn printed(words: &str) -> Vec<u8> {
+    let content = format!("BT /F 14 Tf 50 700 Td ({words}) Tj ET");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R \
+         /Resources << /Font << /F 5 0 R >> >> >>"
+            .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    let mut made = String::from("%PDF-1.7\n");
+    let mut entries = String::from("0000000000 65535 f \n");
+    for (number, object) in (1..).zip(&objects) {
+        entries += &format!("{:010} 00000 n \n", made.len());
+        made += &format!("{number} 0 obj\n{object}\nendobj\n");
+    }
+    let start = made.len();
+    made += &format!(
+        "xref\n0 6\n{entries}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
+    );
+    made.into_bytes()
+}
+
+#[test]
+fn an_old_mark_goes_only_onto_the_page_that_it_was_made_for() {
+    let mark = |name: &str| {
+        let edit = Mark::Comment {
+            page: 0,
+            at: Point { x: 100.0, y: 700.0 },
+            text: "Too much".into(),
+            color: [1.0, 0.8, 0.0],
+            name: name.into(),
+        };
+        Edits::Pdf(vec![edit])
+    };
+    let base = printed("Pay 10 on Monday");
+    let marked = made(Format::Pdf, &base, None, mark("theirs")).unwrap();
+    assert!(made(Format::Pdf, &base, Some(&marked), mark("mine")).is_ok());
+    let revised = printed("Pay 99 on Sunday");
+    assert_eq!(revised.len(), base.len());
+    assert!(is_moved(&made(
+        Format::Pdf,
+        &base,
+        Some(&revised),
+        mark("mine")
+    )));
+}
+
 #[test]
 fn a_large_document_comes_in_parts_that_join() {
     let long = "x".repeat(400_000);

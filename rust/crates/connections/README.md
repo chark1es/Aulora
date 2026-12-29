@@ -40,6 +40,11 @@ Tell it what happens:
   `Wish::text` is what they wrote, for copying it.
 - **It keeps what someone writes** with `open_draft`, `draft` and `typed`. A form is JSON. `has_drafts` says whether
   anything is written or was refused anywhere, for the question before someone signs out.
+- **Words are in the draft or in the outbox, and never in neither.** The outbox takes them out of the draft in the
+  same step. If it can't, they are back in the draft. While `is_sending` is true, nobody may send that form again.
+- **A draft that can't be read isn't empty.** While `is_draft_unknown` is true, say `UNREADABLE` and offer
+  `start_without_draft`. The store is asked again by itself, and nothing is written over it before.
+- **A comment names its GitHub account.** `try_again` sends it with the one that is connected then.
 - **It asks before `agree`,** with the name of the account, from `connect::confirm`.
 
 A meeting is planned and changed with `plan` and `replan`. They return an ID: keep the form and its draft until

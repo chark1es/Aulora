@@ -86,6 +86,7 @@ pub fn webhooks(view: &mut View, form: &mut Form) {
         let used = used.map_or("never used".to_owned(), |at| format!("last used {at}"));
         let detail = format!("Posts in {place} · made by {by} · {used}");
         let (renewed, changed, asked) = (one.id.clone(), one.id.clone(), one.name.clone());
+        let has = one.name.clone();
         let deleted = one.id.clone();
         let buttons = vec![
             button(
@@ -103,7 +104,12 @@ pub fn webhooks(view: &mut View, form: &mut Form) {
                 format!("edit.{changed}"),
                 "Change",
                 Ok(()),
-                move |view, _, cx| {
+                move |view, w, cx| {
+                    // A name that the server refused is still there, for the same one.
+                    let again = view.picked("renamed") == Some(changed.as_str());
+                    if !again || view.value("rename", cx).trim() == has {
+                        view.take("rename", w, cx);
+                    }
                     view.pick("editing", changed.to_string(), cx);
                 },
             ),
@@ -125,19 +131,23 @@ pub fn webhooks(view: &mut View, form: &mut Form) {
         ];
         form.row(one.id.as_str(), one.name.clone(), detail, buttons);
         if view.picked("editing") == Some(one.id.as_str()) {
-            let webhook = one.id.clone();
-            let rename: Act = Rc::new(move |view, w, cx| {
+            let (webhook, seen) = (one.id.clone(), one.name.clone());
+            let rename: Act = Rc::new(move |view, _, cx| {
                 let command = UpdateWebhook {
                     webhook: webhook.clone(),
-                    name: Some(view.take("rename", w, cx)),
+                    name: Some(view.value("rename", cx)),
+                    before_name: Some(seen.clone()),
                     channel: None,
+                    before_channel: None,
                 };
                 change(view, command, cx);
                 view.unpick("editing", cx);
+                view.pick("renamed", webhook.to_string(), cx);
             });
             form.own(view, "rename", "Another name", Some(rename.clone()));
             form.main("rename.save", "Rename", true, rename);
             let (webhook, here) = (one.id.clone(), one.channel.as_str());
+            let seen = one.channel.clone();
             form.choice(
                 "move",
                 "Posts in",
@@ -148,7 +158,9 @@ pub fn webhooks(view: &mut View, form: &mut Form) {
                     let command = UpdateWebhook {
                         webhook: webhook.clone(),
                         name: None,
+                        before_name: None,
                         channel: Id::new(value),
+                        before_channel: Some(seen.clone()),
                     };
                     change(view, command, cx);
                     view.unpick("editing", cx);
@@ -421,6 +433,7 @@ fn code(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
     };
     form.muted("Saving makes a new revision. It runs only once somebody deploys it.");
     let (own, now) = (bot.id.clone(), language_key(source.revision.language));
+    let base = Some(source.revision.revision);
     form.choice(
         "language",
         "Language",
@@ -436,6 +449,7 @@ fn code(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
                 files: vec![],
                 delete: vec![],
                 language: Some(language),
+                base,
             };
             change(view, command, cx);
         },
@@ -467,6 +481,7 @@ fn code(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
                         files: vec![],
                         delete: vec![removed.clone()],
                         language: None,
+                        base,
                     };
                     change(view, command, cx);
                 },

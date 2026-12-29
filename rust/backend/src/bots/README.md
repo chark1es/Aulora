@@ -76,7 +76,8 @@ Before the move, an operator can find them by searching the bots' code for `call
 
 ## Code
 
-Each change of files or variables makes a **revision** that never changes. Nothing runs before a person
+Each change of files or variables makes a **revision** that never changes. Whoever saves files names the
+revision that they began from, and is refused if somebody has changed one of these files since. Nothing runs before a person
 **deploys** a revision, with exactly the files and variables that it has. The server keeps the last fifty
 and the deployed one.
 

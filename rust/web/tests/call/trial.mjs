@@ -338,7 +338,13 @@ const scenarios = {
       });
       await room.sees(name, who, { color: null });
     }
-    for (const name of ["a", "b"]) await room.call(name, "leave");
+    // Nothing goes out for even a moment longer: somebody may just have been put out.
+    for (const name of ["a", "b"]) {
+      equal(`what ${name} still sends`, await room.do(name, "leaves_at_once"), {
+        all: ["audio", "video"],
+        live: [],
+      });
+    }
     for (const name of ["a", "b"]) {
       await room.state(name, "left");
       equal("devices still on", await room.seats.get(name).run("open_devices"), []);
@@ -1077,12 +1083,17 @@ const scenarios = {
 
   async "over to another room"(room) {
     await room.pair();
-    const next = new Room(room.tabs);
-    for (const name of ["a", "b"]) {
-      next.seats.set(name, room.seats.get(name));
-      stage.expect(next.id(name), next.name, room.id(name));
-    }
     const ids = ["a", "b"].map((name) => room.id(name));
+    const another = () => {
+      const next = new Room(room.tabs);
+      for (const name of ["a", "b"]) {
+        next.seats.set(name, room.seats.get(name));
+        stage.expect(next.id(name), next.name, room.id(name));
+      }
+      return next;
+    };
+    // A track that the page made is lent to both, and only the page stops it.
+    const next = another();
     for (const name of ["a", "b"]) {
       await next.do(name, "open", { allow: ids, identity: room.id(name) });
       await room.do(name, "lends", next.id(name), "microphone", 0, 0);
@@ -1090,6 +1101,28 @@ const scenarios = {
     for (const name of ["a", "b"]) await next.state(name, "connected");
     for (const name of ["a", "b"]) await room.call(name, "leave");
     for (const [name, who] of [["a", "b"], ["b", "a"]]) await next.hears(name, [who]);
+
+    // As the pages do it: each line opens the microphone for itself. The old one is left at
+    // once, and only then the new one begins.
+    // Another tone tells it from the track that was lent.
+    for (const [name, tone] of [["a", "c"], ["b", "d"]]) {
+      await next.do(name, "speaks", TONES[tone], 0.5, 0);
+    }
+    for (const [name, tone] of [["a", "d"], ["b", "c"]]) await next.hears(name, [tone]);
+    const last = another();
+    for (const name of ["a", "b"]) {
+      const left = await next.do(name, "leaves_at_once");
+      equal(`what ${name} still sends`, left, { all: ["audio"], live: [] });
+      await last.do(name, "open", { allow: ids, identity: room.id(name) });
+      await last.do(name, "speaks", TONES[name], 0.5, 0);
+    }
+    for (const name of ["a", "b"]) await last.state(name, "connected");
+    for (const [name, who] of [["a", "b"], ["b", "a"]]) await last.hears(name, [who]);
+    // One microphone for each person, who can be in the same tab.
+    const seated = [...last.seats.values()];
+    for (const tab of new Set(seated)) {
+      await devices(tab, seated.filter((one) => one === tab).map(() => "audio"));
+    }
   },
 
   async "a browser that never begins to play"(room) {

@@ -369,8 +369,13 @@ let waiting = [];
 let uploads = null;
 const PART = /^\/v2\/attachments\/[^/]+\/original\//;
 const session = (request) => /(?:^|; )__Host-aulora=([^;]+)/.exec(request.headers.cookie ?? "")?.[1];
-/** How long everything that a page asks for takes to get here, in milliseconds. */
+/**
+ * How long everything that a page asks for takes to get here, in milliseconds. Without `files`,
+ * those of the client come at once. A browser fetches six at a time, and in its first seconds a
+ * page loads so many that whatever it asks the server meanwhile waits behind them.
+ */
 let slow = 0;
+let slowFiles = true;
 const later = (go) => (slow ? setTimeout(go, slow) : go());
 /** What pages asked for since a test looked last, also in an outage. */
 let asked = [];
@@ -513,7 +518,7 @@ async function control(name, request, response) {
     }
     return json(response, parts);
   }
-  if (name === "slow") slow = args.ms ?? 0;
+  if (name === "slow") [slow, slowFiles] = [args.ms ?? 0, args.files ?? true];
   if (name === "limit") await limit(args.on);
   // For so many milliseconds this person can begin no upload, as after too many.
   if (name === "full") {
@@ -545,6 +550,17 @@ async function control(name, request, response) {
     if (args.on && !out) return json(response, "nobody has a line", 409);
     for (const [line, seat] of lines) if (seat === out) line.destroy();
   }
+  // The call goes to another room, as when LiveKit doesn't put somebody out: here somebody who
+  // never was there. Said again, it does nothing once the call has moved.
+  if (name === "move") {
+    sql(
+      `INSERT INTO call_evictions (room, identity, at, barred)
+       SELECT room, 'nobody#1', 0, true FROM calls WHERE status <> 'ended' AND room_generation = 1
+       ON CONFLICT (room, identity) DO UPDATE SET at = 0, barred = true, done_at = NULL;
+       UPDATE jobs SET run_at = 0 WHERE kind = 'calls.sweep' AND state = 'queued';`,
+      database,
+    );
+  }
   if (name === "asked") {
     const list = asked;
     asked = [];
@@ -568,7 +584,8 @@ const front = https.createServer(
     if (toCalls(request)) return ask(request, response);
     const answer = () => (served(pathname) ? pass(request, response) : file(pathname, response));
     // The tests' own requests don't say what kind they are, and are never slow.
-    return request.headers["sec-fetch-mode"] ? later(answer) : answer();
+    const isLate = request.headers["sec-fetch-mode"] && (slowFiles || served(pathname));
+    return isLate ? later(answer) : answer();
   },
 );
 front.on("upgrade", (request, socket, head) => {

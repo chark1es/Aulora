@@ -47,10 +47,11 @@ fn know(stage: &mut Stage, cx: &mut TestAppContext) {
 }
 
 fn counts(unread: u32, cursor: i64) -> Value {
-    let last = (unread > 0).then(|| message(1, "theo", "").at);
+    let last = (unread > 0).then(|| message(1, "theo", ""));
+    let (at, seq) = (last.as_ref().map(|one| one.at), last.map(|one| one.seq));
     json!({"channel": "general", "read": 0, "unread": unread, "mentions": unread,
-        "massMentions": 0, "threads": 0, "lastAt": last, "lastAuthor": "theo",
-        "cursor": cursor})
+        "massMentions": 0, "threads": 0, "lastAt": at, "lastSeq": seq,
+        "lastAuthor": "theo", "cursor": cursor})
 }
 
 /// Theo names Mira in `general`, while another app is in front.

@@ -4,6 +4,7 @@ use aulora_account::{Accounts, Now, now};
 use aulora_api::identity::Me;
 use aulora_client_chat::outbox::Posted;
 use aulora_feature::{Backend, Decide, Order, Work};
+use aulora_storage::Store;
 use gpui::{App, Context, SharedString, WeakEntity};
 
 /// The accounts live as long as the app.
@@ -47,7 +48,14 @@ impl Backend for Behind {
     }
 
     fn store(&self, number: u64, work: Work, cx: &mut App) {
-        self.update(cx, |people, _| people.desk.store(number, work, |()| {}));
+        self.update(cx, |people, _| {
+            let refused = people.refused.clone();
+            let work = move |store: &mut Store| {
+                work(store);
+                super::note_refused(&refused, number, store);
+            };
+            people.desk.store(number, work, |()| {});
+        });
     }
 
     fn posted<'a>(&self, number: u64, cx: &'a App) -> &'a [Posted] {

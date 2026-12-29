@@ -3,6 +3,7 @@
 //! their tables, their jobs, who may use a file, and who hears of a change. See the
 //! README.
 mod act;
+mod asked;
 mod change;
 mod copying;
 mod drive;
@@ -35,7 +36,7 @@ pub use pages::{PAGE_WORKER, examine_pages, page_worker};
 pub(crate) use restore::{Checked, mark_restored, measure, verify_restore};
 
 use crate::{
-    Error, Inner, Module, Result, Settings, State,
+    Env, Error, Inner, Module, Result, Settings, State,
     attachments::{
         GRACE_MS,
         storage::{Fault, Storage},
@@ -109,6 +110,11 @@ pub fn module() -> Module {
         .migration(1315, "ended links to drive", aulora_drive_sync::ENDS)
         .migration(1316, "files of every kind", aulora_files::ANY_FILE)
         .migration(1317, "versions gone from drive", aulora_drive_sync::MISSED)
+        .migration(
+            1318,
+            "requests of saves",
+            include_str!("../../migrations/1318_file_asked.sql"),
+        )
         // The bytes of versions and what Drive's sync remembers are sealed with the
         // log's own keys. Those are sealed here, so nothing else has to change.
         .sealed("file_keys", "sealed", LOG_KEY, "version::text")
@@ -170,6 +176,8 @@ pub(crate) struct Cache {
     windows: Mutex<VecDeque<live::KeptWindow>>,
     decks: Mutex<VecDeque<live::KeptDeck>>,
     pages: OnceLock<Arc<pages::Desk>>,
+    /// Memory for all processes that open files.
+    places: OnceLock<Arc<engines::Places>>,
 }
 
 /// A version, and how its name says that it is shown.
@@ -193,6 +201,11 @@ fn busy() -> Error {
 }
 
 impl Cache {
+    fn places(&self, env: &Env) -> Arc<engines::Places> {
+        let own = || engines::Places::of(env);
+        self.places.get_or_init(own).clone()
+    }
+
     /// Who gives tokens for Drive, for the tests of the connections package.
     #[cfg(test)]
     pub(crate) fn grants(&self) -> Option<&Arc<dyn Grants>> {

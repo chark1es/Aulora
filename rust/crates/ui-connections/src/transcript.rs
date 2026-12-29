@@ -1,7 +1,10 @@
 //! One transcript: what was said, also while the call goes on, its summary, and what can be
 //! corrected in both.
 
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 use aulora_api::{
     Failure, Id,
@@ -32,13 +35,16 @@ use crate::{
 /// So many turns are drawn at once. A long call has thousands.
 const FEW: usize = 200;
 const NO_DIALOG: &str = "This computer couldn’t open the dialog for saving a file.";
+const OTHER_SUMMARY: &str = "Somebody else has changed this summary meanwhile. Copy what you need \
+                             and leave this to see theirs, or save again to put yours in its place.";
 const UNSENT: &str = "This device can’t do that right now. Try again.";
 
 /// What someone changes, until the server has all of it.
 enum Work {
     /// The parts of one turn: the ID of each, how it was, and its field.
     Lines(String, Vec<(Id, String, Field)>),
-    Title(Field),
+    /// The old title, and the field.
+    Title(String, Field),
     Summary(Box<Form>),
     /// Asked before it happens.
     Delete,
@@ -239,9 +245,11 @@ impl TranscriptView {
                 doing.problem = Some(message.into());
             }
         }
-        if doing.sent.is_empty() && doing.problem.is_none() {
-            self.doing = None;
-            // The summary has no event of its own.
+        if doing.sent.is_empty() {
+            if doing.problem.is_none() {
+                self.doing = None;
+            }
+            // The summary has no event of its own, and after a refusal it can be another one.
             let id = self.id.clone();
             cx.defer(move |cx| {
                 model.update(cx, |model, cx| {
@@ -311,7 +319,7 @@ impl TranscriptView {
     fn begin(&mut self, work: Work, w: &mut Window, cx: &mut Context<Self>) {
         let first = match &work {
             Work::Lines(_, lines) => lines.first().map(|(_, _, field)| field.focus_handle(cx)),
-            Work::Title(field) => Some(field.focus_handle(cx)),
+            Work::Title(_, field) => Some(field.focus_handle(cx)),
             Work::Summary(form) => Some(form.overview.focus_handle(cx)),
             Work::Delete | Work::Summarize(..) => None,
         };
@@ -336,8 +344,27 @@ impl TranscriptView {
         self.begin(Work::Lines(turn.name.to_owned(), fields), w, cx);
     }
 
+    /// The text of each part by now, while some are being corrected.
+    fn parts_now(&self, cx: &App) -> BTreeMap<Id, String> {
+        let work = self.doing.as_ref().map(|doing| &doing.work);
+        let Some(Work::Lines(_, all)) = work else {
+            return BTreeMap::new();
+        };
+        let turns = self.sheet(cx).map(|sheet| sheet.reading().turns());
+        let lines = turns.into_iter().flatten().flat_map(|turn| turn.lines);
+        lines
+            .filter(|line| all.iter().any(|(id, ..)| *id == line.id))
+            .map(|line| (line.id.clone(), line.text.clone()))
+            .collect()
+    }
+
     /// Sends what is written, or what was asked about.
     fn go(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let now = self.parts_now(cx);
+        let sheet = self.sheet(cx);
+        let title_now = sheet.and_then(|sheet| sheet.reading().transcript());
+        let title_now = title_now.map(|one| one.title.clone().unwrap_or_default());
+        let summary_now = sheet.and_then(|sheet| sheet.detail().get()?.summary.clone());
         let (Some(doing), Some(model)) = (&mut self.doing, &self.model) else {
             return;
         };
@@ -347,8 +374,32 @@ impl TranscriptView {
         doing.problem = None;
         let id = self.id.clone();
         let mut sent = vec![];
-        match &doing.work {
+        match &mut doing.work {
             Work::Lines(_, all) => {
+                // Somebody else can have corrected the same since. Theirs is taken over where
+                // nothing is written here, and otherwise the person decides.
+                let mut theirs = vec![];
+                for (line, old, field) in all.iter_mut() {
+                    let Some(new) = now.get(line).filter(|new| new.as_str() != old.as_str()) else {
+                        continue;
+                    };
+                    let typed = field.value(cx);
+                    if typed.trim() == old.trim() {
+                        field.set_value(new.clone(), cx);
+                    } else if typed.trim() != new.trim() {
+                        theirs.push(format!("“{}”", new.trim()));
+                    }
+                    old.clone_from(new);
+                }
+                if !theirs.is_empty() {
+                    let theirs = theirs.join(", ");
+                    let why = format!(
+                        "Somebody else has corrected this meanwhile. It says {theirs} now. Save again to put yours in its place."
+                    );
+                    doing.problem = Some(why.into());
+                    cx.notify();
+                    return;
+                }
                 for (line, old, field) in all {
                     let text = field.value(cx);
                     if text.trim() == old.trim() {
@@ -356,18 +407,34 @@ impl TranscriptView {
                     }
                     sent.push(model.update(cx, |model, cx| {
                         model.fill_in(cx, |services, accounts, now| {
-                            services.correct_line(accounts, line.clone(), &text, now)
+                            services.correct_line(accounts, line.clone(), old, &text, now)
                         })
                     }));
                 }
             }
-            Work::Title(field) => {
+            Work::Title(old, field) => {
                 let text = field.value(cx);
+                let other = title_now.filter(|new| new != old && new.trim() != text.trim());
+                if let Some(new) = other {
+                    let why = format!(
+                        "Somebody else has renamed this meanwhile, to “{new}”. Save again to put yours in its place."
+                    );
+                    *old = new;
+                    doing.problem = Some(why.into());
+                    cx.notify();
+                    return;
+                }
                 sent.push(model.update(cx, |model, cx| {
                     model.fill_in(cx, |services, accounts, now| {
-                        services.rename_transcript(accounts, id, &text, now)
+                        services.rename_transcript(accounts, id, old, &text, now)
                     })
                 }));
+            }
+            Work::Summary(form) if summary_now.as_ref().is_some_and(|now| *now != form.old) => {
+                form.old = summary_now.unwrap_or_default();
+                doing.problem = Some(OTHER_SUMMARY.into());
+                cx.notify();
+                return;
             }
             Work::Summary(form) => match corrected(&form.read(cx)) {
                 Err(why) => {
@@ -377,7 +444,7 @@ impl TranscriptView {
                 }
                 Ok(summary) => sent.push(model.update(cx, |model, cx| {
                     model.fill_in(cx, |services, accounts, now| {
-                        services.correct_summary(accounts, id, summary, now)
+                        services.correct_summary(accounts, id, &form.old, summary, now)
                     })
                 })),
             },
@@ -469,7 +536,7 @@ impl TranscriptView {
                 let id = this.host.control_id("transcript.name");
                 let field = Field::line(id, "Title. Without one, the next summary chooses it", cx);
                 field.set_value(old.clone(), cx);
-                this.begin(Work::Title(field), w, cx);
+                this.begin(Work::Title(old.clone(), field), w, cx);
             });
             look.button("rename", "Rename", Kind::Other, rename)
         });
@@ -530,7 +597,7 @@ impl TranscriptView {
                 let title = format!("Correct what {name} said");
                 (title, "Save", stack().children(fields))
             }
-            Work::Title(field) => (
+            Work::Title(_, field) => (
                 "Rename the transcript".into(),
                 "Save",
                 stack().child(show(field)),

@@ -40,11 +40,14 @@ struct Records {
     owed: Vec<String>,
     /// Drive revision to the Aulora revision with its recovered bytes.
     held: HashMap<String, i64>,
-    /// The gaps that name a revision whose bytes are not coming.
+    /// The gaps that name a revision whose bytes are not coming, but for those that say it is gone.
     lost: HashSet<String>,
-    /// When the bytes of a revision were captured, or Drive had said for the last
-    /// time that it was gone. From then on it may be gone over.
-    excused: HashMap<String, i64>,
+    /// When the bytes of a revision were captured. From then on it may be gone over.
+    captured: HashMap<String, i64>,
+    /// Each time that Drive had said often enough that it does not have a revision (G2).
+    gone: Vec<(String, i64)>,
+    /// When one of those was read all the same: its row and the time.
+    read: Vec<(String, i64, i64)>,
     /// The operations that a G8 names.
     doubted: HashSet<String>,
     /// The saves carried by a push whose G8 a person has reviewed.
@@ -99,16 +102,16 @@ async fn records(world: &World) -> Records {
         lost: ids(
             world,
             "SELECT revision_id FROM drive_gaps WHERE link_id=$1 AND revision_id IS NOT NULL
-             AND reason IN ('G2','G3','G4','G5','G6')",
+             AND reason IN ('G3','G4','G5','G6')",
         )
         .await,
-        excused: pairs(
+        captured: pairs(
             world,
-            "SELECT revision_id,min(at) FROM (SELECT revision_id,at FROM drive_captures
-               WHERE link_id=$1 UNION ALL SELECT revision_id,at FROM drive_gaps
-               WHERE link_id=$1 AND reason='G2') AS e GROUP BY 1",
+            "SELECT revision_id,min(at) FROM drive_captures WHERE link_id=$1 GROUP BY 1",
         )
         .await,
+        gone: gone(world).await,
+        read: read(world).await,
         doubted: ids(
             world,
             "SELECT operation FROM drive_gaps
@@ -132,6 +135,34 @@ async fn records(world: &World) -> Records {
         sessions: sessions(world).await,
         revisions: kept(world).await,
     }
+}
+
+/// The gap is written once for a revision. If it was seen after that and then gone again, what
+/// stands in its row says so: three answers, the last at least eleven minutes after the first.
+async fn gone(world: &World) -> Vec<(String, i64)> {
+    sqlx::query_as(
+        "SELECT revision_id,at FROM drive_gaps WHERE link_id=$1 AND reason='G2'
+           AND revision_id IS NOT NULL
+         UNION ALL SELECT revision_id,missed_from+660000 FROM drive_revisions
+         WHERE link_id=$1 AND lost='G2' AND missed_from IS NOT NULL",
+    )
+    .bind(&world.link)
+    .fetch_all(&world.base.pool)
+    .await
+    .unwrap()
+}
+
+/// What the answer to an upload names was not read.
+async fn read(world: &World) -> Vec<(String, i64, i64)> {
+    sqlx::query_as(
+        "SELECT revision_id,seq,at FROM drive_observations o WHERE link_id=$1
+         AND source NOT IN ('upload_response','status_query') AND EXISTS (SELECT FROM drive_gaps g
+           WHERE g.link_id=$1 AND g.reason='G2' AND g.revision_id=o.revision_id)",
+    )
+    .bind(&world.link)
+    .fetch_all(&world.base.pool)
+    .await
+    .unwrap()
 }
 
 async fn state(world: &World) -> String {
@@ -232,7 +263,21 @@ impl Records {
         self.imports.contains_key(revision)
             || self.held.contains_key(revision)
             || self.lost.contains(revision)
+            || self.is_gone(revision, i64::MAX, i64::MAX)
             || self.owed.iter().any(|d| d.contains(&named))
+    }
+
+    /// Whether Drive had said by `at` that it does not have the revision, and it was not read again
+    /// after that, in any row up to `seq`. Seen again, it is there, whatever a gap says.
+    fn is_gone(&self, revision: &str, at: i64, seq: i64) -> bool {
+        let said = self.gone.iter().filter(|(of, _)| of == revision);
+        let mut said = said.filter(|(_, since)| *since <= at);
+        said.any(|(_, since)| {
+            let back = |(of, row, when): &(String, i64, i64)| {
+                of == revision && *row <= seq && when > since
+            };
+            !self.read.iter().any(back)
+        })
     }
 
     /// When Aulora first heard of what it then went over.
@@ -320,8 +365,9 @@ async fn nothing_lost(world: &World, records: &Records) -> Check {
             // its bytes in the log excuse going over it, or that Drive had said it
             // was gone.
             let known = records.first_seen.get(&other.revision);
-            let excused = records.excused.get(&other.revision);
-            let excused = excused.is_some_and(|at| *at <= session.sent_at);
+            let captured = records.captured.get(&other.revision);
+            let excused = captured.is_some_and(|at| *at <= session.sent_at)
+                || records.is_gone(&other.revision, session.sent_at, session.floor_seq);
             if !excused && known.is_some_and(|(seq, _)| *seq <= session.floor_seq) {
                 let (p, x) = (time_of(world, &base), time_of(world, &other.revision));
                 ensure!(

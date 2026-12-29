@@ -12,7 +12,10 @@
 use std::{
     collections::VecDeque,
     ops::Range,
-    sync::atomic::{AtomicU64, Ordering::Relaxed},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+    },
 };
 
 pub use aulora_account::fixtures::*;
@@ -26,6 +29,7 @@ use aulora_client_chat::outbox::Posted;
 use aulora_conversation::{Drawer, Say, Step, Talks};
 use aulora_storage::{
     Account as Owner, DataKey, KeyError, KeyProvider, MemoryBackend, Options, Store,
+    fixtures::on_disk,
 };
 use gpui::{App, AppContext as _, Context, Entity, SharedString, WeakEntity};
 use serde_json::Value;
@@ -208,6 +212,15 @@ impl Played {
 
     pub fn now(&self) -> Now {
         at(self.ticks)
+    }
+
+    /// From now on the account has a store whose disk can be full. Whatever was in the other one is
+    /// gone.
+    pub fn gets_a_disk(&mut self) -> Arc<AtomicBool> {
+        let owner = Owner::new(ORIGIN, "mira").unwrap();
+        let (store, is_full) = on_disk(owner);
+        self.store = store;
+        is_full
     }
 
     fn carry(&mut self, dos: Vec<Do>) {

@@ -2,8 +2,8 @@
 //! by what this person chose.
 use crate::desk::Desk;
 use aulora_api::{Id, calls::Call};
-use aulora_client_calls::Target;
-use aulora_web_ui::For;
+use aulora_client_calls::{Target, devices::Switch};
+use aulora_web_ui::{For, Show};
 use leptos::prelude::*;
 
 fn sentence(desk: Desk, call: &Call) -> String {
@@ -29,7 +29,7 @@ pub fn incoming(desk: Desk) -> AnyView {
         <div role="alert">
             <For each=move || calls.get() key=|call| call.clone() let((id, text))>
                 {
-                    let (answered, declined) = (id.clone(), id);
+                    let (answered, unseen, declined) = (id.clone(), id.clone(), id);
                     view! {
                         <section class="ringing" aria-label="Incoming call">
                             <p>{text}</p>
@@ -40,6 +40,23 @@ pub fn incoming(desk: Desk) -> AnyView {
                             >
                                 "Answer"
                             </button>
+                            // Whoever hasn't chosen to join with it is unseen anyway.
+                            <Show when=move || desk.has(Switch::JoinWithCamera)>
+                                {
+                                    let unseen = unseen.clone();
+                                    view! {
+                                        <button
+                                            class="button"
+                                            type="button"
+                                            on:click=move |_| {
+                                                desk.join_unseen(Target::Call(unseen.clone()));
+                                            }
+                                        >
+                                            "Answer without camera"
+                                        </button>
+                                    }
+                                }
+                            </Show>
                             <button
                                 class="button"
                                 type="button"

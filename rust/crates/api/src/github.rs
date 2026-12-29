@@ -393,6 +393,9 @@ impl Command for RefreshQueue {
 /// Comments on an issue or pull request as the connected account.
 #[derive(Serialize, Deserialize)]
 pub struct SendComment {
+    /// The ID of the GitHub account that it was written with. It can wait for a connection, and
+    /// another account can be there by then. That one never sends it.
+    pub account: String,
     pub repository: String,
     pub number: u64,
     pub body: String,

@@ -102,6 +102,20 @@ impl Shell {
         work
     }
 
+    /// The work that [`Self::work`] leaves out, because more tabs than one have it: what they
+    /// share, and in how many tabs of any window that is. Only on the server `on`, if there is one.
+    pub fn shared_work(&self, on: Option<&str>, cx: &App) -> Vec<(EntityId, usize, Work)> {
+        let slot = on.map(|id| self.server_index(id, cx));
+        let tabs = self.open_tabs().into_iter();
+        tabs.filter(|(server, _)| slot.is_none_or(|slot| slot == Some(*server)))
+            .filter_map(|(server, tab)| {
+                let (what, tabs) = self.views.screens.get(&tab)?.shared(cx)?;
+                Some((what, tabs, self.work_in(server, tab, cx)))
+            })
+            .filter(|(.., work)| !self.let_go.contains(work))
+            .collect()
+    }
+
     /// Someone has agreed to lose this work. The window that it is in closes, and
     /// the next one must not bring it back.
     pub fn let_go(&mut self, work: impl IntoIterator<Item = Work>) {

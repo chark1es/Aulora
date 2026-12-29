@@ -344,6 +344,21 @@ fn signing_out_doesnt_wait_for_the_server() {
             ..
         }]
     ));
+    // The app can end before that is written, so it names the session.
+    let kept = out.iter().find_map(|one| match one {
+        Do::Keep { ticket, gone, .. } => Some((*ticket, gone.clone())),
+        _ => None,
+    });
+    let (ticket, gone) = kept.unwrap();
+    assert_eq!(gone, [id("s1")]);
+    all.handle(
+        Event::Saved {
+            ticket,
+            kept: false,
+        },
+        NOW,
+    );
+    assert_eq!(told(&mut all), [Told::Undeleted]);
     let silence = Event::Replied {
         ticket: sent(&out, path::SIGN_OUT),
         reply: None,
@@ -1174,6 +1189,28 @@ fn unread_messages_are_counted_and_followed() {
     assert_eq!(count(&all), (None, 0, false));
     all.handle(reply(ticket, json!([unread("c1", 9, 9, 9, 99)])), NOW);
     assert_eq!(count(&all), (None, 0, false));
+}
+
+#[test]
+fn what_someone_has_hidden_is_asked_for_until_all_of_it_is_here() {
+    const MORE: &str = "/v2/query/access.preferences";
+    let (mut all, number, socket) = online();
+    let hidden = |channel: &str| json!([{"channel": channel, "pinnedAt": null, "hidden": true}]);
+    let mut own = user(true, &[], false);
+    own["preferences"] = hidden("c1");
+    own["morePreferences"] = json!(true);
+    let snapshot = Server::Snapshot {
+        stream: "user:mira".into(),
+        head: 1,
+        data: own,
+    };
+    let ticket = sent(&hear(&mut all, socket, snapshot), MORE);
+    let page = |channel: &str, more: bool| json!({"preferences": hidden(channel), "more": more});
+    let out = all.handle(reply(ticket, page("c2", true)), NOW);
+    all.handle(reply(sent(&out, MORE), page("c3", false)), NOW);
+    let lists = &all.account(number).unwrap().lists;
+    let is_hidden = ["c1", "c2", "c3", "c4"].map(|one| lists.is_hidden(&id(one)));
+    assert_eq!(is_hidden, [true, true, true, false]);
 }
 
 /// All windows close, and the app goes on in the tray or not at all.

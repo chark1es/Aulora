@@ -20,7 +20,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     DisplayMediaStreamConstraints, MediaDevices, MediaStream, MediaStreamConstraints,
-    MediaStreamTrack, RtcPeerConnection,
+    MediaStreamTrack, RtcPeerConnection, RtcRtpSender,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +88,8 @@ pub struct Call {
     /// Counts the wishes for each source, so that a slow answer to an old one
     /// is told from the newest.
     wishes: RefCell<[u32; 5]>,
+    /// The tracks that the page made itself. They are not ours to stop.
+    lent: RefCell<Vec<String>>,
 }
 
 fn devices() -> Result<MediaDevices, JsValue> {
@@ -168,6 +170,7 @@ impl Call {
             mail,
             open,
             wishes: RefCell::default(),
+            lent: RefCell::default(),
         }
     }
 
@@ -185,7 +188,21 @@ impl Call {
         self.mail.push(Event::Refuse);
     }
 
+    /// Nothing of the devices that we opened goes out any more from this moment on, whatever
+    /// the engine is in the middle of. The rest ends as soon as it is done with that. Somebody
+    /// can be in the room who has just been put out of the call.
     pub fn leave(&self) {
+        for connection in &*self.open.borrow() {
+            for sender in connection.get_senders().iter() {
+                let sender: RtcRtpSender = sender.unchecked_into();
+                let track = sender.track();
+                // A track that the page lent us can be in its next call already.
+                if let Some(track) = track.filter(|track| !self.lent.borrow().contains(&track.id()))
+                {
+                    track.stop();
+                }
+            }
+        }
         self.mail.push(Event::Leave);
     }
 
@@ -398,6 +415,7 @@ impl Call {
         rate: u32,
     ) {
         self.wish(source);
+        self.lent.borrow_mut().push(track.id());
         self.mail.push(Event::Send(Capture {
             source,
             track,

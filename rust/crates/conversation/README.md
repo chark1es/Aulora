@@ -22,7 +22,7 @@ have been through several rounds with the real server. The web client still has 
 | [`nameable`, `named`](src/naming.rs) | Whom and what someone can name in a conversation, and what the names in a message stand for |
 | [`offering::Naming`](src/offering.rs) | What a field offers while someone writes a name. Comments on cards and notes use it too |
 | [`Added`, `Going`, `Picked`, `About`](src/files.rs) | Files in messages: on their way to the server, what is known of them there, and their bytes on the way back |
-| [`Search`](src/search.rs) | One search field. The server is asked about every hit before it is shown |
+| [`Search`](src/search.rs) | One search field. The server is asked about every hit before it is shown, and what is deleted or changed after that is so in the results too |
 
 ## Use it
 
@@ -61,7 +61,9 @@ nothing is handed out again, so the connection can be in another one.
 Each of these has a test, because each went wrong once:
 
 - The mark of what was read moves only to a message that was in view for half a second, and only once it is
-  known where the person left off.
+  known where the person left off. What they read on another device counts here too.
+- The messages that are kept have no gaps. A page after a jump into the past joins them only if it touches them.
+- An answer never undoes an event that came before it, also in the list of pins.
 - What was missed while away isn't read out as new.
 - One message of a conversation is on its way at a time, also after the server refused one.
 - A stream that is only delayed costs nobody anything. When access ends, everything goes at once, on screen and

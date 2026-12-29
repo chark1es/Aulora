@@ -19,6 +19,7 @@ pub mod channels;
 pub mod chat;
 pub mod chores;
 pub mod copies;
+mod crew;
 pub mod drive;
 mod enter;
 pub mod files;
@@ -111,6 +112,9 @@ const UNSAVED: &str = "This phone couldn’t save your sign-in. You’ll have to
     restart.";
 const UNTOLD: &str = "You’re signed out on this phone, but the server couldn’t be told. End the \
     session from another device.";
+
+const UNDELETED: &str = "This phone couldn’t delete your sign-in yet. It tries again when Aulora starts, and \
+    nobody is signed in until then.";
 
 const UNOPENED: &str = "This phone can’t open the messages that it kept for this account. They stay \
     where they are, and new ones last until the app ends.";
@@ -617,10 +621,9 @@ impl Client {
                     self.looked(&looked);
                     vec![]
                 }
-                Backs::Settings(Some(back)) => {
-                    let desks = &mut self.sections.setting;
-                    let outcome = desks.back(&mut self.accounts, account, *back, now);
-                    self.take(outcome)
+                Backs::Settings(back) => {
+                    self.sections.setting.back(account, &back);
+                    vec![]
                 }
                 Backs::Services(back) => {
                     let desks = &mut self.sections.services;
@@ -632,26 +635,8 @@ impl Client {
                     let outcome = desks.back(&mut self.accounts, account, back, now);
                     self.take(outcome)
                 }
-                Backs::Settings(None) | Backs::Drive(None) | Backs::Words(None) => vec![],
-                Backs::Words(Some(back)) if back.slot == drive::SLOT => {
-                    self.sections.drive.kept(account, back.what);
-                    vec![]
-                }
-                Backs::Words(Some(back)) if back.slot == known::SLOT => {
-                    let known = &mut self.sections.known;
-                    known.back(&mut self.accounts, account, back.what, now);
-                    vec![]
-                }
-                Backs::Words(Some(back)) if back.slot == searches::SLOT => {
-                    self.sections.searches.back(account, back.what, now);
-                    vec![]
-                }
-                Backs::Words(Some(back)) => {
-                    debug_assert_eq!(back.slot, people::SLOT);
-                    let desks = &mut self.sections.people;
-                    let outcome = desks.back(&mut self.accounts, account, back.what, now);
-                    self.take(outcome)
-                }
+                Backs::Drive(None) => vec![],
+                Backs::Words(back) => self.kept_words(account, back, now),
             },
             Stored::Remembered(back) => self.remembered(back, now),
             Stored::Unopened(account) => {
@@ -670,6 +655,40 @@ impl Client {
         };
         self.settled(&mut out, now);
         out
+    }
+
+    /// The store has something to say about words that it keeps.
+    fn kept_words(&mut self, account: u64, back: keeping::Back, now: Now) -> Vec<Do> {
+        let keeping::Back { slot, what } = back;
+        let (sections, accounts) = (&mut self.sections, &mut self.accounts);
+        let outcome = match slot {
+            drive::SLOT => Outcome {
+                tells: sections
+                    .drive
+                    .kept(account, what, now)
+                    .into_iter()
+                    .collect(),
+                ..Outcome::default()
+            },
+            searches::SLOT => Outcome {
+                tells: sections
+                    .searches
+                    .back(account, what, now)
+                    .into_iter()
+                    .collect(),
+                ..Outcome::default()
+            },
+            known::SLOT => {
+                sections.known.back(accounts, account, what, now);
+                Outcome::default()
+            }
+            setting::SLOT => sections.setting.kept(accounts, account, what, now),
+            _ => {
+                debug_assert_eq!(slot, people::SLOT);
+                sections.people.back(accounts, account, what, now)
+            }
+        };
+        self.take(outcome)
     }
 
     fn follow(&mut self, told: Told) {
@@ -735,6 +754,7 @@ impl Client {
             Told::Returned { .. } | Told::Version { .. } => {}
             Told::Unsaved => self.tell(UNSAVED),
             Told::Untold => self.tell(UNTOLD),
+            Told::Undeleted => self.tell(UNDELETED),
         }
         self.only_for_members();
     }
@@ -879,6 +899,9 @@ impl Client {
             if let Some(seen) = self.seen.take() {
                 out.extend(self.leave(&seen, now));
             }
+        }
+        if shown {
+            self.owe_sweep();
         }
         out.extend(self.run(now, |accounts| accounts.shown(shown, now)));
         if shown {
