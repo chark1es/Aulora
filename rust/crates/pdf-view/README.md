@@ -27,6 +27,9 @@ makes a selection longer or shorter by a word.
 pages in between are read first then, and nothing can be copied or marked before all of them are here. The bar says which
 one is missing, or that one can't be read. `selection` gives nothing until then, and `has_selection` says whether it would.
 
+**A page whose text didn't come** says so, and "Try again" asks for it once more. That also happens by itself when the
+connection is back. If the server gave only a part of a page's text, the bar says that before somebody copies it.
+
 **Searching** reads the text of every page from the server, three at a time, and says how far it is. Each page is looked
 through once for the same words, beside the window's own thread. It ends when the words go, or after 10,000 places. Enter
 goes to the

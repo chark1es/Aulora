@@ -357,7 +357,9 @@ impl Pages {
         let is_online = self.access.is_online(cx);
         let is_back = is_online && !self.was_online;
         self.was_online = is_online;
-        let waits = self.stuck || self.sheets.values().any(|sheet| sheet.failed);
+        let waits = self.stuck
+            || self.sheets.values().any(|sheet| sheet.failed)
+            || self.texts.values().any(|said| said.has_failed);
         if is_back && (waits || matches!(self.state, State::Failed(_))) {
             self.try_again(cx);
         }
@@ -746,6 +748,33 @@ mod tests {
         // They count once.
         let so_far = stage.pages.read_with(cx, |pages, _| pages.read_so_far());
         assert_eq!(so_far, (8, 0));
+    }
+
+    #[gpui::test]
+    fn a_text_that_was_refused_is_asked_for_again_once_the_connection_is_back(
+        cx: &mut TestAppContext,
+    ) {
+        let stage = Stage::new(cx);
+        stage.play(cx, |server, cx| {
+            server.answer("files/pages", &sizes("/v2/p"), cx)
+        });
+        stage.look(5..6, cx);
+        stage.play(cx, |server, cx| {
+            server.refuse("files/page-text", &refusal(Code::Unavailable, "Busy."), cx);
+        });
+        let is_unread =
+            |cx: &mut TestAppContext| stage.pages.read_with(cx, |pages, _| pages.is_unread(5));
+        // It isn't asked for with every frame.
+        stage.look(5..6, cx);
+        assert_eq!((is_unread(cx), open(&stage, cx)), (true, 0));
+        stage.play(cx, Played::cut);
+        stage.play(cx, Played::reconnect);
+        assert!(!is_unread(cx));
+        stage.look(5..6, cx);
+        assert_eq!(open(&stage, cx), 1);
+        answer(&stage, 1, cx);
+        let has_text = |pages: &Pages, _: &App| pages.text(5).is_some();
+        assert!(stage.pages.read_with(cx, has_text));
     }
 
     #[gpui::test]

@@ -44,6 +44,8 @@ const PLACES: usize = 10_000;
 
 const UNREADABLE: &str = "This page can’t be read.";
 const UNLOADED: &str = "This page couldn’t be loaded.";
+const UNREAD: &str = "The text of this page couldn’t be read, so it can’t be copied or searched.";
+const CUT: &str = "Not all of the text on this page could be read, so some of it can be missing in what you copy.";
 const EMPTY: &str = "This PDF has no pages.";
 const FIND: &str = "Find in this PDF";
 
@@ -865,6 +867,7 @@ impl PdfView {
         let says = match (problem, pages.text(page)) {
             (Some(problem), None) => problem,
             (_, Some(text)) => text.text.as_str(),
+            (None, None) if pages.is_unread(page) => UNREAD,
             (None, None) => "Loading…",
         };
         let mut spoken = format!("Page {} of {count}. ", page + 1);
@@ -950,6 +953,11 @@ impl PdfView {
             cover => cover.is_whole(),
         };
         let missing = text.is_some_and(|text| text.missing);
+        // What is selected says this by itself.
+        let is_cut = !has_chosen && can_copy && text.is_some_and(|text| !text.complete);
+        let can_read = pages.column().is_some_and(|column| column.readable(page));
+        let is_unread = can_read && text.is_none() && pages.is_unread(page);
+        let is_searched = !self.search.phrase.is_empty();
         let button = |id: &str, words: &'static str, enabled: bool| {
             kit::button(colors, self.id(id), words, Kind::Other, enabled)
         };
@@ -973,6 +981,8 @@ impl PdfView {
         let place = format!("Page {} of {count}", page + 1);
         let failed = pages.is_stuck()
             || matches!(cover, Cover::Failed(_))
+            || is_unread
+            || (is_searched && pages.read_so_far().1 > 0)
             || pages.sheet(page).is_some_and(|sheet| sheet.has_failed());
         div()
             .flex()
@@ -1014,6 +1024,12 @@ impl PdfView {
             .children(cover.said().map(|(words, is_problem)| {
                 kit::status(colors, self.id("cover"), words, is_problem)
             }))
+            .when(is_cut, |x| {
+                x.child(kit::status(colors, self.id("cut"), CUT, false))
+            })
+            .when(is_unread && !has_chosen, |x| {
+                x.child(kit::status(colors, self.id("unread"), UNREAD, true))
+            })
             .when(failed, |x| {
                 x.child(button("again", "Try again", true).on_click(
                     cx.listener(|this, _, _, cx| this.pages.update(cx, Pages::try_again)),
