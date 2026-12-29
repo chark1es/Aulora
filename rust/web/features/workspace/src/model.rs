@@ -183,6 +183,14 @@ impl Workspace {
         self.channels.signal()
     }
 
+    /// Whether every channel and conversation is here. Before that, one can only be missing
+    /// because it hasn't come yet. Tracks it.
+    pub fn has_all_channels(&self) -> bool {
+        // The end of each list changes them.
+        self.channels.with(|_| ());
+        self.coming.with_value(Coming::has_all_channels)
+    }
+
     pub fn preferences(&self) -> Signal<ById<Preference>> {
         self.preferences.signal()
     }
