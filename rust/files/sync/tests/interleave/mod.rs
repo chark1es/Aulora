@@ -189,9 +189,14 @@ impl Run {
     async fn disturb(&mut self, slots: &mut Vec<Slot>, next: usize, env: bool) {
         let bytes = pdf(&text(&mut self.rng));
         let fake = &self.worlds[0].fake;
-        let session = fake.state().sessions.values().next_back().cloned();
-        if let Some(session) = session {
-            fake.edit(&session.file, &bytes);
+        // A copy that is still being made is no file yet that anybody could write to.
+        let file = {
+            let state = fake.state();
+            let mut files = state.sessions.values().rev().map(|s| &s.file);
+            files.find(|f| state.files.contains_key(*f)).cloned()
+        };
+        if let Some(file) = file {
+            fake.edit(&file, &bytes);
         }
         if !env {
             let beside = self.beside_with(false).await;
