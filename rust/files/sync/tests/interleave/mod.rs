@@ -72,6 +72,11 @@ pub enum Stage {
     Checking,
 }
 
+/// The decisions of a burst in which something may happen beside the workers. While somebody keeps
+/// writing to a file with a long history, listed page by page, the work never ends. Once it is
+/// quiet it has to, within as many again.
+const BUSY: u32 = 6_000;
+
 struct Run {
     rig: Rig,
     worlds: [World; 2],
@@ -341,7 +346,7 @@ impl Run {
         runner::tell(|| format!("a burst of {count} workers"));
         let mut last = 0;
         let mut order = Order::default();
-        for _ in 0..6_000 {
+        for decision in 0..2 * BUSY {
             quiesce(&self.rig.base, &mut slots, &mut order).await;
             self.seen
                 .note(!order.holders.is_empty(), &slots, &self.push);
@@ -360,7 +365,7 @@ impl Run {
                 *pick(&mut self.rng, &standing)
             };
             let at = slots[next].park.standing().unwrap();
-            if self.happen(&mut slots, next, at).await {
+            if decision < BUSY && self.happen(&mut slots, next, at).await {
                 // Let it settle on its own, and choose again.
                 self.news = [true; 3];
                 continue;
