@@ -48,7 +48,13 @@ Tell it what happens:
 - **It asks before `agree`,** with the name of the account, from `connect::confirm`.
 
 A meeting is planned and changed with `plan` and `replan`. They return an ID: keep the form and its draft until
-`ended` says what came of it.
+`ended` says what came of it. A draft goes by itself once the server has what was sent from it, also if its form is
+closed by then. What somebody has typed since stays, and for a new meeting the draft gets its ID as `of`: whoever saves
+it then changes that meeting and makes no second one.
+
+**The note of an answer** is a draft with the name `reply_draft`. `invite::keep` of `aulora-client-connections` says
+what is in it: a note that somebody emptied isn't the same as no draft. Nobody discards one or sends an answer before
+`draft` has said what was there.
 
 **Links to GitHub in messages.** Call `see_messages` for every message that is drawn. `linked` says what to show under it:
 what its author showed to everyone, or what this person's own account sees. For a link in their own message, call
@@ -63,7 +69,7 @@ by themselves, and `open_lobby` is for the call of a channel. A new link is in `
 show it until the person puts it away.
 
 **Transcripts.** Call `open_library` for the list, and `open_transcript` for one, with `leave_transcript` when its tab is
-gone. The rules are in [`aulora-client-calls`](../client-calls/README.md). `Say::Exported` has the text for a file.
+gone. A correction is a draft with the name `correction_draft`, one at a time for each transcript. The rules are in [`aulora-client-calls`](../client-calls/README.md). `Say::Exported` has the text for a file.
 
 `Say::Enter` means that a door opened for someone who waits on this device. Join the meeting for them, with
 `aulora-client-calls`.
@@ -74,7 +80,8 @@ The connections, the queue of GitHub, the calendar around today with the last tw
 meetings, drafts and an open visit. All of it is in the sealed store, in the person's own stream. It goes when the
 person disconnects, uses another account, leaves the workspace or signs out. Drafts stay until someone signs out.
 
-Transcripts and guests are only in memory, because they can be deleted for everyone at any time.
+Transcripts and guests are only in memory, because they can be deleted for everyone at any time. Only the part of a
+transcript that someone is correcting is in a draft, until that is saved or discarded.
 
 Repositories, issues and pull requests are only in memory. The server doesn't keep them either.
 

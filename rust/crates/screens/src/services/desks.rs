@@ -695,9 +695,12 @@ impl Desk {
             most: MAX_NOTE,
             is_long: false,
         }];
-        let (fields, is_over) = self.fields(&Text::Reply, &parts, false);
+        // Until the phone has said what somebody wrote here before, nobody can send an answer
+        // without it, or give it up.
+        let is_read = self.services.draft(&own.draft).is_some();
+        let (fields, is_over) = self.fields(&Text::Reply, &parts, !is_read);
         let mut buttons = vec![];
-        if !is_over {
+        if is_read && !is_over {
             let send = action(account, Act::SendReply);
             buttons.push(Button::main(send, "Send the answer"));
         }
@@ -897,7 +900,7 @@ impl Desks {
             && !reply.is_touched()
             && !desk.comments.contains_key(&reply.draft)
             && let Some(kept) = desk.services.draft(&reply.draft)
-            && !kept.is_empty()
+            && let Some(kept) = invite::kept(kept)
         {
             reply.note = kept.to_owned();
         }
@@ -1203,7 +1206,13 @@ impl Desks {
     pub fn drop_reply(&mut self, accounts: &mut Accounts, account: u64, now: Now) -> Outcome {
         let mut out = self.write_down(accounts, account, now);
         let reply = self.of(account).and_then(|desk| desk.reply.as_ref());
-        if let Some(draft) = reply.map(|reply| reply.draft.clone()) {
+        let draft = reply.map(|reply| reply.draft.clone());
+        // What nobody has seen yet isn't what they give up.
+        let is_read = |draft: &String| {
+            let desk = self.of(account);
+            desk.is_some_and(|desk| desk.services.draft(draft).is_some())
+        };
+        if let Some(draft) = draft.filter(is_read) {
             out.join(
                 self.call(accounts, account, now, |services, accounts, now| {
                     services.typed(accounts, &draft, String::new(), now)
@@ -1523,7 +1532,7 @@ impl Part for Desks {
         } else if *text == Text::Reply {
             if let Some(reply) = &mut desk.reply {
                 reply.note = both;
-                let (draft, note) = (reply.draft.clone(), reply.kept().to_owned());
+                let (draft, note) = (reply.draft.clone(), reply.kept());
                 desk.comments.insert(draft, note);
                 desk.keep_at.get_or_insert(now.ticks + SOON);
             }

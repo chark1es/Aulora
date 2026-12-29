@@ -11,6 +11,11 @@ use gpui::{App, Context, SharedString, Subscription};
 
 use crate::parts::Look;
 
+/// What the field has with this draft. `before` is the note that Google has.
+fn shown<'a>(draft: &'a str, before: &'a str) -> &'a str {
+    invite::kept(draft).unwrap_or(before)
+}
+
 pub struct Reply {
     /// The entry that it is about.
     pub key: Key,
@@ -23,14 +28,17 @@ pub struct Reply {
     pub draft: String,
     /// The note that Google has.
     before: String,
-    /// What the draft and the field both had last.
+    /// The draft as the field has it, in the form of [`invite::keep`].
     known: String,
+    /// The device has said what somebody wrote here before. Until then nobody can discard it, or send
+    /// an answer without it.
+    pub is_read: bool,
     _follows: Subscription,
 }
 
 impl Reply {
-    /// The note from before stays, unless someone changes it. `kept` is what somebody has written
-    /// and not sent.
+    /// The note from before stays, unless someone changes it. `kept` is the draft, or nothing if the
+    /// device hasn't said yet what it has.
     pub fn new<T: 'static>(
         look: &Look,
         key: Key,
@@ -41,15 +49,15 @@ impl Reply {
         changed: impl Fn(&mut T, &mut Context<T>) + 'static,
     ) -> Self {
         let note = Field::line(look.id("reply.note"), "Note for everyone, optional", cx);
-        let before = invite::own(event).and_then(|own| own.note.clone());
-        let before = before.unwrap_or_default();
+        let before = invite::said(event).to_owned();
+        let is_read = kept.is_some();
         let known = kept.unwrap_or_default();
-        let shown = if known.is_empty() { &before } else { &known };
-        note.set_value(shown.clone(), cx);
+        note.set_value(shown(&known, &before).to_owned(), cx);
         Self {
             draft: reply_draft(&key),
             before,
             known,
+            is_read,
             _follows: note.observe(cx, changed),
             key,
             answer,
@@ -63,13 +71,11 @@ impl Reply {
 
     /// What the draft has to be now, if that is something else.
     pub fn typed(&mut self, cx: &App) -> Option<String> {
-        let note = self.note.value(cx).to_string();
-        // The note that is there already is nothing to come back to.
-        let text = if note == self.before {
-            String::new()
-        } else {
-            note
-        };
+        let note = self.note.value(cx);
+        if *note == *shown(&self.known, &self.before) {
+            return None;
+        }
+        let text = invite::keep(&note, &self.before);
         let is_other = text != self.known;
         self.known.clone_from(&text);
         is_other.then_some(text)
@@ -80,13 +86,10 @@ impl Reply {
         if draft == self.known {
             return false;
         }
-        let had = if self.known.is_empty() {
-            &self.before
-        } else {
-            &self.known
-        };
-        if *self.note.value(cx) == **had && !draft.is_empty() {
-            self.note.set_value(draft.to_owned(), cx);
+        let is_untouched = *self.note.value(cx) == *shown(&self.known, &self.before);
+        if is_untouched && !draft.is_empty() {
+            let now = shown(draft, &self.before).to_owned();
+            self.note.set_value(now, cx);
         }
         draft.clone_into(&mut self.known);
         draft.is_empty()

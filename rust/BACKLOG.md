@@ -22,6 +22,11 @@ The measurements above still decide whether it is enough.
   parts. How it plays, and how it goes to a place that isn't here yet, needs the three real computers. If a player can't
   begin with the parts, it begins once all of it is here, as before.
 
+- **A meeting that is planned right before the app ends can be planned twice,** on the desktop and the phones. The server
+  has it, nobody heard the answer, and the draft is still there without its ID. While the app runs, that can't happen.
+  A comment or an event goes through the outbox, which keeps the operation, and a meeting doesn't yet, because its form
+  shows at once why the server refuses it. Until then the meeting stands in the list, and the draft can be discarded.
+
 - **Exact reminders on Android.** From Android 12 on, a reminder of someone's own event comes in the ten minutes before
   its moment, and waits while the phone sleeps deeply. Exact alarms need `SCHEDULE_EXACT_ALARM`, which people have to
   switch on in Android's settings, or `USE_EXACT_ALARM`, for which Google Play has rules. Left out for 2.0.

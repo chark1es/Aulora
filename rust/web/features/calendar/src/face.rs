@@ -104,7 +104,7 @@ pub struct Face {
     pub wish: RwSignal<Option<Wish>>,
     /// The event that someone writes. Empty without one.
     pub draft: Draft,
-    /// Notes of answers that aren't sent, by their events, as JSON.
+    /// Notes of answers that aren't sent, by the marks of their events, as JSON.
     pub notes: Draft,
 }
 

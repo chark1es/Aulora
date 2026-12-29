@@ -1808,10 +1808,16 @@ fn what_is_changed_while_a_meeting_is_saved_stays() {
     write(&mut app, "meeting", "{}");
     app.call(|services, accounts, now| services.plan(accounts, &create, "meeting", now).1);
     assert!(app.services.is_sending("meeting"));
-    write(&mut app, "meeting", "{\"newer\":1}");
+    write(&mut app, "meeting", "{\"newer\":1,\"of\":null}");
     app.done("meetings.create", json!("m1"));
     assert!(!app.services.is_sending("meeting"));
-    assert_eq!(app.services.draft("meeting"), Some("{\"newer\":1}"));
+    // Nobody has the form open any more. Whoever saves this changes the meeting that is there, and
+    // makes no second one. That is on the device too.
+    let kept = "{\"newer\":1,\"of\":\"m1\"}";
+    assert_eq!(app.services.draft("meeting"), Some(kept));
+    app.restart();
+    app.call(|services, accounts, now| services.open_draft(accounts, "meeting", now));
+    assert_eq!(app.services.draft("meeting"), Some(kept));
 }
 
 #[test]
@@ -2189,4 +2195,51 @@ fn the_device_says_when_it_has_looked() {
     app.settle();
     assert!(!app.services.is_reading());
     assert_eq!(app.services.meetings().at(), None);
+}
+
+#[test]
+fn a_correction_stays_until_the_server_has_all_of_it() {
+    let mut app = App::online();
+    let roof = id("roof");
+    let name = correction_draft(&roof);
+    let correct = |app: &mut App, line: &str| {
+        app.call(|services, accounts, now| {
+            let line = id(line);
+            services
+                .correct_line(accounts, &roof, line, "tyles", "tiles", now)
+                .1
+        });
+        let sent = app.left("transcripts.edit_line");
+        id(sent.last().unwrap()["op"].as_str().unwrap())
+    };
+    let done = |op: Id| Server::Done {
+        op,
+        output: Value::Null,
+    };
+    write(&mut app, &name, "one turn");
+    let ops = [correct(&mut app, "l1"), correct(&mut app, "l2")];
+    let [first, second] = ops;
+    app.hear(done(first));
+    assert_eq!(app.services.draft(&name), Some("one turn"));
+    assert!(app.services.is_sending(&name));
+    app.hear(done(second));
+    assert_eq!(app.services.draft(&name), Some(""));
+
+    // One part is refused, so nobody loses the others either.
+    write(&mut app, &name, "another turn");
+    let ops = [correct(&mut app, "l1"), correct(&mut app, "l2")];
+    let [first, second] = ops;
+    app.hear(Server::Failed {
+        op: first,
+        error: failure(Code::Conflict, "It says something else now."),
+    });
+    app.hear(done(second));
+    assert_eq!(app.services.draft(&name), Some("another turn"));
+
+    // What is typed meanwhile isn't there yet.
+    let last = correct(&mut app, "l1");
+    write(&mut app, &name, "a longer turn");
+    app.hear(done(last));
+    assert_eq!(app.services.draft(&name), Some("a longer turn"));
+    assert_eq!(app.services.has_drafts(), Some(true));
 }

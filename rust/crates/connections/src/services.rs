@@ -17,7 +17,7 @@ use aulora_api::{
 use aulora_api_client::{Link, News};
 use aulora_client_chat::outbox::Posted;
 use aulora_client_connections::{calendar::Key, github::check, meeting::STREAM};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{
     Agenda, Back, Ctx, GitHub, Goal, Guests, Letter, Linked, Links, Making, Meetings, Part, Say,
@@ -45,8 +45,32 @@ struct Act {
     part: Part,
     /// What to read again when it is done.
     then: Then,
-    /// The draft that it came from and what was in it. It goes once the server has that.
-    draft: Option<(String, String)>,
+    /// The draft that it came from. It goes once the server has everything that was sent from it.
+    draft: Option<Written>,
+}
+
+/// A draft from which something was sent, and what was in it then.
+#[derive(Clone)]
+struct Written {
+    name: String,
+    text: String,
+    /// It makes a meeting. Whatever is typed meanwhile is about that one once it is there.
+    is_new: bool,
+    /// Something else that was sent from it was refused, so all of it stays.
+    stays: bool,
+}
+
+/// The draft of a new meeting that is there by now, with its ID. The form of every client has it
+/// under this name, so that saving it once more changes that meeting and makes no second one.
+fn made(text: &str, id: &Value) -> Option<String> {
+    const MEETING: &str = "of";
+    let mut form: Map<String, Value> = serde_json::from_str(text).ok()?;
+    let is_known = form.get(MEETING).is_some_and(|of| !of.is_null());
+    if is_known || !id.is_string() {
+        return None;
+    }
+    form.insert(MEETING.to_owned(), id.clone());
+    serde_json::to_string(&form).ok()
 }
 
 #[derive(PartialEq)]
@@ -413,11 +437,8 @@ impl Services {
         match (result, act.then) {
             (_, Then::Form) => {
                 // Also if the form is closed by now. Otherwise somebody would send it twice.
-                // What was typed since then isn't there yet, so it stays.
-                if let Some((draft, sent)) = act.draft.as_ref().filter(|_| result.is_ok())
-                    && self.drafts.get(draft) == Some(sent.as_str())
-                {
-                    self.drafts.typed(ctx, draft, String::new());
+                if let Some(draft) = &act.draft {
+                    self.sent(ctx, draft, result.ok());
                 }
                 let result = result.cloned().map_err(Clone::clone);
                 self.ended.push((act.op, result));
@@ -434,6 +455,37 @@ impl Services {
             (Ok(_), _) => {}
         }
         ctx.changed(act.part);
+    }
+
+    /// Something that was sent from this draft is over. `output` is what the server said, if it has
+    /// done it.
+    fn sent(&mut self, ctx: &mut Ctx<'_>, draft: &Written, output: Option<&Value>) {
+        // Several can come from one, such as the parts of what somebody said.
+        let mut has_more = false;
+        for act in &mut self.acts {
+            let own = act.draft.as_mut();
+            if let Some(own) = own.filter(|own| own.name == draft.name) {
+                has_more = true;
+                own.stays |= output.is_none();
+            }
+        }
+        let Some(output) = output.filter(|_| !has_more && !draft.stays) else {
+            return;
+        };
+        let Some(now) = self.drafts.get(&draft.name) else {
+            return;
+        };
+        // What was typed since then isn't there yet, so it stays.
+        let next = if now == draft.text {
+            Some(String::new())
+        } else if draft.is_new {
+            made(now, output)
+        } else {
+            None
+        };
+        if let Some(next) = next {
+            self.drafts.typed(ctx, &draft.name, next);
+        }
     }
 
     fn answered(&mut self, ctx: &mut Ctx<'_>, ticket: u64, answer: &Result<String, Failure>) {
@@ -1085,16 +1137,16 @@ impl Services {
         let step = self.act(accounts, now, |this, ctx| {
             // Without an ID, the form itself says that nothing was sent.
             sent = ctx.change(command);
-            this.acts.extend(sent.clone().map(|op| {
-                Act {
-                    op,
-                    part,
-                    then: Then::Form,
-                    draft: this
-                        .drafts
-                        .get(draft)
-                        .map(|text| (draft.to_owned(), text.to_owned())),
-                }
+            this.acts.extend(sent.clone().map(|op| Act {
+                op,
+                part,
+                then: Then::Form,
+                draft: this.drafts.get(draft).map(|text| Written {
+                    name: draft.to_owned(),
+                    text: text.to_owned(),
+                    is_new: C::NAME == CreateMeeting::NAME,
+                    stays: false,
+                }),
             }));
             ctx.changed(part);
         });
@@ -1181,7 +1233,7 @@ impl Services {
     /// send it a second time.
     pub fn is_sending(&self, name: &str) -> bool {
         let mut acts = self.acts.iter().filter_map(|act| act.draft.as_ref());
-        self.drafts.is_sending(name) || acts.any(|(draft, _)| draft == name)
+        self.drafts.is_sending(name) || acts.any(|draft| draft.name == name)
     }
 
     /// Whether everything of it is written down.
@@ -1201,7 +1253,14 @@ fn look(again: bool) -> Look {
     if again { Look::Again } else { Look::Old }
 }
 
-/// The name of the draft for the answer to an invitation.
+/// The name of the draft for a correction in this transcript. There is one at a time.
+pub fn correction_draft(transcript: &Id) -> String {
+    format!("correction.{transcript}")
+}
+
+/// The name of the draft for the answer to an invitation. [`keep`] says what is in it.
+///
+/// [`keep`]: aulora_client_connections::invite::keep
 pub fn reply_draft(key: &Key) -> String {
     format!("reply.{}", key.mark())
 }

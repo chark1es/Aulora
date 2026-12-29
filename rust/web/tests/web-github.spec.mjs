@@ -187,6 +187,16 @@ class Hall {
   }
 }
 
+/** From now on this browser has no room for anything while `window.full` is true. */
+const canBeFull = (page) =>
+  page.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (window.full) throw new DOMException("There is no room", "QuotaExceededError");
+      return put.apply(this, args);
+    };
+  });
+
 const withHall = test.extend({
   hall: async ({ page, server }, use) => use(new Hall(server, page)),
 });
@@ -346,6 +356,38 @@ withHall("a page that closes before the answer sends no second comment", async (
   await expect(field).toHaveValue("");
   expect(new Set(sent.map((frame) => frame.op)).size).toBe(1);
   expect(sent[0].args).toMatchObject({ account: "7", body: "Ship it" });
+});
+
+withHall("a comment doesn't leave before this browser has it", async ({ page, hall }) => {
+  await hall.opens();
+  await canBeFull(page);
+  await start(page, "/github/ridgeline/maps/pull/7");
+  const field = view(page).getByRole("textbox", { name: "Write a comment" });
+  await field.fill("Ship it");
+  await page.evaluate(() => (window.full = true));
+  await hall.answer("github.comment", "m1");
+  await hall.answer("github.sent", { state: "sent", url: PULL });
+  const sent = [];
+  const count = async () => {
+    const { log } = await hall.server("log");
+    const own = log.map(({ frame }) => frame).filter((frame) => frame?.name === "github.comment");
+    sent.push(...own);
+    return sent.length;
+  };
+  await button(page, "Comment").click();
+  // A crash would forget that it was sent, and somebody would send it again.
+  await expect(view(page).getByText(/^This browser can’t store this right now/)).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(field).toHaveValue("Ship it");
+  expect(await count()).toBe(0);
+
+  await page.evaluate(() => (window.full = false));
+  const notice = page.getByText(/^This browser can't store your work right now/);
+  await expect(notice).toHaveCount(0, { timeout: 60_000 });
+  await button(page, "Comment").click();
+  await expect(field).toHaveValue("");
+  await expect.poll(count).toBe(1);
 });
 
 withHall("nobody says that a comment is there or not if nobody knows", async ({ page, hall }) => {

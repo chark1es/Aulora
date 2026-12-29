@@ -46,7 +46,8 @@ struct Rough {
     form: Form,
     /// The day, the start, the length and how early people can join, as they were typed.
     typed: [String; 4],
-    /// The meeting that it changes.
+    /// The meeting that it changes. `aulora-connections` writes it here for a new one that was made
+    /// while somebody went on typing.
     of: Option<Id>,
 }
 
@@ -1297,6 +1298,11 @@ mod tests {
         assert!(rough.settle().unwrap_err().contains("14:30"));
         let text = serde_json::to_string(&rough).unwrap();
         assert_eq!(serde_json::from_str::<Rough>(&text).unwrap(), rough);
+        // The services write this into it, once a new one is there that somebody went on with.
+        let mut text: serde_json::Value = serde_json::from_str(&text).unwrap();
+        text["of"] = "m1".into();
+        let rough: Rough = serde_json::from_value(text).unwrap();
+        assert_eq!(rough.of, Id::new("m1"));
     }
 
     #[test]

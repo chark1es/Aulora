@@ -24,7 +24,7 @@ use aulora_client_connections::{
 use aulora_web_client::Name;
 use aulora_web_connections::{hides, links, offset};
 use aulora_web_identity::Once;
-use aulora_web_shell::{Draft, Place, Shell};
+use aulora_web_shell::{Draft, Place, Shell, UNSTORED};
 use aulora_web_ui::{For, Show, TextArea, icon, icons};
 use aulora_web_workspace::{document, workspace};
 use leptos::{prelude::*, task::spawn_local};
@@ -366,6 +366,8 @@ fn composer(thread: Thread) -> AnyView {
     let text = draft.text;
     // What is on its way to GitHub.
     let going = RwSignal::new(None::<Id>);
+    // First this browser stores it.
+    let storing = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
     Effect::new(move |_| {
         let Some((id, sent)) = hub.sent.get() else {
@@ -385,6 +387,9 @@ fn composer(thread: Thread) -> AnyView {
     });
     // The page can have been closed right after they left. Then they aren't a draft any more.
     Effect::new(move |_| {
+        if storing.get() {
+            return;
+        }
         let left = hub.going.with(|all| {
             let here = |one: &&Going| {
                 let repository = thread.repository;
@@ -424,6 +429,9 @@ fn composer(thread: Thread) -> AnyView {
     });
     let send = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
+        if storing.get_untracked() {
+            return;
+        }
         let words = text.get_untracked();
         let body = match check(&words) {
             None => return,
@@ -443,10 +451,9 @@ fn composer(thread: Thread) -> AnyView {
         problem.set(None);
         let once = Once::new(shell, &command);
         let id = once.op.clone();
-        going.set(Some(id.clone()));
         // The words are kept there until GitHub has them, and come back from there.
-        hub.send(Going {
-            id,
+        let one = Going {
+            id: id.clone(),
             once: Some(once),
             sent: None,
             repository: thread.repository.get_value(),
@@ -454,8 +461,30 @@ fn composer(thread: Thread) -> AnyView {
             number: thread.number,
             body,
             refused: None,
+        };
+        let forgets = draft.forgets();
+        storing.set(true);
+        spawn_local(async move {
+            let is_kept = hub.send(one).await;
+            // The page can be closed by now.
+            if storing.is_disposed() {
+                if is_kept {
+                    forgets();
+                } else {
+                    shell.tell(format!("Your comment on GitHub wasn’t sent. {UNSTORED}"));
+                }
+                return;
+            }
+            storing.set(false);
+            if !is_kept {
+                return problem.set(Some(UNSTORED.into()));
+            }
+            going.set(Some(id));
+            // Whatever was typed meanwhile stays.
+            if text.with_untracked(|now| *now == words) {
+                text.set(String::new());
+            }
         });
-        text.set(String::new());
     };
     let empty = move || text.with(|text| text.trim().is_empty());
     let way = move || {
@@ -473,7 +502,7 @@ fn composer(thread: Thread) -> AnyView {
             <button
                 class="button primary"
                 type="submit"
-                disabled=empty
+                disabled=move || empty() || storing.get()
             >
                 "Comment"
             </button>

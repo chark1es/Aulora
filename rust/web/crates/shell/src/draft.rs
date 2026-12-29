@@ -7,8 +7,11 @@ use aulora_storage::DraftSave;
 use aulora_web_client::Link;
 use leptos::prelude::*;
 
-/// How long something waits for the disk before it leaves all the same.
-const SETTLE_MS: u32 = 2_000;
+/// How long something waits for the disk before it doesn't leave.
+const SETTLE_MS: u32 = 5_000;
+/// Beside a form that wasn't sent, because [`settled`] said no.
+pub const UNSTORED: &str = "This browser can’t store this right now, so it wasn’t sent. What you \
+                            wrote is still here. Try again in a moment.";
 
 #[derive(Clone, Copy)]
 pub struct Draft {
@@ -39,7 +42,9 @@ impl Draft {
         };
         shell.protect(draft.unkept.into());
         draft.read();
-        Effect::new(move |_| draft.save(&draft.text.get()));
+        Effect::new(move |_| {
+            draft.save(&draft.text.get());
+        });
         let link = shell.link();
         // The server has let this account in again, so the store opens too. What was
         // typed before that wasn't stored.
@@ -100,14 +105,15 @@ impl Draft {
         });
     }
 
-    fn save(&self, text: &str) {
+    /// Whether nothing is lost when this goes.
+    fn save(&self, text: &str) -> bool {
         let is_kept = self.store(text);
         if self.unkept.try_get_untracked() == Some(is_kept) {
             self.unkept.set(!is_kept);
         }
+        is_kept
     }
 
-    /// Whether nothing is lost when this goes.
     fn store(&self, text: &str) -> bool {
         let Some(local) = self.shell.local() else {
             return text.is_empty();
@@ -137,11 +143,24 @@ impl Draft {
         self.shell.local().is_none() || !self.unread.get_value()
     }
 
-    /// Stores the text as it is now, and waits a moment until this browser has it. Call it before
-    /// something leaves that must not be sent twice after the page was closed.
-    pub async fn stored(self) {
-        self.save(&self.text.get_untracked());
-        settled(self.shell).await;
+    /// Stores the text as it is now, and waits until this browser has it. Call it before
+    /// something leaves that must not be sent twice after the page was closed, and don't send it if
+    /// this is false: say [`UNSTORED`].
+    pub async fn stored(self) -> bool {
+        let is_kept = self.save(&self.text.get_untracked());
+        let shell = self.shell;
+        settled(shell).await && (is_kept || is_memory(shell))
+    }
+
+    /// Forgets the text as it is now, for a view that can be gone by then. Another text stays.
+    pub fn forgets(&self) -> impl FnOnce() + use<> {
+        let (shell, text) = (self.shell, self.text.get_untracked());
+        let (stream, slot) = (self.stream.get_value(), self.slot.get_value());
+        move || {
+            if let Some(local) = shell.local() {
+                local.with(|store| clear_sent(store, &stream, &slot, &text));
+            }
+        }
     }
 
     /// Names the saved text for the outbox, which clears it when it takes over.
@@ -151,10 +170,20 @@ impl Draft {
     }
 }
 
-/// Waits a moment until this browser has everything that was written.
-pub async fn settled(shell: Shell) {
-    if let Some(local) = shell.local() {
-        local.settle(SETTLE_MS).await;
+/// The page says already that nothing here outlives it.
+fn is_memory(shell: Shell) -> bool {
+    shell.storage().get_untracked() == Storage::MemoryOnly
+}
+
+/// Waits until this browser has everything that was written. False if it can't store it now, as
+/// with a full disk. A page without any store never has more than it has now, so it doesn't wait.
+pub async fn settled(shell: Shell) -> bool {
+    if is_memory(shell) {
+        return true;
+    }
+    match shell.local() {
+        Some(local) => local.settle(SETTLE_MS).await,
+        None => false,
     }
 }
 

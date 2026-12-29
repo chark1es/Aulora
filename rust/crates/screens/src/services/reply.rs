@@ -27,12 +27,10 @@ pub(crate) struct Replying {
 }
 
 impl Replying {
-    /// The note from before stays, unless someone changes it. `kept` is what somebody has written
-    /// and not sent.
+    /// The note from before stays, unless someone changes it. `kept` is its draft.
     pub fn new(event: Event, answer: Answer, draft: String, kept: &str) -> Self {
-        let before = invite::own(&event).and_then(|own| own.note.clone());
-        let before = before.unwrap_or_default();
-        let note = if kept.is_empty() { &before } else { kept };
+        let before = invite::said(&event).to_owned();
+        let note = invite::kept(kept).unwrap_or(&before);
         Self {
             note: note.to_owned(),
             draft,
@@ -50,9 +48,9 @@ impl Replying {
         self.note != self.before
     }
 
-    /// What the draft has to be. The note that is there already is nothing to come back to.
-    pub fn kept(&self) -> &str {
-        if self.is_touched() { &self.note } else { "" }
+    /// What the draft has to be.
+    pub fn kept(&self) -> String {
+        invite::keep(&self.note, &self.before)
     }
 
     pub fn put(&mut self, reply: Reply) {
