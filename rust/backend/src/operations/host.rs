@@ -7,9 +7,22 @@ use sqlx::PgPool;
 /// Takes the owner's request, if there is one, and notes that the host lives.
 pub(super) async fn poll(pool: &PgPool, now: i64) -> anyhow::Result<Option<String>> {
     let mut tx = pool.begin().await?;
-    let request: Option<String> = sqlx::query_scalar("SELECT request FROM host_updates FOR UPDATE")
-        .fetch_one(&mut *tx)
+    let (mut request, is_offered) = sqlx::query_as::<_, (Option<String>, bool)>(
+        "SELECT request, coalesce(approved_version = latest_version, false) FROM host_updates
+         FOR UPDATE",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    // The host can have found another version since somebody approved of one.
+    if request.as_deref() == Some("install") && !is_offered {
+        request = None;
+        sqlx::query(
+            "UPDATE host_updates SET error = 'Another version was offered before the installation \
+             began, so nothing was changed. Read what is new in it, and install it then.'",
+        )
+        .execute(&mut *tx)
         .await?;
+    }
     // The host's first report comes a moment later.
     sqlx::query(
         "UPDATE host_updates SET request = NULL, seen_at = $1, phase = coalesce($2, phase)",
@@ -20,6 +33,14 @@ pub(super) async fn poll(pool: &PgPool, now: i64) -> anyhow::Result<Option<Strin
     .await?;
     tx.commit().await?;
     Ok(request)
+}
+
+/// The version that the installation was approved for. The host compares it with what it has,
+/// because its last report may never have arrived here.
+pub(super) async fn approved(pool: &PgPool) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT approved_version FROM host_updates")
+        .fetch_one(pool)
+        .await
 }
 
 pub(super) async fn report(pool: &PgPool, text: &str, now: i64) -> anyhow::Result<()> {

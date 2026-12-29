@@ -23,6 +23,7 @@ In the running server:
   jobs retry|discard <id|kind>    queue or remove jobs that gave up
   rotate-key                      seal new data with the configured key version
   keys [--json]                   every key version, and what still needs an older one
+  prove-key <version>             whether what it is given to read opens that version
   remove-key <version>            forget an older one that nothing here needs
   held                            whether it sends nothing on purpose, and why
   go-live                         let a restored copy act as the real server
@@ -34,6 +35,7 @@ In a container of its own:
   setup-database                  roles, database, migrations and rights
   schema                          the newest migration and how many ran
   backup run|watch|list           make one, serve requests and nights, list
+  backup list --here              only those on this machine
   backup fetch <name>             bring one back from off site
   backup pin [<name>…]            retention leaves these alone, and no others
   backup vault [<name>]           the closed storage of the bundled Vault, or whether
@@ -125,6 +127,13 @@ async fn backups(env: &Env, args: &[&str]) -> anyhow::Result<()> {
             let trigger = if args.len() == 2 { "update" } else { "manual" };
             let name = backup::Runner::from_env(env).await?.once(trigger).await?;
             println!("{name}");
+            Ok(())
+        }
+        // For the way back from an update, which must not wait for a store elsewhere.
+        ["list", "--here"] => {
+            for name in backup::archive_of(env).names()? {
+                println!("{name}");
+            }
             Ok(())
         }
         ["list"] => {
@@ -233,6 +242,17 @@ async fn health(env: &Env, open: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What somebody gave it to read, so that it is in no list of processes.
+async fn told() -> anyhow::Result<String> {
+    let read = tokio::task::spawn_blocking(|| {
+        use std::io::Read;
+        let mut text = String::new();
+        std::io::stdin().take(64 * 1024).read_to_string(&mut text)?;
+        std::io::Result::Ok(text)
+    });
+    Ok(read.await??)
+}
+
 /// Commands that use the running server's settings and keys.
 pub async fn with_state(state: &State, args: &[&str]) -> Option<anyhow::Result<()>> {
     Some(match args {
@@ -255,6 +275,7 @@ pub async fn with_state(state: &State, args: &[&str]) -> Option<anyhow::Result<(
         ["rotate-key"] => rotate_key(state).await,
         ["keys"] => keys(state, false).await,
         ["keys", "--json"] => keys(state, true).await,
+        ["prove-key", version] => prove_key(state, version).await,
         ["remove-key", version] => remove_key(state, version).await,
         ["jobs", rest @ ..] => work(state, rest).await,
         ["updates", rest @ ..] => updates(state, rest).await,
@@ -365,6 +386,13 @@ async fn keys(state: &State, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `auloractl key remove` asks this about the file that it is going to leave behind.
+async fn prove_key(state: &State, version: &str) -> anyhow::Result<()> {
+    crate::keys::proves(state.pool(), state.settings(), version, &told().await?).await?;
+    println!("this is the key of version {version}");
+    Ok(())
+}
+
 /// `auloractl key remove` calls it, and then takes the key out of the settings.
 async fn remove_key(state: &State, version: &str) -> anyhow::Result<()> {
     let since = reseal::remove(state, version).await?;
@@ -396,15 +424,12 @@ async fn updates(state: &State, args: &[&str]) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        ["report"] => {
-            let read = tokio::task::spawn_blocking(|| {
-                use std::io::Read;
-                let mut text = String::new();
-                std::io::stdin().take(64 * 1024).read_to_string(&mut text)?;
-                std::io::Result::Ok(text)
-            });
-            host::report(state.pool(), &read.await??, state.now()).await
+        ["approved"] => {
+            let version = host::approved(state.pool()).await?;
+            println!("{}", version.context("nobody has approved of a version")?);
+            Ok(())
         }
+        ["report"] => host::report(state.pool(), &told().await?, state.now()).await,
         _ => bail!("{USAGE}"),
     }
 }

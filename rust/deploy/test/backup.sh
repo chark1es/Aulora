@@ -81,6 +81,21 @@ result() { sql "SELECT state || ' ' || lost_files FROM backup_runs WHERE name = 
 [ "$(result)" = 'succeeded 1' ] || { result; fail 'the last copy of a file goes with its backup'; }
 trial "$(newest)" || { cat "$work/report"; fail 'the file is not in the new backup'; }
 
+step 'a file that was damaged before its first backup is taken once it is repaired'
+printf 'third file' > "$work/three"
+printf 'Third file' > "$work/spoiled"
+object -f -T "$work/spoiled" "$(url files/three)"
+sql "INSERT INTO ci_files VALUES ('files/three', '\\x$(sha256sum "$work/three" | cut -d' ' -f1)', 10)"
+ctl backup
+[ "$(result)" = 'incomplete 2' ] || { result; fail 'the damage is no news'; }
+# The same name and the same length as before.
+object -f -T "$work/three" "$(url files/three)"
+ctl backup
+[ "$(result)" = 'succeeded 1' ] || { result; fail 'the repaired file is still missing'; }
+object -f -X DELETE "$(url files/three)"
+trial "$(newest)" || { cat "$work/report"; fail 'the backup has the damaged file'; }
+sql "DELETE FROM ci_files WHERE key = 'files/three'"
+
 step 'a file that no backup has stops an update, once'
 sql "INSERT INTO ci_files VALUES ('files/never', '\\xab', 1)"
 if operator backup run --update 2> "$work/errors"; then fail 'an update would begin without a word'; fi
@@ -119,6 +134,9 @@ grep -q 'has their place back' "$work/output" || { cat "$work/output"; fail 'it 
 proxy_ready
 [ "$(sql "SELECT name FROM workspace")" != 'after the backup' ]
 [ "$(sql "SELECT count(*) FROM jobs WHERE id = 'since'")" = 0 ]
+# Its own run ended when it was made, and not today.
+[ "$(sql "SELECT to_char(to_timestamp(finished_at / 1000) AT TIME ZONE 'UTC', 'YYYYMMDD\"T\"HH24MISS\"Z\"')
+  FROM backup_runs WHERE name = '$good'")" = "$good" ] || fail 'an old backup counts as new'
 object -f "$(url files/two)" | cmp - "$work/two" || fail 'the file did not come back'
 [ "$(sql "SELECT state FROM factors")" = verified ]
 refused aulora_server 'DELETE FROM factors'

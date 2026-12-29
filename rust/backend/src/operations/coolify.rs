@@ -7,7 +7,7 @@ use aulora_operator::release::{self, Release};
 use axum::http::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
 use url::Url;
 
@@ -246,9 +246,19 @@ pub(super) async fn begin(ctx: &mut Ctx, action: UpdateAction, row: &UpdateRow) 
             let version = row.latest_version.clone();
             let version = version.filter(|_| row.phase == "ready");
             let version = version.ok_or_else(|| Error::conflict("No update needs installing."))?;
+            // The update before this one may have ended without a word, such as after hours or
+            // while nobody could ask Coolify. The version that runs says how. Without this, the
+            // backup below would take the place of the only way back from it.
+            let running = ctx.state.settings().version.clone();
+            proved(ctx.db(), &running, now).await?;
             let backup = queue_backup(ctx.db(), now, "update", None)
                 .await?
                 .to_string();
+            sqlx::query("UPDATE backup_runs SET update_to = $2 WHERE id = $1")
+                .bind(&backup)
+                .bind(&version)
+                .execute(ctx.db())
+                .await?;
             (
                 Step::Install { backup, version },
                 "installing",
@@ -262,6 +272,22 @@ pub(super) async fn begin(ctx: &mut Ctx, action: UpdateAction, row: &UpdateRow) 
         .execute(ctx.db())
         .await?;
     ctx.enqueue(&step, KEY, now).await
+}
+
+/// This version runs, so the backup from before it was installed is the way back from it. The
+/// one from the update before may go.
+pub(super) async fn proved(db: &mut PgConnection, version: &str, now: i64) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE backup_runs SET accepted_at = $2 WHERE accepted_at IS NULL AND id = (
+            SELECT id FROM backup_runs WHERE update_to = $1
+                AND state IN ('succeeded', 'incomplete')
+            ORDER BY requested_at DESC LIMIT 1)",
+    )
+    .bind(version)
+    .bind(now)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 async fn set(ctx: &mut Ctx, phase: &str, step: Option<&str>, error: Option<&str>) -> Result<()> {
@@ -313,6 +339,13 @@ impl Step {
         let late = row
             .started_at
             .is_some_and(|at| state.now() - at > PATIENCE_MS);
+        // However long it took, and whatever Coolify says by now.
+        if late
+            && let Self::Install { version, .. } | Self::Watch { version } = self
+            && state.settings().version == *version
+        {
+            return Ok(Next::Installed);
+        }
         if late && !matches!(self, Self::Check) {
             return Err(Error::conflict(
                 "The update isn't done after an hour. Look at Coolify before you try again.",
@@ -419,16 +452,7 @@ impl Job for Step {
                     .await?;
             }
             Ok(Next::Installed) => {
-                // From now on this is the way back, and the one from the update before may go.
-                sqlx::query(
-                    "UPDATE backup_runs SET accepted_at = $1 WHERE id = (
-                        SELECT id FROM backup_runs WHERE trigger = 'update'
-                            AND state IN ('succeeded', 'incomplete')
-                        ORDER BY requested_at DESC LIMIT 1)",
-                )
-                .bind(now)
-                .execute(ctx.db())
-                .await?;
+                proved(ctx.db(), &current, now).await?;
                 set(&mut ctx, "idle", None, None).await?;
             }
             // An owner decides whether to try again, so the job itself is done.

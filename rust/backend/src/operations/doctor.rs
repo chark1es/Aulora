@@ -885,7 +885,8 @@ async fn summaries(state: &State) -> Option<Finding> {
 
 /// It is easy to forget, and keeps what people have deleted.
 async fn old_database(state: &State) -> Option<Finding> {
-    let since = super::replaced::replaced_since(state.pool()).await.ok()??;
+    let mut db = state.pool().acquire().await.ok()?;
+    let since = super::replaced::replaced_since(&mut db).await.ok()??;
     let detail = super::replaced::why_it_matters(since, state.now());
     Some(finding("old database", Level::Warning, detail))
 }

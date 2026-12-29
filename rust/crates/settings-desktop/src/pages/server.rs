@@ -596,7 +596,7 @@ pub fn updates(view: &mut View, form: &mut Form) {
     if found.connected && found.held.is_none() && rests {
         let ask = |action| {
             move |view: &mut View, _: &mut gpui::Window, cx: &mut gpui::Context<View>| {
-                change(view, RequestUpdate { action }, cx);
+                change(view, RequestUpdate::of(action), cx);
             }
         };
         let mut buttons = vec![button(
@@ -615,21 +615,30 @@ pub fn updates(view: &mut View, form: &mut Form) {
             ));
         }
         if found.phase == UpdatePhase::Ready {
-            buttons.push(button("install", "Install…", Ok(()), |view, w, cx| {
-                let install: Act = Rc::new(|view, _, cx| {
-                    let action = UpdateAction::Install;
-                    change(view, RequestUpdate { action }, cx);
-                });
-                view.ask(
-                    "Install the new version?",
-                    "The server makes a backup first. Nobody can use it until it has started \
+            // The one on the screen. Another can be offered before somebody says yes.
+            let version = found.latest_version.clone();
+            buttons.push(button(
+                "install",
+                "Install…",
+                Ok(()),
+                move |view, w, cx| {
+                    let name = version.as_deref().unwrap_or("the new version");
+                    let question = format!("Install {name}?");
+                    let version = version.clone();
+                    let install: Act = Rc::new(move |view, _, cx| {
+                        change(view, RequestUpdate::install(version.clone()), cx);
+                    });
+                    view.ask(
+                        &question,
+                        "The server makes a backup first. Nobody can use it until it has started \
                      again.",
-                    "Install",
-                    install,
-                    w,
-                    cx,
-                );
-            }));
+                        "Install",
+                        install,
+                        w,
+                        cx,
+                    );
+                },
+            ));
         }
         form.buttons(buttons);
     }

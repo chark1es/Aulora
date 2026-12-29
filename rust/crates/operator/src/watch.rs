@@ -6,7 +6,7 @@ use crate::{
     release::Release,
     update::Updater,
 };
-use anyhow::ensure;
+use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -117,12 +117,16 @@ impl<'a> Watcher<'a> {
             }
             "install" => {
                 self.tell(|report| report.phase = Phase::Installing);
+                // Not what this program shows now: it can have found another one since, or somebody
+                // has downloaded one at the machine.
+                let approved = self.server(&["approved"], None).context(
+                    "the server doesn't say which version was approved, so nothing was changed. \
+                     On the machine, auloractl update installs one",
+                )?;
                 if let Some(waiting) = self.waiting() {
-                    // Somebody can have downloaded another one at the machine a moment ago.
-                    let shown = self.report.borrow().latest_version.clone();
                     ensure!(
-                        shown.as_ref() == Some(&waiting.version),
-                        "version {} is downloaded now, and that isn't the one that was shown. \
+                        waiting.version == approved,
+                        "version {} is downloaded now, and that isn't the one that was approved. \
                          Read what is new in it, and install it then",
                         waiting.version
                     );
@@ -314,9 +318,16 @@ mod tests {
     }
 
     fn world(requests: Rc<RefCell<Vec<&'static str>>>) -> Fake {
+        world_with(requests, Rc::new(RefCell::new("2.1.0".into())))
+    }
+
+    /// The server also knows which version an owner has approved.
+    fn world_with(requests: Rc<RefCell<Vec<&'static str>>>, approved: Rc<RefCell<String>>) -> Fake {
         Fake::new(move |call| {
             Ok(if call.ends_with("updates poll") {
                 requests.borrow_mut().pop().unwrap_or_default().into()
+            } else if call.ends_with("updates approved") {
+                approved.borrow().clone()
             } else if call.ends_with(" files") {
                 r#"{"compose.yaml":"new"}"#.into()
             } else if call.contains("backup run") {
@@ -353,10 +364,14 @@ mod tests {
     fn what_is_installed_is_what_was_shown() {
         const PAGE: &str = "https://r.example/a.json";
         let requests: Rc<RefCell<Vec<&'static str>>> = Rc::default();
-        let fake = world(requests.clone());
+        let approved: Rc<RefCell<String>> = Rc::default();
+        let fake = world_with(requests.clone(), approved.clone());
         let (place, private) = installed(false);
         let watcher = Watcher::new(&fake, &place.0);
         let ask = |watcher: &Watcher, request| {
+            // An owner approves of what is on the screen.
+            let shown = watcher.report.borrow().latest_version.clone();
+            *approved.borrow_mut() = shown.unwrap_or_default();
             requests.borrow_mut().push(request);
             watcher.turn();
         };
@@ -414,7 +429,7 @@ mod tests {
         updater.download(release::example_offer("2.0.2")).unwrap();
         ask(&watcher, "install");
         let error = watcher.report.borrow().error.clone().unwrap();
-        assert!(error.contains("isn't the one that was shown"), "{error}");
+        assert!(error.contains("isn't the one that was approved"), "{error}");
         assert_eq!(fake.count("stop server"), 0);
         assert_eq!(
             watcher.report.borrow().latest_version.as_deref(),
@@ -422,6 +437,44 @@ mod tests {
         );
         ask(&watcher, "install");
         assert_eq!(place.0.load().unwrap().get("AULORA_VERSION"), Some("2.0.2"));
+    }
+
+    /// The owner says yes between two looks at the server, and a newer one comes out just then.
+    #[test]
+    fn a_version_that_was_found_after_the_approval_is_not_installed() {
+        let requests: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+        let approved = Rc::new(RefCell::new("2.1.0".to_owned()));
+        let fake = world_with(requests.clone(), approved.clone());
+        let (place, private) = installed(true);
+        publish(&fake, &private);
+        let watcher = Watcher::new(&fake, &place.0);
+        watcher.turn();
+        assert_eq!(watcher.waiting().unwrap().version, "2.1.0");
+
+        // This look finds no request yet, and it is time to look for a version.
+        publish_at(&fake, &private, "https://r.example/a.json", "2.2.0");
+        fake.clock.set(fake.clock.get() + 21_600_000);
+        watcher.turn();
+        let shown = watcher.report.borrow().latest_version.clone();
+        assert_eq!(shown.as_deref(), Some("2.2.0"));
+        assert_eq!(watcher.waiting().unwrap().version, "2.2.0");
+        requests.borrow_mut().push("install");
+        watcher.turn();
+        let report = watcher.report.borrow().clone();
+        assert!(
+            report
+                .error
+                .unwrap()
+                .contains("isn't the one that was approved")
+        );
+        assert_eq!(report.phase, Phase::Ready);
+        assert_eq!(fake.count("stop server"), 0);
+        assert_eq!(place.0.load().unwrap().get("AULORA_VERSION"), Some("2.0.0"));
+
+        *approved.borrow_mut() = "2.2.0".into();
+        requests.borrow_mut().push("install");
+        watcher.turn();
+        assert_eq!(place.0.load().unwrap().get("AULORA_VERSION"), Some("2.2.0"));
     }
 
     #[test]

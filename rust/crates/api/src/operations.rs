@@ -126,10 +126,27 @@ impl Query for GetUpdates {
     type Output = Updates;
 }
 
-/// Queues one fixed operation. Nobody can name a version, image or address.
+/// Queues one fixed operation. Nobody can name an image or address.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RequestUpdate {
     pub action: UpdateAction,
+    /// Which version somebody has read about and wants. [`UpdateAction::Install`] needs it, and
+    /// installs that one or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+impl RequestUpdate {
+    /// For everything but the installation.
+    pub fn of(action: UpdateAction) -> Self {
+        let version = None;
+        Self { action, version }
+    }
+
+    /// `version` is the [`Updates::latest_version`] that was on the screen.
+    pub fn install(version: Option<String>) -> Self {
+        let action = UpdateAction::Install;
+        Self { action, version }
+    }
 }
 impl Command for RequestUpdate {
     const NAME: &'static str = "operations.request_update";
