@@ -10,6 +10,8 @@ pub(super) const BEFORE: &str = "_before_";
 /// What a failed update left. Nobody has written into it, so it holds up
 /// nothing, and `restore forget` removes it too.
 pub(super) const FAILED: &str = "_failed_";
+/// What a restore works on until it takes the live database's place or goes away.
+pub(super) const COPY: &str = "_restore_";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// The databases with this at the start of their names and then a time as in the name of a

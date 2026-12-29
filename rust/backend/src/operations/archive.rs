@@ -42,6 +42,10 @@ pub(super) struct Manifest {
     /// key that the data needs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault: Option<File>,
+    /// A key that the data needs is in the bundled Vault, and its storage couldn't be copied. So
+    /// this backup can be read only for as long as that Vault is there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_vault: bool,
     /// Every object of the bucket by its key.
     pub objects: BTreeMap<String, Object>,
     /// Objects that the database names and the bucket didn't have.
@@ -65,6 +69,26 @@ impl Manifest {
         let lost = self.missing.iter().chain(&self.altered);
         lost.map(String::as_str).collect()
     }
+
+    /// Fails if it can't be the manifest of this run.
+    pub fn of(self, name: &str) -> anyhow::Result<Self> {
+        ensure!(
+            self.format == FORMAT,
+            "backup {name} was written by a newer version"
+        );
+        let mut digests = self.objects.values().map(|object| &object.sha256);
+        let sound = self.name == name && digests.all(|sha256| is_digest(sha256));
+        ensure!(sound, "backup {name} is damaged");
+        Ok(self)
+    }
+
+    /// Whether both are of the same run, however damaged one of them is.
+    pub fn is_same_run(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.created_at == other.created_at
+            && self.workspace == other.workspace
+            && self.origin == other.origin
+    }
 }
 
 /// What retention has to know about a run.
@@ -73,7 +97,9 @@ pub(super) struct Run {
     pub name: String,
     /// Whether this server made it. Several may share a store.
     pub ours: bool,
-    /// Without lost files.
+    /// With all that somebody needs to open it on another machine.
+    pub readable: bool,
+    /// Also without lost files.
     pub whole: bool,
     /// `auloractl rollback` needs it.
     pub pinned: bool,
@@ -81,9 +107,12 @@ pub(super) struct Run {
 
 /// The part of a manifest that says so, without its long list of files.
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Head {
     #[serde(default)]
     workspace: Option<String>,
+    #[serde(default)]
+    without_vault: bool,
     missing: Vec<String>,
     #[serde(default)]
     altered: Vec<String>,
@@ -101,7 +130,8 @@ impl Run {
         Ok(Self {
             name: name.into(),
             ours: workspace.is_some() && head.workspace.as_deref() == workspace,
-            whole: head.missing.is_empty() && head.altered.is_empty(),
+            readable: !head.without_vault,
+            whole: !head.without_vault && head.missing.is_empty() && head.altered.is_empty(),
             pinned,
         })
     }
@@ -110,19 +140,24 @@ impl Run {
 /// Which runs may go. What stays: every run of somebody else, every pinned one, the newest
 /// `keep` whole ones, the newest whole one of each of the last `keep` days that have any, so
 /// that many backups on one day don't push out the days before, and the newest `keep` of
-/// those that lost files, if nothing whole came after them.
+/// those that lost files, if nothing whole came after them. Those that nobody could open on
+/// another machine count last: they push out nothing, and the newest `keep` stay until a better
+/// one follows.
 pub(super) fn surplus(runs: &[Run], keep: usize) -> Vec<String> {
     let mut runs: Vec<&Run> = runs.iter().filter(|run| run.ours && !run.pinned).collect();
     runs.sort_by(|a, b| b.name.cmp(&a.name));
-    let (mut whole, mut lossy, mut days) = (0, 0, BTreeSet::new());
+    let (mut whole, mut lossy, mut closed, mut days) = (0, 0, 0, BTreeSet::new());
     let goes = |run: &&Run| {
         if run.whole {
             whole += 1;
             let of_its_day = days.len() < keep && days.insert(run.name[..8].to_owned());
             whole > keep && !of_its_day
-        } else {
+        } else if run.readable {
             lossy += 1;
             whole > 0 || lossy > keep
+        } else {
+            closed += 1;
+            whole + lossy > 0 || closed > keep
         }
     };
     let gone = runs.into_iter().filter(goes);
@@ -261,14 +296,7 @@ impl Archive {
             std::fs::File::open(&path).with_context(|| format!("there is no backup {name}"))?;
         let manifest: Manifest = serde_json::from_reader(std::io::BufReader::new(file))
             .with_context(|| format!("backup {name} is damaged"))?;
-        ensure!(
-            manifest.format == FORMAT,
-            "backup {name} was written by a newer version"
-        );
-        ensure!(manifest.name == name, "backup {name} is damaged");
-        let sound = manifest.objects.values().all(|o| is_digest(&o.sha256));
-        ensure!(sound, "backup {name} is damaged");
-        Ok(manifest)
+        manifest.of(name)
     }
 
     /// The storage of Vault in this run, which is small.
@@ -342,6 +370,7 @@ impl Archive {
             let run = Run::read(name, file, workspace, pinned).unwrap_or_else(|_| Run {
                 name: name.clone(),
                 ours: workspace.is_some(),
+                readable: false,
                 whole: false,
                 pinned,
             });
@@ -537,6 +566,7 @@ mod tests {
             migration: 1601,
             dump: digest_file(&dump).await.unwrap().into(),
             vault: None,
+            without_vault: false,
             objects,
             missing: vec![],
             altered: vec![],
@@ -572,6 +602,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_night_without_vault_never_takes_the_last_backup_with_it() {
+        let root = folder();
+        let archive = Archive::new(&root);
+        let days = ["20261226T030000Z", "20261227T030000Z", "20261228T030000Z"];
+        for name in days {
+            let mut manifest = write(&archive, name, &[]).await;
+            manifest.without_vault = name != days[0];
+            let text = serde_json::to_vec(&manifest).unwrap();
+            std::fs::write(archive.run(name).join("manifest.json"), text).unwrap();
+            assert_eq!(archive.manifest(name).unwrap(), manifest);
+        }
+        assert_eq!(archive.prune(1, Some("ours")).unwrap(), [days[1]]);
+        assert_eq!(archive.names().unwrap(), [days[0], days[2]]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn damage_is_found_and_named() {
         let root = folder();
         let archive = Archive::new(&root);
@@ -593,12 +640,13 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// `*` is whole, `-` lost files, `P` is pinned, `x` belongs to somebody else.
+    /// `*` is whole, `-` lost files, `v` has no Vault, `P` is pinned, `x` belongs to somebody else.
     fn runs(list: &[(&str, char)]) -> Vec<Run> {
         let run = |(name, kind): &(&str, char)| Run {
             name: format!("202612{name}0000Z"),
             ours: *kind != 'x',
-            whole: *kind != '-',
+            readable: *kind != 'v',
+            whole: !matches!(kind, '-' | 'v'),
             pinned: *kind == 'P',
         };
         list.iter().map(run).collect()
@@ -632,6 +680,17 @@ mod tests {
         assert_eq!(gone(2, &lossy), "03T03");
         let healed = [("01T03", '*'), ("02T03", '-'), ("03T03", '*')];
         assert_eq!(gone(1, &healed), "02T03 01T03");
+        // What only this machine's Vault can open pushes out nothing, also nothing that lost files.
+        let closed = [
+            ("01T03", '*'),
+            ("02T03", '-'),
+            ("03T03", 'v'),
+            ("04T03", 'v'),
+        ];
+        assert_eq!(gone(1, &closed), "03T03");
+        assert_eq!(gone(1, &closed[1..]), "03T03");
+        let copied_again = [("01T03", '*'), ("02T03", 'v'), ("03T03", '*')];
+        assert_eq!(gone(1, &copied_again), "02T03 01T03");
         // Many on one day don't cost the days before.
         let busy = [
             ("01T03", '*'),

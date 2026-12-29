@@ -35,8 +35,12 @@ Backups, restores, updates and what an operator asks at the machine. The
   moment. The runner takes one from after the dump, or it could miss a key that the dump names.
 - **A backup that waits becomes the backup of an update** if one asks for it. Only those are pinned.
 - **Retention counts whole backups** (`surplus` in `archive.rs`). Runs with lost files never push out a whole
-  one, and `auloractl` pins the one that its way back needs. A file that the bucket lost goes from the
+  one, and those without the bundled Vault's storage, which nobody could open elsewhere, push out neither. `auloractl`
+  pins the one that its way back needs. With Coolify the runner does it: the one from before the last update that
+  proved itself (`accepted_at`), and the newest from before an update. A file that the bucket lost goes from the
   manifest of an earlier run into the new one, or retention would delete its last copy.
+- **Each restore has a database of its own,** `<live>_restore_<time>`, and holds an advisory lock for it. So several can
+  run at once, and whoever cleans up removes only what nobody works on.
 - **Two databases change places in one transaction.** So a power cut leaves both names or neither, and
   `setup-database` creates no empty database while one from before a restore is there.
 - **After a restore every stream begins behind the current time.** A client keeps its cursors, and an old
@@ -47,7 +51,7 @@ Backups, restores, updates and what an operator asks at the machine. The
   bucket, and going back would find the object missing. `NoBackup::hold` asks `may_delete_objects`, and every
   cleanup needs that lock. It only looks which databases exist, so it ends by itself with `restore forget`.
 - **Before a database takes its place, it is made to fit the bucket** (`settle` in `restore.rs`), after a
-  restore as after `undo`. Every version of a file is read. What is lost is named and stops it, and `--force`
+  restore as after `undo`. Every file is read whole, because damage can keep its length. What is lost is named and stops it, and `--force`
   gives it up for good. Objects that the database doesn't know become deleted ones with their size. So the
   quota counts them, and they go with the next cleanup after `restore forget`. The way back from a failed
   update needs none of this, because nobody wrote since its backup.
