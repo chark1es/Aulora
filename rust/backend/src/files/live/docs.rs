@@ -187,27 +187,17 @@ fn named<'a>(doc: &'a Doc, id: &str, seen: &str) -> Result<&'a Tab, Refusal> {
     }
 }
 
-/// Whether an earlier edit of the same person left this name, and `mark` is what the next one
-/// leaves. Other programs, other people and other servers have names there too.
-fn is_own(name: &str, mark: &str) -> bool {
-    let of = |name: &str| {
-        let (own, tag) = name.rsplit_once('-')?;
-        let fine = tag.len() == 24 && tag.bytes().all(|b| b.is_ascii_hexdigit());
-        fine.then(|| own.to_owned())
-    };
-    of(name).is_some_and(|own| of(mark) == Some(own))
-}
-
-/// `open` are the names that somebody can still need.
+/// `done` are the names of earlier edits that nobody needs any more. Any other name there is not
+/// this server's to take away, whatever it looks like.
 fn prepare(
     doc: &Doc,
     change: &GoogleChange,
     mark: &str,
-    open: &[String],
+    done: &[String],
 ) -> Result<Prepared, Refusal> {
-    // Those of earlier edits, wherever they are.
+    // Wherever they are.
     let marks = doc.tabs.iter().flat_map(|tab| &tab.marks);
-    let stale = marks.filter(|(name, _)| is_own(name, mark) && !open.contains(name));
+    let stale = marks.filter(|(name, _)| done.contains(name));
     let stale: Vec<String> = stale.map(|(_, id)| id.clone()).collect();
     // Writes the marker into any tab but this one.
     let beside = |gone: Option<&str>| {
@@ -461,8 +451,8 @@ impl Trip<'_> {
             }
             let made = {
                 let (doc, change, mark) = (doc.clone(), change.clone(), self.mark.clone());
-                let open = self.edit.open_marks().await?;
-                let made = move || prepare(&doc, &change, &mark, &open);
+                let done = self.edit.done_marks().await?;
+                let made = move || prepare(&doc, &change, &mark, &done);
                 tokio::task::spawn_blocking(made).await
             };
             let prepared = match made.map_err(anyhow::Error::from)? {

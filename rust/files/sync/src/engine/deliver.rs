@@ -11,7 +11,7 @@ use super::{
 use crate::{
     Drive, DriveError, Error,
     rules::{
-        PUSH_DEADLINE_MS,
+        NOT_NOW_MS, PUSH_DEADLINE_MS,
         budget::Phase,
         pull::{Order, Pair},
     },
@@ -23,7 +23,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(crate) async fn schedule_deliveries(&self) -> Result<(), Error> {
         let now = self.now();
         let mut db = self.pool.acquire().await?;
-        for link in store::to_deliver(&mut db).await? {
+        let mut links = store::to_deliver(&mut db).await?;
+        links.extend(store::to_name(&mut db, now).await?);
+        links.sort();
+        links.dedup();
+        for link in links {
             let job = NewJob {
                 kind: JobKind::Deliver,
                 link: &link,
@@ -40,6 +44,14 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// One durable job for a resolution. Each step leaves a receipt, and a restart
     /// goes on from the last one.
     pub(crate) async fn run_deliver(&self, claim: &Claim) -> Result<Outcome, Error> {
+        let done = self.deliver(claim).await?;
+        if done == Outcome::Done {
+            self.name_copy(claim).await?;
+        }
+        Ok(done)
+    }
+
+    async fn deliver(&self, claim: &Claim) -> Result<Outcome, Error> {
         match self.take_up(claim).await? {
             None | Some(Outcome::Done) => {}
             Some(other) => return Ok(other),
@@ -147,8 +159,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok(Outcome::Again(self.now() + 2000))
     }
 
-    /// With the resolution proven on Drive: the copy's outcome, then the pair and
-    /// the divergence together.
+    /// With the resolution proven on Drive: the pair, the divergence and the copy's end together.
     async fn finish_delivery(&self, claim: &Claim) -> Result<Outcome, Error> {
         let Some((link, divergence)) = self.decided(&claim.link.id).await? else {
             return Ok(Outcome::Done);
@@ -160,11 +171,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let copy = store::find_copy(self.files.host(), &mut db, &link.id).await?;
         drop(db);
         let copy = copy.filter(|c| c.created && link.copy_of.is_none());
-        if let Some(copy) = &copy {
-            self.call_copy(claim, &copy.drive_file, &resolved_name(&copy.name))
-                .await?;
-        }
+        let made = copy.is_some();
         let copy = copy.and_then(|c| c.link);
+        self.probe("end the delivery").await;
         let mut db = self.begin().await?;
         // The file's head, then the links by ID.
         let holder = held_for(divergence.id);
@@ -188,11 +197,42 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if let Some(copy) = &copy {
             store::halt(&mut db, copy, LinkState::Stopped, COPY_DONE, at).await?;
         }
+        if made {
+            store::name_later(&mut db, &link.id, Some(at)).await?;
+        }
         store::account(&mut db, &now.id, at).await?;
         // Drive may have moved on from it since.
         self.queue_pull(&mut db, &now.id).await?;
         self.commit(db, "finish the delivery").await?;
         Ok(Outcome::Done)
+    }
+
+    /// Whoever sees the copy in Drive reads in its name that nothing is left to decide. So it gets
+    /// that name only once that is so, and a name that Drive refuses for now holds nothing up.
+    async fn name_copy(&self, claim: &Claim) -> Result<(), Error> {
+        let mut db = self.pool.acquire().await?;
+        let link = store::load_link(&mut db, &claim.link.id).await?;
+        let due = store::is_unnamed(&mut db, &link.id).await?;
+        let copy = store::find_copy(self.files.host(), &mut db, &link.id).await?;
+        drop(db);
+        let Some(copy) = copy.filter(|_| due) else {
+            return Ok(());
+        };
+        let next = match link.divergence {
+            // Another conflict has begun, and takes the copy up under its first name.
+            Some(_) => None,
+            None => {
+                let name = resolved_name(&copy.name);
+                match self.call_copy(claim, &copy.drive_file, &name).await {
+                    Ok(()) => None,
+                    Err(Error::Drive(_)) => Some(self.now() + NOT_NOW_MS),
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+        let (mut db, link) = self.fenced(claim).await?;
+        store::name_later(&mut db, &link.id, next).await?;
+        self.commit(db, "name the copy").await
     }
 
     /// Give the copy a name that says how things stand. It is kept either way: one

@@ -2,7 +2,7 @@
 //! its in-window head reads (R13, R24).
 
 use super::super::{
-    Engine,
+    Engine, Planted,
     call::{context, point, request},
     worker::{Claim, Outcome},
 };
@@ -94,7 +94,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let session = session.ok_or(Error::Invalid("no session"))?;
         self.fence(&mut db, claim, session, timeout_ms, Request::Payload)
             .await?;
-        if self.ordered() {
+        let unchecked = self.planted(Planted::ResumeUnchecked) && push.phase == PushPhase::Sending;
+        if self.ordered() && !unchecked {
             let mut clear = self.clear(&mut db, &link.id, &push).await?;
             if let Some(passed) = window.filter(|_| clear.is_ok()) {
                 let (base, md5) = (&push.base_revision, &push.base_md5);
@@ -118,7 +119,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             }
             let deadline = passed.at + PUSH_DEADLINE_MS;
             store::mark_sending(&mut db, operation, seq, deadline).await?;
-            store::record_sent(&mut db, operation, passed.seq, now).await?;
+            store::record_sent(&mut db, operation, passed.seq, now, seq).await?;
         }
         self.commit(db, "record a payload send").await?;
         Ok(Ok(()))

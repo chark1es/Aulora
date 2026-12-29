@@ -93,6 +93,7 @@ impl Fake {
             unanswered: false,
             stated: 0,
             payload_at: 0,
+            sent_at: None,
         };
         state.sessions.insert(uri.clone(), session);
         drop(state);

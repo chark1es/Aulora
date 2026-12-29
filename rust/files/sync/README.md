@@ -225,7 +225,9 @@ candidates.
   resolved it. The original's delivery waits for that too.
 - **A delivery** checks under the link's lock, before each send, that the resolved
   branch still ends at the Drive revision the person saw. Its receipt is stored
-  first. The pair moves only after the copy has been dealt with.
+  first. The pair moves only once nobody has to decide about the copy any more, and only then
+  does the copy's name say that it is resolved. A name that Drive refuses for now is tried
+  again every hour, and holds nothing up.
 - **After the receipt nothing more is sent,** so a revision that may be newer doesn't keep the
   rest of a delivery waiting. It is the other way round: a pull takes in nothing newer before the
   pair has moved, and the end of the delivery queues that pull.
@@ -609,7 +611,9 @@ What an attacker could try against linked files, and what stops them, is in
   (`changes::catches_…`: the link says that all is well for up to an hour while Drive
   is ahead), and taking a gap for the end of the doubt (`evidence::catches_…`: a push
   goes over an edit it knew of, once Drive's listing leaves that out). `StillGone`, which goes on
-  taking a version for gone after Drive has shown it again, has one there too. Both simulations fail for R12's
+  taking a version for gone after Drive has shown it again, has one there too, and so
+  has `ResumeUnchecked`, which goes on with an interrupted upload whatever the fresh check says. Each send is
+  judged by what the ledger had when that send was recorded. Both simulations fail for R12's
   first rule, which took whatever was recorded before the send for older:
   once with an edit seen before the send, once with one first seen after the
   watch. The interleaved one also finds the edit lost without (a) and (b).

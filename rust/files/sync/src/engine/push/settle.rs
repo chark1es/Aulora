@@ -285,7 +285,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             {
                 Sent::Answered(reply) => return Ok(Ok(reply)),
                 Sent::Refused(why) => return Ok(Err(why)),
-                Sent::TooLate => checked = self.precheck(claim, push).await?,
+                Sent::TooLate => checked = self.precheck_again(claim, push).await?,
             }
         }
         Ok(Err(Stop::Pause("the pre-check window kept passing")))
@@ -301,7 +301,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         bytes: &[u8],
         received: u64,
     ) -> Result<Result<Passed, Stop>, Error> {
-        if let Err(why) = self.precheck(claim, push).await? {
+        if let Err(why) = self.precheck_again(claim, push).await? {
             return Ok(Err(why));
         }
         let (mut db, _) = self.fenced(claim).await?;
@@ -326,7 +326,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             return Ok(Err(why));
         }
         // The window starts again from a pre-check right before the send.
-        self.precheck(claim, push).await
+        self.precheck_again(claim, push).await
     }
 
     /// K6 and kin: the session is watched from here, and Drive is pulled.

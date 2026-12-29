@@ -229,11 +229,22 @@ const LATER: &str = "synthetic-later";
 const DELIVERED: &str = "SELECT delivered_drive FROM drive_divergences
     WHERE link_id=$1 AND closed_at IS NULL AND delivered IS NOT NULL";
 
-async fn delivered_under_a_newer_edit(shared: bool) -> World {
+/// With `paused`, Aulora's own upload of the resolution has failed for good before that.
+async fn delivered_under_a_newer_edit(shared: bool, paused: bool) -> World {
     let world = diverged(shared).await;
     // On My Drive the copy is in the same log, and would have the first pull.
     world.sync().await;
     world.resolve(Choice::Head).await;
+    if paused {
+        for _ in 0..30 {
+            let failed = Effect::Fail(Failure::Server);
+            world.fake.fault(Kind::StartUpload, 0, failed);
+        }
+        world.run().await;
+        world.fake.state().faults.clear();
+        let waits = "SELECT kind FROM drive_jobs WHERE link_id=$1 AND state='paused'";
+        assert_eq!(world.texts(waits).await, ["deliver"]);
+    }
     world.fake.edit(&world.drive_file, &pdf(A));
     let file = world.drive_file.clone();
     world.when(Kind::List, Side::Before, move |fake| {
@@ -259,7 +270,7 @@ async fn delivered_under_a_newer_edit(shared: bool) -> World {
 both!(
     a_newer_edit_waits_for_the_end_of_a_delivery_and_not_the_other_way,
     |shared| {
-        let world = delivered_under_a_newer_edit(shared).await;
+        let world = delivered_under_a_newer_edit(shared, false).await;
         let loaded = world.fake.calls(Kind::Download);
         world.run().await;
         converged(&world, LATER).await;
@@ -274,14 +285,10 @@ both!(
     }
 );
 
-// The rest of the delivery failed for good, until somebody tries again. Nothing asks Drive about
-// the newer edit meanwhile: no pull could bring it.
+// The delivery's own job failed for good, until somebody tries again, and then somebody in Drive
+// wrote what was decided. Nothing asks Drive about the newer edit meanwhile: no pull could bring it.
 both!(a_paused_delivery_asks_drive_nothing, |shared| {
-    let world = delivered_under_a_newer_edit(shared).await;
-    for _ in 0..30 {
-        let failed = Effect::Fail(Failure::Server);
-        world.fake.fault(Kind::Rename, 0, failed);
-    }
+    let world = delivered_under_a_newer_edit(shared, true).await;
     world.run().await;
     assert_eq!(world.texts(DELIVERED).await, [world.revision_of(A)]);
     let asked = |world: &World| {
@@ -292,7 +299,6 @@ both!(a_paused_delivery_asks_drive_nothing, |shared| {
     world.clock.advance(10 * MINUTE);
     world.run().await;
     assert_eq!(asked(&world), before, "ten quiet minutes");
-    world.fake.state().faults.clear();
     world.engine.retry(&world.mira, &world.link).await.unwrap();
     world.run().await;
     converged(&world, LATER).await;
@@ -352,7 +358,12 @@ both!(
 both!(
     an_edit_of_the_copy_keeps_a_delivery_from_its_end,
     |shared| {
-        let (world, copy) = copy_edited_at(shared, "answer rename").await;
+        let (world, copy) = copy_edited_at(shared, "end the delivery").await;
+        let name = || {
+            let state = world.fake.state();
+            state.files[&copy.drive_file].name.clone()
+        };
+        assert!(name().contains("(Aulora conflict)"), "{}", name());
         // Drive has the resolution, and the rest waits for the decision about the copy.
         let head = world.fake.head_bytes(&world.drive_file);
         assert_eq!(head, pdf("synthetic-merged"));
@@ -360,9 +371,33 @@ both!(
         world.resolve(Choice::Head).await;
         world.run().await;
         converged(&world, "synthetic-merged").await;
+        assert!(name().contains("conflict, resolved)"), "{}", name());
         copy.check().await;
     }
 );
+
+both!(a_name_that_drive_refuses_for_now_comes_later, |shared| {
+    let world = diverged(shared).await;
+    let copy = world.fake.copy().unwrap();
+    let name = || world.fake.state().files[&copy].name.clone();
+    for _ in 0..30 {
+        let failed = Effect::Fail(Failure::Server);
+        world.fake.fault(Kind::Rename, 0, failed);
+    }
+    world.resolve(Choice::Merged).await;
+    world.run().await;
+    converged(&world, "synthetic-merged").await;
+    assert!(name().contains("(Aulora conflict)"), "{}", name());
+    world.fake.state().faults.clear();
+    world.clock.advance(61 * MINUTE);
+    world.run().await;
+    assert!(name().contains("conflict, resolved)"), "{}", name());
+    let asked = world.fake.calls(Kind::Rename);
+    world.clock.advance(61 * MINUTE);
+    world.run().await;
+    assert_eq!(world.fake.calls(Kind::Rename), asked, "once is enough");
+    world.check().await;
+});
 
 // The same between the pre-check and the commit: D16 recovers it.
 both!(an_edit_during_the_delivery_is_captured, |shared| {

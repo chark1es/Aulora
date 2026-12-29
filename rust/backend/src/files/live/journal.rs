@@ -17,6 +17,9 @@ pub(super) struct Edit<'a> {
     pub digest: Vec<u8>,
 }
 
+/// How many edits back a name is still looked for. Mostly it is the last one's.
+const MARKS: i64 = 1_000;
+
 pub(super) enum Known {
     /// Nothing of it was ever sent.
     New,
@@ -77,13 +80,15 @@ impl Edit<'_> {
         Ok(done.rows_affected() == 1)
     }
 
-    /// The names of this document's edits of which nobody knows yet what came of them. Such a name
-    /// is all that can still tell.
-    pub async fn open_marks(&self) -> Result<Vec<String>> {
+    /// The names that this document's last edits left, as far as it is known what came of them. Only
+    /// these are nobody's any more. While an answer is missing, the name is all that can still tell.
+    pub async fn done_marks(&self) -> Result<Vec<String>> {
         let saves: Vec<String> = sqlx::query_scalar(
-            "SELECT save_id FROM google_edits WHERE google_id = $1 AND answer IS NULL",
+            "SELECT save_id FROM google_edits WHERE google_id = $1 AND answer IS NOT NULL
+             ORDER BY sent_at DESC LIMIT $2",
         )
         .bind(self.google.as_str())
+        .bind(MARKS)
         .fetch_all(self.state.pool())
         .await?;
         let digests = super::super::log(self.state).await?.digests();

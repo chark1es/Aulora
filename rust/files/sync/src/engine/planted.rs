@@ -36,6 +36,8 @@ pub enum Planted {
     /// than the pair once its capture has failed. It is marked as gone, which holds
     /// until it is seen again: only what Drive then leaves out is gone over.
     GapEndsDoubt,
+    /// Go on with an upload after an interruption whatever the fresh check says.
+    ResumeUnchecked,
     /// Go on taking a revision for gone after Drive has shown it once more.
     StillGone,
     /// [`Self::OlderBySeq`], with nothing that makes the ledger safe with two workers: no

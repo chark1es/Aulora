@@ -429,7 +429,7 @@ impl Drive for Fake {
             let arrived = self.in_flight(start, latency, call.timeout_ms).await;
             self.state().final_in_flight = false;
             if !arrived {
-                self.late_from(uri, &chunk, latency - call.timeout_ms);
+                self.late_from(uri, &chunk, latency - call.timeout_ms, sender);
                 return Err(Failure::Timeout.into());
             }
         }

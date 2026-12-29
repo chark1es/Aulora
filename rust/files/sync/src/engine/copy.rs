@@ -344,6 +344,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             // It may have been edited since.
             self.queue_pull(&mut db, made).await?;
         }
+        store::name_later(&mut db, &claim.link.id, None).await?;
         self.commit(db, "take the copy up again").await
     }
 }

@@ -39,6 +39,7 @@ impl Fake {
             unanswered: false,
             stated: 0,
             payload_at: 0,
+            sent_at: None,
         };
         state.sessions.insert(uri.clone(), session);
         drop(state);
@@ -61,13 +62,14 @@ impl Fake {
         latency <= timeout
     }
 
-    pub(super) fn late_from(&self, uri: &SessionUri, chunk: &Chunk<'_>, ms: i64) {
+    pub(super) fn late_from(&self, uri: &SessionUri, chunk: &Chunk<'_>, ms: i64, sender: Sender) {
         let at = self.clock.now() + ms;
         self.state().pending.push(Pending {
             at,
             uri: uri.0.clone(),
             offset: chunk.offset,
             bytes: chunk.bytes.to_vec(),
+            sent_at: sender.sent_at(),
         });
         self.save();
     }
@@ -82,12 +84,20 @@ impl Fake {
             };
             let pending = state.pending.remove(at);
             drop(state);
-            self.take(&pending.uri, pending.offset, &pending.bytes, true);
+            let from = (pending.sent_at, true);
+            self.take(&pending.uri, pending.offset, &pending.bytes, from);
         }
     }
 
-    /// Append what continues the upload, and commit once it is whole.
-    fn take(&self, uri: &str, offset: u64, bytes: &[u8], irregular: bool) {
+    /// Append what continues the upload, and commit once it is whole. With when its send was
+    /// recorded, and whether Aulora doesn't expect it any more.
+    fn take(
+        &self,
+        uri: &str,
+        offset: u64,
+        bytes: &[u8],
+        (sent_at, irregular): (Option<i64>, bool),
+    ) {
         let mut state = self.state();
         let Some(session) = state.sessions.get_mut(uri) else {
             return;
@@ -98,6 +108,7 @@ impl Fake {
         }
         let skip = ((have - offset) as usize).min(bytes.len());
         session.data.extend_from_slice(&bytes[skip..]);
+        session.sent_at = sent_at;
         let whole = session.data.len() as u64 == session.total && !session.held;
         drop(state);
         if whole {
@@ -122,6 +133,8 @@ impl Fake {
         };
         let revision = self.write(&session.file, &session.data, writer);
         let mut state = self.state();
+        let write = state.history.iter_mut().find(|w| w.revision == revision);
+        write.expect("it was just written").sent_at = session.sent_at;
         let version = state.files[&session.file].version;
         let body = CompletedFile {
             id: session.file.clone(),
@@ -159,7 +172,7 @@ impl Fake {
             .find(|s| s.tag.as_deref() == Some(tag))
             .map(|s| s.uri.clone())
             .expect("a session with that tag");
-        self.take(&uri, 0, bytes, true);
+        self.take(&uri, 0, bytes, (None, true));
         self.save();
     }
 
@@ -289,17 +302,18 @@ impl Fake {
         if kind == Kind::Chunk && !(chunk.bytes.len() as u64).is_multiple_of(multiple) {
             return Err(DriveError::Refused(400));
         }
-        self.receive(&uri.0, chunk, effect, sender.paused)
+        self.receive(&uri.0, chunk, effect, sender)
     }
 
-    /// `paused`: the commit of a stalled sender is one Aulora did not see coming.
+    /// The commit of a stalled sender is one Aulora did not see coming.
     fn receive(
         &self,
         uri: &str,
         chunk: &Chunk<'_>,
         effect: Option<Effect>,
-        paused: bool,
+        sender: Sender,
     ) -> Reply<UploadReply> {
+        let from = (sender.sent_at(), sender.paused);
         let kind = match chunk.offset + chunk.bytes.len() as u64 == chunk.total {
             true => Kind::Final,
             false => Kind::Chunk,
@@ -307,18 +321,18 @@ impl Fake {
         match effect {
             Some(Effect::Late { ms }) => {
                 self.unanswered(uri, true);
-                self.late_from(&SessionUri(uri.into()), chunk, ms);
+                self.late_from(&SessionUri(uri.into()), chunk, ms, sender);
                 return Err(DriveError::Timeout);
             }
             Some(Effect::Hold) => {
                 self.state().sessions.get_mut(uri).unwrap().held = true;
-                self.take(uri, chunk.offset, chunk.bytes, paused);
+                self.take(uri, chunk.offset, chunk.bytes, from);
             }
             Some(Effect::Accept(n)) => {
                 let n = (n as usize).min(chunk.bytes.len() - 1);
-                self.take(uri, chunk.offset, &chunk.bytes[..n], paused);
+                self.take(uri, chunk.offset, &chunk.bytes[..n], from);
             }
-            _ => self.take(uri, chunk.offset, chunk.bytes, paused),
+            _ => self.take(uri, chunk.offset, chunk.bytes, from),
         }
         let reply = self.progress(uri, effect);
         let lost = matches!(effect, Some(Effect::Lose(_)));

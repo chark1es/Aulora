@@ -60,6 +60,20 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         })
     }
 
+    /// The same before an upload goes on. Only a planted bug doesn't listen to it.
+    pub(super) async fn precheck_again(
+        &self,
+        claim: &Claim,
+        push: &Push,
+    ) -> Result<Result<Passed, Stop>, Error> {
+        let checked = self.precheck(claim, push).await?;
+        if checked.is_ok() || !self.planted(Planted::ResumeUnchecked) {
+            return Ok(checked);
+        }
+        let (_, passed) = self.read_for_precheck(claim, push).await?;
+        self.passed(claim, push, passed).await
+    }
+
     /// Drain, then authority and the queued head, as they are now. The drain uses
     /// the grant too, so whether it still may be used is asked before.
     async fn revalidate(&self, claim: &Claim, push: &Push) -> Result<Result<(), Stop>, Error> {

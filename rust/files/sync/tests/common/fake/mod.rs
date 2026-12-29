@@ -38,6 +38,14 @@ struct Sender {
     taken_over: bool,
 }
 
+impl Sender {
+    /// When this very send was recorded. After a takeover the journal's last one may be another
+    /// worker's.
+    fn sent_at(&self) -> Option<i64> {
+        (!self.paused && !self.taken_over).then_some(self.recorded_at)
+    }
+}
+
 type Hook = Arc<dyn Fn(&Fake, Kind, Side) + Send + Sync>;
 
 pub struct Fake {

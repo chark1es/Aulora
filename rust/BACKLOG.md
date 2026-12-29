@@ -229,8 +229,12 @@ run of `ordinary.rs` has to say how long those last.
   branch nobody needs.
 - The adapter does not combine redundant reads, and holds a chunk in memory twice. That costs requests and memory.
 - The simulations drive no supplied bytes and no disconnect. Those have only their named cases.
-- Each proof reads a link's whole observation ledger, which only grows. An observation also makes a log commit that began
-  before it start again. Neither has been measured on a file that is busy for months.
+- The observation ledger only grows, by about one or two head reads an hour for each link. A proof gets each content
+  once, but Postgres still reads all rows for that. An observation also makes a log commit that began before it start
+  again. Neither has been measured on a file that is busy for months.
+- In a Google spreadsheet, old marks are known by the entry in their value, and not by the journal as in a Doc. They carry
+  random IDs under a key of our own, so only somebody who copies one on purpose could lose their copy. The journal forgets
+  after a month, and up to 130 marks could then stay in a spreadsheet for good.
 
 **Later, not for 2.0:** putting a file that began in Aulora into Google Drive and keeping it linked. Today a link begins
 with a file that is picked there.

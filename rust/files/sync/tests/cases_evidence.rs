@@ -523,6 +523,31 @@ both!(r12_a_version_that_comes_back_is_kept_first, |shared| {
     world.check().await;
 });
 
+/// Somebody writes between an upload's first send, of which Drive took a part, and the one that goes
+/// on. The first send could know nothing of that edit. The second one could, and is judged by that.
+#[tokio::test]
+async fn catches_going_on_with_an_upload_over_a_new_edit() {
+    let shape = Shape {
+        bug: Some(Planted::ResumeUnchecked),
+        chunk: 4096,
+        ..Shape::default()
+    };
+    let world = World::shaped(Base::new().await, shape).await;
+    let (file, clock) = (world.drive_file.clone(), world.clock.clone());
+    world.fake.fault(Kind::Final, 0, Effect::Accept(8));
+    world.when(Kind::Final, Side::After, move |fake| {
+        clock.advance(1_000);
+        fake.edit(&file, &pdf(X));
+    });
+    world.push(U).await;
+    world.fake.clear_hook();
+    assert_eq!(world.fake.calls(Kind::Final), 2, "the bug is not planted");
+    assert_eq!(world.fake.head_bytes(&world.drive_file), pdf(U));
+    let judged = check::invariants(&world).await;
+    let why = judged.expect_err("the bug went unseen");
+    assert!(why.contains("went over it"), "{why}");
+}
+
 /// The gap that said it was gone is still there, and excuses nothing any more.
 #[tokio::test]
 async fn catches_going_over_a_version_that_came_back() {

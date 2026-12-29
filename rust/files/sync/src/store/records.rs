@@ -21,18 +21,23 @@ pub(crate) async fn record_precheck(
     Ok(())
 }
 
+/// The last chunk leaves on the pre-check in row `seq`, and `last` is the ledger's newest row.
 pub(crate) async fn record_sent(
     db: &mut PgConnection,
     operation: &str,
     seq: i64,
     at: i64,
+    last: i64,
 ) -> Result<(), Error> {
-    sqlx::query("UPDATE drive_windows SET sent_at=$3 WHERE operation=$1 AND precheck_seq=$2")
-        .bind(operation)
-        .bind(seq)
-        .bind(at)
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "UPDATE drive_windows SET sent_at=$3, sent_seq=$4 WHERE operation=$1 AND precheck_seq=$2",
+    )
+    .bind(operation)
+    .bind(seq)
+    .bind(at)
+    .bind(last)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -140,6 +145,7 @@ pub(crate) async fn record_gap(db: &mut PgConnection, gap: Gap<'_>, at: i64) -> 
            'window', (SELECT json_build_object('checked', min(w.checked_at),
              'answered', max(w.answered_at)) FROM drive_windows w WHERE w.operation=$2),
            'seen', $7::json,
+           'last', (SELECT max(seq) FROM drive_observations WHERE link_id=$1),
            'observations', (SELECT json_agg(json_build_object('seq', o.seq, 'source', o.source,
               'revision', o.revision_id, 'md5', o.md5, 'version', o.version, 'at', o.at,
               'modifiedTime', o.modified_time) ORDER BY o.seq)

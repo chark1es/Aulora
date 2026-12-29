@@ -115,6 +115,11 @@ pub fn module() -> Module {
             "requests of saves",
             include_str!("../../migrations/1318_file_asked.sql"),
         )
+        .migration(
+            1319,
+            "sends to drive and names of copies",
+            aulora_drive_sync::SENDS,
+        )
         // The bytes of versions and what Drive's sync remembers are sealed with the
         // log's own keys. Those are sealed here, so nothing else has to change.
         .sealed("file_keys", "sealed", LOG_KEY, "version::text")
