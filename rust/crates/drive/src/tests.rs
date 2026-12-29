@@ -23,7 +23,7 @@ use aulora_storage::{
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use crate::*;
+use crate::{keeper::Work, *};
 
 const START: i64 = 1_800_000_000_000;
 
@@ -2224,9 +2224,16 @@ fn the_newest_words_are_in_what_the_app_waits_for_before_it_ends() {
     app.slow = true;
     edit_a(&mut app, "blue ");
     edit_a(&mut app, "dark ");
-    assert_eq!(app.jobs.len(), 1, "one at a time");
+    // The list of the files with unsaved words has a slot of its own, and is written too.
+    let drafts = |app: &App| {
+        let is_draft =
+            |job: &&Job| matches!(&job.0, Work::Save { slot, .. } if slot.name == "drive/edits");
+        app.jobs.iter().filter(is_draft).count()
+    };
+    assert_eq!(drafts(&app), 1, "one at a time");
     assert!(app.drive.is_writing());
     app.call(Drive::rest);
+    assert_eq!(drafts(&app), 2, "the newest words go behind the first");
     // What the store has by now is all that the next run finds.
     let all: Vec<Job> = app.jobs.drain(..).collect();
     let App {
