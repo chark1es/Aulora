@@ -62,7 +62,9 @@ tab don't add up to what Google says, it can be read and not edited.
 
 Google has no operation IDs. So every edit also leaves a **named range** in the document, in the same request:
 all of it is made or nothing. Google's editor doesn't show named ranges, and other programs can see them. The
-name is random to everybody else. The next edit of the same person takes the last one away.
+name is random to everybody else. The next edit of the same person takes the last one away, unless its answer
+is still missing: then only the range can say whether that edit is in. Ranges of other programs, people and
+servers stay, whatever they are called.
 
 | What happened | What the server does |
 | --- | --- |

@@ -196,6 +196,14 @@ impl Document {
         self.tabs.iter().map(|tab| tab.ranges.len()).sum()
     }
 
+    /// What the named ranges are called, in order.
+    pub fn names(&self) -> Vec<String> {
+        let ranges = self.tabs.iter().flat_map(|tab| tab.ranges.values());
+        let mut names: Vec<String> = ranges.map(|(name, _)| name.clone()).collect();
+        names.sort();
+        names
+    }
+
     /// All requests, or none.
     pub fn change(&mut self, body: &Value) -> Done<Vec<Value>> {
         fields(body, &["requests", "writeControl"])?;
