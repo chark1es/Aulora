@@ -44,6 +44,27 @@ const fn number(number: u8) -> Collection {
 #[derive(Debug, PartialEq)]
 pub struct Job(pub(crate) Work);
 
+impl Job {
+    /// What comes back if this account has no store: nothing was in it, and it keeps nothing.
+    pub fn without_store(&self) -> Option<Back> {
+        let came = match &self.0 {
+            Work::Open => Came::Opened {
+                unsaved: vec![],
+                order: None,
+            },
+            Work::Library => Came::Library(None),
+            Work::Read(note) => Came::Read(note.clone(), None),
+            Work::Draft { note, mark, .. } => Came::Drafted {
+                note: note.clone(),
+                mark: *mark,
+                kept: false,
+            },
+            _ => return None,
+        };
+        Some(Back(came))
+    }
+}
+
 /// What came of a [`Job`], for [`Notebook::back`](crate::Notebook::back).
 #[derive(Debug, PartialEq)]
 pub struct Back(pub(crate) Came);

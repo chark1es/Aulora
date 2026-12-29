@@ -190,6 +190,7 @@ impl Model {
         } = step;
         if !jobs.is_empty() {
             let keeper = self.keeper.clone();
+            let without: Vec<_> = jobs.iter().filter_map(|job| job.without_store()).collect();
             let work = move |store: &mut _| {
                 // If one job broke off, the others are still good.
                 let mut keeper = keeper.lock().unwrap_or_else(PoisonError::into_inner);
@@ -199,7 +200,8 @@ impl Model {
             };
             let done = self.access.store(work, cx);
             cx.spawn(async move |this, cx| {
-                if let Some(backs) = done.await.filter(|backs| !backs.is_empty()) {
+                let backs = done.await.unwrap_or(without);
+                if !backs.is_empty() {
                     let _ = this.update(cx, |this, cx| {
                         this.drive(cx, |runner, accounts, now| {
                             ((), runner.back(accounts, backs, now))

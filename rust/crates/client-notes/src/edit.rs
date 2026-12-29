@@ -163,6 +163,14 @@ impl Editing {
         self.title().is_contested(&now.summary.title) || self.body().is_contested(&now.body)
     }
 
+    /// Someone typed. Whoever goes back to the text that they began from has changed nothing any
+    /// more, so that part goes on with what others have made of it since. `now` is the note as
+    /// it is here. True if a field has to show another text than the one that was typed.
+    pub fn typed(&mut self, now: Option<&Note>, change: impl FnOnce(&mut Text)) -> bool {
+        change(&mut self.text);
+        now.is_some_and(|now| self.follow(now))
+    }
+
     /// Takes over what others changed in the parts that this person hasn't
     /// touched. True if the text is another one now.
     pub fn follow(&mut self, now: &Note) -> bool {
@@ -311,6 +319,30 @@ pub(crate) mod tests {
             Next::Send(command) => *command,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn whoever_takes_their_change_back_sees_what_others_wrote() {
+        let mut own = Editing::new(&note("Trip", "Bring a map", 1));
+        let now = note("Trip", "Bring a tent", 2);
+        let types = |own: &mut Editing, body: &str| own.typed(Some(&now), |t| t.body = body.into());
+        own.text.body = "Bring two maps".into();
+        assert!(!own.follow(&now), "both changed it");
+        assert!(!types(&mut own, "Bring three maps"));
+        assert!(own.is_contested(&now));
+        // Undone. Nothing is unsaved, and so nothing old may stand there.
+        assert!(types(&mut own, "Bring a map"));
+        assert_eq!(own, Editing::new(&now));
+        // The next letter goes over theirs.
+        assert!(!types(&mut own, "Bring a tent and a map"));
+        let command = sent(own.next(&now));
+        assert_eq!(command.body.as_deref(), Some("Bring a tent and a map"));
+        // While a save is on its way, going back is a change.
+        own.sends(&command);
+        assert!(!types(&mut own, "Bring a tent"));
+        assert!(own.is_changed());
+        // Without the note there is nothing to follow.
+        assert!(!own.typed(None, |text| text.title = "Autumn".into()));
     }
 
     #[test]

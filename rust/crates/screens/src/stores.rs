@@ -68,6 +68,7 @@ impl Work {
             Self::Drive(job) => Some(Backs::Drive(job.lost())),
             Self::Boards(job) => Some(Backs::Boards(job.without_store().map(Box::new))),
             Self::BoardsRest => Some(Backs::BoardsRest),
+            Self::Notes(job) => Some(Backs::Notes(job.without_store().into_iter().collect())),
             _ => None,
         }
     }

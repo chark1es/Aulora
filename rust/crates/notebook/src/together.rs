@@ -480,6 +480,31 @@ fn what_was_typed_survives_a_restart_and_leaves_with_the_connection() {
     assert_eq!(app.saving("a"), Saving::Saved);
 }
 
+/// The draft is on the disk already when somebody undoes it, and then the app ends at once.
+#[test]
+fn what_someone_took_back_never_leaves_after_a_restart() {
+    for closes in [true, false] {
+        let mut app = opened();
+        app.write("a", "one two");
+        app.pass(1000);
+        assert!(has_unsaved(&app.store).unwrap());
+        app.write("a", "one");
+        if closes {
+            app.call(|book, now| book.close(&id("a"), now));
+        } else {
+            app.call(Notebook::pause);
+            assert!(app.says.contains(&Say::Rested));
+        }
+        assert!(!has_unsaved(&app.store).unwrap());
+        app.restart();
+        assert_eq!(app.book().unsaved().count(), 0);
+        app.reconnect(START + 1);
+        app.belongs(true);
+        app.pass(5000);
+        assert!(app.command("notes.update").is_none());
+    }
+}
+
 #[test]
 fn the_device_remembers_the_order_of_the_lists() {
     let mut app = opened();

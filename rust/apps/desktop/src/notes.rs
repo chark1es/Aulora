@@ -229,6 +229,23 @@ fn whoever_listens_to_a_note_hears_what_is_said_about_it(cx: &mut TestAppContext
     ] {
         assert!(page.contains(words), "{words} in {page}");
     }
+    // Whoever takes their change back goes on with what the other one wrote.
+    stage.press("backspace backspace backspace backspace", cx);
+    assert!(!stage.page(cx).contains("Someone else has changed this"));
+    type_in(stage.window, "!", cx);
+    let save = if cfg!(target_os = "macos") {
+        "cmd-s"
+    } else {
+        "ctrl-s"
+    };
+    stage.press(save, cx);
+    stage.wait("the save", cx, |this, _| {
+        !this.left("notes.update").is_empty()
+    });
+    let sent = &stage.left("notes.update")[0]["args"];
+    let body = sent["body"].as_str().unwrap();
+    assert!(body.contains("theirs") && body.contains('!'), "{body}");
+    assert_eq!(sent["revision"], 3);
 }
 
 /// Whoever writes Japanese pauses while they choose a word.
