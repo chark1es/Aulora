@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Act, Pane, Text, action};
 use crate::{
-    channels::{Creating, Making, Stage},
+    channels::{Creating, Making, Stage, TOO_OLD},
     chat::Room,
     input::Held,
     keeping::{Keeper, What},
@@ -387,10 +387,16 @@ impl Desks {
                     desk.making = kept.making;
                 }
                 desk.keeper.opened(&words);
-                // What had no answer goes first.
-                if kept.creating.is_some() {
-                    desk.creating = kept.creating;
-                    desk.go_again();
+                if let Some(older) = kept.creating {
+                    // What had no answer goes first. But if the store took so long that the new
+                    // one has left without it, an answer would count for the wrong one.
+                    let new = desk.creating.as_ref();
+                    if new.is_none_or(|new| new.stage == Stage::Waits) {
+                        desk.creating = Some(older);
+                        desk.go_again();
+                    } else {
+                        written.tells.push(TOO_OLD.to_owned());
+                    }
                 } else if desk.creating.is_some() {
                     written = desk.write_down();
                 }

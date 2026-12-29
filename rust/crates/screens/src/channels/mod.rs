@@ -158,7 +158,7 @@ impl Default for Making {
     }
 }
 
-const TOO_OLD: &str = "Aulora doesn’t know whether what you wanted to make is there. Look at the \
+pub(crate) const TOO_OLD: &str = "Aulora doesn’t know whether what you wanted to make is there. Look at the \
     channels before you make it again.";
 const NEWER: &str =
     "It’s made as it was when you sent it. What you wrote since then is still here.";

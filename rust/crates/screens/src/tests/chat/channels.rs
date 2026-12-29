@@ -192,6 +192,59 @@ fn whoever_may_not_make_channels_any_more_keeps_the_words() {
 }
 
 #[test]
+fn an_answer_about_older_words_lets_no_channel_leave() {
+    let paper = Paper::People(Text::NewChannel);
+    let mut phone = Phone::manager();
+    phone.channels(Of::New);
+    phone.put(&paper, 0, "plans");
+    // The name is on its way to the phone's disk, which hasn't answered when Mira presses.
+    phone.ticks += 400;
+    let now = phone.now();
+    let out = phone.client.tick(now);
+    phone.out.extend(out);
+    let older = phone.client.errands();
+    assert!(!older.is_empty());
+    let buttons = phone.sheet(&paper).buttons;
+    let create = buttons.iter().find(|one| one.label == "Create channel");
+    let create = create.unwrap().action.clone();
+    let out = phone.client.act(&create, &Typed::default(), now);
+    phone.out.extend(out);
+    let newer = phone.client.errands();
+
+    // What the disk was given before says nothing of the channel.
+    phone.held = older;
+    phone.settle(vec![]);
+    assert!(phone.left("access.create_channel").is_empty());
+    assert_eq!(status(&mut phone.client), "Creating…");
+    phone.held = newer;
+    phone.settle(vec![]);
+    assert_eq!(phone.left("access.create_channel").len(), 1);
+}
+
+#[test]
+fn a_store_that_opens_late_takes_no_answer_from_a_newer_channel() {
+    let older = Phone::creating("plans");
+    let (store, _) = &older.stores[&older.account];
+    let words = store.long_draft("user:mira", crate::people::SLOT).unwrap();
+    let mut phone = Phone::creating("maps");
+    let account = phone.account;
+    let opened = crate::keeping::Back {
+        slot: crate::people::SLOT,
+        what: crate::keeping::What::Opened(words),
+    };
+    let backs = crate::stores::Backs::Words(opened);
+    phone.call(|client, now| client.stored(Stored::Back { account, backs }, now));
+    // Nobody knows about the older one, and the new one is still the one that is made.
+    assert!(status(&mut phone.client).starts_with("Aulora doesn’t know whether"));
+    let all = phone.left("access.create_channel");
+    assert_eq!((all.len(), &all[0]["args"]["name"]), (1, &json!("maps")));
+    phone.finish("access.create_channel", json!("c2"));
+    phone.channels(Of::New);
+    let paper = Paper::People(Text::NewChannel);
+    assert!(phone.sheet(&paper).buttons.is_empty());
+}
+
+#[test]
 fn a_channel_that_was_sent_right_before_the_end_is_made_once() {
     let paper = Paper::People(Text::NewChannel);
     let mut phone = Phone::creating("plans");
