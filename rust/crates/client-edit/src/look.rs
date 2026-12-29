@@ -835,6 +835,22 @@ pub fn with_steps(text: &str, edits: &Edits) -> Option<String> {
     Some(text)
 }
 
+/// The text as it was before these steps, or nothing if they didn't lead to it.
+pub fn without_steps(text: &str, edits: &Edits) -> Option<String> {
+    let Edits::Text(steps) = edits else {
+        return None;
+    };
+    let mut text = text.to_owned();
+    for step in steps.iter().rev() {
+        let there = step.start..step.start + step.new.len();
+        if text.get(there.clone())? != step.new {
+            return None;
+        }
+        text.replace_range(there, &step.seen);
+    }
+    Some(text)
+}
+
 /// The step that changes one line. Offsets there count characters.
 pub fn line_change(spot: Spot, old: &str, new: &str) -> Option<Edits> {
     let (range, typed) = differ(old, new)?;
@@ -1218,6 +1234,9 @@ mod tests {
         assert_eq!(with_steps("one", &edits).as_deref(), Some("öne"));
         // Somebody else has changed it since.
         assert_eq!(with_steps("two", &edits), None);
+        // The same way back.
+        assert_eq!(without_steps("öne", &edits).as_deref(), Some("one"));
+        assert_eq!(without_steps("one", &edits), None);
     }
 
     #[test]

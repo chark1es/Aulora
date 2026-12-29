@@ -514,6 +514,23 @@ impl Drive {
         (result, self.finish(now))
     }
 
+    /// The same for whoever still has their [own text](Sheet::own_text) on screen, although the
+    /// file [stands apart](Sheet::is_apart) from it by now: an input method was at work, and took no
+    /// other text.
+    pub fn edit_own(&mut self, file: &Id, edits: Edits, now: Now) -> (Result<(), String>, Out) {
+        let result = self.sheets.edit_own(&mut self.hub, file, None, edits, now);
+        self.soon(now);
+        (result, self.finish(now))
+    }
+
+    /// After [`Sheet::stop`]: puts all of this person's text over the version that is shown now. If
+    /// that isn't possible, this is false and nothing has changed. [`Sheet::can_put_over`] says so
+    /// before.
+    pub fn put_over(&mut self, file: &Id, now: Now) -> (bool, Out) {
+        let done = self.sheets.put_over(&mut self.hub, file, now);
+        (done, self.finish(now))
+    }
+
     /// After [`Sheet::stop`]: these steps are still wanted, with the places that they have in
     /// the version that is shown now. `None` gives them up, which only the person may say.
     pub fn go_on(&mut self, file: &Id, unsaved: Option<Edits>, now: Now) -> Out {
@@ -1009,6 +1026,7 @@ impl Drive {
                     .done(&mut self.hub, own, failed.map_or(Ok(()), Err));
                 if result.is_ok() {
                     if change == Change::Undelete {
+                        self.late.remove(&file);
                         self.sheets.back(&mut self.hub, &file, now);
                     }
                     self.look(&file);
@@ -1108,8 +1126,15 @@ impl Drive {
         self.finish(now)
     }
 
-    /// What came of [`Want::Write`].
+    /// What came of [`Want::Write`] for a view.
     pub fn wrote(&mut self, load: u64, result: Result<(), String>, now: Now) -> Out {
+        self.wrote_part(load, result.map(|()| String::new()), now)
+    }
+
+    /// The same for a file. It says the sum of all that is written until there, by which the app
+    /// knows the bytes again after a restart: the disk can have others in their place, or another
+    /// file.
+    pub fn wrote_part(&mut self, load: u64, result: Result<String, String>, now: Now) -> Out {
         self.loads.wrote(&mut self.hub, load, result);
         self.finish(now)
     }
@@ -1129,8 +1154,9 @@ impl Drive {
         self.finish(now)
     }
 
-    /// The answer to [`Want::Look`]: so many bytes are there, or 0.
-    pub fn there(&mut self, load: u64, bytes: u64, now: Now) -> Out {
+    /// The answer to [`Want::Look`]: so many of the bytes are there. `None` if there is no file, or
+    /// if it isn't sure whose it is.
+    pub fn there(&mut self, load: u64, bytes: Option<u64>, now: Now) -> Out {
         self.loads.found(&mut self.hub, load, bytes);
         self.finish(now)
     }
@@ -1207,6 +1233,7 @@ impl Drive {
             return;
         }
         for file in self.sheets.loading() {
+            self.sheets.hide(&mut self.hub, &file, LEFT);
             self.late.insert(file, LEFT.to_owned());
         }
         self.lists.all_gone(&mut self.hub);
@@ -1388,8 +1415,8 @@ impl Drive {
         if let Some(file) = news.learned {
             self.know(&file, now);
         }
-        if news.lost {
-            self.lose(id, now);
+        if let Some(why) = news.ended {
+            self.ended(id, &why, now);
         }
         if news.whole
             && let Some((file, conflicts, content)) = self.sheets.whole(id)
@@ -1429,6 +1456,7 @@ impl Drive {
     /// So nothing is erased before the device has said whether there is any.
     fn ended(&mut self, file: &Id, why: &str, now: Now) {
         if self.sheets.is_loading(file) {
+            self.sheets.hide(&mut self.hub, file, why);
             self.late.insert(file.clone(), why.to_owned());
             return;
         }

@@ -49,6 +49,14 @@ fn first(edits: &mut Edits) -> Edits {
     cut!(Word, Workbook, Deck, Pdf, Picture, Text, Grid)
 }
 
+/// A version of this person's own is saved beside the current one, and there is more of it. That goes
+/// into the same version. It isn't given up with the answer to the question which of the two stays.
+fn follow_beside(draft: &mut Draft) {
+    if matches!(draft.stop, Some(Stop::Conflict(_))) {
+        (draft.stop, draft.beside) = (None, true);
+    }
+}
+
 /// Puts `next` behind. False if it is of something else.
 fn append(all: &mut Edits, next: Edits) -> bool {
     macro_rules! join {
@@ -101,6 +109,9 @@ pub struct Draft {
     /// The next batch is saved over the version that it was made for.
     #[serde(default)]
     beside: bool,
+    /// See [`Session::whole`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    whole: Option<String>,
 }
 
 impl Draft {
@@ -179,12 +190,16 @@ impl Session {
             waiting: None,
             stop: None,
             beside: false,
+            whole: None,
         })
     }
 
     /// Goes on after a restart. What had left before is sent again under the same ID, and what
     /// had stopped still waits for somebody.
-    pub fn restore(draft: Draft) -> Self {
+    pub fn restore(mut draft: Draft) -> Self {
+        if draft.waiting.is_some() {
+            follow_beside(&mut draft);
+        }
         Self {
             draft,
             away: false,
@@ -208,6 +223,19 @@ impl Session {
 
     pub fn stop(&self) -> Option<&Stop> {
         self.draft.stop.as_ref()
+    }
+
+    /// All of the person's text as they wrote it, with every step in it, saved or not. It is kept
+    /// with the draft and by itself: the steps alone say nothing once somebody else's version is
+    /// on screen. It stays until everything is saved, or until [`resume`](Self::resume) gives it
+    /// up. Only whoever has the text can know it, so nothing if nobody has said it.
+    pub fn whole(&self) -> Option<&str> {
+        self.draft.whole.as_deref()
+    }
+
+    /// Say it after each [`push`](Self::push) and [`resume`](Self::resume).
+    pub fn set_whole(&mut self, whole: Option<String>) {
+        self.draft.whole = whole;
     }
 
     pub fn state(&self) -> State {
@@ -255,13 +283,17 @@ impl Session {
         {
             return false;
         }
-        match &mut self.draft.waiting {
+        let fits = match &mut self.draft.waiting {
             Some(all) => append(all, edits),
             None => {
                 self.draft.waiting = Some(edits);
                 true
             }
+        };
+        if fits {
+            follow_beside(&mut self.draft);
         }
+        fits
     }
 
     fn waits(&self, now: u64) -> bool {
@@ -376,6 +408,12 @@ impl Session {
                     *base = saved.revision;
                 }
                 match saved.conflict {
+                    // Only the first part of it is there. The rest belongs into the same version,
+                    // and nobody has to decide before all of it is.
+                    Some(_) if self.draft.waiting.is_some() => {
+                        self.draft.beside = true;
+                        Effect::Later(now)
+                    }
                     Some(conflict) => self.stopped(Stop::Conflict(conflict)),
                     None if merged => self.stopped(Stop::Read { review: Vec::new() }),
                     None => Effect::Saved { stale_charts },
@@ -471,6 +509,7 @@ impl Session {
             waiting: unsaved.filter(|edits| count(edits) > 0),
             stop: None,
             beside: false,
+            whole: None,
         };
         (self.tries, self.not_before) = (0, 0);
     }
@@ -682,6 +721,57 @@ mod tests {
         // Or in the new one.
         session.resume(file(9), Some(typed(&["a"])));
         assert!(!left(&mut session, "s3", 1, 0).unwrap().4);
+    }
+
+    #[test]
+    fn what_is_typed_after_a_save_beside_goes_into_the_same_version() {
+        let moved = || Edited::Moved {
+            head: 9,
+            why: "it changed".into(),
+        };
+        // More than one batch, and some that is typed while the first one is on its way.
+        let many: Vec<String> = (0..150).map(|n| n.to_string()).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let mut session = session(&many);
+        left(&mut session, "s1", 1, 0);
+        session.answered(Ok(moved()), 0);
+        assert!(session.beside());
+        let first = left(&mut session, "s2", 1, 0).unwrap();
+        assert_eq!((first.2, first.3.len(), first.4), (1, 100, true));
+        session.push(typed(&["later"]));
+        let effect = session.answered(Ok(saved(10, false, Some(3))), 7);
+        assert_eq!((effect, session.stop()), (Effect::Later(7), None));
+        // Also if the app ends right here.
+        let mut session = restarted(&session);
+        assert_eq!(words(session.unsaved()).len(), 51);
+        let second = left(&mut session, "s3", 1, 7).unwrap();
+        assert_eq!((second.2, second.3.len(), second.4), (10, 51, true));
+        assert_eq!(second.3.last().unwrap(), "later");
+        session.answered(Ok(saved(11, false, Some(3))), 7);
+        assert_eq!(session.stop(), Some(&Stop::Conflict(3)));
+        assert!(session.unsaved().is_none());
+
+        // Somebody goes on typing in it before they have seen that.
+        session.push(typed(&["last"]));
+        assert_eq!((session.stop(), session.state()), (None, State::Unsaved));
+        let third = left(&mut session, "s4", 1, 7).unwrap();
+        assert_eq!(third.2, 11);
+        assert_eq!((third.3, third.4), (vec!["last".to_owned()], true));
+        session.answered(Ok(saved(12, false, Some(3))), 7);
+        assert_eq!(session.stop(), Some(&Stop::Conflict(3)));
+    }
+
+    #[test]
+    fn the_whole_text_stays_with_the_draft_until_it_is_given_up() {
+        let mut session = session(&["a"]);
+        session.set_whole(Some("all of it".into()));
+        left(&mut session, "s1", 1, 0);
+        session.push(typed(&["b"]));
+        session.answered(Ok(saved(2, false, None)), 0);
+        assert_eq!(session.whole(), Some("all of it"));
+        assert_eq!(restarted(&session).whole(), Some("all of it"));
+        session.resume(file(3), None);
+        assert_eq!(session.whole(), None);
     }
 
     #[test]

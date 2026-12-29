@@ -254,7 +254,8 @@ pub struct Edit {
     pub base: i64,
     pub edits: Edits,
     /// If they don't fit the current version, save them over the old one all the same.
-    /// Both then wait for a decision, as after a stale [`Save`].
+    /// Both then wait for a decision, as after a stale [`Save`]. If `base` is a version that waits
+    /// for one already, they go into that, whether they fit the current one or not.
     #[serde(default)]
     pub beside: bool,
 }

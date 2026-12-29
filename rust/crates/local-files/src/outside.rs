@@ -52,10 +52,9 @@ mod tests {
         let folder = Folder::new("mark");
         let target = folder.0.join("setup.exe");
         let place = download::reserve(&target).unwrap();
-        let there = download::write(&place, &target, 0, b"MZ", true)
-            .unwrap()
-            .unwrap();
-        assert!(marked(&there));
+        let none = download::Got::default();
+        let done = download::write(&place, &target, none, b"MZ", true).unwrap();
+        assert!(marked(&done.there.unwrap()));
         let chosen = folder.0.join("other.exe");
         let mut save = crate::disk::Save::begin(chosen.clone()).unwrap();
         save.write(b"MZ").unwrap();

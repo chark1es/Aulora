@@ -34,9 +34,9 @@ One `Runner` for each account, where its `Accounts` is, and one `Keeper` beside 
 3. `disk` is work with files of the device, away from the main thread:
    - `Read`: these bytes of a chosen file, for `Drive::read`. Nothing if the file is gone or has changed since.
    - `Reserve`: an unfinished file for one download, that no other one gets. Its place goes to `Drive::reserved`.
-   - `Write`: this part of a download at its place, for `Drive::wrote`. Only after `is_last` may anybody take it for the
-     file.
-   - `Look`: after a restart, how much is at this place, for `Drive::there`.
+   - `Write`: this part of a download at its place, for `Drive::wrote_part` with the sum of all until there. A view has no
+     place, and says `Drive::wrote`. Only after `is_last` may anybody take it for the file.
+   - `Look`: after a restart, whether what was written is there, for `Drive::there`. `None` if it isn't sure whose that is.
    - `Free` and `Drop`: a copy, or an unfinished download, that nobody needs any more.
 4. `says` is for the views, in order.
 5. `wake` says when to call `Runner::tick`. It replaces the last one, also with none.
@@ -53,6 +53,13 @@ Lists, files and Google documents are opened by each view and closed by each. Al
 - **Nothing typed is lost.** It is written down before it leaves, and is sent again under the same ID, also after a
   restart and without the file being open. If somebody was faster, nothing is saved until the person has looked. When
   access ends, `Drive::rescued` has the words until somebody has taken them, also if nobody had the file open.
+- **A person's text stays theirs after somebody else was faster.** All of it is kept with the draft, against its own
+  version (`Sheet::own_text`), also after a restart. The views show the other version then, and nobody types into that
+  (`Sheet::is_apart`) before the person has put theirs over it (`Drive::put_over`), saved it beside, or dropped it. If it can't
+  be put over the other one, nothing changes. What they add to a version that is saved beside goes into that one too, and
+  only then they are asked to decide.
+- **A download never touches a file that isn't surely its own.** Its record has the place and a sum of what it has written.
+  After a restart the app compares both, and if they don't fit it begins again somewhere else.
 - **Everything that is on its way has a record of its own,** with its ID, what it is based on, its place on the disk and
   how it stands. **The network comes only after the store has said that the record is on the disk.** So a restart at any
   moment knows of it. If the device can't write, nothing leaves, and `Drive::is_unkept` says so.
