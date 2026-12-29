@@ -8,9 +8,9 @@ views. [`update.rs`](../../apps/desktop/src/update.rs) in the app shows it.
 | [`updates`](src/updates.rs) | `Updates` decides, from what happened. No thread, clock, file or network, so all of it runs in tests |
 | [`worker`](src/worker.rs) | `Worker` carries out each `Order` in a thread of its own, and says what came of it |
 | [`feed`](src/feed.rs) | Reads the list of the newest release. Only the same major version is offered, and a preview only to somebody who has one |
-| [`sign`](src/sign.rs) | Checks a package with the update key of 1.x. The signature has to name the version |
+| [`sign`](src/sign.rs) | Checks a package with the update key of 1.x. The signature has to name the version, and the file that this app needs |
 | [`way`](src/way.rs) | How this app came here: AppImage, `.deb`, Mac or the Windows installer. Any other copy doesn't update itself |
-| [`install`](src/install.rs) | Exchanges the app. If anything fails, the old one stays |
+| [`install`](src/install.rs) | Exchanges the app in one step. If anything fails, the old one stays |
 | [`links`](src/links.rs) | Tells Linux that `aulora://` links open this AppImage |
 
 ## What happens when
@@ -29,4 +29,5 @@ If a server wants a newer app than this one, the screen says which server and wh
 
 The example `exchange` does all of that with real packages and a feed on the same computer. It needs the feature `trial`,
 which no package has: only that takes a feed without TLS.
-[`try_exchange.py`](../../apps/desktop/packaging/try_exchange.py) runs it, also with packages that have to be refused.
+[`try_exchange.py`](../../apps/desktop/packaging/try_exchange.py) runs it, also with packages that have to be refused, with
+an end at each step, and on a full disk. **An app that starts has to be there every time.**

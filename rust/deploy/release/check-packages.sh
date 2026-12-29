@@ -120,7 +120,7 @@ debian() {
           /usr/bin/aulora-desktop --build-info
           # 2.x plays sound and video with the packages of the system, and starts without them.
           dpkg-query -W -f "\${Recommends}" aulora | grep gstreamer1.0-libav >/dev/null
-          if dpkg-query -W -f "\${Depends}" aulora | grep gstreamer; then exit 1; fi
+          if dpkg-query -W -f "\${Depends} \${Pre-Depends}" aulora | grep gstreamer; then exit 1; fi
           ;;
       esac
       # And on a computer that never had 1.x.

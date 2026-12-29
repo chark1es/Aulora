@@ -1,4 +1,5 @@
 //! How this app came onto the computer, because that decides how it is replaced.
+use semver::Version;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,6 +104,19 @@ impl Way {
         }
     }
 
+    /// The name of the package for it in a release of this version. The signature has it too,
+    /// so that nobody can offer the package of another system, processor or form.
+    pub fn package(&self, version: &Version) -> String {
+        let end = match self {
+            Self::AppImage(_) => "amd64.AppImage",
+            Self::Deb => "amd64.deb",
+            Self::Mac(_) if cfg!(target_arch = "aarch64") => "darwin-aarch64.app.tar.gz",
+            Self::Mac(_) => "darwin-x86_64.app.tar.gz",
+            Self::Windows => "x64-setup.exe",
+        };
+        format!("Aulora_{version}_{end}")
+    }
+
     /// Windows starts only a file with the right ending.
     pub(crate) fn file_name(&self) -> &'static str {
         match self {
@@ -117,6 +131,23 @@ impl Way {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_way_has_a_package_of_its_own_as_a_release_names_it() {
+        let parts = include_str!("../../../deploy/release/parts.json");
+        let parts: serde_json::Value = serde_json::from_str(parts).unwrap();
+        let version = Version::parse("2.0.0-rc.1").unwrap();
+        for way in [
+            Way::AppImage("a".into()),
+            Way::Deb,
+            Way::Mac("a".into()),
+            Way::Windows,
+        ] {
+            let named = parts["desktop"]["updates"][way.target()].as_str().unwrap();
+            let named = named.replace("{version}", "2.0.0-rc.1");
+            assert_eq!(way.package(&version), named);
+        }
+    }
 
     // Windows has other absolute paths.
     #[cfg(unix)]
