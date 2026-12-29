@@ -8,7 +8,7 @@ use aulora_api::{
 use aulora_client_chat::document::{Tick, ticked};
 use aulora_client_notes::{
     Editing, Next, Text,
-    edit::{PAUSE_MS, applied},
+    edit::{COMPOSING_MS, PAUSE_MS, applied},
 };
 
 use crate::{
@@ -46,6 +46,29 @@ impl Page {
             && self.sending.is_none()
             && self.load_at.is_none()
             && !(self.loading || self.stale || self.gone || self.contested)
+            && !self.is_unsure()
+    }
+
+    /// A save has begun, perhaps in an earlier start, and nobody knows how it ended. The note has
+    /// to come from the server before anything else is decided.
+    fn is_unsure(&self) -> bool {
+        self.sending.is_none() && self.editing.as_ref().is_some_and(Editing::is_unsure)
+    }
+
+    /// The server has said what the note is now, so that is over.
+    fn is_sure(&mut self) {
+        if let (None, Some(editing)) = (&self.sending, &mut self.editing) {
+            editing.refused();
+        }
+    }
+
+    /// How long someone has to stop typing before it is saved.
+    fn pause(&self) -> u64 {
+        if self.composing {
+            COMPOSING_MS
+        } else {
+            PAUSE_MS
+        }
     }
 
     /// Something else is unsaved now than what the device has.
@@ -62,6 +85,7 @@ impl Page {
     fn drop_words(&mut self, now: Now) {
         self.editing = None;
         (self.finishing, self.quick, self.contested) = (false, false, false);
+        self.composing = false;
         (self.save_at, self.problem) = (None, None);
         self.version += 1;
         self.write_now(now);
@@ -192,9 +216,31 @@ impl Notebook {
             (page.finishing, page.quick) = (false, false);
             page.version += 1;
             page.problem = None;
-            page.save_at = Some(now.ticks + PAUSE_MS);
+            page.save_at = Some(now.ticks + page.pause());
             page.write_soon(now);
             page.weigh();
+        })
+    }
+
+    /// Whether the keyboard is in the middle of a word that it composes. Until it is done with
+    /// that, what is typed stays on this device, as a draft. Say it before the text, and also when
+    /// that ends without another text.
+    pub fn composes(&mut self, note: &Id, composing: bool, now: Now) -> Out {
+        let page = self.pages.get(note);
+        if page.is_none_or(|page| page.composing == composing) {
+            return self.finish(Out::default(), now);
+        }
+        self.with(note, now, |page, _| {
+            page.composing = composing;
+            let at = now.ticks + page.pause();
+            if let Some(save_at) = &mut page.save_at {
+                // Whoever is done with the note doesn't wait.
+                *save_at = if composing && !page.finishing {
+                    at
+                } else {
+                    at.min(*save_at)
+                };
+            }
         })
     }
 
@@ -358,7 +404,8 @@ impl Notebook {
             page.load_at = None;
         }
         let own = page.note.as_ref().map(|note| note.summary.revision);
-        let behind = page.stale || own.is_none_or(|own| newest.is_some_and(|new| new > own));
+        let doubts = page.stale || page.is_unsure();
+        let behind = doubts || own.is_none_or(|own| newest.is_some_and(|new| new > own));
         let free = !page.loading && page.sending.is_none() && page.load_at.is_none();
         let needed = page.views > 0 || page.is_unsaved();
         let asks = online && needed && behind && free && !page.gone;
@@ -393,6 +440,9 @@ impl Notebook {
         out.say(Say::Note(note.clone()));
         match page.next() {
             Some(Next::Send(update)) if page.too_long().is_none() => {
+                if let Some(editing) = &mut page.editing {
+                    editing.sends(&update);
+                }
                 page.sending = Some((*update).clone());
                 self.start(Acting::Save(note.clone()), *update, out);
             }
@@ -451,6 +501,7 @@ impl Notebook {
         // Something was saved while the answer was on its way.
         let older = |own: &Note| own.summary.revision > note.summary.revision;
         if page.note.as_ref().is_some_and(older) {
+            page.is_sure();
             return;
         }
         let same = |own: &Note| Text::of(own) == Text::of(&note);
@@ -463,6 +514,7 @@ impl Notebook {
             out.keep(Work::Body(Box::new(note.clone())));
         }
         page.note = Some(note);
+        page.is_sure();
         page.weigh();
         if page.quick && page.contested {
             page.drop_words(now);
@@ -500,7 +552,8 @@ impl Notebook {
                 }
                 if page.is_unsaved() {
                     // It was typed since, and has its own pause.
-                    page.save_at.get_or_insert(now.ticks + PAUSE_MS);
+                    let at = now.ticks + page.pause();
+                    page.save_at.get_or_insert(at);
                 }
                 page.write_now(now);
                 page.weigh();
@@ -509,6 +562,14 @@ impl Notebook {
             }
             Err(error) => error,
         };
+        if let Some(editing) = &mut page.editing {
+            if error.code == Code::Unavailable && editing.is_newer() {
+                // It can have got there all the same. The note is asked for.
+                page.load_at = None;
+            } else if error.code != Code::Conflict {
+                editing.refused();
+            }
+        }
         match error.code {
             Code::Conflict if page.tries < TRIES => {
                 page.tries += 1;
@@ -586,6 +647,7 @@ impl Page {
             return;
         }
         self.finishing = true;
+        self.composing = false;
         if self.is_unsaved() {
             self.save_at = Some(now.ticks);
             if self.write_at.is_some() || self.kept == Some(false) {

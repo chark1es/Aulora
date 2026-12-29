@@ -235,6 +235,52 @@ test("a conversation starts from a person's page", async ({ owner, member }) => 
   await expect(page).toHaveURL(/\/chat\//);
 });
 
+test.describe("without a service worker", () => {
+  // It would ask by itself, and the test couldn't hold the answer.
+  test.use({ serviceWorkers: "block" });
+
+  test("a conversation that begins while the others load stays", async ({ owner, member }) => {
+    const [theo, ivy] = [await member("Theo Lake"), await member("Ivy Lake")];
+    await owner.run("access.open_direct", { users: [ivy.user] });
+    // As with more conversations than come at once.
+    await owner.context.routeWebSocket(/\/v2\/sync$/, (page) => {
+      page.connectToServer().onMessage((text) => {
+        const frame = JSON.parse(text);
+        const isOwn = frame.type === "snapshot" && frame.stream?.startsWith("user:");
+        if (!isOwn) return page.send(text);
+        Object.assign(frame.data, { directs: [], more: true });
+        page.send(JSON.stringify(frame));
+      });
+    });
+    let release;
+    const gate = new Promise((open) => (release = open));
+    let asked = false;
+    await owner.context.route("**/v2/query/access.directs", async (route) => {
+      const response = await route.fetch();
+      asked = true;
+      await gate;
+      await route.fulfill({ response });
+    });
+    const page = await owner.open("/chat");
+    await expect.poll(() => asked).toBe(true);
+    const list = page.getByRole("list", { name: "Conversations" });
+    const id = await theo.run("access.open_direct", { users: [owner.user] });
+    await theo.say(id, "Are you there?");
+    await expect(list.getByRole("link", { name: /Theo Lake/ })).toBeVisible();
+    release();
+    // The others are here, and so is this one.
+    await expect(list.getByRole("link", { name: /Ivy Lake/ })).toBeVisible();
+    const begun = list.getByRole("link", { name: /Theo Lake/ });
+    await expect(begun).toBeVisible();
+    // It is read, or it would wait for the owner in every test after this one.
+    await begun.click();
+    await expect(view(page).getByText("Are you there?")).toBeVisible();
+    const unread = async () => (await owner.ask("chat.unread", { channels: [id] }))[0].unread;
+    await expect.poll(unread).toBe(0);
+    await owner.context.unrouteAll({ behavior: "wait" });
+  });
+});
+
 test("an invite lets someone in, and removal shuts the door", async ({
   owner,
   browser,

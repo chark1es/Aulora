@@ -13,7 +13,7 @@ use aulora_api::{
 use aulora_client_notes::{Branch, Order, Which};
 use aulora_web_identity::moment;
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{Choice, For, Show, empty, fresh_id, icon, icons, when_near};
+use aulora_web_ui::{Choice, For, Show, empty, follows, fresh_id, icon, icons};
 use aulora_web_workspace::workspace;
 use leptos::{ev::DragEvent, prelude::*};
 
@@ -85,15 +85,9 @@ pub fn library(shell: Shell) -> AnyView {
     let end = move || {
         let count = most();
         (count < notes.with(Vec::len)).then(|| {
-            let node = NodeRef::new();
-            when_near(node, move || {
+            follows("More notes follow.", move || {
                 drawn.try_set((list.get_untracked(), count + STEP));
-            });
-            view! {
-                <span class="hint" node_ref=node>
-                    "More notes follow."
-                </span>
-            }
+            })
         })
     };
     let some = move || {

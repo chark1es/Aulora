@@ -165,8 +165,17 @@ impl Parcels {
         });
     }
 
-    /// Every file is there.
+    fn is_waiting(&self, parcel: &Parcel) -> bool {
+        self.all
+            .with_untracked(|all| all.iter().any(|one| one.is(parcel)))
+    }
+
+    /// Every file is there. Nothing leaves if somebody has taken the message back: its tray is in
+    /// the field again then, and still tells of its files here.
     fn leave(&self, room: Room, parcel: Parcel, files: Vec<Id>) {
+        if !self.is_waiting(&parcel) {
+            return;
+        }
         let Written { message, also, .. } = parcel.written.get_value();
         if message.body.is_empty() && files.is_empty() {
             // Somebody has removed all of its files.
@@ -195,6 +204,9 @@ impl Parcels {
 
     /// Puts it back into the field, which has to be empty.
     fn take_back(&self, room: Room, parcel: Parcel, field: Field) {
+        if !self.is_waiting(&parcel) {
+            return;
+        }
         let Written {
             message,
             also,

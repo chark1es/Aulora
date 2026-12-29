@@ -63,12 +63,15 @@ fn reach(start: f64, end: f64, before: f64, at: f64, view: f64) -> f64 {
 }
 
 /// `size` is how many rows and columns there are. `cell` says what is in one, and is asked again
-/// for all of them when `version` changes. `at` is the cell that someone is at.
+/// for all of them when `version` changes. `at` is the cell that someone is at. `table` says which
+/// table it is: with another one, that cell comes into view, and with a newer version of the same
+/// one whoever reads it stays where they are.
 #[component]
 pub fn Grid(
     #[prop(into)] label: Signal<String>,
     #[prop(into)] size: Signal<(usize, usize)>,
     #[prop(into)] version: Signal<u32>,
+    #[prop(into)] table: Signal<usize>,
     head: fn(usize) -> String,
     cell: Callback<(usize, usize), GridCell>,
     at: RwSignal<(usize, usize)>,
@@ -127,11 +130,20 @@ pub fn Grid(
         // The browser tells of it only with the next frame.
         look();
     };
-    Effect::new(move |_| {
+    Effect::new(move |before: Option<usize>| {
         // Whoever gives a memo needs it read, or nobody hears of it.
         size.with(|_| ());
         version.with(|_| ());
-        once_drawn(look);
+        let now = table.get();
+        let is_other = before.is_some_and(|before| before != now);
+        once_drawn(move || {
+            if is_other && let Some(at) = at.try_get_untracked() {
+                show(at);
+            } else {
+                look();
+            }
+        });
+        now
     });
     let resized = window_event_listener(resize, move |_| look());
     on_cleanup(move || resized.remove());

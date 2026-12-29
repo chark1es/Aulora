@@ -63,6 +63,13 @@ pub fn clear_draft(store: &mut Store, stream: &str, slot: &str) {
     write(store, stream, slot, "");
 }
 
+/// Deletes the draft of a text that the server has now, unless it is another one by then.
+pub(crate) fn clear_sent(store: &mut Store, stream: &str, slot: &str, sent: &str) {
+    if store.draft(stream, slot).is_ok_and(|now| now.text == sent) {
+        clear_draft(store, stream, slot);
+    }
+}
+
 fn has_words(text: &str) -> bool {
     !text.trim().is_empty()
 }

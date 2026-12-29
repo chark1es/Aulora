@@ -8,7 +8,9 @@ use aulora_client_board::{reordered, rights::Refusal};
 use aulora_web_client::new_id;
 use aulora_web_identity::run;
 use aulora_web_shell::{Part, Route, piece};
-use aulora_web_ui::{Confirm, Dialog, For, Show, TextArea, TextField, Toggle, empties, fresh_id};
+use aulora_web_ui::{
+    Confirm, Dialog, For, Show, Text, TextArea, TextField, Toggle, empties, fresh_id,
+};
 use aulora_web_workspace::choose_people;
 use leptos::prelude::*;
 use std::collections::BTreeSet;
@@ -153,7 +155,7 @@ fn Columns(open: Open) -> impl IntoView {
             <ul role="list" class="rows" aria-labelledby=heading.clone()>
                 <For
                     each=move || columns.get()
-                    key=|column| (column.id.clone(), column.name.clone(), column.wip_limit)
+                    key=|column| column.id.clone()
                     let(column)
                 >
                     <OneColumn open columns column />
@@ -173,25 +175,40 @@ fn Columns(open: Open) -> impl IntoView {
 
 #[component]
 fn OneColumn(open: Open, columns: Memo<Vec<Column>>, column: Column) -> impl IntoView {
+    let written = |limit: Option<u32>| limit.map(|n| n.to_string()).unwrap_or_default();
     let id = StoredValue::new(column.id.clone());
-    let own = column.name.clone();
-    let name = RwSignal::new(column.name.clone());
-    let limit = RwSignal::new(column.wip_limit.map(|n| n.to_string()).unwrap_or_default());
+    let own = RwSignal::new(column.name.clone());
+    // The fields stay while others change the board, and while a save is on its way.
+    let (name, limit) = (Text::new(column.name), Text::new(written(column.wip_limit)));
+    Effect::new(move |_| {
+        let now = columns.with(|all| id.with_value(|id| all.iter().find(|c| c.id == *id).cloned()));
+        if let Some(now) = now {
+            own.set(now.name.clone());
+            name.follow(now.name);
+            limit.follow(written(now.wip_limit));
+        }
+    });
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let (name, limit) = (name.get_untracked(), limit.get_untracked());
+        let (Some(new_name), Some(new_limit)) = (name.ready(), limit.ready()) else {
+            return;
+        };
+        let (new_name, new_limit) = (new_name.trim().to_owned(), new_limit.trim().to_owned());
+        let saved = (new_name.clone(), new_limit.clone());
         open.set(
             |board, change| {
                 let mut columns = board.columns.clone();
                 let own = columns.iter_mut().find(|c| id.with_value(|id| c.id == *id));
                 if let Some(own) = own {
-                    own.name = name;
-                    own.wip_limit = limit.trim().parse().ok();
+                    own.name = new_name;
+                    own.wip_limit = new_limit.parse().ok();
                 }
                 change.columns = Some(columns);
             },
             move |done| {
                 if done {
+                    name.saved(saved.0);
+                    limit.saved(saved.1);
                     open.shell.say("Saved");
                 }
             },
@@ -240,15 +257,17 @@ fn OneColumn(open: Open, columns: Memo<Vec<Column>>, column: Column) -> impl Int
     view! {
         <li>
             <details>
-                <summary>{own}</summary>
+                <summary>{move || own.get()}</summary>
                 <form on:submit=save>
-                    <TextField label="Name of the column" value=name />
+                    <TextField label="Name of the column" value=name.value />
+                    {name.meanwhile()}
                     <TextField
                         label="Cards at most (empty for any number)"
                         kind="number"
-                        value=limit
+                        value=limit.value
                         required=false
                     />
+                    {limit.meanwhile()}
                     <div class="actions">
                         <button class="button primary" type="submit">
                             "Save column"
@@ -308,10 +327,10 @@ fn Labels(open: Open) -> impl IntoView {
             <ul role="list" class="rows" aria-labelledby=heading.clone()>
                 <For
                     each=move || labels.get()
-                    key=|label| (label.id.clone(), label.name.clone(), label.color.clone())
+                    key=|label| label.id.clone()
                     let(label)
                 >
-                    <OneLabel open label />
+                    <OneLabel open labels label />
                 </For>
             </ul>
             <Show when=move || { labels.with(Vec::len) < MAX_LABELS }>
@@ -328,26 +347,41 @@ fn Labels(open: Open) -> impl IntoView {
 }
 
 #[component]
-fn OneLabel(open: Open, label: Label) -> impl IntoView {
+fn OneLabel(open: Open, labels: Memo<Vec<Label>>, label: Label) -> impl IntoView {
     let id = StoredValue::new(label.id.clone());
-    let own = label.name.clone();
-    let shown = label.color.clone();
-    let (name, color) = (RwSignal::new(label.name), RwSignal::new(label.color));
+    let own = RwSignal::new(label.name.clone());
+    let shown = RwSignal::new(label.color.clone());
+    let (name, color) = (Text::new(label.name), Text::new(label.color));
+    Effect::new(move |_| {
+        let now = labels.with(|all| id.with_value(|id| all.iter().find(|l| l.id == *id).cloned()));
+        if let Some(now) = now {
+            own.set(now.name.clone());
+            shown.set(now.color.clone());
+            name.follow(now.name);
+            color.follow(now.color);
+        }
+    });
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let (name, color) = (name.get_untracked(), color.get_untracked());
+        let (Some(new_name), Some(new_color)) = (name.ready(), color.ready()) else {
+            return;
+        };
+        let new_name = new_name.trim().to_owned();
+        let saved = (new_name.clone(), new_color.clone());
         open.set(
             |board, change| {
                 let mut labels = board.labels.clone();
                 let own = labels.iter_mut().find(|l| id.with_value(|id| l.id == *id));
                 if let Some(own) = own {
-                    own.name = name;
-                    own.color = color;
+                    own.name = new_name;
+                    own.color = new_color;
                 }
                 change.labels = Some(labels);
             },
             move |done| {
                 if done {
+                    name.saved(saved.0);
+                    color.saved(saved.1);
                     open.shell.say("Saved");
                 }
             },
@@ -367,13 +401,15 @@ fn OneLabel(open: Open, label: Label) -> impl IntoView {
         <li>
             <details>
                 <summary>
-                    <span class="tag label" style=("--label", shown)>
-                        {own}
+                    <span class="tag label" style=("--label", move || shown.get())>
+                        {move || own.get()}
                     </span>
                 </summary>
                 <form on:submit=save>
-                    <TextField label="Name of the label" value=name />
-                    <TextField label="Color" kind="color" value=color />
+                    <TextField label="Name of the label" value=name.value />
+                    {name.meanwhile()}
+                    <TextField label="Color" kind="color" value=color.value />
+                    {color.meanwhile()}
                     <div class="actions">
                         <button class="button primary" type="submit">
                             "Save label"

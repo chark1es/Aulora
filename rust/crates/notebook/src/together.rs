@@ -164,6 +164,16 @@ impl App {
         if self.accounts.all()[0].is_online() {
             self.cut();
         }
+        // A command without an answer is only in memory, so it ends with the app. The old
+        // connection would send it again.
+        let Self {
+            accounts,
+            number,
+            socket,
+            ..
+        } = Self::new();
+        (self.accounts, self.number, self.socket) = (accounts, number, socket);
+        self.retry = None;
         self.jobs.clear();
         self.says.clear();
         self.frames.clear();
@@ -173,7 +183,8 @@ impl App {
         let (runner, step) = Runner::new(&mut self.accounts, self.number, id("mira"), now);
         self.runner = runner;
         self.take(step);
-        self.settle();
+        // It has begun to connect, and doesn't get there yet.
+        self.cut();
     }
 
     fn now(&self) -> Clock {
@@ -489,6 +500,49 @@ fn the_device_remembers_the_order_of_the_lists() {
     app.restart();
     app.call(Notebook::open_library);
     assert_eq!((app.book().order(), names(&app)), (Order::Updated, before));
+}
+
+/// The app ends before the server's answer. What this device has of the note is from before the
+/// save, so it says nothing about that.
+#[test]
+fn an_undone_change_is_taken_back_also_if_the_app_ends_during_its_save() {
+    for (got_there, is_open) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut app = opened();
+        app.write("a", "one two");
+        app.pass(1500);
+        assert!(app.command("notes.update").is_some());
+        app.write("a", "one");
+        app.call(Notebook::pause);
+        assert!(has_unsaved(&app.store).unwrap());
+        app.restart();
+        if is_open {
+            app.open("a");
+            assert_eq!(app.page("a").body(), "one");
+        }
+        app.reconnect(START + 1);
+        app.belongs(true);
+        app.pass(1500);
+        assert!(app.command("notes.update").is_none());
+        assert!(app.book().unsaved_mark().is_some());
+        let now = if got_there {
+            note("a", 2, "one two")
+        } else {
+            note("a", 1, "one")
+        };
+        app.answer("note", &now);
+        app.pass(1500);
+        let command = app.command("notes.update");
+        assert_eq!(command.is_some(), got_there);
+        if let Some((op, args)) = command {
+            assert_eq!(
+                (&args["body"], &args["revision"]),
+                (&json!("one"), &json!(2))
+            );
+            app.done(&op, json!(3));
+        }
+        assert!(app.book().unsaved_mark().is_none());
+        assert!(!has_unsaved(&app.store).unwrap());
+    }
 }
 
 #[test]

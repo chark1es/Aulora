@@ -6,7 +6,7 @@ use aulora_api::{
     bots::{Deploy, GetSource, Source},
 };
 use aulora_client_settings::{
-    bot::{FileChange, changes, variables},
+    bot::{FileChange, changes, plain, variables},
     words::RIGHTS,
 };
 use aulora_web_notes::Changes;
@@ -38,10 +38,10 @@ fn file(change: FileChange<'_>) -> AnyView {
         (_, None) => "deleted",
         _ => "changed",
     };
-    let text = |text: Option<&str>| text.unwrap_or_default().to_owned();
+    let text = |text: Option<&str>| plain(text.unwrap_or_default()).0;
     view! {
         <h3>
-            <code>{change.path.to_owned()}</code>
+            <code>{plain(change.path).0}</code>
             {format!(", {what}")}
         </h3>
         <Changes before=text(change.before) after=text(change.after) />
@@ -52,7 +52,19 @@ fn file(change: FileChange<'_>) -> AnyView {
 impl Pair {
     fn draw(&self) -> AnyView {
         let (next, runs) = (&self.next, self.runs.as_ref());
-        let files: Vec<AnyView> = changes(runs, next).into_iter().map(file).collect();
+        let changed = changes(runs, next);
+        let is_odd = |one: &FileChange<'_>| {
+            let texts = [Some(one.path), one.before, one.after];
+            texts.into_iter().flatten().any(|text| plain(text).1)
+        };
+        let odd = changed.iter().any(is_odd).then(|| {
+            view! {
+                <p class="problem" role="alert">
+                    "There are letters in here that nobody sees, or that change the order in which others are read. Each stands as a mark such as [U+202E]. Code with them can do something else than it seems to."
+                </p>
+            }
+        });
+        let files: Vec<AnyView> = changed.into_iter().map(file).collect();
         let same = files
             .is_empty()
             .then(|| view! { <p>"The code is the same."</p> });
@@ -72,6 +84,7 @@ impl Pair {
             <p class="hint">{compared}</p>
             {language}
             {variables}
+            {odd}
             {same}
             {files}
         }

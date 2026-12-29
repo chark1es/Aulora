@@ -98,13 +98,28 @@ impl Naming {
                 .map(|at| all[at].clone())
                 .collect::<Vec<_>>()
         });
+        let chosen = RwSignal::new(0);
+        // More names can come while somebody chooses. The choice stays on its name, or Enter would
+        // take somebody else from one moment to the next.
+        Effect::new(move |before: Option<(Option<(Token, usize)>, Vec<_>)>| {
+            let now = (open.get(), found.get());
+            if let Some((token, names)) = before
+                && token == now.0
+                && names != now.1
+            {
+                let own = names.get(chosen.get_untracked());
+                let at = own.and_then(|own| now.1.iter().position(|one| one == own));
+                chosen.set(at.unwrap_or(0));
+            }
+            now
+        });
         Self {
             text,
             node,
             wanted,
             open,
             found,
-            chosen: RwSignal::new(0),
+            chosen,
             list: StoredValue::new(fresh_id("names")),
             refused: StoredValue::new(None),
             before: StoredValue::new(String::new()),

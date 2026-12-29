@@ -408,6 +408,26 @@ fn settings_are_saved_one_by_one(cx: &mut TestAppContext) {
     assert_eq!((labels.len(), &labels[1]["name"]), (2, &json!("Stone")));
 }
 
+#[gpui::test]
+fn a_limit_that_someone_types_on_after_saving_it_stays(cx: &mut TestAppContext) {
+    let mut stage = stage("board/settings/b1", cx);
+    follows(&mut stage, "board:b1", cx);
+    stage.snapshot("board:b1", 1, board(&three()), cx);
+    tab_to(&stage, "Cards at most in In progress", cx);
+    type_in(stage.window, "3", cx);
+    stage.press("enter", cx);
+    let first = sent(&mut stage, "board.update", cx);
+    assert_eq!(first["args"]["columns"][1]["wipLimit"], 3);
+    type_in(stage.window, "0", cx);
+    done(&stage, &first, json!(2), cx);
+    stage.press("enter", cx);
+    stage.wait("the second limit", cx, |this, _| {
+        this.left("board.update").len() == 2
+    });
+    let second = sent(&mut stage, "board.update", cx);
+    assert_eq!(second["args"]["columns"][1]["wipLimit"], 30);
+}
+
 /// Finds each of these where a screen reader does. Text without an ID isn't there.
 fn reads(stage: &Stage, all: &[&str], cx: &mut TestAppContext) {
     let page = stage.page(cx);

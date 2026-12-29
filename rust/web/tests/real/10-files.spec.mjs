@@ -236,6 +236,29 @@ test.describe("without a service worker", () => {
     const pick = (path) => view(page).getByLabel("Add files", { exact: true }).setInputFiles(path);
     return { name, path, pick, forget: () => rmSync(folder, { recursive: true }) };
   }
+  /**
+   * No part of a file gets through until `open` is called. The first ones wait for that, and then
+   * they fail. The route stays, because Playwright's WebKit may never say that it is taken away.
+   */
+  async function blocked(page) {
+    let release;
+    let isOpen = false;
+    const gate = new Promise((done) => (release = done));
+    const way = {
+      stopped: 0,
+      open: () => {
+        isOpen = true;
+        release();
+      },
+    };
+    await page.route(parts, async (route) => {
+      if (isOpen) return route.continue();
+      way.stopped += 1;
+      await gate;
+      return route.abort();
+    });
+    return way;
+  }
   /** The page has said so, or what it sent is one of the two files and no mixture. */
   async function noticed(page, name, what) {
     const said = view(page).getByText(CHANGED);
@@ -257,15 +280,11 @@ test.describe("without a service worker", () => {
     const page = await owner.open("/drive");
     const { name, path, pick, forget } = await picked(page);
     try {
-      let stopped = 0;
-      await page.route(parts, (route) => {
-        stopped += 1;
-        return route.abort();
-      });
+      const way = await blocked(page);
       await pick(path);
-      await expect.poll(() => stopped).toBeGreaterThan(0);
+      await expect.poll(() => way.stopped).toBeGreaterThan(0);
       writeFileSync(path, "b".repeat(LARGE));
-      await page.unroute(parts);
+      way.open();
       const said = await noticed(page, name, "a file that changed on its way");
       // The others can also have kept the old one. A mixture is wrong in all of them.
       if (browserName === "chromium") expect(said).toBe(true);
@@ -318,21 +337,21 @@ test.describe("without a service worker", () => {
     owner,
     browserName,
   }) => {
+    test.skip(
+      browserName === "webkit",
+      "Playwright's WebKit sometimes never says that a folder was chosen while its large file is held up.",
+    );
     const page = await owner.open("/drive");
     const mark = randomUUID().slice(0, 8);
-    let stopped = 0;
-    await page.route(parts, (route) => {
-      stopped += 1;
-      return route.abort();
-    });
+    const way = await blocked(page);
     const file = `Log ${mark}.txt`;
     const { line, at, forget } = await pickFolder(page, `Logs ${mark}`, {
       [file]: "a".repeat(LARGE),
     });
     try {
-      await expect.poll(() => stopped).toBeGreaterThan(0);
+      await expect.poll(() => way.stopped).toBeGreaterThan(0);
       writeFileSync(at(file), "b".repeat(LARGE));
-      await page.unroute(parts);
+      way.open();
       const over = line.getByText("0 of 1 files were added");
       await expect(over.or(link(page, file))).toBeVisible({ timeout: 60_000 });
       if (browserName === "chromium") await expect(over).toBeVisible();

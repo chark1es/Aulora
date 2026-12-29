@@ -4,7 +4,8 @@
 //
 // usage: trial.mjs <built engine> <LiveKit> <results> <browser>[+<browser>]
 // With two browsers, every second person is in the other one. ROUNDS says how
-// often everything is done, and ONLY picks scenarios by a part of their name.
+// often everything is done, and ONLY picks scenarios by a part of their name. HALF, 1 or 2, does
+// every second one of them, for two jobs beside each other.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
@@ -750,7 +751,7 @@ const scenarios = {
       track_sid: microphone.sid,
       muted: true,
     });
-    await room.mine("a", "microphone", "muted");
+    await room.mine("a", "microphone", "silenced");
     await room.hears("b", []);
     await room.call("a", "mute", "microphone", false);
     await room.hears("b", ["a"]);
@@ -1344,18 +1345,22 @@ try {
     }
   }
   const wanted = process.env.ONLY ?? "";
-  const list = names.includes("chromium-picker")
+  const half = Number(process.env.HALF || 0);
+  if (![0, 1, 2].includes(half)) throw new Error(`HALF is 1 or 2, and not ${process.env.HALF}`);
+  const all = names.includes("chromium-picker")
     ? Object.entries(extras)
     : names.includes("firefox-silent")
     ? Object.entries(silent)
     : measures
     ? Object.entries(shares)
     : [...Object.entries(scenarios), ...(names.length === 1 && !names.includes("safari") ? Object.entries(extras) : [])];
+  const list = all
+    .filter(([name]) => name.includes(wanted))
+    .filter((_, at) => half === 0 || at % 2 === half - 1);
   const began = Date.now();
   /** Why the last scenarios failed, without who and how much. */
   let streak = { reasons: [], length: 0 };
   for (const [name, scenario] of list) {
-    if (!name.includes(wanted)) continue;
     if (streak.length >= 5) {
       table.push({ name, good: 0, runs: 0, slowest: 0, notes: `not tried: ${streak.reasons[0]}` });
       continue;
@@ -1406,7 +1411,7 @@ try {
 const missing = () =>
   Object.keys(shares).filter((name) => !table.some((row) => row.name === name && row.good));
 const lines = [
-  `### ${browsers}`,
+  `### ${browsers}${process.env.HALF ? `, half ${process.env.HALF}` : ""}`,
   "",
   ...names
     .filter((_, at) => tabs[at] && !tabs[at].about.paints)

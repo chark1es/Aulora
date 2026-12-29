@@ -45,6 +45,8 @@ pub struct Page {
     /// A box was ticked, and nobody typed. That isn't worth a decision.
     pub(crate) quick: bool,
     pub(crate) contested: bool,
+    /// The keyboard is in the middle of a word.
+    pub(crate) composing: bool,
     pub(crate) sending: Option<UpdateNote>,
     /// Something is asked about it.
     pub(crate) loading: bool,
