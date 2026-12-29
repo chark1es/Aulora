@@ -81,6 +81,12 @@ pub struct Shell {
     pub(crate) deleting: StoredValue<bool>,
     /// The server can't be told yet that someone has signed out.
     pub(crate) stuck: RwSignal<bool>,
+    /// This browser remembers that, also when the page is gone.
+    pub(crate) marked: RwSignal<bool>,
+    /// The names of the stores that this page is opening.
+    pub(crate) opening: StoredValue<Vec<String>>,
+    /// One of them that has to go as soon as it is open.
+    pub(crate) owed: StoredValue<Option<String>>,
     /// For [`Phase::SomeoneElse`]: the address of whoever is signed in now, and
     /// whether the last account's unsent work is stored.
     pub(crate) newcomer: RwSignal<Option<String>>,
@@ -132,6 +138,9 @@ impl Shell {
             leaving: StoredValue::new(false),
             deleting: StoredValue::new(false),
             stuck: RwSignal::new(false),
+            marked: RwSignal::new(true),
+            opening: StoredValue::new(vec![]),
+            owed: StoredValue::new(None),
             newcomer: RwSignal::new(None),
             stays: RwSignal::new(true),
             config: Shared::new(None),
@@ -533,6 +542,10 @@ impl Shell {
         document().set_title("Aulora");
         if let Some(user) = self.user.get_untracked() {
             self.last.set_value(Some(user));
+            // Both can have words of the account. What comes after this is for whoever is
+            // here now.
+            self.announcement.set(String::new());
+            self.told.set(None);
         }
         self.user.set(None);
         self.local.set_value(None);
@@ -591,13 +604,20 @@ impl Shell {
                 shell.storage.set(Storage::MemoryOnly);
                 return;
             };
+            let name = account.storage_name();
+            shell.opening.update_value(|all| all.push(name.clone()));
             let opened = Local::open(account).await;
-            if shell.storage.get_untracked() == Storage::MemoryOnly {
-                // Too late. The views are in use without it.
-                return;
-            }
-            if shell.user.with_untracked(|u| u.as_ref() != Some(&user)) {
-                // Signed out meanwhile. Dropping it frees the account.
+            shell.opening.update_value(|all| {
+                if let Some(at) = all.iter().position(|own| *own == name) {
+                    all.swap_remove(at);
+                }
+            });
+            // The views are in use without it, or it is about somebody who has signed out.
+            // Dropping it frees the account.
+            if shell.storage.get_untracked() == Storage::MemoryOnly
+                || shell.user.with_untracked(|u| u.as_ref() != Some(&user))
+            {
+                shell.opened_late(opened).await;
                 return;
             }
             let Ok(local) = opened else {
@@ -740,7 +760,9 @@ impl Shell {
             shell.look();
         });
         let _ = window_event_listener_untyped("beforeunload", move |event| {
-            if shell.unsaved.with_untracked(|u| !u.is_empty()) {
+            // Nobody would go on with a sign-out that only this page knows of.
+            let alone = shell.leaving.get_value() && !shell.marked.get_untracked();
+            if alone || shell.unsaved.with_untracked(|u| !u.is_empty()) {
                 event.prevent_default();
             }
         });

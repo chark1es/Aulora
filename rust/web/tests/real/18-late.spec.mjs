@@ -50,6 +50,63 @@ test("a profile leaves alone what is typed before it is here", async ({ member }
   await expect(field(view(page), "About you")).toHaveValue("Keeps the maps");
 });
 
+test("a page asks before it closes over a profile or a note that isn't saved", async ({ member }) => {
+  const theo = await member("Theo Park");
+  const nora = await member("Nora Finch");
+  const closes = async (page) => {
+    const asked = page.waitForEvent("dialog");
+    const closing = page.close({ runBeforeUnload: true });
+    const dialog = await asked;
+    expect(dialog.type()).toBe("beforeunload");
+    await dialog.accept();
+    await closing;
+  };
+  for (const [path, name] of [
+    ["/settings", "About you"],
+    [`/people/${nora.user}`, "Your private note"],
+  ]) {
+    const page = await theo.open(path);
+    // Browsers ask only for a page that somebody has used.
+    await field(view(page), name).click();
+    await field(view(page), name).fill("Three paragraphs");
+    await closes(page);
+  }
+  // Saved, it asks nothing.
+  const page = await theo.open("/settings");
+  await field(view(page), "About you").click();
+  await field(view(page), "About you").fill("Three paragraphs");
+  await view(page).getByRole("button", { name: "Save the text" }).click();
+  await expect(page.locator("body > .quiet")).toContainText("Saved");
+  let asked = false;
+  page.on("dialog", (dialog) => {
+    asked = true;
+    return dialog.accept();
+  });
+  const gone = page.waitForEvent("close");
+  await page.close({ runBeforeUnload: true });
+  await gone;
+  expect(asked).toBe(false);
+});
+
+test("a text about oneself from another device isn't replaced without a word", async ({ member }) => {
+  const theo = await member("Theo Park");
+  await theo.run("people.set_bio", { bio: "Keeps the huts" });
+  const page = await theo.open("/settings");
+  const about = field(view(page), "About you");
+  await expect(about).toHaveValue("Keeps the huts");
+  await about.fill("Keeps the maps");
+  await theo.run("people.set_bio", { bio: "Keeps the boats" });
+  const bio = async () => (await theo.ask("people.profile", { user: theo.user })).bio;
+  await view(page).getByRole("button", { name: "Save the text" }).click();
+  await expect(view(page).getByText(OTHERS)).toBeVisible();
+  await expect(view(page).getByText("Keeps the boats", { exact: true })).toBeVisible();
+  await expect(about).toHaveValue("Keeps the maps");
+  expect(await bio()).toBe("Keeps the boats");
+  await view(page).getByRole("button", { name: "Keep mine" }).click();
+  await view(page).getByRole("button", { name: "Save the text" }).click();
+  await expect.poll(bio).toBe("Keeps the maps");
+});
+
 test("a note and a nickname stay while something else about the person comes", async ({
   owner,
   member,

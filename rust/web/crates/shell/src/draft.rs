@@ -19,6 +19,8 @@ pub struct Draft {
     /// What is stored can't be read, because this browser was without the server for too
     /// long. Nothing may take its place until it was read.
     unread: StoredValue<bool>,
+    /// What was typed is only here. It would be lost with its view.
+    unkept: RwSignal<bool>,
 }
 
 impl Draft {
@@ -30,7 +32,9 @@ impl Draft {
             slot: StoredValue::new(slot),
             revision: StoredValue::new(0),
             unread: StoredValue::new(true),
+            unkept: RwSignal::new(false),
         };
+        shell.protect(draft.unkept.into());
         draft.read();
         Effect::new(move |_| draft.save(&draft.text.get()));
         let link = shell.link();
@@ -94,11 +98,19 @@ impl Draft {
     }
 
     fn save(&self, text: &str) {
+        let is_kept = self.store(text);
+        if self.unkept.try_get_untracked() == Some(is_kept) {
+            self.unkept.set(!is_kept);
+        }
+    }
+
+    /// Whether nothing is lost when this goes.
+    fn store(&self, text: &str) -> bool {
         let Some(local) = self.shell.local() else {
-            return;
+            return text.is_empty();
         };
         if self.unread.get_value() {
-            return;
+            return text.is_empty();
         }
         let (stream, slot) = (self.stream.get_value(), self.slot.get_value());
         let write = |base| local.with(|store| store.save_draft(&stream, &slot, base, text));
@@ -108,9 +120,11 @@ impl Draft {
             Ok(DraftSave::Conflict(other)) => write(other.revision),
             saved => saved,
         };
-        if let Ok(DraftSave::Saved(revision)) = saved {
-            self.revision.set_value(revision);
-        }
+        let Ok(DraftSave::Saved(revision)) = saved else {
+            return text.is_empty();
+        };
+        self.revision.set_value(revision);
+        true
     }
 
     /// Names the saved text for the outbox, which clears it when it takes over.
