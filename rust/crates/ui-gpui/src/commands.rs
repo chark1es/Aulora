@@ -82,6 +82,9 @@ impl Shell {
         tab
     }
     pub(super) fn target(&self, tab: Tab, cx: &App) -> FocusHandle {
+        if let Some(page) = self.stands_in(cx) {
+            return page.focus.clone();
+        }
         if self.detached {
             return self.open_button.clone();
         }
@@ -210,6 +213,9 @@ impl Shell {
         }
     }
     fn restore(&self, cx: &App) -> FocusHandle {
+        if let Some(page) = self.stands_in(cx) {
+            return page.focus.clone();
+        }
         self.memory
             .get(&self.workspace.focused())
             .cloned()

@@ -393,7 +393,11 @@ impl Render for Shell {
             return self.cover_page(w, cx).into_any_element();
         }
         let marker = self.begin_frame(w, cx);
-        let body = self.workspace_body(width, w, cx);
+        let page = self.stands_in(cx).map(|page| page.view.clone());
+        let body = match page {
+            Some(page) => row().relative().flex_1().min_w_0().h_full().child(page),
+            None => self.workspace_body(width, w, cx),
+        };
         self.application(body, w, cx)
             .when_some(marker, |x, m| x.child(m))
             .when_some(sample, |x, sample| {

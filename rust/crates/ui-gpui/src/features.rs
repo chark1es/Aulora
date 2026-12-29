@@ -157,6 +157,9 @@ impl Shell {
         if !w.is_window_active() || self.has_cover() || self.detached {
             return vec![];
         }
+        if self.stands_in(cx).is_some() {
+            return vec![];
+        }
         let Some(server) = self.profile.read(cx).at(self.server) else {
             return vec![];
         };
@@ -345,6 +348,7 @@ impl Host {
             let leaves = shell.workspace.root().leaves();
             shell.server == self.server
                 && !shell.has_cover()
+                && shell.stands_in(cx).is_none()
                 && !shell.detached
                 && self.has_tab(shell)
                 && leaves.iter().any(|leaf| leaf.active() == self.tab)

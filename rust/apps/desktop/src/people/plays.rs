@@ -95,7 +95,9 @@ impl People {
     pub(super) fn forget_plays(&mut self, cx: &mut Context<Self>) {
         /// By then every player has let go.
         const SOON: Duration = Duration::from_secs(5);
-        let servers: Vec<_> = self.accounts().all().iter().filter_map(id_of).collect();
+        let present = self.accounts().all().iter();
+        let present = present.filter(|own| own.lapse().is_none());
+        let servers: Vec<_> = present.filter_map(id_of).collect();
         let place = self.copies.clone();
         cx.defer(move |cx| aulora_player::keep_lent(&servers, cx));
         let executor = cx.background_executor().clone();

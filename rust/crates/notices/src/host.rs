@@ -105,12 +105,14 @@ pub trait Roster {
 
 impl Host for Accounts {
     fn numbers(&self) -> Vec<u64> {
-        self.all().iter().map(|account| account.number).collect()
+        // Nothing is shown of one that waits for a new sign-in.
+        let present = self.all().iter().filter(|own| own.lapse().is_none());
+        present.map(|account| account.number).collect()
     }
 
     fn account(&self, number: u64) -> Option<&dyn Known> {
         let account = Self::account(self, number)?;
-        Some(account)
+        account.lapse().is_none().then_some(account as &dyn Known)
     }
 
     fn ask_by_name(

@@ -658,6 +658,7 @@ impl People {
     /// Everyone who is signed in can talk.
     fn begin_talking(&mut self, cx: &mut Context<Self>) {
         let all = self.accounts().all().iter();
+        let all = all.filter(|it| it.lapse().is_none());
         let all: Vec<_> = all.map(|it| (it.number, it.kept.user.clone())).collect();
         self.talking
             .retain(|number, _| all.iter().any(|(here, _)| here == number));
@@ -1325,9 +1326,13 @@ impl People {
             // Its drafts stay for the next sign-in, and it answers nothing until then.
             Told::Lapsed { number, name, why } => {
                 self.waiting.remove(number);
+                let is_new = self.talking.remove(number).is_some();
                 self.follow_calls(cx, Calls::follow_accounts);
                 self.forget_plays(cx);
-                self.say(&format!("{name}: {}", why.message()), cx);
+                // It can come again with a better reason, which stands on the page.
+                if is_new {
+                    self.say(&format!("{name}: {}", why.message()), cx);
+                }
             }
             // The server takes the account, so it can also say who that is.
             Told::News {
@@ -1410,6 +1415,14 @@ impl People {
         } else if self.accounts().enter().is_none() && self.accounts().is_ready() {
             self.begin(cx);
         }
+        cx.notify();
+    }
+
+    /// Someone signs in again to an account whose session is over, in this window.
+    pub fn sign_in_again(&mut self, window: WindowId, number: u64, cx: &mut Context<Self>) {
+        self.lifted.retain(|lifted| *lifted != window);
+        self.adding = Some(window);
+        self.run(|accounts, now| accounts.begin_again(number, now), cx);
         cx.notify();
     }
 

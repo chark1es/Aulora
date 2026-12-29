@@ -184,8 +184,16 @@ impl Model {
         call: impl FnOnce(&mut Carrier, &mut Accounts, Clock) -> Step,
     ) {
         if self.access.workspace(cx).is_none() {
-            // Nobody is signed in there any more, so nothing of it may stay.
-            (self.carrier, self._wake) = (None, None);
+            // Nobody is signed in there any more, so nothing of it may stay. If they only have to
+            // sign in again, their drafts are there then.
+            if let Some(mut carrier) = self.carrier.take() {
+                let jobs = self.access.run(cx, |accounts, now| {
+                    let step = carrier.with(accounts, now, Boards::pause);
+                    (step.jobs, step.dos)
+                });
+                self.keep(jobs.unwrap_or_default(), cx);
+            }
+            self._wake = None;
             self.rescued.clear();
             self.saving.clear();
             return cx.notify();

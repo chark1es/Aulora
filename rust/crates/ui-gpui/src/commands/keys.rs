@@ -27,6 +27,23 @@ pub(crate) fn chord(key: &str, m: Modifiers) -> Option<Chord> {
     })
 }
 
+/// Whether a command has nothing to do with the tabs, so that it works while nobody sees them.
+fn leaves_tabs(id: &str) -> bool {
+    id.starts_with("server-")
+        || id.starts_with("text-")
+        || matches!(
+            id,
+            "quit"
+                | "close-window"
+                | "minimize"
+                | "zoom-window"
+                | "full-screen"
+                | "mute"
+                | "deafen"
+                | "leave-call"
+        )
+}
+
 impl Shell {
     pub(crate) fn call_key(&mut self, mute: bool, cx: &mut Context<Self>) {
         let mut call = self.call_state(cx);
@@ -81,6 +98,9 @@ impl Shell {
     /// that the key goes on to what has focus.
     pub(crate) fn run(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let number = |prefix: &str| -> Option<usize> { id.strip_prefix(prefix)?.parse().ok() };
+        if self.stands_in(cx).is_some() && !leaves_tabs(id) {
+            return false;
+        }
         if let Some(n) = number("tab-") {
             self.select_visible(Some(n - 1), w, cx);
             return !self.detached;

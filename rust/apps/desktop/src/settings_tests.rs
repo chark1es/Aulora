@@ -3,10 +3,11 @@
 use crate::{chat::tests::Stage, desktop::tests::type_in, people_tests::answer_later};
 use aulora_account::{Event, fixtures};
 use aulora_api::{
-    Code, Failure, Server,
+    Code, Failure, Server, SessionOver,
     access::{Permission, Permissions},
 };
 use aulora_api_client::Reply;
+use aulora_conversation::{Shelf, Slot};
 use aulora_storage::Store;
 use aulora_ui_gpui::{AccountRequest, Shell};
 use gpui::{Context, TestAppContext, Window};
@@ -416,6 +417,87 @@ fn signing_out_without_a_connection_says_what_nobody_can_know(cx: &mut TestAppCo
 
 fn is_signed_in(stage: &Stage, cx: &mut TestAppContext) -> bool {
     cx.update(|cx| !stage.people.read(cx).accounts().all().is_empty())
+}
+
+/// The server ends Mira's session, and says this of it.
+fn ends(stage: &Stage, reason: Option<SessionOver>, cx: &mut TestAppContext) {
+    stage.hear(Server::SignInRequired { reason }, cx);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn whoever_has_to_sign_in_again_keeps_what_they_wrote(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    type_in(stage.window, "Half a thought", cx);
+    let server = stage.server(cx);
+    let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
+    ends(&stage, Some(SessionOver::PasswordChanged), cx);
+    assert!(is_signed_in(&stage, cx), "it waits for them");
+    let page = stage.page(cx);
+    for words in [
+        "The password of this account was changed or removed.",
+        "What you haven’t sent is still on this computer",
+        "Sign in again",
+        "Remove from this computer",
+    ] {
+        assert!(page.contains(words), "{words}: {page}");
+    }
+    // Nothing of the workspace is shown until then.
+    assert!(!page.contains("Half a thought") && !page.contains("general"));
+    // The store has it all the same.
+    let (sender, found) = std::sync::mpsc::channel();
+    let look = move |store: &mut Store| {
+        let draft = Shelf::default().draft(store, &fixtures::id("general"), &Slot::Channel);
+        sender.send(draft.unwrap()).unwrap();
+    };
+    cx.update(|cx| access.store(look, cx)).detach();
+    let draft = std::cell::RefCell::new(None);
+    stage.wait("the store", cx, |_, _| {
+        *draft.borrow_mut() = found.try_recv().ok();
+        draft.borrow().is_some()
+    });
+    assert_eq!(draft.take().as_deref(), Some("Half a thought"));
+
+    // The page has the keyboard. It leads to the server that is known already.
+    stage.tab_to("Sign in again", cx);
+    stage.press("enter", cx);
+    let enters = |stage: &Stage, cx: &mut TestAppContext| {
+        cx.update(|cx| stage.people.read(cx).accounts().enter().is_some())
+    };
+    assert!(enters(&stage, cx) && !stage.page(cx).contains("Remove from this computer"));
+}
+
+#[gpui::test]
+fn whoever_does_not_come_back_removes_the_account_from_this_computer(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    ends(&stage, None, cx);
+    assert!(stage.page(cx).contains("Your session is over."));
+    stage.tab_to("Remove from this computer", cx);
+    stage.press("enter", cx);
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert!(
+        question.starts_with("Remove your account in "),
+        "{question}"
+    );
+    assert!(detail.contains("on this computer is deleted."), "{detail}");
+    cx.simulate_prompt_answer("Remove");
+    cx.run_until_parked();
+    assert!(!is_signed_in(&stage, cx));
+    assert!(!stage.page(cx).contains("Your session is over."));
+}
+
+#[gpui::test]
+fn a_device_that_is_signed_out_from_elsewhere_keeps_nothing(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    type_in(stage.window, "Half a thought", cx);
+    ends(&stage, Some(SessionOver::Ended), cx);
+    assert!(!is_signed_in(&stage, cx) && !cx.has_pending_prompt());
+    let page = stage.page(cx);
+    assert!(page.contains("You were signed out of "), "{page}");
+    assert!(!page.contains("Half a thought") && !page.contains("Remove from this computer"));
 }
 
 #[gpui::test]

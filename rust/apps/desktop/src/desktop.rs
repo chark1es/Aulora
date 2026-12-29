@@ -4,6 +4,7 @@ use crate::{
     Event,
     calls::{self, BackToCall, Calling, CallsFeature, Float},
     instance::Handed,
+    lapsed::Lapsed,
     licences::LicencesFeature,
     motion, notices, open,
     people::{Heard, People, Unsaved, id_of},
@@ -806,6 +807,7 @@ impl Desktop {
             return;
         };
         self.cover(shell, window, cx);
+        self.stand_in(shell, window, cx);
         let desktop = self.clone();
         window
             .subscribe(
@@ -874,6 +876,7 @@ impl Desktop {
                     return;
                 };
                 self.cover(&shell, window, cx);
+                self.stand_in(&shell, window, cx);
                 if let Some((at, id)) = &arrived
                     && *at == window.window_handle().window_id()
                 {
@@ -945,6 +948,28 @@ impl Desktop {
             (page.into(), first)
         });
         shell.update(cx, |shell, cx| shell.set_cover(page, window, cx));
+    }
+
+    /// Shows the way back in the place of what belongs to an account whose session is over.
+    fn stand_in(&self, shell: &Entity<Shell>, window: &Window, cx: &mut App) {
+        let Some(people) = self.people.get() else {
+            return;
+        };
+        let all = people.read(cx).accounts().all().iter();
+        let all = all.filter_map(|own| Some((id_of(own)?, own.lapse().is_some())));
+        for (server, lapsed) in all.collect::<Vec<_>>() {
+            if lapsed == shell.read(cx).has_stand_in(&server) {
+                continue;
+            }
+            let page = lapsed.then(|| {
+                let (people, weak) = (people.clone(), shell.downgrade());
+                let window = window.window_handle().window_id();
+                let page = cx.new(|cx| Lapsed::new(people, weak, window, server.clone(), cx));
+                let first = page.read(cx).first();
+                (page.into(), first)
+            });
+            shell.update(cx, |shell, cx| shell.set_stand_in(&server, page, cx));
+        }
     }
 
     /// What signing out of a server would lose, in every window.
@@ -1038,6 +1063,8 @@ impl Desktop {
             *lost |= kept == Some(true);
         }
         let deletes = leaves == AccountRequest::Delete;
+        let account = people.read(cx).accounts().account(number);
+        let lapsed = account.is_some_and(|account| account.lapse().is_some());
         let kept = if deletes {
             "Your account, its sessions and your personal settings are gone for good, also from \
              this computer. Your messages stay in their channels."
@@ -1069,12 +1096,16 @@ impl Desktop {
             PromptButton::cancel("Cancel"),
             PromptButton::new(if deletes {
                 "Delete account"
+            } else if lapsed {
+                "Remove"
             } else {
                 "Sign out"
             }),
         ];
         let question = if deletes {
             format!("Delete your account in {name}?")
+        } else if lapsed {
+            format!("Remove your account in {name} from this computer?")
         } else {
             format!("Sign out of {name}?")
         };

@@ -163,7 +163,9 @@ impl Calls {
 
     /// Someone signed in or out.
     pub fn follow_accounts(&mut self, accounts: &mut Accounts, now: Now) -> Vec<Do> {
-        let here: Vec<u64> = accounts.all().iter().map(|one| one.number).collect();
+        // One that waits for a new sign-in has no session, and so no call.
+        let here = accounts.all().iter().filter(|one| one.lapse().is_none());
+        let here: Vec<u64> = here.map(|one| one.number).collect();
         self.exchanges.retain(|number, _| here.contains(number));
         if self
             .line
