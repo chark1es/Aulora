@@ -256,7 +256,7 @@ impl Stage {
 
     /// Until the store has done everything, and all that follows from its answers. It has a
     /// thread of its own, so they can come at any time.
-    fn rests(&mut self, cx: &mut TestAppContext) {
+    pub(crate) fn rests(&mut self, cx: &mut TestAppContext) {
         let news = Rc::new(std::cell::Cell::new(false));
         let (heard, people) = (news.clone(), self.people.clone());
         let _hears = cx.update(|cx| cx.observe(&people, move |_, _| heard.set(true)));

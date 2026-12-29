@@ -22,6 +22,12 @@ The measurements above still decide whether it is enough.
   parts. How it plays, and how it goes to a place that isn't here yet, needs the three real computers. If a player can't
   begin with the parts, it begins once all of it is here, as before.
 
+- **On the web, a channel, a role or a board can be there twice** if the server gave no answer to several tries and
+  somebody presses the button again. The page says that the server didn't answer, and sends another operation. The desktop
+  and the phones send the same one (`Accounts::change`), and so does the web for meetings and events (`Once`). The web's
+  other commands all go through `act` in `features/identity`, so it can be done there once. It isn't yet, because the
+  first download would grow by `aulora-account`, and it needs the list of commands that make something.
+
 - **Exact reminders on Android.** From Android 12 on, a reminder of someone's own event comes in the ten minutes before
   its moment, and waits while the phone sleeps deeply. Exact alarms need `SCHEDULE_EXACT_ALARM`, which people have to
   switch on in Android's settings, or `USE_EXACT_ALARM`, for which Google Play has rules. Left out for 2.0.

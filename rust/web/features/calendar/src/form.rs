@@ -9,18 +9,19 @@ use aulora_api::{
     },
 };
 use aulora_client_connections::{
-    calendar::{title, writable},
+    calendar::{Key, title, writable},
     day::{Date, clock, local, read_clock},
     event::{Form, Times, soon},
     invite,
 };
 use aulora_web_connections::offset;
 use aulora_web_identity::{End, Once, act};
+use aulora_web_shell::UNSTORED;
 use aulora_web_ui::{Choice, Dialog, Show, TextArea, TextField, Toggle, fresh_id};
 use js_sys::{Array, Intl::DateTimeFormat, Object, Reflect};
 use leptos::{prelude::*, task::spawn_local};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, time::Duration};
+use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,8 +56,15 @@ struct Rough {
 enum Leaving {
     /// A deletion, with the title.
     Deleted(String),
-    /// An answer to an invitation: the title, the event and the note.
-    Answered(String, String, String),
+    /// An answer to an invitation.
+    Answered {
+        title: String,
+        /// Names what this browser keeps of its note.
+        name: String,
+        /// The note as it was sent, and what was kept of it then.
+        note: String,
+        kept: Option<String>,
+    },
 }
 
 impl Rough {
@@ -88,6 +96,12 @@ pub struct Desk {
 
 const UNSURE: &str =
     "Aulora doesn’t know whether this arrived. Look in the calendar before you save it again.";
+
+thread_local! {
+    /// An operation that didn't leave yet, because this browser has to have it first. It outlives
+    /// the view, so that the next one doesn't take it for one that was stored.
+    static FRESH: RefCell<Option<Id>> = const { RefCell::new(None) };
+}
 
 /// The name of this browser's time zone, such as `Europe/Berlin`.
 fn zone() -> String {
@@ -271,6 +285,7 @@ impl Desk {
                 Once::new(shell, &update)
             }
         };
+        FRESH.set(Some(once.op.clone()));
         self.mark(|rough| rough.once = Some(once));
         self.leave();
     }
@@ -284,7 +299,8 @@ impl Desk {
     }
 
     /// Sends what is marked for it, also after the page was loaded again. The server does the same
-    /// one only once.
+    /// one only once. So a new one doesn't leave before this browser has it: after a crash nobody
+    /// would know of it, and somebody would save the event a second time.
     fn leave(self) {
         let once = self
             .rough
@@ -301,7 +317,24 @@ impl Desk {
         self.sending.set(true);
         self.write_down();
         spawn_local(async move {
-            self.face.draft.stored().await;
+            let is_kept = self.face.draft.stored().await;
+            let is_fresh = FRESH.with_borrow(|own| own.as_ref() == Some(&once.op));
+            if is_fresh && !is_kept {
+                if self.sending.is_disposed() {
+                    // The next view tries it again, and says what comes of it.
+                    return;
+                }
+                FRESH.set(None);
+                self.sending.set(false);
+                self.mark(|rough| rough.once = None);
+                if !self.open.get_untracked() {
+                    shell.tell(format!("Your event wasn’t saved. {UNSTORED}"));
+                }
+                return self.problem.set(Some(UNSTORED.into()));
+            }
+            if is_fresh {
+                FRESH.set(None);
+            }
             let end = once.run(shell).await;
             // Then the next view goes on with it.
             if self.sending.try_set(false).is_some() {
@@ -366,23 +399,31 @@ impl Desk {
 
     /// What someone wrote to an invitation before.
     pub fn note(self, event: &Event) -> String {
-        let kept = self.notes().remove(&event.event);
-        let before = || invite::own(event).and_then(|own| own.note.clone());
-        kept.or_else(before).unwrap_or_default()
+        let all = self.notes();
+        let kept = all.get(&Key::of(event).mark());
+        let kept = kept.and_then(|kept| invite::kept(kept));
+        kept.unwrap_or_else(|| invite::said(event)).to_owned()
     }
 
+    /// By the marks of their events, as [`invite::keep`] has them.
     fn notes(self) -> BTreeMap<String, String> {
-        let text = self.face.notes.text;
-        let all = text.with_untracked(|text| aulora_api::decode(text.as_bytes()));
-        all.unwrap_or_default()
+        // This browser can say late what it has. Then that stands before what was typed meanwhile,
+        // which counts more.
+        self.face.notes.text.with_untracked(|text| {
+            let parts = text.split("\n\n");
+            let parts = parts.filter_map(|part| aulora_api::decode(part.as_bytes()));
+            parts
+                .flat_map(|part: BTreeMap<String, String>| part)
+                .collect()
+        })
     }
 
-    /// Keeps the note for an answer, also if the page is closed. Nothing forgets it.
-    fn keep(self, event: &str, note: Option<&str>) {
+    /// Keeps the note for an answer, also if the page is closed. Empty text forgets it.
+    fn keep(self, name: &str, kept: String) {
         let mut all = self.notes();
-        match note {
-            Some(note) => all.insert(event.to_owned(), note.to_owned()),
-            None => all.remove(event),
+        match kept.is_empty() {
+            true => all.remove(name),
+            false => all.insert(name.to_owned(), kept),
         };
         let text = match all.is_empty() {
             true => String::new(),
@@ -396,10 +437,8 @@ impl Desk {
 
     /// Someone writes this for an answer.
     pub fn noted(self, event: &Event, note: &str) {
-        let before = invite::own(event).and_then(|own| own.note.as_deref());
-        // The note that is there already is nothing to come back to.
-        let is_other = note != before.unwrap_or_default();
-        self.keep(&event.event, is_other.then_some(note));
+        let kept = invite::keep(note, invite::said(event));
+        self.keep(&Key::of(event).mark(), kept);
     }
 
     /// Sends the answer to an invitation. False if the note is too long.
@@ -411,10 +450,18 @@ impl Desk {
         note: &str,
         notify: bool,
     ) -> bool {
+        self.noted(event, note);
         let Some(note) = invite::note(note) else {
             return false;
         };
-        let leaving = Leaving::Answered(title(event).to_owned(), event.event.clone(), note.clone());
+        let name = Key::of(event).mark();
+        // It stays until Google has it.
+        let leaving = Leaving::Answered {
+            title: title(event).to_owned(),
+            kept: self.notes().remove(&name),
+            name,
+            note: note.clone(),
+        };
         let command = Respond {
             calendar: event.calendar.clone(),
             event: event.event.clone(),
@@ -443,16 +490,30 @@ impl Desk {
                         .update_value(|all| all.push((write.id, leaving)));
                     self.look();
                 }
-                None => self.come_back(&leaving),
+                None => {
+                    if let Some(words) = self.replaced(&leaving) {
+                        shell.tell(words);
+                    }
+                }
             }
         });
     }
 
-    /// Nobody writes the same note twice.
-    fn come_back(self, leaving: &Leaving) {
-        if let Leaving::Answered(_, event, note) = leaving {
-            self.keep(event, Some(note));
-        }
+    /// For an answer that wasn't sent. Its note is still kept, unless somebody wrote another one
+    /// since. That one stays, and this says what the first one was.
+    fn replaced(self, leaving: &Leaving) -> Option<String> {
+        let Leaving::Answered {
+            title,
+            name,
+            note,
+            kept,
+        } = leaving
+        else {
+            return None;
+        };
+        let is_other = self.notes().get(name) != kept.as_ref();
+        (is_other && !note.is_empty())
+            .then(|| format!("Your answer to “{title}” wasn’t sent. It had the note “{note}”."))
     }
 
     /// Asks what Google said to everything that is on its way.
@@ -511,13 +572,18 @@ impl Desk {
             (Leaving::Deleted(title), Some(why)) => {
                 shell.tell(format!("“{title}” wasn’t deleted. {why}"));
             }
-            (Leaving::Answered(_, event, _), None) => {
-                self.keep(event, None);
+            (Leaving::Answered { name, kept, .. }, None) => {
+                // Somebody can have written another note since, for the next answer.
+                if self.notes().get(name) == kept.as_ref() {
+                    self.keep(name, String::new());
+                }
                 shell.say("Your answer is in Google Calendar");
             }
-            (Leaving::Answered(title, ..), Some(why)) => {
-                self.come_back(leaving);
-                shell.tell(format!("Your answer to “{title}” wasn’t sent. {why}"));
+            (Leaving::Answered { title, .. }, Some(why)) => {
+                let words = self.replaced(leaving);
+                let words =
+                    words.unwrap_or_else(|| format!("Your answer to “{title}” wasn’t sent."));
+                shell.tell(format!("{words} {why}"));
             }
         }
         self.face.refresh();

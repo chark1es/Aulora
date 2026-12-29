@@ -120,6 +120,10 @@ pub struct Settings {
     /// What the code from a mail works together with.
     pub(crate) mailed: Option<Secret>,
     pub(crate) visit: Option<PendingVisit>,
+    /// The secret that was made last, for what, and when. See [`Settings::secret_for`].
+    pub(crate) secret: Option<(Secret, Secret, u64)>,
+    /// The operation that the server refused last.
+    pub(crate) refused: Option<Id>,
 }
 
 /// The server's time, or this device's until that is known.
@@ -148,6 +152,8 @@ impl Settings {
             enrolling: None,
             mailed: None,
             visit: None,
+            secret: None,
+            refused: None,
         }
     }
 

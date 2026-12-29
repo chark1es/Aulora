@@ -66,6 +66,16 @@ const work = {
   syncedAt: 1,
 };
 
+/** From now on this browser has no room for anything while `window.full` is true. */
+const canBeFull = (page) =>
+  page.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (window.full) throw new DOMException("There is no room", "QuotaExceededError");
+      return put.apply(this, args);
+    };
+  });
+
 /** The workspace of one member. */
 class Hall {
   constructor(server) {
@@ -269,6 +279,34 @@ withHall("a page that closes before the answer doesn't save it twice", async ({ 
   expect(new Set(operations).size).toBe(1);
 });
 
+withHall("an event doesn't leave before this browser has it", async ({ page, hall }) => {
+  await hall.opens();
+  await canBeFull(page);
+  await start(page, `/calendar/day/${DAY}`);
+  await button(page, "New event").click();
+  const form = dialog(page, "New event");
+  const title = form.getByRole("textbox", { name: "Title" });
+  await title.fill("Survey");
+  await page.evaluate(() => (window.full = true));
+  await hall.answer("calendar.create", { id: "w1", event: "e9" });
+  await hall.answer("calendar.write", { state: "done" });
+  const save = form.getByRole("button", { name: "Save" });
+  await save.click();
+  // A crash would forget that it was sent, and the next page would send it again.
+  await expect(form.getByRole("alert")).toHaveText(/^This browser can’t store this right now/, {
+    timeout: 20_000,
+  });
+  await expect(title).toHaveValue("Survey");
+  expect(await hall.operations("calendar.create")).toEqual([]);
+
+  await page.evaluate(() => (window.full = false));
+  const notice = page.getByText(/^This browser can't store your work right now/);
+  await expect(notice).toHaveCount(0, { timeout: 60_000 });
+  await save.click();
+  await expect(form).toHaveCount(0);
+  expect((await hall.operations("calendar.create")).length).toBe(1);
+});
+
 withHall("a question that fails once is asked again", async ({ page, hall }) => {
   await hall.opens();
   await start(page, `/calendar/day/${DAY}`);
@@ -405,6 +443,70 @@ withHall("someone answers an invitation, and the others see the note", async ({ 
   await about.getByRole("button", { name: "Send the answer" }).click();
   await entry.click();
   await expect(about).toContainText("eli@example.com (you): Coming. “I bring bread”");
+});
+
+withHall("an earlier answer leaves a newer note alone", async ({ page, hall }) => {
+  await hall.opens();
+  const dinner = (note) =>
+    event("e1", "Dinner", at("18:00"), at("20:00"), {
+      editable: false,
+      invited: true,
+      guests: [
+        { email: "eli@example.com", name: null, answer: "tentative", note, own: true, organizer: false },
+      ],
+    });
+  await hall.events([dinner(null)]);
+  await start(page, `/calendar/day/${DAY}`);
+  const entry = view(page).getByRole("button", { name: /^Dinner, / });
+  const about = dialog(page, "Dinner");
+  const note = about.getByRole("textbox", { name: "Note for everyone, optional" });
+  const opens = async () => {
+    await entry.click();
+    await about.getByRole("button", { name: "Maybe" }).click();
+  };
+  const closes = async () => {
+    await about.getByRole("button", { name: "Close" }).click();
+    await expect(about).toHaveCount(0);
+  };
+  const sends = async (id) => {
+    await hall.answer("calendar.respond", { id, event: "e1" });
+    await hall.answer("calendar.write", { state: "sending" });
+    await about.getByRole("button", { name: "Send the answer" }).click();
+    await expect(about).toHaveCount(0);
+  };
+  await opens();
+  await note.fill("I bring bread");
+  await sends("w1");
+  await opens();
+  await expect(note).toHaveValue("I bring bread");
+  await note.fill("I bring soup");
+  await closes();
+  await hall.answer("calendar.write", { state: "done" });
+  await hall.events([dinner("I bring bread")]);
+  await hall.tell("calendar.write", { id: "w1" });
+  // The first answer has arrived, and what was written since is still there.
+  await entry.click();
+  await expect(about).toContainText("“I bring bread”");
+  await about.getByRole("button", { name: "Maybe" }).click();
+  await expect(note).toHaveValue("I bring soup");
+
+  // The same if Google doesn't take it. Then the page says what it was.
+  await sends("w2");
+  await opens();
+  await note.fill("I bring nothing");
+  await closes();
+  await hall.answer("calendar.write", { state: "failed", message: "It has moved." });
+  await hall.tell("calendar.write", { id: "w2" });
+  const words = "Your answer to “Dinner” wasn’t sent. It had the note “I bring soup”. It has moved.";
+  await expect(page.getByText(words)).toBeVisible();
+  await opens();
+  await expect(note).toHaveValue("I bring nothing");
+
+  // No note is a choice as well, and not the one that was there before.
+  await note.fill("");
+  await page.reload();
+  await opens();
+  await expect(note).toHaveValue("");
 });
 
 withHall("a change of a series says which times it is for", async ({ page, hall }) => {

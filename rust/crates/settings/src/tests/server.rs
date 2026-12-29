@@ -176,6 +176,37 @@ fn a_webhook_shows_its_whole_address_once() {
     assert_eq!(shown.texts, [Secret::new(address)]);
 }
 
+#[test]
+fn whoever_tries_again_without_an_answer_gets_one_webhook() {
+    let mut app = App::new();
+    let mut channel = fixtures::channel("c", "text", 0);
+    channel["permissions"] = rights(&[Permission::ManageWebhooks]);
+    app.workspace = fixtures::workspace(&[], &[channel]);
+    app.welcome();
+    app.belongs();
+    app.server.insert("webhooks.list", json!([]));
+    app.open(&Page::Webhooks);
+    let make = |app: &mut App| {
+        app.call(|settings, accounts, now| {
+            settings.create_webhook(accounts, id("c"), "Builds", now)
+        });
+        let (op, args) = app.last("webhooks.create");
+        (op.to_owned(), args.clone())
+    };
+    let first = make(&mut app);
+    for _ in 0..6 {
+        app.fail("webhooks.create", Code::Unavailable);
+    }
+    let problem = app.settings.problem(&Page::Webhooks).unwrap();
+    assert!(problem.contains("may have worked"));
+    // The same address too, or the server would take it for another one.
+    assert_eq!(make(&mut app), first);
+    app.done("webhooks.create", json!("w1"));
+    assert!(app.settings.revealed(&Page::Webhooks).is_some());
+    let (op, args) = make(&mut app);
+    assert!(op != first.0 && args["token"] != first.1["token"]);
+}
+
 fn bot(deployed: Option<i64>) -> Value {
     json!({
         "id": "b1", "user": "bot-user", "name": "Weather", "description": null,

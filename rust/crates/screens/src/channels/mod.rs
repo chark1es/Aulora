@@ -6,7 +6,7 @@
 mod colors;
 mod rights;
 
-use aulora_account::{Account, Do, Now};
+use aulora_account::{Account, Do, Now, Once};
 use aulora_api::{
     Command, Id,
     access::{
@@ -155,6 +155,38 @@ impl Default for Making {
             private: false,
         }
     }
+}
+
+const TOO_OLD: &str = "Aulora doesn’t know whether what you wanted to make is there. Look at the \
+    channels before you make it again.";
+const NEWER: &str =
+    "It’s made as it was when you sent it. What you wrote since then is still here.";
+
+/// How far something new is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Stage {
+    /// The store doesn't have it yet, so it doesn't leave.
+    Waits,
+    Ready,
+    Sent,
+    /// Nobody knows whether the server has made it, such as because the app ended before the
+    /// answer. The same one goes again, and the server makes it only once.
+    #[default]
+    Unclear,
+}
+
+/// A channel or a category that the server makes now. The store has it until there is a clear
+/// answer.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Creating {
+    pub once: Once,
+    /// The form as it was.
+    pub making: Making,
+    #[serde(skip)]
+    pub stage: Stage,
+    /// Whether the channel opens then. Not if it went again by itself.
+    #[serde(skip)]
+    pub opens: bool,
 }
 
 impl Pane {
@@ -472,13 +504,20 @@ fn making(
     row.check = Some(new.private);
     row.sign = Sign::Switch;
     let mut view = writing(number, "New channel", Paper::People(Text::NewChannel), list);
-    making_state(account, settings, CreateChannel::NAME, now, &mut view);
+    making_state::<CreateChannel>(account, desk, settings, now, &mut view);
     view
 }
 
-fn making_state(account: &Account, settings: &Settings, command: &str, now: Now, view: &mut View) {
+fn making_state<C: Command>(
+    account: &Account,
+    desk: &Desk,
+    settings: &Settings,
+    now: Now,
+    view: &mut View,
+) {
     let page = Page::Channels;
-    view.busy = settings.is_doing(&page, command);
+    let creating = desk.creating.as_ref();
+    view.busy = creating.is_some_and(|one| one.stage != Stage::Unclear && one.once.is::<C>());
     view.status = if let Err(why) = settings.sees(account, &page, now) {
         Some(why.message())
     } else if view.busy {
@@ -491,13 +530,14 @@ fn making_state(account: &Account, settings: &Settings, command: &str, now: Now,
 fn making_category(
     account: &Account,
     numbers: &mut Numbers,
+    desk: &Desk,
     settings: &Settings,
     now: Now,
 ) -> View {
     let list = List::new(account, numbers, "new category".into());
     let paper = Paper::People(Text::NewCategory);
     let mut view = writing(account.number, "New category", paper, list);
-    making_state(account, settings, CreateCategory::NAME, now, &mut view);
+    making_state::<CreateCategory>(account, desk, settings, now, &mut view);
     view
 }
 
@@ -722,7 +762,7 @@ impl Client {
             Pane::Menu(id) => menu(own, numbers, desk, settings, (id, notices), now),
             Pane::Manage => manage(own, numbers, settings, now),
             Pane::New => making(own, numbers, desk, settings, now),
-            Pane::NewCategory => making_category(own, numbers, settings, now),
+            Pane::NewCategory => making_category(own, numbers, desk, settings, now),
             Pane::Edit(id) => edit(own, numbers, settings, id, now),
             Pane::Category(id) => category(own, numbers, settings, id, now),
             Pane::People(_) | Pane::Blocked(_) => choosing(own, numbers, desk, settings, pane, now),
@@ -788,12 +828,11 @@ impl Client {
             Act::NewPrivate(private) => self.make(account, now, |new| new.private = *private),
             Act::Create => self.create_channel(account, now),
             Act::CreateCategory => {
-                let Some(desk) = self.sections.people.of_mut(account) else {
+                let Some(desk) = self.sections.people.of(account) else {
                     return vec![];
                 };
-                desk.creating = Some(CreateCategory::NAME);
                 let name = desk.making.category_name.trim().to_owned();
-                self.change(account, &Page::Channels, CreateCategory { name }, now)
+                self.create(account, CreateCategory { name }, now)
             }
             Act::Private(channel, private) => {
                 let command = SetPrivate {
@@ -917,18 +956,60 @@ impl Client {
             roles: vec![],
             overrides: vec![],
         };
-        if let Some(desk) = self.sections.people.of_mut(account) {
-            desk.creating = Some(CreateChannel::NAME);
+        self.create(account, command, now)
+    }
+
+    /// Its form outlasts the app, so the store has to have it before it leaves.
+    fn create<C: Command>(&mut self, account: u64, command: C, now: Now) -> Vec<Do> {
+        let own = self.accounts.account(account);
+        let once = own.filter(|own| own.is_online());
+        let once = once.and_then(|_| self.accounts.once(account, &command, now));
+        let Some(once) = once else {
+            // Nothing leaves now, and the page says why.
+            return self.change(account, &Page::Channels, command, now);
+        };
+        let desk = self.sections.people.of_mut(account);
+        let outcome = desk.map(|desk| desk.create(once));
+        self.take(outcome.unwrap_or_default())
+    }
+
+    /// Sends what the store has by now.
+    fn send_making(&mut self, account: u64, now: Now) -> Vec<Do> {
+        let own = self.accounts.account(account);
+        let Some(server) = own
+            .filter(|own| own.is_online())
+            .map(|own| people::time(own, now))
+        else {
+            return vec![];
+        };
+        let Some(desk) = self.sections.people.of_mut(account) else {
+            return vec![];
+        };
+        let Some(creating) = &mut desk.creating else {
+            return vec![];
+        };
+        if creating.stage != Stage::Ready {
+            return vec![];
         }
+        if creating.once.is_old(server) {
+            desk.creating = None;
+            desk.remember(now);
+            self.tell(TOO_OLD);
+            return vec![];
+        }
+        creating.stage = Stage::Sent;
+        let (once, opens) = (creating.once.clone(), creating.opens);
         self.with_settings(account, now, |settings, accounts, now| {
-            settings.make_channel(accounts, command, now)
+            settings.run(accounts, once, opens, now)
         })
     }
 
     /// Whatever was made is there, so nobody has to write it again. What the server refused
     /// stays in the fields.
-    pub(crate) fn follow_making(&mut self, now: Now) {
+    pub(crate) fn follow_making(&mut self, now: Now) -> Vec<Do> {
+        let mut out = vec![];
         for account in self.sections.people.accounts() {
+            out.extend(self.send_making(account, now));
             let Some(own) = self.sections.setting.desk_mut(account) else {
                 continue;
             };
@@ -936,28 +1017,58 @@ impl Client {
                 continue;
             };
             let settings = &own.settings;
-            let over = |name: &mut &'static str| !settings.is_doing(&Page::Channels, name);
-            let Some(made) = desk.creating.take_if(over) else {
+            let is_over = |creating: &mut Creating| {
+                let name = match creating.once.is::<CreateCategory>() {
+                    true => CreateCategory::NAME,
+                    false => CreateChannel::NAME,
+                };
+                creating.stage == Stage::Sent && !settings.is_doing(&Page::Channels, name)
+            };
+            let Some(mut made) = desk.creating.take_if(is_over) else {
                 continue;
             };
-            // It can also be over because this person may not make any more.
-            if !std::mem::take(&mut own.made) {
+            let is_made = std::mem::take(&mut own.made);
+            // It can also be over because this person may not make any more, or because nobody
+            // answers.
+            if !is_made && !settings.has_refused(&made.once.op) {
+                made.stage = Stage::Unclear;
+                desk.creating = Some(made);
                 continue;
             }
-            if made == CreateCategory::NAME {
-                desk.making.category_name.clear();
-                self.panes.cut_in(&account, |pane| {
-                    matches!(pane, crate::Pane::Channels(Pane::NewCategory))
-                });
-            } else {
-                let category_name = std::mem::take(&mut desk.making.category_name);
-                desk.making = Making {
-                    category_name,
-                    ..Making::default()
-                };
-            }
             desk.remember(now);
+            if !is_made {
+                continue;
+            }
+            let (before, new) = (made.making, &mut desk.making);
+            let is_same = if made.once.is::<CreateCategory>() {
+                let is_same = new.category_name == before.category_name;
+                if is_same {
+                    new.category_name.clear();
+                    self.panes.cut_in(&account, |pane| {
+                        matches!(pane, crate::Pane::Channels(Pane::NewCategory))
+                    });
+                }
+                is_same
+            } else {
+                let category_name = std::mem::take(&mut new.category_name);
+                let is_same = *new
+                    == Making {
+                        category_name: String::new(),
+                        ..before
+                    };
+                if is_same {
+                    *new = Making::default();
+                    self.panes.cut_in(&account, is_making);
+                }
+                new.category_name = category_name;
+                is_same
+            };
+            desk.remember(now);
+            if !is_same {
+                self.tell(NEWER);
+            }
         }
+        out
     }
 }
 

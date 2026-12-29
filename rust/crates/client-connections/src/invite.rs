@@ -5,6 +5,10 @@ use aulora_api::{
     connections::Access,
 };
 
+/// What a device keeps for a note that somebody emptied. [`note`] trims every note, so none is like
+/// this.
+const EMPTIED: &str = "\n";
+
 /// What someone can say.
 pub const ANSWERS: [(Answer, &str); 3] = [
     (Answer::Accepted, "Yes"),
@@ -46,6 +50,30 @@ impl Invite {
 /// The person themselves among the guests.
 pub fn own(event: &Event) -> Option<&Guest> {
     event.guests.iter().find(|guest| guest.own)
+}
+
+/// The note that Google has of the person themselves.
+pub fn said(event: &Event) -> &str {
+    let note = own(event).and_then(|own| own.note.as_deref());
+    note.unwrap_or_default()
+}
+
+/// What a device keeps of the note for an answer, until that is sent. `said` is what [`said`]
+/// returns, which is nothing to come back to. Every client keeps it like this, by the
+/// [`Key::mark`](crate::calendar::Key::mark) of the event.
+///
+/// Empty text is no draft. So a note that somebody emptied is another text.
+pub fn keep(note: &str, said: &str) -> String {
+    match note {
+        note if note == said => String::new(),
+        "" => EMPTIED.to_owned(),
+        note => note.to_owned(),
+    }
+}
+
+/// The note in what [`keep`] returned. Nothing if nobody has written one.
+pub fn kept(text: &str) -> Option<&str> {
+    (!text.is_empty()).then(|| text.trim_matches('\n'))
 }
 
 /// Whether anybody else would hear of a change.
@@ -166,6 +194,33 @@ mod tests {
         assert!(later.contains(RESETS) && later.contains("asks the guests"));
         assert_eq!(besides(Reach::All, false, true).as_deref(), Some(STAY));
         assert_eq!(besides(Reach::All, true, false).as_deref(), Some(RESETS));
+    }
+
+    #[test]
+    fn a_note_that_somebody_emptied_is_not_the_same_as_none() {
+        assert_eq!(keep("Yes", "Yes"), "");
+        assert_eq!(keep("", ""), "");
+        assert_eq!(kept(""), None);
+        assert_eq!(kept(&keep("No", "Yes")), Some("No"));
+        let emptied = keep("", "Yes");
+        assert!(!emptied.is_empty());
+        assert_eq!(kept(&emptied), Some(""));
+        assert_eq!(note(&emptied).as_deref(), Some(""));
+        // A device joins two that were written without knowing of each other.
+        assert_eq!(kept(&format!("{emptied}\n\nMaybe")), Some("Maybe"));
+
+        let from = moment("2027-06-24", 600);
+        let mut event = timed("Dinner", from, from + 1);
+        assert_eq!(said(&event), "");
+        event.guests = vec![
+            liv(),
+            Guest {
+                own: true,
+                note: Some("With Noor".into()),
+                ..liv()
+            },
+        ];
+        assert_eq!(said(&event), "With Noor");
     }
 
     #[test]

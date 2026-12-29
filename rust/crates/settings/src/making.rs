@@ -1,11 +1,12 @@
 //! What takes more than one step, or makes something secret: the ways to sign in, invites,
 //! webhooks, tokens and pictures.
 
-use aulora_account::{Accounts, Do, Now};
+use aulora_account::{Accounts, Do, Now, Once};
 use aulora_api::{
     Command, Id,
     access::{
-        ChannelKind, CreateChannel, CreateInvite, CreateRole, Expiry, InviteKind, Permissions,
+        ChannelKind, CreateCategory, CreateChannel, CreateInvite, CreateRole, Expiry, InviteKind,
+        Permissions,
     },
     administration::{self, ChangeOverrides},
     attachments::{Discard, Finish, Place, SetAvatar, SetLogo, Start, Started, Variant, part},
@@ -21,6 +22,7 @@ use aulora_api_client::{
     Secret,
     sign_in::{PendingVisit, Request},
 };
+use serde::Serialize;
 use serde_json::json;
 
 use crate::{
@@ -41,6 +43,8 @@ const NO_FACTOR: &str = "Your second factor is off.";
 const VERIFIED: &str = "Your address is confirmed.";
 const TESTED: &str = "The mail relay took the test mail. Look whether it arrived.";
 const LICENSED: &str = "The licensing server has answered.";
+/// How long a secret stands for the same wish. Less than [`Accounts::change`] remembers it.
+const SAME: u64 = 30 * 60 * 1000;
 
 /// Something that is shown only once. Neither the server nor this device keeps it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,6 +166,40 @@ fn filled(text: &str) -> Option<String> {
 }
 
 impl Settings {
+    /// A secret for what `wish` says. It is the one from before if nobody knows whether that has
+    /// worked: then the command is the same too, and the server makes nothing twice.
+    fn secret_for(
+        &mut self,
+        accounts: &Accounts,
+        wish: impl Serialize,
+        make: fn(&[u8; 32]) -> String,
+        now: Now,
+    ) -> Option<Secret> {
+        let wish = Secret::new(serde_json::to_string(&wish).ok()?);
+        if let Some((own, secret, at)) = &self.secret
+            && *own == wish
+            && now.ticks.saturating_sub(*at) < SAME
+        {
+            return Some(secret.clone());
+        }
+        let secret = token(accounts, make)?;
+        self.secret = Some((wish, secret.clone(), now.ticks));
+        Some(secret)
+    }
+
+    /// The server has answered a command with this name.
+    pub(crate) fn forget_secret(&mut self, name: &str) {
+        if [
+            CreateInvite::NAME,
+            CreateMcpToken::NAME,
+            CreateWebhook::NAME,
+        ]
+        .contains(&name)
+        {
+            self.secret = None;
+        }
+    }
+
     // Ways to sign in.
 
     /// `current` is missing for someone who never had a password.
@@ -382,13 +420,15 @@ impl Settings {
             };
             code
         } else {
-            let Some(random) = accounts.random() else {
+            let wish = (
+                CreateInvite::NAME,
+                (new.kind, new.max_uses, new.expires),
+                (&new.email, &new.note),
+            );
+            let Some(code) = self.secret_for(accounts, wish, secret::invite_code, now) else {
                 return self.refuse(accounts, &page, NO_CHANCE, now);
             };
-            random
-                .first_chunk()
-                .map(secret::invite_code)
-                .unwrap_or_default()
+            code.expose().to_owned()
         };
         let origin = accounts
             .account(self.number)
@@ -422,7 +462,8 @@ impl Settings {
         if self.is_doing(&page, CreateWebhook::NAME) {
             return self.finish(accounts, Step::default(), now);
         }
-        let Some(token) = token(accounts, secret::webhook_token) else {
+        let wish = (CreateWebhook::NAME, &channel, name);
+        let Some(token) = self.secret_for(accounts, wish, secret::webhook_token, now) else {
             return self.refuse(accounts, &page, NO_CHANCE, now);
         };
         let command = CreateWebhook {
@@ -483,7 +524,8 @@ impl Settings {
         if self.is_doing(&page, CreateMcpToken::NAME) {
             return self.finish(accounts, Step::default(), now);
         }
-        let Some(token) = token(accounts, secret::client_token) else {
+        let wish = (CreateMcpToken::NAME, name, scope, &bots, days);
+        let Some(token) = self.secret_for(accounts, wish, secret::client_token, now) else {
             return self.refuse(accounts, &page, NO_CHANCE, now);
         };
         let command = CreateMcpToken {
@@ -552,6 +594,29 @@ impl Settings {
         now: Now,
     ) -> Step {
         self.make(accounts, &Page::Channels, command, Page::Channel, now)
+    }
+
+    /// Makes the channel or the category that the app has written down, for a form that has to
+    /// outlast it. With `opens`, a channel comes with [`Say::Made`]. Everything else is
+    /// [`Say::Done`]. While [`Settings::is_doing`] says so, it is on its way.
+    pub fn run(&mut self, accounts: &mut Accounts, once: Once, opens: bool, now: Now) -> Step {
+        let page = Page::Channels;
+        let act = if once.is::<CreateCategory>() {
+            Act::once(&page, CreateCategory::NAME, once)
+        } else {
+            let then = match opens {
+                true => Then::Made(Page::Channel),
+                false => Then::Nothing,
+            };
+            Act::once(&page, CreateChannel::NAME, once).then(then)
+        };
+        self.start(accounts, vec![act], now)
+    }
+
+    /// Whether the server has refused this one, which was the last. If it is over and wasn't, nobody
+    /// knows whether it has worked, and [`Settings::run`] has to have the same one again.
+    pub fn has_refused(&self, op: &Id) -> bool {
+        self.refused.as_ref() == Some(op)
     }
 
     pub fn create_bot(&mut self, accounts: &mut Accounts, new: NewBot, now: Now) -> Step {

@@ -300,6 +300,8 @@ impl CalendarView {
         let Some(draft) = services.draft(name).map(str::to_owned) else {
             return;
         };
+        // What was typed first is written after what was there was read, and then both are here.
+        let is_read = services.is_draft_saved(name);
         let over = match &mut self.side {
             Side::Form(form) if draft == form.known => None,
             Side::Form(_) if draft.is_empty() => Some(Side::None),
@@ -308,6 +310,7 @@ impl CalendarView {
                 None
             }
             Side::Reply(reply) => {
+                reply.is_read |= is_read;
                 let is_over = reply.follow(&draft, cx);
                 is_over.then(|| Side::Entry(reply.key.clone()))
             }
@@ -394,7 +397,7 @@ impl CalendarView {
             reply.answer = answer;
         } else {
             let look = Look::new(&self.host, "calendar", cx);
-            let key = key_of(event);
+            let key = Key::of(event);
             if let Some(model) = &self.model {
                 let draft = reply_draft(&key);
                 model.update(cx, |model, cx| {
@@ -403,7 +406,7 @@ impl CalendarView {
                     });
                 });
             }
-            let kept = self.kept_note(&key, cx);
+            let kept = self.reply_draft(&key, cx);
             let reply = Reply::new(&look, key, event, answer, kept, cx, Self::noted);
             w.focus(&reply.note.focus_handle(cx), cx);
             self.side = Side::Reply(Box::new(reply));
@@ -411,11 +414,11 @@ impl CalendarView {
         cx.notify();
     }
 
-    /// What someone has written for an answer to this one, and not sent.
-    fn kept_note(&self, key: &Key, cx: &App) -> Option<String> {
+    /// What someone has written for an answer to this one, and not sent. Nothing until the device
+    /// has said it.
+    fn reply_draft(&self, key: &Key, cx: &App) -> Option<String> {
         let services = self.model.as_ref()?.read(cx).services(cx)?;
-        let note = services.draft(&reply_draft(key))?;
-        (!note.is_empty()).then(|| note.to_owned())
+        services.draft(&reply_draft(key)).map(str::to_owned)
     }
 
     /// Someone typed in the note.
@@ -440,12 +443,15 @@ impl CalendarView {
             return;
         };
         let (draft, key) = (reply.draft.clone(), reply.key.clone());
-        self.side = Side::Entry(key);
-        model.update(cx, |model, cx| {
-            model.drive(cx, |services, accounts, now| {
-                services.typed(accounts, &draft, String::new(), now)
+        // Nobody has seen yet what somebody wrote before. So that isn't what they give up.
+        if reply.is_read {
+            model.update(cx, |model, cx| {
+                model.drive(cx, |services, accounts, now| {
+                    services.typed(accounts, &draft, String::new(), now)
+                });
             });
-        });
+        }
+        self.side = Side::Entry(key);
         cx.notify();
     }
 
@@ -453,6 +459,10 @@ impl CalendarView {
         let Side::Reply(reply) = &mut self.side else {
             return;
         };
+        if !reply.is_read {
+            reply.problem = Some(UNREAD.into());
+            return cx.notify();
+        }
         match reply.wish(event, cx) {
             None => reply.problem = Some(invite::NOTE_TOO_LONG.into()),
             Some(wish) => {
@@ -1080,10 +1090,12 @@ impl CalendarView {
         let now = invite::own(event).map(|own| own.answer);
         let answers = (asked != Invite::No).then(|| {
             let can = asked == Invite::Yes;
+            let draft = self.reply_draft(&Key::of(event), cx);
+            let has_note = draft.is_some_and(|draft| !draft.is_empty());
             stack()
                 .child(kit::section(look.id("invited"), "Do you come?"))
                 .when(can, |x| x.child(self.answers(look, event, now, cx)))
-                .when(can && self.kept_note(&key_of(event), cx).is_some(), |x| {
+                .when(can && has_note, |x| {
                     x.child(look.note(
                         "invited.draft",
                         "You wrote a note and didn’t send it. Choose an answer to go on.",
@@ -1097,7 +1109,7 @@ impl CalendarView {
                 })
         });
         let buttons = (change == Change::Yes).then(|| {
-            let (own, key) = (event.clone(), key_of(event));
+            let (own, key) = (event.clone(), Key::of(event));
             let edit = cx.listener(move |this: &mut Self, _, w, cx| this.change(&own, w, cx));
             let gone = cx.listener(move |this: &mut Self, _, _, cx| {
                 this.pick(Side::Delete(key.clone(), Reach::One), cx);
@@ -1196,7 +1208,7 @@ impl CalendarView {
         let guests = invite::has_guests(event);
         let reaches = event.reaches.iter().map(|one| {
             let one = *one;
-            let key = key_of(event);
+            let key = Key::of(event);
             let choose = cx.listener(move |this: &mut Self, _, _, cx| {
                 this.pick(Side::Delete(key.clone(), one), cx);
             });
@@ -1214,7 +1226,7 @@ impl CalendarView {
                 cx.notify();
             })
         };
-        let key = key_of(event);
+        let key = Key::of(event);
         let keep = cx.listener(move |this: &mut Self, _, _, cx| {
             this.pick(Side::Entry(key.clone()), cx);
         });
@@ -1469,14 +1481,6 @@ fn high(minutes: u16) -> Pixels {
 fn hex(color: &str) -> Option<gpui::Rgba> {
     let digits = color.strip_prefix('#').filter(|digits| digits.len() == 6)?;
     u32::from_str_radix(digits, 16).ok().map(gpui::rgb)
-}
-
-fn key_of(event: &Event) -> Key {
-    Key::Event {
-        calendar: event.calendar.clone(),
-        event: event.event.clone(),
-        start: event.start.clone(),
-    }
 }
 
 fn today(model: &Entity<Model>, cx: &App) -> Date {

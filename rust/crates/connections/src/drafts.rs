@@ -22,8 +22,9 @@ const AGAIN: &str = "What you began here before is back.";
 /// What a view says while [`Services::is_draft_unknown`](crate::Services::is_draft_unknown).
 pub const UNREADABLE: &str = "This device can’t read what you may have typed here before, so nothing can be changed yet. \
                               It tries again by itself.";
-/// The form for an event and the one for a meeting, which can be there without being in the list.
-const FORMS: [&str; 2] = ["event", "meeting"];
+/// The form for an event, the one for a meeting, and a meeting on its way, which can be there without
+/// being in the list.
+const FORMS: [&str; 3] = ["event", "meeting.once", "meeting"];
 
 /// Whether this device has a form or a comment that this person hasn't sent, or one that GitHub or
 /// Google has refused, also if nobody has looked at any since the start. Ask before all of it is deleted. Can wait for the disk.
@@ -72,7 +73,7 @@ struct Draft {
 }
 
 /// What a draft gives to the outbox.
-pub(crate) enum Leaving {
+pub(crate) enum Release {
     /// There is no such draft, or nothing is in it.
     Nothing,
     /// Its slot, and the words in it. Say with [`Drafts::left`] whether they left.
@@ -168,6 +169,12 @@ impl Drafts {
         draft.is_none_or(|draft| draft.writing == 0 && draft.sending.is_none())
     }
 
+    /// Whether the device was asked, and hasn't said yet what is there.
+    pub fn is_unread(&self, name: &str) -> bool {
+        let draft = self.all.get(&format!("{PREFIX}{name}"));
+        draft.is_some_and(|draft| draft.text.is_none())
+    }
+
     /// Whether the device can't read what is there. It tries again by itself.
     pub fn is_unknown(&self, name: &str) -> bool {
         let draft = self.all.get(&format!("{PREFIX}{name}"));
@@ -229,16 +236,16 @@ impl Drafts {
     }
 
     /// Takes the words out of a draft, for the outbox.
-    pub fn send(&mut self, ctx: &mut Ctx<'_>, name: &str) -> Leaving {
+    pub fn send(&mut self, ctx: &mut Ctx<'_>, name: &str) -> Release {
         let slot = format!("{PREFIX}{name}");
         let Some(draft) = self.all.get_mut(&slot) else {
-            return Leaving::Nothing;
+            return Release::Nothing;
         };
         if draft.sending.is_some() {
-            return Leaving::Busy;
+            return Release::Busy;
         }
         let Some(text) = draft.text.clone().filter(|text| !text.is_empty()) else {
-            return Leaving::Nothing;
+            return Release::Nothing;
         };
         draft.text = Some(String::new());
         draft.sending = Some(Sending {
@@ -247,7 +254,7 @@ impl Drafts {
         });
         self.changes += 1;
         ctx.changed(Part::Drafts);
-        Leaving::Words(slot, text)
+        Release::Words(slot, text)
     }
 
     /// It is on its way under this ID. Without one the words come back.
