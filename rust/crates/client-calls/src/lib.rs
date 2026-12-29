@@ -8,7 +8,6 @@ use aulora_api::{
         PutOutBecause, RING_MS, Rights,
     },
     meetings::{Claim, MeetingEntry},
-    transcripts::NOTICE_MS,
 };
 use std::collections::BTreeMap;
 
@@ -24,6 +23,7 @@ mod service;
 pub mod stage;
 pub mod transcript;
 pub use answer::{asked, entry, granted, meeting_entry};
+use scribe::Standing;
 pub use service::{Off, Service, stopped};
 
 /// How long before a call with one person in it ends the warning shows.
@@ -37,6 +37,8 @@ pub const UNRUNG: &str = "This call rings nobody, because you have called very o
 const GOOD_MS: u64 = 30_000;
 /// The list of calls can be older than an answer. After this it isn't.
 const UNSEEN_MS: u64 = 5_000;
+/// How long a call that is over is kept, as on the server.
+const ENDED_MS: u64 = 5 * 60 * 1_000;
 const PAUSES_MS: [u64; 4] = [1_000, 3_000, 8_000, 8_000];
 
 /// Names one connection. A new one gets a higher number.
@@ -103,6 +105,10 @@ pub enum Effect {
         call: Id,
         generation: i64,
         media: Media,
+        /// Whether a share has begun or ended, and `None` if that is as it was. Send only
+        /// this about the share: said again, it would take the share back from whoever has
+        /// replaced it. Tell [`Session::share_refused`] if the server doesn't take it.
+        share: Option<bool>,
     },
     Leave {
         call: Id,
@@ -196,6 +202,10 @@ struct Known {
     quiet: bool,
     /// When it ended, if we were told of that.
     ended_at: Option<u64>,
+    /// When it is over and can be forgotten.
+    forget_at: Option<u64>,
+    /// When it ends because somebody is alone in it.
+    alone_at: Option<u64>,
     /// It ended because the server has no calls any more.
     stopped: bool,
 }
@@ -205,20 +215,21 @@ struct Seat {
     generation: i64,
     room: i64,
     line: Line,
-    /// Goes once the new one works.
-    old: Option<Line>,
     link: Link,
     /// When the present line began to work.
     good_since: Option<u64>,
     failures: usize,
     again_at: Option<u64>,
     allowed: Vec<String>,
-    alone_at: Option<u64>,
     reported_at: Option<u64>,
-    /// The server has shown our share, so another one ends it.
-    share_seen: bool,
+    /// How often this seat has begun to share. The server counts the same.
+    claims: i64,
+    /// What the server was told about it last.
+    share_said: bool,
     transcript: Option<Id>,
-    held_until: Option<u64>,
+    /// No sound leaves before the notice of the transcript has stood.
+    held: bool,
+    notice: Standing,
     unseen_since: Option<u64>,
 }
 
@@ -330,10 +341,7 @@ impl Session {
     /// Whether the microphone sends nothing, for any reason.
     #[must_use]
     pub fn is_quiet(&self) -> bool {
-        let held = self
-            .seat
-            .as_ref()
-            .is_some_and(|seat| seat.held_until.is_some());
+        let held = self.seat.as_ref().is_some_and(|seat| seat.held);
         self.media.muted || self.media.deafened || held
     }
 
@@ -412,8 +420,12 @@ impl Session {
     /// Milliseconds until a call with nobody else in it ends, once that is near.
     #[must_use]
     pub fn alone_left(&self, now: u64) -> Option<u64> {
-        let left = self.seat.as_ref()?.alone_at?.saturating_sub(now);
+        let left = self.alone_at()?.saturating_sub(now);
         (left <= ALONE_WARNING_MS).then_some(left)
+    }
+
+    fn alone_at(&self) -> Option<u64> {
+        self.calls.get(&self.seat.as_ref()?.call)?.alone_at
     }
 
     // What the person does.
@@ -523,7 +535,8 @@ impl Session {
     }
 
     pub fn stay(&self) -> Vec<Effect> {
-        let alone = self.seat.iter().filter(|seat| seat.alone_at.is_some());
+        let is_alone = self.alone_at().is_some();
+        let alone = self.seat.iter().filter(|_| is_alone);
         alone
             .map(|seat| Effect::Stay {
                 call: seat.call.clone(),
@@ -539,23 +552,53 @@ impl Session {
         if media == self.media {
             return vec![];
         }
+        let begins = media.sharing && !self.media.sharing;
+        let counted = self.own_row().map_or(0, |row| row.shares);
         self.media = media;
-        if let Some(seat) = &mut self.seat
-            && !media.sharing
-        {
-            seat.share_seen = false;
+        if let Some(seat) = self.seat.as_mut().filter(|_| begins) {
+            seat.claims = seat.claims.max(counted) + 1;
         }
         self.say_media()
     }
 
-    fn say_media(&self) -> Vec<Effect> {
-        let seat = self.seat.iter();
-        seat.map(|seat| Effect::SetMedia {
-            call: seat.call.clone(),
-            generation: seat.generation,
-            media: self.media,
+    fn say_media(&mut self) -> Vec<Effect> {
+        let media = self.media;
+        let seat = self.seat.iter_mut();
+        seat.map(|seat| {
+            let was = std::mem::replace(&mut seat.share_said, media.sharing);
+            Effect::SetMedia {
+                call: seat.call.clone(),
+                generation: seat.generation,
+                media,
+                share: (was != media.sharing).then_some(media.sharing),
+            }
         })
         .collect()
+    }
+
+    /// The server didn't take the share that has just begun, so nobody knows of it.
+    pub fn share_refused(&mut self) -> Vec<Effect> {
+        let Some(seat) = self.seat.as_mut().filter(|_| self.media.sharing) else {
+            return vec![];
+        };
+        seat.claims -= 1;
+        self.media.sharing = false;
+        let mut effects = vec![Effect::StopShare];
+        effects.extend(self.say_media());
+        effects
+    }
+
+    /// Whether the notice of the transcript is in front of the person now: drawn, and on a
+    /// screen that shows it. It has to stand without a break, so say this about once a second,
+    /// and at once when it goes away.
+    pub fn sees(&mut self, seen: bool, now: u64) -> Vec<Effect> {
+        let seat = self.seat.as_mut().filter(|seat| seat.held);
+        let Some(seat) = seat.and_then(|seat| seat.notice.has_stood(seen, now).then_some(seat))
+        else {
+            return vec![];
+        };
+        seat.held = false;
+        vec![Effect::Hold(false)]
     }
 
     // What came back.
@@ -608,17 +651,17 @@ impl Session {
             generation,
             room: call.room,
             line: self.lines,
-            old: None,
             link: Link::Connecting,
             good_since: None,
             failures: 0,
             again_at: None,
             allowed: vec![],
-            alone_at: None,
             reported_at: None,
-            share_seen: false,
+            claims: 0,
+            share_said: false,
             transcript: None,
-            held_until: None,
+            held: false,
+            notice: Standing::default(),
             unseen_since: None,
         });
         effects.push(Effect::Connect(self.lines));
@@ -668,6 +711,14 @@ impl Session {
         self.note(None, notice)
     }
 
+    /// Whether a grant for this line leads into a room that the call has left. Don't connect
+    /// with it, and ask again: whoever was put out can still be there.
+    #[must_use]
+    pub fn is_behind(&self, line: Line, answer: &Granted) -> bool {
+        let seat = self.seat.as_ref().filter(|seat| seat.line == line);
+        matches!((seat, answer), (Some(seat), Granted::Grant { grant }) if grant.room < seat.room)
+    }
+
     /// What `calls.grant` said for a line. Only a grant leads to a connection.
     pub fn granted(&mut self, line: Line, answer: &Granted) -> Vec<Effect> {
         let Some(seat) = self.seat.as_mut().filter(|seat| seat.line == line) else {
@@ -691,14 +742,7 @@ impl Session {
         seat.link = Link::Up;
         seat.good_since = Some(now);
         seat.again_at = None;
-        let mut effects: Vec<_> = seat
-            .old
-            .take()
-            .map(Effect::Disconnect)
-            .into_iter()
-            .collect();
-        effects.extend(self.report(now));
-        effects
+        self.report(now).into_iter().collect()
     }
 
     /// The engine is repairing it.
@@ -777,6 +821,7 @@ impl Session {
             if gone || (turned_off && known.ended_at.is_some_and(just_now)) {
                 known.call.status = CallStatus::Ended;
                 known.ended_at.get_or_insert(now);
+                known.forget_at.get_or_insert(now + ENDED_MS);
                 known.stopped = has_no_other_reason(&known.call);
             }
         }
@@ -846,18 +891,21 @@ impl Session {
         };
         let stops = was_live && self.available == Some(false) && has_no_other_reason(&call);
         let stopped = over && (stops || known.is_some_and(|known| known.stopped));
-        let left = (call.started_at + RING_MS - call.server_now).max(0);
-        let ring_until = now + left.unsigned_abs();
+        // Again and again about one that is over doesn't keep it.
+        let forget_at = known.and_then(|known| known.forget_at);
+        let forget_at = over.then(|| forget_at.unwrap_or(now + ENDED_MS));
+        let on_our_clock = |at: i64| now + (at - call.server_now).max(0).unsigned_abs();
+        let ring_until = on_our_clock(call.started_at + RING_MS);
+        let alone_at = call.alone_deadline.map(on_our_clock);
         if let Some(seat) = self.seat.as_mut().filter(|seat| seat.call == call.id) {
             seat.unseen_since = None;
-            seat.alone_at = call
-                .alone_deadline
-                .map(|end| now + (end - call.server_now).max(0).unsigned_abs());
         }
         let known = Known {
             ring_until,
             quiet,
             ended_at,
+            forget_at,
+            alone_at,
             stopped,
             call,
         };
@@ -887,9 +935,15 @@ impl Session {
         let mut effects = vec![];
         if call.room > seat.room {
             seat.room = call.room;
-            effects.extend(seat.old.replace(seat.line).map(Effect::Disconnect));
+            // The old one goes first. The call may move only to leave somebody behind whom
+            // LiveKit doesn't put out, and nothing more may reach them.
+            effects.push(Effect::Disconnect(seat.line));
             self.lines += 1;
             seat.line = self.lines;
+            if seat.link == Link::Up {
+                seat.link = Link::Lost;
+            }
+            seat.good_since = None;
             seat.again_at = None;
             seat.allowed.clear();
             effects.push(Effect::Connect(seat.line));
@@ -897,22 +951,21 @@ impl Session {
         let others = call.participants.iter().filter(|row| row.user != self.me);
         let allowed: Vec<String> = others.map(|row| row.identity.clone()).collect();
         if allowed != seat.allowed {
-            for line in seat.old.into_iter().chain([seat.line]) {
-                effects.push(Effect::Allow {
-                    line,
-                    identities: allowed.clone(),
-                });
-            }
+            effects.push(Effect::Allow {
+                line: seat.line,
+                identities: allowed.clone(),
+            });
             seat.allowed = allowed;
         }
         if call.transcript != seat.transcript {
             seat.transcript.clone_from(&call.transcript);
             // Whoever is heard already goes on. What the transcriber gets waits
             // for the notice by itself.
-            let held = seat.held_until.is_some();
-            let hold = call.transcript.is_some() && (held || seat.link == Link::Connecting);
-            seat.held_until = hold.then(|| now + NOTICE_MS.unsigned_abs());
-            if hold != held {
+            let waits = seat.held || seat.link == Link::Connecting;
+            let hold = call.transcript.is_some() && waits;
+            seat.notice = Standing::default();
+            if hold != seat.held {
+                seat.held = hold;
                 effects.push(Effect::Hold(hold));
             }
         }
@@ -923,14 +976,11 @@ impl Session {
             media.camera = false;
             effects.push(Effect::StopCamera);
         }
-        let shares = call.sharer.as_ref();
-        if shares == Some(&self.me) {
-            seat.share_seen = true;
-        }
-        let replaced = seat.share_seen && shares != Some(&self.me);
+        // The server has counted ours, and somebody else has the screen or nobody. No state has
+        // to have shown ours for that: the stream leaves out some in between.
+        let replaced = own.shares >= seat.claims && call.sharer.as_ref() != Some(&self.me);
         if media.sharing && (replaced || !rights.share) {
             media.sharing = false;
-            seat.share_seen = false;
             effects.push(Effect::StopShare);
         }
         if media != self.media {
@@ -962,6 +1012,9 @@ impl Session {
 
     /// Call it about once a second.
     pub fn tick(&mut self, now: u64) -> Vec<Effect> {
+        let told = self.notice.as_ref().and_then(|(call, _)| call.as_ref());
+        self.calls
+            .retain(|id, known| known.forget_at.is_none_or(|at| now < at) || told == Some(id));
         let Some(seat) = &mut self.seat else {
             return vec![];
         };
@@ -972,10 +1025,6 @@ impl Session {
             return self.close(Some(Notice::Gone));
         }
         let mut effects = vec![];
-        if seat.held_until.is_some_and(|at| now >= at) {
-            seat.held_until = None;
-            effects.push(Effect::Hold(false));
-        }
         if seat.again_at.is_some_and(|at| now >= at) {
             seat.again_at = None;
             self.lines += 1;
@@ -1005,11 +1054,7 @@ impl Session {
         }
         self.media.camera = false;
         self.media.sharing = false;
-        seat.old
-            .into_iter()
-            .chain([seat.line])
-            .map(Effect::Disconnect)
-            .collect()
+        vec![Effect::Disconnect(seat.line)]
     }
 }
 

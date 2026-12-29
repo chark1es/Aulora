@@ -122,7 +122,15 @@ impl Mail {
             turn_away(event);
             return;
         }
-        self.queue.borrow_mut().push_back(event);
+        {
+            let mut queue = self.queue.borrow_mut();
+            // Whatever still waits, like a camera that has just opened, isn't sent any more.
+            if matches!(event, Event::Leave) {
+                queue.push_front(event);
+            } else {
+                queue.push_back(event);
+            }
+        }
         let waker = self.waker.take();
         if let Some(waker) = waker {
             waker.wake();

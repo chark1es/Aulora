@@ -153,6 +153,8 @@ pub struct Desk {
     pub unshaped: RwSignal<bool>,
     /// What is held to talk.
     pub held: RwSignal<bool>,
+    /// This one call was answered without the camera, whatever is chosen for all.
+    unseen: StoredValue<bool>,
     /// What is done about a poor connection in this call, and what this person hasn't
     /// answered yet.
     network: StoredValue<Network>,
@@ -220,6 +222,7 @@ pub struct Inside {
     camera: fn(Desk),
     share: fn(Desk),
     writer: fn(Desk),
+    notice: fn(Desk),
     network: fn(Desk, u64),
     undo_saving: fn(Desk),
 }
@@ -231,6 +234,7 @@ pub const INSIDE: Inside = Inside {
     camera: Desk::open_camera_now,
     share: Desk::share_now,
     writer: Desk::fit_writer_now,
+    notice: Desk::watch_notice_now,
     network: Desk::watch_network_now,
     undo_saving: Desk::undo_saving_now,
 };
@@ -345,6 +349,7 @@ impl Desk {
             uncovered: RwSignal::new(Uncovered::Failed),
             unshaped: RwSignal::new(false),
             held: RwSignal::new(false),
+            unseen: StoredValue::new(false),
             network: StoredValue::new(Network::default()),
             saving: RwSignal::new(None),
             arrived: StoredValue::new(None),
@@ -442,6 +447,8 @@ impl Desk {
         });
         desk.follow_keys();
         set_interval(move || desk.tick(), TICK);
+        // Nobody reads anything in a page that is behind another one.
+        let _ = window_event_listener_untyped("visibilitychange", move |_| desk.watch_notice());
         // LiveKit then frees the seat at once and not after a while.
         let _ = window_event_listener_untyped("pagehide", move |_| {
             desk.connections.with_value(|connections| {
@@ -474,6 +481,8 @@ impl Desk {
             connection.line.leave();
         }
         self.tab.set_value(None);
+        self.held.set(false);
+        self.unseen.set_value(false);
         self.microphone.set_value(None);
         self.stop_writing();
         self.removed.set(vec![]);
@@ -580,6 +589,7 @@ impl Desk {
         }
         self.tell_codecs();
         self.forget_arrival();
+        self.let_go();
         self.fit_microphone();
         self.fit_share();
         self.fit_writer();
@@ -597,6 +607,7 @@ impl Desk {
         if !effects.is_empty() {
             self.act(|_, _| effects);
         }
+        self.watch_notice();
         if let Some(writer) = self.writer.get_value() {
             writer.tick();
         }
@@ -610,6 +621,7 @@ impl Desk {
             return;
         }
         self.missing.set(false);
+        self.unseen.set_value(false);
         self.loading.set(true);
         spawn_local(async move {
             if self.kit.get_value().is_none() {
@@ -623,6 +635,14 @@ impl Desk {
                 self.missing.set(true);
             }
         });
+    }
+
+    /// The same without the camera, only this once. It holds through a question, too.
+    pub fn join_unseen(self, target: Target) {
+        if !self.loading.get_untracked() {
+            self.join(target);
+            self.unseen.set_value(true);
+        }
     }
 
     /// Ends the ringing of the call that this leads to. A call can be answered from its own
@@ -884,6 +904,9 @@ impl Desk {
                 if self.connections.with_value(Vec::is_empty) {
                     self.microphone.set_value(None);
                     self.write_from(None);
+                }
+                // If the call has only moved, the next line shows the same.
+                if !self.goes_on() {
                     self.quiet_down();
                     self.forget_troubles();
                 }
@@ -905,19 +928,33 @@ impl Desk {
                 call,
                 generation,
                 media,
+                share,
             } => {
                 self.follow_media();
                 let is_quiet = media.muted || media.deafened;
                 devices::keep_muted(is_quiet.then_some(&call));
+                let about = (call.clone(), generation);
                 let command = SetMedia {
                     call,
                     generation,
                     muted: Some(media.muted || media.deafened),
                     deafened: Some(media.deafened),
                     camera: Some(media.camera),
-                    sharing: Some(media.sharing),
+                    sharing: share,
                 };
-                self.run(&command, |_| {});
+                self.run(&command, move |answer| {
+                    let is_held = answer.as_ref().and_then(Value::as_str) == Some("held");
+                    if share != Some(true) || is_held {
+                        return;
+                    }
+                    // Nobody knows of it then, and it would go on being sent.
+                    self.act(|session, _| match session.line() {
+                        Some((_, call, generation)) if call == about.0 && generation == about.1 => {
+                            session.share_refused()
+                        }
+                        _ => vec![],
+                    });
+                });
             }
             Step::Leave { call, generation } => {
                 self.run(&LeaveCall { call, generation }, |_| {});
@@ -1029,7 +1066,14 @@ impl Desk {
             };
             let http = self.shell.http();
             let answer = http.ask(&Plain(GetGrant { call, generation })).await;
-            match answer.map(|answer| granted(&answer)) {
+            // One for a room that the call has left is no answer.
+            let present = |answer: &Granted| {
+                self.session.with_value(|session| {
+                    let is_behind = |session: &Session| session.is_behind(number, answer);
+                    !session.as_ref().is_some_and(is_behind)
+                })
+            };
+            match answer.map(|answer| granted(&answer).filter(present)) {
                 Ok(Some(Granted::Grant { grant })) => {
                     // Without a relay it works in most networks.
                     let relay = http.ask(&GetRelay {}).await.ok().flatten();
@@ -1054,6 +1098,15 @@ impl Desk {
                 Ok(None) | Err(_) => pause(Duration::from_secs(wait)).await,
             }
         }
+    }
+
+    /// Whether this person is in the call that they came into, over whatever line.
+    fn goes_on(self) -> bool {
+        let arrived = self.arrived.get_value();
+        self.session.with_value(|session| {
+            let line = session.as_ref().and_then(Session::line);
+            line.is_some_and(|(_, call, _)| Some(call) == arrived)
+        })
     }
 
     /// Whether this line is the one that counts.

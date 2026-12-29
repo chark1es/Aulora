@@ -1001,6 +1001,16 @@ const trial = {
     return opening;
   },
 
+  /** Leaves, and looks in the same breath at what would still go out. */
+  async leaves_at_once(name) {
+    const { call } = find(name);
+    const [sending] = call.connections();
+    const tracks = sending.getSenders().flatMap(({ track }) => track ?? []);
+    call.leave();
+    const live = tracks.filter((track) => track.readyState === "live");
+    return { all: tracks.length > 1, live: live.map((track) => track.kind) };
+  },
+
   /** Devices that listen or look. One that is muted is on, and does neither. */
   async busy_devices() {
     const busy = devices.filter((track) => track.readyState === "live" && track.enabled);

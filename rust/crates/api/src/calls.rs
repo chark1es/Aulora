@@ -122,8 +122,9 @@ pub struct Call {
     pub status: CallStatus,
     pub initiator: Id,
     pub version: i64,
-    /// Grows when the call moves to a new LiveKit room. Then get another
-    /// [`Grant`] and connect to it. The old room is closed soon after.
+    /// Grows when the call moves to a new LiveKit room, perhaps to leave somebody
+    /// behind. Then leave the old one at once, get another [`Grant`] and connect
+    /// to the new one. The old room is closed soon after.
     pub room: i64,
     pub started_at: i64,
     pub ringing: Vec<Id>,

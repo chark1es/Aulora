@@ -357,11 +357,13 @@ fn nobody_is_unmuted_in_the_call_that_they_leave() {
 
 #[test]
 fn whoever_mutes_themselves_on_the_way_is_not_heard_in_the_next_call() {
-    let (mut phone, ..) = on_the_way();
-    assert!(phone.client.calling.coming.is_some());
-    phone.camera(Act::Mute(true));
-    let coming = phone.client.calling.coming.as_ref();
-    assert!(!coming.unwrap().heard);
+    // Whoever wants to hear nothing doesn't want to be heard either.
+    for quiet in [Act::Mute(true), Act::Deafen(true)] {
+        let (mut phone, ..) = on_the_way();
+        assert!(phone.client.calling.coming.as_ref().unwrap().heard);
+        phone.camera(quiet);
+        assert!(!phone.client.calling.coming.as_ref().unwrap().heard);
+    }
 
     // Nor by an answer to the question from the call before.
     let (mut phone, _) = connected();
@@ -369,6 +371,27 @@ fn whoever_mutes_themselves_on_the_way_is_not_heard_in_the_next_call() {
     phone.camera(Act::JoinMuted(true));
     phone.camera(Act::Join(id("general")));
     assert!(!phone.client.call().unwrap().wants_microphone);
+}
+
+#[test]
+fn a_late_answer_about_the_microphone_unmutes_nobody_who_fell_silent() {
+    for quiet in [Act::Mute(true), Act::Deafen(true)] {
+        let is_deaf = quiet == Act::Deafen(true);
+        let room = Seats::default();
+        let mut phone = in_this_room(room.clone(), |hosts| hosts, Client::with_camera);
+        // The question of the system still stands there.
+        assert!(phone.client.call().unwrap().wants_microphone);
+        phone.camera(quiet);
+        assert!(!phone.client.call().unwrap().wants_microphone);
+        phone.call(|client, now| client.microphone(true, now));
+        goes_on(&mut phone);
+        assert!(!told(&room, "t").contains(&false), "they are heard");
+        let call = phone.client.call().unwrap();
+        assert_eq!((call.is_muted, call.is_deafened), (true, is_deaf));
+        // It is still theirs to change.
+        phone.camera(Act::Mute(false));
+        phone.until("being heard", |_| told(&room, "t").last() == Some(&false));
+    }
 }
 
 #[test]
