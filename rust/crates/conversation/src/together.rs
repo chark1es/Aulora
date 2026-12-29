@@ -827,6 +827,49 @@ fn the_search_finds_what_nobody_has_opened() {
     assert!(search.messages.is_empty() && !search.is_done);
 }
 
+/// Nobody touches the search meanwhile, and nobody has the channel open.
+#[test]
+fn an_open_search_shows_by_itself_what_comes_into_the_index() {
+    let mut app = App::online();
+    app.call(|talks, accounts, now| {
+        talks.read_ahead(accounts, vec![(id("c"), Some(60))], false, now)
+    });
+    app.answer("chat.heads", &json!([{"channel": "c", "head": 100}]));
+    app.has("c", 100, window(50..=60, true, false));
+    app.call(|talks, _, now| talks.look_for("lighthouse", vec![id("c")], now));
+    let search = app.talks.search();
+    assert!(search.is_done && search.messages.is_empty());
+
+    // From the past.
+    app.pass(5_000);
+    let old = chat::Message {
+        body: Some("The lighthouse is open".into()),
+        ..message(7, "nina")
+    };
+    app.says.clear();
+    app.answer("chat.archive", &json!({"messages": [old], "before": null}));
+    assert_eq!(app.talks.search().messages, [old.clone()]);
+    assert!(app.says.iter().any(|say| matches!(say, Say::Found)));
+
+    // Someone edits another one, on another device. That is seen within a minute.
+    app.pass(56_000);
+    app.answer("chat.heads", &json!([{"channel": "c", "head": 101}]));
+    let edited = chat::Message {
+        body: Some("Meet at the lighthouse".into()),
+        edited_at: Some(START),
+        ..message(55, "theo")
+    };
+    app.hear(Server::Event {
+        stream: "chat:c".into(),
+        seq: 101,
+        kind: "message".into(),
+        data: Some(serde_json::to_value(&edited).unwrap()),
+    });
+    assert_eq!(app.talks.search().messages, [edited, old]);
+    // All of that is the server's word already.
+    assert!(!app.is_asked("chat.messages"));
+}
+
 #[test]
 fn a_message_can_name_what_the_workspace_has() {
     let mut app = App::online();

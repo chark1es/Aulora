@@ -105,6 +105,8 @@ pub struct Index {
     last: u64,
     /// What each channel had when it was brought up to date.
     visited: BTreeMap<Id, Mark>,
+    /// How far the store had each channel when someone began to search.
+    kept: BTreeMap<Id, i64>,
     /// Those that have had their turn in this round.
     tried: BTreeSet<Id>,
     progress: (usize, usize),
@@ -130,6 +132,19 @@ impl Index {
     /// results while it isn't all.
     pub fn progress(&self) -> (usize, usize) {
         self.progress
+    }
+
+    /// How far the store has these channels, from [`Shelf::cursor`]. Those that are further by now
+    /// come first.
+    pub fn known(&mut self, kept: Vec<(Id, i64)>) {
+        self.kept = kept.into_iter().collect();
+    }
+
+    /// Whether this device has read the channel, and something has changed there since.
+    fn is_behind(&self, channel: &Id) -> bool {
+        let visited = self.visited.get(channel).and_then(|(head, _)| *head);
+        let known = visited.or_else(|| self.kept.get(channel).copied());
+        known.is_some_and(|known| self.heads.get(channel).is_some_and(|head| *head > known))
     }
 
     pub(crate) fn visits(&self, channel: &Id) -> bool {
@@ -275,7 +290,16 @@ impl Index {
                 out.push(Fill::Unfollow(channel.clone()));
                 self.state = State::Resting(now.ticks + self.pause(BETWEEN));
             }
-            State::Resting(until) if *until <= now.ticks => self.step(&mut out, now),
+            State::Resting(until) if *until <= now.ticks => {
+                if self.recount().is_some_and(|at| at <= now.ticks) {
+                    // Reading the past can take long, and what is new doesn't wait for it.
+                    self.state = State::Idle;
+                    self.tried.clear();
+                    self.count(&mut out, now);
+                } else {
+                    self.step(&mut out, now);
+                }
+            }
             State::Idle if self.gives_up().is_some_and(|at| at <= now.ticks) => {
                 // The last message of each channel still says most of it.
                 self.counting = None;
@@ -342,7 +366,7 @@ impl Index {
         self.counting.map(|(_, since)| since + PATIENCE)
     }
 
-    /// When to look for something new once everything is here, for whoever goes on searching.
+    /// When to look for something new again, for whoever goes on searching.
     fn recount(&self) -> Option<u64> {
         let waits =
             self.online && !self.slow && self.counting.is_none() && !self.channels.is_empty();
@@ -350,15 +374,15 @@ impl Index {
     }
 
     fn step(&mut self, out: &mut Vec<Fill>, now: Now) {
-        let mut marked = self.channels.iter().map(|(id, last)| {
+        let due = self.channels.iter().filter_map(|(id, last)| {
             let mark: Mark = (self.heads.get(id).copied(), *last);
-            (id, mark)
+            let is_due = !self.open.contains(id)
+                && !self.tried.contains(id)
+                && self.visited.get(id) != Some(&mark);
+            is_due.then_some((id, mark))
         });
-        let next = marked.find(|(id, mark)| {
-            !self.open.contains(*id)
-                && !self.tried.contains(*id)
-                && self.visited.get(*id) != Some(mark)
-        });
+        // Someone may look for what was changed just now. Of the others the busiest is first.
+        let next = due.min_by_key(|(id, _)| !self.is_behind(id));
         if let Some((channel, mark)) = next {
             let channel = channel.clone();
             self.tried.insert(channel.clone());
@@ -506,7 +530,21 @@ pub enum Find {
     Ask { ask: u64, question: Question },
 }
 
-/// One search field and its results.
+/// Which text of a message it is: whether it is deleted, and when it was edited. The greater one
+/// is newer.
+type Version = (bool, Option<i64>);
+
+fn version(message: &Message) -> Version {
+    (message.deleted_at.is_some(), message.edited_at)
+}
+
+/// The order of the index, as in [`Store::search`]. The greatest comes first.
+fn rank(message: &Message) -> (i64, &str, &str) {
+    (message.at, message.channel.as_str(), message.id.as_str())
+}
+
+/// One search field and its results. What the server says of a message for any other reason
+/// counts for the results too: see [`Search::receive`].
 #[derive(Default)]
 pub struct Search {
     words: String,
@@ -517,8 +555,13 @@ pub struct Search {
     anew: bool,
     /// The IDs that the server is asked about, in order.
     hits: Vec<Id>,
-    /// What came of them since it was asked. Its answer can be older.
+    /// What else belongs to the results, from while a page is on its way.
     meanwhile: Vec<Message>,
+    /// The newest version of each message that was changed or deleted, as far as anybody has said.
+    /// An older one that arrives later is no result.
+    heard: BTreeMap<Id, Version>,
+    /// How many pages are here.
+    pages: usize,
     /// Where the next page begins.
     end: Option<Hit>,
     /// The same after the page that is on its way. It counts once that one is here.
@@ -551,6 +594,7 @@ impl Search {
         }
         self.end = None;
         self.is_further = false;
+        self.heard.clear();
         Some(self.look(true))
     }
 
@@ -575,6 +619,7 @@ impl Search {
         self.anew = anew;
         self.is_busy = true;
         self.problem = None;
+        self.meanwhile.clear();
         Find::Look {
             ask: self.last,
             words: self.words.clone(),
@@ -599,7 +644,6 @@ impl Search {
         self.then = found.hits.last().filter(|_| full).cloned();
         let ids = found.hits.into_iter().filter_map(|hit| Id::new(hit.id));
         self.hits = ids.collect();
-        self.meanwhile.clear();
         if self.hits.is_empty() {
             return self.take(vec![]);
         }
@@ -638,24 +682,24 @@ impl Search {
     }
 
     fn take(&mut self, mut found: Vec<Message>) -> Option<Find> {
-        for heard in std::mem::take(&mut self.meanwhile) {
-            let known = found.iter_mut().find(|known| known.id == heard.id);
-            if let Some(known) = known.filter(|known| is_newer(&heard, known)) {
-                *known = heard;
-            }
-        }
-        found.retain(|message| self.shows(message));
+        found.retain(|message| !self.is_old(message) && self.shows(message));
         let nothing = found.is_empty();
         // In the order of the index, whatever the server's is.
         found.sort_by_key(|message| self.hits.iter().position(|id| *id == message.id));
         if self.anew {
             self.messages = found;
+            self.pages = 1;
         } else {
             self.messages.extend(found);
+            self.pages += 1;
         }
         self.end = self.then.take();
         self.is_busy = false;
         self.is_done = true;
+        for message in std::mem::take(&mut self.meanwhile) {
+            self.put(&message);
+        }
+        self.trim();
         // Older ones can be left where all of these have changed.
         (nothing && self.end.is_some()).then(|| self.look(false))
     }
@@ -679,25 +723,82 @@ impl Search {
 
     /// Whether [`Self::receive`] can change something.
     pub fn is_shown(&self) -> bool {
-        self.is_busy || !self.messages.is_empty()
+        !self.words.is_empty()
     }
 
-    /// A message has changed while the results are on screen or on their way. True if they are
-    /// others now.
+    /// The server has said what is in this message now, whatever it was asked. It takes its place
+    /// among the results, or leaves them. True if they are others now.
     pub fn receive(&mut self, message: &Message) -> bool {
-        if self.is_busy && self.hits.contains(&message.id) {
+        if self.is_old(message) {
+            return false;
+        }
+        let version = version(message);
+        if version != Version::default() {
+            self.heard.insert(message.id.clone(), version);
+        }
+        if self.is_busy && self.shows(message) {
             self.meanwhile.push(message.clone());
         }
-        let mut known = self.messages.iter();
-        let at = known.position(|known| known.id == message.id && is_newer(message, known));
-        let Some(at) = at.filter(|at| self.messages[*at] != *message) else {
-            return false;
-        };
-        if self.shows(message) {
-            self.messages[at].clone_from(message);
-        } else {
-            self.messages.remove(at);
+        self.put(message)
+    }
+
+    /// Whether a newer version of it was heard of already.
+    fn is_old(&self, message: &Message) -> bool {
+        let newest = self.heard.get(&message.id);
+        newest.is_some_and(|newest| *newest > version(message))
+    }
+
+    fn put(&mut self, message: &Message) -> bool {
+        let known = self
+            .messages
+            .iter()
+            .position(|known| known.id == message.id);
+        if let Some(at) = known {
+            let known = &self.messages[at];
+            if known == message || !is_newer(message, known) {
+                return false;
+            }
+            if self.shows(message) {
+                self.messages[at].clone_from(message);
+            } else {
+                self.messages.remove(at);
+            }
+            return true;
         }
+        // These are the results for other words, or none are here yet.
+        let is_early = self.anew && (self.is_busy || self.problem.is_some());
+        if is_early || !self.is_done || !self.shows(message) {
+            return false;
+        }
+        // It comes with one of the next pages.
+        let is_further = self.end.as_ref().is_some_and(|end| {
+            let channel = end.stream.strip_prefix("chat:").unwrap_or(&end.stream);
+            rank(message) < (end.order, channel, end.id.as_str())
+        });
+        if is_further {
+            return false;
+        }
+        let at = self
+            .messages
+            .partition_point(|known| rank(known) > rank(message));
+        self.messages.insert(at, message.clone());
+        self.trim();
         true
+    }
+
+    /// No more than there is on so many pages. The next one begins with what goes.
+    fn trim(&mut self) {
+        let most = self.pages * HITS;
+        // A page that is on its way begins where the list ended.
+        if self.is_busy || self.messages.len() <= most {
+            return;
+        }
+        self.messages.truncate(most);
+        self.end = self.messages.last().map(|last| Hit {
+            stream: stream(&last.channel),
+            id: last.id.to_string(),
+            thread: last.thread.as_ref().map(ToString::to_string),
+            order: last.at,
+        });
     }
 }

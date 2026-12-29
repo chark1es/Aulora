@@ -117,6 +117,8 @@ pub(crate) enum Work {
         now: u64,
     },
     Cursor(Id),
+    /// The same for all of these, to see where something is new.
+    Cursors(Vec<Id>),
     Next(Vec<Id>),
     Fill(Option<ArchivePage>),
     Look {
@@ -182,6 +184,7 @@ pub(crate) enum Came {
     /// Something may be due now.
     Answered,
     Cursor(Id, Option<i64>),
+    Cursors(Vec<(Id, i64)>),
     Next(Next, (usize, usize)),
     Looked(u64, Result<Found, &'static str>),
 }
@@ -460,6 +463,11 @@ impl Drawer {
             Work::Cursor(channel) => {
                 let cursor = shelf.cursor(store, &channel);
                 vec![Came::Cursor(channel, cursor)]
+            }
+            Work::Cursors(channels) => {
+                let all = channels.into_iter();
+                let all = all.filter_map(|id| shelf.cursor(store, &id).map(|cursor| (id, cursor)));
+                vec![Came::Cursors(all.collect())]
             }
             Work::Next(channels) => {
                 let next = self.archives.next(store, shelf, &channels);
