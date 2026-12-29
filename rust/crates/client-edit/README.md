@@ -70,7 +70,8 @@ nobody can say who has changed something, so every place needs a choice.
 1. Begin with `first_picks`. A change that only one side has made is chosen, so whoever just saves loses nobody's work.
    Where both have changed the same, somebody has to say. So they do for a formula that would meet changes of the other
    version: rows can have moved there, and it would read other cells. `warning` says so. The server looks at each
-   formula of such a version once more, and refuses it if one would read something else.
+   formula of such a version once more, and refuses it if one would read something else. It also refuses changes to a
+   sheet that has other rows or columns in each version. Show what it says, and keep the choices.
 2. Read out `spoken` for the change that somebody is at. It has the number, the place, who has changed it, both sides
    and the choice.
 3. `decision` is what to send, or what is missing. If all is taken from one side, that very version is kept, with
