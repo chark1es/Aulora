@@ -44,6 +44,8 @@ struct Records {
     lost: HashSet<String>,
     /// When the bytes of a revision were captured. From then on it may be gone over.
     captured: HashMap<String, i64>,
+    /// The row in which a revision was first asked for by its ID, which comes before its capture.
+    asked: HashMap<String, i64>,
     /// Each time that Drive had said often enough that it does not have a revision (G2), with the
     /// ledger's newest row then, if that was written down.
     gone: Vec<(String, i64, Option<i64>)>,
@@ -111,6 +113,12 @@ async fn records(world: &World) -> Records {
         captured: pairs(
             world,
             "SELECT revision_id,min(at) FROM drive_captures WHERE link_id=$1 GROUP BY 1",
+        )
+        .await,
+        asked: pairs(
+            world,
+            "SELECT revision_id,min(seq) FROM drive_observations
+             WHERE link_id=$1 AND source='revision' GROUP BY 1",
         )
         .await,
         gone: gone(world).await,
@@ -256,6 +264,26 @@ where
     rows.into_iter().collect()
 }
 
+/// What could be known when one send was recorded.
+#[derive(Clone, Copy)]
+struct Knew {
+    /// The time. The virtual clock stands still while nobody waits, so what came after can have the
+    /// same.
+    at: i64,
+    /// The ledger's newest row. Whatever rests on a later one came after the send.
+    row: i64,
+    /// The same, or no limit if nobody can say which send it was.
+    limit: i64,
+}
+
+impl Knew {
+    const EVERYTHING: Self = Self {
+        at: i64::MAX,
+        row: i64::MAX,
+        limit: i64::MAX,
+    };
+}
+
 impl Records {
     fn operation(&self, session: &str) -> Option<&String> {
         self.sessions.get(session).map(|s| &s.operation)
@@ -280,34 +308,59 @@ impl Records {
         self.imports.contains_key(revision)
             || self.held.contains_key(revision)
             || self.lost.contains(revision)
-            || self.is_gone(revision, i64::MAX, i64::MAX)
+            || self.is_gone(revision, Knew::EVERYTHING)
             || self.owed.iter().any(|d| d.contains(&named))
     }
 
-    /// Whether Drive had said by `at` that it does not have the revision, and it was not read again
-    /// after that, in any row up to `seq`. Seen again, it is there, whatever a gap says.
-    fn is_gone(&self, revision: &str, at: i64, seq: i64) -> bool {
+    /// Whether the revision's bytes were in the log by then.
+    fn is_captured(&self, revision: &str, knew: Knew) -> bool {
+        let before = |at: &i64| match *at == knew.at {
+            true => self
+                .asked
+                .get(revision)
+                .is_some_and(|row| *row <= knew.limit),
+            false => *at < knew.at,
+        };
+        self.captured.get(revision).is_some_and(before)
+    }
+
+    /// Whether Drive had said by then that it does not have the revision, and it was not read again
+    /// after that. Seen again, it is there, whatever a gap says.
+    fn is_gone(&self, revision: &str, knew: Knew) -> bool {
         let said = self.gone.iter().filter(|(of, ..)| of == revision);
-        let mut said = said.filter(|(_, since, _)| *since <= at);
+        let mut said = said.filter(|(_, since, last)| {
+            *since <= knew.at && last.is_none_or(|last| last <= knew.limit)
+        });
         said.any(|(_, since, last)| {
             let back = |(of, row, when): &(String, i64, i64)| {
                 let after = last.map_or(when > since, |last| *row > last);
-                of == revision && *row <= seq && after
+                of == revision && *row <= knew.row && after
             };
             !self.read.iter().any(back)
         })
     }
 
-    /// What could be known when the send that made this write was recorded: the ledger's newest row,
-    /// and the time. An upload that went on after an interruption is judged by the send that went on.
-    /// If nobody can say which send it was, such as a stalled worker's, it is judged by the first.
-    fn known(&self, write: &Write, session: &Session) -> (i64, i64) {
+    /// What could be known when the send that made this write was recorded. An upload that went on
+    /// after an interruption is judged by the send that went on. If nobody can say which send it was,
+    /// such as a stalled worker's, it is judged by the first.
+    fn known(&self, write: &Write, session: &Session) -> Knew {
         let of = |(operation, at, _): &&(String, i64, i64)| {
             *operation == session.operation && Some(*at) == write.sent_at
         };
         // Two in one millisecond can't be told apart: then by the one that knew less.
         let rows = self.sends.iter().filter(of).map(|(_, at, row)| (*row, *at));
-        rows.min().unwrap_or((session.floor_seq, session.sent_at))
+        match rows.min() {
+            Some((row, at)) => Knew {
+                at,
+                row,
+                limit: row,
+            },
+            None => Knew {
+                at: session.sent_at,
+                row: session.floor_seq,
+                limit: i64::MAX,
+            },
+        }
     }
 
     /// When Aulora first heard of what it then went over. `row` is the newest that the send knew.
@@ -371,7 +424,7 @@ async fn nothing_lost(world: &World, records: &Records) -> Check {
         let Some(session) = records.sessions.get(session) else {
             return Err(format!("a write through an unknown session {session}"));
         };
-        let (row, sent_at) = records.known(write, session);
+        let knew = records.known(write, session);
         let base = base_of(world, &session.operation).await;
         let base_at = history.iter().position(|w| w.revision == base);
         let from = base_at.ok_or("a push whose base was never head")? + 1;
@@ -390,16 +443,15 @@ async fn nothing_lost(world: &World, records: &Records) -> Check {
                 "{} was displaced by {} with no record, {}",
                 other.revision,
                 write.revision,
-                records.heard(&other.revision, session, row)
+                records.heard(&other.revision, session, knew.row)
             );
             // Known before the chunk left, and not known to be older than P: only
             // its bytes in the log excuse going over it, or that Drive had said it
             // was gone.
             let known = records.first_seen.get(&other.revision);
-            let captured = records.captured.get(&other.revision);
-            let excused = captured.is_some_and(|at| *at <= sent_at)
-                || records.is_gone(&other.revision, sent_at, row);
-            if !excused && known.is_some_and(|(seq, _)| *seq <= row) {
+            let excused = records.is_captured(&other.revision, knew)
+                || records.is_gone(&other.revision, knew);
+            if !excused && known.is_some_and(|(seq, _)| *seq <= knew.row) {
                 let (p, x) = (time_of(world, &base), time_of(world, &other.revision));
                 ensure!(
                     x < p,
