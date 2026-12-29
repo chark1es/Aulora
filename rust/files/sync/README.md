@@ -461,7 +461,8 @@ failed captures again. Their gaps stay.
 
 ## Schema
 
-[The migrations](migrations) apply on top of the log's.
+[The first migration](migrations/0001_sync.sql) applies on top of the log's, and the
+others in that folder after it.
 
 | Table | Holds |
 | --- | --- |
