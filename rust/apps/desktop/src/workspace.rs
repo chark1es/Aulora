@@ -40,6 +40,14 @@ const EMPTY: &str = "There is nothing here yet that you can see.";
 
 pub struct WorkspaceFeature(pub Entity<People>);
 
+/// The person of this account isn't in the workspace any more. It can have happened while the app
+/// was closed, so this needs no tab.
+pub fn left(account: u64, cx: &mut App) {
+    if let Some(access) = aulora_feature::numbered(account, cx) {
+        Closed::of(&access, cx).update(cx, Closed::forget);
+    }
+}
+
 impl Feature for WorkspaceFeature {
     fn manifest(&self) -> Manifest {
         Manifest {
@@ -63,6 +71,7 @@ impl Feature for WorkspaceFeature {
     }
     fn destinations(&self, server: &str, cx: &App) -> Vec<(SharedString, Route)> {
         let account = self.0.read(cx).account(server);
+        let account = account.filter(|account| account.lapse().is_none());
         let groups = account.map(|account| account.lists.groups());
         let entries = groups
             .into_iter()

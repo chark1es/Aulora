@@ -6,52 +6,15 @@ use aulora_api::{
     attachments::{PART, Variant},
 };
 use aulora_conversation::{About, Part};
-use aulora_player::{Coming, Kind, LocalCopy, Problem};
+use aulora_player::{
+    Coming, LocalCopy,
+    taking::{NO_ROOM, Written, write},
+};
 use gpui::Context;
 use std::{collections::btree_map::Entry, time::Duration};
 
-const NO_ROOM: &str = "This computer has no room for a copy to play.";
-
 /// A sound or a film that a tab has open.
-pub enum Play {
-    Loading {
-        done: u64,
-        all: u64,
-    },
-    /// Enough is here to begin, and the rest is on its way.
-    Coming {
-        coming: Coming,
-        kind: Kind,
-        done: u64,
-        all: u64,
-    },
-    Here(LocalCopy, Kind),
-    Failed(String),
-}
-
-enum Written {
-    /// More has to come. It says what is in the file once that is known.
-    Part(Option<Kind>),
-    All(LocalCopy, Kind),
-}
-
-/// Writes a part, and says what there is to play. `kind` is what is known already.
-fn write(coming: &Coming, from: u64, bytes: &[u8], kind: Option<Kind>) -> Result<Written, String> {
-    coming.put(from, bytes).map_err(|_| NO_ROOM)?;
-    let kind = match kind {
-        Some(kind) => Some(kind),
-        None => {
-            let refused = |refused| Problem::from(refused).to_string();
-            coming.look_at().map_err(refused)?
-        }
-    };
-    if !coming.is_whole() {
-        return Ok(Written::Part(kind));
-    }
-    let kind = kind.ok_or_else(|| Problem::Unread.to_string())?;
-    let copy = coming.finish(kind.ending).map_err(|_| NO_ROOM)?;
-    Ok(Written::All(copy, kind))
-}
+pub use aulora_player::taking::Play;
 
 impl People {
     pub fn playing(&self, number: u64, file: &Id) -> Option<&Play> {
@@ -132,7 +95,9 @@ impl People {
     pub(super) fn forget_plays(&mut self, cx: &mut Context<Self>) {
         /// By then every player has let go.
         const SOON: Duration = Duration::from_secs(5);
-        let servers: Vec<_> = self.accounts().all().iter().filter_map(id_of).collect();
+        let present = self.accounts().all().iter();
+        let present = present.filter(|own| own.lapse().is_none());
+        let servers: Vec<_> = present.filter_map(id_of).collect();
         let place = self.copies.clone();
         cx.defer(move |cx| aulora_player::keep_lent(&servers, cx));
         let executor = cx.background_executor().clone();

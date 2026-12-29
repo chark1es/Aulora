@@ -17,6 +17,7 @@ mod model;
 mod names;
 mod open;
 mod paper;
+mod plays;
 mod section;
 #[cfg(test)]
 mod tests;

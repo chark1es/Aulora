@@ -14,7 +14,7 @@ use crate::{
 };
 use aulora_account::{Bytes, Do, Event, Kept, Saved, fixtures};
 use aulora_api::{
-    Code, Failure, Server,
+    Code, Failure, Server, SessionOver,
     access::{Permission, Permissions},
     attachments::{Discard, PART},
     chat::{ChannelSnapshot, Located, Mentions, Reaction, Replies, ThreadView, Window as Messages},
@@ -74,12 +74,39 @@ pub(crate) struct Stage {
     pub(crate) puts: Vec<(u64, Vec<u8>)>,
     /// Tickets of files that were asked for.
     pub(crate) fetches: Vec<u64>,
+    /// The same for the versions of servers.
+    pub(crate) checks: Vec<u64>,
+    /// Connections to other servers than Mira's.
+    pub(crate) others: Vec<u64>,
     pub(crate) events: async_channel::Receiver<crate::Event>,
+}
+
+/// Where Mira is.
+pub(crate) const HOME: &str = "https://chat.example.org";
+
+/// Another server, for tests with two.
+pub(crate) const ELSEWHERE: &str = "https://games.example.net";
+
+/// How the key store has the sign-in of this person at this server.
+pub(crate) fn kept(origin: &str, user: &str) -> Kept {
+    Kept {
+        origin: Origin::parse(origin).unwrap(),
+        user: id(user),
+        session: id("s1"),
+        token: Secret::new("t0ken"),
+        deleting: false,
+        lapsed: None,
+    }
 }
 
 impl Stage {
     /// The app has started again, and no server has answered yet.
     pub(crate) fn offline(cx: &mut TestAppContext) -> Self {
+        Self::starts(vec![], cx)
+    }
+
+    /// The same if somebody is signed in to these servers too.
+    fn starts(others: Vec<Kept>, cx: &mut TestAppContext) -> Self {
         let (desktop, events) = start(cx);
         // The store has a thread of its own.
         cx.executor().allow_parking();
@@ -100,18 +127,14 @@ impl Stage {
             questions: BTreeMap::new(),
             puts: vec![],
             fetches: vec![],
+            checks: vec![],
+            others: vec![],
             events,
         };
-        let mira = Kept {
-            origin: Origin::parse("https://chat.example.org").unwrap(),
-            user: id("mira"),
-            session: id("s1"),
-            token: Secret::new("t0ken"),
-            deleting: false,
-            lapsed: None,
-        };
+        let mut accounts = vec![kept(HOME, "mira")];
+        accounts.extend(others);
         let saved = Saved {
-            accounts: vec![mira],
+            accounts,
             visit: None,
         };
         this.happens(Event::Recalled(Ok(saved)), cx);
@@ -120,16 +143,29 @@ impl Stage {
     }
 
     pub(crate) fn new(cx: &mut TestAppContext) -> Self {
-        let mut this = Self::offline(cx);
-        this.hear(
+        Self::beside(vec![], cx)
+    }
+
+    /// The same if somebody is signed in to these servers too.
+    pub(crate) fn beside(others: Vec<Kept>, cx: &mut TestAppContext) -> Self {
+        let mut this = Self::starts(others, cx);
+        this.arrives("s1", cx);
+        this.go("chat/channel/general", cx);
+        this.follows_general(cx);
+        this
+    }
+
+    /// Mira's server takes this session, and says what is in her workspace.
+    pub(crate) fn arrives(&self, session: &str, cx: &mut TestAppContext) {
+        self.hear(
             Server::Welcome {
                 epoch: 1_800_000_000_000,
                 user: id("mira"),
-                session: id("s1"),
+                session: id(session),
             },
             cx,
         );
-        this.snapshot("user:mira", 1, fixtures::user(true, &[], false), cx);
+        self.snapshot("user:mira", 1, fixtures::user(true, &[], false), cx);
         let mut general = fixtures::channel("general", "text", 0);
         let rights = [
             Permission::ViewChannel,
@@ -146,14 +182,27 @@ impl Stage {
             .fold(0_u64, |all, one| all | (1 << one as u64));
         general["permissions"] = json!(rights.to_string());
         let workspace = fixtures::workspace(&[], &[general]);
-        this.snapshot("workspace", 1, workspace, cx);
-        this.go("chat/channel/general", cx);
-        this.wait("the channel's stream", cx, |this, _| {
+        self.snapshot("workspace", 1, workspace, cx);
+    }
+
+    /// The other server doesn't take its session any more, because the password there is new.
+    pub(crate) fn ends_elsewhere(&mut self, cx: &mut TestAppContext) {
+        self.wait("the other connection", cx, |this, _| {
+            !this.others.is_empty()
+        });
+        let refusal = Event::Unauthorized {
+            socket: self.others[0],
+            reason: Some(SessionOver::PasswordChanged),
+        };
+        self.happens(refusal, cx);
+    }
+
+    pub(crate) fn follows_general(&mut self, cx: &mut TestAppContext) {
+        self.wait("the channel's stream", cx, |this, _| {
             let own =
                 |frame: &Value| frame["type"] == "subscribe" && frame["stream"] == "chat:general";
             this.frames.iter().any(own)
         });
-        this
     }
 
     /// Opens this route in the window.
@@ -178,7 +227,11 @@ impl Stage {
             cx.run_until_parked();
             for order in cx.update(|cx| self.people.read(cx).orders()) {
                 match order {
-                    Do::Open { socket, .. } => self.socket = socket,
+                    Do::Open { socket, origin, .. } if origin.as_str() == HOME => {
+                        self.socket = socket;
+                    }
+                    Do::Open { socket, .. } => self.others.push(socket),
+                    Do::Check { ticket, .. } => self.checks.push(ticket),
                     Do::Frame { text, .. } => {
                         self.frames.push(serde_json::from_str(&text).unwrap());
                     }

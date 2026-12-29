@@ -22,8 +22,9 @@ use gpui::{
     App, AvailableSpace, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId,
     KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, TextStyle, UTF16Selection,
-    UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative, size,
+    Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, Subscription, TextStyle,
+    UTF16Selection, UnderlineStyle, Window, WindowId, actions, div, fill, point, prelude::*, px,
+    relative, size,
 };
 
 use history::Kind;
@@ -115,6 +116,8 @@ pub(super) struct TextInput {
     /// Where Up and Down want to go, also across a shorter line.
     column: Option<Pixels>,
     is_selecting: bool,
+    /// Hears in this window when something else gets the keyboard.
+    leaves: Option<(WindowId, Subscription)>,
     history: history::History,
     colors: Cell<super::Colors>,
 }
@@ -739,7 +742,7 @@ pub(super) fn field(
     id: &'static str,
     placeholder: &'static str,
 ) -> Entity<TextInput> {
-    cx.new(|cx| TextInput {
+    let field = cx.new(|cx| TextInput {
         // Initialize the local IME fixture.
         // nosemgrep: rust.lang.security.args.args
         replay: std::env::args()
@@ -769,9 +772,13 @@ pub(super) fn field(
         follow: true,
         column: None,
         is_selecting: false,
+        leaves: None,
         history: Default::default(),
         colors: Cell::new(aulora_tokens::Scheme::Dark.palette()),
-    })
+    });
+    #[cfg(feature = "fixtures")]
+    super::fixtures::made(&field);
+    field
 }
 
 /// The field, to draw with `colors`. A field is its own view, so its parent

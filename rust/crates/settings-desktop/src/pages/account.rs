@@ -196,7 +196,10 @@ pub fn security(view: &mut View, form: &mut Form) {
         form.secret(view, "current", "Current password", None);
     }
     form.secret(view, "new", "New password", Some(save.clone()));
-    form.muted("Every other device is signed out then.");
+    form.muted(
+        "Every other device is signed out then, and keeps what nobody has sent there yet. To delete what is on a lost \
+         device, sign it out in the list of devices.",
+    );
     let words = if me.has_password {
         "Change password"
     } else {

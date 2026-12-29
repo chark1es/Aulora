@@ -135,6 +135,8 @@ impl Behind {
     }
 
     fn choose(self, settings: &mut Settings) {
+        // That the room may be seen was about what was chosen before.
+        settings.background_shown = false;
         settings.background_effect = match self {
             Self::Room => BackgroundEffect::None,
             Self::Blur(strength) => {
@@ -224,7 +226,10 @@ impl CallsView {
             })
         });
         all.push(self.pick("behind", "Background", choices, cx));
-        let note = if lacks {
+        let allows = now.background_shown && now.background_effect != BackgroundEffect::None;
+        let note = if allows {
+            "You turned your camera on without it, so others can see your room. Choose a background again to change that."
+        } else if lacks {
             "That picture isn’t on this computer any more, so your room is blurred."
         } else {
             "It is made on this computer. Nobody else gets your picture without it, and if it stops working, your \

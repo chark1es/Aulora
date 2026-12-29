@@ -18,6 +18,8 @@ pub mod features;
 mod fields;
 pub use fields::Field;
 mod fixture;
+#[cfg(feature = "fixtures")]
+pub mod fixtures;
 mod input;
 pub mod kit;
 mod layout;
@@ -281,6 +283,8 @@ pub struct Shell {
     arrived: bool,
     /// Covers everything that this window shows.
     cover: Option<cover::Cover>,
+    /// What stands in the place of the panes of a server. See [`Shell::set_stand_in`].
+    stand_ins: HashMap<SharedString, cover::StandIn>,
     /// Lies over the corner, also over a cover. See [`Shell::set_float`].
     float: Option<AnyView>,
     /// The server that was on screen when the app ended, until someone is signed
@@ -443,6 +447,7 @@ impl Shell {
             refocus: false,
             arrived: false,
             cover: None,
+            stand_ins: HashMap::new(),
             float: None,
             wanted: None,
             held: false,

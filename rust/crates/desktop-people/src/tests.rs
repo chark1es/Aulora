@@ -4,7 +4,7 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use aulora_feature::{
-    account,
+    Access, account,
     fixtures::{Played, SERVER, id, person, refusal},
 };
 use gpui::{App, AppContext as _, Context, Entity, TestAppContext};
@@ -113,6 +113,54 @@ fn a_note_is_offered_for_copying_when_the_account_goes(cx: &mut TestAppContext) 
     stage.play(cx, Played::sign_out);
     assert_eq!(*stage.rescued.borrow(), ["Knows the boat house"]);
     assert!(model.read_with(cx, |model, _| model.people().is_none()));
+}
+
+/// Whether the store has notes that nobody has saved.
+fn is_kept(access: &Access, cx: &mut TestAppContext) -> bool {
+    let kept = Rc::new(RefCell::new(None));
+    let found = kept.clone();
+    cx.update(|cx| {
+        let looks = access.store(|store| crate::has_unsaved(store, "user:mira").unwrap(), cx);
+        cx.spawn(async move |_| {
+            let has = looks.await;
+            *found.borrow_mut() = has;
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    kept.take().expect("the store answers")
+}
+
+#[gpui::test]
+fn a_note_waits_for_whoever_has_to_sign_in_again(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let access = cx.update(|cx| account(SERVER, cx).unwrap());
+    let model = stage.model(cx);
+    write(&model, "Knows the boat house", cx);
+    stage.play(cx, Played::lapse);
+    assert!(model.read_with(cx, |model, _| model.people().is_none()));
+    assert!(stage.rescued.borrow().is_empty(), "nobody may read it now");
+    assert!(is_kept(&access, cx));
+}
+
+#[gpui::test]
+fn nothing_stays_of_a_note_once_its_writer_is_out_of_the_workspace(cx: &mut TestAppContext) {
+    let outside = json!({"member": false, "directs": [], "more": false, "preferences": []});
+    let stage = Stage::new(cx);
+    let access = cx.update(|cx| account(SERVER, cx).unwrap());
+    let model = stage.model(cx);
+    write(&model, "Knows the boat house", cx);
+    assert!(is_kept(&access, cx));
+    // It can happen while the app is closed. Then the server says so before the store answers.
+    drop(model);
+    cx.run_until_parked();
+    stage.play(cx, |server, cx| {
+        server.snapshot("user:mira", 2, outside, cx);
+    });
+    assert!(is_kept(&access, cx), "nobody has looked yet");
+    let _model = stage.model(cx);
+    assert_eq!(*stage.rescued.borrow(), ["Knows the boat house"]);
+    assert!(!is_kept(&access, cx));
 }
 
 #[gpui::test]

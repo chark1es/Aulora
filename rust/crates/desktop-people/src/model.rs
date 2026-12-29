@@ -80,8 +80,11 @@ impl Model {
                     // Nothing of an account outlives it.
                     this.wake = None;
                     this.faces.clear(cx);
-                    let words = people.leave();
-                    cx.defer(move |cx| crate::rescue(words, cx));
+                    // The store has the notes of somebody who only has to sign in again.
+                    if !this.access.is_lapsed(cx) {
+                        let words = people.leave();
+                        cx.defer(move |cx| crate::rescue(words, cx));
+                    }
                 }
                 // The logo can be another one.
                 this.load_faces(cx);
@@ -144,8 +147,9 @@ impl Model {
                     people.restore(&text);
                     this.kept = Some(text).filter(|text| !text.is_empty());
                 }
-                this.keep_notes(cx);
-                cx.notify();
+                // The server can have said already that this person isn't in the workspace any
+                // more. Then nothing of this stays.
+                this.follow(cx, People::tick);
             });
         })
         .detach();

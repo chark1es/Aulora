@@ -259,6 +259,8 @@ impl Shell {
     }
     fn account_items(&self, cx: &App) -> Vec<Item> {
         use self::Action::*;
+        // The settings are a tab, too.
+        let has_tabs = self.stands_in(cx).is_none();
         [
             "Set a status message",
             "Online",
@@ -276,6 +278,7 @@ impl Shell {
             Item::new("Settings", Self::feature_action("settings")),
         ])
         .chain(self.own_items(cx))
+        .filter(|item| has_tabs || !matches!(item.action, Action::Route(_)))
         .collect()
     }
     /// What someone can do with the account that they have on the server shown.

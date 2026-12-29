@@ -65,6 +65,11 @@ impl Model {
             if matches!(told, Told::Left { .. } | Told::SignedIn { .. }) {
                 return this.look_around(cx);
             }
+            if let Told::Lapsed { .. } = told {
+                // It is all there again after the next sign-in.
+                this.with(cx, Notebook::pause);
+                return this.leave(false, cx);
+            }
             this.drive(cx, |runner, accounts, now| {
                 ((), runner.told(accounts, told, now))
             });
@@ -102,15 +107,21 @@ impl Model {
 
     /// Another sign-in can have taken the place of this account, or somebody signed out.
     fn look_around(&mut self, cx: &mut Context<Self>) {
-        if self.access.workspace(cx).is_some() {
-            return;
+        if self.access.workspace(cx).is_none() {
+            self.leave(true, cx);
         }
+    }
+
+    /// Nothing stays here. `rescues` is for words that are nowhere else then.
+    fn leave(&mut self, rescues: bool, cx: &mut Context<Self>) {
         let Some(mut runner) = self.runner.take() else {
             return;
         };
         self.wake = None;
         let words = runner.leave().into_iter().map(|own| own.text);
-        Self::rescue(words.collect(), cx);
+        if rescues {
+            Self::rescue(words.collect(), cx);
+        }
         let number = self.access.number();
         // This is one of them.
         cx.defer(move |cx| {

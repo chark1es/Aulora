@@ -1,5 +1,8 @@
 //! The pages of Notes in a real window. The test plays the server.
-use crate::{chat::tests::Stage, desktop::tests::type_in};
+use crate::{
+    chat::tests::Stage,
+    desktop::tests::{compose, type_in},
+};
 use aulora_account::fixtures::{id, workspace};
 use aulora_api::{
     Server,
@@ -226,6 +229,54 @@ fn whoever_listens_to_a_note_hears_what_is_said_about_it(cx: &mut TestAppContext
     ] {
         assert!(page.contains(words), "{words} in {page}");
     }
+}
+
+/// Whoever writes Japanese pauses while they choose a word.
+#[gpui::test]
+fn a_word_goes_to_everybody_only_once_it_is_chosen(cx: &mut TestAppContext) {
+    let mut stage = library(&[summary("a", "Autumn trip", 2)], cx);
+    stage.press("down enter", cx);
+    let note = |revision, body: &str| Note {
+        summary: summary("a", "Autumn trip", revision),
+        body: body.into(),
+    };
+    stage.answer("notes.note", &json!(note(2, "maps")), cx);
+    stage.wait("the text", cx, |this, cx| this.page(cx).contains("maps"));
+    stage.tab_to("Edit", cx);
+    stage.press("enter", cx);
+    let pause = |cx: &mut TestAppContext| {
+        // Longer than it takes until something is saved by itself.
+        let time = std::time::Duration::from_millis(1_700);
+        std::thread::sleep(time);
+        cx.executor().advance_clock(time);
+        cx.run_until_parked();
+    };
+    compose(stage.window, Some("ろーぷ"), cx);
+    pause(cx);
+    stage.wait("the store", cx, |_, _| true);
+    assert!(stage.left("notes.update").is_empty());
+    // Somebody else adds something meanwhile.
+    let change = json!({"id": "a", "note": summary("a", "Autumn trip", 3)});
+    let event = Server::Event {
+        stream: "notes".into(),
+        seq: 11,
+        kind: "note".into(),
+        data: Some(change),
+    };
+    stage.hear(event, cx);
+    stage.answer("notes.note", &json!(note(3, "maps and water")), cx);
+    compose(stage.window, Some("ロープ"), cx);
+    pause(cx);
+    stage.wait("the store", cx, |_, _| true);
+    assert!(stage.left("notes.update").is_empty());
+    compose(stage.window, None, cx);
+    pause(cx);
+    stage.wait("the save", cx, |this, _| {
+        !this.left("notes.update").is_empty()
+    });
+    let sent = &stage.left("notes.update")[0]["args"];
+    assert_eq!(sent["body"], "ロープmaps and water");
+    assert_eq!(sent["revision"], 3);
 }
 
 #[gpui::test]

@@ -9,6 +9,7 @@ mod desktop;
 mod drive_tests;
 mod earlier;
 mod instance;
+mod lapsed;
 mod licences;
 mod motion;
 #[cfg(test)]

@@ -233,6 +233,8 @@ pub struct CallView {
     /// What becomes of our own voice meanwhile.
     pub transcriber: TranscriberState,
     pub media: MediaFlags,
+    /// Our camera is open or opens, and nobody else sees it: see [`Command::TestCamera`].
+    pub previews: bool,
     /// The microphone is really being sent now.
     pub transmitting: bool,
     /// See [`Command::Interrupted`]. Others see us as muted.
@@ -525,6 +527,8 @@ struct Driver {
     voice: Option<Voice>,
     testing_microphone: bool,
     testing_camera: bool,
+    /// They were on their way into a call when the view was made last.
+    joins: bool,
     talking: bool,
     /// What they chose since they asked to join. The server's answer comes later, and
     /// their media only starts with it.
@@ -608,6 +612,7 @@ impl Driver {
             voice: None,
             testing_microphone: false,
             testing_camera: false,
+            joins: false,
             talking: false,
             chosen: Chosen::default(),
             interrupted: false,
@@ -1903,6 +1908,11 @@ impl Driver {
 
     /// Tells the server what changed, and the window.
     fn refresh(&mut self) {
+        let joined = std::mem::replace(&mut self.joins, self.session.joining());
+        if joined && !self.joins && self.session.call().is_none() {
+            // The check was left open for the call that nothing came of.
+            self.test_camera(false);
+        }
         let told = MediaFlags {
             muted: self.media.muted || self.interrupted,
             ..self.media
@@ -1975,6 +1985,7 @@ impl Driver {
             transcription: self.session.transcription().cloned(),
             transcriber: self.transcriber(),
             media: self.media,
+            previews: self.testing_camera,
             transmitting,
             interrupted: self.interrupted,
             sharing_sound: self

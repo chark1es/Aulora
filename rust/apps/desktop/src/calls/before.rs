@@ -23,7 +23,8 @@ const METER: Duration = Duration::from_millis(100);
 pub struct Before {
     target: JoinTarget,
     channel: Option<Id>,
-    /// Their camera is open, and nobody else sees it.
+    /// They wanted to see themselves here. Whether the camera is open says
+    /// [`CallView::previews`], since it can fail.
     camera: bool,
     /// They come in with it, or without. If they said nothing here, their settings count.
     seen: Option<bool>,
@@ -64,6 +65,16 @@ impl Before {
         self.camera || self.microphone
     }
 
+    /// Whether they come in with their camera on. `as_set` is what their settings say. Not if it
+    /// has just failed here.
+    fn is_seen(&self, view: Option<&CallView>, as_set: bool) -> bool {
+        let fails = |view: &CallView| {
+            asks_about_background(view)
+                || self.camera && !view.previews && view.problems.iter().any(closes_camera)
+        };
+        !view.is_some_and(fails) && self.seen.unwrap_or(as_set)
+    }
+
     fn reaches(&self, call: &Call) -> bool {
         match &self.target {
             JoinTarget::Call(id) => id.0 == call.id.as_str(),
@@ -77,6 +88,14 @@ impl Before {
 /// Whether the camera waits for the person's answer about their background.
 fn asks_about_background(view: &CallView) -> bool {
     view.problems.contains(&Problem::BackgroundUnavailable)
+}
+
+/// Whether the camera is closed because of this.
+fn closes_camera(problem: &Problem) -> bool {
+    matches!(
+        problem,
+        Problem::Camera(_) | Problem::BackgroundUnavailable | Problem::BackgroundTooSlow
+    )
 }
 
 /// Devices of one kind, and how to change the one in the settings.
@@ -217,9 +236,7 @@ impl CallsView {
     fn enter(&mut self, cx: &mut Context<Self>) {
         let Some(before) = &self.before else { return };
         let calling = self.calling.read(cx);
-        let asks = calling.view().is_some_and(asks_about_background);
-        let seen = before.seen.filter(|_| !asks);
-        let camera = seen.unwrap_or(!asks && calling.settings(cx).join_with_camera);
+        let camera = before.is_seen(calling.view(), calling.settings(cx).join_with_camera);
         let target = before.target.clone();
         let listens = before.microphone;
         let busy = self.calling.read(cx).is_busy();
@@ -297,10 +314,9 @@ impl CallsView {
                 });
             },
         );
-        let asks = view.is_some_and(asks_about_background);
-        let camera = before.camera && !asks;
-        let seen = !asks && before.seen.unwrap_or(as_set);
         // During another call the camera and the microphone are what the others there get.
+        let camera = !busy && view.is_some_and(|view| view.previews);
+        let seen = before.is_seen(view, as_set);
         let checks = (!busy).then(|| {
             let listens = before.microphone;
             let words = "Check the microphone";

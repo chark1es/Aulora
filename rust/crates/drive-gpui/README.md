@@ -9,6 +9,7 @@ decides. It gets its account through [`aulora-feature`](../feature/README.md), a
 | Part | What it does |
 | --- | --- |
 | [`model`](src/model.rs) | One for each account. It carries out what the shared state wants: requests, the store, the disk, pictures |
+| [`plays`](src/plays.rs), [`open/play`](src/open/play.rs) | Films and sounds: loading them into a copy in the order that the player wants, and the player in place of the content |
 | [`adding`](src/adding.rs) | What someone adds, and the question before others can see where a picture was taken |
 | [`browser`](src/browser.rs), [`section`](src/section.rs) | The first page: search, Recent, My files, Shared with me, channels, Google Drive, Deleted |
 | [`browser/google`](src/browser/google.rs) | What was picked in Google Drive: linking it after its terms, copying it, Google documents, and what the sync tells |
@@ -53,6 +54,10 @@ into view, so telling it of nothing would go on for ever.
 
 **Every kind of file can be added.** One that this app shows nothing of has its name, its size and Save. It is never opened
 by itself. From a folder only what the system left there for itself stays out.
+
+**A film begins before all of it is here.** It is loaded only once somebody presses Play. The parts go into a copy on this
+computer, from where [`aulora-player`](../player/README.md) reads them and says which one comes next. The copy goes with the
+player: when somebody closes it, looks at another version, leaves the file or may not read it any more.
 
 **Pictures, films and sounds keep their place and camera data in private files.** Before one goes where others can read it, or over a file
 that they can read, the screen asks once for all files. Nothing leaves until every question is answered. Escape adds

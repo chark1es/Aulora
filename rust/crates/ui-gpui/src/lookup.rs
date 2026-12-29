@@ -271,6 +271,7 @@ impl Shell {
     fn search_open(&self, w: &Window, cx: &App) -> bool {
         self.live.is_none()
             && self.popup.is_none()
+            && self.stands_in(cx).is_none()
             && self.search.focus_handle(cx).is_focused(w)
             && !self.search.read(cx).content.trim().is_empty()
     }

@@ -20,6 +20,12 @@ pub(super) struct Cover {
     view: AnyView,
 }
 
+/// Covers the panes of one server, and not the way to others.
+pub(super) struct StandIn {
+    pub view: AnyView,
+    pub focus: FocusHandle,
+}
+
 impl Shell {
     /// Leaves the sample, for an app that connects to servers. Until someone is signed in
     /// there is nothing to show, so cover the window.
@@ -70,6 +76,39 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// Shows this page in the place of all panes of a server, such as while someone has to sign
+    /// in there again. `focus` gets the keyboard. The tabs stay as they are and come back with
+    /// `None`, and nobody sees or changes them meanwhile. The search, the features of the rail and
+    /// an open menu are away as long, because they name tabs or open others.
+    pub fn set_stand_in(
+        &mut self,
+        server: &SharedString,
+        page: Option<(AnyView, FocusHandle)>,
+        cx: &mut Context<Self>,
+    ) {
+        match page {
+            Some((view, focus)) => {
+                self.stand_ins
+                    .insert(server.clone(), StandIn { view, focus });
+            }
+            None => {
+                self.stand_ins.remove(server);
+            }
+        }
+        // The next frame gives the keyboard to what is there then.
+        self.arrived |= self.shown_server(cx).as_ref() == Some(server);
+        cx.notify();
+    }
+
+    pub fn has_stand_in(&self, server: &SharedString) -> bool {
+        self.stand_ins.contains_key(server)
+    }
+
+    /// The one for the server that this window shows.
+    pub(super) fn stands_in(&self, cx: &App) -> Option<&StandIn> {
+        self.stand_ins.get(&self.shown_server(cx)?)
     }
 
     /// Lays a view over the top right corner of this window, such as for someone who calls. It
@@ -214,6 +253,74 @@ mod tests {
         // The keyboard is back, too.
         press(&mut v, "ctrl-t");
         v.update(|_, cx| assert!(s.read(cx).popup.is_some()));
+    }
+
+    #[test]
+    fn a_page_stands_in_for_the_tabs_of_one_server() {
+        let (mut v, s) = shell();
+        // The rail names the place of a call, which can be that of another server.
+        v.update(|_, cx| {
+            s.update(cx, |s, cx| {
+                s.change_call(|call| *call = CallState::default(), cx);
+            });
+        });
+        let before = v.update(|_, cx| s.read(cx).snapshot(cx));
+        let server = v.update(|_, cx| s.read(cx).shown_server(cx).unwrap());
+        let stands_in = |v: &mut VisualTestContext| {
+            v.update(|_, cx| {
+                let page = cx.new(|cx| Page(cx.focus_handle()));
+                let focus = page.read(cx).0.clone();
+                s.update(cx, |s, cx| {
+                    s.set_stand_in(&server, Some((page.into(), focus)), cx);
+                });
+            });
+            v.run_until_parked();
+        };
+        let text = |v: &mut VisualTestContext| tree(v).to_string();
+        // Somebody is just looking for something.
+        v.update(|w, cx| s.update(cx, |s, cx| s.run_command("search", w, cx)));
+        v.simulate_input("design");
+        v.run_until_parked();
+        assert!(text(&mut v).contains("Search results"));
+        stands_in(&mut v);
+        let page = text(&mut v);
+        assert!(page.contains("Nobody is here") && !page.contains("design-review"));
+        for closed in ["Search results", "Chat & Calls"] {
+            assert!(!page.contains(closed), "{closed}: {page}");
+        }
+        // Nobody closes or moves a tab that they don't see.
+        for key in ["ctrl-w", "ctrl-t", "ctrl-tab", "ctrl-k"] {
+            press(&mut v, key);
+        }
+        v.update(|w, cx| {
+            s.update(cx, |s, cx| {
+                for id in ["close-tab", "next-tab", "new-tab", "split-right"] {
+                    s.run_command(id, w, cx);
+                }
+                assert!(s.popup.is_none() && !s.menu_state(cx).tab_open);
+                assert!(s.in_front(w, cx).is_empty());
+            });
+        });
+        assert_eq!(v.update(|_, cx| s.read(cx).snapshot(cx)), before);
+        // Another server is as usual, and one key away.
+        v.update(|w, cx| s.update(cx, |s, cx| s.run_command("server-2", w, cx)));
+        v.run_until_parked();
+        assert!(!text(&mut v).contains("Nobody is here"));
+        v.update(|w, cx| s.update(cx, |s, cx| s.run_command("server-1", w, cx)));
+        v.run_until_parked();
+        assert!(text(&mut v).contains("Nobody is here"));
+        v.update(|_, cx| s.update(cx, |s, cx| s.set_stand_in(&server, None, cx)));
+        v.run_until_parked();
+        let page = text(&mut v);
+        assert!(!page.contains("Nobody is here") && page.contains("design-review"));
+        assert!(page.contains("Chat & Calls") && !page.contains("Search results"));
+        // A list of what could be opened goes as well.
+        v.update(|w, cx| s.update(cx, |s, cx| s.run_command("jump", w, cx)));
+        v.run_until_parked();
+        assert!(v.update(|_, cx| s.read(cx).popup.is_some()));
+        stands_in(&mut v);
+        assert!(v.update(|_, cx| s.read(cx).popup.is_none()));
+        assert!(!text(&mut v).contains("design-review"));
     }
 
     #[test]

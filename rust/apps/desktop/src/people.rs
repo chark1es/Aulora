@@ -119,6 +119,9 @@ pub struct People {
     arrived: Option<(WindowId, SharedString)>,
     /// To say once.
     said: Vec<String>,
+    /// The same about accounts whose person has to sign in again, by their servers. The page of
+    /// each says it too.
+    lapsed: Vec<(SharedString, String)>,
     /// This computer has data and battery to spare. Not known at first.
     spare: bool,
     talking: BTreeMap<u64, Talking>,
@@ -370,6 +373,8 @@ impl People {
         earlier_runs: fn() -> Option<bool>,
         cx: &mut App,
     ) -> Entity<Self> {
+        // Films and sounds of Drive go there too, and what is left is cleared with the others.
+        aulora_player::keep_in(copies.clone(), cx);
         let (backs, came) = async_channel::unbounded();
         // One is enough, however often the engine calls.
         let (wake, woken) = async_channel::bounded(1);
@@ -384,6 +389,7 @@ impl People {
             lifted: vec![],
             arrived: None,
             said: vec![],
+            lapsed: vec![],
             spare: false,
             talking: BTreeMap::new(),
             calls,
@@ -656,6 +662,7 @@ impl People {
     /// Everyone who is signed in can talk.
     fn begin_talking(&mut self, cx: &mut Context<Self>) {
         let all = self.accounts().all().iter();
+        let all = all.filter(|it| it.lapse().is_none());
         let all: Vec<_> = all.map(|it| (it.number, it.kept.user.clone())).collect();
         self.talking
             .retain(|number, _| all.iter().any(|(here, _)| here == number));
@@ -1323,9 +1330,15 @@ impl People {
             // Its drafts stay for the next sign-in, and it answers nothing until then.
             Told::Lapsed { number, name, why } => {
                 self.waiting.remove(number);
+                let is_new = self.talking.remove(number).is_some();
                 self.follow_calls(cx, Calls::follow_accounts);
                 self.forget_plays(cx);
-                self.say(&format!("{name}: {}", why.message()), cx);
+                // It can come again with a better reason, which stands on the page.
+                let id = self.accounts().account(*number).and_then(id_of);
+                if let Some(id) = id.filter(|_| is_new) {
+                    let words = format!("{name}: {}", why.message());
+                    self.lapsed.push((id, words));
+                }
             }
             // The server takes the account, so it can also say who that is.
             Told::News {
@@ -1384,9 +1397,14 @@ impl People {
         there
     }
 
-    /// What to say in a notice, once.
-    pub fn take_said(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.said)
+    /// What to say in a notice, once. Nothing about the account of the server that is `shown`: its
+    /// own page is there already.
+    pub fn take_said(&mut self, shown: Option<&SharedString>) -> Vec<String> {
+        let mut said = std::mem::take(&mut self.said);
+        let lapsed = std::mem::take(&mut self.lapsed).into_iter();
+        let elsewhere = lapsed.filter(|(server, _)| Some(server) != shown);
+        said.extend(elsewhere.map(|(_, words)| words));
+        said
     }
 
     /// The window that has to show this server now, because someone signed in there.
@@ -1408,6 +1426,14 @@ impl People {
         } else if self.accounts().enter().is_none() && self.accounts().is_ready() {
             self.begin(cx);
         }
+        cx.notify();
+    }
+
+    /// Someone signs in again to an account whose session is over, in this window.
+    pub fn sign_in_again(&mut self, window: WindowId, number: u64, cx: &mut Context<Self>) {
+        self.lifted.retain(|lifted| *lifted != window);
+        self.adding = Some(window);
+        self.run(|accounts, now| accounts.begin_again(number, now), cx);
         cx.notify();
     }
 
