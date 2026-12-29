@@ -181,6 +181,7 @@ fn person(shell: Shell, id: Id) -> AnyView {
     });
     let name = move || own.with_value(|id| workspace().name(id));
     let (bio, note) = (RwSignal::new(None::<String>), Text::new(""));
+    shell.protect(Signal::derive(move || note.is_changed()));
     // Which version of the note this is, and the words of another device that came between.
     let (seen, theirs) = (RwSignal::new(None::<i64>), RwSignal::new(None::<String>));
     let last_online = RwSignal::new(None::<i64>);
@@ -231,6 +232,7 @@ fn person(shell: Shell, id: Id) -> AnyView {
         };
         spawn_local(async move {
             if let Some(saved) = act(shell, &command).await {
+                note.saved(command.body.clone());
                 seen.try_set(saved);
                 theirs.try_set(None);
                 shell.say("Saved");
@@ -258,7 +260,7 @@ fn person(shell: Shell, id: Id) -> AnyView {
             };
             let shown = text.clone();
             let take = move |_| {
-                note.value.set(text.clone());
+                note.reset(text.clone());
                 theirs.set(None);
             };
             view! {

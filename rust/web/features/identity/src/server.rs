@@ -26,6 +26,11 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
     let text = || Text::new("");
     let (sender, host, port, username) = (text(), text(), text(), text());
     let (provider, tls) = (Text::new("smtp"), Text::new("starttls"));
+    shell.protect(Signal::derive(move || {
+        [sender, host, port, username, provider, tls]
+            .iter()
+            .any(|text| text.is_changed())
+    }));
     let held = RwSignal::new(None::<MailSettings>);
     let problem = RwSignal::new(None::<String>);
     let done = RwSignal::new(None::<&'static str>);
