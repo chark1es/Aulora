@@ -235,7 +235,12 @@ fn told(shell: Shell, is_here: Signal<bool>) -> impl IntoView {
         })
     };
     view! {
-        <div class="told" role="status" hidden=is_empty>
+        <div
+            class="told"
+            class:words=move || rescued.with(|words| !words.is_empty())
+            role="status"
+            hidden=is_empty
+        >
             <div class="stack">
                 {move || text().map(|text| view! { <p>{text}</p> })} {words}
             </div>

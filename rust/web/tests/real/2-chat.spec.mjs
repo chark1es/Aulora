@@ -1361,7 +1361,8 @@ test("whoever is removed while the browser is closed finds nothing of it there",
   await expect(heading(again)).toHaveText("Join Ridgeline");
   const words = again.getByRole("group", { name: "What you wrote" });
   await expect(words).toHaveText("half a thought");
-  // Whoever comes back finds the channel as the server has it, and none of the draft.
+  // Whoever comes back finds the channel as the server has it, and none of the draft. The words
+  // cover nothing, on a phone too: nobody has to give them up first.
   await view(again).getByRole("button", { name: "Join" }).click();
   await expect(heading(again)).toHaveText("Chat");
   await again.goto(`/chat/${id}`);
