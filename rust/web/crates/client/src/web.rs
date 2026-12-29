@@ -7,7 +7,7 @@ use aulora_api::{
     Call, Code, Command, Failure, Id, QUERY, Query, SYNC, Server, decode, identity::GetMe, read,
 };
 use aulora_api_client::{
-    Reader,
+    Reader, is_written_as_page,
     sign_in::{Method, Request},
 };
 use futures_channel::oneshot;
@@ -22,7 +22,7 @@ use wasm_bindgen::{JsCast, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     AbortSignal, Blob, Document, Headers, MessageEvent, RequestCache, RequestCredentials,
-    RequestInit, RequestRedirect, Response, VisibilityState, WebSocket, Window,
+    RequestInit, RequestRedirect, Response, Url, VisibilityState, WebSocket, Window,
 };
 
 const REQUEST_LIMIT: u32 = 20_000;
@@ -33,6 +33,16 @@ const PART_LIMIT: u32 = 600_000;
 
 fn window() -> Window {
     web_sys::window().expect("the client runs in a page")
+}
+
+/// The address, if it is a web page. Links of a server or of another person pass this first.
+///
+/// The browser takes it apart, as it does when somebody opens it. What does that in
+/// `aulora-api-client` is 23 kB of what is downloaded, for each page with such a link, and here it
+/// knows no foreign letters: see `idna_adapter` in this package's `Cargo.toml`.
+pub fn page_of(address: String) -> Option<String> {
+    let is_page = is_written_as_page(&address) && Url::new(&address).is_ok();
+    is_page.then_some(address)
 }
 
 /// Same-origin requests. The browser adds the session's `__Host-aulora`
