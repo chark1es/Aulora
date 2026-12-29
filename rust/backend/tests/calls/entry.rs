@@ -419,6 +419,45 @@ async fn someone_alone_is_disconnected_after_five_minutes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_time_is_over_takes_nobody_even_before_a_job_ends_it() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let (mira, theo) = (world.person("mira").await, world.person("theo").await);
+    let (call, generation) = world.start(&mira, "voice").await;
+    // No job runs from here on, as if this server were busy.
+    world.server.advance(5 * MINUTE);
+    let stay = StayInCall {
+        call: call.id.clone(),
+        generation,
+    };
+    assert_eq!(world.run(&mira, &stay).await.unwrap(), SeatState::Gone);
+    let ended = world.see(&mira, &call.id).await;
+    assert_eq!(ended.ended_because, Some(EndedBecause::Alone));
+
+    // The same for one who comes, and for a call that nobody answered.
+    let (call, _) = world.start(&mira, "voice").await;
+    world.server.advance(5 * MINUTE);
+    let late = world.run(&theo, &enter(&theo, &call.id)).await.unwrap();
+    assert_eq!(late, Entry::Ended);
+    let ended = world.see(&theo, &call.id).await;
+    assert_eq!(ended.ended_because, Some(EndedBecause::Alone));
+    let (call, _) = world.start(&mira, "dm").await;
+    world.server.advance(RING_MS);
+    let late = world.run(&theo, &enter(&theo, &call.id)).await.unwrap();
+    assert_eq!(late, Entry::Ended);
+    let ended = world.see(&theo, &call.id).await;
+    assert_eq!(ended.ended_because, Some(EndedBecause::Unanswered));
+    // Whoever joins its channel starts another one.
+    let (next, _) = world.start(&theo, "voice").await;
+    world.server.advance(5 * MINUTE);
+    let (other, _) = world.start(&mira, "voice").await;
+    assert_ne!(other.id, next.id);
+    assert_eq!(users(&other), ["mira"]);
+    world.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_wait_can_be_set_and_stay_is_limited() {
     let env = |env: &_| settings(env).with("AULORA_CALL_ALONE_TIMEOUT_SECONDS", "60");
     let Some(world) = World::with(Vec::new, env).await else {
@@ -483,6 +522,9 @@ async fn one_person_shares_at_a_time() {
     // Repeating it changes nothing and is announced to nobody.
     world.run(&theo, &share(second)).await.unwrap();
     assert_eq!(world.see(&mira, &call.id).await.version, seen.version);
+    // Whoever was replaced can tell, even if this is the first that they hear.
+    let shares: Vec<_> = seen.participants.iter().map(|p| p.shares).collect();
+    assert_eq!(shares, [1, 1]);
     // The other one stopping late doesn't end this share.
     let stop = |generation| SetMedia {
         sharing: Some(false),
@@ -492,6 +534,12 @@ async fn one_person_shares_at_a_time() {
     assert_eq!(world.see(&mira, &call.id).await.sharer, Some(id("theo")));
     world.run(&theo, &stop(second)).await.unwrap();
     assert_eq!(world.see(&mira, &call.id).await.sharer, None);
+    // A new seat of the same app has no pictures yet, and has shared nothing.
+    world.run(&theo, &share(second)).await.unwrap();
+    let (call, _) = world.join(&theo, &call.id).await;
+    let own = &call.participants[1];
+    assert_eq!((&call.sharer, own.shares), (&None, 0));
+    assert!(!own.media.sharing);
     let nothing = serde_json::from_value::<SetMedia>(json!({"call": call.id, "generation": 1}));
     assert_eq!(nothing.unwrap(), media(&call.id, 1));
     world.close().await;

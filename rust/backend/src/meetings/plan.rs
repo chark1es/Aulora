@@ -446,7 +446,7 @@ impl Handle for UpdateMeeting {
                 check_invited(ctx.db(), &invited).await?;
             }
             if let Some(call) = &call {
-                keep_present(ctx, &before, call).await?;
+                keep_present(ctx, &meeting, call).await?;
             }
             put_invited(ctx.db(), &meeting.id, &invited).await?;
             fields.push("invited");
@@ -477,6 +477,9 @@ impl Handle for UpdateMeeting {
         .bind(now)
         .execute(ctx.db())
         .await?;
+        if (meeting.starts_at, meeting.ends_at()) != (before.starts_at, before.ends_at()) {
+            super::door::move_times(ctx, &meeting).await?;
+        }
         turn::plan(ctx, &meeting).await?;
         if let Some(call) = &call {
             // The new time can begin or end the wait of someone alone.

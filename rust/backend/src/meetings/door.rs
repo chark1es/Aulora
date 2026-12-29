@@ -40,6 +40,32 @@ pub(super) fn admitted_until(meeting: &Row, now: i64) -> i64 {
     meeting.ends_at().max(now) + GRACE_MS
 }
 
+/// How long someone waits for it to open.
+fn early_until(meeting: &Row, now: i64) -> i64 {
+    (meeting.opens_at() + GRACE_MS).min(now + EARLY_MS)
+}
+
+/// The meeting has other times now. Whoever was let in stays so until its new end, and whoever
+/// came early waits for the new beginning. Nobody who was turned away or whose time is over
+/// comes back by this.
+pub(super) async fn move_times(ctx: &mut Ctx, meeting: &Row) -> Result<()> {
+    let now = ctx.now;
+    sqlx::query(
+        "UPDATE meeting_waiting SET expires_at = CASE state
+            WHEN 'admitted' THEN $3::bigint ELSE $4::bigint END
+         WHERE meeting_id = $1 AND expires_at > $2
+         AND (state = 'admitted' OR (state = 'waiting' AND kind = 'early'))",
+    )
+    .bind(meeting.id.as_str())
+    .bind(now)
+    .bind(admitted_until(meeting, now))
+    .bind(early_until(meeting, now))
+    .execute(ctx.db())
+    .await?;
+    told(ctx, &meeting.id);
+    Ok(())
+}
+
 fn told(ctx: &mut Ctx, meeting: &Id) {
     ctx.emit(STREAM, "waiting", json!({"meeting": meeting}));
 }
@@ -369,10 +395,7 @@ impl Handle for AskToJoin {
             ));
         }
         let (kind, expires_at) = match standing.allowed {
-            true => {
-                let latest = meeting.opens_at() + GRACE_MS;
-                ("early", latest.min(now + EARLY_MS))
-            }
+            true => ("early", early_until(&meeting, now)),
             false => ("knock", now + KNOCK_MS),
         };
         let row = sqlx::query_as::<_, RawWaiting>(

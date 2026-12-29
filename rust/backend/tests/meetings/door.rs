@@ -150,6 +150,53 @@ async fn someone_without_an_invitation_knocks() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn whoever_was_let_in_can_come_back_until_the_new_end() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
+    let sam = hall.person("sam").await;
+    // It ends in 40 minutes.
+    let meeting = hall
+        .plan(&mira, |plan| {
+            (plan.invite_only, plan.people) = (true, vec![id("theo")])
+        })
+        .await;
+    hall.server.advance(6 * MINUTE);
+    hall.jobs().await;
+    hall.run(&sam, &ask(&meeting)).await.unwrap();
+    hall.run(&mira, &admit(&meeting, "sam")).await.unwrap();
+    let change = |minutes, people| UpdateMeeting {
+        meeting: meeting.clone(),
+        title: None,
+        description: None,
+        starts_at: None,
+        duration_minutes: Some(minutes),
+        lead_minutes: None,
+        people,
+        roles: None,
+        invite_only: None,
+    };
+    hall.run(&mira, &change(90, None)).await.unwrap();
+    // Longer than the first admission would have lasted.
+    hall.server.advance(49 * MINUTE);
+    hall.jobs().await;
+    hall.enter(&sam, &meeting).await;
+    // Longer again, and Theo is off the list while they are in the call.
+    hall.enter(&theo, &meeting).await;
+    let without = change(150, Some(vec![id("mira")]));
+    hall.run(&mira, &without).await.unwrap();
+    hall.server.advance(60 * MINUTE);
+    hall.jobs().await;
+    hall.enter(&theo, &meeting).await;
+    hall.enter(&sam, &meeting).await;
+    // Not for longer than that: it is over in 45 minutes.
+    let until = "SELECT count(DISTINCT expires_at) FROM meeting_waiting WHERE state = 'admitted'";
+    assert_eq!(hall.count(until).await, 1);
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_knock_that_nobody_answers_ends() {
     let Some(hall) = Hall::new().await else {
         return;

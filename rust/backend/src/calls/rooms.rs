@@ -105,12 +105,31 @@ async fn tend(state: &State, id: &Id) -> Result<()> {
     let before = call.clone();
     let changed = moderate::recheck(&mut ctx, &mut call, None).await?;
     store::settle(&mut ctx, &mut call).await?;
+    if !call.over() && is_overheard(&mut ctx, &call).await? {
+        // LiveKit doesn't put them out, but the others can leave them behind.
+        move_on(&mut ctx, &mut call).await?;
+    }
     if changed || call != before {
         store::save(&mut ctx, &mut call).await?;
     } else {
         store::remind(&mut ctx, &call).await?;
     }
     ctx.commit().await
+}
+
+/// Whether someone who may no longer listen should have been put out of this call's room
+/// long ago. It doesn't matter why LiveKit hasn't done it, or whether it answers anything
+/// else.
+async fn is_overheard(ctx: &mut Ctx, call: &Row) -> Result<bool> {
+    let before = ctx.now - BARRED_MS;
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM call_evictions
+         WHERE room = $1 AND barred AND done_at IS NULL AND at <= $2)",
+    )
+    .bind(&call.room)
+    .bind(before)
+    .fetch_one(ctx.db())
+    .await?)
 }
 
 /// Puts out every seat of this room that has ended.
@@ -158,10 +177,13 @@ async fn check(state: &State, room: &str) -> Result<()> {
     let Some(livekit) = LiveKit::of(state) else {
         return Ok(());
     };
-    put_out(state, &livekit, room).await?;
+    // One who can't be put out keeps nobody from being looked at, and no old room open. The
+    // failure still counts at the end, so that this is tried again.
+    let put = put_out(state, &livekit, room).await;
     // A call never comes back to a room, so an old one can always be closed.
     let Some(call) = live_in(state, room).await? else {
-        return livekit.close(room, state.now()).await;
+        livekit.close(room, state.now()).await?;
+        return put;
     };
     let at = state.now();
     let present: Vec<_> = livekit
@@ -174,7 +196,7 @@ async fn check(state: &State, room: &str) -> Result<()> {
     let mut ctx = Ctx::begin(state, None).await?;
     let row = store::lock(ctx.db(), &call).await?;
     let Some(mut row) = row.filter(|row| !row.over() && row.room == room) else {
-        return Ok(());
+        return put;
     };
     let seats = store::seats(ctx.db(), &[&call]).await?;
     for someone in &present {
@@ -246,10 +268,10 @@ async fn check(state: &State, room: &str) -> Result<()> {
         .execute(state.pool())
         .await?;
     }
-    if !found.strangers.is_empty() {
-        put_out(state, &livekit, room).await?;
+    if found.strangers.is_empty() {
+        return put;
     }
-    Ok(())
+    put_out(state, &livekit, room).await
 }
 
 #[derive(Default)]
@@ -360,7 +382,12 @@ async fn prune(state: &State) -> Result<()> {
     let now = state.now();
     for (sql, before) in [
         ("DELETE FROM calls WHERE ended_at < $1", now - KEEP_MS),
-        ("DELETE FROM call_evictions WHERE at < $1", now - EVICTED_MS),
+        // Someone who was never put out can still be there, whatever their token says.
+        (
+            "DELETE FROM call_evictions e WHERE at < $1 AND (done_at IS NOT NULL OR NOT EXISTS (
+                SELECT 1 FROM calls c WHERE c.room = e.room AND c.status <> 'ended'))",
+            now - EVICTED_MS,
+        ),
     ] {
         sqlx::query(sql).bind(before).execute(state.pool()).await?;
     }
@@ -424,18 +451,6 @@ async fn outlast(state: &State, id: &Id) -> Result<()> {
             }
         }
         _ => {}
-    }
-    // LiveKit can't put them out, but the others can leave them behind.
-    let listening: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM call_evictions
-         WHERE room = $1 AND barred AND done_at IS NULL AND at <= $2)",
-    )
-    .bind(&call.room)
-    .bind(now - BARRED_MS)
-    .fetch_one(ctx.db())
-    .await?;
-    if listening && !call.over() {
-        move_on(&mut ctx, &mut call).await?;
     }
     if changed || call != before {
         store::save(&mut ctx, &mut call).await?;
