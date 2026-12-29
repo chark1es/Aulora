@@ -273,13 +273,20 @@ pub fn sees(phone: &Phone) -> Outcome {
     until_she(phone, "the phone’s sound from the small window", is_heard)?;
     open(phone)?;
     phone.find("Leave call")?;
-    let large = sees_green(phone, "in the app again")?;
-    ensure!(
-        large.bounds == place.bounds,
-        "she is at {:?} now, and was at {:?}",
-        large.bounds,
-        place.bounds
-    );
+    // The window grows for a moment, with everything in it.
+    let mut now = None;
+    let back = phone.until("her old place", 20, || {
+        let mut nodes = phone.app()?.into_iter();
+        now = nodes
+            .find(|node| node.label() == HER_CAMERA)
+            .map(|her| her.bounds);
+        Ok((now == Some(place.bounds)).then_some(()))
+    });
+    back.map_err(|error| {
+        let before = place.bounds;
+        format!("she is at {now:?} now, and was at {before:?}: {error}")
+    })?;
+    sees_green(phone, "in the app again")?;
     mira("dark")?;
     phone.until("end of her camera", 20, || {
         Ok((!phone.shows(HER_CAMERA)?).then_some(()))
