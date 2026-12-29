@@ -9,7 +9,7 @@ use aulora_client_update::{
 };
 use aulora_ui_gpui::{
     diagnostics::{Level, record},
-    features::{Feature, Host, Manifest, Screen},
+    features::{Feature, Host, Manifest, Screen, open_external},
     kit::{self, Kind},
 };
 use aulora_workspace::Route;

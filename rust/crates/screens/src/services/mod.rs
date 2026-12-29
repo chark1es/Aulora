@@ -497,7 +497,7 @@ impl Client {
                 self.with_services(|desks, accounts| desks.save(accounts, account, &offset, now))
             }
             Act::Browse(address) => {
-                self.open_page(address);
+                self.open_address(address);
                 vec![]
             }
             Act::CopyText(text) => {
@@ -811,7 +811,7 @@ impl Client {
     /// Opens the only one, or asks which.
     fn open_link(&mut self, account: u64, links: &[String]) {
         if let [only] = links {
-            self.open_page(only);
+            self.open_address(only);
             return;
         }
         let options = links.iter().map(|link| {
@@ -908,7 +908,7 @@ impl Client {
         let Some(services) = services.filter(is_connected) else {
             // GitHub leads from here to an issue too.
             let page = format!("https://github.com/{repository}/pull/{number}");
-            self.open_page(&page);
+            self.open_address(&page);
             return;
         };
         let queue = services.github().queue().get();

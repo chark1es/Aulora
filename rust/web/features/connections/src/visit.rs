@@ -5,7 +5,7 @@ use aulora_api::{
     connections::{Access, Pending, Service, Started},
     identity::Return,
 };
-use aulora_web_client::sign_in::PendingVisit;
+use aulora_web_client::{NOT_A_PAGE, may_lead, sign_in::PendingVisit};
 use aulora_web_identity::{Trip, visit_origin, visit_random, with_proof};
 use aulora_web_shell::Shell;
 use leptos::{prelude::*, task::spawn_local};
@@ -88,7 +88,6 @@ impl Visit {
             Goal::App => PendingVisit::to_github_app(&origin, back, organization, now, random),
         };
         self.stage.set(Stage::Leaving);
-        let here = origin.clone();
         spawn_local(async move {
             let http = self.shell.http();
             let started: Result<Started, Failure> = with_proof(|| http.obtain(&request)).await;
@@ -98,7 +97,7 @@ impl Visit {
             }
             match started {
                 Err(failure) => self.fails(failure.message),
-                Ok(started) if !may_lead(&here, &started.url) => self.fails(NOT_A_PAGE),
+                Ok(started) if !may_lead(&origin, &started.url) => self.fails(NOT_A_PAGE),
                 Ok(started) => {
                     let away = Away { user, goal, visit };
                     if Trip::leave(&away, &started.url) {

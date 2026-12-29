@@ -300,7 +300,7 @@ impl Client {
                 self.with_notes(account, now, |book, now| book.look_back(note, now))
             }
             Act::Browse(address) => {
-                self.open_page(address);
+                self.open_address(address);
                 vec![]
             }
             Act::Sure(sure) => self.sure(account, sure, now),

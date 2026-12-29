@@ -19,6 +19,7 @@ use aulora_client_board::{
     links, tracked_ms,
 };
 use aulora_web_attachments::{Arrived, Pick, Tray, attached};
+use aulora_web_client::page_of;
 use aulora_web_connections::Picks;
 use aulora_web_identity::run;
 use aulora_web_shell::{Part, Route, Shell, piece};

@@ -8,10 +8,13 @@ use url::Url;
 pub const NOT_A_PAGE: &str =
     "Aulora didn’t open this, because the address isn’t that of a web page.";
 
+/// `Url` drops line breaks and turns `\` into `/`, and Windows puts the text into a command.
+fn is_odd(c: char) -> bool {
+    c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"')
+}
+
 /// Reads it only if every opener reads the same in it.
 fn page(address: &str) -> Option<Url> {
-    // `Url` drops line breaks and turns `\` into `/`, and Windows puts the text into a command.
-    let is_odd = |c: char| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"');
     if address.contains(is_odd) {
         return None;
     }
@@ -22,9 +25,18 @@ fn page(address: &str) -> Option<Url> {
     (is_whole && is_web).then_some(url)
 }
 
-/// Whether it is a web page. The last gate in front of every opener.
+/// Whether it is a web page.
 pub fn is_page(address: &str) -> bool {
     page(address).is_some()
+}
+
+/// Whether it is something that a link may lead to: a web page or, as in a document, a mail to
+/// somebody. The last gate in front of the opener of a phone.
+pub fn is_link(address: &str) -> bool {
+    let mail = address
+        .split_once(':')
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("mailto"));
+    is_page(address) || mail.is_some_and(|(_, to)| !to.is_empty() && !address.contains(is_odd))
 }
 
 /// The address, if it is a web page.
@@ -41,7 +53,6 @@ pub fn may_lead(origin: &Origin, address: &str) -> bool {
 
 /// Whether it leads into an app that makes codes for signing in, and nowhere else.
 pub fn is_authenticator(address: &str) -> bool {
-    let is_odd = |c: char| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"');
     let scheme = address.split_once("://").map(|(scheme, _)| scheme);
     scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("otpauth")) && !address.contains(is_odd)
 }
@@ -91,14 +102,22 @@ mod tests {
         for bad in BAD {
             assert!(!is_page(bad), "{bad:?}");
             assert_eq!(page_of(bad.into()), None);
+            assert_eq!(is_link(bad), bad.starts_with("mailto:"), "{bad:?}");
         }
+        assert!(!is_link("mailto:") && !is_link("mailto:a@example.com\" --flag"));
     }
 
     #[test]
     fn a_server_leads_to_encrypted_pages_or_to_itself() {
         let local = Origin::parse("http://localhost:3000").unwrap();
-        assert!(may_lead(&local, "http://localhost:3000/v2/connections/go?k=1"));
-        assert!(may_lead(&local, "https://github.com/login/oauth/authorize?x=1"));
+        assert!(may_lead(
+            &local,
+            "http://localhost:3000/v2/connections/go?k=1"
+        ));
+        assert!(may_lead(
+            &local,
+            "https://github.com/login/oauth/authorize?x=1"
+        ));
         for bad in [
             "http://localhost:3001/v2/connections/go",
             "http://github.com/login",
@@ -113,10 +132,14 @@ mod tests {
 
     #[test]
     fn an_authenticator_is_no_way_to_another_app() {
-        assert!(is_authenticator("otpauth://totp/Aulora:mira?secret=ABCD&issuer=Aulora"));
+        assert!(is_authenticator(
+            "otpauth://totp/Aulora:mira?secret=ABCD&issuer=Aulora"
+        ));
         for bad in BAD {
             assert!(!is_authenticator(bad), "{bad:?}");
         }
-        assert!(!is_authenticator("otpauth://totp/a b") && !is_authenticator("https://otpauth://x"));
+        assert!(
+            !is_authenticator("otpauth://totp/a b") && !is_authenticator("https://otpauth://x")
+        );
     }
 }

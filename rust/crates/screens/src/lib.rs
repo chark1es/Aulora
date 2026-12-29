@@ -71,6 +71,7 @@ use aulora_account::{
     explain,
 };
 use aulora_api::{Id, chat::Unread, identity::Device};
+use aulora_api_client::{NOT_A_PAGE, is_link};
 use aulora_client_chat::unread::{describe, label};
 use aulora_client_edit::region::Region;
 use aulora_connections::Order;
@@ -836,16 +837,16 @@ impl Client {
         self.owed.extend(self.accounts.begin());
     }
 
-    /// Says something on whatever is open.
     /// Opens a link of a message, or an address that a server gave. Both can be anything.
-    pub(crate) fn open_page(&mut self, address: &str) {
-        if is_page(address) {
+    pub(crate) fn open_address(&mut self, address: &str) {
+        if is_link(address) {
             self.hints.push(Hint::Open(address.to_owned()));
         } else {
             self.tell(NOT_A_PAGE);
         }
     }
 
+    /// Says something on whatever is open.
     fn tell(&mut self, text: &str) {
         if !self.accounts.say(text) {
             self.notice = Some(text.to_owned());

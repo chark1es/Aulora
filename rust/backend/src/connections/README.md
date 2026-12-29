@@ -83,9 +83,12 @@ request and Pull request review. It needs no private key.
 - **Tokens are sealed,** bound to their connection. No answer, log, event, receipt or job has one.
 - **One worker refreshes.** It holds a lease on the row, and no transaction is open during the
   request. The refresh runs on when its caller goes away, because GitHub ends the old pair at once.
+  One request refreshes once at most: a new token that is short-lived is used, and one that has ended
+  or is the refused one again means `unavailable`.
 - **A dead grant is a state.** `invalid_grant` or `bad_refresh_token`, or a new token that is refused
   too, sets `lost`. What was read is removed, and nothing asks the service again. An outage or a
-  wrong client secret changes nothing.
+  wrong client secret changes nothing. A refusal only ends the grant whose token was refused, so a late
+  one spares what the person has connected since.
 - **A pause is remembered** for every worker in `resting_until`.
 - **Revoking never ends a grant in use.** Google can only revoke an account's whole grant. So a
   revocation is dropped if the account is connected again, or used by someone else here.

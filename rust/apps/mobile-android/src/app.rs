@@ -18,7 +18,7 @@ use std::{
 
 use aulora_account::{Chance, Do, Now, thread::Net};
 use aulora_api::{Id, identity::Device, notifications::PushTarget};
-use aulora_api_client::{is_authenticator, is_page};
+use aulora_api_client::{is_authenticator, is_link};
 use aulora_calls::MakeHosts;
 use aulora_from_1x_phone::Store as OldStore;
 use aulora_media::{engine::TileKey, video::Planes};
@@ -2211,10 +2211,10 @@ fn open_saved(env: &mut Env, context: &Context, saved: &Saved) -> Result<()> {
     context.start_activity(env, &intent)
 }
 
-/// Opens a web page, and nothing else: any other scheme is the way into some app. Says whether it
-/// did.
+/// Opens a web page or a mail, and nothing else: any other scheme is the way into some app. Says
+/// whether it did.
 fn open_page(env: &mut Env, context: &Context, page: &str) -> bool {
-    if !is_page(page) {
+    if !is_link(page) {
         return false;
     }
     let is_open = open_address(env, context, page).is_ok();

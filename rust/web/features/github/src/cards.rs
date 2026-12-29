@@ -8,7 +8,7 @@ use aulora_api::{
 };
 use aulora_client_connections::card::{Ask, Cards, Own, Shown, about, name, question};
 use aulora_web_chat::{Linked, shared};
-use aulora_web_client::Link;
+use aulora_web_client::{Link, page_of};
 use aulora_web_connections::{links, page_owner};
 use aulora_web_identity::{act, run};
 use aulora_web_shell::{Route, Shell};

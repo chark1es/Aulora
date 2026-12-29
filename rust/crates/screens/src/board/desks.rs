@@ -644,7 +644,7 @@ impl Client {
                 return vec![];
             }
             Act::Browse(url) => {
-                self.open_page(url);
+                self.open_address(url);
                 return vec![];
             }
             Act::Channel(channel) => {

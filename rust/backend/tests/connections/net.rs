@@ -10,11 +10,12 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicI64, Ordering},
     },
     time::Duration,
 };
+use tokio::sync::Notify;
 
 /// One answer of a service.
 #[derive(Clone, Debug)]
@@ -114,6 +115,27 @@ pub struct Net {
     log: Mutex<Vec<String>>,
     /// Makes every token request slow, so that others arrive meanwhile.
     pub slow_tokens: Mutex<Option<Duration>>,
+    held: Mutex<Option<Held>>,
+}
+
+/// A request that is on its way until the test lets it arrive.
+#[derive(Clone)]
+pub struct Held {
+    place: String,
+    /// How many of the same go through before it.
+    before: usize,
+    left: Arc<Notify>,
+    goes: Arc<Notify>,
+}
+
+impl Held {
+    /// Until it has left.
+    pub async fn has_left(&self) {
+        self.left.notified().await;
+    }
+    pub fn arrives(&self) {
+        self.goes.notify_one();
+    }
 }
 
 impl Net {
@@ -125,6 +147,26 @@ impl Net {
     }
     pub fn fail(&self, place: &str, fault: Fault) {
         self.faults.lock().unwrap().push((place.into(), fault));
+    }
+    /// Holds one request whose address contains the text, after so many others of them.
+    pub fn hold(&self, place: &str, before: usize) -> Held {
+        let held = Held {
+            place: place.into(),
+            before,
+            left: Arc::default(),
+            goes: Arc::default(),
+        };
+        *self.held.lock().unwrap() = Some(held.clone());
+        held
+    }
+    fn holds(&self, url: &str) -> Option<Held> {
+        let mut held = self.held.lock().unwrap();
+        let one = held.as_mut().filter(|one| url.contains(&one.place))?;
+        if one.before > 0 {
+            one.before -= 1;
+            return None;
+        }
+        held.take()
     }
     /// How many requests so far had this in their `METHOD path?query`.
     pub fn count(&self, place: &str) -> usize {
@@ -204,6 +246,10 @@ impl HttpClient for Net {
                 && (request.url.ends_with("/token") || request.url.ends_with("/access_token"))
             {
                 tokio::time::sleep(time).await;
+            }
+            if let Some(held) = self.holds(&request.url) {
+                held.left.notify_one();
+                held.goes.notified().await;
             }
             if let Some(inside) = self.stored(&request) {
                 return Ok((self.bucket.answer(inside)?, HeaderMap::new()));

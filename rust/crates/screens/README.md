@@ -190,6 +190,7 @@ An app also does this:
 | When | What |
 | --- | --- |
 | `Hint::CopySecret` | Copy it so that the system neither shows it nor passes it on to other devices |
+| `Hint::Open` | Open the address in the browser or for a mail, after another `is_link`. Nothing else in the app opens one |
 | `Hint::Authenticator` | Open the address in an app for codes, or say that there is none |
 | `Hint::Picture` | Let someone choose one picture, make it ready with `chores::portrait` in a thread of its own, and hand it to `Client::portrait` |
 | A provider's page was closed | Call `Client::visit_closed` |

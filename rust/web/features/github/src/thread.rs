@@ -21,7 +21,7 @@ use aulora_client_connections::{
     patch::{self, lines},
     words::ago,
 };
-use aulora_web_client::Name;
+use aulora_web_client::{Name, page_of};
 use aulora_web_connections::{hides, links, offset};
 use aulora_web_identity::Once;
 use aulora_web_shell::{Draft, Place, Shell};

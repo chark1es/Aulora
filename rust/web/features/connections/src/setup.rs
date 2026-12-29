@@ -5,6 +5,7 @@ use crate::{
 };
 use aulora_api::connections::{GetSetup, RemoveGithubApp, Service, Setup, SetupLevel, Source};
 use aulora_client_connections::connect::name;
+use aulora_web_client::page_of;
 use aulora_web_identity::run;
 use aulora_web_ui::{Confirm, Show, TextField};
 use leptos::{prelude::*, task::spawn_local};

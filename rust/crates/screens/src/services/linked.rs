@@ -13,7 +13,7 @@ use aulora_client_connections::card::{about, name};
 use aulora_connections::{Shown, Subject};
 
 use super::{Act, Pane, action};
-use crate::{Client, asking::Ask, chat::Hint, view::Action};
+use crate::{Client, asking::Ask, view::Action};
 
 /// What a link in a message leads to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,7 +151,7 @@ impl Client {
             links.active(Service::Github).is_some()
         });
         let Some(link) = github_link(url).filter(|_| is_connected) else {
-            self.open_page(url);
+            self.open_address(url);
             return;
         };
         let repository = link.repository.to_owned();

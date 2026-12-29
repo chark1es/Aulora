@@ -10,7 +10,7 @@ use aulora_api::{
     files::{AffectedLink, PreviewDisconnect},
     identity::Return,
 };
-use aulora_api_client::{Secret, sign_in::PendingVisit};
+use aulora_api_client::{NOT_A_PAGE, Secret, may_lead, sign_in::PendingVisit};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -346,8 +346,7 @@ impl Links {
             Stage::Starting(goal) => match parse::<Started>(answer) {
                 Ok(started) => {
                     let account = ctx.accounts.account(ctx.number);
-                    let leads =
-                        account.is_some_and(|own| may_lead(&own.kept.origin, &started.url));
+                    let leads = account.is_some_and(|own| may_lead(&own.kept.origin, &started.url));
                     if !leads {
                         self.away = None;
                         self.says(ctx, NOT_A_PAGE);

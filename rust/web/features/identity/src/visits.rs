@@ -2,7 +2,7 @@
 //! what it has to remember waits in `sessionStorage`, which only this tab sees.
 use crate::{account, with_proof};
 use aulora_api::{Id, identity::Return};
-use aulora_web_client::{Origin, Section, sign_in::PendingVisit};
+use aulora_web_client::{Origin, Section, may_lead, sign_in::PendingVisit};
 use aulora_web_shell::{Part, Route, Shell};
 use leptos::{prelude::*, task::spawn_local};
 use serde::{Serialize, de::DeserializeOwned};

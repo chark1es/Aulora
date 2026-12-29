@@ -66,6 +66,10 @@ pub struct Octo {
     pub left: Option<(u64, i64)>,
     pub incomplete: bool,
     pub page: Option<usize>,
+    /// How many seconds new tokens live, if not eight hours.
+    pub lifetime: Option<i64>,
+    /// Every new token is the last one again.
+    pub stuck: bool,
 }
 
 fn problem(status: u16, message: &str) -> Answer {
@@ -197,7 +201,8 @@ impl Octo {
     }
 
     fn issue(&mut self, client: &str, user: u64, now: i64) -> Answer {
-        self.count += 1;
+        self.count += u64::from(!self.stuck);
+        let lifetime = self.lifetime.unwrap_or(8 * HOUR / 1000);
         let (access, refresh) = (
             format!("access-{}", self.count),
             format!("refresh-{}", self.count),
@@ -206,11 +211,11 @@ impl Octo {
             client: client.into(),
             user,
             refresh: refresh.clone(),
-            expires_at: now + 8 * HOUR,
+            expires_at: now + lifetime * 1000,
         };
         self.tokens.insert(access.clone(), pair);
         Answer::ok(json!({
-            "access_token": access, "expires_in": 28800, "refresh_token": refresh,
+            "access_token": access, "expires_in": lifetime, "refresh_token": refresh,
             "refresh_token_expires_in": 15897600, "scope": "", "token_type": "bearer",
         }))
     }

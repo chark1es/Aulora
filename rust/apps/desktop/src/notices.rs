@@ -19,6 +19,7 @@ use aulora_preferences::NoticesFile;
 use aulora_ui_gpui::{
     Shell,
     diagnostics::{Level, record},
+    features::open_external,
 };
 use gpui::{App, Entity, SystemNotification};
 use std::{

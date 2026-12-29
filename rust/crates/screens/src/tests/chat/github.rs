@@ -250,6 +250,28 @@ fn a_comment_is_kept_until_github_has_it() {
     assert!(!titles(&mut phone.client).contains(&"Your comment".to_owned()));
 }
 
+/// A server and other people say where links lead. The opener of a phone starts any app.
+#[test]
+fn an_address_is_only_opened_if_it_is_a_page_or_a_mail() {
+    let mut phone = Phone::connected();
+    phone.client.hints();
+    for bad in [
+        "file:///data/x",
+        "javascript:alert(1)",
+        "tel:+491234",
+        "intent://x#Intent;end",
+        "shortcuts://run-shortcut?name=x",
+    ] {
+        phone.services(Act::Browse(bad.into()));
+        assert!(phone.client.hints().is_empty(), "{bad}");
+        assert_eq!(status(&mut phone.client), aulora_api_client::NOT_A_PAGE);
+    }
+    for good in ["https://a.example/n", "mailto:mira@example.org"] {
+        phone.services(Act::Browse(good.into()));
+        assert_eq!(phone.client.hints(), [Hint::Open(good.into())]);
+    }
+}
+
 #[test]
 fn a_connection_ends_only_after_a_question() {
     let mut phone = Phone::connected();

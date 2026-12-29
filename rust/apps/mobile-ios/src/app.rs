@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use aulora_account::{Do, Now, shelf, thread::Net};
 use aulora_api::{Id, board::MAX_FILES, chat::MAX_ATTACHMENTS, identity::Device};
-use aulora_api_client::{is_authenticator, is_page};
+use aulora_api_client::{is_authenticator, is_link};
 use aulora_from_1x_phone::Store as OldStore;
 use aulora_media::{engine::TileKey, video::PlaneSink};
 use aulora_screens::{
@@ -551,14 +551,14 @@ pub fn tell(decide: impl FnOnce(&mut Client, Now) -> Vec<Do>) {
     }
 }
 
-/// Opens a web page, and nothing else: any other scheme is the way into some app.
+/// Opens a web page or a mail, and nothing else: any other scheme is the way into some app.
 pub fn open_page(address: &str, mtm: MainThreadMarker) {
     fn failed() {
         if let Some(mtm) = MainThreadMarker::new() {
             speech::say("No app on this phone opens that link", mtm);
         }
     }
-    if is_page(address) {
+    if is_link(address) {
         open_in(address, failed, mtm);
     } else {
         failed();

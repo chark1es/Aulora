@@ -1348,7 +1348,7 @@ impl Client {
                 vec![]
             }
             Does::Open(address) => {
-                self.open_page(address);
+                self.open_address(address);
                 vec![]
             }
             Does::Follow(tap) => self.decide(tap, &Typed::default(), now),
