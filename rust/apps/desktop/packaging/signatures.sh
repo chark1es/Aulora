@@ -29,6 +29,12 @@ named '.desktop.updates[]' | while read -r file; do
   # With the version in it, nobody can hand out an old package as a new one: 2.0 refuses
   # one without, and 1.x one that says another. It prints the signature, which is no secret.
   "$tool" signer sign --app-version "$version" "$folder/$file" < /dev/null
+  # It signs the name of the file too, and that says for which system, processor and form a
+  # package is. An app takes only its own, so without this no app could update itself.
+  signed=$(base64 -d "$folder/$file.sig" | sed -n 's/^trusted comment: //p' | tr '\t' '\n')
+  for wanted in "file:$file" "version:$version"; do
+    grep -Fxq "$wanted" <<< "$signed" || { echo "::error::the signature of $file doesn't say $wanted"; exit 1; }
+  done
 done
 sizes=$(cd "$folder" && find . -type f ! -name '*.sig' -printf '%s %P\n' | sort -k 2 |
   awk '{ printf "| %s | %.1f MB |\n", $2, $1 / 1000000 }')
