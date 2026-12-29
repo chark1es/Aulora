@@ -192,8 +192,11 @@ anything in it. The rail's icons are in [`glyph`](crates/shell/src/frame.rs), by
   text. A new use needs only `<EmojiPicker open on_choose />`. A right click, Shift+F10 or a finger that rests on
   an emoji offers its skin tones, and for two people one each.
 - **Search.** The [index](features/chat/src/search.rs) fills in the background, one page every half
-  second. Each hit is read from the server before it is shown. What fills it is in a part of its own. A
-  search that comes first says that it waits, and goes on without it if it can't be loaded.
+  second. A search in one channel reads the past of that one first, and then what is new in the others. While
+  nobody searches, the channel on screen comes first. A search everywhere begins with what is new. An open search
+  shows what it finds as the pages come. Each hit is read from the server before it is shown. What fills the index
+  is in a part of its own. A search that comes first says that it waits, and goes on without it if it can't be
+  loaded.
 
 - **The list.** Channels and categories [move](features/chat/src/arrange.rs) by dragging, with Alt and the
   arrow keys, and from the menu. [`arranged()`](features/workspace/src/order.rs) shows a move at once and

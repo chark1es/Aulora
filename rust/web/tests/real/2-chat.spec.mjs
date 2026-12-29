@@ -1796,16 +1796,26 @@ test("search finds words here, and forgets what was deleted", async ({ owner, ne
   const id = await newChannel("archive");
   const old = await owner.say(id, "The heliotrope compass points north");
   for (let n = 0; n < 120; n++) await owner.say(id, `filler ${n}`);
+  const [read, gate] = [[], Promise.withResolvers()];
+  await owner.context.route("**/v2/query/chat.archive", async (route) => {
+    read.push(route.request().postDataJSON().channel);
+    await gate.promise;
+    await route.continue();
+  });
   const page = await owner.open(`/chat/${id}`);
   await expect(row(page, "filler 119")).toBeVisible();
   await menu(page, "Search in this channel");
   const dialog = page.getByRole("dialog");
-  // The past arrives a page at a time.
-  await expect(async () => {
-    await dialog.getByRole("textbox", { name: "Words" }).fill("helio");
-    await dialog.getByRole("button", { name: "Search" }).click();
-    await expect(dialog.getByText("1 message")).toBeVisible({ timeout: 1_000 });
-  }).toPass({ timeout: 30_000 });
+  await dialog.getByRole("textbox", { name: "Words" }).fill("helio");
+  await dialog.getByRole("button", { name: "Search" }).click();
+  // The past of this channel comes before the others, of which the other tests leave so many
+  // that a look into each takes more than 20 seconds.
+  await expect.poll(() => read, { timeout: 10_000 }).toEqual([id]);
+  await expect(dialog.getByText("Nothing found so far.")).toBeVisible();
+  gate.resolve();
+  // It is on the second page. Nobody has to search again.
+  await expect(dialog.getByText("1 message")).toBeVisible({ timeout: 10_000 });
+  expect(read.slice(0, 2)).toEqual([id, id]);
   // What becomes of a message on screen is there at once.
   await owner.run("chat.edit", { message: old.id, body: "The heliotrope compass points south" });
   await expect(dialog.getByText("points south")).toBeVisible();
