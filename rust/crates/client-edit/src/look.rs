@@ -587,6 +587,7 @@ impl Table {
             cell: name_of(row, column),
             seen,
             content,
+            number: None,
         };
         let format = number.map(|number| SheetEdit::FormatCells {
             sheet: self.name.clone(),
@@ -1170,6 +1171,7 @@ mod tests {
             cell: "B2".into(),
             seen,
             content,
+            number: None,
         };
         let format = |number: &str| SheetEdit::FormatCells {
             sheet: "Tides".into(),

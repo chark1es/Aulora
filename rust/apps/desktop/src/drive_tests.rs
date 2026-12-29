@@ -642,6 +642,7 @@ fn cells_get_a_format_and_become_one_with_the_keyboard_alone(cx: &mut TestAppCon
             cell: "C2".into(),
             seen: CellContent::Text("June".into()),
             content: CellContent::Empty,
+            number: None,
         },
         SheetEdit::MergeCells {
             sheet: "Costs".into(),
@@ -678,6 +679,7 @@ fn a_percentage_that_is_typed_is_a_number_unless_somebody_wants_a_text(cx: &mut 
         cell: "A2".into(),
         seen,
         content,
+        number: None,
     };
     let format = |number: &str| SheetEdit::FormatCells {
         sheet: "Costs".into(),

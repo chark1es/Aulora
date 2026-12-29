@@ -67,6 +67,7 @@ fn sheet(edit: SheetEdit) -> Result<Edit, Refusal> {
             cell,
             seen,
             content,
+            ..
         } => Edit::Cell(CellEdit {
             sheet,
             cell,

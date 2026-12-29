@@ -412,6 +412,12 @@ pub enum SheetEdit {
         cell: String,
         seen: CellContent,
         content: CellContent,
+        /// The format of numbers that the cell had when `content` was read by it, after the steps
+        /// before this one, and `General` for none: `20` is something else in a cell for dollars, for
+        /// percentages and for days. The change is refused if the cell has another by now. Nothing
+        /// where it makes no difference.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<String>,
     },
     /// Set what the format states for every cell of a range.
     FormatCells {

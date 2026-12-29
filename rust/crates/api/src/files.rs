@@ -8,7 +8,7 @@
 //! queries. `file:<id>` follows one file, `files:<place>` a list.
 use crate::{
     Command, Id, Query,
-    documents::{Content as Holds, Edits},
+    documents::{CellContent, Content as Holds, Edits},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -884,7 +884,7 @@ pub enum EditedGoogle {
     Unsure { revision: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Review {
     /// What it should read.
@@ -892,6 +892,17 @@ pub struct Review {
     /// Where it is and what it reads now, if it can be found.
     pub at: Option<Place>,
     pub now: Option<String>,
+    /// Only for a cell, and always for one: the same as what it holds. The words alone don't say
+    /// whether `=1+1` is a formula or a text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell: Option<ReviewedCell>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewedCell {
+    pub yours: CellContent,
+    pub now: Option<CellContent>,
 }
 
 /// Named as the edits of its kind name it.

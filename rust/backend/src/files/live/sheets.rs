@@ -25,7 +25,10 @@ use crate::{
 use aulora_api::{
     Id,
     documents::{CellContent, Content, Edits, SheetEdit},
-    files::{EditedGoogle, GoogleChange, GoogleContent, GoogleTab, Place, ReadGoogle, Review},
+    files::{
+        EditedGoogle, GoogleChange, GoogleContent, GoogleTab, Place, ReadGoogle, Review,
+        ReviewedCell,
+    },
 };
 use aulora_drive_sync::DriveError;
 use aulora_google_drive::undone;
@@ -497,6 +500,10 @@ impl Trip<'_> {
                     cell: grid::cell_name(cell.row, cell.column),
                 }),
                 now: found.as_ref().map(text),
+                cell: Some(ReviewedCell {
+                    yours: cell.content.clone(),
+                    now: found.clone(),
+                }),
             });
         }
         // The next edit starts from here.

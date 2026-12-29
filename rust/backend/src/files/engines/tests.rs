@@ -428,6 +428,7 @@ fn set(cell: &str, seen: CellContent, content: CellContent) -> SheetEdit {
         cell: cell.into(),
         seen,
         content,
+        number: None,
     }
 }
 
@@ -1026,6 +1027,7 @@ fn an_old_formula_is_only_written_if_it_reads_the_same_cells() {
         cell: cell.into(),
         seen,
         content,
+        number: None,
     };
     let word = |text: &str| CellContent::Text(text.into());
     let start = vec![

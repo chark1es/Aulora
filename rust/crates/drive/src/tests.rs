@@ -1965,6 +1965,7 @@ fn whoever_looks_at_the_end_of_a_google_sheet_stays_there() {
         cell: "A901".into(),
         seen: CellContent::Empty,
         content: CellContent::Number(7.),
+        number: None,
     }]);
     let typed = app.with(|drive, now| drive.edit_doc(&id("plan"), "r1", None, edits, now));
     typed.unwrap();

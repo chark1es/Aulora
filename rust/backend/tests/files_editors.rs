@@ -321,6 +321,7 @@ fn set(cell: &str, seen: CellContent, content: CellContent) -> SheetEdit {
         cell: cell.into(),
         seen,
         content,
+        number: None,
     }
 }
 
@@ -586,6 +587,7 @@ async fn a_change_that_would_mean_something_else_now_is_not_saved() {
         cell: cell.into(),
         seen: CellContent::Empty,
         content,
+        number: None,
     };
     let steps = vec![
         SheetEdit::AddSheet {

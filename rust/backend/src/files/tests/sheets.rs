@@ -123,6 +123,7 @@ fn set(sheet: &str, cell: &str, seen: CellContent, content: CellContent) -> Shee
         cell: cell.into(),
         seen,
         content,
+        number: None,
     }
 }
 

@@ -355,6 +355,7 @@ impl Plan {
                 cell,
                 seen,
                 content,
+                ..
             } => self.set(sheet, cell, seen, content),
             SheetEdit::FormatCells {
                 sheet,

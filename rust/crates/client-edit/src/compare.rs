@@ -895,6 +895,7 @@ fn cell_over(old: &Unit, new: &Unit) -> Result<Vec<SheetEdit>, &'static str> {
         cell: cell.clone(),
         seen: holds.clone(),
         content: content.clone(),
+        number: None,
     }];
     let counts = matches!(content, CellContent::Number(_) | CellContent::Formula(_));
     if counts && from_1904 != there && theirs.as_deref().is_some_and(is_moment) {
@@ -1296,6 +1297,7 @@ mod tests {
             cell: "C1".into(),
             seen: CellContent::Empty,
             content: number(1.),
+            number: None,
         };
         assert_eq!((side, edits), (Side::Current, Edits::Workbook(vec![set])));
     }
@@ -1331,6 +1333,7 @@ mod tests {
             cell: "B1".into(),
             seen: number(5.),
             content: number(46_384.),
+            number: None,
         };
         let steps = vec![set, numbered("Plan", "B1", Some("dd/mm/yyyy"))];
         assert_eq!((side, edits), (Side::Current, Edits::Workbook(steps)));

@@ -194,6 +194,7 @@ mod tests {
                 cell: "B2".into(),
                 seen: CellContent::Empty,
                 content: CellContent::Number(7.5),
+                number: None,
             },
             SheetEdit::RemoveRows {
                 sheet: "Costs".into(),
