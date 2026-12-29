@@ -19,6 +19,7 @@ Only [`outbox`](src/outbox.rs) uses the [store](../storage/README.md), and it to
 | [`outbox`](src/outbox.rs) | How an unsent message, or any other command, is stored, which one leaves next, and what an answer means. A reply that goes to the channel too is one operation, and its copy leaves once the server has it |
 | [`order`](src/order.rs) | What a move makes of the channels and their categories |
 | [`by_id`](src/by_id.rs) | Nothing: it keeps something for each ID, in less code than a `BTreeMap` for each type |
+| [`coming`](src/coming.rs) | Lists that come in pages: what was heard of them meanwhile, and whether all of them are here |
 | [`merge`](src/merge.rs) | A text that two people change at once: one text of both, and where the caret goes |
 | [`text`](src/text.rs) | Which part of a text is prose, its length, and positions in UTF-16 |
 

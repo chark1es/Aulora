@@ -513,7 +513,7 @@ impl Shell {
     }
 
     /// Deletes every stored stream of this kind, such as `chat:`, that isn't in
-    /// the list of all that this account may read.
+    /// the list of all that this account may read. An empty kind means all of them.
     pub fn retain(&self, kind: &str, streams: &BTreeSet<&str>) {
         let Some(local) = self.local() else { return };
         let gone = local.with(|store| store.unauthorized(kind, streams));

@@ -928,6 +928,55 @@ fn a_channel_that_was_lost_while_the_app_was_closed_goes_with_the_list() {
 }
 
 #[test]
+fn whoever_was_removed_while_the_app_was_closed_keeps_nothing_of_it() {
+    let mut app = App::online();
+    app.belongs(fixtures::workspace(&[], &readable(&["c"])));
+    app.open("c");
+    app.has("c", 100, window(1..=3, false, false));
+    app.write("c", "a thought");
+    app.starts_again();
+    // Nobody follows the workspace now, so no stream of it ends.
+    app.hear(Server::Snapshot {
+        stream: "user:mira".into(),
+        head: 1,
+        data: fixtures::user(false, &[], false),
+    });
+    assert_eq!(app.rescued(), ["a thought"]);
+    app.restart();
+    assert_eq!(app.draft("c"), "");
+    assert!(app.talk("c").messages().is_empty());
+}
+
+#[test]
+fn a_group_that_someone_has_left_goes_from_the_device() {
+    let mut app = App::online();
+    app.belongs(fixtures::workspace(&[], &[]));
+    let mut group = readable(&["g"]).remove(0);
+    group["kind"] = json!("group_dm");
+    let event = |seq, kind: &str, data| Server::Event {
+        stream: "user:mira".into(),
+        seq,
+        kind: kind.into(),
+        data: Some(data),
+    };
+    app.hear(event(2, "direct", group));
+    app.open("g");
+    app.has("g", 100, window(1..=3, false, false));
+    app.write("g", "a thought");
+    app.close("g");
+    app.says.clear();
+    // The rights come first, and say nothing of conversations.
+    app.hear(event(3, "access", fixtures::access(&[], false)));
+    app.pass(5_000);
+    assert!(app.rescued().is_empty());
+    app.hear(event(4, "own", fixtures::user(true, &[], false)));
+    assert_eq!(app.rescued(), ["a thought"]);
+    app.restart();
+    assert_eq!(app.draft("g"), "");
+    assert!(app.talk("g").messages().is_empty());
+}
+
+#[test]
 fn whoever_loses_the_workspace_gets_the_words_of_closed_channels_too() {
     let mut app = App::online();
     app.belongs(fixtures::workspace(&[], &readable(&["c", "d"])));

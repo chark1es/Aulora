@@ -2,6 +2,7 @@
 //! views or a clock. See the README for how the parts fit together.
 pub mod authors;
 pub mod by_id;
+pub mod coming;
 pub mod document;
 pub mod here;
 pub mod lines;
@@ -19,6 +20,7 @@ pub mod unread;
 
 pub use authors::Authors;
 pub use by_id::ById;
+pub use coming::{Coming, List};
 pub use markup::{Block, Span};
 pub use mentions::{Names, Token};
 pub use outbox::{Outbox, Unsent};

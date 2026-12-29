@@ -280,6 +280,51 @@ test.describe("without a service worker", () => {
     await owner.context.unrouteAll({ behavior: "wait" });
   });
 
+  test("a list that comes after a removal brings nothing back", async ({
+    owner,
+    member,
+    newChannel,
+  }) => {
+    const theo = await member("Theo Marsh");
+    await newChannel("marsh");
+    await owner.run("access.open_direct", { users: [theo.user] });
+    await theo.context.routeWebSocket(/\/v2\/sync$/, (page) => {
+      page.connectToServer().onMessage((text) => {
+        const frame = JSON.parse(text);
+        const isOwn = frame.stream?.startsWith("user:");
+        // This would bring the conversation in the right way, and hide where it is from.
+        if (isOwn && frame.type === "event" && frame.kind === "own") return;
+        if (isOwn && frame.type === "snapshot") {
+          Object.assign(frame.data, { directs: [], more: true });
+        }
+        page.send(JSON.stringify(frame));
+      });
+    });
+    let release;
+    const gate = new Promise((open) => (release = open));
+    let asked = false;
+    await theo.context.route("**/v2/query/access.directs", async (route) => {
+      const response = await route.fetch();
+      asked = true;
+      await gate;
+      await route.fulfill({ response });
+    });
+    const page = await theo.open("/chat");
+    await expect.poll(() => asked).toBe(true);
+    await owner.run("access.kick", { user: theo.user });
+    await expect(heading(page)).toHaveText("Join Ridgeline");
+    const late = page.waitForResponse("**/v2/query/access.directs");
+    release();
+    await late;
+    await view(page).getByRole("button", { name: "Join" }).click();
+    await expect(heading(page)).toHaveText("Chat");
+    // The channels are here, and nothing has told of the conversation yet.
+    await expect(page.getByRole("link", { name: /^marsh-/ })).toBeVisible();
+    const list = page.getByRole("list", { name: "Conversations" });
+    await expect(list.getByRole("link", { name: /Mira Solen/ })).toHaveCount(0);
+    await theo.context.unrouteAll({ behavior: "wait" });
+  });
+
   test("what is hidden while the rest loads stays hidden", async ({ member, newChannel }) => {
     const theo = await member("Theo Lake");
     const [early, late] = [await newChannel("early"), await newChannel("late")];

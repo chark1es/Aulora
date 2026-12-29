@@ -504,7 +504,7 @@ impl Talks {
         match news {
             News::Snapshot { stream, .. } => is_own(stream),
             News::Event { stream, kind, .. } => {
-                is_own(stream) && matches!(kind.as_str(), "access" | "channel" | "direct")
+                is_own(stream) && matches!(kind.as_str(), "access" | "channel" | "direct" | "own")
             }
             _ => false,
         }
