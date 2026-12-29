@@ -56,11 +56,23 @@ const PAGES = [
   ["an address that leads nowhere", () => "/nowhere"],
 ];
 
+/** What `furnished` has made and switched on, and the next tests shouldn't find. */
+let made = null;
+test.afterEach(async ({ owner }) => {
+  if (!made) return;
+  const { meeting, addons } = made;
+  made = null;
+  if (meeting) await owner.run("meetings.cancel", { meeting });
+  for (const addon of addons) await owner.run("access.set_addon", { addon, enabled: false });
+});
+
 /** One of everything, with names as long as people make them. */
 async function furnished(owner, newChannel) {
   const long = "Wettersteinhüttenverwaltungsgemeinschaft";
   const id = randomUUID().slice(0, 8);
   const addons = ["kanban", "notes", "scheduledCalls", "guestCalls", "github", "calendar"];
+  const { addons: on } = await owner.ask("access.settings");
+  made = { addons: addons.filter((addon) => !on.includes(addon)) };
   for (const addon of addons) await owner.run("access.set_addon", { addon, enabled: true });
   // Without LiveKit nobody can join, and the pages are all there.
   await stage(owner.context, "calls", { on: true });
@@ -80,6 +92,7 @@ async function furnished(owner, newChannel) {
     channel: voice,
     inviteOnly: true,
   });
+  made.meeting = meeting;
   const file = randomUUID().replaceAll("-", "");
   await owner.post("/v2/files/new", {
     file,

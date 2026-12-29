@@ -378,7 +378,8 @@ test("buttons write a mention, a channel and a block of code", async ({
 });
 
 test("blanks at the end are neither sent nor saved", async ({ owner, member, newChannel }) => {
-  await member("Theo Park");
+  // No other test has somebody whose name begins like this.
+  await member("Wilma Quast");
   const id = await newChannel("blanks");
   const page = await owner.open(`/chat/${id}`);
   const newest = async () => {
@@ -386,12 +387,12 @@ test("blanks at the end are neither sent nor saved", async ({ owner, member, new
     return (await owner.ask("chat.history", question)).messages.map((one) => one.body);
   };
   // Choosing a name leaves a space for the next word.
-  await composer(page).pressSequentially("Look, @the");
+  await composer(page).pressSequentially("Look, @wil");
   await expect(view(page).getByRole("listbox", { name: "Suggestions" })).toBeVisible();
   await composer(page).press("Enter");
-  await expect(composer(page)).toHaveValue("Look, @Theo Park ");
+  await expect(composer(page)).toHaveValue("Look, @Wilma Quast ");
   await composer(page).press("Enter");
-  await expect.poll(newest).toEqual(["Look, @Theo Park"]);
+  await expect.poll(newest).toEqual(["Look, @Wilma Quast"]);
   await choose(page, "Look,", "Edit");
   await page.getByRole("textbox", { name: "Text" }).fill("  indented \n\n");
   await page.getByRole("button", { name: "Save" }).click();

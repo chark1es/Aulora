@@ -237,14 +237,25 @@ test.describe("without a service worker", () => {
     return { name, path, pick, forget: () => rmSync(folder, { recursive: true }) };
   }
   /**
-   * No part of a file gets through until `open` is set. The route stays: WebKit doesn't always
-   * answer when one is taken away, and then goes on without end.
+   * No part of a file gets through until `open` is called. The first ones wait for that, and then
+   * they fail. Only then, and the route stays: Playwright's WebKit may never answer what else a
+   * test asks for, such as the choice of the files, while requests fail or a route is taken away.
    */
   async function blocked(page) {
-    const way = { stopped: 0, open: false };
-    await page.route(parts, (route) => {
-      if (way.open) return route.continue();
+    let release;
+    let isOpen = false;
+    const gate = new Promise((done) => (release = done));
+    const way = {
+      stopped: 0,
+      open: () => {
+        isOpen = true;
+        release();
+      },
+    };
+    await page.route(parts, async (route) => {
+      if (isOpen) return route.continue();
       way.stopped += 1;
+      await gate;
       return route.abort();
     });
     return way;
@@ -274,7 +285,7 @@ test.describe("without a service worker", () => {
       await pick(path);
       await expect.poll(() => way.stopped).toBeGreaterThan(0);
       writeFileSync(path, "b".repeat(LARGE));
-      way.open = true;
+      way.open();
       const said = await noticed(page, name, "a file that changed on its way");
       // The others can also have kept the old one. A mixture is wrong in all of them.
       if (browserName === "chromium") expect(said).toBe(true);
@@ -337,7 +348,7 @@ test.describe("without a service worker", () => {
     try {
       await expect.poll(() => way.stopped).toBeGreaterThan(0);
       writeFileSync(at(file), "b".repeat(LARGE));
-      way.open = true;
+      way.open();
       const over = line.getByText("0 of 1 files were added");
       await expect(over.or(link(page, file))).toBeVisible({ timeout: 60_000 });
       if (browserName === "chromium") await expect(over).toBeVisible();
