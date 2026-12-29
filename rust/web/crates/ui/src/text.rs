@@ -18,6 +18,14 @@ pub struct Text {
     known: StoredValue<bool>,
 }
 
+/// A text as it was when somebody pressed Save: see [`Text::take`].
+#[derive(Clone)]
+pub struct Taken {
+    pub text: String,
+    /// What the server had then. Nothing if it hadn't said that yet.
+    base: Option<String>,
+}
+
 impl Text {
     /// `now` is there until the server's answer comes.
     pub fn new(now: impl Into<String>) -> Self {
@@ -75,8 +83,26 @@ impl Text {
 
     /// What to save, or nothing while somebody else's text waits for a choice.
     pub fn ready(self) -> Option<String> {
-        let waits = self.theirs.with_untracked(Option::is_some);
-        let text = (!waits).then(|| self.value.get_untracked());
+        self.ready_as(&self.take())
+    }
+
+    /// Call it with the click, for a form that asks the server something before it saves. What
+    /// is typed from then on isn't what they wanted to save.
+    pub fn take(self) -> Taken {
+        Taken {
+            text: self.value.get_untracked(),
+            base: self.known.get_value().then(|| self.base.get_untracked()),
+        }
+    }
+
+    /// The same as [`Text::ready`] for what was taken before. Nothing, too, if somebody else has
+    /// changed it since, also if this person has gone back to the old text meanwhile.
+    pub fn ready_as(self, taken: &Taken) -> Option<String> {
+        let now = self.base.get_untracked();
+        let is_other = |one: &str| one.trim() != now.trim();
+        let is_theirs = is_other(&taken.text) && taken.base.as_deref().is_some_and(is_other);
+        let waits = is_theirs || self.theirs.with_untracked(Option::is_some);
+        let text = (!waits).then(|| taken.text.clone());
         self.sent.set_value(text.clone());
         text
     }
@@ -273,6 +299,36 @@ mod tests {
                 assert_eq!(now(text), ("old".into(), true, None));
             });
         }
+    }
+
+    #[test]
+    fn what_is_typed_after_the_click_is_not_saved_with_it() {
+        with(|text| {
+            text.value.set("new".into());
+            let taken = text.take();
+            text.value.set("new and unfin".into());
+            text.follow("old".into());
+            assert_eq!(text.ready_as(&taken).as_deref(), Some("new"));
+            text.saved("new".into());
+            assert_eq!(now(text), ("new and unfin".into(), true, None));
+        });
+        // Somebody else was quicker, and this person had gone back to the old text by then.
+        with(|text| {
+            text.value.set("new".into());
+            let taken = text.take();
+            text.value.set("old".into());
+            text.follow("theirs".into());
+            assert_eq!(text.ready_as(&taken), None);
+            assert_eq!(now(text), ("theirs".into(), false, None));
+        });
+        // The server's first answer comes after the click.
+        Owner::new().with(|| {
+            let text = Text::new("");
+            text.value.set("new".into());
+            let taken = text.take();
+            text.follow("old".into());
+            assert_eq!(text.ready_as(&taken).as_deref(), Some("new"));
+        });
     }
 
     #[test]
