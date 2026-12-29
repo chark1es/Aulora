@@ -358,6 +358,8 @@ fn mounted(shell: Shell, view: Route, current: Memo<Option<Route>>) -> impl Into
         route: route.into(),
         visible: visible.into(),
     };
+    // Whatever it holds can ask whether anyone sees it.
+    provide_context(place);
     let content = match shell.owner(&route.get_untracked()) {
         Owner::Shell => home(shell),
         Owner::Feature(i) => shell.features()[i].view(shell, place),

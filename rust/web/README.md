@@ -118,6 +118,10 @@ The browser keeps its own menu for fields, links and pictures, for selected text
 `follow`. What comes late fills only a field that nobody has touched, and if somebody else changes the same text
 later, both stand there. Never set the signal of a field from an answer.
 
+[`again`](crates/shell/src/again.rs) is for every view that follows a stream and stays when access to it has ended.
+The server says nothing in a stream that it has closed, so this says when to ask for it anew. Say "Not available"
+until the first snapshot is here, and not only until the question has left.
+
 [`Drag`](crates/ui/src/drag.rs) follows a pointer that moves something.
 
 Use these from the features that are there already:
