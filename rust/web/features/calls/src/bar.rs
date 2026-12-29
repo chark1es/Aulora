@@ -130,6 +130,8 @@ fn present(desk: Desk, small: Part) -> AnyView {
     let quiet = move || is(|session| session.media().muted || session.media().deafened);
     let deaf = move || is(|session| session.media().deafened);
     let films = move || desk.wants_camera();
+    // Until the first picture is sent, it is only asked for.
+    let seen = move || is(|session| session.media().camera);
     let shares = move || is(|session| session.media().sharing);
     let runs = move || is(|session| session.transcript().is_some());
     let out = move || desk.scribing.get() == Scribing::KeptOut;
@@ -208,7 +210,7 @@ fn present(desk: Desk, small: Part) -> AnyView {
                     aria-busy=move || desk.opening.get().to_string()
                     on:click=move |_| desk.turn_camera(!films())
                 >
-                    {move || icon(if films() { icons::VIDEO } else { icons::VIDEO_OFF })}
+                    {move || icon(if seen() { icons::VIDEO } else { icons::VIDEO_OFF })}
                     "Camera"
                 </button>
             </Show>

@@ -793,6 +793,8 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 .call-place { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
 .call-place, .call-strip > p, .ringing > p { flex: 1; min-width: min(10rem, 100%); }
 .call-bar .button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+/* Asked for and not there yet, such as a camera. It doesn't look as if it were on. */
+.call-bar .button[aria-busy="true"] { border-style: dashed; background: var(--surface-2); color: var(--text-muted); }
 /* The call at the end of the rail. The bar then leaves out what stands there. */
 .rail-call {
   display: grid; justify-items: center; gap: 0.25rem; padding: 0.25rem 0;
