@@ -44,8 +44,9 @@ struct Records {
     lost: HashSet<String>,
     /// When the bytes of a revision were captured. From then on it may be gone over.
     captured: HashMap<String, i64>,
-    /// Each time that Drive had said often enough that it does not have a revision (G2).
-    gone: Vec<(String, i64)>,
+    /// Each time that Drive had said often enough that it does not have a revision (G2), with the
+    /// ledger's newest row then, if that was written down.
+    gone: Vec<(String, i64, Option<i64>)>,
     /// When one of those was read all the same: its row and the time.
     read: Vec<(String, i64, i64)>,
     /// The operations that a G8 names.
@@ -58,6 +59,8 @@ struct Records {
     /// When each revision was first written down: row and time.
     first_seen: HashMap<String, (i64, i64)>,
     sessions: HashMap<String, Session>,
+    /// Each last chunk that left: its push, when that was recorded, and the ledger's newest row.
+    sends: Vec<(String, i64, i64)>,
     /// Aulora revision to (digest, whether its bytes are kept).
     revisions: HashMap<i64, (Vec<u8>, bool)>,
 }
@@ -133,17 +136,19 @@ async fn records(world: &World) -> Records {
         unmatched: ids(world, UNMATCHED).await,
         first_seen: first_seen(world).await,
         sessions: sessions(world).await,
+        sends: sends(world).await,
         revisions: kept(world).await,
     }
 }
 
 /// The gap is written once for a revision. If it was seen after that and then gone again, what
 /// stands in its row says so: three answers, the last at least eleven minutes after the first.
-async fn gone(world: &World) -> Vec<(String, i64)> {
+async fn gone(world: &World) -> Vec<(String, i64, Option<i64>)> {
     sqlx::query_as(
-        "SELECT revision_id,at FROM drive_gaps WHERE link_id=$1 AND reason='G2'
+        "SELECT revision_id,at,(evidence::json->>'last')::bigint FROM drive_gaps
+         WHERE link_id=$1 AND reason='G2'
            AND revision_id IS NOT NULL
-         UNION ALL SELECT revision_id,missed_from+660000 FROM drive_revisions
+         UNION ALL SELECT revision_id,missed_from+660000,NULL FROM drive_revisions
          WHERE link_id=$1 AND lost='G2' AND missed_from IS NOT NULL",
     )
     .bind(&world.link)
@@ -205,6 +210,18 @@ async fn sessions(world: &World) -> HashMap<String, Session> {
         (id, session)
     };
     rows.into_iter().map(session).collect()
+}
+
+async fn sends(world: &World) -> Vec<(String, i64, i64)> {
+    sqlx::query_as(
+        "SELECT w.operation,w.sent_at,w.sent_seq FROM drive_windows w
+         JOIN drive_pushes p ON p.operation=w.operation
+         WHERE p.link_id=$1 AND w.sent_at IS NOT NULL AND w.sent_seq IS NOT NULL",
+    )
+    .bind(&world.link)
+    .fetch_all(&world.base.pool)
+    .await
+    .unwrap()
 }
 
 const UNMATCHED: &str = "SELECT revision_id FROM drive_revisions WHERE link_id=$1 AND NOT checked";
@@ -270,21 +287,34 @@ impl Records {
     /// Whether Drive had said by `at` that it does not have the revision, and it was not read again
     /// after that, in any row up to `seq`. Seen again, it is there, whatever a gap says.
     fn is_gone(&self, revision: &str, at: i64, seq: i64) -> bool {
-        let said = self.gone.iter().filter(|(of, _)| of == revision);
-        let mut said = said.filter(|(_, since)| *since <= at);
-        said.any(|(_, since)| {
+        let said = self.gone.iter().filter(|(of, ..)| of == revision);
+        let mut said = said.filter(|(_, since, _)| *since <= at);
+        said.any(|(_, since, last)| {
             let back = |(of, row, when): &(String, i64, i64)| {
-                of == revision && *row <= seq && when > since
+                let after = last.map_or(when > since, |last| *row > last);
+                of == revision && *row <= seq && after
             };
             !self.read.iter().any(back)
         })
     }
 
-    /// When Aulora first heard of what it then went over.
-    fn heard(&self, revision: &str, session: &Session) -> &'static str {
+    /// What could be known when the send that made this write was recorded: the ledger's newest row,
+    /// and the time. An upload that went on after an interruption is judged by the send that went on.
+    /// If nobody can say which send it was, such as a stalled worker's, it is judged by the first.
+    fn known(&self, write: &Write, session: &Session) -> (i64, i64) {
+        let of = |(operation, at, _): &&(String, i64, i64)| {
+            *operation == session.operation && Some(*at) == write.sent_at
+        };
+        // Two in one millisecond can't be told apart: then by the one that knew less.
+        let rows = self.sends.iter().filter(of).map(|(_, at, row)| (*row, *at));
+        rows.min().unwrap_or((session.floor_seq, session.sent_at))
+    }
+
+    /// When Aulora first heard of what it then went over. `row` is the newest that the send knew.
+    fn heard(&self, revision: &str, session: &Session, row: i64) -> &'static str {
         match self.first_seen.get(revision) {
             None => "never written down",
-            Some((seq, _)) if *seq <= session.floor_seq => "first seen before the send",
+            Some((seq, _)) if *seq <= row => "first seen before the send",
             Some((_, at)) if *at >= session.watched_until => "first seen after the watch",
             Some(_) => "first seen since the send",
         }
@@ -341,6 +371,7 @@ async fn nothing_lost(world: &World, records: &Records) -> Check {
         let Some(session) = records.sessions.get(session) else {
             return Err(format!("a write through an unknown session {session}"));
         };
+        let (row, sent_at) = records.known(write, session);
         let base = base_of(world, &session.operation).await;
         let base_at = history.iter().position(|w| w.revision == base);
         let from = base_at.ok_or("a push whose base was never head")? + 1;
@@ -359,16 +390,16 @@ async fn nothing_lost(world: &World, records: &Records) -> Check {
                 "{} was displaced by {} with no record, {}",
                 other.revision,
                 write.revision,
-                records.heard(&other.revision, session)
+                records.heard(&other.revision, session, row)
             );
             // Known before the chunk left, and not known to be older than P: only
             // its bytes in the log excuse going over it, or that Drive had said it
             // was gone.
             let known = records.first_seen.get(&other.revision);
             let captured = records.captured.get(&other.revision);
-            let excused = captured.is_some_and(|at| *at <= session.sent_at)
-                || records.is_gone(&other.revision, session.sent_at, session.floor_seq);
-            if !excused && known.is_some_and(|(seq, _)| *seq <= session.floor_seq) {
+            let excused = captured.is_some_and(|at| *at <= sent_at)
+                || records.is_gone(&other.revision, sent_at, row);
+            if !excused && known.is_some_and(|(seq, _)| *seq <= row) {
                 let (p, x) = (time_of(world, &base), time_of(world, &other.revision));
                 ensure!(
                     x < p,

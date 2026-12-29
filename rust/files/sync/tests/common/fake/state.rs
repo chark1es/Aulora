@@ -140,6 +140,8 @@ pub struct Session {
     pub stated: u64,
     /// When payload last arrived.
     pub payload_at: i64,
+    /// When Aulora recorded the send whose bytes came last.
+    pub sent_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +160,8 @@ pub struct Write {
     /// The head it displaced.
     pub displaced: Option<String>,
     pub at: i64,
+    /// When Aulora recorded the send that made it, if it is known which one did.
+    pub sent_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -204,6 +208,7 @@ pub struct Pending {
     pub uri: String,
     pub offset: u64,
     pub bytes: Vec<u8>,
+    pub sent_at: Option<i64>,
 }
 
 /// What becomes of a replaced revision just when Aulora first asks for it by its ID.
