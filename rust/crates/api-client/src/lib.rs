@@ -11,7 +11,9 @@ mod route;
 mod secret;
 pub mod sign_in;
 mod visit;
-pub use address::{NOT_A_PAGE, is_authenticator, is_link, is_page, may_lead, page_of};
+pub use address::{
+    NOT_A_PAGE, is_authenticator, is_link, is_page, is_written_as_page, may_lead, page_of,
+};
 pub use again::Again;
 pub use connection::{
     Connection, Effect, Link, MAX_WAITING, MAX_WAITING_BYTES, News, Reader, WINDOW,
