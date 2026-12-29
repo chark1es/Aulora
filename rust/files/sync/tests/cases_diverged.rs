@@ -3,7 +3,7 @@
 
 mod common;
 
-use aulora_drive_sync::{Grantee, JobKind, LinkState, Planted, Role};
+use aulora_drive_sync::{Grantee, LinkState, Planted, Role};
 use aulora_files::{Choice, Fork, Member, Side as Keep};
 use common::*;
 
@@ -222,38 +222,43 @@ both!(
 // Seed 3390 of the simulation. Somebody in Drive writes what was decided, and saves once more:
 // the list has that already, and the head is slow to show it. So the resolution is on Drive, and
 // something may be newer. Only a pull brings that, and it comes after the end of the delivery.
+const LATER: &str = "synthetic-later";
+
+/// The resolutions that Drive has, with the rest of their delivery still to come.
+const DELIVERED: &str = "SELECT delivered_drive FROM drive_divergences
+    WHERE link_id=$1 AND closed_at IS NULL AND delivered IS NOT NULL";
+
+async fn delivered_under_a_newer_edit(shared: bool) -> World {
+    let world = diverged(shared).await;
+    // On My Drive the copy is in the same log, and would have the first pull.
+    world.sync().await;
+    world.resolve(Choice::Head).await;
+    world.fake.edit(&world.drive_file, &pdf(A));
+    let file = world.drive_file.clone();
+    world.when(Kind::List, Side::Before, move |fake| {
+        fake.edit(&file, &pdf(LATER));
+        for kind in [Kind::Head, Kind::Download] {
+            fake.fault(kind, 0, Effect::Stale(1));
+        }
+    });
+    world.engine.poll().await.unwrap();
+    // Without the schedule, so that no delivery comes before the pull.
+    while world.texts(DELIVERED).await.is_empty() {
+        let ran = world.engine.run_next("worker-a").await.unwrap();
+        ran.expect("the pull that finds the resolution");
+    }
+    world.fake.clear_hook();
+    assert_eq!(world.texts(DELIVERED).await, [world.revision_of(A)]);
+    let reasons = world.status().await.reasons;
+    let newer = reasons.iter().any(|r| r.contains("may be newer"));
+    assert!(newer, "{reasons:?}");
+    world
+}
+
 both!(
     a_newer_edit_waits_for_the_end_of_a_delivery_and_not_the_other_way,
     |shared| {
-        const LATER: &str = "synthetic-later";
-        let world = diverged(shared).await;
-        world.resolve(Choice::Head).await;
-        world.fake.edit(&world.drive_file, &pdf(A));
-        let file = world.drive_file.clone();
-        world.when(Kind::List, Side::Before, move |fake| {
-            fake.edit(&file, &pdf(LATER));
-            for kind in [Kind::Head, Kind::Download] {
-                fake.fault(kind, 0, Effect::Stale(1));
-            }
-        });
-        world.engine.poll().await.unwrap();
-        // Without the schedule, so that no delivery comes before the pull.
-        loop {
-            let ran = world.engine.run_next("worker-a").await.unwrap();
-            if ran.expect("a pull").0 == JobKind::Pull {
-                break;
-            }
-        }
-        world.fake.clear_hook();
-        let delivered = "SELECT delivered_drive FROM drive_divergences
-                     WHERE link_id=$1 AND closed_at IS NULL AND delivered IS NOT NULL";
-        assert_eq!(world.texts(delivered).await, [world.revision_of(A)]);
-        let reasons = world.status().await.reasons;
-        assert!(
-            reasons.iter().any(|r| r.contains("may be newer")),
-            "{reasons:?}"
-        );
-
+        let world = delivered_under_a_newer_edit(shared).await;
         let loaded = world.fake.calls(Kind::Download);
         world.run().await;
         converged(&world, LATER).await;
