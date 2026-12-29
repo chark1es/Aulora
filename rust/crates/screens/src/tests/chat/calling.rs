@@ -1,7 +1,10 @@
 //! Calls as the phones show them. `aulora-calls` tests the way to the server.
 
 use super::*;
-use crate::calling::{Act, Call, Person, Question};
+use crate::{
+    calling::{Act, Call, Person, Question, STILL_TAKEN as STILL, Sound},
+    fitting::Room,
+};
 use aulora_calls::{MakeHosts, fixtures};
 use aulora_media::settings::{BackgroundEffect, CameraResolution};
 use std::{
@@ -399,6 +402,116 @@ fn whoever_wants_to_join_muted_says_it_once() {
     phone.client.use_call_settings(Some(&text));
     assert!(phone.client.call_settings().join_muted);
     assert_eq!(kept(&mut phone), None);
+}
+
+#[test]
+fn a_call_gets_its_sound_back_without_a_word_of_the_system() {
+    let mut phone = camera::in_a_call(|hosts| hosts, |_| {});
+    let wants = |phone: &mut Phone| {
+        let hints = phone.client.hints();
+        hints.contains(&Hint::TakeSound)
+    };
+    let interrupted = |phone: &mut Phone, is_so: bool| {
+        let sound = if is_so {
+            Sound::Interrupted
+        } else {
+            Sound::Returned
+        };
+        phone.call(|client, now| client.call_sound(sound, now));
+        phone.until("the engine", |phone| {
+            phone.client.call().unwrap().is_interrupted == is_so
+        });
+    };
+    // Whoever opens the app in a call that has its sound isn't in the way of anything.
+    phone.call(|client, now| client.shown(false, now));
+    phone.call(|client, now| client.shown(true, now));
+    assert!(!wants(&mut phone));
+    interrupted(&mut phone, true);
+    phone.call(|client, now| client.shown(false, now));
+    assert!(!wants(&mut phone));
+    phone.call(|client, now| client.shown(true, now));
+    assert!(wants(&mut phone));
+    // The phone call goes on. Nobody has asked, so nobody hears of it.
+    interrupted(&mut phone, true);
+    assert_ne!(view(&mut phone.client).status.as_deref(), Some(STILL));
+    let first = phone.client.call().unwrap().buttons().remove(0);
+    assert_eq!(first, (Act::GoOn, "Go on"));
+    phone.act(&Action::Call(phone.account, Act::GoOn));
+    assert!(wants(&mut phone));
+    interrupted(&mut phone, true);
+    assert_eq!(view(&mut phone.client).status.as_deref(), Some(STILL));
+    phone.act(&Action::Call(phone.account, Act::GoOn));
+    interrupted(&mut phone, false);
+    let buttons = phone.client.call().unwrap().buttons();
+    assert!(buttons.iter().all(|(act, _)| *act != Act::GoOn));
+}
+
+/// In points of the smallest iPhone that Aulora runs on, and of a small Android phone.
+#[test]
+fn the_way_out_and_the_first_person_stay_with_the_largest_letters() {
+    let names = |all: &[(Act, &'static str)]| {
+        let names = all.iter().map(|(_, name)| *name);
+        names.collect::<Vec<_>>()
+    };
+    let room = Room {
+        height: 580.,
+        button: 52.,
+        is_wide: false,
+        is_large: false,
+    };
+    let call = Call {
+        can_float: true,
+        screen: Some(false),
+        ..call()
+    };
+    let (fixed, rest) = call.placed_buttons(room);
+    assert_eq!(fixed, call.buttons());
+    assert!(rest.is_empty());
+    let large = Room {
+        button: 84.,
+        is_large: true,
+        ..room
+    };
+    let (fixed, rest) = call.placed_buttons(large);
+    assert_eq!(names(&fixed), ["Unmute", "Leave call"]);
+    assert_eq!(
+        names(&rest),
+        ["Turn sound off", "Small window", "Share screen"]
+    );
+    // Many buttons are too much for a short window with usual letters too, but not in a row.
+    let short = Room {
+        height: 300.,
+        ..room
+    };
+    assert_eq!(call.placed_buttons(short).0.len(), 2);
+    let sideways = Room {
+        is_wide: true,
+        ..short
+    };
+    assert_eq!(call.placed_buttons(sideways).0.len(), 5);
+    // What is needed in a hurry is another one now.
+    let holds = Call {
+        holds: true,
+        ..call.clone()
+    };
+    let (fixed, _) = holds.placed_buttons(large);
+    assert_eq!(names(&fixed), ["Hold to talk", "Leave call"]);
+    let quiet = Call {
+        is_interrupted: true,
+        ..holds
+    };
+    let (fixed, _) = quiet.placed_buttons(large);
+    assert_eq!(names(&fixed), ["Go on", "Leave call"]);
+    // Both answers to a question stay, however large they are.
+    let asks = Call {
+        question: Some(Question {
+            text: "Move it here?".into(),
+            yes: (Act::TakeOver, "Move it here"),
+            no: "Leave it there",
+        }),
+        ..call
+    };
+    assert_eq!(asks.placed_buttons(large).0.len(), 2);
 }
 
 #[test]

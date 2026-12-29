@@ -149,7 +149,11 @@ impl Drop for Bell {
             // SAFETY: a method without anything to it.
             let () = unsafe { msg_send![&**player, stop] };
         }
-        // Whoever answers needs the microphone next.
+        // Whoever answers needs the microphone next. If nobody is in a call, the music that iOS
+        // may have stopped for this goes on.
+        if crate::app::call().is_none_or(|call| !call.is_on()) {
+            let_others();
+        }
         prepare();
     }
 }
@@ -267,6 +271,17 @@ fn began() {
 
 fn returned() {
     crate::app::sound(Sound::Returned);
+}
+
+/// Tries to get the sound back for a call, after something else had it. iOS refuses during a phone
+/// call. It doesn't always say when an interruption is over, so somebody has to try.
+pub fn take_back() -> bool {
+    // SAFETY: as in `prepare`.
+    let has: Bool = unsafe {
+        let session: Retained<AnyObject> = msg_send![class!(AVAudioSession), sharedInstance];
+        msg_send![&*session, setActive: true, error: null_mut::<*mut NSError>()]
+    };
+    has.as_bool()
 }
 
 /// Hears when something else needs the sound, such as a phone call, for as long as it is kept.

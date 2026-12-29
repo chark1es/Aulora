@@ -161,11 +161,9 @@ impl Calls {
         self.line.as_ref().map(|line| &line.engine)
     }
 
-    /// Someone signed in or out.
+    /// Someone signed in or out, or has to sign in again. A call ends with the session.
     pub fn follow_accounts(&mut self, accounts: &mut Accounts, now: Now) -> Vec<Do> {
-        // One that waits for a new sign-in has no session, and so no call.
-        let here = accounts.all().iter().filter(|one| one.lapse().is_none());
-        let here: Vec<u64> = here.map(|one| one.number).collect();
+        let here: Vec<u64> = accounts.signed_in().map(|one| one.number).collect();
         self.exchanges.retain(|number, _| here.contains(number));
         if self
             .line

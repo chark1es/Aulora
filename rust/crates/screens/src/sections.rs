@@ -7,7 +7,7 @@
 //! [`Backs`](crate::stores::Backs) if it keeps something in the store. If someone writes there,
 //! it adds one to [`Paper`], and a line to [`Sections::on`] and [`Sections::on_mut`].
 
-use aulora_account::{Account, Accounts, Do, Now, Told};
+use aulora_account::{Account, Accounts, Do, Now, Standing, Told};
 use aulora_api::{
     Id,
     access::{Section, SectionState},
@@ -112,7 +112,8 @@ pub(crate) trait Part {
     /// Something is on its way that would be lost if the app ended now.
     fn is_busy(&self) -> bool;
 
-    /// The system is about to stop the app, so everything has to be written down.
+    /// Nobody sees the app any more, or the system is about to stop it. So everything has to be
+    /// written down now.
     fn pause(&mut self, accounts: &mut Accounts, now: Now) -> Outcome;
 
     /// After that, whether the store hasn't got everything yet.
@@ -249,6 +250,12 @@ impl Sections {
     pub fn go_on(&mut self, accounts: &mut Accounts, now: Now) -> Outcome {
         self.each(|part| part.go_on(accounts, now))
     }
+}
+
+/// Whether this person has no place in the workspace. Then nothing of it may stay on the phone.
+pub(crate) fn is_outside(accounts: &Accounts, account: u64) -> bool {
+    let account = accounts.account(account);
+    account.is_some_and(|own| own.lists.standing() == Standing::Outside)
 }
 
 /// Whether the workspace has this part, and this person may see it.

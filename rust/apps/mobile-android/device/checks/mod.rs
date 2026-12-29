@@ -129,6 +129,10 @@ const SERVER: &[(&str, Check)] = &[
     ),
     ("server: signing out leaves nothing", server::signs_out),
     (
+        "server: one of two signs out, and only theirs goes",
+        server::signs_out_of_two,
+    ),
+    (
         "people: a private note is saved, and a draft survives a restart",
         people::notes,
     ),
@@ -172,6 +176,14 @@ const CALL: &[(&str, Check)] = &[
         call::shares,
     ),
     ("call: one that comes in is answered", call::answers),
+    (
+        "call: the next one rings behind the app, and only its own notice answers it",
+        call::rings,
+    ),
+    (
+        "call: the button to talk ends with the finger that held it",
+        call::talks,
+    ),
     // Last, because it takes the longest and only measures.
     (
         "call: a screen that a browser shares is on the phone",
@@ -187,6 +199,11 @@ const FAULTS: &[(&str, Check, &str)] = &[
         "nobody is signed out without a yes",
         server::signs_out,
         "sign out",
+    ),
+    (
+        "what stays of someone who doesn’t sign out is noticed",
+        server::signs_out_of_two,
+        "sign out of one",
     ),
     ("a card that nobody carries stays", boards::carries, "carry"),
     (

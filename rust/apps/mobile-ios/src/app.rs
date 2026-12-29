@@ -14,6 +14,7 @@ use aulora_from_1x_phone::Store as OldStore;
 use aulora_media::{engine::TileKey, video::PlaneSink};
 use aulora_screens::{
     Client, Place, TURN,
+    alerts::Alert,
     arriving::Disk,
     board::{Source, Wall, Walled},
     calling::{Call, Sound},
@@ -526,6 +527,18 @@ pub fn typed(kind: Kind) -> String {
     app.map_or_else(String::new, |app| app.client.borrow().typed(kind).into())
 }
 
+/// A silent push came. What the process for pushes has shown is taken over first, so that it can go
+/// too.
+pub fn pushed(server: &str, wake: Option<Id>, kind: &str, mtm: MainThreadMarker) {
+    let app = start(mtm);
+    app.notices.comes();
+    app.run(|client, now| {
+        let mut todo = app.notices.take_over(client, now);
+        todo.extend(client.pushed(server, wake, Some(kind), now));
+        todo
+    });
+}
+
 /// Lets the client decide something, if the app has started.
 pub fn tell(decide: impl FnOnce(&mut Client, Now) -> Vec<Do>) {
     if let Some(app) = running() {
@@ -976,6 +989,10 @@ pub fn no_player() {
 
 /// The call that someone is in.
 pub fn call() -> Option<Call> {
+    #[cfg(feature = "trial")]
+    if let Some(call) = crate::trial::call() {
+        return Some(call);
+    }
     running()?.client.borrow().call()
 }
 
@@ -1021,6 +1038,8 @@ pub fn sound(sound: Sound) {
 /// Whether the sentences about a transcript can be read now. Nothing is drawn, because that is
 /// going on.
 pub fn notice_shown(shown: bool) {
+    #[cfg(feature = "trial")]
+    crate::trial::notice_shown(shown);
     if let Some(app) = running() {
         app.client.borrow_mut().notice_shown(shown);
     }
@@ -1441,8 +1460,14 @@ impl App {
         };
         self.inform("The file is here.");
         let done = RcBlock::new(
-            move |_: *mut UIActivityType, _: Bool, _: *mut NSArray, _: *mut NSError| {
-                if let Some(app) = running() {
+            move |chosen: *mut UIActivityType,
+                  completed: Bool,
+                  _: *mut NSArray,
+                  _: *mut NSError| {
+                // Someone can come back from one thing and choose another, for which it has to be
+                // there. Whatever stays goes at the next start.
+                let is_over = completed.as_bool() || chosen.is_null();
+                if let Some(app) = running().filter(|_| is_over) {
                     app.files.forget(named.clone());
                 }
             },
@@ -1463,16 +1488,21 @@ impl App {
     }
 
     fn carry_out(&self, todo: Vec<Do>) {
+        // The stores first: whoever signs out has theirs marked before the sign-in is forgotten.
+        let errands = self.client.borrow_mut().errands();
+        for errand in errands {
+            self.stores.borrow_mut().carry_out(errand);
+        }
         for one in todo {
             match one {
                 Do::Browse(page) => self.browse(&page),
                 order => self.net.order(order),
             }
         }
-        let (errands, chores, wake, is_busy) = {
+        let (errands, chores, is_busy) = {
             let mut client = self.client.borrow_mut();
             let (errands, chores) = (client.errands(), client.chores());
-            (errands, chores, client.wake(), client.is_busy())
+            (errands, chores, client.is_busy())
         };
         for chore in chores {
             self.files.carry_out(chore);
@@ -1486,10 +1516,22 @@ impl App {
         let alerts = self.client.borrow_mut().alerts();
         if let Some(mtm) = MainThreadMarker::new() {
             for alert in alerts {
+                match &alert {
+                    Alert::Keep(text) => {
+                        let is_written = self.notices.keep(text);
+                        self.client.borrow_mut().kept_notices(is_written, now());
+                    }
+                    Alert::HideAll(_) => {
+                        if let Some(owners) = self.client.borrow().owners() {
+                            self.notices.purge(&owners);
+                        }
+                    }
+                    _ => {}
+                }
                 self.notices.carry_out(alert, mtm);
             }
         }
-        self.pause.set(wake);
+        self.pause.set(self.client.borrow().wake());
     }
 
     fn browse(&self, page: &str) {
@@ -1587,6 +1629,10 @@ impl App {
         call::follow();
         let ringing = self.client.borrow().ringing();
         window.show_ringing(ringing.as_ref());
+        // Its card can lie on the sentences about a transcript.
+        if let Some(call) = window.call() {
+            call.say_notice();
+        }
         for hint in after {
             let text = match hint {
                 Hint::Copy(text) => {
@@ -1637,6 +1683,15 @@ impl App {
                 }
                 Hint::Camera => {
                     camera::ask(filming);
+                    continue;
+                }
+                Hint::TakeSound => {
+                    let has = sound::take_back();
+                    self::sound(if has {
+                        Sound::Returned
+                    } else {
+                        Sound::Interrupted
+                    });
                     continue;
                 }
                 Hint::Float => {
@@ -1699,6 +1754,15 @@ impl App {
         }
         // The small window of a call grows out of the call's page, and iOS needs to see it for
         // that. So this one page is covered only once the app is away.
+    }
+
+    /// Whatever lay over the app is gone, such as a phone call that never took all of the screen.
+    pub fn is_in_front(&self) {
+        self.hides(false);
+        self.run(|client, _| {
+            client.take_sound_back();
+            vec![]
+        });
     }
 
     /// iOS takes the picture for the app switcher now.

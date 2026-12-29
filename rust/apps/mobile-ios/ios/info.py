@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Writes the released app's Info.plist from the preview's.
 
-Usage: info.py <Info.plist> <what actool says about the icon> <output> <version> <build number>
+Usage: info.py [--calls] <Info.plist> <what actool says about the icon> <output> <version> <build number>
+       info.py [--calls] <PrivacyInfo.xcprivacy> <output>
        info.py <Push.plist> <the released app's Info.plist> <output>
+With --calls, the app has voice calls.
 """
 
 import pathlib
@@ -19,7 +21,7 @@ def sdk(what):
     return ask("xcrun", "--sdk", "iphoneos", f"--show-sdk-{what}")
 
 
-def released(info, icon, version, number):
+def released(info, icon, version, number, calls):
     info = {**info, **icon}
     info["CFBundleIdentifier"] = "dev.spwnd.aulora"
     info["CFBundleDisplayName"] = info["CFBundleName"] = "Aulora"
@@ -31,11 +33,22 @@ def released(info, icon, version, number):
     info["CFBundleURLTypes"] = [{"CFBundleURLSchemes": ["aulora", "dev.spwnd.aulora"]}]
     # What the owner has told Apple about 1.x. See docs/rust-redesign/phone-packages.md.
     info["ITSAppUsesNonExemptEncryption"] = False
-    # Calls aren't in this package. Apple asks about whatever is named and not used.
-    for key in ("UIBackgroundModes", "NSMicrophoneUsageDescription"):
-        info.pop(key, None)
-    info["NSCameraUsageDescription"] = "Aulora uses the camera when you take a photo for a message."
+    if not calls:
+        # Apple asks about whatever is named and not used.
+        info["UIBackgroundModes"] = ["remote-notification"]
+        info.pop("NSMicrophoneUsageDescription", None)
+        info["NSCameraUsageDescription"] = "Aulora uses the camera when you take a photo for a message."
     return info
+
+
+def privacy(manifest, calls):
+    """libwebrtc measures how long something took with the phone's own clock."""
+    if calls:
+        manifest["NSPrivacyAccessedAPITypes"].append({
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategorySystemBootTime",
+            "NSPrivacyAccessedAPITypeReasons": ["35F9.1"],
+        })
+    return manifest
 
 
 def tools():
@@ -64,14 +77,21 @@ def push(info, app):
 
 
 def main():
-    if len(sys.argv) == 4:
-        source, app, output = map(pathlib.Path, sys.argv[1:])
+    arguments = sys.argv[1:]
+    calls = arguments[:1] == ["--calls"]
+    arguments = arguments[calls:]
+    if len(arguments) == 2:
+        source, output = map(pathlib.Path, arguments)
+        output.write_bytes(plistlib.dumps(privacy(plistlib.loads(source.read_bytes()), calls)))
+        return
+    if len(arguments) == 3:
+        source, app, output = map(pathlib.Path, arguments)
         info = push(plistlib.loads(source.read_bytes()), plistlib.loads(app.read_bytes()))
         output.write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
         return
-    source, icon, output, version, number = sys.argv[1:]
+    source, icon, output, version, number = arguments
     read = lambda path: plistlib.loads(pathlib.Path(path).read_bytes())
-    info = released(read(source), read(icon), version, number) | tools()
+    info = released(read(source), read(icon), version, number, calls) | tools()
     pathlib.Path(output).write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
 
 

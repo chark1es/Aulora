@@ -635,8 +635,9 @@ impl Client {
         self.rooms.is_busy() || self.sections.is_busy()
     }
 
-    /// The system is about to stop the app. [`Hint::Rested`] says that everything is written
-    /// down.
+    /// The system is about to stop the app, so no part of a file begins to leave any more.
+    /// [`Hint::Rested`] says that everything is written down. What someone wrote is already
+    /// written down when they leave the app, see [`Client::shown`].
     pub fn pause(&mut self, now: Now) -> Vec<Do> {
         let all = self.rooms.accounts();
         self.resting = all.iter().copied().collect();

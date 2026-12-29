@@ -130,6 +130,16 @@ pub(crate) struct Desk {
 }
 
 impl Desk {
+    /// This person has no place in the workspace any more, so what they were writing for it goes.
+    /// The services forget the drafts themselves.
+    pub fn leave(&mut self) {
+        (self.plan, self.event, self.reply) = (None, None, None);
+        self.comments.clear();
+        self.held.clear();
+        self.find.clear();
+        self.keep_at = None;
+    }
+
     fn new(me: Id, services: Services) -> Self {
         Self {
             me,
@@ -1246,7 +1256,7 @@ impl Part for Desks {
         let mut out = Outcome::default();
         match told {
             Told::Ready { .. } | Told::SignedIn { .. } => {
-                let there = accounts.all().iter();
+                let there = accounts.signed_in();
                 let there: Vec<(u64, Id)> = there
                     .map(|own: &Account| (own.number, own.kept.user.clone()))
                     .collect();

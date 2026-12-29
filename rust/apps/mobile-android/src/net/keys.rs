@@ -20,7 +20,10 @@ struct Names {
 impl Names {
     fn new(account: &Account) -> Self {
         // It says nothing about whose it is.
-        let name = account.storage_name();
+        Self::of(&account.storage_name())
+    }
+
+    fn of(name: &str) -> Self {
         Self {
             key: format!("aulora.store.v1.{name}"),
             purpose: format!("aulora store key v1 {name}").into_bytes(),
@@ -73,7 +76,11 @@ impl KeyProvider for PhoneKeys {
     }
 
     fn destroy(&self, account: &Account) -> Result<(), KeyError> {
-        let names = Names::new(account);
+        self.destroy_named(&account.storage_name())
+    }
+
+    fn destroy_named(&self, name: &str) -> Result<(), KeyError> {
+        let names = Names::of(name);
         patiently(|| with_env(|env| forget(env, &names.key)), |_| false)
             .map_err(|thrown| unavailable(&thrown))
     }

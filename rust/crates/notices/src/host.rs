@@ -103,11 +103,11 @@ pub trait Roster {
     fn renamed(&self) -> u64;
 }
 
+/// An account that waits for its person to sign in again counts as gone: nothing of it may be
+/// shown, and nothing new comes. What the device has kept of it stays.
 impl Host for Accounts {
     fn numbers(&self) -> Vec<u64> {
-        // Nothing is shown of one that waits for a new sign-in.
-        let present = self.all().iter().filter(|own| own.lapse().is_none());
-        present.map(|account| account.number).collect()
+        self.signed_in().map(|account| account.number).collect()
     }
 
     fn account(&self, number: u64) -> Option<&dyn Known> {

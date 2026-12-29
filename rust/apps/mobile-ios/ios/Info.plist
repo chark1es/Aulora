@@ -68,11 +68,13 @@
 		<string>dmsans-600.ttf</string>
 		<string>spacegrotesk-600.ttf</string>
 	</array>
-	<!-- Only for a call: it goes on when the phone is locked or another app is in front. See
-	     docs/rust-redesign/ios-client.md for the conditions and the words for the review. -->
+	<!-- The first is only for a call: it goes on when the phone is locked or another app is in
+	     front. See docs/rust-redesign/ios-client.md for the conditions and the words for the
+	     review. The second lets a push without a text take away a notice that is over. -->
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>remote-notification</string>
 	</array>
 	<!-- iPhone and iPad, like 1.x. Apple refuses an update that leaves one of them out. -->
 	<key>UIDeviceFamily</key>

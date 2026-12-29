@@ -204,7 +204,8 @@ jobs:
           # shellcheck disable=SC2086 # Empty, or one word.
           apps/mobile-android/check-apk.sh --ships $CALLS "$name.apk" \
             "$RUNNER_TEMP/unsigned/rules/keep.pro" "${abis[@]}"
-          apps/mobile-android/check-aab.sh --ships "$name.aab" "${abis[@]}"
+          # shellcheck disable=SC2086 # Empty, or one word.
+          apps/mobile-android/check-aab.sh --ships $CALLS "$name.aab" "${abis[@]}"
           {
             echo "## Android"
             [[ $AULORA_RELEASE_BUILD = true ]] || echo "Signed with a **test key**. Never distribute it."

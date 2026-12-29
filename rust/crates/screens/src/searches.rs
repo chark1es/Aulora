@@ -7,7 +7,7 @@ use aulora_account::{Accounts, Now, Told};
 
 use crate::{
     keeping::{Keeper, What},
-    sections::{Outcome, Part},
+    sections::{Outcome, Part, is_outside},
 };
 
 pub(crate) const SLOT: &str = "searches";
@@ -89,13 +89,13 @@ impl Searches {
 }
 
 impl Part for Searches {
-    fn told(&mut self, accounts: &mut Accounts, told: &Told, _: Now) -> Outcome {
+    fn told(&mut self, accounts: &mut Accounts, told: &Told, now: Now) -> Outcome {
         let mut out = Outcome::default();
         match told {
             Told::Ready { .. } | Told::SignedIn { .. } => {
-                let there: Vec<u64> = accounts.all().iter().map(|one| one.number).collect();
+                let there: Vec<u64> = accounts.signed_in().map(|one| one.number).collect();
                 self.0.retain(|number, _| there.contains(number));
-                for account in accounts.all() {
+                for account in accounts.signed_in() {
                     self.0.entry(account.number).or_insert_with(|| {
                         let keeper = Keeper::new(account, SLOT);
                         out.errands.push(keeper.open());
@@ -108,6 +108,10 @@ impl Part for Searches {
             }
             Told::Left { number, .. } => {
                 self.0.remove(number);
+            }
+            // They were about a workspace that this person has no place in any more.
+            Told::News { number, .. } if is_outside(accounts, *number) => {
+                self.forget(*number, now);
             }
             _ => {}
         }

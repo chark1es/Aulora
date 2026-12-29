@@ -77,7 +77,8 @@ impl Client {
     /// Nothing while something is missing that they depend on. Then the system keeps what it has.
     fn ahead(&self, number: u64, now: Now) -> Option<Ahead> {
         let account = self.accounts.account(number)?;
-        if account.lists.standing() == Standing::Outside {
+        // Whoever signs in again gets them back.
+        if account.lapse().is_some() || account.lists.standing() == Standing::Outside {
             return Some(Ahead::Over);
         }
         let services = &self.sections.services.of(number)?.services;

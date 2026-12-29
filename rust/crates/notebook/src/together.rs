@@ -492,6 +492,49 @@ fn the_device_remembers_the_order_of_the_lists() {
     assert_eq!((app.book().order(), names(&app)), (Order::Updated, before));
 }
 
+/// The app ends before the server's answer. What this device has of the note is from before the
+/// save, so it says nothing about that.
+#[test]
+fn an_undone_change_is_taken_back_also_if_the_app_ends_during_its_save() {
+    for (got_there, is_open) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut app = opened();
+        app.write("a", "one two");
+        app.pass(1500);
+        assert!(app.command("notes.update").is_some());
+        app.write("a", "one");
+        app.call(Notebook::pause);
+        assert!(has_unsaved(&app.store).unwrap());
+        app.restart();
+        if is_open {
+            app.open("a");
+            assert_eq!(app.page("a").body(), "one");
+        }
+        app.reconnect(START + 1);
+        app.belongs(true);
+        app.pass(1500);
+        assert!(app.command("notes.update").is_none());
+        assert!(app.book().unsaved_mark().is_some());
+        let now = if got_there {
+            note("a", 2, "one two")
+        } else {
+            note("a", 1, "one")
+        };
+        app.answer("note", &now);
+        app.pass(1500);
+        let command = app.command("notes.update");
+        assert_eq!(command.is_some(), got_there);
+        if let Some((op, args)) = command {
+            assert_eq!(
+                (&args["body"], &args["revision"]),
+                (&json!("one"), &json!(2))
+            );
+            app.done(&op, json!(3));
+        }
+        assert!(app.book().unsaved_mark().is_none());
+        assert!(!has_unsaved(&app.store).unwrap());
+    }
+}
+
 #[test]
 fn somebody_else_wrote_while_the_app_was_closed() {
     let mut app = opened();

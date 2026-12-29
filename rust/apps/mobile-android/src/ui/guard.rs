@@ -12,7 +12,7 @@ use std::{
 
 use aulora_api::Id;
 use aulora_screens::aim::{Came, Over};
-use aulora_ui_android::Host;
+use aulora_ui_android::{Host, widgets::place_of};
 use jni::{Env, errors::Result, sys::jint};
 
 use crate::android::*;
@@ -23,6 +23,8 @@ const ACTION_UP: jint = 1;
 const ACTION_CANCEL: jint = 3;
 /// Another finger, while the first one is still there.
 const ACTION_POINTER_DOWN: jint = 5;
+/// The window of another app lies where the finger is, and lets it through.
+const FLAG_WINDOW_IS_OBSCURED: jint = 0x1;
 
 /// For one window.
 #[derive(Default)]
@@ -37,6 +39,8 @@ pub struct Guard {
     began: Cell<Option<Instant>>,
     /// Nobody gets anything of it.
     is_kept: Cell<bool>,
+    /// Because another app covers what it was for.
+    is_covered: Cell<bool>,
 }
 
 impl Guard {
@@ -73,8 +77,10 @@ impl Guard {
                 let began = began(env, touch)?;
                 let height = touch.get_y(env)?;
                 self.began.set(Some(began));
-                self.is_kept
-                    .set(!self.counts(env, host, began, Some(height as jint))?);
+                let counts = self.counts(env, host, began, Some(height as jint))?;
+                let is_covered = counts && is_covered(env, host, touch)?;
+                self.is_covered.set(is_covered);
+                self.is_kept.set(!counts || is_covered);
             }
             // Its place would be that of the first one, so it doesn't matter where it is.
             ACTION_POINTER_DOWN => {
@@ -91,6 +97,12 @@ impl Guard {
             _ => {}
         }
         Ok(self.is_kept.get())
+    }
+
+    /// Whether the finger that came down now gets nothing because another app lies over what it was
+    /// for. It says so once.
+    pub fn takes_covered(&self) -> bool {
+        self.is_covered.take()
     }
 
     /// Whether a finger that came down then, at this height, was for what is there.
@@ -113,6 +125,42 @@ impl Guard {
         };
         Ok(height.is_some_and(|height| !(top..bottom).contains(&height)))
     }
+}
+
+/// Whether another app covers something that costs more than an ordinary tap. Android drops such a
+/// touch by itself, and says nothing.
+fn is_covered(env: &mut Env, host: &Host, touch: &MotionEvent) -> Result<bool> {
+    if touch.get_flags(env)? & FLAG_WINDOW_IS_OBSCURED == 0 {
+        return Ok(false);
+    }
+    let place = (touch.get_x(env)? as jint, touch.get_y(env)? as jint);
+    let all = host.activity.get_window(env)?.get_decor_view(env)?;
+    wants_clear(env, &all, place)
+}
+
+/// Whether what lies at this place of the window only takes touches that nothing covers.
+fn wants_clear(env: &mut Env, view: &View, place: (jint, jint)) -> Result<bool> {
+    if view.get_filter_touches_when_obscured(env)? {
+        return Ok(true);
+    }
+    let own = env.new_local_ref(view)?;
+    let Ok(group) = env.cast_local::<ViewGroup>(own) else {
+        return Ok(false);
+    };
+    // The last one lies on top.
+    for at in (0..group.get_child_count(env)?).rev() {
+        let child = group.get_child_at(env, at)?;
+        if child.is_shown(env)? && lies_at(env, &child, place)? {
+            return wants_clear(env, &child, place);
+        }
+    }
+    Ok(false)
+}
+
+fn lies_at(env: &mut Env, view: &View, (x, y): (jint, jint)) -> Result<bool> {
+    let (left, top) = place_of(env, view)?;
+    let (wide, high) = (view.get_width(env)?, view.get_height(env)?);
+    Ok((left..left + wide).contains(&x) && (top..top + high).contains(&y))
 }
 
 /// When a finger came down. Android can say it late, if the app had something else to do.

@@ -40,6 +40,7 @@ jobs:
         run: |
           cargo clippy --locked -p aulora-ui-uikit --target aarch64-apple-ios-sim -- -D warnings
           cargo clippy --locked -p aulora-mobile-ios --lib --bins --examples --target aarch64-apple-ios-sim -- -D warnings
+          cargo clippy --locked -p aulora-mobile-ios --lib --example probe --features trial --target aarch64-apple-ios-sim -- -D warnings
       - name: Check the keychain, the test runner and the app
         run: apps/mobile-ios/device/prove.sh 18.5 26.2
         env:

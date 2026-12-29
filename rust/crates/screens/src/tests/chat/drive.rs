@@ -735,7 +735,7 @@ fn a_file_gets_another_name_that_survives_a_restart() {
     assert_eq!(sheet.fields[0].state, Some(("Enter a name.".into(), true)));
     assert!(sheet.buttons.is_empty());
     phone.put(&paper, 0, "route.txt");
-    phone.pass(1_000);
+    phone.is_left();
 
     // The system ends the app, and it opens at the same place.
     let place = phone.client.place().unwrap();
@@ -1058,6 +1058,38 @@ fn whoever_signs_out_hears_of_files_that_are_not_in_drive_yet() {
     assert_eq!(phone.title(), "Before others can see it");
     phone.act(&Action::OpenAccount(phone.account));
     assert!(own::asks(&mut phone, "Sign out").starts_with(LOST));
+}
+
+/// Someone picked it as a file. Others may not be able to show it, but it is the original.
+#[test]
+fn a_photo_of_a_phone_keeps_its_name_and_its_kind_in_drive() {
+    const SIZE: u64 = 9 * 1024 * 1024;
+    let mut phone = Phone::new();
+    phone.copying();
+    phone.open_file(&file("lake.heic", "other", "mira"));
+    let goes = [Goes::New(FilePlace::Private), Goes::Version(id("lake"), 4)];
+    for (at, goes) in goes.iter().enumerate() {
+        let account = phone.account;
+        let own = phone.client.add_file(account, goes, "File".into()).unwrap();
+        // Which is what tells the app to make nothing else of it.
+        assert!(crate::chores::is_original(own));
+        let picked = Picked {
+            source: "copy".into(),
+            name: "IMG_0001.HEIC".into(),
+            mime: "image/heic".into(),
+            size: SIZE,
+            modified: None,
+            dimensions: None,
+            thumbnail_size: None,
+        };
+        phone.call(|client, now| client.picked(account, own, picked, now));
+        let starts = phone.left("attachments.start");
+        assert_eq!(starts.len(), at + 1);
+        let args = &starts[at]["args"];
+        let sent = (&args["name"], &args["mime"], &args["size"]);
+        let wanted = (json!("IMG_0001.HEIC"), json!("image/heic"), json!(SIZE));
+        assert_eq!(sent, (&wanted.0, &wanted.1, &wanted.2));
+    }
 }
 
 #[test]

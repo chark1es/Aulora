@@ -175,6 +175,11 @@ keeps one `aulora-settings` for each account, for these screens and for every ot
   conversations know that, and the store is asked about all others when the account's screen opens. Boards know it
   about their own texts, changes and files (`Boards::has_unsaved`). If nobody knows, such as before all channels are
   here, or if there is something of both, it says that whatever isn't sent or saved will be lost.
+- **An account whose session is over** has a `Lapse` and one screen, `lapsed` in `lib.rs`. Whatever leads into it ends
+  there. Its sections write down what was typed and then rest, as without a network, so that the next sign-in finds it.
+  Notices, reminders and calls treat it as gone. A section that asks for all accounts takes `Accounts::signed_in`.
+- **Someone without a place in the workspace** keeps nothing of it on the phone, also if that happened while the app was
+  closed. A part that keeps words in the person's own stream clears them when `is_outside` says so.
 - **An account that is deleted** leaves nothing on the phone, also if the server ends the session before it answers.
 
 The page for notifications draws what [`alerts`](src/alerts.rs) knows. A switch there is an `Act::Turn` for this phone or
@@ -254,6 +259,9 @@ nothing is left of it after a crash.
 On a phone where a saved file is a file of its own, say so with `saved`. The screen of a film, a sound or a PDF then has
 "Open", and `Hint::OpenSaved` asks for another app that can show it. Android does this. An iPhone has the system's sheet,
 where someone chooses such an app at once.
+
+**Leaving the app.** `shown(false)` writes down whatever someone has typed, because Android can end the app at any moment
+after that. Files on their way go on.
 
 **Stopping.** `is_busy` says whether something is still on its way. Before the system stops the app, call `pause`, and
 wait for `Hint::Rested`. `go_on` is for when it doesn't stop after all.
@@ -484,7 +492,15 @@ anything else, and hands in what `Alert::Keep` had last. After every call it doe
 | `tapped` | Someone touched a notice. Hand back the `id` and the `place` that `Alert::Show` had, so that it works before the store is open |
 | `tapped_push` | They touched a text that the system showed for a push by itself |
 | `reopened` | Only on an iPhone: what the process for pushes left, when the app comes to the front |
+| `kept_notices` | `Alert::Keep` was carried out, or it failed |
 | `zone` | The local time is another one |
+
+**What someone chose counts once it is written.** `KeptFile` writes what `Alert::Keep` has. If that fails, the settings
+say so, it comes again every half minute, and the file is emptied if it allows something else than what was chosen. A
+file that can't be read shows the least: only that there is something. No file at all is a phone where nobody has chosen.
+
+**An account that is gone** has its notices hidden by how their IDs begin, with `Alert::HideAll`. Whenever the app comes to
+the front, `begins` and `is_left_over` say what the system still shows of someone who isn't on this phone any more.
 
 **Nobody is asked at the start.** If a server can wake this phone, two lines above the channels offer it: one brings the
 system's question, the other ends the offer. Without a relay on any server nobody is asked for anything, and Google
@@ -500,3 +516,4 @@ it the registration. When nobody is left, `Alert::DropAddress` says so to Apple 
 
 **On an iPhone** a push starts a process beside the app. [`apart`](src/apart.rs) is the client for it: hand it what
 `Alert::Keep` had, the push and the files of `Alert::Ledger`, and carry out what it returns until `outcome` has something.
+What it leaves goes to `reopened`, and its file goes with `Alert::TookIn`, once the store has it.

@@ -11,7 +11,7 @@ use std::{
 
 use aulora_account::{Chance, Now};
 use aulora_client_notices::{Cue, Notice};
-use aulora_screens::apart::Ledgers;
+use aulora_screens::{alerts::KeptFile, apart::Ledgers};
 use objc2::{rc::Retained, runtime::AnyObject};
 use objc2_foundation::{
     NSDate, NSDateFormatter, NSDateFormatterStyle, NSDictionary, NSFileManager, NSLocale, NSString,
@@ -101,8 +101,8 @@ pub fn write(file: &Path, text: &str) {
 }
 
 /// What the app keeps of its settings, for the next start and for the other process.
-pub fn kept(folder: &Path) -> PathBuf {
-    folder.join("notices.json")
+pub fn kept(folder: &Path) -> KeptFile {
+    KeptFile::new(folder.join("notices.json"))
 }
 
 /// The two files of an account. Each process writes only its own.
@@ -136,11 +136,20 @@ pub fn text(from: &NSDictionary, name: &str) -> Option<String> {
     Some(found.downcast::<NSString>().ok()?.to_string())
 }
 
+fn own(from: &NSDictionary) -> Option<Retained<NSDictionary>> {
+    let name = NSString::from_str("aulora");
+    from.objectForKey(&name)?.downcast::<NSDictionary>().ok()
+}
+
 /// The server and the ID in a push.
 pub fn push(from: &NSDictionary) -> Option<(String, String)> {
-    let name = NSString::from_str("aulora");
-    let own = from.objectForKey(&name)?.downcast::<NSDictionary>().ok()?;
+    let own = own(from)?;
     Some((text(&own, "serverId")?, text(&own, "messageId")?))
+}
+
+/// What a push says that it is about, by the names in `PushKind`.
+pub fn push_kind(from: &NSDictionary) -> Option<String> {
+    text(&own(from)?, "kind")
 }
 
 /// Makes `content` say what the notice says.

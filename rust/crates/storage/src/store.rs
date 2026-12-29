@@ -3,7 +3,7 @@ use crate::{
     backend::{Address, Backend, Batch, Cell, CommitError, Range, Table, Tag, Write},
     cipher::Cipher,
     clock::Clock,
-    keys::DataKey,
+    keys::{DataKey, KeyError},
     lease::{Lease, LeaseState},
     outbox::Outbox,
     projection::Stream,
@@ -222,9 +222,26 @@ impl Store {
         keys: &impl KeyProvider,
         account: &Account,
     ) -> Cleared {
+        Self::clear_with(backend, || keys.destroy(account))
+    }
+
+    /// The same for one that an earlier run of the app has marked, by its
+    /// [`Account::storage_name`]. Whose it was isn't written down anywhere.
+    pub fn clear_marked(
+        backend: &mut impl Backend,
+        keys: &impl KeyProvider,
+        name: &str,
+    ) -> Cleared {
+        Self::clear_with(backend, || keys.destroy_named(name))
+    }
+
+    fn clear_with(
+        backend: &mut impl Backend,
+        destroy: impl FnOnce() -> std::result::Result<(), KeyError>,
+    ) -> Cleared {
         let mut cleared = Cleared {
             marked: backend.block(),
-            key_destroyed: keys.destroy(account).map_err(Error::from),
+            key_destroyed: destroy().map_err(Error::from),
             erased: backend.erase(),
         };
         if cleared.confirmed() {

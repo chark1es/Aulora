@@ -22,6 +22,7 @@ pub(super) const PASSWORD: &str = "a-long-Fixture-passphrase-1";
 /// Someone in the workspace, and someone who isn't yet.
 pub(super) const THEO: &str = "theo@example.test";
 const NORA: &str = "nora@example.test";
+const MIRA: &str = "owner@example.test";
 
 // What the fields are called.
 const ADDRESS: &str = "Server address";
@@ -1054,6 +1055,111 @@ pub fn signs_out(phone: &Phone) -> Outcome {
     open(phone)?;
     field(phone, ADDRESS)?;
     ensure!(!phone.shows("Ridgeline")?, "the workspace is still there");
+    Ok(())
+}
+
+/// `left.sh` of this folder says what the phone has of an account.
+fn left(phone: &Phone, what: &str) -> Outcome<Vec<String>> {
+    let said = phone.shell(&format!("su 0 sh /data/local/tmp/left.sh {what}"))?;
+    Ok(said.lines().map(|line| line.trim().to_owned()).collect())
+}
+
+/// The one account that has a store now, beside the `known` one.
+fn new_store(phone: &Phone, known: Option<&str>) -> Outcome<String> {
+    phone.until("the store of the account", 20, || {
+        let names = left(phone, "names")?;
+        let mut names = names.into_iter().filter(|name| Some(&**name) != known);
+        let found = names.next();
+        ensure!(names.next().is_none(), "there are too many stores");
+        Ok(found)
+    })
+}
+
+/// Words that only this phone has, in the open workspace. Ends in its lists.
+fn leaves_words(phone: &Phone, words: &str) -> Outcome {
+    open_channel(phone)?;
+    phone.set_text(MESSAGE, words)?;
+    // The phone writes them down a moment later.
+    sleep(Duration::from_secs(2));
+    phone.press("Back")?;
+    channel(phone).map(drop)
+}
+
+/// Two people have an account on this phone, with private things of both. One signs out: all of
+/// theirs goes, and nothing of the other's.
+pub fn signs_out_of_two(phone: &Phone) -> Outcome {
+    const ALL: [&str; 4] = ["store", "copies", "drive", "key"];
+    signed_in(phone)?;
+    leaves_words(phone, "Only Theo has this")?;
+    let theo = new_store(phone, None)?;
+    // The way to the workspaces, where another one can be added.
+    phone.press("Back")?;
+    press_button(phone, "Add")?;
+    choose(phone, SERVER)?;
+    sign_in(phone, MIRA, PASSWORD)?;
+    channel(phone)?;
+    leaves_words(phone, "Only Mira has this")?;
+    let mira = new_store(phone, Some(&theo))?;
+    for name in [&theo, &mira] {
+        left(phone, &format!("plant {name}"))?;
+        // Whatever this doesn't see now, it wouldn't miss later either.
+        let there = left(phone, &format!("of {name}"))?;
+        ensure!(there == ALL, "at first there is only {there:?}");
+    }
+
+    press_button(phone, "Switch")?;
+    // Theirs is the first, because it was there before.
+    press_row(phone, "Ridgeline")?;
+    channel(phone)?;
+    press_button(phone, "Account")?;
+    phone.find("Devices, Where you’re signed in, and what gets notices")?;
+    if !leaves_out("sign out of one") {
+        press_button(phone, "Sign out")?;
+        phone.find("Sign out of Ridgeline?")?;
+        press_button(phone, "Sign out")?;
+    }
+    // All of it goes while the app runs, and not only at the next start.
+    let start = Instant::now();
+    loop {
+        let there = left(phone, &format!("of {theo}"))?;
+        if there.is_empty() {
+            break;
+        }
+        ensure!(
+            start.elapsed() < Duration::from_secs(20),
+            "after signing out there still is {there:?}"
+        );
+        sleep(Duration::from_millis(500));
+    }
+    let there = left(phone, &format!("of {mira}"))?;
+    ensure!(there == ALL, "of the other account there is only {there:?}");
+    // Each thing alone would have been noticed.
+    for thing in ["store", "copies", "drive"] {
+        left(phone, &format!("plant {theo} {thing}"))?;
+        let there = left(phone, &format!("of {theo}"))?;
+        ensure!(there == [thing], "{thing} looks like {there:?}");
+        left(phone, &format!("take {theo} {thing}"))?;
+    }
+
+    // The other one goes on in the next process, with their words.
+    phone.shell(&format!("am force-stop {APP}"))?;
+    open(phone)?;
+    phone.until("the lists of the other account", 30, || {
+        let nodes = phone.app()?;
+        if nodes.iter().any(|node| node.label().starts_with(CHANNEL)) {
+            return Ok(Some(()));
+        }
+        if nodes
+            .iter()
+            .any(|node| node.clickable && node.label().starts_with("Ridgeline"))
+        {
+            press_row(phone, "Ridgeline")?;
+        }
+        Ok(None)
+    })?;
+    open_channel(phone)?;
+    let words = field(phone, MESSAGE)?;
+    ensure!(words == "Only Mira has this", "the field holds “{words}”");
     Ok(())
 }
 

@@ -23,6 +23,8 @@ crate-type = ["cdylib"]
 # Calls with LiveKit. It links a large libwebrtc and needs two settings for that, so only the
 # builds that people get and a job of its own have it. See crates/calls.
 calls = ["aulora-media/livekit"]
+# A made-up call, for device/probe.rs alone.
+trial = []
 
 [dependencies]
 aulora-account = { path = "../../crates/account" }

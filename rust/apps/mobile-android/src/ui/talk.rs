@@ -608,6 +608,9 @@ impl Talk {
         let answers = LinearLayout::new(env, context)?;
         // Both look the same, because nothing is chosen for anyone.
         let send = style.button(env, context, FIRST_ANSWER + at, files::SEND, None, &click)?;
+        // It goes with the place where it was taken.
+        let view: &View = send.as_ref();
+        view.set_filter_touches_when_obscured(env, true)?;
         add(env, &answers, &send, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
         let give_up = style.button(env, context, FIRST_FILE + at, files::REMOVE, None, &click)?;
         add(env, &answers, &give_up, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
@@ -682,6 +685,7 @@ impl Talk {
                 | Hint::Choose(..)
                 | Hint::Microphone
                 | Hint::Camera
+                | Hint::TakeSound
                 | Hint::Float
                 | Hint::Screen
                 | Hint::Cue(..)

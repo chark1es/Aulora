@@ -128,6 +128,22 @@ enum Order {
     Forget(PathBuf),
 }
 
+/// For whom someone chose a file, and when. Another app can hand it over long after they have
+/// signed out, and then it is for nobody. See [`Helper::whose`].
+#[derive(Clone, Debug)]
+pub struct Whose {
+    owner: String,
+    /// How often they had signed out before.
+    clears: u64,
+}
+
+/// Whether a file with this number stays as it is, because it goes to Drive. An app keeps its
+/// name, its kind, and everything that it says about itself. Only a HEIC of an iPhone's photo
+/// library becomes a JPEG, because Drive can't show it.
+pub fn is_original(file: u64) -> bool {
+    drive::is_file(file)
+}
+
 pub struct Helper {
     orders: Sender<Order>,
     copies: Arc<Copies>,
@@ -212,16 +228,45 @@ impl Helper {
         most: Option<u64>,
         random: [u8; 16],
     ) {
-        let is_original = drive::is_file(file);
-        let copies = if is_original {
+        let whose = self.whose(file, owner);
+        self.take_for((account, file), whose, source, most, random);
+    }
+
+    fn copies(&self, file: u64) -> &Arc<Copies> {
+        if is_original(file) {
             &self.originals
         } else {
             &self.copies
-        };
-        let (copies, desk) = (copies.clone(), self.desk.clone());
-        let clears = copies.clears(&owner);
+        }
+    }
+
+    /// Call it when someone chooses a file, if [`Helper::take_for`] can only come later.
+    pub fn whose(&self, file: u64, owner: String) -> Whose {
+        let clears = self.copies(file).clears(&owner);
+        Whose { owner, clears }
+    }
+
+    /// The same as [`Helper::take`]. If they have signed out since they chose it, nothing is
+    /// copied, and a temporary file goes.
+    pub fn take_for(
+        &self,
+        (account, file): (u64, u64),
+        whose: Whose,
+        source: Source,
+        most: Option<u64>,
+        random: [u8; 16],
+    ) {
+        let is_original = is_original(file);
+        let (copies, desk) = (self.copies(file).clone(), self.desk.clone());
+        let Whose { owner, clears } = whose;
         let started = thread::Builder::new().name("copy".into()).spawn(move || {
+            let is_theirs = copies.clears(&owner) == clears;
             let copy = match source {
+                Source::File(path) | Source::Picture(path, _) if !is_theirs => {
+                    let _ = fs::remove_file(path);
+                    Err(ErrorKind::NotFound.into())
+                }
+                Source::Stream(_) if !is_theirs => Err(ErrorKind::NotFound.into()),
                 Source::Stream(stream) => {
                     let most = most.unwrap_or(LARGEST_STREAM);
                     copies.take(&owner, stream, most, random)
@@ -872,6 +917,94 @@ mod tests {
                 );
                 assert!(!path.exists() && !half.exists());
             }
+        }
+    }
+
+    #[test]
+    fn a_choice_from_before_signing_out_brings_nothing_back() {
+        let phone = Phone::new("before");
+        let helper = phone.helper();
+        let source = |name: &str| {
+            let path = phone.0.join(name);
+            fs::write(&path, "a private letter").unwrap();
+            path
+        };
+        for (file, folder) in [(2, "copies"), (1 << 62, "copies-drive")] {
+            // Someone chose it, and the app that has it takes its time.
+            let whose = helper.whose(file, MIRA.into());
+            let again = whose.clone();
+            helper.carry_out(Chore::Clear { owner: MIRA.into() });
+            // Answered in order, so everything of the account is gone by then.
+            helper.collect((1, 5), MIRA.into(), Goal::Memory);
+            helper.carry_out(part(0, b"", true));
+            assert!(matches!(wait(&helper), Done::Loaded { .. }));
+            // Now it comes: from the other app, or as something that this one made of it.
+            let (made, photo) = (source("made"), source("photo"));
+            let late = [
+                (Source::Stream(Box::new(&b"a private letter"[..])), whose),
+                (Source::File(made.clone()), again.clone()),
+                (Source::Picture(photo.clone(), b"small".to_vec()), again),
+            ];
+            for (late, whose) in late {
+                helper.take_for((1, file), whose, late, None, [1; 16]);
+                let copy = Err(Lost::Unreadable);
+                let taken = Done::Taken {
+                    account: 1,
+                    file,
+                    copy,
+                };
+                assert_eq!(wait(&helper), taken);
+                assert!(!phone.0.join(folder).join(MIRA).exists());
+            }
+            assert!(!made.exists() && !photo.exists());
+            // Whoever signs in again can choose one.
+            let whose = helper.whose(file, MIRA.into());
+            let letter = Source::Stream(Box::new(&b"a letter"[..]));
+            helper.take_for((1, file), whose, letter, None, [1; 16]);
+            assert!(matches!(wait(&helper), Done::Taken { copy: Ok(_), .. }));
+        }
+    }
+
+    #[test]
+    fn drive_gets_a_large_photo_of_a_phone_byte_for_byte() {
+        use crate::photos::{SECRET, boxed, heic, holds};
+        const MIB: usize = 1 << 20;
+        let phone = Phone::new("heic");
+        let helper = phone.helper();
+        let mut photo = heic(b"heic", b"hvc1");
+        // More than one part of an upload.
+        let rest = vec![7_u8; 5 * MIB];
+        photo.extend(boxed(b"free", &[&rest]));
+        let file = 1 << 62;
+        assert!(is_original(file) && !is_original(2));
+        let picked = phone.0.join("IMG_0001.HEIC");
+        fs::write(&picked, &photo).unwrap();
+        // Android hands it over as a stream, and an iPhone as a file.
+        let stream = Source::Stream(Box::new(io::Cursor::new(photo.clone())));
+        for (name, source) in [(1, stream), (2, Source::File(picked))] {
+            helper.take((1, file), MIRA.into(), source, None, [name; 16]);
+            let Done::Taken { copy: Ok(kept), .. } = wait(&helper) else {
+                panic!("no copy")
+            };
+            assert!(!kept.asks);
+            assert_eq!(kept.size, photo.len() as u64);
+            let read = || {
+                let mut all = vec![];
+                for from in (0..kept.size).step_by(4 * MIB) {
+                    let to = (from + 4 * MIB as u64).min(kept.size);
+                    let part = helper.originals.read(MIRA, &kept.source, false, from..to);
+                    all.extend(part.unwrap());
+                }
+                all
+            };
+            assert!(read() == photo, "it isn’t what was picked");
+            // The question knows what it says, and an answer cleans the photo itself.
+            let finding = helper.originals.look(MIRA, &kept.source);
+            assert!(matches!(finding, Finding::Tells(_, tells) if tells.place));
+            let size = helper.originals.clean(MIRA, &kept.source).unwrap();
+            assert_eq!(size, kept.size);
+            let clean = read();
+            assert!(!holds(&clean, SECRET) && holds(&clean, b"every pixel of the photo"));
         }
     }
 

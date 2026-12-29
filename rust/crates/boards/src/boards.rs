@@ -516,6 +516,16 @@ impl Boards {
             return;
         }
         *fresh = Fresh::Now;
+        // Only now it is certain what became of a text that an earlier start sent.
+        match &of {
+            Of::List => {}
+            Of::Board(board) => {
+                if let Some(open) = self.boards.get_mut(board) {
+                    open.meet(now.ticks);
+                }
+            }
+            Of::Card(card) => self.meet_card(card, now),
+        }
         if !matches!(of, Of::Card(_)) {
             self.seen(vec![stream.to_owned()], now);
         }

@@ -294,6 +294,11 @@ const does = {
     const muted = others[0]?.media.muted ?? null;
     return { people: others.length, muted, ...(await page.evaluate(listens)) };
   },
+  /** Whether her call still rings for somebody. */
+  async rings() {
+    const { ringing } = await ask("calls.get", { call: seat.call });
+    return { rings: ringing.length > 0 };
+  },
   /** The same about the phone's camera. */
   async watch() {
     const { participants } = await ask("calls.get", { call: seat.call });

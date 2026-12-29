@@ -46,6 +46,8 @@ The measurements above still decide whether it is enough.
   [`board::drag`](crates/screens/src/board/drag.rs) and [`wall.rs`](apps/mobile-android/src/ui/wall.rs).
 - **The same goes for the ticks** and the swipe to the members: whether they are too many, or too easy to do by mistake.
   Every tick is the same now. A stronger one for sending could be worth a try.
+- **Previews of HEIC photos in Drive, after 2.0.** Drive keeps such a file as it is and says that it has no preview. The
+  iPhone's photo library gives a JPEG instead. Whoever picks a HEIC as a file can only save it.
 
 ## Desktop shell (M1)
 

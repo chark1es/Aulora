@@ -2,15 +2,17 @@
 # Builds the app as it is released: optimized Rust, a few generated Java classes, and
 # Gradle to package both with the libraries, shrink them and sign them.
 #
-# Usage: apps/mobile-android/build.sh [--device-tests | --ship] [--calls] [<abi>...]
+# Usage: apps/mobile-android/build.sh [--device-tests] [--ship] [--calls] [<abi>...]
 #   Without an ABI it builds for all of arm64-v8a, armeabi-v7a and x86_64.
 #   Without --ship it is the preview: an app of its own beside the released one, signed with
 #     a test key, and with the trial of M7.
-#   --device-tests also builds the tests' APK, and lets the app load synthetic messages.
+#   --device-tests also builds the tests' APK, and lets the app load synthetic messages. Not with
+#     --ship: then the app is what ships, and the tests are for its ID.
 #   --ship builds what replaces 1.x: its name and ID, optimized as a whole, without the
 #     trial. It isn't signed, because no key belongs where so much code of others runs. See
 #     sign.sh.
-#   --calls has voice calls in it, with what the system has to know for them.
+#   --calls has voice calls in it, with what the system has to know for them. Only the owner may
+#     say that such a package is handed out: AULORA_RELEASE_CALLS in rust-release-android.yml
 #
 # From outside, as in the release workflow:
 #   BUILD_NUMBER, RELEASE_VERSION   the version code and name. --ship needs both
@@ -38,9 +40,6 @@ for argument in "$@"; do
     *) fail "unknown argument $argument" ;;
     esac
 done
-[[ -z $tests || -z $ships ]] || fail "what ships has no hook for the device tests"
-# Take this out together with the first call, or the app would ask for a microphone in vain.
-[[ -z $ships || -z $calls ]] || fail "calls aren't in the app yet"
 [[ ${#abis[@]} -gt 0 ]] || abis=(arm64-v8a armeabi-v7a x86_64)
 
 # shellcheck source-path=SCRIPTDIR
@@ -78,6 +77,8 @@ if [[ $ships ]]; then
 else
     id=dev.spwnd.aulora.preview name="Aulora Preview" manifests=calls,trial
 fi
+# Which app the device tests look for.
+export AULORA_TESTED_APP=$id
 export BUILD_NUMBER=${BUILD_NUMBER:-1} RELEASE_VERSION=${RELEASE_VERSION:-preview}
 [[ $BUILD_NUMBER =~ ^[1-9][0-9]*$ ]] || fail "BUILD_NUMBER has to be a whole number"
 [[ -z ${GOOGLE_VALUES:-} ]] || cp -R "$GOOGLE_VALUES"/. "$made/google/"
@@ -129,8 +130,10 @@ if [[ $calls ]]; then
     cp "$jar" "$made/app/libs/"
 fi
 
-# The one difference to the app that ships: a hook that fills a conversation.
-features=$(IFS=,; set -- ${tests:+archive} ${calls:+calls}; echo "$*")
+# The hook that fills a conversation. What ships never has it.
+archive=
+[[ -z $tests || $ships ]] || archive=archive
+features=$(IFS=,; set -- ${archive:+archive} ${calls:+calls}; echo "$*")
 compile app libaulora_mobile_android.so --lib --features "$features"
 cargo run --quiet --locked -p aulora-bridge-generator -- aulora_mobile_android "$made/app"
 fonts=$rust/crates/ui-gpui/assets/fonts
@@ -145,6 +148,7 @@ if [[ $tests ]]; then
     compile device-tests examples/libdevice_tests.so --example device_tests
     cargo run --quiet --locked -p aulora-bridge-generator -- device_tests "$made/device-tests"
     tasks=(:app:assembleRelease :device-tests:assembleRelease)
+    [[ -z $ships ]] || tasks+=(:app:bundleRelease)
     options+=(-Paulora.deviceTests=yes)
 fi
 
@@ -187,7 +191,8 @@ cp "$made/gradle/app/outputs/apk/release/app-release${ships:+-unsigned}.apk" "$o
 if [[ $tests ]]; then
     cp "$made/gradle/device-tests/outputs/apk/release/device-tests-release.apk" \
         "$out/device-tests.apk"
-else
+fi
+if [[ -z $tests || $ships ]]; then
     cp "$made/gradle/app/outputs/bundle/release/app-release.aab" "$out/aulora-spike.aab"
 fi
 ls -l "$out"/*.a[pa][kb]

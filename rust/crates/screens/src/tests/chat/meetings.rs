@@ -253,7 +253,7 @@ fn a_draft_survives_the_end_of_the_app() {
     assert_eq!(buttons(&mut phone), ["Plan a meeting"]);
     phone.press("Plan a meeting");
     phone.put(&FORM, 0, "Roadmap");
-    phone.pass(400);
+    phone.is_left();
 
     let mut phone = with(phone.again(), &[meeting("retro", NOW.unix + HOUR)], &[]);
     phone.press("Meetings");

@@ -1662,6 +1662,31 @@ fn a_phone_leaves_out_whom_one_person_does_not_want_to_hear() {
 }
 
 #[test]
+fn what_someone_does_in_a_call_says_nothing_about_the_next_one() {
+    limited(Clock::Paused, || async {
+        let mut rig = Rig::new(Settings {
+            join_muted: true,
+            ..plain()
+        });
+        rig.join().await;
+        // The next one takes a second to answer.
+        *rig.server.slow.lock().unwrap() = true;
+        rig.engine
+            .send(Command::Join(JoinTarget::Call("c2".into())));
+        rig.engine.send(Command::Mute(false));
+        rig.engine.send(Command::Camera(true));
+        rig.until("both in the first", |view| {
+            view.transmitting && view.media.camera
+        })
+        .await;
+        rig.until("the next one", |view| {
+            view.media.muted && !view.media.camera && view.phase == Phase::Connected
+        })
+        .await;
+    });
+}
+
+#[test]
 fn an_interruption_keeps_what_the_person_chose() {
     limited(Clock::Paused, || async {
         let mut rig = Rig::new(plain());

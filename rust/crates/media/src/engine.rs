@@ -783,7 +783,11 @@ impl Driver {
                 vec![]
             }
             Command::Mute(muted) => {
-                self.chosen.muted = Some(muted);
+                // In a call it is about that one. Whoever unmutes themselves there while they
+                // wait for another one has said nothing about the other.
+                if muted || self.session.call().is_none() {
+                    self.chosen.muted = Some(muted);
+                }
                 self.media.muted = muted;
                 // Nobody expects to talk while hearing nothing.
                 if !muted {
@@ -817,7 +821,9 @@ impl Driver {
                 vec![]
             }
             Command::Camera(on) => {
-                self.chosen.camera = Some(on);
+                if !on || self.session.call().is_none() {
+                    self.chosen.camera = Some(on);
+                }
                 if on {
                     self.governor.camera_restarted();
                 }

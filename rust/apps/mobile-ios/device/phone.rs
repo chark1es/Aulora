@@ -24,6 +24,11 @@ pub const PATIENCE: f64 = 20.;
 /// Between two looks at something that moves.
 pub const PAUSE: Duration = Duration::from_millis(250);
 
+thread_local! {
+    /// The app that was started last.
+    static STARTED: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+}
+
 pub struct App(Retained<AnyObject>);
 
 pub struct Element {
@@ -56,6 +61,39 @@ pub enum Kind {
 pub enum Held {
     Upright = 1,
     Sideways = 3,
+}
+
+/// Some time after a sign-in, iOS can ask by itself whether to save the password. It lies over the
+/// app with that, and is a sheet in the app's own tree. This says no to that one, and to nothing
+/// else: whatever else covers something still fails the check.
+fn save_no_password() {
+    const QUESTION: &str = "Save Password?";
+    let Some(app) = STARTED.with_borrow(Clone::clone) else {
+        return;
+    };
+    // SAFETY: a query that every app has, and one of what it finds, by its name.
+    let object = unsafe {
+        let sheets: Retained<AnyObject> = msg_send![&*app, sheets];
+        msg_send![&*sheets, objectForKeyedSubscript: &*NSString::from_str(QUESTION)]
+    };
+    let sheet = Element {
+        object,
+        name: QUESTION.into(),
+    };
+    if !sheet.is_there() {
+        return;
+    }
+    eprintln!("checks: iOS asks whether to save the password, and hears “Not Now”");
+    // SAFETY: the same for the buttons in that sheet, and a gesture on one of them.
+    unsafe {
+        let buttons: Retained<AnyObject> = msg_send![&*sheet.object, buttons];
+        let no: Retained<AnyObject> =
+            msg_send![&*buttons, objectForKeyedSubscript: ns_string!("Not Now")];
+        let () = msg_send![&*no, tap];
+    }
+    until("iOS has stopped asking for the password", || {
+        !sheet.is_there()
+    });
 }
 
 /// Opens an address as another app does, and says yes when iOS asks whether this one may open.
@@ -99,6 +137,24 @@ impl App {
         )
     }
 
+    /// The probe with the screen of a call, and with letters of this size if it isn't the usual one.
+    pub fn open_call(id: &str, what: &str, letters: Option<&str>) -> Self {
+        let app = Self::known(id);
+        let arguments = letters.map(|letters| ["-UIPreferredContentSizeCategoryName", letters]);
+        let arguments = arguments.into_iter().flatten().map(NSString::from_str);
+        let arguments: Vec<_> = arguments.collect();
+        let names = [ns_string!("AULORA_TRIAL")];
+        let environment = NSDictionary::from_slices(&names, &[&*NSString::from_str(what)]);
+        // SAFETY: two properties and a method, with what they expect.
+        unsafe {
+            let arguments = NSArray::from_retained_slice(&arguments);
+            let () = msg_send![&*app.0, setLaunchArguments: &*arguments];
+            let () = msg_send![&*app.0, setLaunchEnvironment: &*environment];
+            let () = msg_send![&*app.0, launch];
+        }
+        app
+    }
+
     fn open_with(id: &str, environment: &NSDictionary<NSString, NSString>) -> Self {
         let app = Self::known(id);
         // SAFETY: a property and a method, with what they expect.
@@ -106,6 +162,7 @@ impl App {
             let () = msg_send![&*app.0, setLaunchEnvironment: environment];
             let () = msg_send![&*app.0, launch];
         }
+        STARTED.set(Some(app.0.clone()));
         app
     }
 
@@ -250,6 +307,7 @@ impl App {
         element.wait();
         let start = Instant::now();
         while !element.is_in_view() {
+            save_no_password();
             assert!(
                 start.elapsed().as_secs_f64() < 5.,
                 "no finger reaches {}. In its middle are, from the outside to the inside: {}",
@@ -363,6 +421,12 @@ impl App {
         }
     }
 
+    /// A finger goes up over the middle of the screen, whatever is there.
+    pub fn scroll(&self) {
+        // SAFETY: a gesture that every element has.
+        let () = unsafe { msg_send![&*self.0, swipeUp] };
+    }
+
     /// Opens a row that can be below the screen, where a list has no cells yet.
     pub fn open_row(&self, name: &str) {
         let row = self.begins(Kind::Row, name);
@@ -375,6 +439,7 @@ impl App {
 
     /// Types where the focus is. Fails if it is nowhere.
     pub fn types(&self, text: &str) {
+        save_no_password();
         // SAFETY: takes a string.
         let () = unsafe { msg_send![&*self.0, typeText: &*NSString::from_str(text)] };
     }
@@ -597,15 +662,23 @@ impl Element {
         assert!(self.comes(PATIENCE), "the app doesn't show “{}”", self.name);
     }
 
-    pub fn tap(&self) {
+    /// Until it is there, and without that question of iOS on it.
+    fn wait_for_a_finger(&self) {
         self.wait();
+        if !self.is_in_view() {
+            save_no_password();
+        }
+    }
+
+    pub fn tap(&self) {
+        self.wait_for_a_finger();
         // SAFETY: takes nothing.
         let () = unsafe { msg_send![&*self.object, tap] };
     }
 
     /// A tap at this place in it, in parts of its size from its corner.
     fn tap_at(&self, place: CGVector) {
-        self.wait();
+        self.wait_for_a_finger();
         // SAFETY: a place in the element, and a gesture there.
         unsafe {
             let place: Retained<AnyObject> =
@@ -628,7 +701,7 @@ impl Element {
 
     /// Until a menu opens.
     pub fn hold(&self) {
-        self.wait();
+        self.wait_for_a_finger();
         // SAFETY: takes seconds.
         let () = unsafe { msg_send![&*self.object, pressForDuration: 1.5_f64] };
     }
@@ -640,7 +713,7 @@ impl Element {
     /// which takes about a second. A finger of the runner that rests by then is never heard of,
     /// unlike a real one, which always moves a little. So it is still on its way at that time.
     pub fn carry_right(&self, stays: f64) {
-        self.wait();
+        self.wait_for_a_finger();
         let place = |dx| CGVector { dx, dy: 0.5 };
         // SAFETY: two places in the element, and a gesture between them. It takes a speed in points
         // for each second, and seconds.

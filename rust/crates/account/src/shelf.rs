@@ -50,6 +50,32 @@ impl<K: KeyProvider + 'static> Place<K> {
         };
         Store::clear(&mut disk, &(self.keys)(), owner).confirmed()
     }
+
+    /// Marks this account's store as one that has to go. Call it before anything that could
+    /// take a while, and before the sign-in is forgotten: if the app ends then,
+    /// [`Place::finish`] does the rest at the next start. It only waits for one small file.
+    pub fn mark(&self, owner: &Owner) -> bool {
+        SqliteBackend::mark(&self.root, owner).is_ok()
+    }
+
+    /// Clears every store that is marked, such as when the app ended while someone signed out.
+    /// Call it at each start, in a thread that may wait. False if some of the data may still be
+    /// there. Then the mark is too, and the next start tries again.
+    pub fn finish(&self) -> bool {
+        let mut is_done = true;
+        for name in SqliteBackend::marked(&self.root) {
+            is_done &= match SqliteBackend::open_marked(&self.root, &name) {
+                Ok(mut disk) => {
+                    let keys = (self.keys)();
+                    Store::clear_marked(&mut disk, &keys, &name).confirmed()
+                }
+                // Whoever has it open sees the mark, or is clearing it.
+                Err(Error::InUse) => true,
+                Err(_) => false,
+            };
+        }
+        is_done
+    }
 }
 
 /// Keeps nothing, so the store stays in memory.

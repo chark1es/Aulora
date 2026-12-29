@@ -66,6 +66,14 @@ pub trait KeyProvider: NativeSend {
     /// Makes everything wrapped for this account unreadable. Succeeds when the
     /// platform key is already gone.
     fn destroy(&self, account: &Account) -> Result<(), KeyError>;
+
+    /// The same by the account's [`Account::storage_name`], to finish a sign-out that an earlier
+    /// run of the app has begun. A provider that names its keys in another way can't.
+    fn destroy_named(&self, name: &str) -> Result<(), KeyError> {
+        let _ = name;
+        let why = "a key can't be found without its account";
+        Err(KeyError::Unavailable(why.into()))
+    }
 }
 
 /// Secure storage that hands secrets back, such as a desktop keyring.
@@ -141,7 +149,11 @@ impl<V: SecretVault> KeyProvider for VaultKeys<V> {
     }
 
     fn destroy(&self, account: &Account) -> Result<(), KeyError> {
-        self.0.delete(&account.storage_name())
+        self.destroy_named(&account.storage_name())
+    }
+
+    fn destroy_named(&self, name: &str) -> Result<(), KeyError> {
+        self.0.delete(name)
     }
 }
 

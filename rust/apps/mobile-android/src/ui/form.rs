@@ -22,10 +22,8 @@ use super::{
     play::{Controls, Spot},
     say_status, status_line,
 };
-use crate::{android::*, app::App};
+use crate::{android::*, app::App, files::LARGE};
 
-/// The longest side of a picture on a screen of its own, in pixels.
-const LARGE: jint = 2048;
 /// The number of the button beside the first password, before those of the form. The next one is
 /// one lower.
 const REVEAL: jint = FIRST_BUTTON - 1;

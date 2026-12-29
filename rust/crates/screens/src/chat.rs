@@ -186,6 +186,10 @@ pub enum Hint {
     /// The same with a file of its own, for [`Client::use_hiding`]. If that fails, say
     /// [`UNKEPT`](crate::hiding::UNKEPT). What counts now is in [`Client::hides_itself`].
     KeepHiding(String),
+    /// Something else had the sound of a call. Try to get it back, and say what came of it with
+    /// [`Client::call_sound`]: [`Sound::Returned`](crate::calling::Sound::Returned), or
+    /// [`Sound::Interrupted`](crate::calling::Sound::Interrupted) again.
+    TakeSound,
     /// After [`Client::pause`]: the system can stop the app now.
     Rested,
     /// Open this app's page in the phone's store.

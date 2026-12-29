@@ -31,6 +31,8 @@ shift 2
 [[ -s $rules ]] || fail "there are no keep rules at $rules"
 # shellcheck source-path=SCRIPTDIR
 source "$(dirname "${BASH_SOURCE[0]}")/signer.sh"
+# shellcheck source-path=SCRIPTDIR
+source "$(dirname "${BASH_SOURCE[0]}")/asks.sh"
 sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
 tools=$sdk/build-tools/37.0.0
 work=$(mktemp -d)
@@ -102,35 +104,31 @@ if [[ $ships ]]; then
     [[ $starts = dev.spwnd.aulora.MainActivity ]] || fail "launchers show ${starts:-nothing}"
     grep -qE "^application: .* icon='[^']+'" "$work/badging" || fail "it has no icon"
     grep -qF '="aulora"' "$work/manifest" || fail "it doesn't take links with aulora:"
-    unwanted=(SpikeActivity)
-    [[ $calls ]] || unwanted+=(VoiceService permission.CAMERA permission.RECORD_AUDIO permission.MODIFY_AUDIO_SETTINGS
-        permission.FOREGROUND_SERVICE)
-    for part in "${unwanted[@]}"; do
-        ! grep -F "$part" "$work/manifest" || fail "the manifest still names $part"
-    done
+    ! grep -F SpikeActivity "$work/manifest" || fail "the manifest still names the trial"
 fi
-if [[ $calls || -z $ships ]]; then
+# The preview asks for everything, because its trial needs that without LiveKit too.
+asks=
+if [[ $calls || -z $ships ]]; then asks=yes; fi
+sed -nE "s/^uses-permission[^:]*: name='([^']*)'.*/\1/p" "$work/badging" |
+    check_asks check-apk "$asks" || fail "see above"
+# What each service in the foreground is for, as the sum of Android's numbers: 2 for playback, 0x20
+# for the screen, 0x80 for the microphone. Since Android 14 a type that isn't here ends the app, and
+# Google wants a form for each that is.
+kinds=$(sed -nE 's/^.*:foregroundServiceType\([^)]*\)=(\(type 0x[0-9a-f]+\))?0x0*([0-9a-f]+).*/\2/p' "$work/manifest")
+if [[ $asks ]]; then
     grep -qF '"dev.spwnd.aulora.VoiceService"' "$work/manifest" || fail "calls have no service"
+    [[ $kinds = a2 ]] || fail "its services in the foreground are for ${kinds:-nothing}, not a2"
+    # A permission alone would mean that a phone has to have these, and the store would hide the app.
+    ! grep -E "^ *uses-(implied-)?feature: name='android.hardware.(camera|microphone)" "$work/badging" ||
+        fail "phones without a camera or a microphone couldn't get it"
+else
+    ! grep -F -e VoiceService -e foregroundServiceType "$work/manifest" ||
+        fail "it has a service in the foreground, and no calls"
 fi
 
 mkdir "$work/apk"
 file=$(realpath "$apk")
 (cd "$work/apk" && jar --extract --file "$file")
-python3 - "$work/apk/lib" <<'PYTHON' || fail "see above"
-import pathlib, struct, sys
-
-# A symbol table shows how the app is built, and is a good part of its size.
-for library in pathlib.Path(sys.argv[1]).glob("*/libaulora_mobile_android.so"):
-    data = library.read_bytes()
-    wide = data[4] == 2
-    start, = struct.unpack_from("<Q" if wide else "<I", data, 0x28 if wide else 0x20)
-    size, count = struct.unpack_from("<HH", data, 0x3A if wide else 0x2E)
-    kinds = {struct.unpack_from("<I", data, start + n * size + 4)[0] for n in range(count)}
-    if 11 not in kinds:
-        sys.exit(f"check-apk: {library} has no table for the linker, so it is read wrongly")
-    if 2 in kinds:
-        sys.exit(f"check-apk: {library} still has its symbols")
-PYTHON
 # Our library and one from an AndroidX archive, for the ABIs that were asked for only. A
 # phone picks its folder by what is there, and would miss ours in any other.
 for abi in "$@"; do
@@ -141,31 +139,15 @@ for abi in "$@"; do
     [[ -z $ships ]] || grep -qaF "$RELEASE_VERSION" "$work/apk/lib/$abi/libaulora_mobile_android.so" ||
         fail "for $abi it doesn't tell servers that it is $RELEASE_VERSION"
 done
-# libwebrtc's Java and C++ find each other by name, in both directions.
-if [[ $calls ]]; then
-    # shellcheck source-path=SCRIPTDIR
-    source "$(dirname "${BASH_SOURCE[0]}")/ndk.sh"
-    for abi in "$@"; do
-        "$ndk/llvm-readelf" --wide --dyn-syms "$work/apk/lib/$abi/libaulora_mobile_android.so" |
-            awk '$7 != "UND" { print $8 }' | sed 's/@.*//' >"$work/exports"
-        for name in PeerConnectionFactory_nativeInitializeAndroidGlobals audio_WebRtcAudioRecord; do
-            grep -q "^Java_livekit_org_webrtc_$name" "$work/exports" ||
-                fail "for $abi, Java wouldn't find libwebrtc's $name"
-        done
-        echo "$abi exports $(grep -c '^Java_livekit_org_' "$work/exports") functions of libwebrtc"
-    done
-fi
 has=$(cd "$work/apk/lib" && printf '%s\n' * | sort)
 [[ $has = "$(printf '%s\n' "$@" | sort)" ]] || fail "it has libraries for ${has//$'\n'/, }"
 "$tools/dexdump" "$work"/apk/classes*.dex >"$work/dex"
 sed -n "s/^  Class descriptor  : 'L\(.*\);'/\1/p" "$work/dex" | tr / . | sort >"$work/classes"
 count=$(wc -l <"$work/classes")
 [[ $count -gt 0 ]] || fail "dexdump listed no classes, so its output has another form now"
-if [[ $calls ]]; then
-    for class in ContextUtils WebRtcClassLoader audio.WebRtcAudioRecord audio.WebRtcAudioTrack; do
-        grep -qx "livekit.org.webrtc.$class" "$work/classes" || fail "libwebrtc's $class is gone"
-    done
-fi
+# libwebrtc's Java and C++ find each other by name, in both directions, and the shrinker sees neither.
+python3 -B "$(dirname "${BASH_SOURCE[0]}")/check-native.py" ${calls:+--calls} --dex "$work/dex" "$apk" "$@" ||
+    fail "see above"
 
 # Every class, method, constructor and field that Rust looks up by name.
 python3 - "$rules" "$work/dex" <<'PYTHON' || fail "Rust names something that isn't in the APK"
