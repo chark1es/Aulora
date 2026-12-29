@@ -15,6 +15,9 @@ const WARM_UP: u64 = 50;
 const TIMES: u64 = 100;
 /// Android's own few come and go. One reference leaked each time would be 100.
 const MOST: u64 = 10;
+/// So often the end is counted again if there are too many. Another process can take a while until
+/// it lets go of an object, and then the reference goes. One that is leaked never does.
+const AGAIN: usize = 3;
 
 /// The JNI global references that a process holds, by the class of what they refer to.
 type Held = BTreeMap<String, u64>;
@@ -53,9 +56,12 @@ fn count(held: &Held, class: &str) -> u64 {
     held.get(class).copied().unwrap_or(0)
 }
 
+fn total(held: &Held) -> u64 {
+    held.values().sum()
+}
+
 /// The totals, and every class whose count changed.
 fn compare(before: &Held, after: &Held) -> String {
-    let total = |held: &Held| held.values().sum::<u64>();
     let mut out = format!("{} → {}", total(before), total(after));
     let mut classes: Vec<_> = before.keys().chain(after.keys()).collect();
     classes.sort();
@@ -69,15 +75,29 @@ fn compare(before: &Held, after: &Held) -> String {
     out
 }
 
-/// Whether opening an activity `times` times leaves something behind. Counts after a
-/// warm-up and again at the end, and gives both counts with the verdict.
-fn leaks(
+/// What is left of an activity that was opened many times.
+struct Left {
+    before: Held,
+    /// The lowest count at the end.
+    after: Held,
+    /// There are too many in all, also in the last count.
+    grew: bool,
+    /// The first count at the end has more of our own classes, whichever crate they come from.
+    /// These have no excuse at all.
+    own: bool,
+    /// Every count at the end, in words.
+    changes: String,
+}
+
+/// Opens an activity `times` times, and counts what that leaves behind: after a warm-up, and again
+/// at the end.
+fn leaves(
     phone: &Phone,
     process: &str,
     (warm_up, times): (u64, u64),
     open: impl Fn(u64) -> Outcome,
     rest: impl Fn() -> Outcome,
-) -> Outcome<(bool, Held, Held)> {
+) -> Outcome<Left> {
     let open_all = |turns: u64| -> Outcome {
         for turn in 0..turns {
             open(turn).map_err(|error| format!("time {turn}: {error}"))?;
@@ -85,15 +105,38 @@ fn leaks(
         rest()
     };
     open_all(warm_up)?;
-    let before = held(phone, process)?;
+    // The lower one. What only goes a little later would hide as many that are leaked.
+    let (one, other) = (held(phone, process)?, held(phone, process)?);
+    let before = if total(&other) < total(&one) {
+        other
+    } else {
+        one
+    };
     open_all(times)?;
-    let after = held(phone, process)?;
-    let grew = after.values().sum::<u64>() >= before.values().sum::<u64>() + MOST;
-    // Our own classes have no excuse at all, whichever crate they come from.
+    let mut after = held(phone, process)?;
     let own = after
         .iter()
         .any(|(class, &now)| class.starts_with("dev.spwnd.") && now > count(&before, class));
-    Ok((grew || own, before, after))
+    let mut changes = compare(&before, &after);
+    let grew = |after: &Held| total(after) >= total(&before) + MOST;
+    for _ in 0..AGAIN {
+        if !grew(&after) {
+            break;
+        }
+        let again = held(phone, process)?;
+        let _ = write!(changes, ". Counted again: {}", compare(&before, &again));
+        if total(&again) < total(&after) {
+            after = again;
+        }
+    }
+    let grew = grew(&after);
+    Ok(Left {
+        before,
+        after,
+        grew,
+        own,
+        changes,
+    })
 }
 
 fn cycle(phone: &Phone, turn: u64) -> Outcome {
@@ -145,14 +188,14 @@ pub fn hundred(phone: &Phone) -> Outcome {
     }
     let pid = phone.pid(APP)?.ok_or("the app isn’t running")?;
     let sessions = phone.counter("sessions")?;
-    let (leaks, before, after) = leaks(
+    let left = leaves(
         phone,
         APP,
         (WARM_UP, TIMES),
         |turn| cycle(phone, turn),
         || phone.reopen(""),
     )?;
-    let changes = compare(&before, &after);
+    let changes = left.changes;
     phone.note(&format!("reopened {TIMES} times, references {changes}"))?;
 
     ensure!(phone.pid(APP)? == Some(pid), "the process ended on the way");
@@ -181,18 +224,20 @@ pub fn hundred(phone: &Phone) -> Outcome {
         counters["audio_late"]
     );
     // An activity can take a second collection to go.
-    let mut left = 0;
+    let mut there = 0;
     let gone = phone.until("collected activities", 20, || {
-        left = activities(phone)?;
-        Ok((left == 1).then_some(()))
+        there = activities(phone)?;
+        Ok((there == 1).then_some(()))
     });
-    gone.map_err(|_| format!("{left} activities are still in memory"))?;
-    ensure!(!leaks, "global references grew: {changes}");
+    gone.map_err(|_| format!("{there} activities are still in memory"))?;
+    ensure!(!left.own, "more of our own classes are held: {changes}");
+    ensure!(!left.grew, "global references grew: {changes}");
     Ok(())
 }
 
 /// The same count, of an activity in the tests' own APK that keeps one reference each
-/// time it opens. If this went unnoticed, the check above would mean nothing.
+/// time it opens. If this went unnoticed, the check above would mean nothing. Both signs have to be
+/// there, each by itself, and the references also after every further count.
 pub fn notices(phone: &Phone) -> Outcome {
     const LEAKY: &str = "dev.spwnd.aulora.device.LeakyActivity";
     const PROCESS: &str = "dev.spwnd.aulora.device:leaky";
@@ -202,12 +247,12 @@ pub fn notices(phone: &Phone) -> Outcome {
         phone.shell(&format!("am start -W -f 0x10008000 -n {component}"))?;
         Ok(())
     };
-    let (leaks, before, after) = leaks(phone, PROCESS, (5, KEPT), open, || Ok(()))?;
-    let changes = compare(&before, &after);
+    let left = leaves(phone, PROCESS, (5, KEPT), open, || Ok(()))?;
+    let changes = &left.changes;
     phone.note(&format!("kept {KEPT} on purpose, references {changes}"))?;
-    let found = count(&after, LEAKY) - count(&before, LEAKY);
+    let found = count(&left.after, LEAKY) - count(&left.before, LEAKY);
     ensure!(
-        leaks && found == KEPT,
+        left.grew && left.own && found == KEPT,
         "it kept {KEPT} references, and {found} were found: {changes}"
     );
     Ok(())

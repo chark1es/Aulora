@@ -251,6 +251,13 @@ The second count may be at most 9 higher, over all classes. Before each count, e
 on the device collects its garbage, because Android's own processes hold on to objects that
 an activity shared with them until they do.
 
+Some of them still take longer. In 19 runs in CI there were between 2 and 13 `ViewRootImpl$W`,
+as often before the 100 opens as after them. So the start is counted twice, and the lower count
+is taken. If the end is too high, it is counted again up to three times, and the lowest one has to be
+within the limit: a reference that is leaked never goes. For our own classes the first count
+decides. A leak that isn't in every open, and leaves fewer than 10 in 100, stays below the limit, unless
+it is one of our own classes.
+
 An earlier version failed, and it was measuring the wrong thing. It read `globals=` from the
 VM's stack dump. That is the size of the VM's table and
 [includes empty places](https://android.googlesource.com/platform/art/+/refs/heads/android16-release/runtime/indirect_reference_table.h),
@@ -268,7 +275,7 @@ after everyone had collected:
 activity keeps as many. The limit is the same as before. What changed is that the check
 counts references instead of the table's size, and starts after the warm-up. To show that it
 still finds a leak, the tests open an activity that keeps one reference each time, and the
-same count has to find all 20.
+same count has to find all 20, also after it has counted again three times.
 
 ## Run it
 
