@@ -692,7 +692,7 @@ impl App {
         let mut wake = wake;
         let mut alerts = VecDeque::from(alerts);
         // The reminders that Android has taken or refused, and those that it has lost.
-        let (mut given, mut gone) = (Vec::new(), Vec::new());
+        let (mut given, mut gone) = (Vec::new(), Vec::<String>::new());
         loop {
             let Some(alert) = alerts.pop_front() else {
                 // First the words for a restart of the phone. Only with them it is all done.

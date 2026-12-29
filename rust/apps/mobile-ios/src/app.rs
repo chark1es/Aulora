@@ -1538,7 +1538,7 @@ impl App {
         }
         if let Some(mtm) = MainThreadMarker::new() {
             let mut alerts = VecDeque::from(self.client.borrow_mut().alerts());
-            let mut gone = Vec::new();
+            let mut gone = Vec::<String>::new();
             loop {
                 let Some(alert) = alerts.pop_front() else {
                     if gone.is_empty() {
