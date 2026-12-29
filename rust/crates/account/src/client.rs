@@ -431,8 +431,11 @@ impl Accounts {
                 out.push(old.send(sign_out(), Asked::Nothing, &mut self.tickets));
             }
         }
+        let before = self.told.len();
         let (number, more) = self.add(kept, now);
-        self.told.push(Told::SignedIn { number, removed });
+        // Its connection has said something by now. Whoever hears that has to know the account, and
+        // to have a store for it.
+        self.told.insert(before, Told::SignedIn { number, removed });
         // Before anything else, in case the app ends now.
         out.insert(0, self.keep(Asked::Nothing));
         out.extend(more);

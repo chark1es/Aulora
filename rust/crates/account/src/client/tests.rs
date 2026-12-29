@@ -204,7 +204,11 @@ fn a_sign_in_is_kept_first_and_told_once() {
         number,
         removed: Some(removed),
     };
-    assert_eq!(told(&mut all), [expected]);
+    // Before anything that its connection says: whoever hears that has to know the account.
+    let first = all.told();
+    assert_eq!(first[0], expected);
+    let is_news = |one: &Told| matches!(one, Told::News { .. });
+    assert!(first[1..].iter().all(is_news), "{first:?}");
     assert!(told(&mut all).is_empty());
 }
 
