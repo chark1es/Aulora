@@ -461,20 +461,15 @@ pub(crate) fn connection(state: &str) -> Value {
         "lost": null, "connectedAt": null, "restingUntil": null})
 }
 
-/// It gives nothing before the server has taken the account.
-fn unproven(origin: &str, time: &Time) -> Store {
-    Store::open_with_clock(
+fn empty(origin: &str, time: &Time) -> Store {
+    let mut store = Store::open_with_clock(
         MemoryBackend::default(),
         VaultKeys(Vault::default()),
         Owner::new(origin, "mira").unwrap(),
         Options::default(),
         time.clone(),
     )
-    .unwrap()
-}
-
-fn empty(origin: &str, time: &Time) -> Store {
-    let mut store = unproven(origin, time);
+    .unwrap();
     store.authorize().unwrap();
     store
 }
@@ -605,10 +600,10 @@ impl App {
         }
     }
 
-    /// The same, and nothing can be read from it before someone proves it.
-    pub fn wipe_unproven(&mut self) {
-        for (origin, store) in &mut self.stores {
-            *store = unproven(origin, &self.time);
+    /// The same, and nothing can be read or written before the store is authorized again.
+    pub fn wipe_and_close(&mut self) {
+        for store in self.stores.values_mut() {
+            assert!(store.deny().confirmed());
         }
     }
 

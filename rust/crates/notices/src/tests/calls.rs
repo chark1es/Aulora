@@ -120,12 +120,12 @@ fn a_call_rings_as_soon_as_the_app_knows_enough() {
     assert_eq!(app.sees()[0].0, "Theo Park is calling");
 }
 
-/// Right after someone has signed in, the store can't be read yet.
+/// A store can take a while to open. Nobody knows what was decided until then.
 #[test]
 fn a_call_rings_that_came_before_the_store_was_there() {
     let mut app = App::start();
     app.quit();
-    app.wipe_unproven();
+    app.wipe_and_close();
     app.launch();
     app.ring(call("k", "dm", 1, &["mira"], &["theo"]));
     // This one is answered on another device before that.
