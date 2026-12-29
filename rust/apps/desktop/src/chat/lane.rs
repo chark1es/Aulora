@@ -813,6 +813,10 @@ impl Lane {
         let Some(message) = self.editing.as_ref().map(|editing| editing.message.clone()) else {
             return;
         };
+        if let Some(editing) = &self.editing {
+            editing.field.end_word(cx);
+        }
+        self.edited(cx);
         let mut problem = None;
         self.with(cx, |talk, now| match talk.save_edit(&message, now) {
             Ok(out) => out,
@@ -1125,6 +1129,9 @@ impl Lane {
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
+        // Another tab can send it too.
+        self.composer.end_word(cx);
+        self.typed(cx);
         let (names, channel, number) = (self.names(None, cx), self.channel.clone(), self.number);
         let (slot, also) = (self.slot(), self.also);
         self.moves = true;

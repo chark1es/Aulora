@@ -91,8 +91,15 @@ impl Field {
         self
     }
 
+    /// The text. A word that somebody is still composing isn't in it before they have chosen it:
+    /// it could be read, sent or saved as it is spelled halfway.
     pub fn value(&self, cx: &App) -> SharedString {
-        self.input.read(cx).content.clone()
+        self.input.read(cx).settled().clone()
+    }
+
+    /// Takes the word that somebody is composing as it stands there, such as before it is sent.
+    pub fn end_word(&self, cx: &mut App) {
+        self.input.update(cx, |input, cx| input.end_word(cx));
     }
 
     /// Whether an input method is composing. Enter is its key then.
@@ -100,10 +107,17 @@ impl Field {
         self.input.read(cx).marked_range.is_some()
     }
 
-    /// Replaces the text, except while an input method is composing in it.
+    /// Replaces the text. While an input method is composing in it, that waits until the word is
+    /// chosen. Then both are in [`Self::value`], and [`Self::observe`] says so.
     pub fn set_value(&self, value: impl Into<SharedString>, cx: &mut App) {
         let value = value.into();
-        self.input.update(cx, |input, cx| input.restore(value, cx));
+        self.input.update(cx, |input, cx| {
+            if input.marked_range.is_some() {
+                input.wait_with(value);
+            } else {
+                input.restore(value, cx);
+            }
+        });
     }
 
     /// The same for a text that changed elsewhere while someone is in it. `chosen` is what is
@@ -112,8 +126,13 @@ impl Field {
     /// changed.
     pub fn set_value_at(&self, value: impl Into<SharedString>, chosen: Range<usize>, cx: &mut App) {
         let value = value.into();
-        self.input
-            .update(cx, |input, cx| input.take_over(value, chosen, cx));
+        self.input.update(cx, |input, cx| {
+            if input.marked_range.is_some() {
+                input.wait_with(value);
+            } else {
+                input.take_over(value, chosen, cx);
+            }
+        });
     }
 
     /// What is selected, in bytes. An empty part where the caret is if nothing is, and nothing
@@ -357,6 +376,50 @@ mod tests {
         v.update(|w, cx| w.focus(&second.focus_handle(cx), cx));
         v.run_until_parked();
         assert!(v.update(|_, cx| !first.is_composing(cx) && first.value(cx) == "地"));
+    }
+
+    #[test]
+    fn a_word_belongs_to_nobody_else_until_it_is_chosen() {
+        struct One(Field);
+        impl Render for One {
+            fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().child(self.0.show(Scheme::Dark.palette(), w, cx))
+            }
+        }
+        let (mut shell, _) = crate::tests::shell();
+        let window = shell.cx.open_window(size(px(600.), px(400.)), |w, cx| {
+            let field = Field::text("draft", "Draft", 4, cx);
+            field.set_value("maps ", cx);
+            w.focus(&field.focus_handle(cx), cx);
+            One(field)
+        });
+        let mut v = VisualTestContext::from_window(window.into(), &shell.cx);
+        v.run_until_parked();
+        let field = window.root(&mut v.cx).unwrap();
+        let field = v.update(|_, cx| field.read(cx).0.clone());
+        let compose = |word: &str, v: &mut VisualTestContext| {
+            v.update(|w, cx| {
+                field.input.update(cx, |input, cx| {
+                    input.replace_and_mark_text_in_range(None, word, None, w, cx);
+                });
+            });
+        };
+        let value = |v: &mut VisualTestContext| v.update(|_, cx| field.value(cx).to_string());
+        compose("ろ", &mut v);
+        compose("ろーぷ", &mut v);
+        assert_eq!(value(&mut v), "maps ");
+        // Another window changes the same draft. Nothing of it is lost, and nothing of the word.
+        v.update(|_, cx| field.set_value("two maps ", cx));
+        assert!(v.update(|_, cx| field.is_composing(cx)));
+        assert_eq!(value(&mut v), "maps ");
+        compose("ロープ", &mut v);
+        v.update(|_, cx| input::end_word(cx));
+        assert_eq!(value(&mut v), "two maps ロープ");
+        // Given up, there is only what the others wrote.
+        compose("そ", &mut v);
+        v.update(|_, cx| field.set_value("three", cx));
+        compose("", &mut v);
+        assert_eq!(value(&mut v), "three");
     }
 
     #[test]

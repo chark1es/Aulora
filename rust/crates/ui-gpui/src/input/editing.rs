@@ -73,6 +73,7 @@ impl TextInput {
         if !self.hidden && !self.history.composed(&self.content) {
             self.history.edited(&before, range, new_text, kind);
         }
+        self.catch_up(cx);
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -144,6 +145,7 @@ impl EntityInputHandler for TextInput {
         }
         self.marked_range = None;
         self.history.composed(&self.content);
+        self.catch_up(cx);
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -181,6 +183,10 @@ impl EntityInputHandler for TextInput {
         };
         let new_text = &*new_text;
         let before = self.content.clone();
+        if self.marked_range.is_none() {
+            self.settled = before.clone();
+            self.waiting = None;
+        }
         let range = range_utf16
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
@@ -195,6 +201,7 @@ impl EntityInputHandler for TextInput {
                 r.preedits += 1;
             }
             self.marked_range = Some(range.start..range.start + new_text.len());
+            cx.set_global(super::Composing(cx.weak_entity()));
         } else {
             self.marked_range = None;
         }
@@ -218,6 +225,9 @@ impl EntityInputHandler for TextInput {
             self.history.compose(&before, range);
         } else if !self.history.composed(&self.content) {
             self.history.edited(&before, range, new_text, Kind::Whole);
+        }
+        if self.marked_range.is_none() {
+            self.catch_up(cx);
         }
 
         window.notify_text_input_changed(&self.focus_handle);

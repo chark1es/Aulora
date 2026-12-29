@@ -280,6 +280,8 @@ impl Shell {
             .line_height(d(20.))
             .capture_key_down(cx.listener(Self::talk_down))
             .capture_key_up(cx.listener(Self::talk_up))
+            // A button takes what stands in the field, and it can be pressed without the keyboard.
+            .capture_any_mouse_down(|_, _, cx| input::end_word(cx))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
                 if let Some(split) = this.resizing
