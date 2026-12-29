@@ -117,11 +117,11 @@ impl Asked {
     fn hear(&mut self, outcome: Outcome) -> Option<Outcome> {
         self.left = self.left.saturating_sub(1);
         // If one couldn't be reached, there may be something.
-        let counts = match (&self.outcome, &outcome) {
-            (Outcome::Shown(_), _) | (Outcome::Unreachable, Outcome::Nothing) => false,
-            _ => true,
-        };
-        if counts {
+        let knows_more = matches!(
+            (&self.outcome, &outcome),
+            (Outcome::Shown(_), _) | (Outcome::Unreachable, Outcome::Nothing)
+        );
+        if !knows_more {
             self.outcome = outcome;
         }
         // Also after a notice, because the same message can be for two of them.

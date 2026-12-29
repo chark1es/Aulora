@@ -738,6 +738,12 @@ impl Element {
         unsafe { msg_send![&*self.object, exists] }
     }
 
+    /// Whether it is the one of several that somebody has chosen.
+    pub fn is_selected(&self) -> bool {
+        // SAFETY: the getter of a property that every element has.
+        self.is_there() && unsafe { msg_send![&*self.object, isSelected] }
+    }
+
     /// Whether a tap does something.
     pub fn is_enabled(&self) -> bool {
         // SAFETY: the getter of a property that every element has.

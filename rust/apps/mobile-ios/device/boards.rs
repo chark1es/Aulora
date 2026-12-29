@@ -60,6 +60,11 @@ pub fn carries() {
         card.carry_right(1.2);
     }
     app.element(Kind::Button, "Add a card").wait();
+    let next = app.begins(Kind::Button, "To do, ");
+    until("the finger at the edge has brought the next column", || {
+        next.is_selected()
+    });
+    app.element(Kind::Row, &title).wait();
     // It isn't only shown there.
     app.back();
     app.begins(Kind::Row, BOARD).tap();

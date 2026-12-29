@@ -34,7 +34,7 @@ use objc2::{
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSIndexPath, NSInteger, NSItemProvider, NSMutableAttributedString,
-    NSPoint, NSRange, NSRect, NSSize, ns_string,
+    NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
 };
 use objc2_ui_kit::{
     NSForegroundColorAttributeName, NSIndexPathUIKitAdditions, NSLayoutConstraint,
@@ -96,6 +96,21 @@ fn look_again(pause: u64) {
         wall.look_around();
     }
 }
+
+/// Tells iOS's own log how far a drag is, for a check that finds a card elsewhere: nobody else sees
+/// what UIKit has asked. Only in a build for checks, and nothing about the card.
+#[cfg(debug_assertions)]
+fn trace(step: &'static str) {
+    unsafe extern "C-unwind" {
+        fn NSLog(format: &NSString, ...);
+    }
+    let step = string(&format!("aulora drag: {step}"));
+    // SAFETY: a format without any `%`, so there is nothing more to give.
+    unsafe { NSLog(&step) };
+}
+
+#[cfg(not(debug_assertions))]
+fn trace(_: &'static str) {}
 
 pub struct WallIvars {
     account: u64,
@@ -224,8 +239,8 @@ define_class!(
         /// Whatever came of it. The rows can be what they are again.
         #[unsafe(method(tableView:dragSessionDidEnd:))]
         fn ended(&self, _: &UITableView, _: &ProtocolObject<dyn UIDragSession>) {
+            trace("ended");
             self.is_near(None);
-            self.ivars().carried.take();
             self.has_gone();
             // UIKit can count the drag as active until this returns.
             turn::pause(0, 0, |_| app::draw());
@@ -233,13 +248,16 @@ define_class!(
     }
 
     unsafe impl UITableViewDropDelegate for Wall {
-        /// Nothing else can become a card.
+        /// UIKit asks this at the very start, and doesn't have to ask again before the drag ends.
+        /// So it is always yes, and [`Self::goes_over`] decides with every movement.
         #[unsafe(method(tableView:canHandleDropSession:))]
-        fn takes(&self, _: &UITableView, session: &ProtocolObject<dyn UIDropSession>) -> bool {
-            session.localDragSession().is_some() && self.ivars().carried.borrow().is_some()
+        fn takes(&self, _: &UITableView, _: &ProtocolObject<dyn UIDropSession>) -> bool {
+            trace("asked");
+            true
         }
 
-        /// The finger is there now, and the table opens a gap.
+        /// The finger is there now, and the table opens a gap. Nothing but a card of this table can
+        /// become one.
         #[unsafe(method_id(tableView:dropSessionDidUpdate:withDestinationIndexPath:))]
         fn goes_over(
             &self,
@@ -247,14 +265,23 @@ define_class!(
             session: &ProtocolObject<dyn UIDropSession>,
             _: Option<&NSIndexPath>,
         ) -> Retained<UITableViewDropProposal> {
+            let is_own = table.hasActiveDrag();
+            trace(if is_own { "over" } else { "over, of another" });
             let mirrored = table.effectiveUserInterfaceLayoutDirection()
                 == UIUserInterfaceLayoutDirection::RightToLeft;
             let (x, width) = (session.locationInView(table).x, table.bounds().size.width);
-            self.is_near(drag::side(x, width, f64::from(drag::EDGE), mirrored));
+            let side = drag::side(x, width, f64::from(drag::EDGE), mirrored);
+            self.is_near(side.filter(|_| is_own));
+            let (operation, intent) = if is_own {
+                let insert = UITableViewDropIntent::InsertAtDestinationIndexPath;
+                (UIDropOperation::Move, insert)
+            } else {
+                (UIDropOperation::Cancel, UITableViewDropIntent::Unspecified)
+            };
             UITableViewDropProposal::initWithDropOperation_intent(
                 self.mtm().alloc(),
-                UIDropOperation::Move,
-                UITableViewDropIntent::InsertAtDestinationIndexPath,
+                operation,
+                intent,
             )
         }
 
@@ -269,6 +296,7 @@ define_class!(
             table: &UITableView,
             coordinator: &ProtocolObject<dyn UITableViewDropCoordinator>,
         ) {
+            trace("dropped");
             self.is_near(None);
             self.land(table, coordinator);
         }
@@ -468,6 +496,7 @@ impl Wall {
         let Some(own) = card.card else {
             return NSArray::new();
         };
+        trace("lifted");
         let carried = Carried { id, card: own };
         self.ivars().carried.replace(Some(carried));
         let title = string(&card.tile.title);
@@ -482,6 +511,11 @@ impl Wall {
         let was = self.ivars().side.replace(side);
         // A finger that rests is heard of again and again, and the pause goes on.
         if was != side {
+            trace(if side.is_some() {
+                "at an edge"
+            } else {
+                "away from the edge"
+            });
             self.look_around();
         }
     }
@@ -492,6 +526,7 @@ impl Wall {
         let now = Instant::now();
         let goes = ivars.edge.borrow_mut().at(ivars.side.get(), now);
         if let Some(side) = goes {
+            trace("to another column");
             self.go(side == Side::Next);
         }
         let wait = ivars.edge.borrow().wait(now);

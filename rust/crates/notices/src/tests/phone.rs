@@ -237,27 +237,48 @@ fn what_another_process_left_is_taken_once_the_store_has_it() {
     assert_eq!(taken, [number]);
 }
 
-/// A web page hands on whatever comes of each job, too.
-#[test]
-fn a_save_of_its_own_says_nothing() {
-    let mut app = App::start();
+/// Runs these jobs and all that come of them. Returns how many saves said nothing, and how many said
+/// that they are done.
+fn saves(notices: &mut Notices, app: &mut App, mut jobs: Vec<Job>) -> (usize, usize) {
     let now = app.now();
-    let mut notices = Notices::new(Settings::default(), 0);
-    let mut jobs = notices.told(&mut app.accounts, &[], now).jobs;
-    let mut rounds = 0;
+    let (mut quiet, mut said, mut rounds) = (0, 0, 0);
     while !jobs.is_empty() {
         rounds += 1;
         assert!(rounds < 5, "it saves in a loop");
         for job in std::mem::take(&mut jobs) {
             let is_save = job.ledger().is_some();
             let back = job.run(app.store(HOME));
-            assert!(back.is_none() || !is_save);
+            if is_save {
+                quiet += usize::from(back.is_none());
+                said += usize::from(back.is_some());
+            }
             if let Some(back) = back {
                 jobs.extend(notices.back(&mut app.accounts, back, now).jobs);
             }
         }
     }
-    assert!(rounds > 1);
+    (quiet, said)
+}
+
+/// A web page hands on whatever comes of each job, too. Only a save of what another process left
+/// has to be heard of.
+#[test]
+fn a_save_of_its_own_says_nothing() {
+    let mut other = App::start();
+    other.say("general", "theo", "one");
+    let (notice, ledger) = (other.screen[0].id.clone(), other.ledger.clone());
+
+    let mut app = App::start();
+    let (now, number) = (app.now(), app.number());
+    let mut notices = Notices::new(Settings::default(), 0);
+    let first = notices.told(&mut app.accounts, &[], now).jobs;
+    assert_eq!(saves(&mut notices, &mut app, first).1, 0);
+    let left = notices.reopened(&mut app.accounts, number, &ledger, now);
+    assert_eq!(saves(&mut notices, &mut app, left.jobs).1, 1);
+    // Someone touches that notice, so it is gone from now on.
+    let (place, step) = notices.touched(&mut app.accounts, &notice, now);
+    assert!(place.is_some());
+    assert_eq!(saves(&mut notices, &mut app, step.jobs), (1, 0));
 }
 
 /// A silent push comes.
