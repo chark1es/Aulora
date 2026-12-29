@@ -6,10 +6,10 @@ use crate::{
 };
 use aulora_api::{
     Code,
-    notes::{MAX_BODY, UpdateNote},
+    notes::{MAX_BODY, Note, UpdateNote},
 };
 use aulora_client_chat::{
-    document::{Tick, ticked},
+    document::{Tick, found_again, ticked},
     text::{from_utf16, to_utf16},
 };
 use aulora_client_notes::{
@@ -143,11 +143,15 @@ impl Writer {
     /// Ticks a box in the text without opening it. One goes after the other,
     /// over whatever the text is by then.
     pub fn tick(self, tick: Tick) {
+        let body = |note: &Option<Note>| note.as_ref().map(|note| note.body.clone());
+        let Some(seen) = self.page.note.with_untracked(body) else {
+            return;
+        };
         spawn_local(async move {
             if !self.wait_for_turn().await {
                 return;
             }
-            let done = self.send_tick(tick).await;
+            let done = self.send_tick(&seen, tick).await;
             self.saving.try_set_value(false);
             if let Err(why) = done {
                 self.page.shelf.shell.tell(why);
@@ -166,11 +170,13 @@ impl Writer {
         self.saving.try_set_value(true).is_none()
     }
 
-    async fn send_tick(&self, tick: Tick) -> Result<(), String> {
+    /// `seen` is the text that they saw. In another one, the same place can be another task.
+    async fn send_tick(&self, seen: &str, tick: Tick) -> Result<(), String> {
         for _ in 0..TRIES {
             let now = self.page.note.try_get_untracked().flatten();
             let Some(now) = now else { return Ok(()) };
-            let Some(body) = ticked(&now.body, tick) else {
+            let again = found_again(seen, &now.body, tick);
+            let Some(body) = again.and_then(|tick| ticked(&now.body, tick)) else {
                 return Err("Someone else has just changed this text. Look at it again.".into());
             };
             let mut own = Editing::new(&now);
