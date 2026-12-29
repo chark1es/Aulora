@@ -4,7 +4,7 @@
 use crate::{
     NOTHING,
     error_log::ErrorLog,
-    visits::{self, SIGN_IN, arrived, leave, now, origin, random, remembered},
+    visits::{self, SIGN_IN, Way, arrived, leave, now, origin, random, remembered, wanted},
 };
 use aulora_api::{
     Code,
@@ -106,8 +106,14 @@ impl Flow {
     /// Starts at the beginning, or where a visit to a provider left off.
     fn new(shell: Shell) -> Option<Self> {
         let address = arrived("/");
-        let visit = remembered(SIGN_IN).filter(|_| address.is_some());
+        let visit = remembered::<Way>(SIGN_IN).filter(|_| address.is_some());
         let back = visit.is_some();
+        let (visit, way) = visit.unzip();
+        // Back to where they came from at once. A code from the mail can still be asked for
+        // there, and it is right too if the visit failed.
+        if let Some(route) = wanted(way.flatten()) {
+            shell.replace(&route);
+        }
         let (rules, first) = match visit {
             Some(visit) => SignIn::resume(visit, device()),
             None => SignIn::new(origin()?, device(), Return::Web),
@@ -182,7 +188,9 @@ impl Flow {
                 });
             }
             Todo::Open { page, visit } => {
-                if !leave(SIGN_IN, &visit, &page) {
+                let route = self.shell.route().get_untracked();
+                let way: Way = (visit, route.map(|route| route.to_string()));
+                if !leave(SIGN_IN, &way, &page) {
                     self.act(|rules| {
                         rules.back();
                         None

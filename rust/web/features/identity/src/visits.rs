@@ -73,6 +73,17 @@ pub(crate) fn now() -> i64 {
     js_sys::Date::now() as i64
 }
 
+/// What a sign-in remembers: the visit, and where in this client the person wanted to go, such as
+/// an invitation.
+pub(crate) type Way = (PendingVisit, Option<String>);
+
+/// Where to go on after the visit. It is never an address elsewhere: only what this client knows
+/// as one of its own places counts, whatever stands there.
+pub(crate) fn wanted(way: Option<String>) -> Option<Route> {
+    let route = Route::parse(&way?)?;
+    (!matches!(route, Route::Home | Route::Reset)).then_some(route)
+}
+
 /// Remembers the visit and leaves for the provider. False if this browser
 /// can't remember it, because the way back would lead nowhere.
 pub(crate) fn leave(kind: &str, visit: &impl Serialize, page: &str) -> bool {
