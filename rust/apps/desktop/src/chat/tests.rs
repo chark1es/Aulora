@@ -947,8 +947,7 @@ fn somebody_who_was_let_in_meanwhile_can_be_named(cx: &mut TestAppContext) {
     stage.name_everyone(cx);
     type_in(stage.window, "@t", cx);
     stage.answer("access.readers", &json!(["mira", "theo"]), cx);
-    let theo = json!([fixtures::person("theo", "Theo Park", None)]);
-    stage.answer("people.by_id", &theo, cx);
+    // His name is here since his message, so nobody asks for it again.
     assert!(stage.page(cx).contains("Theo Park, person, 1 of 1"));
     // Another letter asks nobody.
     type_in(stage.window, "h", cx);
