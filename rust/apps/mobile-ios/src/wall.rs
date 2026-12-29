@@ -34,7 +34,7 @@ use objc2::{
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSIndexPath, NSInteger, NSItemProvider, NSMutableAttributedString,
-    NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
+    NSPoint, NSRange, NSRect, NSSize, ns_string,
 };
 use objc2_ui_kit::{
     NSForegroundColorAttributeName, NSIndexPathUIKitAdditions, NSLayoutConstraint,
@@ -101,6 +101,8 @@ fn look_again(pause: u64) {
 /// what UIKit has asked. Only in a build for checks, and nothing about the card.
 #[cfg(debug_assertions)]
 fn trace(step: &'static str) {
+    use objc2_foundation::NSString;
+
     unsafe extern "C-unwind" {
         fn NSLog(format: &NSString, ...);
     }
