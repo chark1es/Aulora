@@ -64,8 +64,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let Some(divergence) = link.divergence.clone() else {
             return Ok(None);
         };
-        let clear = store::only_diverged(&mut db, &link.id).await?;
-        let decided = divergence.resolved_by.is_some() || divergence.delivered.is_some();
+        let delivered = divergence.delivered.is_some();
+        let clear = store::only_diverged(&mut db, &link.id, delivered).await?;
+        let decided = divergence.resolved_by.is_some() || delivered;
         Ok((clear && decided).then_some((link, divergence)))
     }
 

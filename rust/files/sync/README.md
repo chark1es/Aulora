@@ -215,6 +215,9 @@ candidates.
 - **A delivery** checks under the link's lock, before each send, that the resolved
   branch still ends at the Drive revision the person saw. Its receipt is stored
   first. The pair moves only after the copy has been dealt with.
+- **After the receipt nothing more is sent,** so a revision that may be newer doesn't keep the
+  rest of a delivery waiting. It is the other way round: a pull takes in nothing newer before the
+  pair has moved, and the end of the delivery queues that pull.
 
 ### Who may see the copy
 

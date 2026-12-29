@@ -25,13 +25,6 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     ) -> Result<Pulled, Error> {
         let link = &claim.link;
         let (side, _) = link.against();
-        if link
-            .divergence
-            .as_ref()
-            .is_some_and(|d| d.delivered.is_some())
-        {
-            return Ok(Pulled::Again("a resolution is on its way to Drive"));
-        }
         if remote.content == side.content {
             return self.same_side(claim, remote).await;
         }

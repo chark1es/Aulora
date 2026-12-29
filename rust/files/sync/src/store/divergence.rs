@@ -4,7 +4,7 @@
 use crate::{
     Error,
     rules::pull::{Content, Pair},
-    store::{self, LinkState},
+    store::{self, DOUBT, LinkState},
 };
 use sqlx::{PgConnection, Row, postgres::PgRow};
 
@@ -145,15 +145,24 @@ pub(crate) fn halt_of(link: &store::Link) -> &'static str {
     }
 }
 
-/// Whether nothing but the divergence itself holds the link up.
-pub(crate) async fn only_diverged(db: &mut PgConnection, link: &str) -> Result<bool, Error> {
+/// Whether nothing but the divergence itself holds the link up. Once the resolution is
+/// `delivered`, nothing more is sent for it, so neither a revision that may be newer nor who sees a
+/// copy keeps the rest waiting. The newer one even waits for it: no pull brings anything before.
+pub(crate) async fn only_diverged(
+    db: &mut PgConnection,
+    link: &str,
+    delivered: bool,
+) -> Result<bool, Error> {
     Ok(sqlx::query_scalar(
         "SELECT NOT EXISTS (SELECT FROM drive_halts WHERE link_id=$1 AND closed_at IS NULL
-           AND reason NOT IN ($2,$3))",
+           AND reason NOT IN ($2,$3) AND NOT ($4 AND reason IN ($5,$6)))",
     )
     .bind(link)
     .bind(DIVERGED)
     .bind(COPY_EDITED)
+    .bind(delivered)
+    .bind(DOUBT)
+    .bind(COPY_ACCESS)
     .fetch_one(db)
     .await?)
 }
@@ -204,7 +213,8 @@ pub(crate) async fn close_divergence(
     store::lift(db, &link.id, halt_of(link), at).await.map(drop)
 }
 
-/// The links whose resolution can go to Drive now. An original waits until edits
+/// The links whose resolution can go to Drive now, or is there and has the rest still to come: see
+/// [`only_diverged`]. An original waits until edits
 /// of its copy are resolved too: they are part of what was to be decided.
 pub(crate) async fn to_deliver(db: &mut PgConnection) -> Result<Vec<String>, Error> {
     Ok(sqlx::query_scalar(
@@ -212,7 +222,8 @@ pub(crate) async fn to_deliver(db: &mut PgConnection) -> Result<Vec<String>, Err
            JOIN drive_links l ON l.id=d.link_id JOIN drive_grants g ON g.id=l.grant_id
          WHERE d.closed_at IS NULL AND c.resolved_by IS NOT NULL AND NOT g.revoked
          AND NOT EXISTS (SELECT FROM drive_halts h WHERE h.link_id=d.link_id
-           AND h.closed_at IS NULL AND h.reason NOT IN ($1,$2))
+           AND h.closed_at IS NULL AND h.reason NOT IN ($1,$2)
+           AND NOT (d.delivered IS NOT NULL AND h.reason IN ($3,$4)))
          AND NOT EXISTS (SELECT FROM drive_links k JOIN drive_divergences e ON e.link_id=k.id
            JOIN file_conflicts x ON x.id=e.conflict_id
            WHERE k.copy_of=l.id AND e.closed_at IS NULL AND x.resolved_by IS NULL)
@@ -224,6 +235,8 @@ pub(crate) async fn to_deliver(db: &mut PgConnection) -> Result<Vec<String>, Err
     )
     .bind(DIVERGED)
     .bind(COPY_EDITED)
+    .bind(DOUBT)
+    .bind(COPY_ACCESS)
     .fetch_all(db)
     .await?)
 }
