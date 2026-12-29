@@ -12,7 +12,7 @@ use aulora_drive_sync::Planted;
 use common::{runner::setting, *};
 
 /// What any full run must have been through.
-const REQUIRED: [&str; 21] = [
+const REQUIRED: [&str; 23] = [
     "Aulora committed",
     "resumed",
     "ended Active",
@@ -26,6 +26,8 @@ const REQUIRED: [&str; 21] = [
     "pin acked-unproven",
     "G1 a listing left it out",
     "G2 Drive no longer has it",
+    "G2, then asked for again",
+    "G2, then seen again",
     "G3 pin denied or failed",
     "G7 ambiguous placement",
     "G7 baseline omission not excluded",

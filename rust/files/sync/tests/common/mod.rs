@@ -13,7 +13,9 @@ mod story;
 #[allow(unused_imports)]
 pub use conflict::{copied, delivered, reaches_copy, user};
 #[allow(unused_imports)]
-pub use fake::{Effect, Failure, Fake, Kind, Lie, PinRequest, Side, State, Write, Writer, rfc3339};
+pub use fake::{
+    Effect, Failure, Fake, Fate, Kind, Lie, PinRequest, Side, State, Write, Writer, rfc3339,
+};
 #[allow(unused_imports)]
 pub use hold::Hold;
 #[allow(unused_imports)]

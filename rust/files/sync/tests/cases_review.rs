@@ -163,7 +163,8 @@ async fn has_b(world: &World, p: i64) {
     world.check().await;
 }
 
-// Seed 2206 of the simulation. B was taken for the upload, whose bytes the log has.
+// Seed 2206 of the simulation on 29 December 2026. B was taken for the upload, whose bytes the log
+// has.
 both!(
     a_reply_that_names_what_it_displaced_costs_no_version,
     |shared| {

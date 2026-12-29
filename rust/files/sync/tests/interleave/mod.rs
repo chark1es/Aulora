@@ -74,7 +74,8 @@ pub enum Stage {
 
 /// The decisions of a burst in which something may happen beside the workers. While somebody keeps
 /// writing to a file with a long history, listed page by page, the work never ends. Once it is
-/// quiet it has to, within as many again.
+/// quiet it has to, within as many again. Seeds 1285 and 1565 had 39 such writes in one burst on 29
+/// December 2026, and looked like a loop.
 const BUSY: u32 = 6_000;
 
 struct Run {
@@ -194,7 +195,8 @@ impl Run {
     async fn disturb(&mut self, slots: &mut Vec<Slot>, next: usize, env: bool) {
         let bytes = pdf(&text(&mut self.rng));
         let fake = &self.worlds[0].fake;
-        // A copy that is still being made is no file yet that anybody could write to.
+        // A copy that is still being made is no file yet that anybody could write to, as seed 1254
+        // tried on 29 December 2026.
         let file = {
             let state = fake.state();
             let mut files = state.sessions.values().rev().map(|s| &s.file);

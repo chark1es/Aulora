@@ -595,8 +595,11 @@ What an attacker could try against linked files, and what stops them, is in
   a time; a long run of one test alone may set `SIM_THREADS=10`.
 - **Simulation** ([`tests/simulation.rs`](tests/simulation.rs)): 1,000 seeded
   histories by default. `SIM_HISTORIES=10000` runs more, `SIM_FIRST` says from where, `SIM_SEED=n` replays one
-  and prints each step, each call to Drive, and at a failure the state. A full run must also have reached each outcome in
-  `REQUIRED`.
+  and prints each step, each call to Drive, and at a failure the state. A seed's number
+  means something only as long as the histories stay as they are, so a fault that one has
+  found gets a case of its own. In up to one history of three the first replaced version
+  that Aulora asks for is purged, unknown to three requests in a row, or can't be pinned.
+  A full run must also have reached each outcome in `REQUIRED`.
 - **Planted bugs** (`planted` feature, test builds only): the simulation fails
   for each of accepting U by content, resending after a lost reply, trusting a
   pull's first head read, committing a capture nobody verified, ordering captures by

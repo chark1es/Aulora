@@ -219,9 +219,10 @@ both!(
     }
 );
 
-// Seed 3390 of the simulation. Somebody in Drive writes what was decided, and saves once more:
-// the list has that already, and the head is slow to show it. So the resolution is on Drive, and
-// something may be newer. Only a pull brings that, and it comes after the end of the delivery.
+// Seed 3390 of the simulation on 29 December 2026. Somebody in Drive writes what was decided, and
+// saves once more: the list has that already, and the head is slow to show it. So the resolution is
+// on Drive, and something may be newer. Only a pull brings that, and it comes after the end of the
+// delivery.
 const LATER: &str = "synthetic-later";
 
 /// The resolutions that Drive has, with the rest of their delivery still to come.

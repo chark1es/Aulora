@@ -119,8 +119,9 @@ both!(bytes_that_retention_took_are_fetched_again, |shared| {
     assert!(status.owed.is_empty(), "{status:?}");
 });
 
-// Seed 1906 of the interleaved simulation. The last failure ends the interval, and with it the
-// only thing that named B. C came by a head read alone, so its time doesn't show that B is older.
+// Seed 1906 of the interleaved simulation on 29 December 2026. The last failure ends the interval,
+// and with it the only thing that named B. C came by a head read alone, so its time doesn't show
+// that B is older.
 both!(
     a_lost_version_blocks_under_its_own_name_after_the_interval,
     |shared| {
