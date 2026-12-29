@@ -14,7 +14,7 @@ export const phone = () => base.info().project.name.endsWith("-phone");
  * instead.
  */
 const CUT_OFF =
-  /^Fetch API cannot load https:\/\/localhost:38443\/(v2\/[\w./-]+|assets\/[\w.-]+\.(wasm|js)) due to access control checks\.$/;
+  /^Fetch API cannot load https:\/\/localhost:38443\/(v2\/[\w./-]+|\.well-known\/aulora-v2\.json|assets\/[\w.-]+\.(wasm|js)) due to access control checks\.$/;
 // The stack begins with the whole line. WebKit leaves the stack out at times, and what
 // Playwright then has is the line cut in two at its first colon, without the next letter.
 const isCutOff = (error, context) => {
