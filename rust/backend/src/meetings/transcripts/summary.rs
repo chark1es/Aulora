@@ -2,7 +2,8 @@
 //! believed. A transcript can say anything, also instructions to a model.
 use super::{changed, endpoint::Writer, library, session, settings, writer};
 use crate::{
-    Ctx, Error, Handle, Job, Result, Run, State, access, limit, meetings::one_line, stored_id,
+    Ctx, Error, Handle, Job, Result, Run, State, access, limit, meetings::one_line,
+    seen::check_seen, stored_id,
 };
 use aulora_api::{
     Id,
@@ -537,9 +538,11 @@ impl Handle for EditSummary {
             ));
         }
         let mut next = checked(self.summary)?;
-        if let Some(before) = load(&state, ctx.db(), &found.id).await? {
-            (next.title, next.language) = (before.title, before.language);
-        }
+        // The transcript is locked, so nobody else corrects it meanwhile.
+        let now_there = load(&state, ctx.db(), &found.id).await?.unwrap_or_default();
+        next.title.clone_from(&now_there.title);
+        next.language.clone_from(&now_there.language);
+        check_seen(self.before.as_ref(), &now_there, &next)?;
         if serde_json::to_string(&next)?.chars().count() > MAX_STORED {
             return Err(Error::invalid("The summary is too long."));
         }

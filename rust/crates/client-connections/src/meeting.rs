@@ -551,6 +551,18 @@ impl Form {
             people: list(&self.people, &was.people),
             roles: list(&self.roles, &was.roles),
             invite_only: only.then_some(self.invite_only),
+            before_title: None,
+            before_description: None,
+            before_people: None,
+            before_roles: None,
+        };
+        // What it goes over, so that the server can say if there is something else by now.
+        let update = UpdateMeeting {
+            before_title: update.title.is_some().then_some(was.title),
+            before_description: update.description.is_some().then_some(was.description),
+            before_people: update.people.is_some().then_some(was.people),
+            before_roles: update.roles.is_some().then_some(was.roles),
+            ..update
         };
         let nothing = UpdateMeeting {
             meeting: meeting.id.clone(),
@@ -562,6 +574,10 @@ impl Form {
             people: None,
             roles: None,
             invite_only: None,
+            before_title: None,
+            before_description: None,
+            before_people: None,
+            before_roles: None,
         };
         Ok((update != nothing).then_some(update))
     }
@@ -742,6 +758,10 @@ mod tests {
         let update = form.update(&meeting, now, &utc).unwrap().unwrap();
         assert_eq!(update.title.as_deref(), Some("Plan"));
         assert_eq!(update.people.map(|people| people.len()), Some(2));
+        // With what was there, for what has changed.
+        assert_eq!(update.before_title.as_deref(), Some("Roadmap"));
+        assert_eq!(update.before_people.map(|people| people.len()), Some(1));
+        assert!(update.before_description.is_none() && update.before_roles.is_none());
         assert_eq!((update.starts_at, update.duration_minutes), (None, None));
         form.from = 60;
         assert!(form.update(&meeting, now, &utc).is_err());

@@ -3,7 +3,7 @@ use super::{
     Member, Permission, Scope, account::end_membership, audit, manage, maybe, member_changed,
     policy::Person, someone_changed, store, views,
 };
-use crate::{Answer, Ctx, Error, Handle, Result, View};
+use crate::{Answer, Ctx, Error, Handle, Result, View, seen::check_text};
 use aulora_api::{
     Code, Id,
     access::{
@@ -56,6 +56,14 @@ impl Handle for SetNickname {
             moderate(ctx, Permission::ManageNicknames, &self.user).await?;
         }
         let nickname = maybe(self.nickname.as_deref(), "The nickname", 80, false)?;
+        let now: Option<Option<String>> =
+            sqlx::query_scalar("SELECT nickname FROM members WHERE user_id = $1")
+                .bind(self.user.as_str())
+                .fetch_optional(ctx.db())
+                .await?;
+        let now = now.flatten().unwrap_or_default();
+        let wanted = nickname.as_deref().unwrap_or_default();
+        check_text(self.before.as_deref(), &now, wanted)?;
         sqlx::query("UPDATE members SET nickname = $2 WHERE user_id = $1")
             .bind(self.user.as_str())
             .bind(nickname)

@@ -125,6 +125,8 @@ pub fn role(view: &mut View, id: &Id, form: &mut Form) {
             color: None,
             hoisted,
             mentionable,
+            before_name: None,
+            before_color: None,
         };
         let command = update(Some(!role.hoisted), None);
         let note = "Its members have a heading of their own in the list of people.";

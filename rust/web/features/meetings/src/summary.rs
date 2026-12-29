@@ -236,6 +236,7 @@ fn form(sheet: Sheet, summary: Summary, editing: RwSignal<bool>) -> AnyView {
         let command = EditSummary {
             transcript: sheet.id.get_value(),
             summary,
+            before: Some(kept.with_value(|(seen, ..)| seen.clone())),
         };
         problem.set(None);
         busy.set(true);
@@ -250,6 +251,8 @@ fn form(sheet: Sheet, summary: Summary, editing: RwSignal<bool>) -> AnyView {
                 }
                 Err(failure) => {
                     problem.try_set(Some(failure.message));
+                    // It can be another one by now, and then this says so with the next click.
+                    sheet.ask();
                 }
             }
         });

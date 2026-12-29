@@ -362,10 +362,14 @@ pub fn ChannelSettings(open: RwSignal<bool>, channel: Id) -> impl IntoView {
         if name.ready().is_none() || topic.ready().is_none() {
             return;
         }
+        let (new_name, before_name) = name.sends();
+        let (new_topic, before_topic) = topic.sends();
         let command = UpdateChannel {
             channel: id.get_value(),
-            name: name.change(),
-            topic: topic.change(),
+            name: new_name,
+            before_name,
+            topic: new_topic,
+            before_topic,
         };
         if command.name.is_none() && command.topic.is_none() {
             return open.set(false);
@@ -541,6 +545,7 @@ pub fn Overrides(scope: Scope, #[prop(optional)] again: Option<Trigger>) -> impl
                     return;
                 }
             };
+            let seen = next.clone();
             let theirs = next.iter().find(|own| own.target == target);
             let theirs = theirs.map(|own| (own.allow, own.deny)).unwrap_or_default();
             let (allow, deny) = merged(theirs, before, ours);
@@ -556,6 +561,7 @@ pub fn Overrides(scope: Scope, #[prop(optional)] again: Option<Trigger>) -> impl
             let command = SetOverrides {
                 scope,
                 overrides: next.clone(),
+                before: Some(seen),
             };
             if act(shell, &command).await.is_some() {
                 problem.try_set(None);

@@ -145,6 +145,8 @@ pub fn workspace(view: &mut View, form: &mut Form) {
                 name: None,
                 description: None,
                 icon_seed: seed.map(|seed| seed.to_string()),
+                before_name: None,
+                before_description: None,
             };
             change(view, command, cx);
         });

@@ -176,6 +176,10 @@ async fn whoever_was_let_in_can_come_back_until_the_new_end() {
         people,
         roles: None,
         invite_only: None,
+        before_title: None,
+        before_description: None,
+        before_people: None,
+        before_roles: None,
     };
     hall.run(&mira, &change(90, None)).await.unwrap();
     // Longer than the first admission would have lasted.

@@ -146,6 +146,7 @@ pub async fn grant(
         bot: bot.clone(),
         grants,
         channels: channels.map(|channels| channels.iter().map(|channel| id(channel)).collect()),
+        before: None,
     };
     run(server, user, command).await
 }

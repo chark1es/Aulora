@@ -384,6 +384,8 @@ async fn nobody_reaches_above_their_own_role() {
         color: Some("#ABC".into()),
         hoisted: None,
         mentionable: None,
+        before_name: None,
+        before_color: None,
     };
     for above in ["mods", "bosses"] {
         assert_eq!(code(run(&server, "mod", rename(above)).await), Code::Denied);
@@ -405,6 +407,7 @@ async fn nobody_reaches_above_their_own_role() {
     let set = |role: &str, permissions| SetRolePermissions {
         role: id(role),
         permissions,
+        before: None,
     };
     assert_eq!(
         code(run(&server, "mod", set("low", audit)).await),
@@ -470,6 +473,7 @@ async fn nobody_reaches_above_their_own_role() {
             let nickname = SetNickname {
                 user: id(target),
                 nickname: Some("x".into()),
+                before: None,
             };
             assert_eq!(code(run(&server, "mod", nickname).await), Code::Denied);
         }
@@ -477,6 +481,7 @@ async fn nobody_reaches_above_their_own_role() {
     let own = SetNickname {
         user: id("mira"),
         nickname: Some("  Mira  ".into()),
+        before: None,
     };
     run(&server, "mira", own).await.unwrap();
     let found = MembersById {
@@ -630,6 +635,7 @@ async fn overrides_hand_out_only_what_their_author_has() {
     let set = |scope: &Scope, overrides: &[Override]| SetOverrides {
         scope: scope.clone(),
         overrides: overrides.to_vec(),
+        before: None,
     };
     // 1.x let a category hand out anything, and a new channel too.
     for scope in [
@@ -751,6 +757,7 @@ async fn imported_category_overrides_keep_their_effect() {
     let set = |overrides: &[Override]| SetOverrides {
         scope: category.clone(),
         overrides: overrides.to_vec(),
+        before: None,
     };
     list.push(Override {
         target: Target::Member(id("boss")),
@@ -773,6 +780,109 @@ async fn imported_category_overrides_keep_their_effect() {
     run(&server, "mod", clear).await.unwrap();
     assert!(!rights("mira").await.has(Permission::Ban));
     assert!(run(&server, "mod", set(&list)).await.is_err());
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_managers_do_not_undo_each_other() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let (speak, pin) = (Permission::Speak, Permission::PinMessages);
+    // One takes a right away. The other one's old list would give it back.
+    let allow = |list: &[Permission], before: &[Permission]| SetRolePermissions {
+        role: id("low"),
+        permissions: of(list),
+        before: Some(of(before)),
+    };
+    run(&server, "owner", allow(&[speak, pin], &[]))
+        .await
+        .unwrap();
+    run(&server, "owner", allow(&[speak], &[speak, pin]))
+        .await
+        .unwrap();
+    let more = [speak, pin, Permission::EmbedLinks];
+    let late = run(&server, "owner", allow(&more, &[speak, pin])).await;
+    assert_eq!(code(late), Code::Conflict);
+    let more = [speak, Permission::EmbedLinks];
+    run(&server, "owner", allow(&more, &[speak])).await.unwrap();
+
+    // The same with the exceptions of a category, whose order says nothing.
+    let name = "Trips".to_owned();
+    let trips = run(&server, "owner", CreateCategory { name }).await;
+    let trips = trips.unwrap();
+    let refuse = |role: &str| Override {
+        target: Target::Role(id(role)),
+        allow: Permissions::NONE,
+        deny: of(&[Permission::SendMessages]),
+    };
+    let set = |overrides: &[Override], before: &[Override]| SetOverrides {
+        scope: Scope::Category(trips.clone()),
+        overrides: overrides.to_vec(),
+        before: Some(before.to_vec()),
+    };
+    let (low, mods) = (refuse("low"), refuse("mods"));
+    let both = [mods.clone(), low.clone()];
+    run(&server, "owner", set(&both, &[])).await.unwrap();
+    let turned = [low.clone(), mods.clone()];
+    run(&server, "owner", set(&[mods.clone()], &turned))
+        .await
+        .unwrap();
+    let late = run(&server, "owner", set(&[low.clone()], &both)).await;
+    assert_eq!(code(late), Code::Conflict);
+
+    // Names, of which only the changed one is compared.
+    let rename = |name: &str, before: &str| RenameCategory {
+        category: trips.clone(),
+        name: name.into(),
+        before: Some(before.into()),
+    };
+    run(&server, "owner", rename("Journeys", "Trips"))
+        .await
+        .unwrap();
+    let late = run(&server, "owner", rename("Walks", "Trips")).await;
+    assert_eq!(code(late), Code::Conflict);
+    // Both wanted the same.
+    run(&server, "owner", rename("Journeys", "Trips"))
+        .await
+        .unwrap();
+    let role = |name: Option<&str>, color: Option<&str>| UpdateRole {
+        role: id("low"),
+        name: name.map(str::to_owned),
+        before_name: name.map(|_| "low".into()),
+        color: color.map(str::to_owned),
+        before_color: color.map(|_| String::new()),
+        hoisted: None,
+        mentionable: None,
+    };
+    run(&server, "owner", role(Some("guides"), None))
+        .await
+        .unwrap();
+    run(&server, "owner", role(None, Some("#1d4ed8")))
+        .await
+        .unwrap();
+    for late in [role(Some("scouts"), None), role(None, Some("#c2410c"))] {
+        assert_eq!(code(run(&server, "owner", late).await), Code::Conflict);
+    }
+    let call = |nickname: &str, before: &str| SetNickname {
+        user: id("mira"),
+        nickname: Some(nickname.into()),
+        before: Some(before.into()),
+    };
+    run(&server, "owner", call("Mi", "")).await.unwrap();
+    let late = run(&server, "mod", call("Mimi", "")).await;
+    assert_eq!(code(late), Code::Conflict);
+    run(&server, "mod", call("Mimi", "Mi")).await.unwrap();
+    let domains = |list: &[&str], before: &[&str]| UpdateSettings {
+        allowed_email_domains: Some(list.iter().map(|one| (*one).into()).collect()),
+        before_email_domains: Some(before.iter().map(|one| (*one).into()).collect()),
+        ..settings()
+    };
+    let (a, b) = ("a.example", "b.example");
+    run(&server, "owner", domains(&[b, a], &[])).await.unwrap();
+    run(&server, "owner", domains(&[a], &[b, a])).await.unwrap();
+    let late = run(&server, "owner", domains(&[a, b, "c.example"], &[a, b])).await;
+    assert_eq!(code(late), Code::Conflict);
     server.close().await;
 }
 
@@ -1476,6 +1586,8 @@ async fn the_same_people_share_one_conversation() {
         channel: direct.clone(),
         name: Some("x".into()),
         topic: None,
+        before_name: None,
+        before_topic: None,
     };
     assert_eq!(code(run(&server, "owner", rename).await), Code::NotFound);
 
@@ -1730,6 +1842,7 @@ async fn each_reader_follows_their_own_view_of_the_workspace() {
             allow: Permissions::NONE,
             deny: of(&[Permission::ViewChannel]),
         }],
+        before: None,
     };
     run(&server, "owner", deny).await.unwrap();
     for (socket, expected) in [(&mut *mira, 0), (&mut *owner, 2)] {
@@ -1804,6 +1917,8 @@ async fn a_burst_of_changes_is_read_once() {
             name: Some(name.into()),
             description: None,
             icon_seed: None,
+            before_name: None,
+            before_description: None,
         };
         run(&server, "owner", settings).await.unwrap();
     }

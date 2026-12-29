@@ -3,6 +3,7 @@ use crate::{
     Answer, Ctx, Error, Handle, Result, View,
     access::{Permission, Scope, audit, require, visible_channels},
     bots::{belongs, digest, hint, name},
+    seen::{check_seen, check_text},
     stored_id,
 };
 use aulora_api::{
@@ -127,17 +128,6 @@ impl Handle for CreateWebhook {
     }
 }
 
-/// Fails if somebody else has made something else of it since the caller looked. Whoever wants
-/// what is there already changes nothing.
-fn check_seen<T: PartialEq>(seen: Option<&T>, now: &T, wanted: &T) -> Result<()> {
-    if seen.is_some_and(|seen| seen != now) && wanted != now {
-        return Err(Error::conflict(
-            "Someone else has just changed this webhook. Look at it again.",
-        ));
-    }
-    Ok(())
-}
-
 impl Handle for UpdateWebhook {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         // Locked, so what the caller saw can be compared.
@@ -146,7 +136,7 @@ impl Handle for UpdateWebhook {
         let mut next = old.clone();
         if let Some(wanted) = &self.name {
             next = name(wanted, MAX_NAME)?;
-            check_seen(self.before_name.as_ref(), &old, &next)?;
+            check_text(self.before_name.as_deref(), &old, &next)?;
             if next != old {
                 changed.push("name");
             }

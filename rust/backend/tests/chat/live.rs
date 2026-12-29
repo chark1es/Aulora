@@ -319,6 +319,7 @@ async fn nothing_arrives_once_access_is_lost() {
     let set = SetRolePermissions {
         role: id("everyone"),
         permissions: Permissions::of(&[Permission::ViewChannel, Permission::SendMessages]),
+        before: None,
     };
     run(&server, "owner", set).await.unwrap();
     // Both end at once, and which of them is first says nothing.

@@ -91,6 +91,10 @@ async fn a_reminder_wakes_each_phone_once() {
         people: None,
         roles: None,
         invite_only: None,
+        before_title: None,
+        before_description: None,
+        before_people: None,
+        before_roles: None,
     };
     hall.run(&mira, &rename).await.unwrap();
     assert!(woken(&hall).await.is_empty());

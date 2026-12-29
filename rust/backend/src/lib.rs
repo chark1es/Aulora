@@ -41,6 +41,7 @@ mod people;
 mod reseal;
 mod roles;
 mod seats;
+mod seen;
 mod session;
 mod socket;
 pub mod stopping;

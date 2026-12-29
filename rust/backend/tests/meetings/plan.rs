@@ -398,6 +398,10 @@ fn update(meeting: &Id) -> UpdateMeeting {
         people: None,
         roles: None,
         invite_only: None,
+        before_title: None,
+        before_description: None,
+        before_people: None,
+        before_roles: None,
     }
 }
 
@@ -474,9 +478,22 @@ async fn whoever_is_in_the_call_keeps_their_place_when_the_list_changes() {
     let (_, generation) = hall.enter(&theo, &meeting).await;
     let only = UpdateMeeting {
         people: Some(vec![id("ears")]),
+        before_people: Some(vec![id("theo"), id("sam")]),
         ..update(&meeting)
     };
     hall.run(&mira, &only).await.unwrap();
+    // An older list would invite them again, and an older title would come back.
+    let late = UpdateMeeting {
+        people: Some(vec![id("theo"), id("sam"), id("mira")]),
+        ..only
+    };
+    assert_eq!(code(hall.run(&mira, &late).await), Code::Conflict);
+    let late = UpdateMeeting {
+        title: Some("Review".into()),
+        before_title: Some("Another".into()),
+        ..update(&meeting)
+    };
+    assert_eq!(code(hall.run(&mira, &late).await), Code::Conflict);
     assert_eq!(users(&hall.see(&mira, &call.id).await), ["mira", "theo"]);
     // And they can come back, but nobody else from the old list.
     hall.run(&theo, &leave(&call.id, generation)).await.unwrap();

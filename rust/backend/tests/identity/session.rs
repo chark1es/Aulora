@@ -646,6 +646,8 @@ async fn signing_out_answers_at_once_and_ends_every_socket_soon() {
         name: Some("Renamed after it".into()),
         description: None,
         icon_seed: None,
+        before_name: None,
+        before_description: None,
     };
     world.command(&phone, &rename).await.ok();
     let end = answered + Duration::from_secs(2);
@@ -689,6 +691,8 @@ async fn a_socket_that_ends_its_own_session_hears_of_that_and_nothing_else() {
         name: Some("Renamed after it".into()),
         description: None,
         icon_seed: None,
+        before_name: None,
+        before_description: None,
     };
     world.command(&phone, &rename).await.ok();
     while !matches!(other.next().await, Some(Server::Event { .. })) {}

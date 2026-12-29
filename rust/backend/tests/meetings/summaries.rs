@@ -295,6 +295,7 @@ async fn a_failure_is_shown_and_can_be_tried_again() {
     let title = RenameTranscript {
         transcript: transcript.clone(),
         title: "Mine".into(),
+        before: None,
     };
     hall.run(&mira, &title).await.unwrap();
     hall.outside.say(PLAN);
@@ -387,6 +388,7 @@ async fn a_corrected_summary_keeps_its_title_and_language() {
     let transcript = finished(&hall, &[(1, 0, 10, "Hello.")]).await;
     let edit = |overview: String| EditSummary {
         transcript: transcript.clone(),
+        before: None,
         summary: Summary {
             title: "Other".into(),
             overview,
@@ -408,6 +410,19 @@ async fn a_corrected_summary_keeps_its_title_and_language() {
         (summary.language.as_deref(), read.summary_edited_at),
         (Some("en"), Some(hall.now()))
     );
+    // Somebody who still sees another one doesn't replace this one.
+    let over = |overview: &str, before: &Summary| EditSummary {
+        before: Some(before.clone()),
+        ..edit(overview.into())
+    };
+    let first = Summary {
+        overview: "We met.".into(),
+        ..summary.clone()
+    };
+    let late = hall.run(&mira, &over("We met often.", &first)).await;
+    assert_eq!(code(late), Code::Conflict);
+    let again = over("We met often.", &summary);
+    hall.run(&mira, &again).await.unwrap();
     hall.close().await;
 }
 
@@ -422,6 +437,7 @@ async fn an_answer_without_a_summary_replaces_nothing() {
     let transcript = finished(&hall, &[(1, 0, 10, "Hello.")]).await;
     let edit = EditSummary {
         transcript: transcript.clone(),
+        before: None,
         summary: Summary {
             overview: "Corrected.".into(),
             ..Summary::default()

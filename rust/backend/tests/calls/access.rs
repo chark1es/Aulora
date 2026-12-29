@@ -108,6 +108,7 @@ async fn a_token_is_for_one_seat_and_allows_what_its_holder_may_send() {
             allow: Permissions::NONE,
             deny: Permissions::of(&[Permission::UseVideo, Permission::Speak]),
         }],
+        before: None,
     };
     let owner = world.person("owner").await;
     world.run(&owner, &overrides).await.unwrap();
@@ -240,6 +241,7 @@ async fn whoever_loses_the_channel_is_out_at_once() {
     let role = SetRolePermissions {
         role: id("everyone"),
         permissions: Permissions::of(&[Permission::ViewChannel]),
+        before: None,
     };
     world.run(&owner, &role).await.unwrap();
     is_out(&world, &sam, &call, seat, &token).await;
