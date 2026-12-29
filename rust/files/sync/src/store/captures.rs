@@ -5,7 +5,7 @@ use crate::{
     Error,
     rules::{
         account::{Item, Unheld},
-        capture::{Loss, again_after, near_a_write},
+        capture::{self, Loss, again_after, near_a_write},
         place::precedes,
     },
     store::{
@@ -315,20 +315,25 @@ pub(crate) async fn put_off(
     Ok(())
 }
 
-/// An attempt at a revision failed. Says when the next one starts, or that this
-/// was the last.
+/// An attempt at a revision failed, perhaps because Drive says that it is `missing`. Says when the
+/// next one starts, or that this was the last.
 pub(crate) async fn failed_try(
     db: &mut PgConnection,
     link: &str,
     revision: &str,
     now: i64,
+    missing: bool,
 ) -> Result<Option<i64>, Error> {
     let tries: i32 = sqlx::query_scalar(
-        "UPDATE drive_revisions SET tries=tries+1 WHERE link_id=$1 AND revision_id=$2
-         RETURNING tries",
+        "UPDATE drive_revisions SET tries=tries+1,
+           missed_from=CASE WHEN $4 AND missed=0 THEN $3 ELSE missed_from END,
+           missed=missed+CASE WHEN $4 THEN 1 ELSE 0 END
+         WHERE link_id=$1 AND revision_id=$2 RETURNING tries",
     )
     .bind(link)
     .bind(revision)
+    .bind(now)
+    .bind(missing)
     .fetch_one(&mut *db)
     .await?;
     let next = again_after(tries).map(|wait| now + wait);
@@ -351,6 +356,23 @@ pub(crate) async fn failed_group(
         .execute(db)
         .await?;
     Ok(next.is_some())
+}
+
+/// Whether the attempts so far prove that Drive no longer has the revision.
+pub(crate) async fn is_gone(
+    db: &mut PgConnection,
+    link: &str,
+    revision: &str,
+    now: i64,
+) -> Result<bool, Error> {
+    let (missed, since) = sqlx::query_as::<_, (i32, Option<i64>)>(
+        "SELECT missed, missed_from FROM drive_revisions WHERE link_id=$1 AND revision_id=$2",
+    )
+    .bind(link)
+    .bind(revision)
+    .fetch_one(db)
+    .await?;
+    Ok(capture::is_gone(missed, since, now))
 }
 
 /// The attempts are over: a durable gap says why the bytes are not here.
@@ -436,7 +458,7 @@ pub(crate) async fn insert_capture(
 /// An editor asks for what could not be fetched to be tried again. The gaps stay.
 pub(crate) async fn reopen_lost(db: &mut PgConnection, link: &str, now: i64) -> Result<u64, Error> {
     let reopened = sqlx::query(
-        "UPDATE drive_revisions SET lost=NULL, tries=0, look_at=$2
+        "UPDATE drive_revisions SET lost=NULL, tries=0, missed=0, look_at=$2
          WHERE link_id=$1 AND lost IS NOT NULL AND held IS NULL AND imported IS NULL",
     )
     .bind(link)

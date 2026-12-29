@@ -220,7 +220,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let (id, now) = (&fetch.revision, self.now());
         let wanted = store::wanted(&mut db, &link.id, id).await?.is_some();
         if wanted
-            && store::failed_try(&mut db, &link.id, id, now)
+            && store::failed_try(&mut db, &link.id, id, now, false)
                 .await?
                 .is_none()
         {

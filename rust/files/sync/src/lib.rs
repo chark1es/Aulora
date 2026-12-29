@@ -48,6 +48,9 @@ pub const SCHEMA: &str = include_str!("../migrations/0001_sync.sql");
 /// What ending a link needs, on top of [`SCHEMA`].
 pub const ENDS: &str = include_str!("../migrations/0002_end.sql");
 
+/// What telling a revision that is gone from one that can't be read needs, on top of [`ENDS`].
+pub const MISSED: &str = include_str!("../migrations/0003_missed.sql");
+
 /// Apply the log's standalone schema and the sync tables, once.
 #[cfg(feature = "standalone")]
 pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
@@ -70,6 +73,15 @@ pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
     .await?;
     if !ends {
         sqlx::raw_sql(ENDS).execute(&mut *tx).await?;
+    }
+    let missed = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('drive_revisions')
+         AND attname='missed' AND NOT attisdropped)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !missed {
+        sqlx::raw_sql(MISSED).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     Ok(())

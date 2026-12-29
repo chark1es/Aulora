@@ -65,6 +65,14 @@ fn attempts_are_bounded() {
 }
 
 #[test]
+fn only_three_misses_over_eleven_minutes_are_a_loss() {
+    assert!(is_gone(3, Some(0), 660_000));
+    assert!(!is_gone(2, Some(0), 660_000), "the third failed otherwise");
+    assert!(!is_gone(3, Some(0), 659_999), "too soon");
+    assert!(!is_gone(3, None, 660_000) && !is_gone(0, None, 0));
+}
+
+#[test]
 fn no_answer_and_an_error_are_told_apart() {
     assert_eq!(Answer::of(DriveError::Timeout), Answer::Lost);
     assert_eq!(Answer::of(DriveError::Server), Answer::Error);

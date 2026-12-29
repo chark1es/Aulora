@@ -243,16 +243,20 @@ pub(crate) async fn observe(
     .bind(&obs.last_user)
     .fetch_one(&mut *db)
     .await?;
-    // Seen again after Drive said it was gone, that was no proof. Pinned by
-    // somebody after Aulora could not pin it, it can be read after all.
+    // Seen again after Drive said it was gone, that was no proof, and neither is what Drive says
+    // next on its own. Pinned by somebody after Aulora could not pin it, it can be read after all.
+    let read = !matches!(entry.source, Source::UploadResponse | Source::StatusQuery);
     let contradicts = sqlx::query_scalar::<_, bool>(
         "INSERT INTO drive_revisions AS r (link_id,revision_id,first_seq,md5,size,modified_time,
            seen_over) VALUES ($1,$2,$3,$4,$5,$6,(SELECT pair_revision FROM drive_links WHERE id=$1))
          ON CONFLICT (link_id,revision_id) DO UPDATE SET
          md5=coalesce(r.md5, excluded.md5), size=coalesce(r.size, excluded.size),
          modified_time=coalesce(r.modified_time, excluded.modified_time),
-         lost=CASE WHEN r.lost='G2' OR (r.lost IN ('G3','G5') AND $7) THEN NULL ELSE r.lost END,
-         tries=CASE WHEN r.lost='G2' OR (r.lost IN ('G3','G5') AND $7) THEN 0 ELSE r.tries END
+         lost=CASE WHEN r.lost='G2' OR (r.lost IN ('G3','G5') AND $7)
+           OR (r.lost IS NOT NULL AND r.missed>0 AND $8) THEN NULL ELSE r.lost END,
+         tries=CASE WHEN r.lost='G2' OR (r.lost IN ('G3','G5') AND $7)
+           OR (r.lost IS NOT NULL AND r.missed>0 AND $8) THEN 0 ELSE r.tries END,
+         missed=CASE WHEN $8 THEN 0 ELSE r.missed END
          RETURNING coalesce(md5<>$4, false) OR coalesce(size<>$5, false)",
     )
     .bind(entry.link)
@@ -262,6 +266,7 @@ pub(crate) async fn observe(
     .bind(size)
     .bind(&obs.modified_time)
     .bind(obs.keep_forever.unwrap_or(false))
+    .bind(read)
     .fetch_one(db)
     .await?;
     Ok(Recorded {

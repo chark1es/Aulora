@@ -263,6 +263,7 @@ async fn gaps_are_true(world: &World) -> Check {
                     |r: &crate::common::fake::Rev| r.pinned && state.was_wrong("left out", &r.id);
                 is("not pinned") && (pins < 200 || file.revisions.iter().any(hidden))
             }
+            ("G3", "Drive gave no clear answer about it") => gone(id) || is("denied"),
             ("G4", "download denied or failed") => is("not served"),
             ("G5", "pin-headroom") => pins >= 180,
             ("G5", "pin-reserve") => pins >= 120,

@@ -475,6 +475,48 @@ both!(
 
 // So is it once Drive has said again and again that the revision is gone, since a
 // head is never deleted.
+// Every attempt has to say so. One such answer after failures of another kind may come from a copy
+// that has not heard of the revision, while it is the head.
+both!(
+    r12_one_not_found_after_other_failures_leaves_the_doubt,
+    |shared| {
+        let world = World::single(shared).await;
+        let extra = listed_only(&world, "2099-12-31T23:59:59.999Z").await;
+        world.save(&pdf(U)).await;
+        world.engine.schedule().await.unwrap();
+        for _ in 0..2 {
+            world.engine.run_next("worker-a").await.unwrap();
+        }
+        assert_eq!(world.status().await.state, LinkState::Blocked);
+        // Listings leave it out from here on, so nothing says that it is there.
+        world.fake.hide(&extra);
+        // Two attempts, each with five retries.
+        for _ in 0..12 {
+            let failed = Effect::Fail(Failure::Server);
+            world.fake.fault(Kind::Revision, 0, failed);
+        }
+        let missing = Effect::Fail(Failure::NotFound);
+        world.fake.fault(Kind::Revision, 0, missing);
+        world.run().await;
+        assert!(world.fake.state().faults.is_empty(), "all were met");
+        assert_eq!(
+            world.gaps_of(&extra).await,
+            ["G3 Drive gave no clear answer about it"]
+        );
+        let status = world.status().await;
+        assert_eq!(status.state, LinkState::Blocked, "{status:?}");
+        assert_eq!(world.fake.calls(Kind::Final), 0, "nothing goes over it");
+        // An editor tries again, and this time it can be had.
+        world.engine.retry(&world.mira, &world.link).await.unwrap();
+        world.run().await;
+        assert_eq!(
+            world.bytes(world.capture_of(&extra).await.revision).await,
+            pdf(X)
+        );
+        assert_eq!(world.status().await.state, LinkState::Active);
+    }
+);
+
 both!(r12_a_revision_that_is_gone_blocks_nothing, |shared| {
     let world = World::single(shared).await;
     let extra = listed_only(&world, "2099-12-31T23:59:59.999Z").await;

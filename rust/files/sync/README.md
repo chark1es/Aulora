@@ -112,7 +112,7 @@ version a reading goes before it.
  is it the head? ── yes ─▶ leave it to a pull, pin nothing
       │ no
       ▼
- revisions.get ── omitted from the listing? G1 ── three 404s over 11 min: G2
+ revisions.get ── omitted from the listing? G1 ── three 404s over 11 min: G2, any other mixture: G3
       ▼
  pinned already? ── no ─▶ at least 180 pins? ── yes ─▶ G5
       │ yes                    │ no
@@ -460,7 +460,7 @@ failed captures again. Their gaps stay.
 
 ## Schema
 
-[The migration](migrations/0001_sync.sql) applies on top of the log's.
+[The migrations](migrations) apply on top of the log's.
 
 | Table | Holds |
 | --- | --- |
@@ -637,7 +637,9 @@ Each takes the side that cannot lose a version or write to Drive on a guess.
 - **Interval not inspected** blocks pushes but not pulls, so that fixture (d)'s
   import of C off U still happens.
 - **One 404 proves nothing.** G2 needs three, over at least 11 minutes, with the
-  file in reach each time. If the revision is seen again, it is wanted again.
+  file in reach each time and with no other failure and no sighting among them. Any
+  other mixture is G3, which keeps the doubt. If the revision is seen again, it is
+  wanted again.
 - **A minute's grace** before a pin is spent on a revision that was only listed.
 - **G3** also covers a pin state that cannot be read, **G4** a file too large for
   the log, and **G6** bytes that the log refuses.

@@ -108,6 +108,7 @@ pub fn module() -> Module {
         )
         .migration(1315, "ended links to drive", aulora_drive_sync::ENDS)
         .migration(1316, "files of every kind", aulora_files::ANY_FILE)
+        .migration(1317, "versions gone from drive", aulora_drive_sync::MISSED)
         // The bytes of versions and what Drive's sync remembers are sealed with the
         // log's own keys. Those are sealed here, so nothing else has to change.
         .sealed("file_keys", "sealed", LOG_KEY, "version::text")
