@@ -27,8 +27,8 @@ struct Page {
     /// The one that is being changed, with its new value.
     open: RwSignal<Option<String>>,
     value: Text,
-    /// Why the last change didn't work, below the variable that it was about.
-    problem: RwSignal<Option<String>>,
+    /// Which variable the last change was about that didn't work, and why.
+    problem: RwSignal<Option<(String, String)>>,
 }
 
 impl Page {
@@ -42,14 +42,14 @@ impl Page {
     fn change(self, change: ChangeOverrides) {
         self.problem.set(None);
         let mut keys = change.set.iter().map(|(key, _)| key).chain(&change.clear);
-        let about = keys.next().cloned();
+        let about = keys.next().cloned().unwrap_or_default();
         spawn_local(async move {
             let http = self.shell.http();
             let done = with_proof(|| http.call::<()>(path::SETTINGS, &change)).await;
             match done {
                 Ok(()) => {
                     // Somebody can be at the next one by now.
-                    if self.open.try_get_untracked() == Some(about) {
+                    if self.open.try_get_untracked() == Some(Some(about)) {
                         self.value.reset(String::new());
                         self.open.try_set(None);
                     }
@@ -57,7 +57,7 @@ impl Page {
                     self.found.load();
                 }
                 Err(failure) => {
-                    self.problem.try_set(Some(failure.message));
+                    self.problem.try_set(Some((about, failure.message)));
                 }
             }
         });
@@ -81,7 +81,14 @@ impl Page {
                 });
             })
         });
-        let (key, own) = (one.key.clone(), one.key.clone());
+        let (key, own, about) = (one.key.clone(), one.key.clone(), one.key.clone());
+        // Also for a reset, which has no form.
+        let problem = move || {
+            self.problem.with(|problem| {
+                let (own, why) = problem.as_ref()?;
+                (*own == about).then(|| why.clone())
+            })
+        };
         let edit = here.then(|| {
             let variable = one.clone();
             button("Change", one.key.clone(), move || self.begin(&variable))
@@ -104,6 +111,9 @@ impl Page {
                     </div>
                     <div class="actions">{link} {edit} {reset}</div>
                 </div>
+                <p class="problem" role="alert">
+                    {problem}
+                </p>
                 {editor}
             </li>
         }
@@ -123,9 +133,6 @@ impl Page {
         view! {
             <form on:submit=save>
                 <TextField label kind value=self.value.value />
-                <p class="problem" role="alert">
-                    {move || self.problem.get()}
-                </p>
                 <div class="actions">
                     <button class="button primary" type="submit">
                         "Save"
@@ -202,20 +209,11 @@ pub fn page(shell: Shell) -> AnyView {
             {groups}
         })
     };
-    // A reset is outside of any form, so its refusal stands up here.
-    let refused = move || {
-        page.problem
-            .get()
-            .filter(|_| page.open.with(Option::is_none))
-    };
     view! {
         {page.found.state()}
         <p>
             "What is set here wins over the deployment, at once and on every server. The deployment's own
             values are never shown."
-        </p>
-        <p class="problem" role="alert">
-            {refused}
         </p>
         <TextField label="Find a variable" value=text required=false />
         <Choice
