@@ -127,7 +127,7 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `S3_REGION` | us-east-1 | The bucket's region. |
 | `S3_ACCESS_KEY` | aulora | The account there. The bundled MinIO takes it as its own. |
 | `S3_SECRET_KEY` 🔒 | generated | Its secret. |
-| `FILE_RETENTION_DAYS` |  | For how many days replaced versions of a file keep their content, at least 30. Without it they stay. |
+| `FILE_RETENTION_DAYS` |  | For how many days replaced versions of a file keep their content, at least 30. Without it they stay. A version that somebody brings back in Google Drive can go together with the older one that has the same content. |
 | `UPLOAD_MAX_BYTES` | 26214400 | The largest upload, until an owner saves a limit in the app. |
 | `UPLOAD_RATE_LIMIT` | 300 | How many uploads somebody can begin in a burst. If only the next one is set, 30. |
 | `UPLOAD_RATE_WINDOW_MS` | 30000 | In how many milliseconds that many can begin again. If only the one before is set, 60000. |

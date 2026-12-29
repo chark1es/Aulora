@@ -97,8 +97,12 @@ failed pin or download does not.
 another one. Then somebody else's version has the upload's bytes in the ledger, and is the one
 that the upload displaced. So a revision counts as ours, and its bytes as kept, only once a
 listing, a head read or `revisions.get` gives it the bytes of a session, and only as long as
-retention has left the log the save of that session. Until then it is asked about like any other. A reply's version still counts against a stale read, but at the same
-version a reading goes before it.
+retention has left the log the save of that session. Until then it is asked about like any other.
+A reply's version still counts against a stale read, but at the same version a reading goes
+before it.
+
+A version that somebody brings back in Drive can expire together with the older save that has the
+same content: it is kept as that save, and gets no time of its own.
 
 ## Recovering what a push displaced
 
