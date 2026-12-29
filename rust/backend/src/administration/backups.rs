@@ -24,6 +24,8 @@ struct Run {
     message: Option<String>,
     one_disk: bool,
     passed: Option<bool>,
+    /// The key to it is in the bundled Vault, whose storage it doesn't have.
+    without_vault: bool,
 }
 
 /// What the runner's history says.
@@ -48,18 +50,27 @@ pub(super) struct Facts {
     ignored_since: Option<i64>,
 }
 
-type Row = (String, i64, Option<i64>, Option<String>, bool, Option<bool>);
+type Row = (
+    String,
+    i64,
+    Option<i64>,
+    Option<String>,
+    bool,
+    Option<bool>,
+    bool,
+);
 
 async fn newest(db: &mut PgConnection, states: &[&str]) -> Result<Option<Run>> {
     let row = sqlx::query_as::<_, Row>(
-        "SELECT state, finished_at, bytes, message, one_disk, check_passed FROM backup_runs
-         WHERE state = ANY($1) AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1",
+        "SELECT state, finished_at, bytes, message, one_disk, check_passed, without_vault
+         FROM backup_runs WHERE state = ANY($1) AND finished_at IS NOT NULL
+         ORDER BY finished_at DESC LIMIT 1",
     )
     .bind(states)
     .fetch_optional(db)
     .await?;
-    Ok(
-        row.map(|(state, at, bytes, message, one_disk, passed)| Run {
+    Ok(row.map(
+        |(state, at, bytes, message, one_disk, passed, without_vault)| Run {
             state: match state.as_str() {
                 "succeeded" => BackupState::Succeeded,
                 "incomplete" => BackupState::Incomplete,
@@ -70,8 +81,9 @@ async fn newest(db: &mut PgConnection, states: &[&str]) -> Result<Option<Run>> {
             message,
             one_disk,
             passed,
-        }),
-    )
+            without_vault,
+        },
+    ))
 }
 
 pub(super) async fn read(env: &Env, db: &mut PgConnection) -> Result<Facts> {
@@ -204,6 +216,15 @@ pub(super) fn judge(facts: &Facts, first_at: i64, now: i64) -> Vec<Check> {
                         .into(),
                 );
             }
+            if good.without_vault {
+                say(
+                    broken,
+                    "The last backup doesn't have Vault's storage, which holds the key to it. If \
+                     this machine is lost, nobody can read that backup. On the machine, `docker \
+                     compose logs vault-copy` says why. Then make a new one."
+                        .into(),
+                );
+            }
             if facts.lost > 0 {
                 let what = if good.state == BackupState::Incomplete {
                     "and not every one of them is in a backup. Look at the disk. If they can't be \
@@ -284,6 +305,7 @@ mod tests {
             message: None,
             one_disk: false,
             passed: None,
+            without_vault: false,
         }
     }
 
@@ -388,6 +410,14 @@ mod tests {
             [Level::Broken]
         );
         assert_eq!(levels(&with(|r| r.one_disk = true), 0), [Level::Warning]);
+        let closed = with(|r| r.without_vault = true);
+        assert_eq!(levels(&closed, 0), [Level::Broken]);
+        // Whoever has turned the nightly ones off only reads it.
+        let off = Facts {
+            off: true,
+            ..closed
+        };
+        assert_eq!(levels(&off, 0), [Level::Warning, Level::Warning]);
         for (newly, level) in [(true, Level::Broken), (false, Level::Warning)] {
             for state in [BackupState::Incomplete, BackupState::Succeeded] {
                 let facts = Facts {

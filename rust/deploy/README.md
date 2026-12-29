@@ -434,7 +434,7 @@ the key.
 
 **What a new machine needs, if this one is lost:** `.env`, `vault-unseal.json`, and a backup from the second store. `.env` has the root key only wrapped, and what unwraps it is in Vault's storage alone. So every backup has a copy of
 that storage, closed as it is on the disk. The service `vault-copy` makes it, and it is always from after the dump.
-Backups from before `vault setup`, and those of the first previews, don't have it. So run `auloractl backup` after the setup. `auloractl check` warns if the newest backup lacks it.
+Backups from before `vault setup`, and those of the first previews, don't have it. So run `auloractl backup` after the setup. `auloractl check` warns if the newest backup lacks it. If one from after the setup does, owners also read so in the server settings and get mail.
 `auloractl restore <name> --replace` puts it back first, opens Vault, and only then goes on with the data. It never
 touches a Vault that has a key already.
 

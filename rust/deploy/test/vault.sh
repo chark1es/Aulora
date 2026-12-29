@@ -84,6 +84,8 @@ grep -q "doesn't have Vault's storage" "$work/errors"
 ctl check > "$work/check" || true
 grep -q '^warning  vault in backups: if this machine is lost' "$work/check" || { cat "$work/check"; fail 'nobody warns'; }
 sql "SELECT message FROM backup_runs ORDER BY requested_at DESC LIMIT 1" | has "Vault's storage isn't in this backup"
+# Owners hear of that one, and of no other.
+[ "$(sql "SELECT string_agg(without_vault::text, ',' ORDER BY requested_at DESC) FROM (SELECT * FROM backup_runs ORDER BY requested_at DESC LIMIT 2) AS runs")" = true,false ]
 compose start vault-copy
 
 step 'one that was replaced, as by an update, is opened again'

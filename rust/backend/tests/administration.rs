@@ -239,6 +239,51 @@ async fn owners_hear_when_backups_fail_or_stop() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn owners_hear_when_a_backup_lacks_the_storage_of_vault() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    let hour_later = async || {
+        office.server.advance(HOUR);
+        office.drain().await;
+        office.letters()
+    };
+    // One from before the column says nothing, like one of a server without that Vault.
+    backup(&office, "succeeded", 0).await;
+    assert!(hour_later().await.is_empty());
+    let fine = about(&overview(&office).await, "backups");
+    assert!(fine.len() == 1 && fine[0].0 == Level::Ok, "{fine:?}");
+
+    backup(&office, "succeeded", 0).await;
+    let newest = "UPDATE backup_runs SET without_vault = true
+        WHERE finished_at = (SELECT max(finished_at) FROM backup_runs)";
+    office.sql(newest).await;
+    let closed = about(&overview(&office).await, "backups");
+    assert!(
+        closed.len() == 1 && closed[0].0 == Level::Broken,
+        "{closed:?}"
+    );
+    assert!(closed[0].1.contains("Vault's storage"), "{closed:?}");
+    let letters = hour_later().await;
+    let to: Vec<&str> = letters.iter().map(|(to, _)| to.as_str()).collect();
+    assert_eq!(to, ["mira@example.com", "theo@example.com"]);
+    assert!(letters[0].1.contains("Vault's storage"));
+    // Once, and a failure after it doesn't hide it.
+    assert!(hour_later().await.is_empty());
+    backup(&office, "failed", 0).await;
+    let both = about(&overview(&office).await, "backups");
+    assert!(both.len() == 2 && both[1] == closed[0], "{both:?}");
+
+    // The next whole one ends it.
+    office.server.advance(HOUR);
+    backup(&office, "succeeded", 0).await;
+    let fine = about(&overview(&office).await, "backups");
+    assert!(fine.len() == 1 && fine[0].0 == Level::Ok, "{fine:?}");
+    assert!(hour_later().await.is_empty());
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_never_had_a_backup_says_so_after_two_days() {
     let Some(office) = office(&[]).await else {
         return;
