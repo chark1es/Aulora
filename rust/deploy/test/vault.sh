@@ -75,7 +75,7 @@ done
 if operator backup vault "$old" 2> "$work/errors"; then fail 'the old backup has it too'; fi
 grep -q "doesn't have Vault's storage" "$work/errors"
 ctl check > "$work/check" || true
-if grep 'vault in backups' "$work/check"; then fail 'it warns although all is well'; fi
+grep -qx 'ok       vault in backups' "$work/check" || { cat "$work/check"; fail 'it warns although all is well'; }
 # Without the copies a backup goes on, and says what is missing.
 compose stop vault-copy
 ctl backup
@@ -142,13 +142,16 @@ ctl backup
 last=$(operator backup vault)
 sql "UPDATE workspace SET name = 'lost with the machine'"
 in_backups "cd /backup && tar -c runs objects" > "$work/backups.tar"
+# These two aren't of this installation, and would keep its networks. backup.sh left the store.
+docker network disconnect aulora_out aulora-test-store
 docker network disconnect aulora_front "$relay"
 compose --profile '*' down --volumes
 [ -z "$(docker volume ls -q --filter label=com.docker.compose.project=aulora)" ]
 status=0
 ctl install --yes > "$work/output" 2>&1 || status=$?
 [ "$status" = 3 ] || { cat "$work/output"; fail "it ended with $status"; }
-grep -q 'the one on this machine is empty' "$work/output"
+grep -q 'the one on this machine is empty' "$work/output" || { cat "$work/output"; fail 'it does not say why'; }
+docker network connect --alias elsewhere aulora_out aulora-test-store
 # Here they come from the old disk. backup.sh fetches one from the second store.
 compose run --rm -T --entrypoint sh backup -c 'cd /backup && tar -x' < "$work/backups.tar"
 if ctl restore "$last" --replace > "$work/output" 2>&1; then fail 'it opened Vault without its key'; fi
@@ -165,4 +168,6 @@ ctl go-live
 server_ready
 token=$(session) || fail 'the second factor is unreadable'
 python3 -I "$here/client.py" $api alive "$token"
-aulora doctor | has 'active version 2 from vault'
+# Without mail the doctor would call the server broken.
+mail_join
+well 'active version 2 from vault'
