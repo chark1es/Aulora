@@ -47,6 +47,8 @@ jobs:
       publish: ${{ steps.plan.outputs.publish }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
       parts: ${{ steps.plan.outputs.parts }}
+      # From rust/deploy/release/keys.txt of this commit.
+      keys: ${{ steps.plan.outputs.keys }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -61,7 +63,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CONFIRMED: ${{ inputs.publish }}
-          AULORA_RELEASE_KEYS: ${{ vars.AULORA_RELEASE_KEYS }}
+          SIGNED: ${{ inputs.signed }}
           AULORA_ANDROID_PAGE: ${{ vars.AULORA_ANDROID_PAGE }}
           AULORA_ANDROID_TRACK: ${{ vars.AULORA_ANDROID_TRACK }}
           AULORA_IOS_PAGE: ${{ vars.AULORA_IOS_PAGE }}
@@ -125,7 +127,7 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
           VERSION: ${{ needs.plan.outputs.version }}
-          KEYS: ${{ vars.AULORA_RELEASE_KEYS }}
+          KEYS: ${{ needs.plan.outputs.keys }}
           SOURCE: ${{ github.server_url }}/${{ github.repository }}
         run: |
           mkdir -p "$RUNNER_TEMP/images"
@@ -229,7 +231,7 @@ jobs:
       NAME: ${{ matrix.name }}
       TARGET: ${{ matrix.target }}
       AULORA_VERSION: ${{ needs.plan.outputs.version }}
-      AULORA_RELEASE_KEYS: ${{ vars.AULORA_RELEASE_KEYS }}
+      AULORA_RELEASE_KEYS: ${{ needs.plan.outputs.keys }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -518,7 +520,7 @@ jobs:
       contents: read
     env:
       VERSION: ${{ needs.plan.outputs.version }}
-      AULORA_RELEASE_KEYS: ${{ vars.AULORA_RELEASE_KEYS }}
+      AULORA_RELEASE_KEYS: ${{ needs.plan.outputs.keys }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -556,7 +558,7 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       TAG: ${{ needs.plan.outputs.tag }}
       PRERELEASE: ${{ needs.plan.outputs.prerelease }}
-      AULORA_RELEASE_KEYS: ${{ vars.AULORA_RELEASE_KEYS }}
+      AULORA_RELEASE_KEYS: ${{ needs.plan.outputs.keys }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -605,14 +607,37 @@ jobs:
         run: |
           skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
           owner=$(tr '[:upper:]' '[:lower:]' <<< "$GITHUB_REPOSITORY_OWNER")
+          # The digest that a tag has now, or nothing if there is none. It fails if nobody knows.
+          there() {
+            for _ in 1 2 3 4 5; do
+              if skopeo inspect --raw "docker://$1" > "$RUNNER_TEMP/there" 2> "$RUNNER_TEMP/why"; then
+                echo "sha256:$(sha256sum < "$RUNNER_TEMP/there" | cut -d' ' -f1)"
+                return 0
+              fi
+              if grep -qE 'manifest unknown|name unknown' "$RUNNER_TEMP/why"; then return 0; fi
+              sleep 5
+            done
+            # Said again and again, this is about a package that isn't there yet. If it were there
+            # and not ours, the push would be denied too, so nothing can be replaced.
+            if grep -qE 'denied|403 \(Forbidden\)' "$RUNNER_TEMP/why"; then return 0; fi
+            cat "$RUNNER_TEMP/why" >&2
+            return 1
+          }
+          # All of them before the first push.
           for image in proxy push server speech tools; do
             to=ghcr.io/$owner/aulora-$image
             want=$(jq -r ".$image" "$RUNNER_TEMP/images/digests.json")
-            if there=$(skopeo inspect --raw "docker://$to:$VERSION" 2>/dev/null | sha256sum) &&
-              [ "$(skopeo inspect --raw "docker://$to:$VERSION" 2>/dev/null | wc -c)" != 0 ] &&
-              [ "sha256:${there%% *}" != "$want" ]; then
+            now=$(there "$to:$VERSION") || {
+              echo "::error::ghcr.io doesn't say whether $to:$VERSION is there. Run this job again later"
+              exit 1
+            }
+            if [ -n "$now" ] && [ "$now" != "$want" ]; then
               echo "::error::$to:$VERSION is another image already"; exit 1
             fi
+          done
+          for image in proxy push server speech tools; do
+            to=ghcr.io/$owner/aulora-$image
+            want=$(jq -r ".$image" "$RUNNER_TEMP/images/digests.json")
             skopeo copy --all --preserve-digests --retry-times 3 \
               "oci:$RUNNER_TEMP/images/$image:$VERSION" "docker://$to:$VERSION"
             echo "$image=$want" >> "$GITHUB_OUTPUT"

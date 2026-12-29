@@ -1,0 +1,7 @@
+# The public keys that every server of 2.x trusts for its updates, one in each line. They are
+# built into every image and every auloractl, and there is no other place for them. Whoever can
+# sign with one of these can replace every server, so look at each change of this file twice.
+#
+# `auloractl release new-key` makes one. The first is in use, and the second is the spare one.
+# docs/rust-redesign/releasing-2.md says where the private halves go. As long as there is none
+# here, nothing is published.
