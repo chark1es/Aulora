@@ -455,6 +455,14 @@ It is in the same module too: the person's own events at Google and the meetings
   the clocks were when the reminder was given: after a change to summer or winter time they are an hour off until Aulora
   runs again. Meetings have none: the
   server announces those.
+- **One list says which reminders may be shown,** the `ReminderFile`. `Alert::List` has it before the system gets a
+  reminder and before it loses one, and `Alert::Later` and `Alert::TakeBack` wait until `listed` says that it is written.
+  Whatever shows a reminder asks the list first. If the file is missing or can't be read, nothing is shown. If it can't
+  be written, it is deleted, and tried again after half a minute. It has no words, only a short mark by which others are
+  told apart.
+- **What someone chooses on this phone counts without a connection.** Notices off, less to read, no sound or a pause take
+  back every reminder that is to come and says more than that, also before the server has said anything. They come back
+  with the calendar.
 
 ## Files of a workspace
 
@@ -489,18 +497,21 @@ anything else, and hands in what `Alert::Keep` had last. After every call it doe
 | `allowed` | At every start, whenever the app comes to the front, and after the system's question |
 | `reachable_at` | Apple or Google said where they find this phone, or another place |
 | `woken` | A push came, with its `serverId` and `messageId`. `Alert::Done` is its end |
+| `use_reminders` | Right after `use_notices`: what the `ReminderFile` has |
+| `answered`, `declined` | A button of a call that rings. Only the account of that notice answers, whatever they touch next |
 | `tapped` | Someone touched a notice. Hand back the `id` and the `place` that `Alert::Show` had, so that it works before the store is open |
 | `tapped_push` | They touched a text that the system showed for a push by itself |
 | `reopened` | Only on an iPhone: what the process for pushes left, when the app comes to the front |
-| `kept_notices` | `Alert::Keep` was carried out, or it failed |
+| `kept_notices`, `listed` | `Alert::Keep` or `Alert::List` was carried out, or it failed |
 | `zone` | The local time is another one |
 
 **What someone chose counts once it is written.** `KeptFile` writes what `Alert::Keep` has. If that fails, the settings
 say so, it comes again every half minute, and the file is emptied if it allows something else than what was chosen. A
 file that can't be read shows the least: only that there is something. No file at all is a phone where nobody has chosen.
 
-**An account that is gone** has its notices hidden by how their IDs begin, with `Alert::HideAll`. Whenever the app comes to
-the front, `begins` and `is_left_over` say what the system still shows of someone who isn't on this phone any more.
+**An account that is gone** has its notices hidden by how their IDs begin, with `Alert::HideAll`. At the start and whenever
+the app comes to the front, `Alert::HideOthers` has everything hidden that the system still shows of someone who isn't on
+this phone any more. If nobody knows yet who is signed in, it comes as soon as that is known.
 
 **Nobody is asked at the start.** If a server can wake this phone, two lines above the channels offer it: one brings the
 system's question, the other ends the offer. Without a relay on any server nobody is asked for anything, and Google
@@ -516,4 +527,5 @@ it the registration. When nobody is left, `Alert::DropAddress` says so to Apple 
 
 **On an iPhone** a push starts a process beside the app. [`apart`](src/apart.rs) is the client for it: hand it what
 `Alert::Keep` had, the push and the files of `Alert::Ledger`, and carry out what it returns until `outcome` has something.
-What it leaves goes to `reopened`, and its file goes with `Alert::TookIn`, once the store has it.
+Right before iOS gets that, `still` looks once more whether that person is still signed in and has chosen the same. What
+it leaves goes to `reopened`, and its file goes with `Alert::TookIn`, once the store has it.

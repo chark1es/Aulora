@@ -16,7 +16,7 @@ use aulora_api::{
 use aulora_client_notices::Notice;
 use aulora_screens::{
     Client,
-    alerts::{Alert, Allowed, is_left_over},
+    alerts::{Alert, Allowed, ReminderFile, Reminders, is_left_over},
 };
 use aulora_ui_uikit::turn;
 use block2::{DynBlock, RcBlock};
@@ -149,6 +149,9 @@ pub fn found(token: Option<Vec<u8>>) {
     app::tell(|client, now| client.reachable_at(token.map(|token| PushTarget::Ios { token }), now));
 }
 
+/// The process for pushes looks whether somebody is still signed in right before iOS gets its text.
+/// By then that text is on the screen, if it came just before they left.
+const LATE: u64 = 3_000;
 /// iOS gives thirty seconds for a silent push.
 const PATIENCE: u64 = 25_000;
 /// iOS takes a notice away in a thread of its own, and stops the app as soon as it is told that
@@ -245,6 +248,16 @@ impl Notices {
         shared::kept(&self.files.0).read()
     }
 
+    /// The reminders that iOS may have from an earlier run.
+    pub fn reminders(&self) -> Reminders {
+        ReminderFile::new(&self.files.0).read()
+    }
+
+    /// Whether the list is in its file, see [`Client::listed`].
+    pub fn list(&self, text: &str) -> bool {
+        ReminderFile::new(&self.files.0).write(text)
+    }
+
     /// The app came to the front.
     pub fn comes(&self) {
         self.reads.set(true);
@@ -257,13 +270,10 @@ impl Notices {
         client: &mut Client,
         now: aulora_account::Now,
     ) -> Vec<aulora_account::Do> {
-        let known = client.owners().zip(client.begins());
-        let Some((owners, begins)) = known.filter(|_| self.reads.take()) else {
+        let Some(owners) = client.owners().filter(|_| self.reads.take()) else {
             return vec![];
         };
         self.purge(&owners);
-        // A push can come while someone signs out, and the app can end before all is hidden.
-        hide_those(move |id| is_left_over(id, &begins));
         let mut out = vec![];
         for owner in owners {
             let Ok(text) = fs::read_to_string(self.files.of_pushes(&owner)) else {
@@ -315,7 +325,14 @@ impl Notices {
         let center = UNUserNotificationCenter::currentNotificationCenter();
         match alert {
             Alert::Hide(id) => hide(&center, id),
-            Alert::HideAll(begins) => hide_those(move |id| id.starts_with(&begins)),
+            Alert::HideAll(begins) => {
+                hide_those(move |id| id.starts_with(&begins));
+                turn::pause(LATE, 0, sweep);
+            }
+            Alert::HideOthers(begins) => {
+                hide_those(move |id| is_left_over(id, &begins));
+                forget_unlisted();
+            }
             Alert::Show(notice) => show(&center, &notice, None),
             Alert::Later(at, notice) => {
                 // It counts the time that passes, and takes nothing that is over.
@@ -358,8 +375,8 @@ impl Notices {
             }
             Alert::TookIn { owner } => self.took_in(&owner),
             Alert::Ledger { owner, text } => shared::write(&self.files.of_app(&owner), &text),
-            // The app does this itself.
-            Alert::Keep(_) => {}
+            // The app does these itself.
+            Alert::Keep(_) | Alert::List(_) => {}
             // The other process gets all pushes but the silent ones.
             Alert::Done(wake, _) => done(wake.as_ref()),
             // Only Apple wakes an iPhone.
@@ -376,6 +393,39 @@ fn show(center: &UNUserNotificationCenter, notice: &Notice, then: Option<&UNNoti
     let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, then);
     // If iOS refuses it, For you still has it.
     center.addNotificationRequest_withCompletionHandler(&request, None);
+}
+
+fn sweep(_: u64) {
+    app::tell(Client::sweep);
+}
+
+/// iOS shows a reminder at its moment without asking anybody. So whatever it still has that isn't in
+/// the client's list goes: that list may have been lost, or the app ended before iOS heard of it.
+fn forget_unlisted() {
+    let there = RcBlock::new(|all: NonNull<NSArray<UNNotificationRequest>>| {
+        // SAFETY: valid for the whole call.
+        let all = unsafe { all.as_ref() };
+        // One without a trigger is about to be shown.
+        let all = all.to_vec().into_iter();
+        let all = all.filter(|one| one.trigger().is_some());
+        let ids: Vec<String> = all.map(|one| one.identifier().to_string()).collect();
+        // The client is there, and has listed everything that iOS got from it until now.
+        on_main(move |_| {
+            app::tell(|client, _| {
+                let gone = ids.iter().filter(|id| !client.may_remind(id));
+                let gone: Vec<Retained<NSString>> = gone.map(|id| NSString::from_str(id)).collect();
+                if !gone.is_empty() {
+                    UNUserNotificationCenter::currentNotificationCenter()
+                        .removePendingNotificationRequestsWithIdentifiers(
+                            &NSArray::from_retained_slice(&gone),
+                        );
+                }
+                vec![]
+            });
+        });
+    });
+    UNUserNotificationCenter::currentNotificationCenter()
+        .getPendingNotificationRequestsWithCompletionHandler(&there);
 }
 
 /// Those that came with a push have a name of Apple's, and ours comes along with them.

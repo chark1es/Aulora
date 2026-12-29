@@ -770,6 +770,108 @@ fn nobody_gets_into_a_call_that_does_not_ring_for_them() {
     assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
 }
 
+/// Both are signed in at one server, and the same call rings for both.
+#[test]
+fn whoever_answers_is_the_account_whose_notice_it_was() {
+    let mut phone = Phone::with_two();
+    let mira = phone.account;
+    let theo = phone.client.accounts.all()[1].number;
+    answers(&mut phone, "c1");
+    assert_eq!(phone.client.joining(), Some((mira, &id("c1"))));
+    // The phone isn't in the call yet when they touch something of the other account.
+    let other = "chat.example.org/theo/message:m1";
+    phone.call(|client, now| client.tapped(other, Some(place("general", "m1")), now));
+    assert_eq!(phone.client.panes.here(), Some(&theo));
+    assert_eq!(phone.client.joining(), Some((mira, &id("c1"))));
+    // Nor does it wait for ever.
+    phone.pass(20_000);
+    assert_eq!(phone.client.joining(), None);
+}
+
+/// Everything happens before the phone has its sign-ins.
+#[test]
+fn an_answer_that_waits_for_the_accounts_keeps_its_own() {
+    let (mut client, _) = started(Err(Unopened::Busy));
+    client.use_notices(None, 0);
+    let call = Place::Call {
+        call: id("c1"),
+        channel: Some(id("general")),
+    };
+    let ring = "chat.example.org/mira/ring:c1";
+    client.answered(ring, Some(call), NOW);
+    let other = "chat.example.org/theo/message:m1";
+    client.tapped(other, Some(place("general", "m1")), NOW);
+    assert_eq!(client.joining(), None);
+    let saved = Saved {
+        accounts: vec![super::super::kept("mira"), super::super::kept("theo")],
+        visit: None,
+    };
+    client.handle(Event::Recalled(Ok(saved)), NOW);
+    let mira = client.accounts.all()[0].number;
+    assert_eq!(client.joining(), Some((mira, &id("c1"))));
+}
+
+#[test]
+fn two_declined_calls_both_reach_the_server() {
+    let mut phone = Phone::with_two();
+    phone.call(|client, now| client.shown(false, now));
+    phone.out.clear();
+    for name in ["mira", "theo"] {
+        let place = Place::Call {
+            call: id("c1"),
+            channel: Some(id("general")),
+        };
+        let ring = format!("chat.example.org/{name}/ring:c1");
+        phone.call(|client, now| client.declined(&ring, Some(place), now));
+    }
+    let sent = phone.left("calls.decline");
+    assert_eq!(sent.len(), 2);
+    // Theo's connection is the last one that the phone has heard of.
+    phone.done(&sent[1], Value::Null);
+    assert!(phone.client.is_declining(), "Mira's is still on its way");
+    phone.pass(20_000);
+    assert!(!phone.client.is_declining());
+}
+
+/// Newer replies can fill what the phone loads of a thread.
+#[test]
+fn a_notice_about_a_reply_leads_to_that_reply() {
+    const LOCATE: &str = "/v2/query/chat.locate";
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    phone.client.use_notices(None, 0);
+    let own = "chat.example.org/mira/message:m5";
+    let to = Place::Thread {
+        channel: id("general"),
+        thread: id("m1"),
+        message: Some(id("m5")),
+    };
+    phone.call(|client, now| client.tapped(own, Some(to), now));
+    let thread = Room {
+        thread: Some(id("m1")),
+        ..phone.room()
+    };
+    assert_eq!(view(&mut phone.client).shape.room, Some(thread.clone()));
+    assert_eq!(phone.body(LOCATE)["message"], "m5");
+    let reply = Message {
+        thread: Some(id("m1")),
+        ..message(5, "theo")
+    };
+    let window = json!({"messages": [message(1, "theo")], "older": false, "newer": false});
+    let found = json!({"message": reply, "root": message(1, "theo"), "window": window});
+    assert!(phone.answer(LOCATE, found));
+    let replies = json!({"messages": [reply], "older": true, "newer": true});
+    let whole = json!({"root": message(1, "theo"), "replies": replies, "following": true});
+    phone.client.hints();
+    assert!(phone.answer("/v2/query/chat.thread", whole));
+    assert!(
+        phone
+            .client
+            .hints()
+            .contains(&Hint::Show(thread.clone(), 5))
+    );
+    assert_eq!(view(&mut phone.client).shape.room, Some(thread));
+}
+
 #[test]
 fn a_declined_call_holds_the_app_until_the_server_knows() {
     let mut phone = Phone::noticing(true, None);
@@ -836,6 +938,11 @@ impl Ledgers for Shared {
 
 /// iOS starts the process for this push. `there` says whether the server answers.
 fn beside(kept: &str, files: &Shared, wake: &str, there: bool) -> Outcome {
+    came_beside(kept, files, wake, there).1
+}
+
+/// The same, with the process as it is when it has something.
+fn came_beside(kept: &str, files: &Shared, wake: &str, there: bool) -> (Apart<Shared>, Outcome) {
     let device = Device {
         name: "iPhone".into(),
         platform: "ios".into(),
@@ -851,7 +958,7 @@ fn beside(kept: &str, files: &Shared, wake: &str, there: bool) -> Outcome {
     let mut out = apart.handle(Event::Recalled(Ok(saved)), NOW);
     for _ in 0..20 {
         if let Some(outcome) = apart.outcome() {
-            return outcome;
+            return (apart, outcome);
         }
         let asked = sent(&out).into_iter();
         let events: Vec<Event> = asked
@@ -893,6 +1000,42 @@ fn a_process_beside_the_app_says_what_a_push_is_about() {
         own[1].contains("m5") && !own[1].contains("text 5"),
         "{own:?}"
     );
+}
+
+/// Somebody does something in the app while the server is asked.
+#[test]
+fn a_push_that_comes_too_late_says_nothing_of_what_it_is_about() {
+    let (apart, outcome) = came_beside("{}", &Shared::default(), "w5", true);
+    assert!(matches!(outcome, Outcome::Shown(_)));
+    let saved = |accounts| Saved {
+        accounts,
+        visit: None,
+    };
+    let mira = super::super::kept("mira");
+    let still = |saved: Option<&Saved>, kept| apart.still(outcome.clone(), (saved, kept));
+    let same = saved(vec![super::super::kept("theo"), mira.clone()]);
+    assert_eq!(still(Some(&same), Some("{}")), outcome);
+
+    let left = saved(vec![super::super::kept("theo")]);
+    let again = saved(vec![Kept {
+        session: id("s2"),
+        ..mira
+    }]);
+    for (what, saved) in [
+        ("signed out", Some(&left)),
+        ("signed in again", Some(&again)),
+        ("nobody can say", None),
+    ] {
+        assert_eq!(still(saved, Some("{}")), Outcome::Unreachable, "{what}");
+    }
+    let less = r#"{"settings":{"content":"nothing"}}"#;
+    let off = r#"{"settings":{"on":false}}"#;
+    for kept in [Some(less), Some(off), Some(""), None] {
+        assert_eq!(still(Some(&same), kept), Outcome::Unreachable, "{kept:?}");
+    }
+    // What says nothing stays as it is.
+    let nothing = apart.still(Outcome::Nothing, (None, None));
+    assert_eq!(nothing, Outcome::Nothing);
 }
 
 #[test]
@@ -1099,6 +1242,40 @@ fn whoever_signs_out_has_every_notice_hidden_that_the_system_still_shows() {
     let hides = Alert::HideAll("chat.example.org/mira/".into());
     assert!(phone.client.alerts().contains(&hides));
     assert!(is_left_over(own, &phone.client.begins().unwrap()));
+}
+
+/// The key store of the phone is slow, or isn't open yet. The app has been in front for a while by
+/// the time that anybody knows who is signed in.
+#[test]
+fn what_is_left_of_others_goes_as_soon_as_the_accounts_are_here() {
+    let hides = |client: &mut Client| {
+        let alerts = client.alerts().into_iter();
+        let hides = alerts.filter_map(|alert| match alert {
+            Alert::HideOthers(begins) => Some(begins),
+            _ => None,
+        });
+        hides.collect::<Vec<_>>()
+    };
+    let (mut client, _) = started(Err(Unopened::Busy));
+    client.use_notices(None, 0);
+    client.shown(true, NOW);
+    client.tick(NOW);
+    assert!(hides(&mut client).is_empty());
+    let saved = Saved {
+        accounts: vec![super::super::kept("mira")],
+        visit: None,
+    };
+    client.handle(Event::Recalled(Ok(saved)), NOW);
+    let mira = vec!["chat.example.org/mira/".to_owned()];
+    assert_eq!(hides(&mut client), [mira.clone()]);
+    // Once for each time that somebody comes to the app.
+    client.tick(NOW);
+    client.shown(false, NOW);
+    assert!(hides(&mut client).is_empty());
+    client.shown(true, NOW);
+    assert_eq!(hides(&mut client), [mira.clone()]);
+    client.sweep(NOW);
+    assert_eq!(hides(&mut client), [mira]);
 }
 
 fn named(name: &str) -> String {

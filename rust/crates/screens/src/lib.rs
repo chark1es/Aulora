@@ -880,6 +880,9 @@ impl Client {
                 out.extend(self.leave(&seen, now));
             }
         }
+        if shown {
+            self.owe_sweep();
+        }
         out.extend(self.run(now, |accounts| accounts.shown(shown, now)));
         if shown {
             out.extend(self.look_at_over(now));
