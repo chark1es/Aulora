@@ -719,9 +719,6 @@ impl Client {
                 // Its own screen says it. This is for whoever is somewhere else.
                 let is_here = self.panes.here() == Some(&number);
                 self.notice = (!is_here).then(|| format!("{name}: {}", why.message()));
-                if let Some(alerts) = &mut self.alerts {
-                    alerts.looks = true;
-                }
                 // What somebody typed a moment ago must be there for the next sign-in.
                 let now = self.now;
                 let written = self.sections.pause(&mut self.accounts, now);

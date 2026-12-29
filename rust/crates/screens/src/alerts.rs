@@ -276,7 +276,8 @@ impl Client {
     }
 
     /// A push came, with the `serverId`, the `messageId` and the `kind` in it. [`Alert::Done`]
-    /// says what came of it, once every account that it can be for has looked. It needs no window and no live connection.
+    /// says what came of it, once every account that it can be for has looked. It needs no window
+    /// and no live connection.
     ///
     /// A silent one says that something is over that this phone may still show. That is an
     /// [`Alert::Hide`], and never anything that somebody sees or hears.
