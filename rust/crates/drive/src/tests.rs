@@ -2399,3 +2399,24 @@ fn whoever_goes_on_working_gets_another_mark() {
     app.with(|drive, now| drive.upload(None, files, &place, &[], now));
     is_new(&app);
 }
+
+/// Only a finished look that found nothing says that something isn't on this device.
+#[test]
+fn the_device_says_when_it_has_looked() {
+    let mut app = App::beginning(store());
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    app.call(|drive, now| drive.open_list(&Shelf::Deleted, now));
+    app.call(|drive, now| drive.open_file(&id("a"), now));
+    let is_reading = |app: &App, shelf: &Shelf| app.drive.list(shelf).unwrap().is_reading();
+    assert!(is_reading(&app, &Shelf::Mine) && app.sheet("a").is_reading());
+    // The device never keeps what was deleted.
+    assert!(!is_reading(&app, &Shelf::Deleted));
+    app.says.clear();
+    app.slow = false;
+    app.catch_up();
+    assert!(!is_reading(&app, &Shelf::Mine) && !app.sheet("a").is_reading());
+    assert_eq!(*app.sheet("a").fresh(), Fresh::Loading);
+    for say in [Say::List(Shelf::Mine), Say::File(id("a"))] {
+        assert!(app.says.contains(&say), "{say:?}");
+    }
+}

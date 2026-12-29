@@ -124,6 +124,12 @@ impl Sheet {
         &self.fresh
     }
 
+    /// The device is still looking what it has of the file. Until it is done, nobody knows whether
+    /// what is missing needs a connection.
+    pub fn is_reading(&self) -> bool {
+        self.loading > 0
+    }
+
     /// With what it is shown, and why it can't be changed. Nothing until the server or the
     /// device has said what it is.
     pub fn shown(&self) -> Option<&Shown> {
@@ -434,7 +440,9 @@ impl Sheets {
                     sheet.leaves = Some(now.ticks);
                 }
             }
-            _ => return,
+            _ if sheet.is_reading() => return,
+            // Now it is known what is missing.
+            _ => {}
         }
         let id = sheet.id.clone();
         hub.say(Say::File(id.clone()));

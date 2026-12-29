@@ -33,6 +33,8 @@ use crate::{
 };
 
 pub(crate) const GONE: &str = "You can’t see this conversation any more.";
+pub(crate) const MISSING: &str =
+    "This conversation isn’t on this phone. It opens once you’re connected.";
 const DELETED: &str = "Message deleted";
 const NO_CHANCE: &str = "This phone can’t make a new message right now. Try again.";
 /// How many emojis the menu of a message offers, so that a thumb can reach the rest.
@@ -571,6 +573,12 @@ fn named(message: &Message) -> impl Iterator<Item = &Id> {
 impl Client {
     pub(crate) fn talk(&self, room: &Room) -> Option<&Conversation> {
         self.rooms.get(room.account, &room.channel)
+    }
+
+    /// The phone has looked, and has nothing of this conversation. A thread says by itself why it
+    /// can't be shown.
+    pub(crate) fn is_missing(&self, room: &Room) -> bool {
+        room.thread.is_none() && self.talk(room).is_some_and(Conversation::is_missing)
     }
 
     pub(crate) fn lists(&self, room: &Room) -> Option<&Lists> {

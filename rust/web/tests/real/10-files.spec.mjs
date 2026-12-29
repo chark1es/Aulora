@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { asSaved, expect, heading, measure, stage, test, view } from "./people.mjs";
+import { asSaved, expect, heading, holdUploads, measure, stage, test, view } from "./people.mjs";
 import { png, quiet } from "./pictures.mjs";
 
 const press = (within, name) => within.getByRole("button", { name, exact: true }).click();
@@ -239,6 +239,8 @@ test.describe("without a service worker", () => {
   /**
    * No part of a file gets through until `open` is called. The first ones wait for that, and then
    * they fail. The route stays, because Playwright's WebKit may never say that it is taken away.
+   * In the browser and not in front of the server, unlike `holdUploads`: the browser reads a part
+   * from the disk only when it sends it, and the file has to change before that.
    */
   async function blocked(page) {
     let release;
@@ -370,30 +372,24 @@ test.describe("without a service worker", () => {
   test("nothing comes of a file whose folder is stopped while it is sent", async ({ owner }) => {
     const page = await owner.open("/drive");
     const mark = randomUUID().slice(0, 8);
-    let ids = [];
-    let open;
-    const gate = new Promise((done) => (open = done));
-    await page.route(parts, async (route) => {
-      ids.push(route.request().url().split("/").at(-3));
-      await gate;
-      await route.continue();
-    });
+    const letThrough = await holdUploads(owner);
     const file = `Only ${mark}.txt`;
     const { line, forget } = await pickFolder(page, `Half ${mark}`, { [file]: "Not yet" });
     try {
-      await expect.poll(() => ids.length).toBe(1);
+      let sent = [];
+      await expect.poll(async () => (sent = await stage(owner.context, "uploads")).length).toBe(1);
+      const id = sent[0].split("/").at(-3);
       await line.getByRole("button", { name: `Stop adding Half ${mark}` }).click();
       await expect(page.getByText(`Nothing of Half ${mark} was added.`)).toBeVisible();
-      open();
+      await letThrough();
       const there = () =>
-        owner.ask("attachments.progress", { id: ids[0] }).then(
+        owner.ask("attachments.progress", { id }).then(
           () => "there",
           (error) => (String(error).includes(" 404 ") ? "gone" : String(error)),
         );
       await expect.poll(there).toBe("gone");
       await expect(link(page, file)).toHaveCount(0);
     } finally {
-      open();
       forget();
     }
   });

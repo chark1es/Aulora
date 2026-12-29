@@ -55,6 +55,22 @@ test.describe("without a service worker", () => {
     await expect(heading(page)).toBeFocused();
   });
 
+  test("a group of the settings has its own heading before it is here", async ({ owner }) => {
+    await stage(owner.context, "lose", { file: "part-" });
+    // A screen reader begins with the heading, so it has to be the right one at once.
+    const page = await owner.open("/settings/sound");
+    await expect(failed(view(page))).toBeVisible();
+    await expect(heading(page)).toHaveText("Sound and camera");
+    await page.goto("/settings/appearance");
+    await expect(failed(view(page))).toBeVisible();
+    await expect(heading(page)).toHaveText("Appearance");
+    await expect(page).toHaveTitle(titled("Appearance"));
+    await stage(owner.context, "lose");
+    await view(page).getByRole("button", { name: "Try again" }).click();
+    await expect(view(page).getByRole("radio", { name: "Light" })).toBeVisible();
+    await expect(heading(page)).toHaveText("Appearance");
+  });
+
   test("on a slow connection, one's threads have their place from the beginning", async ({
     owner,
     newChannel,

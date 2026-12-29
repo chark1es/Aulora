@@ -174,7 +174,7 @@ pub(super) fn view(account: &Account, numbers: &mut Numbers, desk: &Desk) -> Vie
     view.status = match google.connection() {
         None if drive.is_online() => Some(LOADING.to_owned()),
         None => Some(NOT_HERE.to_owned()),
-        Some(_) => age(drive, google.fresh()),
+        Some(_) => age(drive, google.fresh(), false),
     };
     view
 }
@@ -340,7 +340,7 @@ pub(super) fn doc_state(desk: &Desk, id: &Id) -> Option<String> {
         _ if !is_here && drive.is_online() => Some(LOADING.to_owned()),
         _ if !is_here => Some(NOT_HERE.to_owned()),
         (true, None) => Some("Loading a newer one…".to_owned()),
-        (false, None) => age(drive, doc.fresh()),
+        (false, None) => age(drive, doc.fresh(), false),
     }
 }
 

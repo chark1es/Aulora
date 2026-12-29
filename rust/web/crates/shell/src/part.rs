@@ -69,8 +69,12 @@ impl<F: View> View for Later<F> {
     fn pane(&self, shell: Shell) -> Option<AnyView> {
         self.0.pane(shell)
     }
+    fn title(&self, route: &Route) -> &'static str {
+        self.0.title(route)
+    }
     fn view(&self, shell: Shell, place: Place) -> AnyView {
-        later(shell, self.label().unwrap_or("Aulora"), self.1, Some(place))
+        let title = place.route.with_untracked(|route| self.0.title(route));
+        later(shell, title, self.1, Some(place))
     }
 }
 

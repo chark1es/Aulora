@@ -48,7 +48,7 @@ impl Seen<'_> {
         }
         let is_online = services.is_online();
         match meetings.at() {
-            None if is_online => Some("Loading…".into()),
+            None if is_online || services.is_reading() => Some("Loading…".into()),
             None => Some("You’re offline, and the meetings aren’t here yet.".into()),
             Some(_) if is_online => None,
             at => {

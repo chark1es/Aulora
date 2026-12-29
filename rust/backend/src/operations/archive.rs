@@ -54,6 +54,12 @@ pub(super) struct Manifest {
 }
 
 impl Manifest {
+    /// Whether anything in it was sealed with a key that is in a Vault.
+    pub fn needs_vault(&self) -> bool {
+        let mut used = self.keys.iter().filter(|key| key.status != "pending");
+        used.any(|key| key.provider == "vault")
+    }
+
     /// The files that the backup doesn't have as the database knows them.
     pub fn lost(&self) -> BTreeSet<&str> {
         let lost = self.missing.iter().chain(&self.altered);
@@ -539,6 +545,30 @@ mod tests {
         let text = serde_json::to_vec(&manifest).unwrap();
         std::fs::write(archive.run(name).join("manifest.json"), text).unwrap();
         manifest
+    }
+
+    #[tokio::test]
+    async fn only_a_key_in_vault_that_was_used_needs_it() {
+        let root = folder();
+        let mut manifest = write(&Archive::new(&root), "20261228T030000Z", &[]).await;
+        assert!(!manifest.needs_vault());
+        for (provider, status, needs) in [
+            ("local", "active", false),
+            ("aws-kms", "active", false),
+            ("vault", "pending", false),
+            ("vault", "retired", true),
+            ("vault", "active", true),
+        ] {
+            let key = |version: &str, provider: &str, status: &str| Key {
+                version: version.into(),
+                provider: provider.into(),
+                id: "synthetic".into(),
+                status: status.into(),
+            };
+            manifest.keys = vec![key("1", "local", "retired"), key("2", provider, status)];
+            assert_eq!(manifest.needs_vault(), needs, "{provider} {status}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

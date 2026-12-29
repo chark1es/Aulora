@@ -12,6 +12,8 @@ const turns = (page) =>
   view(page).getByRole("list", { name: "What was said" }).getByRole("listitem");
 
 const DAY = 24 * 60 * 60 * 1000;
+// Read once, or twelve minutes can be a millisecond short, and the page says 11.
+const YESTERDAY = Date.now() - DAY;
 const service = {
   installed: true,
   ready: true,
@@ -26,7 +28,7 @@ const transcript = (more = {}) => ({
   channel: null,
   meeting: null,
   startedBy: "eli",
-  startedAt: Date.now() - DAY,
+  startedAt: YESTERDAY,
   endedAt: null,
   status: "active",
   title: "Roof repairs",
@@ -139,7 +141,7 @@ test("a summary is asked for with the name of the host that gets the text", asyn
 }) => {
   const hall = new Library(server);
   await hall.opens();
-  const ended = transcript({ status: "ended", endedAt: Date.now() - DAY + 12 * 60_000 });
+  const ended = transcript({ status: "ended", endedAt: YESTERDAY + 12 * 60_000 });
   await hall.has(ended, LINES);
   await hall.answer("transcripts.summarize", null);
   await start(page, "/transcripts/t1");
@@ -173,7 +175,7 @@ test("a transcript is found by what was said, saved as a file, and deleted", asy
 }) => {
   const hall = new Library(server);
   await hall.opens();
-  const ended = transcript({ status: "ended", endedAt: Date.now() - DAY + 12 * 60_000 });
+  const ended = transcript({ status: "ended", endedAt: YESTERDAY + 12 * 60_000 });
   await hall.library(ended);
   await hall.has(ended, LINES);
   // The server looks through a part of all transcripts for each answer.

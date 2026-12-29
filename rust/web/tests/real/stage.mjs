@@ -361,6 +361,14 @@ let cut = false;
 /** Requests of pages to this path wait until it is null again. */
 let held = null;
 let waiting = [];
+/**
+ * While a test holds up what one account uploads: its session, the way of each part that came
+ * since, and what lets them go. The browsers' own way to stop a request won't do: WebKit lets one
+ * through at times while it holds another.
+ */
+let uploads = null;
+const PART = /^\/v2\/attachments\/[^/]+\/original\//;
+const session = (request) => /(?:^|; )__Host-aulora=([^;]+)/.exec(request.headers.cookie ?? "")?.[1];
 /** How long everything that a page asks for takes to get here, in milliseconds. */
 let slow = 0;
 const later = (go) => (slow ? setTimeout(go, slow) : go());
@@ -414,7 +422,24 @@ function ask(request, response) {
   return request.pipe(onward);
 }
 
-function pass(request, response) {
+/** Takes a part from the page, and keeps it from the server until the test lets it go. */
+async function holdUp(request, response) {
+  const own = uploads;
+  own.parts.push(request.url);
+  let gone = false;
+  response.on("close", () => (gone = true));
+  // Read at once, or nobody would notice that the page has given it up.
+  const body = await read(request).catch(() => null);
+  const passes = await own.end;
+  if (gone || !body) return;
+  if (passes) pass(request, response, body);
+  else request.socket.destroy();
+}
+
+/** `body` is there if it was read already. */
+function pass(request, response, body = null) {
+  const isHeld = uploads && !body && request.method === "PUT" && PART.test(request.url);
+  if (isHeld && session(request) === uploads.session) return holdUp(request, response);
   // The tests' own requests don't say what kind they are, and never wait.
   if (request.url.split("?")[0] === held && request.headers["sec-fetch-mode"]) {
     return waiting.push(() => pass(request, response));
@@ -440,7 +465,7 @@ function pass(request, response) {
     if (!response.headersSent) response.writeHead(502);
     response.end();
   });
-  return request.pipe(onward);
+  return body ? onward.end(body) : request.pipe(onward);
 }
 
 /** A text frame as a server sends it. */
@@ -470,6 +495,23 @@ async function control(name, request, response) {
     const now = waiting;
     waiting = [];
     for (const go of now) go();
+  }
+  // Holds up every part of a file that this account sends from now on, or lets them go: to the
+  // server, or nowhere if they are `lost`. Without `on` it says which have come.
+  if (name === "uploads") {
+    const parts = uploads?.parts ?? [];
+    if (args.on !== undefined) {
+      uploads?.release(!args.lost);
+      uploads = null;
+    }
+    if (args.on) {
+      const own = session(request);
+      if (!own) return json(response, "nobody is signed in", 409);
+      let release;
+      const end = new Promise((done) => (release = done));
+      uploads = { session: own, parts: [], end, release };
+    }
+    return json(response, parts);
   }
   if (name === "slow") slow = args.ms ?? 0;
   if (name === "limit") await limit(args.on);

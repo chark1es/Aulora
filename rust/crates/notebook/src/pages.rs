@@ -147,6 +147,7 @@ impl Notebook {
             page.finishing = false;
         }
         if page.note.is_none() {
+            page.recalling = true;
             out.keep(Work::Read(note.clone()));
         }
         // Its events say when somebody else changes it.

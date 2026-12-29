@@ -170,20 +170,33 @@ impl Coming {
     }
 
     /// What is in it, as [`look_at`] says of a whole file. Nothing while the parts aren't
-    /// here that say so. Those come next.
+    /// here that say so, or that the system's player needs to begin. Those come next.
     ///
     /// # Errors
     ///
     /// Why no player gets this file.
     pub fn look_at(&self) -> Result<Option<Kind>, Refused> {
+        self.look_for(cfg!(target_vendor = "apple"))
+    }
+
+    /// AVFoundation reads the end of some sounds before it plays them, and gives up if that takes
+    /// ten seconds. Later it waits for a part as long as it takes.
+    fn look_for(&self, avfoundation: bool) -> Result<Option<Kind>, Refused> {
         let mut glance = Glance {
             coming: self,
             at: 0,
             lacks: None,
         };
         let found = look_at(&mut glance);
-        let lacks = glance.lacks;
-        lock(&self.0.parts).asked = lacks;
+        let mut lacks = glance.lacks;
+        let mut parts = lock(&self.0.parts);
+        let needs_end = |kind: &Kind| matches!(kind.ending, "wav" | "aiff" | "caf");
+        if avfoundation && lacks.is_none() && found.as_ref().is_ok_and(needs_end) {
+            let last = parts.here.len() - 1;
+            lacks = (!parts.here[last]).then_some(last);
+        }
+        parts.asked = lacks;
+        drop(parts);
         if lacks.is_some() {
             return Ok(None);
         }
@@ -463,12 +476,22 @@ pub mod fixtures {
         part: u64,
         plays: impl FnOnce(Reader) -> T + Send + 'static,
     ) -> T {
+        while_it_slowly_comes(name, bytes, (part, Duration::from_millis(5)), plays)
+    }
+
+    /// The same if each part takes this long.
+    pub fn while_it_slowly_comes<T: Send + 'static>(
+        name: &str,
+        bytes: &[u8],
+        (part, pause): (u64, Duration),
+        plays: impl FnOnce(Reader) -> T + Send + 'static,
+    ) -> T {
         let (coming, _place) = coming(name, bytes.len(), part);
         let (reader, leash) = coming.open();
         let (says, said) = mpsc::channel();
         thread::spawn(move || says.send(plays(reader)));
         while let Some(from) = coming.next() {
-            thread::sleep(Duration::from_millis(5));
+            thread::sleep(pause);
             put(&coming, bytes, from);
         }
         let said = said.recv_timeout(Duration::from_secs(60));
@@ -595,6 +618,25 @@ mod tests {
         let (coming, _place) = fixtures::coming("list", list.len(), PART as u64);
         put(&coming, list, 0);
         assert_eq!(coming.look_at(), Err(Refused::Unknown));
+    }
+
+    #[test]
+    fn some_sounds_begin_with_their_end_where_the_player_needs_it() {
+        // As in the apps, the first part is more than enough to know what it is.
+        const PART: u64 = 64 * 1024;
+        let mut sound = samples::silence();
+        sound.resize(4 * PART as usize + 1, 0);
+        for (avfoundation, next) in [(false, PART), (true, 4 * PART)] {
+            let (coming, _place) = coming("end", sound.len(), PART);
+            put(&coming, &sound, 0);
+            let kind = coming.look_for(avfoundation).unwrap();
+            assert_eq!((kind.is_none(), coming.next()), (avfoundation, Some(next)));
+            put(&coming, &sound, 4 * PART);
+            let kind = coming.look_for(avfoundation).unwrap().unwrap();
+            assert_eq!((kind.ending, coming.is_whole()), ("wav", false));
+            // After the last one the others come from the beginning.
+            assert_eq!(coming.next(), Some(PART));
+        }
     }
 
     #[test]

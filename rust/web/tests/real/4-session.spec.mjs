@@ -223,7 +223,9 @@ test("signing out leaves nothing of a person in the browser", async ({ member, n
   await leaves(page);
   await become(theo, nora);
   await page.goto("/settings/appearance");
-  await expect(heading(page)).toHaveText("Settings", { timeout: 30_000 });
+  await expect(heading(page)).toHaveText("Appearance", { timeout: 30_000 });
+  // All of the page is here, and with it whatever it would store.
+  await expect(view(page).getByRole("radio", { name: "Light" })).toBeVisible();
   const { local } = await everything(page);
   for (const key of ["devices", "background", "servers", "comes-later"]) {
     expect(local).not.toContain(`aulora.${key}`);

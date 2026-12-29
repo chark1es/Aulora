@@ -35,6 +35,13 @@ pub fn side(x: f64, width: f64, near: f64, right_to_left: bool) -> Option<Side> 
     }
 }
 
+/// How far the cards scroll with the next step for a finger that is `y` below their top: down, or
+/// up if it is negative. It is `most` right at the edge, and nothing further than `near` from it.
+pub fn scrolled(y: f64, height: f64, near: f64, most: f64) -> f64 {
+    let into = |far: f64| (far / near).clamp(0., 1.);
+    (into(y - (height - near)) - into(near - y)) * most
+}
+
 /// The edge that the finger is near, and when the next column comes for it.
 #[derive(Debug, Default)]
 pub struct Edge(Option<(Side, Instant)>);
@@ -118,6 +125,14 @@ mod tests {
         assert_eq!(side(-5., 400., 36., false), Some(Side::Before));
         // Everything is mirrored in Arabic and Hebrew.
         assert_eq!(side(10., 400., 36., true), Some(Side::Next));
+    }
+
+    #[test]
+    fn the_cards_scroll_only_near_the_top_and_the_bottom() {
+        let far = |y| scrolled(y, 600., 40., 12.);
+        assert_eq!([far(300.), far(40.), far(560.)], [0.; 3]);
+        assert_eq!([far(20.), far(-100.)], [-6., -12.]);
+        assert_eq!([far(580.), far(900.)], [6., 12.]);
     }
 
     #[test]

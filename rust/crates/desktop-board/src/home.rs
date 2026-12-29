@@ -443,7 +443,7 @@ impl Render for HomeView {
             let words = kit::status(colors, self.desk.id("gone"), why.clone(), false);
             return page.child(div().p_6().child(words));
         }
-        let age = self.desk.age(fresh, cx);
+        let age = self.desk.age(fresh, boards.is_reading(), cx);
         let age = age.map(|age| kit::status(colors, self.desk.id("age"), age, false));
         let all = boards.list();
         let own: Vec<_> = shown(all, false).map(|one| self.board(one, cx)).collect();

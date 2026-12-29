@@ -95,7 +95,7 @@ impl Seen<'_> {
         };
         let state = if !there {
             let why = page.problem().map(str::to_owned);
-            Some((why.unwrap_or_else(|| self.waiting()), false))
+            Some((why.unwrap_or_else(|| self.waiting(id)), false))
         } else if page.is_unsaved() {
             self.saving(id)
         } else if page.is_gone() {

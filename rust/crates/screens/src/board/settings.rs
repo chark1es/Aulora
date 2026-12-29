@@ -113,7 +113,8 @@ impl Seen<'_> {
 
     /// What someone reads instead of a list without boards.
     pub(super) fn no_boards(&self, archived: bool) -> Option<String> {
-        if let Some(words) = freshness(self.boards.fresh(), self.is_online(), self.now.server) {
+        let is_coming = self.is_online() || self.boards.is_reading();
+        if let Some(words) = freshness(self.boards.fresh(), is_coming, self.now.server) {
             return Some(words);
         }
         let mut all = self.boards.list().iter();

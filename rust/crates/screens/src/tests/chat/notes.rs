@@ -1341,8 +1341,11 @@ fn a_note_that_is_not_here_says_so_and_old_ones_say_how_old() {
     phone.call(Client::tick);
     assert!(status(&mut phone.client).contains("This is from 5 minutes ago."));
     assert_eq!(phone.lines(), ["one"]);
-    phone.show(Screen::Note(id("b")));
-    let words = status(&mut phone.client);
+    // Not before the phone has looked.
+    let open = Action::Notes(phone.account, Act::Open(Screen::Note(id("b"))));
+    let [first, words] = phone.says(&open);
+    assert!(first.contains("Loading…"), "{first}");
+    assert!(!first.contains("isn’t on this phone"), "{first}");
     assert!(words.contains("isn’t on this phone"), "{words}");
     assert!(phone.labels().is_empty());
 }

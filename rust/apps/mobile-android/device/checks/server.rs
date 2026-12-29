@@ -833,6 +833,10 @@ pub fn writes_a_note(phone: &Phone) -> Outcome {
 /// a second.
 const FRAME: f64 = 1000. / 60.;
 
+/// The short note and the long one take turns so often, and the best of each counts. A machine that is
+/// slow for a moment is slow for one of them, and what the app does for each letter is always there.
+const ROUNDS: usize = 3;
+
 /// So many letters are typed each time.
 const LETTERS: &str = "along the ridge and down along the ridge and down along the ridge and down along the ridge and down ";
 
@@ -884,6 +888,12 @@ impl Letter {
         })
     }
 
+    /// What keeps the app's main thread busy for it. The drawing has a thread of its own, and while
+    /// that is slow, the whole time wouldn't show this.
+    fn busy(&self) -> f64 {
+        self.own + self.pictures * (self.each.layout + self.each.record)
+    }
+
     fn say(&self, phone: &Phone, place: &str) -> Outcome {
         let Self {
             whole,
@@ -900,35 +910,61 @@ impl Letter {
     }
 }
 
-/// Fails if letters take a frame longer in a note of 500 paragraphs than in an empty one. The time
-/// between this and the app is in both. The log says what a letter is made of.
-pub fn types_in_a_long_note(phone: &Phone) -> Outcome {
-    makes_a_note(phone, "The whole tour")?;
-    let keyboard = phone.connect()?;
-    // The first letters load what the next ones need.
-    Letter::measure(phone, &keyboard)?;
-    let short = Letter::measure(phone, &keyboard)?;
-    short.say(phone, "a few words")?;
-    ensure!(short.own > 0., "the app counts nothing that it does");
-    let paragraph = "\n\nFrom the hut along the ridge, and down to the lake before noon.";
-    keyboard.commit(&paragraph.repeat(500))?;
+/// Puts this text into the note in place of all that is there, with the cursor at its end.
+fn replaces(phone: &Phone, keyboard: &Typist, text: &str) -> Outcome {
+    let end = field(phone, TEXT)?.encode_utf16().count();
+    let end = i32::try_from(end).map_err(|_| "no note is that long")?;
+    keyboard.select(0, end)?;
+    keyboard.commit(text)?;
     keyboard.waits()?;
-    phone.until("the long text in the field", 20, || {
-        Ok((field(phone, TEXT)?.len() > paragraph.len() * 500).then_some(()))
+    phone.until("the other text in the field", 20, || {
+        Ok((field(phone, TEXT)?.len() == text.len()).then_some(()))
     })?;
     // It is saved after a pause, which would be in the time otherwise. What stands there now can
     // still be about the letters before.
     sleep(Duration::from_secs(3));
-    // In view, though the text fills more than the screen.
-    phone.find("Saved")?;
-    phone.picture("note-long")?;
-    let long = Letter::measure(phone, &keyboard)?;
-    long.say(phone, "500 paragraphs")?;
-    let more = long.whole - short.whole;
-    ensure!(
-        more < FRAME,
-        "a letter takes {more:.1} ms more in a long note"
-    );
+    // In view, though the text can fill more than the screen.
+    phone.find("Saved").map(drop)
+}
+
+/// Fails if letters take a frame longer in a note of 500 paragraphs than in one of a few words, as a
+/// whole or on the app's main thread. The time between this and the app is in both. The log says
+/// what a letter is made of.
+pub fn types_in_a_long_note(phone: &Phone) -> Outcome {
+    type Part = fn(&Letter) -> f64;
+    const FEW: &str = "The way over the ridge. ";
+    makes_a_note(phone, "The whole tour")?;
+    let keyboard = phone.connect()?;
+    // The first letters load what the next ones need.
+    Letter::measure(phone, &keyboard)?;
+    let many = "\n\nFrom the hut along the ridge, and down to the lake before noon.".repeat(500);
+    let (mut short, mut long) = (vec![], vec![]);
+    for round in 0..ROUNDS {
+        replaces(phone, &keyboard, FEW)?;
+        let letter = Letter::measure(phone, &keyboard)?;
+        letter.say(phone, "a few words")?;
+        ensure!(letter.own > 0., "the app counts nothing that it does");
+        short.push(letter);
+        replaces(phone, &keyboard, &many)?;
+        if round == 0 {
+            phone.picture("note-long")?;
+        }
+        let letter = Letter::measure(phone, &keyboard)?;
+        letter.say(phone, "500 paragraphs")?;
+        long.push(letter);
+    }
+    let parts: [(&str, Part); 2] = [
+        ("", |letter| letter.whole),
+        (" of the app’s main thread", Letter::busy),
+    ];
+    for (whose, part) in parts {
+        let best = |all: &[Letter]| all.iter().map(part).fold(f64::INFINITY, f64::min);
+        let more = best(&long) - best(&short);
+        ensure!(
+            more < FRAME,
+            "a letter takes {more:.1} ms{whose} more in a long note"
+        );
+    }
     Ok(())
 }
 

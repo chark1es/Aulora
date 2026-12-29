@@ -49,7 +49,7 @@ impl Seen<'_> {
         status.extend(book.trouble().map(str::to_owned));
         status.extend(self.age());
         if book.shelves().is_none() {
-            let words = if book.is_online() {
+            let words = if book.is_online() || book.is_unpacking() {
                 "Loading…"
             } else {
                 "The notes aren’t on this phone yet. They come once you’re connected."

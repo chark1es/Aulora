@@ -613,7 +613,7 @@ impl CardView {
 
     fn whole(&self, card: &Card, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let sheet = self.sheet(cx);
-        let age = sheet.and_then(|sheet| self.desk.age(sheet.fresh(), cx));
+        let age = sheet.and_then(|sheet| self.desk.age(sheet.fresh(), sheet.is_reading(), cx));
         let colors = self.desk.colors(cx);
         let why = self.edits(cx).err().filter(|why| !why.is_empty());
         let notes = age.into_iter().chain(why.map(str::to_owned));
@@ -735,7 +735,7 @@ impl Render for CardView {
         match sheet.card() {
             Some(card) => page.child(self.whole(card, w, cx)),
             None => {
-                let age = self.desk.age(sheet.fresh(), cx);
+                let age = self.desk.age(sheet.fresh(), sheet.is_reading(), cx);
                 let words = age.unwrap_or_else(|| "Loading…".to_owned());
                 let words = kit::status(self.desk.colors(cx), self.desk.id("age"), words, false);
                 page.p_6().child(words)

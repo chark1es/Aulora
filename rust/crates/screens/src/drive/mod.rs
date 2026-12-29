@@ -392,13 +392,14 @@ fn file_row(account: &Account, file: &File, list: &mut List<'_>) {
     }
 }
 
-/// How old something is, if it isn't as the server has it.
-fn age(drive: &Drive, fresh: &Fresh) -> Option<String> {
+/// How old something is, if it isn't as the server has it. With `is_reading` the phone is still
+/// looking whether it has it.
+fn age(drive: &Drive, fresh: &Fresh, is_reading: bool) -> Option<String> {
     let words = match fresh {
         Fresh::Now => return None,
         Fresh::Gone(why) => why.as_str(),
         Fresh::Old(_) => OFFLINE,
-        Fresh::Loading if drive.is_online() => LOADING,
+        Fresh::Loading if drive.is_online() || is_reading => LOADING,
         Fresh::Loading => NOT_HERE,
     };
     Some(words.to_owned())
@@ -504,7 +505,7 @@ fn shelf(account: &Account, numbers: &mut Numbers, desk: &Desk, place: &Place) -
     view.shape.buttons = moving::add_button(account, place).into_iter().collect();
     let empty = (is_empty && !has_more).then(|| place.empty().to_owned());
     view.status = match own {
-        Some(own) => age(drive, own.fresh()).or(empty),
+        Some(own) => age(drive, own.fresh(), own.is_reading()).or(empty),
         None => Some(LOADING.to_owned()),
     };
     view
@@ -517,7 +518,7 @@ fn state(desk: &Desk, sheet: &Sheet) -> Option<String> {
         return Some(why.clone());
     }
     let (Some(file), Some(shown)) = (sheet.file(), sheet.shown()) else {
-        return age(drive, sheet.fresh());
+        return age(drive, sheet.fresh(), sheet.is_reading());
     };
     let problem = sheet.problem(file.revision);
     if let Some(problem) = problem.or(desk.paging.problem(&file.id)) {
@@ -528,7 +529,7 @@ fn state(desk: &Desk, sheet: &Sheet) -> Option<String> {
         Viewer::Picture | Viewer::Film | Viewer::Sound | Viewer::Nothing => true,
         _ => sheet.content().is_some(),
     };
-    if !is_here && !drive.is_online() {
+    if !is_here && !drive.is_online() && !sheet.is_reading() {
         return Some(NOT_HERE.to_owned());
     }
     let revision = sheet.content().map_or(file.revision, |(own, _)| own);
@@ -537,7 +538,7 @@ fn state(desk: &Desk, sheet: &Sheet) -> Option<String> {
             Some(format!("Loading, part {} of {all}", (here + 1).min(all)))
         }
         _ if !is_here => Some(LOADING.to_owned()),
-        _ => age(drive, sheet.fresh()),
+        _ => age(drive, sheet.fresh(), sheet.is_reading()),
     }
 }
 

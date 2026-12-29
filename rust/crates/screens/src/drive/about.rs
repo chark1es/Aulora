@@ -55,13 +55,13 @@ pub(super) fn state(desk: &Desk, id: &Id) -> Option<String> {
         return Some(LOADING.to_owned());
     };
     let words = if sheet.fresh().is_gone() {
-        return age(drive, sheet.fresh());
+        return age(drive, sheet.fresh(), sheet.is_reading());
     } else if desk.is_looking(id) {
         "Looking whether the file says where it was taken…"
     } else if desk.is_changing(id) {
         "One moment…"
     } else {
-        return age(drive, sheet.fresh());
+        return age(drive, sheet.fresh(), sheet.is_reading());
     };
     Some(words.to_owned())
 }

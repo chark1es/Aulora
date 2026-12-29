@@ -20,6 +20,7 @@ use serde_json::Value;
 use crate::{
     Agenda, Back, Ctx, GitHub, Goal, Guests, Letter, Linked, Links, Making, Meetings, Part, Say,
     Shown, Step, Subject, Transcripts, Wish,
+    cabinet::Came,
     drafts::Drafts,
     github::Look,
     letters::{End, KEPT, Letters},
@@ -70,6 +71,8 @@ pub struct Services {
     number: u64,
     me: Id,
     online: bool,
+    /// What the device was asked for, and hasn't said yet.
+    reads: usize,
     links: Links,
     github: GitHub,
     linked: Linked,
@@ -100,6 +103,7 @@ impl Services {
             number,
             me,
             online: false,
+            reads: 0,
             links: Links::new(back),
             github: GitHub::default(),
             linked: Linked::default(),
@@ -129,6 +133,12 @@ impl Services {
 
     pub fn links(&self) -> &Links {
         &self.links
+    }
+
+    /// The device is still looking what it has. Until it is done, nobody knows whether what is
+    /// missing needs a connection.
+    pub fn is_reading(&self) -> bool {
+        self.reads > 0
     }
 
     pub fn github(&self) -> &GitHub {
@@ -183,6 +193,7 @@ impl Services {
         };
         call(self, &mut ctx);
         let (server, mut step) = (ctx.server, ctx.step);
+        self.reads += step.jobs.iter().filter(|job| job.is_read()).count();
         let wakes = [
             self.links.wake(server),
             self.agenda.wake(server),
@@ -438,6 +449,9 @@ impl Services {
     pub fn back(&mut self, accounts: &mut Accounts, backs: Vec<Back>, now: Now) -> Step {
         self.act(accounts, now, |this, ctx| {
             for Back { slot, came } in backs {
+                if matches!(came, Came::Found(_)) {
+                    this.reads = this.reads.saturating_sub(1);
+                }
                 if Drafts::is_own(&slot) {
                     this.drafts.came(ctx, &slot, came);
                     continue;

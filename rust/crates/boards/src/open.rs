@@ -76,6 +76,8 @@ pub struct Open {
     pub(crate) live: Option<Live>,
     /// The store has said what it has.
     pub(crate) loaded: bool,
+    /// It was asked, and hasn't answered.
+    pub(crate) reads: bool,
     pub(crate) forms: Forms<BoardSpot>,
     pub(crate) making: Vec<NewCard>,
     pub(crate) changing: VecDeque<Changing>,
@@ -97,6 +99,7 @@ impl Open {
             seq: 0,
             live: None,
             loaded: false,
+            reads: true,
             forms: Forms::default(),
             making: vec![],
             changing: VecDeque::new(),
@@ -114,6 +117,12 @@ impl Open {
 
     pub fn fresh(&self) -> &Fresh {
         &self.fresh
+    }
+
+    /// The device is still looking whether it has the board. Until it is done, nobody knows
+    /// whether [`Fresh::Loading`] needs a connection.
+    pub fn is_reading(&self) -> bool {
+        self.reads
     }
 
     /// Nothing until it is here, and once it is gone.

@@ -412,7 +412,8 @@ impl Seen<'_> {
         let board = pane.board().and_then(|board| self.board(board));
         let gone = pane.board().and_then(|board| {
             let open = self.boards.board(board)?;
-            words::freshness(open.fresh(), self.is_online(), self.now.server)
+            let is_coming = self.is_online() || open.is_reading();
+            words::freshness(open.fresh(), is_coming, self.now.server)
         });
         Some(match pane {
             Pane::List | Pane::Archived => {
@@ -445,7 +446,8 @@ impl Seen<'_> {
             Pane::Card(id) => {
                 let sheet = self.boards.card(id)?;
                 self.card_rows(&mut list, sheet);
-                let state = words::freshness(sheet.fresh(), self.is_online(), self.now.server);
+                let is_coming = self.is_online() || sheet.is_reading();
+                let state = words::freshness(sheet.fresh(), is_coming, self.now.server);
                 let card = sheet.card();
                 let away = card.filter(|card| card.summary.archived);
                 let away = away.map(|_| "This card is archived. Restore it to change it.".into());

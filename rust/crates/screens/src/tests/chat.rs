@@ -233,6 +233,24 @@ impl Phone {
         self.call(|client, now| client.act(action, &Typed::default(), now));
     }
 
+    /// What the next screen says before the phone's own disk has answered, and what after that.
+    fn says(&mut self, action: &Action) -> [String; 2] {
+        let now = self.now();
+        let out = self.client.act(action, &Typed::default(), now);
+        let first = status(&mut self.client);
+        self.settle(out);
+        [first, status(&mut self.client)]
+    }
+
+    /// Nothing comes from the server any more.
+    fn cut(&mut self) {
+        let closed = Event::Closed {
+            socket: self.socket,
+            refused: None,
+        };
+        self.call(|client, now| client.handle(closed, now));
+    }
+
     fn does(&mut self, message: &str, does: Does) {
         let action = Action::Message(self.room(), id(message), does);
         self.act(&action);
@@ -688,6 +706,16 @@ fn only_what_someone_sees_counts_as_read() {
     let marks = phone.left("chat.mark_read");
     assert_eq!(marks.len(), 1);
     assert_eq!(marks[0]["args"]["seq"], 2);
+}
+
+#[test]
+fn a_conversation_is_missing_only_once_the_phone_has_looked() {
+    let mut phone = Phone::new();
+    phone.cut();
+    let open = Action::OpenChannel(phone.account, id("general"));
+    let [first, then] = phone.says(&open);
+    assert_ne!(first, crate::chat::MISSING);
+    assert_eq!(then, crate::chat::MISSING);
 }
 
 #[test]

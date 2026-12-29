@@ -26,7 +26,10 @@ use aulora_api::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 use url::form_urlencoded::byte_serialize;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -144,6 +147,15 @@ impl Job for List {
     async fn run(self, run: &Run) -> Result<()> {
         let state = &run.state;
         let id = self.connection.as_str();
+        // Before Google is asked. Its answer says nothing about what was refused later.
+        let refused: Vec<String> = sqlx::query_scalar(
+            "SELECT external_id FROM calendars WHERE connection_id = $1
+                AND refused_role IS NOT NULL",
+        )
+        .bind(id)
+        .fetch_all(state.pool())
+        .await?;
+        let refused: HashSet<String> = refused.into_iter().collect();
         let mut found = Vec::new();
         let mut page = String::new();
         loop {
@@ -195,15 +207,20 @@ impl Job for List {
             selected += usize::from(shows);
             let calendar = new_id(now);
             // The details are bound to the row's own ID, so they come second.
-            let (calendar, due) = sqlx::query_as::<_, (String, bool)>(
+            // One that was refused with the role that it still has can't be read, and is turned
+            // off. With another role it is read again.
+            let (calendar, shown, unread) = sqlx::query_as::<_, (String, bool, bool)>(
                 "INSERT INTO calendars AS c (id, connection_id, external_id, details, time_zone,
                     role, is_primary, selected, due_at) VALUES ($1, $2, $3, '', $4, $5, $6, $7, $8)
                  ON CONFLICT (connection_id, external_id) DO UPDATE SET role = $5,
-                    is_primary = $6, selected = c.selected AND $9, time_zone = $4,
+                    is_primary = $6, time_zone = $4,
+                    selected = c.selected AND $9
+                        AND NOT ($10 AND c.refused_role IS NOT DISTINCT FROM $5),
+                    refused_role = CASE WHEN $10 THEN NULL ELSE c.refused_role END,
                     sync_token = CASE WHEN c.time_zone = $4 THEN c.sync_token END,
                     page_token = CASE WHEN c.time_zone = $4 THEN c.page_token END,
                     full_run = CASE WHEN c.time_zone = $4 THEN c.full_run END
-                 RETURNING id, selected AND sync_token IS NULL",
+                 RETURNING id, selected, sync_token IS NULL",
             )
             .bind(calendar.as_str())
             .bind(id)
@@ -214,6 +231,7 @@ impl Job for List {
             .bind(shows)
             .bind(now)
             .bind(readable)
+            .bind(refused.contains(&one.external))
             .fetch_one(ctx.db())
             .await?;
             sqlx::query("UPDATE calendars SET details = $2 WHERE id = $1")
@@ -224,7 +242,8 @@ impl Job for List {
             if !readable || turns {
                 super::clear(&mut ctx, &calendar).await?;
             }
-            if due {
+            // Nothing is left of what was known, so it can't wait for its next turn.
+            if shown && (unread || turns) {
                 ask(&mut ctx, &stored_id(calendar)?, now).await?;
             }
         }
@@ -402,7 +421,8 @@ impl Pull {
                 limited = kept_from IS NOT NULL, synced_at = $3, due_at = $3 + CASE WHEN EXISTS (
                     SELECT 1 FROM calendar_channels h WHERE h.calendar_id = calendars.id
                         AND h.resource_id IS NOT NULL AND h.expires_at > $3)
-                    THEN $5::bigint ELSE $4::bigint END
+                    THEN $5::bigint ELSE $4::bigint END,
+                refused_role = NULL
              WHERE id = $1",
         )
         .bind(id)
@@ -480,7 +500,10 @@ impl Job for Pull {
                     continue;
                 }
                 Err(Trouble::Refused(403 | 404)) => {
-                    return unshared(run, &self.calendar, &place.connection, &place.owner).await;
+                    let Place {
+                        connection, owner, ..
+                    } = &place;
+                    return unshared(run, &self.calendar, connection, owner, place.role).await;
                 }
                 Err(trouble) => return trouble.for_job(),
             };
@@ -491,14 +514,32 @@ impl Job for Pull {
     }
 }
 
-/// It is no longer shared with this person.
-pub(super) async fn unshared(run: &Run, calendar: &Id, connection: &Id, owner: &Id) -> Result<()> {
+/// Google doesn't say with this role what is in it. Either it isn't shared with this person any
+/// more, or in another way. What was read goes at once, and the list says which of both it is.
+pub(super) async fn unshared(
+    run: &Run,
+    calendar: &Id,
+    connection: &Id,
+    owner: &Id,
+    role: Role,
+) -> Result<()> {
     let mut ctx = run.begin().await?;
     let now = ctx.now;
-    super::clear(&mut ctx, calendar.as_str()).await?;
-    // The list says whether it is still there at all.
-    sqlx::query("UPDATE calendars SET selected = false WHERE id = $1")
-        .bind(calendar.as_str())
+    let id = calendar.as_str();
+    // The list can have been quicker. Then it has asked again already.
+    let is_same: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM calendars WHERE id = $1 AND selected AND role = $2 FOR NO KEY UPDATE",
+    )
+    .bind(id)
+    .bind(role_name(role))
+    .fetch_optional(ctx.db())
+    .await?;
+    if is_same.is_none() {
+        return Ok(());
+    }
+    super::clear(&mut ctx, id).await?;
+    sqlx::query("UPDATE calendars SET refused_role = role WHERE id = $1")
+        .bind(id)
         .execute(ctx.db())
         .await?;
     let job = List {
