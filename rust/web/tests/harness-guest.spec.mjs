@@ -385,6 +385,25 @@ test("in the call a guest sees who is there and leaves", async ({ page, server }
   expect(await visit.sent("leave")).toHaveLength(1);
 });
 
+test("a guest who may speak again is still muted", async ({ page, server }) => {
+  const visit = new Visit(server);
+  await ask(page, visit);
+  await visit.admits([person("ana-1", "Mira Solen"), ada]);
+  const mute = button(page, "Mute");
+  await expect(mute).toHaveAttribute("aria-pressed", "false");
+  await visit.admits([person("ana-1", "Mira Solen"), { ...ada, silenced: true }]);
+  await expect(mute).toBeHidden();
+  await visit.admits([person("ana-1", "Mira Solen"), ada]);
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
+  // The same without the right itself, which they never had to lose by a moderator.
+  await mute.click();
+  await expect(mute).toHaveAttribute("aria-pressed", "false");
+  await visit.admits([person("ana-1", "Mira Solen"), ada], { rights: { ...rights, speak: false } });
+  await expect(mute).toBeHidden();
+  await visit.admits([person("ana-1", "Mira Solen"), ada]);
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
+});
+
 test("only a mouse that somebody moves keeps the stage as it is", async ({
   page,
   server,
@@ -448,6 +467,66 @@ test("the notice of a transcript has to be seen before it counts", async ({ page
   await hide(false);
   await expect(notice).not.toContainText("What you say is written down");
   expect(Date.now() - seen).toBeGreaterThanOrEqual(2_900);
+});
+
+test("the notice of a transcript stays in sight, or doesn't count", async ({ page, server }) => {
+  const visit = new Visit(server);
+  await ask(page, visit);
+  await page.setViewportSize({ width: 360, height: 640 });
+  const people = Array.from({ length: 12 }, (_, at) => person(`p-${at}`, `Person ${at}`));
+  await visit.admits([...people, ada]);
+  const tiles = page.getByRole("list", { name: "In the call" }).getByRole("listitem");
+  await expect(tiles).toHaveCount(13);
+  // They look at whoever is last. Then somebody starts a transcript.
+  const down = () => page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await down();
+  await visit.admits([...people, ada], { transcript: "t" });
+  const notice = page.getByRole("status").filter({ hasText: "being transcribed" });
+  await expect(notice).toContainText("What you say is written down");
+  await expect(notice).toBeInViewport({ ratio: 0.9 });
+  await expect(notice).not.toContainText("What you say is written down");
+
+  // Even if it could be scrolled away, it would have to come back first.
+  await notice.evaluate((node) => (node.style.position = "static"));
+  await down();
+  await visit.admits([...people, ada], { transcript: "u" });
+  await expect(notice).toContainText("What you say is written down");
+  await expect(notice).not.toBeInViewport();
+  await page.waitForTimeout(4_500);
+  await expect(notice).toContainText("What you say is written down");
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(notice).not.toContainText("What you say is written down");
+});
+
+test("whoever is let in isn't trapped while the call can't be loaded", async ({ page, server }) => {
+  const visit = new Visit(server);
+  let isThere = false;
+  await page.route(/guest-part-(?!cover)/, (route) => (isThere ? route.continue() : route.abort()));
+  const failed = page.getByRole("status").filter({ hasText: "couldn't be loaded" });
+  await ask(page, visit);
+  await visit.admits([person("ana-1", "Mira Solen"), ada]);
+  await expect(heading(page)).toHaveText("You were let in");
+  await expect(failed).toBeVisible();
+  // They can go.
+  await button(page, "Leave").click();
+  await expect(heading(page)).toHaveText("The call has ended for you");
+  expect(await visit.sent("leave")).toHaveLength(1);
+  // What happens in the call is heard.
+  await page.goto("about:blank");
+  await ask(page, visit);
+  await visit.admits([person("ana-1", "Mira Solen"), ada]);
+  await expect(failed).toBeVisible();
+  await visit.is("removed");
+  await expect(heading(page)).toHaveText("You were removed from the call");
+  // And once it is there, they are in, with everybody who has come meanwhile.
+  await page.goto("about:blank");
+  await ask(page, visit);
+  await visit.admits([person("ana-1", "Mira Solen"), ada]);
+  await expect(failed).toBeVisible();
+  await visit.admits([person("ana-1", "Mira Solen"), ada, person("cleo-1", "Cleo Hart")]);
+  isThere = true;
+  const bar = page.getByRole("region", { name: "Call", exact: true });
+  await expect(bar).toContainText("3 people");
 });
 
 test("the devices are only opened when the guest asks for it", async ({ page, server }) => {

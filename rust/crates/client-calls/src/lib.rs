@@ -5,7 +5,7 @@ use aulora_api::{
     Id,
     calls::{
         Call, CallChange, CallKind, CallStatus, Calls, EndedBecause, Entry, Granted, Media,
-        PutOutBecause, RING_MS, Rights,
+        PutOutBecause, RING_MS, Rights, ShareState,
     },
     meetings::{Claim, MeetingEntry},
 };
@@ -105,10 +105,14 @@ pub enum Effect {
         call: Id,
         generation: i64,
         media: Media,
-        /// Whether a share has begun or ended, and `None` if that is as it was. Send only
-        /// this about the share: said again, it would take the share back from whoever has
-        /// replaced it. Tell [`Session::share_refused`] if the server doesn't take it.
-        share: Option<bool>,
+    },
+    /// Begins or ends one share, until there is an answer. That goes to
+    /// [`Session::share_told`].
+    Share {
+        call: Id,
+        generation: i64,
+        share: Id,
+        on: bool,
     },
     Leave {
         call: Id,
@@ -222,10 +226,8 @@ struct Seat {
     again_at: Option<u64>,
     allowed: Vec<String>,
     reported_at: Option<u64>,
-    /// How often this seat has begun to share. The server counts the same.
-    claims: i64,
-    /// What the server was told about it last.
-    share_said: bool,
+    /// The share that runs, by the name that the server knows it by.
+    share: Option<Id>,
     transcript: Option<Id>,
     /// No sound leaves before the notice of the transcript has stood.
     held: bool,
@@ -241,6 +243,8 @@ pub struct Session {
     calls: BTreeMap<Id, Known>,
     seat: Option<Seat>,
     lines: Line,
+    /// How many shares there were, to name the next one.
+    shares: u32,
     asks: u32,
     asking: Option<Asking>,
     question: Option<(Question, Asking)>,
@@ -260,6 +264,7 @@ impl Session {
             calls: BTreeMap::new(),
             seat: None,
             lines: 0,
+            shares: 0,
             asks: 0,
             asking: None,
             question: None,
@@ -545,47 +550,70 @@ impl Session {
             .collect()
     }
 
-    /// Changes what is sent. It also says how the next call begins. Whoever was
-    /// silenced can't unmute.
+    /// Changes what is sent, all but a share: that is [`Session::share`]. It also says how the
+    /// next call begins. Whoever may not speak can't unmute.
     pub fn set_media(&mut self, mut media: Media) -> Vec<Effect> {
-        media.muted |= self.is_silenced();
+        media.muted |= self.own_row().is_some_and(cannot_speak);
+        media.sharing = self.media.sharing;
         if media == self.media {
             return vec![];
         }
-        let begins = media.sharing && !self.media.sharing;
-        let counted = self.own_row().map_or(0, |row| row.shares);
         self.media = media;
-        if let Some(seat) = self.seat.as_mut().filter(|_| begins) {
-            seat.claims = seat.claims.max(counted) + 1;
-        }
         self.say_media()
     }
 
-    fn say_media(&mut self) -> Vec<Effect> {
-        let media = self.media;
-        let seat = self.seat.iter_mut();
-        seat.map(|seat| {
-            let was = std::mem::replace(&mut seat.share_said, media.sharing);
-            Effect::SetMedia {
-                call: seat.call.clone(),
-                generation: seat.generation,
-                media,
-                share: (was != media.sharing).then_some(media.sharing),
-            }
+    fn say_media(&self) -> Vec<Effect> {
+        let seat = self.seat.iter();
+        seat.map(|seat| Effect::SetMedia {
+            call: seat.call.clone(),
+            generation: seat.generation,
+            media: self.media,
         })
         .collect()
     }
 
-    /// The server didn't take the share that has just begun, so nobody knows of it.
-    pub fn share_refused(&mut self) -> Vec<Effect> {
-        let Some(seat) = self.seat.as_mut().filter(|_| self.media.sharing) else {
+    /// This person shares their screen now, or not any more. Each share has a name of its own.
+    pub fn share(&mut self, on: bool) -> Vec<Effect> {
+        let Some(seat) = &mut self.seat else {
             return vec![];
         };
-        seat.claims -= 1;
+        if on == seat.share.is_some() {
+            return vec![];
+        }
+        self.media.sharing = on;
+        let share = if on {
+            self.shares += 1;
+            seat.share = Id::new(format!("share-{}", self.shares));
+            seat.share.clone()
+        } else {
+            seat.share.take()
+        };
+        let effect = share.map(|share| Effect::Share {
+            call: seat.call.clone(),
+            generation: seat.generation,
+            share,
+            on,
+        });
+        effect.into_iter().collect()
+    }
+
+    /// What the server said to an [`Effect::Share`] that began one, or `None` if it refused. An
+    /// answer about another share says nothing about the present one.
+    pub fn share_told(&mut self, share: &Id, state: Option<ShareState>) -> Vec<Effect> {
+        let is_present = |seat: &Seat| seat.share.as_ref() == Some(share);
+        if state == Some(ShareState::Shares) || !self.seat.as_ref().is_some_and(is_present) {
+            return vec![];
+        }
+        self.lose_share()
+    }
+
+    /// The server knows already that it is over.
+    fn lose_share(&mut self) -> Vec<Effect> {
+        if let Some(seat) = &mut self.seat {
+            seat.share = None;
+        }
         self.media.sharing = false;
-        let mut effects = vec![Effect::StopShare];
-        effects.extend(self.say_media());
-        effects
+        vec![Effect::StopShare]
     }
 
     /// Whether the notice of the transcript is in front of the person now: drawn, and on a
@@ -657,8 +685,7 @@ impl Session {
             again_at: None,
             allowed: vec![],
             reported_at: None,
-            claims: 0,
-            share_said: false,
+            share: None,
             transcript: None,
             held: false,
             notice: Standing::default(),
@@ -668,7 +695,10 @@ impl Session {
         // The stream may already know something newer.
         self.keep(call, now);
         effects.extend(self.check(now));
-        if self.seat.is_some() && self.media != Media::default() {
+        let is_said = effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::SetMedia { .. }));
+        if self.seat.is_some() && !is_said && self.media != Media::default() {
             effects.extend(self.say_media());
         }
         effects
@@ -719,16 +749,19 @@ impl Session {
         matches!((seat, answer), (Some(seat), Granted::Grant { grant }) if grant.room < seat.room)
     }
 
-    /// What `calls.grant` said for a line. Only a grant leads to a connection.
+    /// What `calls.grant` said for a line. Say it before anything else is asked for, and connect
+    /// only if this line is still the present one after it: a grant for a new room ends the line,
+    /// and the next one gets its own.
     pub fn granted(&mut self, line: Line, answer: &Granted) -> Vec<Effect> {
         let Some(seat) = self.seat.as_mut().filter(|seat| seat.line == line) else {
             return vec![];
         };
         match answer {
-            Granted::Grant { grant } => {
-                seat.room = seat.room.max(grant.room);
-                vec![]
+            // The list says the same a moment later, and is no news then.
+            Granted::Grant { grant } if grant.room > seat.room => {
+                seat.move_to(grant.room, &mut self.lines)
             }
+            Granted::Grant { .. } => vec![],
             Granted::Taken => self.close(Some(Notice::TakenOver)),
             Granted::Gone => self.close(Some(Notice::Gone)),
             Granted::Off => self.close(Some(Notice::Stopped)),
@@ -934,19 +967,7 @@ impl Session {
         }
         let mut effects = vec![];
         if call.room > seat.room {
-            seat.room = call.room;
-            // The old one goes first. The call may move only to leave somebody behind whom
-            // LiveKit doesn't put out, and nothing more may reach them.
-            effects.push(Effect::Disconnect(seat.line));
-            self.lines += 1;
-            seat.line = self.lines;
-            if seat.link == Link::Up {
-                seat.link = Link::Lost;
-            }
-            seat.good_since = None;
-            seat.again_at = None;
-            seat.allowed.clear();
-            effects.push(Effect::Connect(seat.line));
+            effects = seat.move_to(call.room, &mut self.lines);
         }
         let others = call.participants.iter().filter(|row| row.user != self.me);
         let allowed: Vec<String> = others.map(|row| row.identity.clone()).collect();
@@ -971,21 +992,23 @@ impl Session {
         }
         let mut media = self.media;
         let rights = own.rights.unwrap_or_default();
-        media.muted |= own.silenced;
+        // It stays so when they may speak again: only they themselves unmute.
+        media.muted |= cannot_speak(own);
         if media.camera && !rights.camera {
             media.camera = false;
             effects.push(Effect::StopCamera);
         }
-        // The server has counted ours, and somebody else has the screen or nobody. No state has
-        // to have shown ours for that: the stream leaves out some in between.
-        let replaced = own.shares >= seat.claims && call.sharer.as_ref() != Some(&self.me);
-        if media.sharing && (replaced || !rights.share) {
-            media.sharing = false;
-            effects.push(Effect::StopShare);
-        }
+        // The server knows ours, and somebody else has the screen or nobody. No state has to have
+        // shown ours for that: the stream leaves out some in between.
+        let is_known = seat.share.is_some() && own.share == seat.share;
+        let is_replaced = is_known && call.sharer.as_ref() != Some(&self.me);
+        let is_over = is_replaced || (seat.share.is_some() && !rights.share);
         if media != self.media {
             self.media = media;
             effects.extend(self.say_media());
+        }
+        if is_over {
+            effects.extend(self.lose_share());
         }
         effects.extend(self.report(now));
         effects
@@ -1056,6 +1079,35 @@ impl Session {
         self.media.sharing = false;
         vec![Effect::Disconnect(seat.line)]
     }
+}
+
+impl Seat {
+    /// The one way into another room of the call, whoever says first that there is one. The old
+    /// line goes first, and at once. The call may move only to leave somebody behind whom LiveKit
+    /// doesn't put out, and nothing more may reach them.
+    fn move_to(&mut self, room: i64, lines: &mut Line) -> Vec<Effect> {
+        let old = self.line;
+        *lines += 1;
+        (self.room, self.line) = (room, *lines);
+        if self.link == Link::Up {
+            self.link = Link::Lost;
+        }
+        self.good_since = None;
+        self.again_at = None;
+        vec![
+            Effect::Disconnect(old),
+            Effect::Connect(self.line),
+            Effect::Allow {
+                line: self.line,
+                identities: self.allowed.clone(),
+            },
+        ]
+    }
+}
+
+/// Whether the server lets nobody hear them, for whatever reason.
+fn cannot_speak(own: &aulora_api::calls::Participant) -> bool {
+    own.silenced || own.rights.is_some_and(|rights| !rights.speak)
 }
 
 /// Whether the end of a call says nothing else about why it ended.

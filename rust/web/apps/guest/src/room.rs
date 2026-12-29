@@ -424,6 +424,7 @@ impl Room {
             Effect::Report { .. } => self.post(path::REPORT, ()),
             // A guest shares nothing, and gets in and out through the lobby.
             Effect::StopShare
+            | Effect::Share { .. }
             | Effect::Leave { .. }
             | Effect::Enter { .. }
             | Effect::EnterMeeting { .. }
@@ -961,7 +962,12 @@ impl Room {
             let present = |answer: &Granted| !self.session.borrow().is_behind(number, answer);
             match answer.map(|answer| answer.filter(present)) {
                 Ok(Some(granted)) => {
-                    if let Granted::Grant { grant } = &granted {
+                    // First of all: if it is for another room, this line ends here, before
+                    // anything is waited for.
+                    self.act(|session, _| session.granted(number, &granted));
+                    if let Granted::Grant { grant } = &granted
+                        && self.is_present(number)
+                    {
                         // Without a relay it works in most networks.
                         let relay = self
                             .http
@@ -970,9 +976,9 @@ impl Room {
                         let relays = relay.ok().flatten().map_or_else(Array::new, |relay| {
                             relays(&relay.urls, &relay.username, &relay.credential)
                         });
+                        // It can have ended meanwhile, and takes nothing then.
                         line.grant(grant.url.clone(), grant.token.clone(), relays);
                     }
-                    self.act(|session, _| session.granted(number, &granted));
                     return;
                 }
                 Err(failure) if matches!(failure.code, Code::Denied | Code::NotFound) => {

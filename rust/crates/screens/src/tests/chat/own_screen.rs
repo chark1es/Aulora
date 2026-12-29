@@ -143,7 +143,10 @@ fn sharing() -> (Phone, Recorder) {
     phone.until("the recording", |phone| {
         recorder.is_running() && phone.shares() == Some(true)
     });
-    phone.changed(call_with(3, |call| call["sharer"] = "mira".into()));
+    phone.changed(call_with(3, |call| {
+        call["sharer"] = "mira".into();
+        call["participants"][1]["share"] = "share-1".into();
+    }));
     phone.settles();
     (phone, recorder)
 }
@@ -169,7 +172,10 @@ fn the_recording_ends_on_every_way_out() {
             }));
         }),
         ("somebody else shares", |phone, _| {
-            phone.changed(call_with(4, |call| call["sharer"] = "theo".into()));
+            phone.changed(call_with(4, |call| {
+                call["sharer"] = "theo".into();
+                call["participants"][1]["share"] = "share-1".into();
+            }));
         }),
         ("the system ends it", |_, recorder| {
             let mut all = recorder.all.lock().unwrap();

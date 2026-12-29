@@ -269,8 +269,8 @@ pub(super) struct Seat {
     pub guest_name: Option<String>,
     /// What the client said that it can show.
     pub decodes: Vec<VideoCodec>,
-    /// How often it has begun to share.
-    pub shares: i64,
+    /// The newest share that it began, also once that is over.
+    pub share: Option<Id>,
 }
 
 impl Seat {
@@ -285,7 +285,7 @@ impl Seat {
 
 const SEAT: &str = "SELECT call_id, user_id, client, session_id, generation, joined_at, muted,
     deafened, camera, sharing, may_speak, may_use_camera, may_share, missing_since,
-    reported_at, renew_at, key, guest_name, decodes, shares FROM call_seats";
+    reported_at, renew_at, key, guest_name, decodes, share FROM call_seats";
 
 fn seat(raw: PgRow) -> Result<Seat> {
     Ok(Seat {
@@ -312,7 +312,7 @@ fn seat(raw: PgRow) -> Result<Seat> {
         key: id(&raw, "key")?,
         guest_name: raw.try_get("guest_name")?,
         decodes: codecs(&raw.try_get::<Vec<String>, _>("decodes")?),
-        shares: raw.try_get("shares")?,
+        share: maybe_id(&raw, "share")?,
     })
 }
 
@@ -401,14 +401,14 @@ pub(super) async fn put_seat(db: &mut PgConnection, seat: &Seat) -> Result<()> {
     sqlx::query(
         "INSERT INTO call_seats (call_id, user_id, client, session_id, generation, joined_at,
             muted, deafened, camera, sharing, may_speak, may_use_camera, may_share, missing_since,
-            reported_at, renew_at, key, guest_name, decodes, shares)
+            reported_at, renew_at, key, guest_name, decodes, share)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
             $19, $20)
          ON CONFLICT (user_id) DO UPDATE SET call_id = $1, client = $3, session_id = $4,
             generation = $5, joined_at = $6, muted = $7, deafened = $8, camera = $9,
             sharing = $10, may_speak = $11, may_use_camera = $12, may_share = $13,
             missing_since = $14, reported_at = $15, renew_at = $16,
-            key = $17, guest_name = $18, decodes = $19, shares = $20",
+            key = $17, guest_name = $18, decodes = $19, share = $20",
     )
     .bind(seat.call.as_str())
     .bind(seat.user.as_str())
@@ -429,7 +429,7 @@ pub(super) async fn put_seat(db: &mut PgConnection, seat: &Seat) -> Result<()> {
     .bind(seat.key.as_str())
     .bind(&seat.guest_name)
     .bind(codec_names(&seat.decodes))
-    .bind(seat.shares)
+    .bind(seat.share.as_ref().map(Id::as_str))
     .execute(db)
     .await?;
     Ok(())

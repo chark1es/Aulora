@@ -5,7 +5,7 @@ use aulora_account::{Accounts, Do, Now};
 use aulora_api::{Code, Command, Failure, Id, Query, calls as api, meetings, transcripts};
 use aulora_media::control::{
     AudioTicket, CallControl, CallId, Generation, Grant, JoinTarget, Joined, MediaNews, Refusal,
-    ServerEvent, TranscriptId, VideoCodec,
+    ServerEvent, ShareId, TranscriptId, VideoCodec,
 };
 use futures_util::future::{BoxFuture, join};
 use serde::de::DeserializeOwned;
@@ -238,9 +238,27 @@ impl CallControl for Control {
             muted: Some(news.muted),
             deafened: Some(news.deafened),
             camera: Some(news.camera),
-            sharing: news.sharing,
         });
         self.change(command, convert::seat)
+    }
+
+    fn share(
+        &self,
+        call: CallId,
+        seat: Generation,
+        share: ShareId,
+        on: bool,
+    ) -> BoxFuture<'static, Result<bool, Refusal>> {
+        let generation = convert::signed(seat);
+        let command = id(&call.0)
+            .zip(id(&share.0))
+            .map(|(call, share)| api::ShareScreen {
+                call,
+                generation,
+                share,
+                on,
+            });
+        self.change(command, convert::share)
     }
 
     fn audio_ticket(

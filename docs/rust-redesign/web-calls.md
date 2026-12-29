@@ -101,7 +101,9 @@ links that are shown once, the calendar copy, and the lock. Times are in the rea
 parts, export, and the operator's settings. Each client sends its own microphone to the transcriber, once
 the notice has been on screen for 3 seconds, and only if the person doesn't keep their voice out. The call
 itself goes on. Whoever enters a call that is being transcribed is heard only after those 3 seconds. They count
-from when the notice is drawn, in a page that is in front, and begin anew if it goes behind another one.
+from when all of the notice is in sight, in a page that is in front, and begin anew if it is scrolled away, covered or
+behind another page. For guests it stays at the top of the window. The transcriber gets a voice only while the call
+has it, too: all conditions are in [one table](../../rust/crates/client-calls/README.md#who-can-hear-you).
 
 ## Rules for all of them
 
@@ -112,7 +114,8 @@ from when the notice is drawn, in a page that is in front, and begin anew if it 
   leave somebody behind whom LiveKit doesn't put out, so nothing may be sent there any more, not even for the
   second that the new connection takes. Everyone reads "Reconnecting…" meanwhile. Microphone and camera go on
   by themselves in the new room. A share ends, and says why, because a browser gives a screen only after a click.
-  A grant for an older room isn't used.
+  A grant for an older room isn't used, and one for a newer room moves the call just as the list does, before
+  anything else is asked for.
 - **While `report` is set,** send `calls.report` each minute, but only with a connection that really works.
 - **One client ID for each tab,** held by a Web Lock. A duplicated tab gets a new one, or it would take the
   seat without a question.

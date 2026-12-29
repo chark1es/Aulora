@@ -328,7 +328,7 @@ impl Desk {
             }
             match opened {
                 Ok(true) => {
-                    self.change_media(|media| media.sharing = true);
+                    self.act(|session, _| session.share(true));
                     self.shell.say("Your screen is shared.");
                 }
                 Ok(false) => {}
@@ -346,7 +346,7 @@ impl Desk {
     fn end_share(self) {
         self.showing.update_value(|turn| *turn += 1);
         self.each(|line| line.stop(Source::Share));
-        self.change_media(|media| media.sharing = false);
+        self.act(|session, _| session.share(false));
         self.shell.say("Your screen isn't shared any more.");
     }
 

@@ -27,7 +27,7 @@ pub(crate) fn row(user: &str, generation: i64) -> Participant {
         silenced: false,
         client: (user == "me").then(|| id("tab")),
         rights: (user == "me").then_some(rights),
-        shares: 0,
+        share: None,
     }
 }
 
@@ -91,21 +91,16 @@ fn media(media: Media) -> Effect {
         call: id("call"),
         generation: 7,
         media,
-        share: None,
     }
 }
 
-/// Says that the share has begun, or that it is over.
-fn share(on: bool) -> Effect {
-    let media = Media {
-        sharing: on,
-        ..Media::default()
-    };
-    Effect::SetMedia {
+/// Says that the share with this number has begun, or that it is over.
+fn share(number: u32, on: bool) -> Effect {
+    Effect::Share {
         call: id("call"),
         generation: 7,
-        media,
-        share: Some(on),
+        share: id(&format!("share-{number}")),
+        on,
     }
 }
 
@@ -271,13 +266,36 @@ fn the_grant_can_be_for_a_newer_room_than_the_list_knows() {
     };
     let answer = Granted::Grant { grant };
     assert!(!session.is_behind(1, &answer));
-    assert_eq!(session.granted(1, &answer), []);
+    // The old line can still send, while it only looks for a new way to say things. So it ends
+    // before anything else is asked for, just as if the list had said it.
+    let moves = [
+        Effect::Disconnect(1),
+        Effect::Connect(2),
+        allow(2, &["ana#1"]),
+    ];
+    assert_eq!(session.granted(1, &answer), moves);
+    assert_eq!(session.link(), Some(Link::Lost));
+    assert!(!session.is_heard());
+    // Then the list says it, and it is no news. The new line gets the same grant.
     assert_eq!(hear(&mut session, Call { room: 2, ..call(2) }, 0), []);
+    assert_eq!(session.granted(2, &answer), []);
+    assert_eq!(session.granted(1, &answer), [], "that line is gone");
     // The other way round it leads to where nobody should be any more.
     hear(&mut session, Call { room: 3, ..call(3) }, 0);
-    assert!(session.is_behind(2, &answer));
-    assert!(!session.is_behind(1, &answer), "that line is gone already");
-    assert!(!session.is_behind(2, &Granted::Gone));
+    assert!(session.is_behind(3, &answer));
+    assert!(!session.is_behind(2, &answer), "that line is gone already");
+    assert!(!session.is_behind(3, &Granted::Gone));
+}
+
+#[test]
+fn a_call_that_moves_while_somebody_comes_in_is_still_connecting() {
+    let mut session = Session::new(id("me"), id("tab"));
+    session.join(channel());
+    session.entered(1, joined(call(1)), 0);
+    let moved = Call { room: 2, ..call(2) };
+    let effects = hear(&mut session, moved, 0);
+    assert_eq!(effects[..2], [Effect::Disconnect(1), Effect::Connect(2)]);
+    assert_eq!(session.link(), Some(Link::Connecting));
 }
 
 #[test]
@@ -578,58 +596,113 @@ fn whoever_was_silenced_stays_muted_and_unmutes_themselves_later() {
 }
 
 #[test]
-fn a_share_ends_when_somebody_else_shares_and_not_before_ours_was_counted() {
+fn a_share_ends_when_somebody_else_shares_and_not_before_the_server_knew_ours() {
     let mut session = seated();
-    let sharing = Media {
+    let shared = |version, by: Option<&str>, own: Option<&str>| {
+        let mut call = call(version);
+        call.sharer = by.map(id);
+        call.participants[1].share = own.map(id);
+        call
+    };
+    hear(&mut session, shared(2, Some("ana"), None), 0);
+    assert_eq!(session.share(true), [share(1, true)]);
+    assert_eq!(session.share(true), []);
+    // From before the server knew of ours.
+    assert_eq!(hear(&mut session, shared(3, Some("ana"), None), 0), []);
+    // Whoever mutes says nothing about the share.
+    let quiet = Media {
+        muted: true,
         sharing: true,
         ..Media::default()
     };
-    let shared = |version, by, shares| {
-        let mut call = call(version);
-        call.sharer = Some(id(by));
-        call.participants[1].shares = shares;
-        call
-    };
-    hear(&mut session, shared(2, "ana", 0), 0);
-    assert_eq!(session.set_media(sharing), [share(true)]);
-    // From before the server knew of ours.
-    assert_eq!(hear(&mut session, shared(3, "ana", 0), 0), []);
-    // Whoever mutes doesn't share anew by that.
-    let quiet = Media {
-        muted: true,
-        ..sharing
-    };
     assert_eq!(session.set_media(quiet), [media(quiet)]);
-    assert_eq!(session.set_media(sharing), [media(sharing)]);
     // Ana was faster than any news of ours. No state ever showed it.
-    let over = [Effect::StopShare, share(false)];
-    assert_eq!(hear(&mut session, shared(4, "ana", 1), 0), over);
+    let late = shared(4, Some("ana"), Some("share-1"));
+    assert_eq!(hear(&mut session, late, 0), [Effect::StopShare]);
+    assert!(!session.media().sharing);
 
-    // The next one is another claim, and a late state of the first doesn't end it.
-    assert_eq!(session.set_media(sharing), [share(true)]);
-    assert_eq!(hear(&mut session, shared(5, "ana", 1), 0), []);
-    assert_eq!(hear(&mut session, shared(6, "me", 2), 0), []);
-    assert_eq!(hear(&mut session, shared(7, "ana", 2), 0), over);
+    // The next one is another share, and a late state of the first doesn't end it.
+    assert_eq!(session.share(true), [share(2, true)]);
+    let first = shared(5, Some("ana"), Some("share-1"));
+    assert_eq!(hear(&mut session, first, 0), []);
+    let own = shared(6, Some("me"), Some("share-2"));
+    assert_eq!(hear(&mut session, own, 0), []);
+    // Ana has shared and stopped in between.
+    let over = shared(7, None, Some("share-2"));
+    assert_eq!(hear(&mut session, over, 0), [Effect::StopShare]);
+    // One that its owner ends is said, and what comes of that ends nothing.
+    session.share(true);
+    assert_eq!(session.share(false), [share(3, false)]);
+    let own = shared(8, None, Some("share-3"));
+    assert_eq!(hear(&mut session, own, 0), []);
 }
 
 #[test]
-fn a_share_that_the_server_refuses_ends_and_isnt_counted() {
-    let mut session = seated();
-    let sharing = Media {
+fn a_share_that_the_server_does_not_take_ends_at_once() {
+    for state in [
+        Some(ShareState::Over),
+        Some(ShareState::Taken),
+        Some(ShareState::Gone),
+        None,
+    ] {
+        let mut session = seated();
+        session.share(true);
+        let shares = Some(ShareState::Shares);
+        assert_eq!(session.share_told(&id("share-1"), shares), []);
+        assert!(session.media().sharing);
+        let over = session.share_told(&id("share-1"), state);
+        assert_eq!(over, [Effect::StopShare], "{state:?}");
+        // A late answer about it says nothing about the next one.
+        session.share(true);
+        assert_eq!(session.share_told(&id("share-1"), state), []);
+        assert!(session.media().sharing);
+    }
+}
+
+#[test]
+fn a_right_to_speak_that_comes_back_opens_no_microphone() {
+    let listens = |version| {
+        let mut call = call(version);
+        call.participants[1].rights = Some(Rights {
+            speak: false,
+            camera: true,
+            share: true,
+        });
+        call
+    };
+    let quiet = Media {
+        muted: true,
+        ..Media::default()
+    };
+    // They come in without it, and never chose to be muted.
+    let mut session = Session::new(id("me"), id("tab"));
+    session.join(channel());
+    let effects = session.entered(1, joined(listens(1)), 0);
+    let said = effects.iter().filter(|effect| **effect == media(quiet));
+    assert_eq!(said.count(), 1);
+    session.connected(1, 0);
+    // Nor can they unmute, and what they may do doesn't try to.
+    assert_eq!(session.set_media(Media::default()), []);
+    assert_eq!(session.share(true), [share(1, true)]);
+    assert!(session.media().muted);
+    // Somebody lets them speak. That is no reason to be heard.
+    let mut may = call(2);
+    may.sharer = Some(id("me"));
+    may.participants[1].share = Some(id("share-1"));
+    assert_eq!(hear(&mut session, may, 0), []);
+    assert!(session.is_quiet() && !session.is_heard());
+    let loud = Media {
         sharing: true,
         ..Media::default()
     };
-    assert_eq!(session.share_refused(), []);
-    session.set_media(sharing);
-    let over = [Effect::StopShare, share(false)];
-    assert_eq!(session.share_refused(), over);
-    assert!(!session.media().sharing);
-    // The next one is the first that the server counts.
-    session.set_media(sharing);
-    let mut taken = call(2);
-    taken.sharer = Some(id("ana"));
-    taken.participants[1].shares = 1;
-    assert_eq!(hear(&mut session, taken, 0), over);
+    assert_eq!(session.set_media(loud), [media(loud)]);
+    assert!(session.is_heard());
+
+    // The same for somebody who loses it in the middle of a call.
+    let mut session = seated();
+    assert_eq!(hear(&mut session, listens(2), 0), [media(quiet)]);
+    assert_eq!(hear(&mut session, call(3), 0), []);
+    assert!(session.is_quiet());
 }
 
 #[test]
@@ -641,7 +714,10 @@ fn a_right_that_is_taken_away_turns_the_camera_off() {
     };
     session.set_media(camera);
     let mut less = call(2);
-    less.participants[1].rights = Some(Rights::default());
+    less.participants[1].rights = Some(Rights {
+        speak: true,
+        ..Rights::default()
+    });
     let over = [Effect::StopCamera, media(Media::default())];
     assert_eq!(hear(&mut session, less, 0), over);
 }

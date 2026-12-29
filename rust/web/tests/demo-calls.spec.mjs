@@ -121,6 +121,20 @@ test.beforeEach(async ({ server }) => {
 
 const seated = (generation = 7) => [person("mira", 1), eli(generation)];
 
+/** The way into this room of the call. */
+const grant = (room) => ({
+  type: "grant",
+  grant: {
+    url: "wss://localhost/livekit",
+    token: "fixture-token",
+    generation: 7,
+    room,
+    expiresAt: 0,
+    serverNow: 0,
+    rights: everything,
+  },
+});
+
 /** Opens the voice channel with Mira in it. */
 async function arrive(page, server, rust, site = "/") {
   const calls = new Calls(server, rust);
@@ -130,18 +144,8 @@ async function arrive(page, server, rust, site = "/") {
   }
   for (const name of ["calls.leave", "calls.decline"]) await calls.answer(name, null);
   await calls.answer("calls.relay", null);
-  await calls.answer("calls.grant", {
-    type: "grant",
-    grant: {
-      url: "wss://localhost/livekit",
-      token: "fixture-token",
-      generation: 7,
-      room: 1,
-      expiresAt: 0,
-      serverNow: 0,
-      rights: everything,
-    },
-  });
+  await calls.answer("calls.share", "shares");
+  await calls.answer("calls.grant", grant(1));
   await start(page, `${site}chat/porch`);
   await expect(strip(page)).toBeVisible();
   return calls;
@@ -308,7 +312,7 @@ test("the camera goes on and off, and moves to a new room", async ({ page, serve
   expect(await calls.pictures()).toEqual([["camera", 1280, 720]]);
   await expect
     .poll(async () => (await calls.sent("calls.set_media")).at(-1))
-    .toMatchObject({ camera: true, sharing: null, muted: false });
+    .toMatchObject({ camera: true, muted: false });
   await calls.change(calls.call(seated(), { room: 2 }));
   await expect.poll(() => calls.pictures(1)).toEqual([["camera", 1280, 720]]);
   await calls.says(1, "connected");
@@ -511,27 +515,35 @@ test("a screen is shared until somebody else shares or the browser ends it", asy
   await rust("engine_picture", "");
   await share.click();
   await expect(share).toHaveAttribute("aria-pressed", "true");
-  await expect
-    .poll(async () => (await calls.sent("calls.set_media")).at(-1))
-    .toMatchObject({ sharing: true });
+  const last = async () => (await calls.sent("calls.share")).at(-1);
+  await expect.poll(last).toMatchObject({ share: "share-1", on: true });
   await calls.says(0, "share ended");
   await expect(share).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(last).toMatchObject({ share: "share-1", on: false });
   await share.click();
   await expect(share).toHaveAttribute("aria-pressed", "true");
-  // Said again with anything else, it would take the screen back from whoever has it by then.
-  await expect
-    .poll(async () => (await calls.sent("calls.set_media")).filter(({ sharing }) => sharing).length)
-    .toBe(2);
+  await expect.poll(last).toMatchObject({ share: "share-2", on: true });
+  // Nothing about the microphone says anything about the share, or it would take the screen back
+  // from whoever has it by then.
   await button(page, "Mute").click();
   await expect
     .poll(async () => (await calls.sent("calls.set_media")).at(-1))
-    .toMatchObject({ muted: true, sharing: null });
-  // Mira was faster than any news of it. Only the count says that the server had taken it.
+    .toMatchObject({ muted: true });
+  expect(await calls.sent("calls.share")).toHaveLength(3);
+  // Mira was faster than any news of it. Only the name says that the server had taken it.
   await calls.change(calls.call(seated(), { sharer: "mira" }));
-  const counted = [person("mira", 1, { shares: 1 }), eli(7, { shares: 2 })];
-  await calls.change(calls.call(counted, { sharer: "mira" }));
+  await expect(share).toHaveAttribute("aria-pressed", "true");
+  const known = [person("mira", 1), eli(7, { share: "share-2" })];
+  await calls.change(calls.call(known, { sharer: "mira" }));
   await expect(share).toHaveAttribute("aria-pressed", "false");
   expect((await calls.pictures()).at(-1)).toEqual(["stop", "share"]);
+  // The answer alone can say that it is over, before any news.
+  await calls.answer("calls.share", "over");
+  await share.click();
+  await expect.poll(last).toMatchObject({ share: "share-3", on: true });
+  await expect.poll(async () => (await calls.pictures()).at(-1)).toEqual(["stop", "share"]);
+  await expect(share).toHaveAttribute("aria-pressed", "false");
+  await calls.answer("calls.share", "shares");
   // A new connection needs a new click.
   await share.click();
   await expect(share).toHaveAttribute("aria-pressed", "true");
@@ -740,6 +752,38 @@ test("the old room is left before anything of the new one", async ({ page, serve
   await calls.says(1, "grant");
   await page.waitForTimeout(500);
   expect((await calls.heard())[1].map(([what]) => what)).not.toContain("grant");
+});
+
+test("a grant for a new room ends the old line before anything else", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  // LiveKit's line for words is gone, and sound still goes out. The call has moved, and the list
+  // hasn't said so.
+  await calls.says(0, "resuming");
+  let relays = 0;
+  await page.route("**/v2/query/calls.relay", (route) => {
+    relays += 1;
+    return route.continue();
+  });
+  await calls.answer("calls.grant", grant(2));
+  await calls.says(0, "grant");
+  await expect.poll(async () => (await calls.heard())[0].at(-1)).toEqual(["leave"]);
+  expect(relays, "something else was waited for first").toBe(0);
+  expect((await calls.heard())[0].map(([what]) => what)).not.toContain("grant");
+  // The next line gets a grant of its own, and the list is no news then.
+  await expect.poll(async () => (await calls.heard()).length).toBe(2);
+  await calls.says(1, "grant");
+  await expect
+    .poll(async () => (await calls.heard())[1].at(-1))
+    .toEqual(["grant", "wss://localhost/livekit", "fixture-token", 0]);
+  await calls.says(1, "connected");
+  await calls.change(calls.call(seated(), { room: 2 }));
+  await expect(bar(page)).not.toContainText("Reconnecting");
+  expect(await calls.heard()).toHaveLength(2);
 });
 
 test("everyone knows what a share may be sent in", async ({ page, server, rust }) => {
@@ -967,6 +1011,31 @@ test("whoever a moderator muted can't unmute", async ({ page, server, rust }) =>
   await expect(button(page, "Mute")).toHaveCount(0);
   await calls.change(calls.call(seated()));
   await expect(button(page, "Mute")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("a right to speak that comes back opens no microphone", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  const listens = eli(7, { rights: { ...everything, speak: false } });
+  await calls.answer("calls.start", {
+    type: "joined",
+    call: calls.call([person("mira", 1), listens]),
+    generation: 7,
+    created: false,
+  });
+  await strip(page).getByRole("button", { name: "Join" }).click();
+  await expect(bar(page)).toContainText("You can listen here");
+  await calls.says(0, "connected");
+  const microphones = async () =>
+    (await calls.heard())[0].filter(([what]) => what === "microphone").length;
+  // Somebody lets them speak. They never chose to be muted, and are.
+  await calls.change(calls.call(seated()));
+  const mute = button(page, "Mute");
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
+  await page.waitForTimeout(500);
+  expect(await microphones()).toBe(0);
+  await mute.click();
+  await expect(mute).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(microphones).toBe(1);
 });
 
 test("a moderator takes a microphone away, gives it back, and puts somebody out", async ({

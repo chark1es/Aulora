@@ -789,6 +789,9 @@ kbd { padding: 0 0.25rem; border: 1px solid var(--border); border-radius: 0.25re
 .guest h1:focus { outline: none; }
 .guest video.mirror { width: min(100%, 24rem); border-radius: 0.5rem; transform: scaleX(-1); }
 .guest .seat video.mirror { width: 100%; border-radius: 0; }
+/* What everybody has to read stays there, however far somebody has scrolled to see the others. */
+.guest [data-transcribed] { position: sticky; top: 0; z-index: 1; }
+html:has(.guest [data-transcribed]:not([hidden])) { scroll-padding-top: 8rem; }
 
 /* == calls == */
 /* Calls: the bar and the way in, above every view. */

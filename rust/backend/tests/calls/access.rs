@@ -2,7 +2,9 @@
 use crate::{
     livekit::claims,
     support::ORIGIN,
-    world::{MINUTE, Person, SECOND, World, code, enter, event, id, media, settings, users, voice},
+    world::{
+        MINUTE, Person, SECOND, World, code, enter, event, id, media, settings, share, users, voice,
+    },
 };
 use aulora_api::{
     Code, Id,
@@ -131,6 +133,10 @@ async fn a_token_is_for_one_seat_and_allows_what_its_holder_may_send() {
     ] {
         assert_eq!(code(world.run(&theo, &change).await), Code::Denied);
     }
+    // What they may, they can, although nobody hears them.
+    let begin = share(&call, generation, "one");
+    let begun = world.run(&theo, &begin).await.unwrap();
+    assert_eq!(begun, ShareState::Shares);
     // The server keeps the answers of commands, and none of them has a token.
     let kept = "SELECT count(*) FROM receipts WHERE output::text LIKE '%eyJ%'";
     assert_eq!(world.count(kept).await, 0);
