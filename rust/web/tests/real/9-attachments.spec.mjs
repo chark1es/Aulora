@@ -6,6 +6,7 @@ import {
   composer,
   expect,
   heading,
+  holdUploads,
   replace,
   row,
   stage,
@@ -122,12 +123,7 @@ test("later messages go ahead of one that waits for its files", async ({ owner, 
   const id = await newChannel("overtaking");
   const page = await owner.open(`/chat/${id}`);
   // Nothing of a file arrives until the test lets it through.
-  let letThrough;
-  const gate = new Promise((open) => (letThrough = open));
-  await owner.context.route(/\/v2\/attachments\//, async (route) => {
-    if (route.request().method() === "PUT") await gate;
-    await route.continue();
-  });
+  const letThrough = await holdUploads(owner);
   await pick(view(page), [film("first.bin", 1)]);
   await write(page, "This one is large");
   await expect(waiting(page).getByRole("listitem").first()).toContainText("This one is large");
@@ -148,7 +144,7 @@ test("later messages go ahead of one that waits for its files", async ({ owner, 
   await second.getByRole("button", { name: "Discard" }).click();
   await expect(second).toHaveCount(0);
   await composer(page).fill("half a thought");
-  letThrough();
+  await letThrough();
   await expect(row(page, "This one is large").getByRole("list", { name: "Files" })).toContainText("first.bin");
   await expect(waiting(page)).toHaveCount(0);
   await expect(composer(page)).toHaveValue("half a thought");
@@ -162,19 +158,14 @@ test("a message that was taken back doesn't leave when its files arrive", async 
 }) => {
   const id = await newChannel("taken-back");
   const page = await owner.open(`/chat/${id}`);
-  let letThrough;
-  const gate = new Promise((open) => (letThrough = open));
-  await owner.context.route(/\/v2\/attachments\//, async (route) => {
-    if (route.request().method() === "PUT") await gate;
-    await route.continue();
-  });
+  const letThrough = await holdUploads(owner);
   await pick(view(page), [film("plan.bin", 1)]);
   await write(page, "The key is under the mat");
   await waiting(page).getByRole("button", { name: "Change it" }).click();
   await expect(waiting(page)).toHaveCount(0);
   await expect(composer(page)).toHaveValue("The key is under the mat");
   await composer(page).fill("Ask me for the key");
-  letThrough();
+  await letThrough();
   await expect(tray(page).getByText("Ready")).toHaveCount(1);
   const said = async () => {
     const { messages: held } = await owner.ask("chat.history", { channel: id, from: { type: "newest" } });
@@ -223,9 +214,7 @@ test("the words of a message that waited come back after a reload", async ({ own
   const page = await owner.open(`/chat/${id}`);
   await expect(composer(page)).toBeVisible();
   // The file never gets there.
-  await owner.context.route(/\/v2\/attachments\//, (route) =>
-    route.request().method() === "PUT" ? new Promise(() => {}) : route.continue(),
-  );
+  await holdUploads(owner);
   await pick(view(page), [film("lost.bin", 1)]);
   await write(page, "Words that stay");
   await expect(waiting(page)).toContainText("Words that stay");

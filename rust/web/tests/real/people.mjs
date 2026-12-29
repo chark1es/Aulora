@@ -26,6 +26,15 @@ export async function stage(context, name, body = {}) {
   return answer.json();
 }
 
+/**
+ * Nothing of a file that this person sends arrives until the test calls what it gets here, or
+ * ends. It is held up in front of the server, and not in the browser: see `stage.mjs`.
+ */
+export async function holdUploads(person) {
+  await stage(person.context, "uploads", { on: true });
+  return () => stage(person.context, "uploads", { on: false });
+}
+
 /** The code of the newest letter to an address. */
 export async function mailed(context, to, pattern) {
   let found;
@@ -146,6 +155,8 @@ export const test = base.extend({
     const owner = new Person(context);
     await claim(owner);
     await use(owner);
+    // Also after a test that failed. What is still held up belongs to it, and goes nowhere.
+    await stage(context, "uploads", { on: false, lost: true });
     await stage(context, "outage", { on: false });
     await stage(context, "mute", { on: false });
     await stage(context, "hold");
