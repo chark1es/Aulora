@@ -175,6 +175,25 @@ test("the keyboard gets through every page, and always sees where it is", async 
   }
 });
 
+test("the keyboard doesn't stop at the short name of the last icon", async ({ owner, browserName }) => {
+  test.skip(phone(), "A phone has no Tab key.");
+  const key = browserName === "webkit" ? "Alt+Tab" : "Tab";
+  const page = await owner.open("/chat");
+  // Nothing on this page can be used, so the tip is the only thing behind the rail.
+  await arrive(page, "/calls/nothing");
+  const rail = page.getByRole("navigation", { name: "Aulora" });
+  await rail.getByRole("link", { name: "Settings" }).focus();
+  await page.keyboard.press(key);
+  await expect(rail.getByRole("link", { name: "Admin" })).toBeFocused();
+  const tip = page.locator(".tip");
+  await expect(tip).toHaveText("Admin");
+  await expect(tip).toBeVisible();
+  // Firefox stopped here only now and then, so this asks for the cause as well.
+  await expect(tip).toHaveCSS("overflow", "visible");
+  await page.keyboard.press(key);
+  await expect(tip).not.toBeFocused();
+});
+
 const WORDS = [
   { language: "Japanese", steps: ["に", "にほ", "にほんご"], text: "日本語" },
   { language: "Chinese", steps: ["n", "ni", "ni hao"], text: "你好" },
