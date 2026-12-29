@@ -927,6 +927,7 @@ impl Talks {
             }
             Came::Answered => self.pump(now, step),
             Came::Cursor(channel, from) => self.index_follows(accounts, channel, from, now, step),
+            Came::Cursors(kept) => self.index.known(kept),
             Came::Next(next, progress) => {
                 let before = self.index.progress();
                 let (fills, wake) = self.index.next(next, progress, clock);
@@ -1643,6 +1644,10 @@ impl Talks {
             let clock = self.clock(accounts, now);
             let open: BTreeSet<Id> = self.talks.keys().cloned().collect();
             self.index.set_slow(slow, clock);
+            if !slow {
+                let all = channels.iter().map(|(id, _)| id.clone()).collect();
+                step.jobs.push(Job(Work::Cursors(all)));
+            }
             let (fills, wake) = self.index.run(channels, open, clock);
             self.fill(accounts, fills, wake, now, &mut step);
         }
@@ -1691,7 +1696,13 @@ impl Talks {
                     }
                     None => step.jobs.push(Job(Work::Fill(None))),
                 },
-                Fill::Save(page) => step.jobs.push(Job(Work::Fill(page))),
+                Fill::Save(page) => {
+                    let messages = page.iter().flat_map(|page| &page.messages);
+                    if self.receive_results(messages) {
+                        step.says.push(Say::Found);
+                    }
+                    step.jobs.push(Job(Work::Fill(page)));
+                }
             }
         }
     }
@@ -1773,8 +1784,10 @@ impl Talks {
         }
     }
 
-    /// Whatever is followed for a conversation or for the index can also be among the results.
+    /// Whatever is followed for a conversation or for the index can also be among the results, or
+    /// belong to them now.
     fn refresh_results(&mut self, news: &News) -> bool {
+        // Most of the time nobody searches, and then nothing is read twice.
         if !self.search.is_shown() {
             return false;
         }
@@ -1788,15 +1801,22 @@ impl Talks {
             }
             News::Snapshot { stream, data, .. } if stream.starts_with("chat:") => {
                 let found = ChannelSnapshot::deserialize(data);
-                let messages = found.map(|found| found.window.messages);
-                let mut changed = false;
-                for message in messages.unwrap_or_default() {
-                    changed |= self.search.receive(&message);
-                }
-                changed
+                found.is_ok_and(|found| self.receive_results(&found.window.messages))
             }
             _ => false,
         }
+    }
+
+    /// True if the results are others now.
+    fn receive_results<'a>(&mut self, messages: impl IntoIterator<Item = &'a Message>) -> bool {
+        if !self.search.is_shown() {
+            return false;
+        }
+        let mut changed = false;
+        for message in messages {
+            changed |= self.search.receive(message);
+        }
+        changed
     }
 
     fn finish(&self, mut step: Step, now: Clock) -> Step {

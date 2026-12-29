@@ -273,6 +273,14 @@ impl World {
             json!({"messages": all[from..], "older": from > 0, "newer": false})
         };
         let limit = args["limit"].as_u64().unwrap_or(100) as usize;
+        let is_there = |one: &Message| {
+            let seq = args["from"]["seq"].as_i64();
+            match args["from"]["type"].as_str() {
+                Some("after") => one.seq > seq.unwrap(),
+                Some("before") => one.seq < seq.unwrap(),
+                _ => true,
+            }
+        };
         Ok(match query {
             "people.by_id" => {
                 let users = args["users"].as_array().unwrap().iter();
@@ -293,12 +301,8 @@ impl World {
                 if self.lost.contains(channel) {
                     return Err(no(Code::Denied, "Not yours."));
                 }
-                let after = match args["from"]["type"].as_str() {
-                    Some("after") => args["from"]["seq"].as_i64().unwrap(),
-                    _ => 0,
-                };
                 let own = self.messages.iter().filter(|one| {
-                    one.channel.as_str() == channel && one.thread.is_none() && one.seq > after
+                    one.channel.as_str() == channel && one.thread.is_none() && is_there(one)
                 });
                 window(own.collect(), limit)
             }
@@ -338,7 +342,8 @@ impl World {
             }
             "chat.thread" => {
                 let thread = text("thread");
-                let replies = window(self.replies(thread).collect(), limit);
+                let replies = self.replies(thread).filter(|one| is_there(one));
+                let replies = window(replies.collect(), limit);
                 let following = self.threads.contains_key(thread);
                 json!({"root": self.root(thread), "replies": replies, "following": following})
             }

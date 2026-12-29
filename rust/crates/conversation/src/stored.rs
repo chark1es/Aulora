@@ -763,6 +763,109 @@ fn a_late_answer_brings_nothing_back() {
     assert!(search.messages.is_empty() && search.is_done);
 }
 
+/// Someone writes or edits it while the results are on screen, or on their way.
+#[test]
+fn what_has_the_words_now_takes_its_place_among_the_results() {
+    let mut device = Device::new();
+    device.snapshot(100, window(1..=2, false, false));
+    let mut search = Search::default();
+    let Some(Find::Ask { ask, .. }) = device.find(&mut search, "text") else {
+        panic!("a question")
+    };
+    assert!(!search.receive(&message(7, "theo")));
+    let answer = json!([message(2, "theo"), message(1, "theo")]);
+    search.answered(ask, Ok(answer.to_string()));
+    let seqs =
+        |search: &Search| -> Vec<i64> { search.messages.iter().map(|one| one.seq).collect() };
+    assert_eq!(seqs(&search), [7_i64, 2, 1]);
+    let body = |seq: i64, body: &str, edited_at: i64| Message {
+        body: Some(body.into()),
+        edited_at: Some(edited_at),
+        ..message(seq, "theo")
+    };
+    assert!(!search.receive(&body(5, "other words", 1)));
+    assert!(search.receive(&body(5, "text after all", 2)));
+    assert_eq!(seqs(&search), [7_i64, 5, 2, 1]);
+    let elsewhere = Message {
+        channel: id("d"),
+        ..message(6, "theo")
+    };
+    assert!(!search.receive(&elsewhere));
+
+    // A page of the past can be from before it was deleted.
+    let gone = Message {
+        body: None,
+        deleted_at: Some(3),
+        ..message(5, "theo")
+    };
+    assert!(search.receive(&gone));
+    assert!(!search.receive(&body(5, "text after all", 2)));
+    assert_eq!(seqs(&search), [7_i64, 2, 1]);
+}
+
+/// The list doesn't grow without an end, and nothing is lost between two pages.
+#[test]
+fn a_full_page_stays_a_page() {
+    let mut device = Device::new();
+    device.snapshot(100, window(1..=60, false, false));
+    let mut search = Search::default();
+    let Some(Find::Ask { ask, .. }) = device.find(&mut search, "text") else {
+        panic!("a question")
+    };
+    let found: Vec<Message> = (11..=60).rev().map(|seq| message(seq, "theo")).collect();
+    search.answered(ask, Ok(json!(found).to_string()));
+    assert!(search.receive(&message(70, "theo")));
+    // This one comes with the next page.
+    assert!(!search.receive(&message(5, "theo")));
+    let ends = |search: &Search| {
+        let (first, last) = (search.messages.first(), search.messages.last());
+        (search.messages.len(), first.unwrap().seq, last.unwrap().seq)
+    };
+    assert_eq!(ends(&search), (50, 70, 12));
+    let more = search.more();
+    let Some(Find::Ask { question, .. }) = device.look(&mut search, more) else {
+        panic!("a question")
+    };
+    let Question::MessagesById(asked) = question else {
+        panic!("{question:?}")
+    };
+    assert_eq!((asked.messages.len(), &asked.messages[0]), (11, &id("m11")));
+}
+
+/// The device knows both channels from before, and `d` has something new.
+#[test]
+fn a_channel_with_changes_comes_before_the_busiest() {
+    let mut index = Index::default();
+    index.known(vec![(id("c"), 100), (id("d"), 5)]);
+    let channels = vec![(id("c"), Some(9)), (id("d"), Some(1)), (id("e"), None)];
+    index.run(channels, BTreeSet::new(), NOW);
+    let heads = json!([{"channel": "c", "head": 100}, {"channel": "d", "head": 6},
+        {"channel": "e", "head": 3}]);
+    let (wants, _) = index.headed(1, Ok(heads.to_string()), NOW);
+    assert_eq!(wants, [Fill::Follow(id("d"))]);
+}
+
+/// Reading everything once can take many minutes.
+#[test]
+fn what_is_new_doesnt_wait_for_the_past() {
+    let mut device = Device::new();
+    device.snapshot(100, window(1..=3, true, false));
+    let mut index = Index::default();
+    // A view keeps this one current.
+    let open = BTreeSet::from([id("c")]);
+    index.run(vec![(id("c"), None)], open, NOW);
+    let (wants, _) = index.headed(1, heads(100), NOW);
+    let asked = device.fill(&mut index, wants, NOW);
+    assert!(matches!(asked[..], [Fill::Ask(2, _)]));
+    let page = json!({"messages": [], "before": 1});
+    index.answered(2, Ok(page.to_string()), NOW);
+    let later = Now {
+        ticks: 60_000,
+        ..NOW
+    };
+    assert_eq!(index.tick(later).0, [Fill::Heads(3)]);
+}
+
 /// Everything on the first page has other words by now. That isn't the end of the results.
 #[test]
 fn a_page_without_results_leads_to_the_next_one() {

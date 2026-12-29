@@ -50,6 +50,8 @@ use crate::{
 const FRESH: i64 = 10 * 60_000;
 /// More than this at once are one notice.
 const GROUP: usize = 3;
+/// How many messages are looked at for a mention, in a channel or a thread where many came at once.
+const BURST: usize = 400;
 /// Several threads often change together.
 const SOON: u64 = 300;
 /// Something changed in a channel, perhaps a reply in a thread.
@@ -94,13 +96,47 @@ impl Cx<'_> {
     }
 }
 
+/// The newest messages of a channel or a thread, and the way back to a mention before them.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Burst {
+    /// The newest ones, and of those before them only what names this person or everyone.
+    messages: Vec<Message>,
+    /// Where the next page ends.
+    before: Option<i64>,
+    looked: usize,
+}
+
+impl Burst {
+    /// What to ask for next, and how many. Most of the time a few are enough.
+    fn next(&self) -> (Anchor, Option<u32>) {
+        self.before.map_or((Anchor::Newest, Some(20)), |seq| {
+            (Anchor::Before(seq), None)
+        })
+    }
+
+    /// Takes a page in. Returns the oldest message on it, by its place and its time, if there are
+    /// older ones to look at.
+    fn add(&mut self, window: Window) -> Option<(i64, i64)> {
+        let mut page = window.messages;
+        self.looked += page.len();
+        let goes_on = window.older && self.looked < BURST;
+        let oldest = page.first().map(|first| (first.seq, first.at));
+        if self.before.is_some() {
+            page.retain(names);
+        }
+        page.append(&mut self.messages);
+        self.messages = page;
+        oldest.filter(|_| goes_on)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Question {
     /// Answers of an older round don't count any more.
     Preferences(u32, Option<Id>),
     Status,
-    /// What is new in a channel, to announce it.
-    News(Id),
+    /// What is new in a channel, to announce it, and what is here of it.
+    News(Id, Burst),
     /// What waits in a channel, for the list.
     Waiting(Id),
     /// Whether these messages are still there.
@@ -110,7 +146,7 @@ enum Question {
     Older(ThreadCursor),
     /// What was replied after this time. The flag says whether someone named this person
     /// and they haven't seen it.
-    Thread(Id, i64, bool),
+    Thread(Id, i64, bool, Burst),
     /// Replies in the threads of a channel that this person has nothing to do with.
     Loose(Id),
     /// What these are called.
@@ -899,7 +935,7 @@ impl One {
                     watched.looked = last;
                 } else {
                     watched.asking = Some(last);
-                    asks.push(Question::News(channel.id.clone()));
+                    asks.push(Question::News(channel.id.clone(), Burst::default()));
                 }
             }
         }
@@ -1053,11 +1089,12 @@ impl One {
                 accounts.ask(number, &GetPreferences { after })
             }
             Question::Status => accounts.ask(number, &GetStatus {}),
-            Question::News(channel) => {
+            Question::News(channel, burst) => {
+                let (from, limit) = burst.next();
                 let history = History {
                     channel: channel.clone(),
-                    from: Anchor::Newest,
-                    limit: Some(20),
+                    from,
+                    limit,
                 };
                 accounts.ask(number, &history)
             }
@@ -1079,11 +1116,12 @@ impl One {
                 let before = Some(from.clone());
                 accounts.ask(number, &Threads { before })
             }
-            Question::Thread(thread, ..) => {
+            Question::Thread(thread, _, _, burst) => {
+                let (from, limit) = burst.next();
                 let thread = GetThread {
                     thread: thread.clone(),
-                    from: Anchor::Newest,
-                    limit: Some(20),
+                    from,
+                    limit,
                 };
                 accounts.ask(number, &thread)
             }
@@ -1143,7 +1181,7 @@ impl One {
     fn unanswered(&mut self, question: &Question, cx: &mut Cx<'_>) {
         match question {
             Question::Status => self.choices.set_status(Choice::Automatic),
-            Question::News(channel) => {
+            Question::News(channel, _) => {
                 if let Some(watched) = self.watched.get_mut(channel)
                     && let Some(asked) = watched.asking.take()
                 {
@@ -1177,7 +1215,9 @@ impl One {
                 let status = read::<Status>(text)?;
                 self.choices.set_status(status.choice);
             }
-            Question::News(channel) => self.news(channel, read::<Window>(text)?, cx),
+            Question::News(channel, burst) => {
+                self.news(channel, burst.clone(), read::<Window>(text)?, cx);
+            }
             Question::Waiting(channel) => {
                 let window = read::<Window>(text)?;
                 let me = &self.me;
@@ -1204,8 +1244,9 @@ impl One {
             }
             Question::Threads => self.all_threads(read::<ThreadPage>(text)?, cx),
             Question::Older(_) => self.older_threads(read::<ThreadPage>(text)?),
-            Question::Thread(_, from, mentioned) => {
-                self.thread(read::<ThreadView>(text)?, *from, *mentioned, cx);
+            Question::Thread(_, from, mentioned, burst) => {
+                let view = read::<ThreadView>(text)?;
+                self.thread(view, burst.clone(), *from, *mentioned, cx);
             }
             Question::Loose(channel) => {
                 self.loose_replies(channel, read::<LooseReplies>(text)?, cx);
@@ -1504,6 +1545,11 @@ pub(crate) fn knock(one: &Waiting) -> String {
 /// Whether a message is news for this person. A line such as "pinned a message" is quiet.
 pub(crate) fn is_news(message: &Message, me: &Id) -> bool {
     message.author != *me && message.deleted_at.is_none() && message.system.is_none()
+}
+
+/// Whether it names this person, or everyone.
+fn names(message: &Message) -> bool {
+    message.mentions_me || message.mentions.everyone || message.mentions.here
 }
 
 fn unreached(failure: &Failure) -> Outcome {

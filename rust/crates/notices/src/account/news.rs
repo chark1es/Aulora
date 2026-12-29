@@ -80,26 +80,40 @@ impl One {
         self.hide(cx, |one| one.id == id);
     }
 
-    pub(super) fn news(&mut self, channel: &Id, window: Window, cx: &mut Cx<'_>) {
+    pub(super) fn news(&mut self, channel: &Id, mut burst: Burst, window: Window, cx: &mut Cx<'_>) {
         let server = cx.server(self.number);
         let Some(watched) = self.watched.get_mut(channel) else {
             return;
         };
         let (since, from) = (watched.since, watched.looked);
-        let asked = watched.asking.take().unwrap_or(from);
-        let newest = window.messages.iter().map(|message| message.seq).max();
-        watched.looked = from.max(asked).max(newest.unwrap_or(from));
+        let older = burst.add(window);
         // Access can have ended while this was on its way.
         let account = cx.accounts.account(self.number);
-        let Some((place, counts)) =
-            account.and_then(|own| Some((own.lists().channel(channel)?, own.unread(channel)?)))
-        else {
+        let place =
+            account.and_then(|own| Some((own.lists().channel(channel)?, own.unread(channel)?)));
+        // Many can have come after one that names them. Until it is here, or would be too old,
+        // nothing counts as looked at.
+        if let (Some((_, counts)), Some((seq, at))) = (&place, older) {
+            let named = burst.messages.iter();
+            let named = named.filter(|one| one.seq > counts.read && names(one));
+            let named = named.filter(|one| is_news(one, &self.me)).count();
+            let is_missing = named < counts.mentions as usize;
+            if is_missing && seq > from.max(counts.read) && at > since.max(server - FRESH) {
+                burst.before = Some(seq);
+                self.want(Question::News(channel.clone(), burst));
+                return;
+            }
+        }
+        let asked = watched.asking.take().unwrap_or(from);
+        let newest = burst.messages.iter().map(|message| message.seq).max();
+        watched.looked = from.max(asked).max(newest.unwrap_or(from));
+        let Some((place, counts)) = place else {
             return;
         };
         let joined = place.joined || place.kind.is_direct();
         let known = from.max(counts.read);
         let mut fresh = vec![];
-        for message in window.messages {
+        for message in burst.messages {
             if message.seq <= known || message.at <= since || !is_news(&message, &self.me) {
                 continue;
             }
@@ -217,7 +231,8 @@ impl One {
             let news = !known || last > from;
             let for_list = self.listed && one.mentioned && news && asks.len() < WORDS;
             if last > from && wanted || for_list {
-                asks.push(Question::Thread(one.root.id.clone(), from, one.mentioned));
+                let (thread, burst) = (one.root.id.clone(), Burst::default());
+                asks.push(Question::Thread(thread, from, one.mentioned, burst));
             }
         }
         self.threads_looked = Some(newest);
@@ -262,13 +277,32 @@ impl One {
         }
     }
 
-    pub(super) fn thread(&mut self, view: ThreadView, from: i64, mentioned: bool, cx: &mut Cx<'_>) {
+    pub(super) fn thread(
+        &mut self,
+        view: ThreadView,
+        mut burst: Burst,
+        from: i64,
+        mentioned: bool,
+        cx: &mut Cx<'_>,
+    ) {
+        let server = cx.server(self.number);
         let root = view.root;
         let account = cx.accounts.account(self.number);
         if account.is_none_or(|own| own.lists().channel(&root.channel).is_none()) {
             return;
         }
-        let news = view.replies.messages.into_iter();
+        let older = burst.add(view.replies);
+        let mut news = burst.messages.iter().filter(|one| is_news(one, &self.me));
+        // As in a channel. The time says whether there can be one that wasn't announced.
+        if mentioned
+            && !news.any(|one| one.mentions_me)
+            && let Some((seq, _)) = older.filter(|(_, at)| *at > from.max(server - FRESH))
+        {
+            burst.before = Some(seq);
+            self.want(Question::Thread(root.id, from, mentioned, burst));
+            return;
+        }
+        let news = burst.messages.into_iter();
         let news: Vec<Message> = news.filter(|one| is_news(one, &self.me)).collect();
         // What names this person comes before what only came last.
         let named = news.iter().rfind(|message| message.mentions_me);
