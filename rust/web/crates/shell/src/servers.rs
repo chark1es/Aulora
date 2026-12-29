@@ -69,7 +69,7 @@ pub fn written(servers: &[Server]) -> String {
     let all: Vec<Value> = servers
         .map(|server| json!({"name": server.name, "address": server.address}))
         .collect();
-    Value::Array(all).to_string()
+    serde_json::to_string(&all).unwrap_or_default()
 }
 
 /// Whether somebody can have meant this as an address. Chromium takes white space in

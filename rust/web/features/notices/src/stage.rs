@@ -132,7 +132,8 @@ impl Stage {
 
     fn say(&self, what: &Value) {
         if let Some(others) = &self.others {
-            let _ = others.post_message(&JsValue::from_str(&what.to_string()));
+            let what = serde_json::to_string(what).unwrap_or_default();
+            let _ = others.post_message(&JsValue::from_str(&what));
         }
     }
 

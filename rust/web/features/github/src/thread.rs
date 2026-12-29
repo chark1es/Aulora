@@ -358,7 +358,10 @@ fn changes(thread: Thread) -> AnyView {
 fn signed(account: &str) -> String {
     match account {
         "" => String::new(),
-        account => serde_json::json!({ "account": account }).to_string(),
+        account => {
+            let signed = serde_json::json!({ "account": account });
+            serde_json::to_string(&signed).unwrap_or_default()
+        }
     }
 }
 

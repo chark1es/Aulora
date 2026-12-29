@@ -229,7 +229,10 @@ pub fn post(store: &mut Store, posting: &Posting) -> Result<()> {
 
 /// What [`Posting::keeps`] keeps. Without an `output` the server has never had it.
 fn kept(op: &Id, name: &str, args: &Value, output: Option<&Value>) -> String {
-    json!({"op": op, "name": name, "args": args, "output": output}).to_string()
+    let kept = json!({"op": op, "name": name, "args": args, "output": output});
+    // `Value::to_string` can indent too. That is 1.3 kB of a web page's first download, which
+    // `write` doesn't need.
+    serde_json::to_string(&kept).unwrap_or_default()
 }
 
 /// Tries a failed message or command again, as a new one at the end.

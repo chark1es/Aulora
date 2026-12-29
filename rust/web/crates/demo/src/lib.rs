@@ -7,7 +7,7 @@ mod room;
 mod sign_in;
 
 use aulora_api::{Config, Id};
-use aulora_web_shell::{Badge, Feature, Options, Place, Route, Shell, View, run};
+use aulora_web_shell::{Badge, Feature, Options, Place, Route, Shell, ThemePicker, View, run};
 use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
 
@@ -26,6 +26,7 @@ pub fn start() {
         begin: calls::begin,
         above: calls::above,
         rail_end: calls::rail_end,
+        home_end: |_| view! { <ThemePicker /> }.into_any(),
         ..Options::new(features, sign_in::sign_in)
     });
 }

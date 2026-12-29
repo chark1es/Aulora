@@ -4,7 +4,7 @@ mod parts;
 
 use aulora_api::{Id, access::ChannelKind};
 use aulora_web_calls::{Facts, Powers, Room};
-use aulora_web_shell::{Later, Options, Route, Shell, View, later, run};
+use aulora_web_shell::{Later, Options, Route, Shell, View, later, piece, run};
 use aulora_web_workspace::workspace;
 use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
@@ -127,6 +127,7 @@ pub fn start() {
         begin,
         above,
         rail_end: |shell| aulora_web_calls::rail_end(shell, parts::CALL_RAIL),
+        home_end: |shell| piece(shell, parts::THEME, "stack"),
         start: Some(Route::Chat),
         // The last one first. What few people ever open comes when they do: the
         // pages about the server, and those about bots.

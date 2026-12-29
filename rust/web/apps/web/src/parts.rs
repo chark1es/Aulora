@@ -2,7 +2,7 @@
 //! these functions: whatever only they reach goes into the part, which has the
 //! name of the attribute. Reach it from anywhere else, and it moves back.
 use aulora_web_calls::{Covers, Engine, Kit, MakeCover, MakeWriter, Voices};
-use aulora_web_shell::{Draw, Loading, Part, View};
+use aulora_web_shell::{Draw, Loading, Part, ThemePicker, View};
 use aulora_web_ui::{Paint, Painter};
 use leptos::{
     prelude::*,
@@ -40,6 +40,10 @@ part!(
     feature!(aulora_web_identity::Recovery)
 );
 part!(settings, draw_preferences, PREFERENCES, feature!(SETTINGS));
+// For the start page. The settings have it too.
+part!(settings, draw_theme, THEME, |_, _| {
+    view! { <ThemePicker /> }.into_any()
+});
 part!(settings, draw_error_log, ERROR_LOG, |shell, _| {
     aulora_web_identity::error_log(shell)
 });

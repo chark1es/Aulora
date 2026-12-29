@@ -409,13 +409,16 @@ impl Desk {
     fn notes(self) -> BTreeMap<String, String> {
         // This browser can say late what it has. Then that stands before what was typed meanwhile,
         // which counts more.
+        // One after the other: a map that is collected at once is sorted first, and nothing else
+        // here needs the code for that.
+        let mut all = BTreeMap::new();
         self.face.notes.text.with_untracked(|text| {
-            let parts = text.split("\n\n");
-            let parts = parts.filter_map(|part| aulora_api::decode(part.as_bytes()));
-            parts
-                .flat_map(|part: BTreeMap<String, String>| part)
-                .collect()
-        })
+            for part in text.split("\n\n") {
+                let part: Option<BTreeMap<String, String>> = aulora_api::decode(part.as_bytes());
+                all.extend(part.unwrap_or_default());
+            }
+        });
+        all
     }
 
     /// Keeps the note for an answer, also if the page is closed. Empty text forgets it.

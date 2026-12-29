@@ -13,16 +13,24 @@ fn is_odd(c: char) -> bool {
     c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"')
 }
 
-/// Reads it only if every opener reads the same in it.
+/// Whether it is written like the address of a web page, and every opener reads the same in it.
+/// Whether there can be such a page is a question for whatever takes addresses apart: here that is
+/// [`is_page`], and the browser client asks its browser.
+pub fn is_written_as_page(address: &str) -> bool {
+    let Some((scheme, rest)) = address.split_once("://") else {
+        return false;
+    };
+    let is_web = ["https", "http"]
+        .iter()
+        .any(|web| scheme.eq_ignore_ascii_case(web));
+    is_web && rest.starts_with(|c: char| c != '/') && !address.contains(is_odd)
+}
+
 fn page(address: &str) -> Option<Url> {
-    if address.contains(is_odd) {
+    if !is_written_as_page(address) {
         return None;
     }
-    let (_, rest) = address.split_once(':')?;
-    let is_whole = rest.strip_prefix("//")?.starts_with(|c: char| c != '/');
-    let url = Url::parse(address).ok()?;
-    let is_web = matches!(url.scheme(), "https" | "http") && url.host().is_some();
-    (is_whole && is_web).then_some(url)
+    Url::parse(address).ok().filter(|url| url.host().is_some())
 }
 
 /// Whether it is a web page.
@@ -97,12 +105,18 @@ mod tests {
             "https://bücher.example/ä",
         ] {
             assert!(is_page(good), "{good}");
+            assert!(is_written_as_page(good), "{good}");
             assert_eq!(page_of(good.into()).as_deref(), Some(good));
         }
         for bad in BAD {
             assert!(!is_page(bad), "{bad:?}");
+            assert!(!is_written_as_page(bad), "{bad:?}");
             assert_eq!(page_of(bad.into()), None);
             assert_eq!(is_link(bad), bad.starts_with("mailto:"), "{bad:?}");
+        }
+        // Written like one, and still none.
+        for bad in ["https://?a", "https://example.com:99999", "https://[::1"] {
+            assert!(is_written_as_page(bad) && !is_page(bad), "{bad}");
         }
         assert!(!is_link("mailto:") && !is_link("mailto:a@example.com\" --flag"));
     }
