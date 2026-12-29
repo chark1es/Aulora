@@ -1,6 +1,7 @@
 //! What every client does with a 2.0 server, on any platform. No network code, no
 //! views and no storage: the caller passes in what happened and does what it is told.
 //! See the README for a client that drives it.
+mod again;
 mod connection;
 mod gate;
 mod origin;
@@ -9,6 +10,7 @@ mod route;
 mod secret;
 pub mod sign_in;
 mod visit;
+pub use again::Again;
 pub use connection::{
     Connection, Effect, Link, MAX_WAITING, MAX_WAITING_BYTES, News, Reader, WINDOW,
 };

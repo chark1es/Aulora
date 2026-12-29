@@ -241,6 +241,9 @@ impl Notebook {
     /// Someone is done with the history.
     pub fn look_away(&mut self, note: &Id, now: Now) -> Out {
         let mut out = Out::default();
+        if let Some((_, looks)) = self.left.get_mut(note) {
+            *looks = false;
+        }
         if let Some(page) = self.pages.get_mut(note) {
             page.history = None;
             out.say(Say::Note(note.clone()));

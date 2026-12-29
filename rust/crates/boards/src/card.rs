@@ -7,6 +7,7 @@ use aulora_api::{
     attachments::Attachment,
     board::{Activity, Card, CardSnapshot, Comment},
 };
+use aulora_api_client::Again;
 use aulora_client_board::Detail;
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +64,8 @@ pub struct Sheet {
     pub(crate) board: Option<Id>,
     pub(crate) holds: u32,
     pub(crate) fresh: Fresh,
+    /// When to ask for it again, if it is gone.
+    pub(crate) again: Again,
     /// The last event that is in here. The same one can come twice.
     pub(crate) seq: i64,
     pub(crate) detail: Option<Detail>,
@@ -96,6 +99,7 @@ impl Sheet {
             board: None,
             holds: 0,
             fresh: Fresh::Loading,
+            again: Again::default(),
             seq: 0,
             detail: None,
             shown: None,

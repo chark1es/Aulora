@@ -167,6 +167,13 @@ impl Notebook {
 
     /// A view of it is gone. What someone wrote is saved, or kept until it can be.
     pub fn close(&mut self, note: &Id, now: Now) -> Out {
+        if let Some((views, _)) = self.left.get_mut(note) {
+            *views -= 1;
+            if *views == 0 {
+                self.left.remove(note);
+            }
+            return self.finish(Out::default(), now);
+        }
         self.with(note, now, |page, _| {
             page.views = page.views.saturating_sub(1);
             if page.views == 0 {

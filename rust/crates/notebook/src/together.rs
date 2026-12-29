@@ -688,6 +688,32 @@ fn access_that_ends_leaves_only_the_own_words() {
 }
 
 #[test]
+fn an_open_note_is_back_when_access_is() {
+    let mut app = opened();
+    app.open("b");
+    app.answer("note", &note("b", 2, "two"));
+    app.call(|book, now| book.look_back(&id("a"), now));
+    app.belongs(false);
+    assert!(app.book().page(&id("a")).is_none());
+    // One of them is closed while nobody may see it.
+    app.call(|book, now| book.close(&id("b"), now));
+    app.frames.clear();
+    app.asked.clear();
+    app.belongs(true);
+    let asks = app.frames.iter().find(|frame| frame["type"] == "subscribe");
+    assert_eq!(asks.unwrap()["cursor"], Value::Null);
+    assert!(app.book().page(&id("a")).is_none(), "not before it is here");
+    app.has(20, &library(vec![summary("a", 1), summary("b", 2)]));
+    app.answer("note", &note("a", 1, "one"));
+    assert_eq!(app.page("a").body(), "one");
+    assert!(app.page("a").history().is_some());
+    assert!(app.book().page(&id("b")).is_none());
+    // The view closes it like before.
+    app.call(|book, now| book.close(&id("a"), now));
+    assert!(app.book().page(&id("a")).is_none());
+}
+
+#[test]
 fn a_workspace_that_ends_takes_the_notes_with_it() {
     let mut app = opened();
     app.write("a", "my own line");

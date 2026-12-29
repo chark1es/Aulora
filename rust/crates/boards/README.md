@@ -101,6 +101,9 @@ Each of these has a test:
 
 - Only `News::Closed` ends access. Then everything of a board goes at once, on screen, in searches and in the store,
   and `Say::Rescue` hands over the words that nobody received. Offer them for copying, once.
+- An open board and an open card are there again once access is back, or the workspace has boards again: when the list
+  has the board, when the board has the card, and by itself with longer and longer pauses. Until the server has sent
+  them, they stay gone.
 - A stream that is late, or no connection, costs nobody anything. What is shown says how old it is.
 - A change says what someone wants, and goes over whatever the card has become. Only the same thing changed by two
   people has to be decided, and nothing is written over unseen.

@@ -78,6 +78,8 @@ let (act, step) = runner.with(accounts, now, |book, now| book.file(&note, Some(f
 - **Old content says how old it is.** `age` is `Now` only while the server has said that nothing is missing.
 - **When access ends, everything goes at once**, from the views and from the device. `Say::Rescue` hands back the
   lines that this person wrote, once, and nothing of anyone else's.
+- **When access is back, so are the notes on screen**, with their history. The library is asked for when the rights or
+  the workspace say so, and by itself with longer and longer pauses, because its end can come after that.
 - **A deleted note keeps what someone was writing in it** until they copy it, make a new note of it, or discard it.
 
 ## What the server doesn't have
