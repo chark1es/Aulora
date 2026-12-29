@@ -8,6 +8,8 @@ publish.workspace = true
 default = ["unicode-tables"]
 # 56 kB of a compressed web client, which passes the browser's own instead.
 unicode-tables = ["dep:unicode-normalization"]
+# A store whose disk can be full, for the tests of other crates.
+fixtures = []
 
 [dependencies]
 ring = "0.17"

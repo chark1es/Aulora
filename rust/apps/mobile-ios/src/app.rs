@@ -1109,9 +1109,6 @@ pub fn take_offer(at: At<'_>, name: &str) {
 
 // Files in messages.
 
-/// So many photos can be added to Drive at once.
-const MOST_AT_ONCE: usize = 50;
-
 /// Someone wants to add files to what they write here. `has` is how many it has already.
 pub fn choose(goal: &Goal, from: pick::Origin, has: usize) {
     let Some(app) = running() else { return };
@@ -1121,7 +1118,7 @@ pub fn choose(goal: &Goal, from: pick::Origin, has: usize) {
     let most = match goal {
         Goal::Message(_) => MAX_ATTACHMENTS,
         Goal::Card(..) => MAX_FILES,
-        Goal::Drive(_, Goes::New(_)) => MOST_AT_ONCE,
+        Goal::Drive(_, Goes::New(_)) => drive::MOST_AT_ONCE,
         Goal::Drive(_, Goes::Version(..)) | Goal::Portrait(_) => 1,
     };
     app.pick(&window, from, goal.clone(), most.saturating_sub(has));
@@ -1756,13 +1753,14 @@ impl App {
         let Some(window) = self.window.borrow().clone() else {
             return;
         };
-        if !hides {
-            window.uncover();
-        } else if window.call().is_none() {
+        if hides {
             self.cover(&window);
+        } else {
+            window.uncover();
+            if let Some(call) = window.call() {
+                call.say_notice();
+            }
         }
-        // The small window of a call grows out of the call's page, and iOS needs to see it for
-        // that. So this one page is covered only once the app is away.
     }
 
     /// Whatever lay over the app is gone, such as a phone call that never took all of the screen.
@@ -1783,13 +1781,27 @@ impl App {
 
     fn cover(&self, window: &Window) {
         let hides = self.client.borrow().hides_itself();
-        if hides {
-            window.cover();
+        if !hides {
+            return;
+        }
+        window.cover();
+        // Nobody can read there now that somebody writes down what is said.
+        if let Some(call) = window.call() {
+            call.say_notice();
+            self.run(|_, _| vec![]);
         }
     }
 
+    /// Somebody is about to see the app. Until then, what was open before is left alone.
+    pub fn comes(&self) {
+        let mut client = self.client.borrow_mut();
+        self.note.borrow_mut().try_now(&mut client);
+    }
+
     pub fn shown(&self, shown: bool) {
-        if !shown {
+        if shown {
+            self.comes();
+        } else {
             let window = self.window.borrow().clone();
             if let Some(window) = window {
                 window.leave();

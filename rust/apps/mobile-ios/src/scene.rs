@@ -17,16 +17,16 @@ use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIApplication, UIApplicationDelegate,
     UIBackgroundFetchResult, UIButton, UIButtonConfiguration, UIOpenURLContext,
     UIPopoverArrowDirection, UIResponder, UIScene, UISceneActivationState,
-    UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIView, UIViewAutoresizing,
-    UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
+    UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIView, UIViewController, UIWindow,
+    UIWindowScene, UIWindowSceneDelegate,
 };
 
 use crate::app;
 use crate::call::CallScreen;
 use crate::form::Form;
+use crate::front::Front;
 use crate::gate::{self, Guarded};
 use crate::notices;
-use crate::ring::Card;
 use crate::screen::{self, Place};
 use crate::sound::Bell;
 use crate::talk::Talk;
@@ -85,9 +85,13 @@ define_class!(
             if let Some(scene) = scene.downcast_ref::<UIWindowScene>() {
                 let mtm = self.mtm();
                 let app = app::start(mtm);
-                app.connect(scene, mtm);
                 // iOS can start it without showing it, and takes its picture then too.
-                if scene.activationState() == UISceneActivationState::Background {
+                let is_hidden = scene.activationState() == UISceneActivationState::Background;
+                if !is_hidden {
+                    app.comes();
+                }
+                app.connect(scene, mtm);
+                if is_hidden {
                     app.hides_in_background();
                 }
                 // A link that started the app comes only here. Apple says that this is never
@@ -177,11 +181,10 @@ pub struct Window {
     deck: Retained<Deck>,
     /// What the line above everything says, with the account of its call.
     line: RefCell<Option<(u64, String)>>,
-    /// The call that rings, over everything, and its sound.
-    card: RefCell<Option<Card>>,
+    /// The call that rings, and what hides everything.
+    front: Front,
+    /// The sound of that call.
     bell: RefCell<Option<Bell>>,
-    /// Lies over everything but that card while the app hides itself.
-    shade: RefCell<Option<Retained<UIView>>>,
 }
 
 impl Window {
@@ -197,38 +200,18 @@ impl Window {
             window,
             deck,
             line: RefCell::new(None),
-            card: RefCell::new(None),
+            front: Front::default(),
             bell: RefCell::new(None),
-            shade: RefCell::new(None),
         }
     }
 
-    /// Covers everything in the window, except for a call that rings. It is no screen of the deck,
-    /// so whatever is open stays open.
+    /// Hides everything in the window, also a call that is open or rings.
     pub fn cover(&self) {
-        let old = self.shade.borrow().clone();
-        let shade = old.unwrap_or_else(|| {
-            let shade = UIView::new(self.deck.mtm());
-            shade.setBackgroundColor(Some(&color(|p| p.bg)));
-            shade.setFrame(self.window.bounds());
-            shade.setAutoresizingMask(
-                UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
-            );
-            self.window.addSubview(&shade);
-            shade
-        });
-        // A sheet can have come since.
-        self.window.bringSubviewToFront(&shade);
-        self.shade.replace(Some(shade));
-        if let Some(card) = &*self.card.borrow() {
-            card.paint();
-        }
+        self.front.cover(&self.window);
     }
 
     pub fn uncover(&self) {
-        if let Some(shade) = self.shade.take() {
-            shade.removeFromSuperview();
-        }
+        self.front.uncover();
     }
 
     pub fn window(&self) -> &Retained<UIWindow> {
@@ -361,7 +344,7 @@ impl Window {
         self.deck.set_bar(bar.as_deref());
     }
 
-    /// Shows the call that rings over everything else, or takes it away.
+    /// Shows the call that rings over every screen, or takes it away.
     pub fn show_ringing(&self, ringing: Option<&Ringing>) {
         let is_loud = ringing.is_some_and(|ringing| ringing.makes_sound);
         if is_loud != self.bell.borrow().is_some() {
@@ -369,21 +352,7 @@ impl Window {
             drop(self.bell.take());
             self.bell.replace(is_loud.then(Bell::ring));
         }
-        gate::rings(ringing.map(|ringing| (ringing.account, ringing.call.clone())));
-        let old = self.card.take();
-        let card = match (old, ringing) {
-            (Some(old), Some(ringing)) if old.shows(ringing) => {
-                old.paint();
-                Some(old)
-            }
-            (old, ringing) => {
-                if let Some(old) = old {
-                    old.close();
-                }
-                ringing.map(|ringing| Card::new(ringing, &self.window))
-            }
-        };
-        self.card.replace(card);
+        self.front.show_ringing(ringing, &self.window);
     }
 
     /// The call's own screen, if it is in front.

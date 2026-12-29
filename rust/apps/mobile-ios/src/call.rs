@@ -633,8 +633,9 @@ impl CallScreen {
         app::notice_shown(self.is_seen() && self.can_be_read());
     }
 
-    fn can_be_read(&self) -> bool {
-        let Some(parts) = self.ivars().parts.get() else {
+    pub(crate) fn can_be_read(&self) -> bool {
+        let parts = self.ivars().parts.get();
+        let Some(parts) = parts.filter(|_| !gate::is_hidden()) else {
             return false;
         };
         let notice = &parts.notice;

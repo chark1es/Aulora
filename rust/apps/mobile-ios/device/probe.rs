@@ -76,6 +76,9 @@ mod ios {
     fn trial(what: &str, mtm: MainThreadMarker) -> Retained<UIWindow> {
         use objc2_ui_kit::UINavigationController;
 
+        if what == "hidden" {
+            aulora_mobile_ios::trial::then_hides();
+        }
         let screen = aulora_mobile_ios::trial::in_a_call(what == "covered", mtm);
         let new = mtm.alloc::<UINavigationController>();
         let stack = UINavigationController::initWithRootViewController(new, &screen);

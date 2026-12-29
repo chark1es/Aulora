@@ -317,10 +317,6 @@ impl Desks {
             return Outcome::default();
         };
         match what {
-            What::Rested => {
-                desk.keeper.rested();
-                return Outcome::default();
-            }
             What::Opened(words) => {
                 // What another version wrote, and this one can't read, counts as nothing.
                 let kept: Kept = serde_json::from_str(&words).unwrap_or_default();
@@ -335,6 +331,12 @@ impl Desks {
                     desk.making = kept.making;
                 }
                 desk.keeper.opened(&words);
+            }
+            other => {
+                return Outcome {
+                    tells: desk.keeper.hear(other, now).into_iter().collect(),
+                    ..Outcome::default()
+                };
             }
         }
         self.call(accounts, account, now, People::tick)
@@ -445,7 +447,7 @@ impl Part for Desks {
 
     fn go_on(&mut self, _: &mut Accounts, _: Now) -> Outcome {
         for desk in self.0.values_mut() {
-            desk.keeper.rested();
+            desk.keeper.go_on();
         }
         Outcome::default()
     }

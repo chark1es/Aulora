@@ -1341,13 +1341,10 @@ impl Desks {
         self.0.keys().copied().collect()
     }
 
-    /// The store has the names that somebody typed.
-    pub fn kept(&mut self, account: u64, what: Kept) {
-        let Some(desk) = self.0.get_mut(&account) else {
-            return;
-        };
+    /// The store has the names that somebody typed. Returns what the person has to know of it.
+    pub fn kept(&mut self, account: u64, what: Kept, now: Now) -> Option<String> {
+        let desk = self.0.get_mut(&account)?;
         match what {
-            Kept::Rested => desk.keeper.rested(),
             Kept::Opened(words) => {
                 let names: Vec<(Id, String)> = serde_json::from_str(&words).unwrap_or_default();
                 // Nothing that was typed since is replaced.
@@ -1355,7 +1352,10 @@ impl Desks {
                     desk.names.entry(file).or_insert(name);
                 }
                 desk.keeper.opened(&words);
+                desk.remember(now);
+                None
             }
+            other => desk.keeper.hear(other, now),
         }
     }
 
@@ -1495,7 +1495,7 @@ impl sections::Part for Desks {
     fn go_on(&mut self, _: &mut Accounts, _: Now) -> Outcome {
         for desk in self.0.values_mut() {
             desk.is_resting = false;
-            desk.keeper.rested();
+            desk.keeper.go_on();
         }
         Outcome::default()
     }

@@ -10,7 +10,6 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread;
 
 use aulora_account::Bytes;
 use aulora_screens::{
@@ -223,20 +222,20 @@ impl Files {
         self.helper.carry_out(chore);
     }
 
-    /// Does something in a thread of its own, and wakes the main thread with what it found.
-    fn apart(&self, otherwise: Found, find: impl FnOnce() -> Found + Send + 'static) {
+    /// Does something in another thread, and wakes the main thread with what it found. Say which
+    /// file it is for, if it is for one that somebody has picked.
+    fn apart(
+        &self,
+        file: Option<u64>,
+        otherwise: Found,
+        find: impl FnOnce() -> Found + Send + 'static,
+    ) {
         let (sender, wake) = (self.sender.clone(), self.wake);
-        let started = thread::Builder::new()
-            .name("pictures".into())
-            .spawn(move || {
-                // The app never lets go of the other end.
-                let _ = sender.send(find());
-                turn::wake(wake);
-            });
-        if started.is_err() {
-            let _ = self.sender.send(otherwise);
-            turn::wake(self.wake);
-        }
+        self.helper.apart(file, find, move |found| {
+            // The app never lets go of the other end.
+            let _ = sender.send(found.unwrap_or(otherwise));
+            turn::wake(wake);
+        });
     }
 
     // Files on their way into a message.
@@ -324,7 +323,7 @@ impl Files {
         self.picks.borrow_mut().insert(number, Pick::new(name));
         let into = self.fresh();
         let otherwise = Found::Taken(number, into.clone(), Err(Lost::Unreadable));
-        self.apart(otherwise, move || {
+        self.apart(Some(number.1), otherwise, move || {
             let about = image::take_shot(&shot, &into).ok_or(Lost::Unreadable);
             Found::Taken(number, into, about.map(About::from))
         });
@@ -336,7 +335,7 @@ impl Files {
         self.picks.borrow_mut().insert(number, Pick::new(name));
         let from = path.clone();
         let otherwise = Found::Taken(number, path, Err(Lost::Unreadable));
-        self.apart(otherwise, move || {
+        self.apart(Some(number.1), otherwise, move || {
             let is_picture = mime.starts_with("image/");
             let seen = is_picture.then(|| image::inspect(&from)).flatten();
             let (shape, small) = seen.map_or((None, None), |(shape, small)| (Some(shape), small));
@@ -487,13 +486,13 @@ impl Files {
         let what = match (loads.get(&number)?, what) {
             (Purpose::Small(side), Ok(Loaded::Memory(bytes))) => {
                 let side = *side;
-                self.apart(Found::Drawn(number, None), move || {
+                self.apart(None, Found::Drawn(number, None), move || {
                     Found::Drawn(number, image::of_bytes(&bytes, side))
                 });
                 return None;
             }
             (Purpose::Large(_), Ok(Loaded::File(path))) => {
-                self.apart(Found::Drawn(number, None), move || {
+                self.apart(None, Found::Drawn(number, None), move || {
                     let drawn = image::of_file(&path, LARGE);
                     let _ = fs::remove_file(path);
                     Found::Drawn(number, drawn)

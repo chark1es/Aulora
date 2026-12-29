@@ -34,6 +34,8 @@ mod float;
 #[cfg(target_os = "ios")]
 mod form;
 #[cfg(target_os = "ios")]
+mod front;
+#[cfg(target_os = "ios")]
 mod gate;
 #[cfg(target_os = "ios")]
 mod going;

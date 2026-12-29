@@ -1276,6 +1276,15 @@ impl Client {
         self.with(room, now, |talk, now| talk.near_end(&room.place(), now))
     }
 
+    /// The field is for a new message again. What was changed so far stays, and is there when
+    /// somebody goes on with that edit.
+    pub(crate) fn leave_edit(&mut self, room: &Room) {
+        if self.editing.remove(room).is_some() {
+            self.problems.remove(room);
+            self.carets.remove(room);
+        }
+    }
+
     /// The reply or the edit is given up.
     pub fn cancel(&mut self, room: &Room, now: Now) -> Vec<Do> {
         self.problems.remove(room);
@@ -1302,7 +1311,7 @@ impl Client {
                 vec![]
             }
             Does::Reply => {
-                self.editing.remove(room);
+                self.leave_edit(room);
                 self.hints.push(Hint::Write(room.clone()));
                 self.with(room, now, |talk, now| {
                     talk.quote(room.slot(), Some(&id), now)

@@ -1,0 +1,86 @@
+//! A store for tests whose disk can be full.
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering::Relaxed},
+};
+
+use crate::{
+    Account, DataKey, Error, KeyError, KeyProvider, MemoryBackend, Options, Store,
+    backend::{Address, Backend, Cell, CommitError, Range, Table, Tag, Write},
+};
+
+/// While it is full, it takes nothing, and everything on it can still be read.
+#[derive(Default)]
+struct Disk {
+    cells: MemoryBackend,
+    is_full: Arc<AtomicBool>,
+}
+
+impl Backend for Disk {
+    fn get(&self, at: &Address) -> Result<Option<Cell>, Error> {
+        self.cells.get(at)
+    }
+
+    fn list(&self, table: Table, scope: &Tag, range: Range) -> Result<Vec<Cell>, Error> {
+        self.cells.list(table, scope, range)
+    }
+
+    fn commit(&mut self, writes: &[Write]) -> Result<(), CommitError> {
+        if self.is_full.load(Relaxed) {
+            let error = Error::Storage("the disk is full".into());
+            return Err(CommitError::Rejected(error));
+        }
+        self.cells.commit(writes)
+    }
+
+    fn scrub(&mut self) -> Result<(), Error> {
+        self.cells.scrub()
+    }
+
+    fn durable(&self) -> bool {
+        true
+    }
+
+    fn blocked(&self) -> bool {
+        self.cells.blocked()
+    }
+
+    fn block(&mut self) -> Result<(), Error> {
+        self.cells.block()
+    }
+
+    fn erase(&mut self) -> Result<(), Error> {
+        self.cells.erase()
+    }
+
+    fn release(&mut self) -> Result<(), Error> {
+        self.cells.release()
+    }
+
+    fn remove(&mut self) -> Result<(), Error> {
+        self.cells.remove()
+    }
+}
+
+/// Without a key, a store keeps nothing on its disk.
+struct Keys;
+
+impl KeyProvider for Keys {
+    fn wrap(&self, _: &Account, key: &DataKey) -> Result<Vec<u8>, KeyError> {
+        Ok(key.bytes().to_vec())
+    }
+    fn unwrap(&self, _: &Account, _: &[u8]) -> Result<DataKey, KeyError> {
+        Err(KeyError::Missing)
+    }
+    fn destroy(&self, _: &Account) -> Result<(), KeyError> {
+        Ok(())
+    }
+}
+
+/// A new store, and whether its disk is full. It has room at first.
+pub fn on_disk(account: Account) -> (Store, Arc<AtomicBool>) {
+    let disk = Disk::default();
+    let is_full = disk.is_full.clone();
+    let store = Store::open(disk, Keys, account, Options::default());
+    (store.expect("a new store opens"), is_full)
+}

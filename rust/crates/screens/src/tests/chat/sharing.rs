@@ -68,6 +68,25 @@ fn an_edit_makes_way_for_what_is_shared() {
     phone.share_here();
     assert!(!phone.board().field.is_edit);
     assert_eq!(phone.field(), "shared");
+    // What they had changed is still there, and so it is after the app has ended.
+    phone.does("m1", Does::Edit);
+    assert_eq!(phone.field(), "another text");
+    phone.share("more", 0);
+    phone.share_here();
+    assert_eq!(phone.field(), "shared\nmore");
+    phone.pass(1_000);
+    let mut phone = phone.again();
+    phone.act(&Action::OpenChannel(phone.account, id("general")));
+    let window = Window {
+        messages: vec![message(1, "mira")],
+        older: false,
+        newer: false,
+    };
+    let data = serde_json::to_value(ChannelSnapshot { window, read: 0 }).unwrap();
+    phone.hear(snapshot("chat:general", data));
+    assert_eq!(phone.field(), "shared\nmore");
+    phone.does("m1", Does::Edit);
+    assert_eq!(phone.field(), "another text");
 }
 
 #[test]
