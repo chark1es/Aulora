@@ -91,10 +91,12 @@ fn the_newest_words_are_the_ones_that_stay() {
 #[test]
 fn searches_that_were_cleared_stay_away() {
     let (mut phone, is_full) = Phone::with_disk();
-    phone.searches("theo");
+    phone.searches("general");
+    // Only a search that led somewhere is remembered.
+    phone.press("general");
     phone.act(&Action::Back);
     phone.pass(1_000);
-    phone.act(&Action::OpenSearch(phone.account));
+    phone.call(|client, now| client.search("", now));
     is_full.store(true, Relaxed);
     phone.press("Clear recent searches");
     phone.pass(1_000);
