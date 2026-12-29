@@ -71,6 +71,9 @@ pub(crate) const LATE: &str = "suspected late completion";
 /// spent on them. That takes a reading of the revision which gives it these bytes, and may come
 /// long after the match. One that stopped the link waits for the review of every session that
 /// carried its bytes. A session with no G8 has nothing to be reviewed.
+///
+/// The save's bytes are locked until this commits, so that retention cannot take them meanwhile.
+/// It locks the file's head and its objects before them, and never a link.
 pub(crate) async fn hold_matches(db: &mut PgConnection, link: &str) -> Result<(), Error> {
     sqlx::query(concat!(
         "UPDATE drive_revisions u SET held=f.queued FROM (SELECT r.revision_id,
@@ -80,7 +83,7 @@ pub(crate) async fn hold_matches(db: &mut PgConnection, link: &str) -> Result<()
                 JOIN drive_gaps g ON g.operation=t.operation AND g.reason='G8'
               WHERE t.link_id=$1 AND t.md5=s.md5 AND t.size=s.size
                 AND NOT EXISTS (SELECT FROM drive_reviews v WHERE v.gap_id=g.id))
-            ORDER BY s.created_at, s.id LIMIT 1) AS queued
+            ORDER BY s.created_at, s.id LIMIT 1 FOR KEY SHARE OF k) AS queued
          FROM drive_revisions r WHERE r.link_id=$1 AND r.annotation IS NOT NULL
            AND r.held IS NULL AND r.imported IS NULL AND r.attributed_to IS NULL) f
          WHERE u.link_id=$1 AND u.revision_id=f.revision_id AND f.queued IS NOT NULL"

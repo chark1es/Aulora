@@ -90,14 +90,15 @@ macro_rules! bytes_read {
 
 /// The sessions `s` that carried what was read of revision `r`, with their pushes `p`. Both whether
 /// the log has its bytes and whether to leave it alone go by these, and not by any other session
-/// that a reply matched it to.
+/// that a reply matched it to. One whose save has lost its bytes to retention, `k`, has none to give.
 macro_rules! carried {
     () => {
         concat!(
             "(",
             bytes_read!(),
             ") b JOIN drive_sessions s ON s.link_id=$1 AND s.md5=b.md5
-               AND s.size=coalesce(b.size,s.size) JOIN drive_pushes p ON p.operation=s.operation"
+               AND s.size=coalesce(b.size,s.size) JOIN drive_pushes p ON p.operation=s.operation
+               JOIN file_object_refs k ON k.revision_id=p.queued_revision"
         )
     };
 }

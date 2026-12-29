@@ -136,6 +136,14 @@ impl aulora_files::Clock for Steady {
     }
 }
 
+struct Aged;
+
+impl aulora_files::Clock for Aged {
+    fn now_ms(&self) -> i64 {
+        super::START + 40 * super::DAY
+    }
+}
+
 async fn create_database(how: &str) -> String {
     let admin = PgPool::connect(&var("AULORA_FILES_DATABASE_URL"))
         .await
@@ -190,6 +198,16 @@ impl Base {
             inboxes: self.inboxes.clone(),
             ..opened
         }
+    }
+
+    /// The files forty days later, on a server that keeps no replaced version longer than thirty.
+    pub async fn aged(&self) -> Files<S3> {
+        let day = Duration::from_secs(24 * 60 * 60);
+        let policy = Policy::new(Some(30 * day), 7 * day).unwrap();
+        let pool = pool(&self.database, "aged").await;
+        let (store, keys) = (Arc::new(s3(&self.bucket)), self.keys.clone());
+        let files = Files::open(pool, store, keys, Arc::new(Aged), policy).await;
+        files.unwrap()
     }
 
     /// The same, where no version may have more than so many bytes.
