@@ -196,12 +196,15 @@ impl Look {
     pub fn letters<'a>(
         &self,
         model: &Entity<Model>,
+        services: &Services,
         letters: impl Iterator<Item = &'a Letter>,
     ) -> Vec<Div> {
-        letters.map(|letter| self.letter(model, letter)).collect()
+        letters
+            .map(|letter| self.letter(model, services, letter))
+            .collect()
     }
 
-    fn letter(&self, model: &Entity<Model>, letter: &Letter) -> Div {
+    fn letter(&self, model: &Entity<Model>, services: &Services, letter: &Letter) -> Div {
         let words = format!("{}. {}", letter.wish.words(), letter.standing.words());
         let refused = matches!(letter.standing, Standing::Refused(_));
         let name = format!("letter.{}", letter.op);
@@ -211,6 +214,7 @@ impl Look {
             return row;
         }
         let (again, gone) = (letter.op.clone(), letter.op.clone());
+        let other = services.other_author(letter).map(str::to_owned);
         let copies = match &letter.wish {
             Wish::Delete { .. } => false,
             Wish::Respond { note, .. } => !note.is_empty(),
@@ -233,10 +237,15 @@ impl Look {
         let row = row
             .child(self.button(
                 &format!("{name}.again"),
-                "Try again",
+                match &other {
+                    None => "Try again".to_owned(),
+                    // Everybody sees who has written it, so the button names them.
+                    Some(name) => format!("Send as {name}"),
+                },
                 Kind::Other,
-                press(model, move |services, accounts, now| {
-                    services.try_again(accounts, &again, now)
+                press(model, move |services, accounts, now| match &other {
+                    None => services.try_again(accounts, &again, now),
+                    Some(name) => services.send_as(accounts, &again, name, now),
                 }),
             ))
             .children(copy)

@@ -61,6 +61,12 @@ impl KeyProvider for NoKeys {
     }
 }
 
+/// Work for the thread of the store, which does all of it in its order.
+enum Errand {
+    Job(Job),
+    Post(Posting),
+}
+
 /// Mira's app, with one account.
 struct App {
     accounts: Accounts,
@@ -75,7 +81,7 @@ struct App {
     wake: Option<u64>,
     /// The disk is slow, and does nothing until it isn't.
     slow: bool,
-    jobs: VecDeque<Job>,
+    queue: VecDeque<Errand>,
     says: Vec<Say>,
     frames: Vec<Value>,
     /// Requests that wait for an answer: ticket, path and body.
@@ -83,9 +89,6 @@ struct App {
     pages: Vec<String>,
     /// What the account's outbox has.
     outbox: Vec<Posted>,
-    /// The outbox is slow, and these are on their way to it.
-    late: bool,
-    posts: VecDeque<Posting>,
     /// Why the outbox takes nothing.
     full: Option<String>,
     /// The store can't be read or written, as after a long time without the server.
@@ -146,14 +149,12 @@ impl App {
             ticks: 0,
             wake: None,
             slow: false,
-            jobs: VecDeque::new(),
+            queue: VecDeque::new(),
             says: vec![],
             frames: vec![],
             asked: vec![],
             pages: vec![],
             outbox: vec![],
-            late: false,
-            posts: VecDeque::new(),
             full: None,
             locked: false,
             damaged: None,
@@ -191,13 +192,19 @@ impl App {
         );
         self.services = services;
         self.cabinet = Cabinet::new(&me);
-        self.jobs.clear();
-        self.posts.clear();
+        self.queue.clear();
         self.says.clear();
         self.asked.clear();
         self.take(step);
         self.settle();
         self.hand_outbox();
+    }
+
+    /// The app ends right now, and whatever the disk hasn't done is lost. Then it starts again.
+    fn crash(&mut self) {
+        self.queue.clear();
+        self.slow = false;
+        self.restart();
     }
 
     fn now(&self) -> Now {
@@ -228,12 +235,14 @@ impl App {
     fn take(&mut self, step: Step) {
         self.carry(step.dos);
         self.says.extend(step.says);
-        self.jobs.extend(step.jobs);
+        self.queue.extend(step.jobs.into_iter().map(Errand::Job));
         self.wake = step.wake.map(|after| self.ticks + after);
         for order in step.orders {
             match order {
-                Order::Post(posting) if self.late => self.posts.push_back(posting),
-                Order::Post(posting) => self.post(posting),
+                Order::Post(posting) => {
+                    self.queue.push_back(Errand::Post(posting));
+                    continue;
+                }
                 Order::Again(old) => {
                     let failed = self.outbox.iter_mut().find(|one| one.id == old);
                     let failed = failed.expect("it is in the outbox");
@@ -247,30 +256,37 @@ impl App {
     }
 
     /// What the outbox of an account does, which takes the draft in the same step.
-    fn post(&mut self, posting: Posting) {
-        let result = match self.full.clone() {
-            Some(why) => Err(why),
-            None => outbox::post(&mut self.store, &posting).map_err(|error| format!("{error:?}")),
-        };
-        if result.is_ok() {
-            self.outbox.push(Posted {
-                id: posting.id.clone(),
-                stream: posting.stream,
-                name: posting.name,
-                args: posting.args,
-                failed: None,
-            });
+    fn post(&mut self, posting: Posting) -> Result<(), String> {
+        if let Some(why) = self.full.clone() {
+            return Err(why);
         }
-        self.call(|services, accounts, now| services.written(accounts, &posting.id, result, now));
+        outbox::post(&mut self.store, &posting).map_err(|error| format!("{error:?}"))?;
+        self.outbox.push(Posted {
+            id: posting.id,
+            stream: posting.stream,
+            name: posting.name,
+            args: posting.args,
+            failed: None,
+        });
+        Ok(())
     }
 
-    /// The slow outbox has caught up.
-    fn catch_up(&mut self) {
-        self.late = false;
-        while let Some(posting) = self.posts.pop_front() {
-            self.post(posting);
+    /// The disk does this much of what waits, and the app ends before it hears of that.
+    fn disk_only(&mut self, count: usize) {
+        for _ in 0..count {
+            match self.queue.pop_front().expect("something waits") {
+                Errand::Job(job) => {
+                    self.cabinet.run(&mut self.store, job);
+                }
+                Errand::Post(posting) => self.post(posting).unwrap(),
+            }
         }
-        self.hand_outbox();
+    }
+
+    /// How many are on their way into the outbox.
+    fn leaving(&self) -> usize {
+        let posts = self.queue.iter();
+        posts.filter(|one| matches!(one, Errand::Post(_))).count()
     }
 
     fn hand_outbox(&mut self) {
@@ -292,8 +308,18 @@ impl App {
             if self.slow {
                 return;
             }
-            let Some(job) = self.jobs.pop_front() else {
-                return;
+            let job = match self.queue.pop_front() {
+                None => return,
+                Some(Errand::Job(job)) => job,
+                Some(Errand::Post(posting)) => {
+                    let op = posting.id.clone();
+                    let result = self.post(posting);
+                    let now = self.now();
+                    let step = self.services.written(&mut self.accounts, &op, result, now);
+                    self.take(step);
+                    self.hand_outbox();
+                    continue;
+                }
             };
             let is_damaged = |name: &String| job.slot().ends_with(name.as_str());
             let is_damaged = self.damaged.as_ref().is_some_and(is_damaged);
@@ -304,7 +330,7 @@ impl App {
                 Back {
                     slot: job.slot().to_owned(),
                     came: Came::Unread { damaged: true },
-                    revision: 0,
+                    place: job.place,
                 }
             } else if self.locked {
                 let came = if job.is_read() {
@@ -315,7 +341,7 @@ impl App {
                 Back {
                     slot: job.slot().to_owned(),
                     came,
-                    revision: 0,
+                    place: job.place,
                 }
             } else {
                 self.cabinet.run(&mut self.store, job)
@@ -466,13 +492,21 @@ impl App {
 
     /// The server takes the first command of the outbox.
     fn deliver(&mut self, output: Value) {
-        let op = self.outbox.remove(0).id;
+        let op = self.server_takes(&output);
         self.tell(&Told::News {
             number: self.number,
             news: News::Done { op, output },
         });
         self.settle();
         self.hand_outbox();
+    }
+
+    /// The outbox lets go of its first command, as the server has it. Nobody else hears of that.
+    fn server_takes(&mut self, output: &Value) -> Id {
+        let op = self.outbox.remove(0).id;
+        let mut rules = outbox::Outbox::default();
+        rules.answered(&mut self.store, &op, outbox::Answer::Done(output), 0);
+        op
     }
 
     fn returned(&mut self, address: &str) {
@@ -982,30 +1016,80 @@ fn a_comment_is_in_the_draft_or_in_the_outbox_whenever_the_app_ends() {
     let mut app = App::connected();
     let name = comment_draft(&subject());
     write(&mut app, &name, "Fine.");
-    app.late = true;
+    app.slow = true;
     send(&mut app);
     // The field is empty at once, and nobody can send it twice.
     assert_eq!(app.services.draft(&name), Some(""));
     assert!(app.services.is_sending(&name));
     send(&mut app);
-    assert_eq!(app.posts.len(), 1);
-    app.restart();
+    assert_eq!(app.leaving(), 1);
+    app.crash();
     assert!(app.outbox.is_empty());
     assert_eq!(app.services.draft(&name), Some("Fine."));
 
     // Now it ends right after the outbox has it, before anybody hears of that.
-    app.late = true;
+    app.slow = true;
     send(&mut app);
-    let posting = app.posts.pop_front().unwrap();
-    outbox::post(&mut app.store, &posting).unwrap();
-    app.restart();
-    assert_eq!(app.services.draft(&name), Some(""));
+    app.disk_only(1);
+    app.crash();
+    assert_eq!(app.outbox.len(), 1);
     assert_eq!(app.services.has_drafts(), Some(false));
     assert!(!has_unsaved(&app.store, &id("mira")).unwrap());
 }
 
 #[test]
-fn a_comment_waits_until_the_device_has_all_of_it() {
+fn the_next_comment_is_stored_while_the_one_before_leaves() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    write(&mut app, &name, "Fine.");
+    app.slow = true;
+    send(&mut app);
+    write(&mut app, &name, "And another.");
+    // One at a time, so that nothing leaves twice. The words stay in the field.
+    send(&mut app);
+    assert_eq!(app.leaving(), 1);
+    assert!(app.told()[0].contains("still being saved"));
+    assert_eq!(app.services.draft(&name), Some("And another."));
+    // The disk has both, and the app ends before it hears of either.
+    app.disk_only(app.queue.len());
+    app.crash();
+    assert_eq!(app.outbox.len(), 1);
+    assert_eq!(app.outbox[0].args["body"], "Fine.");
+    assert_eq!(app.services.draft(&name), Some("And another."));
+    send(&mut app);
+    let bodies: Vec<_> = app.outbox.iter().map(|one| &one.args["body"]).collect();
+    assert_eq!(bodies, ["Fine.", "And another."]);
+    assert_eq!(app.services.has_drafts(), Some(false));
+}
+
+/// GitHub or Google can refuse it long after the server has taken it.
+#[test]
+fn what_the_server_has_taken_is_there_whenever_the_app_ends() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    write(&mut app, &name, "Fine.");
+    send(&mut app);
+    // The outbox is done with it, and nobody else has heard of that.
+    app.server_takes(&json!("m1"));
+    app.crash();
+    assert!(app.outbox.is_empty());
+    assert_eq!(app.services.letters()[0].standing, Standing::Sending);
+    app.reconnect();
+    let refused = json!({"state": "failed", "message": "This conversation is locked."});
+    app.answer("github.sent", refused);
+    let letter = app.services.letters()[0].clone();
+    assert_eq!(letter.standing.words(), "This conversation is locked.");
+    let today = local(START, &|_| 0).0;
+    assert_eq!(letter.wish.text(today, &|_| 0).unwrap(), "Fine.");
+    assert!(has_unsaved(&app.store, &id("mira")).unwrap());
+    app.call(|services, accounts, now| services.give_up(accounts, &letter.op, now));
+    app.restart();
+    assert!(app.services.letters().is_empty());
+    assert!(!has_unsaved(&app.store, &id("mira")).unwrap());
+}
+
+#[test]
+fn a_comment_leaves_with_its_last_letter() {
     let mut app = App::connected();
     let name = comment_draft(&subject());
     app.slow = true;
@@ -1036,10 +1120,11 @@ fn a_full_outbox_gives_the_words_back() {
     assert_eq!(app.told(), ["Too many changes are waiting."]);
 
     // Somebody has written the next one meanwhile. Then the first can be sent from the page.
-    app.late = true;
+    app.slow = true;
     send(&mut app);
     write(&mut app, &name, "And another.");
-    app.catch_up();
+    app.slow = false;
+    app.settle();
     assert_eq!(app.services.draft(&name), Some("And another."));
     let refused = |app: &App| {
         let letter = &app.services.letters()[0];
@@ -1063,10 +1148,11 @@ fn what_is_written_while_a_comment_leaves_stays() {
     let mut app = App::connected();
     let name = comment_draft(&subject());
     write(&mut app, &name, "Fine.");
-    app.late = true;
+    app.slow = true;
     send(&mut app);
     write(&mut app, &name, "And another.");
-    app.catch_up();
+    app.slow = false;
+    app.settle();
     assert_eq!(app.outbox[0].args["body"], "Fine.");
     assert_eq!(app.services.draft(&name), Some("And another."));
     app.restart();
@@ -1230,11 +1316,31 @@ fn a_comment_goes_out_with_another_account_only_if_somebody_says_so() {
     app.links(&[other]);
     app.outbox[0].failed = Some("This was written with another account.".into());
     app.hand_outbox();
+    let accounts = |app: &App| -> Vec<String> {
+        let all = app.outbox.iter();
+        all.map(|one| one.args["account"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // The usual way changes nothing about who has written it.
     let op = app.services.letters()[0].op.clone();
     app.call(|services, accounts, now| services.try_again(accounts, &op, now));
-    let accounts: Vec<_> = app.outbox.iter().map(|one| &one.args["account"]).collect();
-    assert_eq!(accounts, ["8"]);
-    assert_eq!(app.services.letters().len(), 1);
+    assert_eq!(accounts(&app), ["7"]);
+    app.outbox[0].failed = Some("This was written with another account.".into());
+    app.hand_outbox();
+
+    // Somebody reads the other name, and says yes to that one.
+    let letter = app.services.letters()[0].clone();
+    assert_eq!(app.services.other_author(&letter), Some("mira-at-home"));
+    let send_as = |app: &mut App, name: &str| {
+        app.call(|services, accounts, now| services.send_as(accounts, &letter.op, name, now));
+    };
+    send_as(&mut app, "somebody-else");
+    assert_eq!(accounts(&app), ["7"]);
+    send_as(&mut app, "mira-at-home");
+    assert_eq!(accounts(&app), ["8"]);
+    let letters = app.services.letters();
+    assert_eq!(letters.len(), 1);
+    assert_eq!(app.services.other_author(&letters[0]), None);
 }
 
 #[test]

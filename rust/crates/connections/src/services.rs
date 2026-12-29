@@ -22,14 +22,15 @@ use serde_json::Value;
 use crate::{
     Agenda, Back, Ctx, GitHub, Goal, Guests, Letter, Linked, Links, Making, Meetings, Part, Say,
     Shown, Step, Subject, Transcripts, Wish,
-    cabinet::{Came, Job},
-    drafts::{Drafts, Ready},
+    cabinet::{Came, Job, LETTERS, Place},
+    drafts::{Drafts, Leaving},
     github::Look,
     letters::{End, Letters},
 };
 
 const WORKSPACE: &str = "workspace";
 const NO_ID: &str = "This device can’t do that right now. Try again.";
+const BUSY: &str = "What you sent before this is still being saved. Try again in a moment.";
 const NO_GITHUB: &str = "Connect your GitHub account first. What you wrote stays here.";
 const NO_CALENDAR: &str =
     "There is no calendar to put it in. Connect Google Calendar and allow changes first.";
@@ -467,30 +468,22 @@ impl Services {
     /// What came of jobs, in their order.
     pub fn back(&mut self, accounts: &mut Accounts, backs: Vec<Back>, now: Now) -> Step {
         self.act(accounts, now, |this, ctx| {
-            for Back {
-                slot,
-                came,
-                revision,
-            } in backs
-            {
-                if matches!(came, Came::Found(_) | Came::Unread { .. }) {
+            for Back { slot, came, place } in backs {
+                let is_unread = matches!(came, Came::Unread { .. });
+                if is_unread || matches!(came, Came::Found(_) | Came::All(..)) {
                     this.reads = this.reads.saturating_sub(1);
                 }
-                let is_own = Drafts::is_own(&slot) || Letters::is_own(&slot);
-                // Nobody waits for a list that is begun anew.
-                let is_over = Letters::is_own(&slot) && came == Came::Unread { damaged: true };
-                if matches!(came, Came::Unread { .. }) && is_own && !is_over {
+                let is_letter = place == Place::Letters;
+                if is_unread && (is_letter || Drafts::is_own(&slot)) {
                     this.unread.insert(slot.clone());
                     this.later(ctx);
                 }
-                if Drafts::is_own(&slot) {
-                    if let Some(ready) = this.drafts.came(ctx, &slot, came, revision) {
-                        this.post(ctx, ready);
-                    }
+                if is_letter {
+                    this.letters.came(ctx, &slot, came);
                     continue;
                 }
-                if Letters::is_own(&slot) {
-                    this.letters.came(ctx, &slot, &came);
+                if Drafts::is_own(&slot) {
+                    this.drafts.came(ctx, &slot, came);
                     continue;
                 }
                 // All the others only have what the server says again.
@@ -548,14 +541,34 @@ impl Services {
         self.act(accounts, now, |this, ctx| this.letters.outbox(ctx, posted))
     }
 
-    /// Sends a refused comment or change once more. A comment goes out with the GitHub account that
-    /// is connected now.
+    /// Sends a refused comment or change once more. A comment keeps the GitHub account that it was
+    /// written with.
     pub fn try_again(&mut self, accounts: &mut Accounts, op: &Id, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.letters.try_again(ctx, op, None);
+        })
+    }
+
+    /// The name of the GitHub account that is connected now, if this comment was written with
+    /// another one. Then it can't be sent again as it is. Offer [`Services::send_as`] with this
+    /// name in its words, because everybody sees who has written it.
+    pub fn other_author(&self, letter: &Letter) -> Option<&str> {
+        let Wish::Comment { account, .. } = &letter.wish else {
+            return None;
+        };
+        let now = self.links.active(Service::Github)?.account.as_ref()?;
+        (now.id != *account).then_some(now.name.as_str())
+    }
+
+    /// Sends a refused comment with the GitHub account that is connected now. `name` is the one that
+    /// the person has read: if it is another one by now, nothing leaves.
+    pub fn send_as(&mut self, accounts: &mut Accounts, op: &Id, name: &str, now: Now) -> Step {
         self.act(accounts, now, |this, ctx| {
             let account = this.links.active(Service::Github);
             let account = account.and_then(|one| one.account.as_ref());
-            let account = account.map(|account| account.id.as_str());
-            this.letters.try_again(ctx, op, account);
+            if let Some(account) = account.filter(|account| account.name == name) {
+                this.letters.try_again(ctx, op, Some(account.id.as_str()));
+            }
         })
     }
 
@@ -850,27 +863,19 @@ impl Services {
     }
 
     /// The outbox takes the words out of the draft in one step, so that no crash and no full
-    /// outbox can lose them.
+    /// outbox can lose them. One at a time leaves a draft: the next words stay there until then.
     fn send(&mut self, ctx: &mut Ctx<'_>, wish: Wish, draft: &str) {
-        let ready = match draft {
-            "" => Some(Ready {
-                wish,
-                slot: None,
-                draft: None,
-            }),
-            draft => self.drafts.send(ctx, draft, wish),
+        let words = match self.drafts.send(ctx, draft) {
+            Leaving::Busy => return ctx.tell(BUSY),
+            Leaving::Nothing => None,
+            Leaving::Words(slot, text) => Some((slot, text)),
         };
-        if let Some(ready) = ready {
-            self.post(ctx, ready);
-        }
-    }
-
-    fn post(&mut self, ctx: &mut Ctx<'_>, ready: Ready) {
-        let op = self.letters.post(ctx, ready.wish, ready.draft);
+        let slot = words.as_ref().map(|(slot, _)| slot.clone());
+        let op = self.letters.post(ctx, wish, words);
         if op.is_none() {
             ctx.tell(NO_ID);
         }
-        if let Some(slot) = ready.slot {
+        if let Some(slot) = slot {
             self.drafts.left(ctx, &slot, op);
         }
     }
@@ -879,7 +884,10 @@ impl Services {
     fn read_again(&mut self, ctx: &mut Ctx<'_>) {
         self.reread = None;
         for slot in std::mem::take(&mut self.unread) {
-            ctx.step.jobs.push(Job::read(slot));
+            ctx.step.jobs.push(match slot.as_str() {
+                LETTERS => Job::letters(),
+                _ => Job::read(slot),
+            });
         }
     }
 

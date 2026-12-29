@@ -14,7 +14,7 @@ as long as the account is there. Reminders and doors work only then. Each call r
 | --- | --- |
 | `dos` | Carry them out, as those of `Accounts`. `Do::Browse` opens the system's browser |
 | `jobs` | Give each to `Cabinet::run`, in the store's thread and in this order. Its answer goes to `back` |
-| `orders` | Pass them to the account's outbox, which is `Talks` |
+| `orders` | After the jobs, pass them to the account's outbox, `Talks`. It uses the same thread, in the same order |
 | `says` | Tell the views |
 | `wake` | Call `tick` after so many milliseconds. It replaces the last one |
 
@@ -41,10 +41,14 @@ Tell it what happens:
 - **It keeps what someone writes** with `open_draft`, `draft` and `typed`. A form is JSON. `has_drafts` says whether
   anything is written or was refused anywhere, for the question before someone signs out.
 - **Words are in the draft or in the outbox, and never in neither.** The outbox takes them out of the draft in the
-  same step. If it can't, they are back in the draft. While `is_sending` is true, nobody may send that form again.
+  same step. If it can't, they are back in the draft. While `is_sending` is true, nobody may send that form again,
+  and `comment` refuses with a sentence. What is typed meanwhile is the next draft and is stored at once.
+- **What the server has taken is never only in memory.** GitHub or Google can still refuse it. The outbox lets go of
+  it and puts it among the letters in one step (`Posting::keeps`), and every start looks there and asks what came of it.
 - **A draft that can't be read isn't empty.** While `is_draft_unknown` is true, say `UNREADABLE` and offer
   `start_without_draft`. The store is asked again by itself, and nothing is written over it before.
-- **A comment names its GitHub account.** `try_again` sends it with the one that is connected then.
+- **A comment names its GitHub account,** because everybody sees who has written it. `try_again` keeps it. If another
+  one is connected by now, `other_author` has its name: offer `send_as` with that name on the button.
 - **It asks before `agree`,** with the name of the account, from `connect::confirm`.
 
 A meeting is planned and changed with `plan` and `replan`. They return an ID: keep the form and its draft until
@@ -71,8 +75,9 @@ gone. The rules are in [`aulora-client-calls`](../client-calls/README.md). `Say:
 ## What a device keeps
 
 The connections, the queue of GitHub, the calendar around today with the last two ranges that someone looked at, the
-meetings, drafts and an open visit. All of it is in the sealed store, in the person's own stream. It goes when the
-person disconnects, uses another account, leaves the workspace or signs out. Drafts stay until someone signs out.
+meetings, drafts and an open visit. All of it is in the sealed store, in the person's own stream. Comments and changes
+that are on their way or were refused have a stream of their own there, `connections:letters`. What was read goes when
+the person disconnects or uses another account. Everything goes when they leave the workspace or sign out.
 
 Transcripts and guests are only in memory, because they can be deleted for everyone at any time.
 

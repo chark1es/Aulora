@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     Numbers,
-    asking::{Choice, Pick},
+    asking::{Ask, Choice, Pick},
     paper::Paper,
     prose::{self, Prose},
     rows::List,
@@ -466,8 +466,22 @@ impl Seen<'_> {
                 "Copy",
             );
         }
-        let again = self.act(Act::TryAgain(op.clone()));
-        list.tap(&format!("again {op}"), "Try again", "", again, "Send");
+        let (again, words) = match self.desk.services.other_author(letter) {
+            None => (self.act(Act::TryAgain(op.clone())), "Try again".to_owned()),
+            // Everybody sees who has written it, so nobody becomes that by itself.
+            Some(name) => {
+                let ask = Ask {
+                    title: format!("Send it as {name}?"),
+                    text: "You wrote this with another GitHub account.".into(),
+                    word: format!("Send as {name}"),
+                    is_danger: false,
+                    then: self.act(Act::SendAs(op.clone(), name.to_owned())),
+                };
+                let ask = Action::Ask(self.account.number, Box::new(ask));
+                (ask, format!("Send as {name}"))
+            }
+        };
+        list.tap(&format!("again {op}"), words, "", again, "Send");
         let gone = self.act(Act::GiveUp(op.clone()));
         let row = list.tap(&format!("gone {op}"), "Discard", "", gone, "Discard");
         row.is_danger = true;

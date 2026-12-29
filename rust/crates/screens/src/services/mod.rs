@@ -179,6 +179,8 @@ pub enum Act {
     SendComment(Subject),
     /// Something that GitHub or Google refused, by its ID.
     TryAgain(Id),
+    /// A refused comment, with the GitHub account of this name.
+    SendAs(Id, String),
     GiveUp(Id),
     /// Puts this into the clipboard.
     CopyText(String),
@@ -630,6 +632,7 @@ impl Client {
             | Act::MoreTalk(_)
             | Act::MoreFiles(_)
             | Act::TryAgain(_)
+            | Act::SendAs(..)
             | Act::GiveUp(_)
             | Act::SelectCalendar(..)
             | Act::StartWithout(_)
@@ -671,6 +674,7 @@ impl Client {
                             Act::MoreTalk(subject) => services.more_talk(accounts, &subject, now),
                             Act::MoreFiles(subject) => services.more_files(accounts, &subject, now),
                             Act::TryAgain(op) => services.try_again(accounts, &op, now),
+                            Act::SendAs(op, name) => services.send_as(accounts, &op, &name, now),
                             Act::GiveUp(op) => services.give_up(accounts, &op, now),
                             Act::SelectCalendar(id, on) => {
                                 services.select_calendar(accounts, id, on, now)

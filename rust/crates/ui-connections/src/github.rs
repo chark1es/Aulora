@@ -355,7 +355,7 @@ impl HubView {
         let all = services.letters().iter();
         let all = all.filter(|one| one.wish.is_comment());
         let refused = all.filter(|one| matches!(one.standing, Standing::Refused(_)));
-        let refused = look.letters(model, refused);
+        let refused = look.letters(model, services, refused);
         (!refused.is_empty()).then(|| {
             stack()
                 .child(kit::section(

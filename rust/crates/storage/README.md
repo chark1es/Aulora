@@ -147,6 +147,8 @@ restart that keeps order and count. Operations are opaque bytes with a stream,
 so later commands can use it too.
 
 - `succeed` ends one operation and puts another in its place, in one step.
+- `settle` ends one and writes a text into a draft slot, in one step. It is for work that the server
+  has taken and somebody else can still refuse.
 - An error from `enqueue` means nothing was saved.
 - `Uncertain` means the commit started and its result is unknown. Nothing is
   sent until `confirm_save` succeeds.
@@ -166,6 +168,8 @@ first, it returns the current draft and changes nothing. Submitting clears the
 draft in the same transaction that saves the operation, unless another view
 changed it. A window stores its layout and tab descriptors. Descriptors accept
 IDs only, not URLs, paths or text with spaces. Check access before opening one.
+
+`forget_draft` removes a slot with its revision. Use it only for names that are never used again.
 
 `Store::refused` names the drafts whose last save failed, for example on a full disk.
 Only the memory has those words, so an app asks before it ends with them.

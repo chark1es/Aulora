@@ -250,6 +250,8 @@ fn a_shared_crate_can_bring_its_own_command(cx: &mut TestAppContext) {
         name: "github.merge".into(),
         args: json!({"number": 7}),
         draft: None,
+        words: None,
+        keeps: None,
     };
     let task = cx.update(|cx| stage.access.order(posting, cx));
     stage.wait(task, cx);

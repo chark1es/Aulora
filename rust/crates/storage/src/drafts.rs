@@ -229,6 +229,34 @@ impl Store {
         Ok(())
     }
 
+    /// Forgets a slot with its revision, for a name that is never used again. An old view could
+    /// bring back any other: clear those with [`Store::save_draft`].
+    pub fn forget_draft(&mut self, stream: &str, slot: &str) -> Result<()> {
+        self.readable()?;
+        let at = self.address(DRAFT, self.scope("drafts", stream)?, slot)?;
+        // Something may still wait to be written there.
+        if !self.carried.is_empty() {
+            self.commit(vec![])?;
+        }
+        Ok(self.commit(vec![Write::Delete(at)])?)
+    }
+
+    /// The write for [`Store::settle`]. Nothing if the slot can't have this.
+    pub(crate) fn kept_write(&mut self, stream: &str, slot: &str, text: &str) -> Option<Write> {
+        if text.len() > MAX_DRAFT || slot.len() > 256 {
+            return None;
+        }
+        self.known_stream(stream).ok()?;
+        let revision = self
+            .stored_draft(stream, slot)
+            .map_or(0, |old| old.revision);
+        let next = Draft {
+            revision: revision + 1,
+            text: text.into(),
+        };
+        self.draft_write(stream, slot, &next).ok()
+    }
+
     /// The write that clears a submitted draft, if no other view changed it.
     pub(crate) fn submitted_draft(
         &self,
