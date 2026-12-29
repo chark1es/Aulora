@@ -94,6 +94,23 @@ test("a mention shows a notice, and a message that isn't wanted doesn't count", 
   await expect(page).toHaveTitle(/^\(1\) levels/);
 });
 
+test("a notice about a reply leads to that reply", async ({ owner, member, newChannel }) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("replies");
+  await theo.run("access.join_channel", { channel: id });
+  const { id: root } = await owner.say(id, "Where do we meet?");
+  const page = await owner.open("/people");
+  await expect(heading(page)).toHaveText("People");
+  const mentions = { users: [owner.user] };
+  await theo.say(id, `@${OWNER.name} at the old mill`, { thread: root, mentions });
+  const own = cards(page).filter({ hasText: "at the old mill" });
+  await own.getByRole("button", { name: "Open" }).click();
+  await expect(page).toHaveURL(new RegExp(`/chat/${id}/thread/${root}$`));
+  const replies = view(page).getByRole("list", { name: "Replies" });
+  // The thread alone would open at its end, with the focus nowhere in it.
+  await expect(replies.getByRole("listitem").filter({ hasText: "at the old mill" })).toBeFocused();
+});
+
 test("a mute holds in every browser of a person", async ({ owner, member, newChannel, browser, contextOptions }) => {
   const theo = await member("Theo Park");
   const id = await newChannel("muted");
