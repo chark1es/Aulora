@@ -41,7 +41,7 @@ pub(super) enum State {
 
 impl State {
     /// Whether it may still be shown.
-    fn may_come(self) -> bool {
+    pub(super) fn may_come(self) -> bool {
         matches!(self, Self::Wanted | Self::Given)
     }
 }
