@@ -63,8 +63,10 @@ const limits = [
   ["Later: one bot", /^part-bot\./, 65_500],
   ["Later: connected accounts", /^part-connections\./, 31_000],
   ["Later: the calendar", /^part-calendar\./, 54_000],
-  // It was 38 kB before answers to invitations and changes of series. Measured at 50,450.
-  ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 51_210],
+  // It was 38 kB before answers to invitations and changes of series, and 50 kB before a note
+  // stayed until Google has it and an event waited until this browser has stored it. Measured
+  // at 54,063, with some code for sorting that has gone since.
+  ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 54_100],
   // Also choosing an issue for a card, and keeping the words of a comment that GitHub refused,
   // with a way to send them again. It was 81.7 kB with these, and 76 kB before.
   ["Later: GitHub", /^part-github\./, 84_200],
