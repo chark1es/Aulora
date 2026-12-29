@@ -949,6 +949,15 @@ test("a link into the past leaves no hole in what this browser keeps", async ({
   const id = await newChannel("hole");
   const sent = [];
   for (let n = 1; n <= 230; n++) sent.push(await owner.say(id, `entry ${n}.`));
+  // Newer messages are long on their way.
+  const [asked, gate] = [Promise.withResolvers(), Promise.withResolvers()];
+  await theo.context.route("**/v2/query/chat.history", async (route) => {
+    if (route.request().postDataJSON().from.type === "after") {
+      asked.resolve();
+      await gate.promise;
+    }
+    await route.continue();
+  });
   // Nothing of the channel is here yet, and the message is found before that comes.
   await stage(owner.context, "slow", { ms: 300 });
   const page = await theo.open(`/chat/${id}/message/${sent[59].id}`);
@@ -965,6 +974,11 @@ test("a link into the past leaves no hole in what this browser keeps", async ({
       await expect(row(page, `entry ${from}.`)).toBeFocused({ timeout: 500 });
     }).toPass();
   await row(page, "entry 60.").focus();
+  await page.keyboard.press("End");
+  await asked.promise;
+  // Whoever goes to the start meanwhile gets the older ones all the same.
+  await up(10);
+  gate.resolve();
   await up(1);
   await page.goto("/people");
   await expect(heading(page)).toHaveText("People");
