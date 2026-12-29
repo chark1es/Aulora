@@ -26,10 +26,11 @@ use crate::{
     callbacks::keyboard::{ABSURD, KEYBOARD},
 };
 
-pub const APP: &str = "dev.spwnd.aulora.preview";
-pub const ACTIVITY: &str = "dev.spwnd.aulora.preview/dev.spwnd.aulora.SpikeActivity";
+/// The preview, or what ships: see `build.rs`.
+pub const APP: &str = env!("AULORA_TESTED_APP");
+pub const ACTIVITY: &str = concat!(env!("AULORA_TESTED_APP"), "/dev.spwnd.aulora.SpikeActivity");
 /// The app itself. The other one is the trial of M7.
-pub const MAIN: &str = "dev.spwnd.aulora.preview/dev.spwnd.aulora.MainActivity";
+pub const MAIN: &str = concat!(env!("AULORA_TESTED_APP"), "/dev.spwnd.aulora.MainActivity");
 const KEYBOARD_ID: &str = "dev.spwnd.aulora.device/.ScriptedKeyboard";
 
 // Values of public constants in the Android SDK.

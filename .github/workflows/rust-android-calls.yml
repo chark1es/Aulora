@@ -1,9 +1,10 @@
 name: Rust Android app with calls
 
-# `phone` compiles, links and packages the app with LiveKit for real phones, looks whether
-# libwebrtc's two halves find each other, and says how large it is. `call` has an emulator call
-# someone, with the real server and LiveKit. `shared` tests what all apps do. No package is
-# kept: only a libwebrtc without H.264 may be handed out.
+# `phone` packages the app with LiveKit as a release with calls would, with a throwaway key, looks
+# whether everything is in it, and says how large it is. `call` has an emulator call someone with
+# such a package, with the real server and LiveKit, because only that shows whether shrinking broke
+# it. `shared` tests what all apps do. No package is kept: only the owner decides when an app with
+# calls is handed out.
 #
 # rust-android.yml checks the app without LiveKit. So this is only for what calls are made of.
 on:
@@ -41,7 +42,10 @@ jobs:
 
   phone:
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 100
+    env:
+      RELEASE_VERSION: 2.0.0-test
+      BUILD_NUMBER: 1000001
     defaults:
       run:
         working-directory: rust
@@ -52,11 +56,11 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
-      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy --target aarch64-linux-android
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-          key: android-calls-v1
+          key: android-calls-v2
       - uses: actions/setup-java@0f481fcb613427c0f801b606911222b5b6f3083a # v5
         with:
           distribution: temurin
@@ -67,16 +71,30 @@ jobs:
           yes | "$manager" --licenses >/dev/null || true
           "$manager" --install "platforms;android-37.0" "build-tools;37.0.0" \
             "ndk;27.1.12297006" >/dev/null
-      - name: Build the packages
-        run: apps/mobile-android/build.sh --calls arm64-v8a
-      - name: Is everything in it, and how large is it?
+      - name: Package it as a release would
         run: |
-          out=target/android-spike/release
-          apps/mobile-android/check-apk.sh --calls "$out/aulora-spike.apk" "$out/made/app/keep.pro" arm64-v8a
-          library=$(stat -c %s "$out/made/app/native/arm64-v8a/libaulora_mobile_android.so")
-          apk=$(stat -c %s "$out/aulora-spike.apk")
-          echo "The app for one kind of processor is $((apk / 1000000)) MB, and its library $((library / 1000000)) MB." |
-            tee -a "$GITHUB_STEP_SUMMARY"
+          apps/mobile-android/build.sh --ship --calls
+          apps/mobile-android/sign.sh target/android-spike/ship "$RUNNER_TEMP/signed"
+      - name: Check the packages, and that the checks can fail
+        run: |
+          abis=(arm64-v8a armeabi-v7a x86_64)
+          name=$RUNNER_TEMP/signed/Aulora_${RELEASE_VERSION}_android
+          rules=target/android-spike/ship/made/app/keep.pro
+          apps/mobile-android/check-apk.sh --ships --calls "$name.apk" "$rules" "${abis[@]}"
+          apps/mobile-android/check-aab.sh --ships --calls "$name.aab" "${abis[@]}"
+          # What a release without calls would have to notice.
+          refused() {
+            if "$@" >/dev/null 2> "$RUNNER_TEMP/refused"; then
+              echo "::error::A package with calls passes for one without: $1"
+              exit 1
+            fi
+            cat "$RUNNER_TEMP/refused"
+          }
+          refused apps/mobile-android/check-apk.sh --ships "$name.apk" "$rules" "${abis[@]}"
+          grep -F "for calls it asks for android.permission.CAMERA" "$RUNNER_TEMP/refused"
+          refused apps/mobile-android/check-aab.sh --ships "$name.aab" "${abis[@]}"
+          grep -F "has libwebrtc in it, and no calls" "$RUNNER_TEMP/refused"
+          python3 -B deploy/release/sizes.py "$name.apk" "$name.aab" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Lint what only this build has
         # Last, because the answer above doesn't depend on it.
         if: ${{ !cancelled() }}
@@ -119,6 +137,8 @@ jobs:
     timeout-minutes: 110
     env:
       IMAGE: system-images;android-36;google_apis;x86_64
+      RELEASE_VERSION: 2.0.0-test
+      BUILD_NUMBER: 1000001
     defaults:
       run:
         working-directory: rust
@@ -137,7 +157,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-          key: android-call-v1
+          key: android-call-v2
       - uses: actions/setup-java@0f481fcb613427c0f801b606911222b5b6f3083a # v5
         with:
           distribution: temurin
@@ -159,12 +179,14 @@ jobs:
           yes | "$manager" --licenses >/dev/null || true
           "$manager" --install "platforms;android-37.0" "build-tools;37.0.0" \
             "ndk;27.1.12297006" "platform-tools" "emulator" "$IMAGE" >/dev/null
-      - name: Build the packages
-        run: apps/mobile-android/build.sh --device-tests --calls x86_64
+      - name: Build the app as it ships, and the tests
+        run: |
+          apps/mobile-android/build.sh --ship --device-tests --calls x86_64
+          apps/mobile-android/sign.sh target/android-spike/ship "$RUNNER_TEMP/signed"
       - name: Is everything in it?
         run: |
-          out=target/android-spike/device-tests
-          apps/mobile-android/check-apk.sh --calls "$out/aulora-spike.apk" "$out/made/app/keep.pro" x86_64
+          apps/mobile-android/check-apk.sh --ships --calls "$RUNNER_TEMP/signed/Aulora_${RELEASE_VERSION}_android.apk" \
+            target/android-spike/ship/made/app/keep.pro x86_64
       - name: Install the browser of the other person
         working-directory: .
         run: |
@@ -189,12 +211,13 @@ jobs:
           df -h /
           apps/mobile-android/device/emulator.sh "$IMAGE" target/device
       - name: Call
+        env:
+          AULORA_TESTED_APP: dev.spwnd.aulora
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          out=target/android-spike/device-tests
           apps/mobile-android/device/server/start.sh target/server/aulora target/device calls
-          apps/mobile-android/device/run.sh "$out/aulora-spike.apk" "$out/device-tests.apk" \
-            target/device call
+          apps/mobile-android/device/run.sh "$RUNNER_TEMP/signed/Aulora_${RELEASE_VERSION}_android.apk" \
+            target/android-spike/ship/device-tests.apk target/device call
       - name: Keep what LiveKit said
         if: always()
         run: docker logs device-livekit >target/device/livekit.txt 2>&1 || true

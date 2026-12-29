@@ -9,6 +9,11 @@ fn main() {
     for (name, bridge) in [("app.rs", &APP), ("device.rs", &DEVICE)] {
         fs::write(out.join(name), bridge.rust()).expect("write a generated bridge");
     }
+    // Which app the device tests look for. build.sh says it, because what ships has another ID.
+    println!("cargo::rerun-if-env-changed=AULORA_TESTED_APP");
+    let tested = env::var("AULORA_TESTED_APP");
+    let tested = tested.unwrap_or_else(|_| "dev.spwnd.aulora.preview".into());
+    println!("cargo::rustc-env=AULORA_TESTED_APP={tested}");
     let has_calls = env::var_os("CARGO_FEATURE_CALLS").is_some();
     if has_calls && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
         export_webrtc(out);
