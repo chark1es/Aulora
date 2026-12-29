@@ -3,6 +3,7 @@ use crate::Problem;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use minisign_verify::{PublicKey, Signature};
 use semver::Version;
+use sha2::{Digest as _, Sha256};
 use std::io::Read;
 
 /// The public half of the key that signs every update since 1.x. The same is in
@@ -13,13 +14,15 @@ pub const KEY: &str = "RWRIqFIZVKI7vu2A5704hMdO4Gunv++6HxNOuEMKddk7Az7e56/b8w40"
 /// name. The name says for which system and processor a package is, and in which form.
 /// Without both, whoever can change the feed could hand out an old release as a new one, or
 /// the package of another computer.
+///
+/// It gives back the SHA-256 of exactly the bytes that it has looked at.
 pub fn check(
     mut file: impl Read,
     signature: &str,
     version: &Version,
     name: &str,
     key: &str,
-) -> Result<(), Problem> {
+) -> Result<String, Problem> {
     let forged = |_| Problem::Forged;
     let text = STANDARD
         .decode(signature.trim())
@@ -36,15 +39,20 @@ pub fn check(
     }
     let key = PublicKey::from_base64(key).map_err(forged)?;
     let mut verifier = key.verify_stream(&signature).map_err(forged)?;
+    let mut digest = Sha256::new();
     let mut part = vec![0; 64 * 1024];
     loop {
         match file.read(&mut part)? {
             0 => break,
-            length => verifier.update(&part[..length]),
+            length => {
+                digest.update(&part[..length]);
+                verifier.update(&part[..length]);
+            }
         }
     }
     // The comment counts only now that it is signed too.
-    verifier.finalize().map_err(forged)
+    verifier.finalize().map_err(forged)?;
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 #[cfg(test)]
@@ -64,7 +72,8 @@ mod tests {
         let check = |file: &str, signature: &str, version: &Version, key| {
             check(file.as_bytes(), signature, version, "a", key)
         };
-        assert_eq!(check("a package", GOOD, &version, TEST_KEY), Ok(()));
+        let digest = format!("{:x}", Sha256::digest("a package"));
+        assert_eq!(check("a package", GOOD, &version, TEST_KEY), Ok(digest));
         let next = Version::new(2, 0, 2);
         for (file, signature, version, key) in [
             ("A package", GOOD, &version, TEST_KEY),
@@ -89,7 +98,7 @@ mod tests {
     fn a_genuine_package_of_another_kind_is_refused() {
         let version = Version::new(2, 0, 1);
         let check = |name| check(&b"a package"[..], GOOD, &version, name, TEST_KEY);
-        assert_eq!(check("a"), Ok(()));
+        assert!(check("a").is_ok());
         for other in ["Aulora_2.0.1_amd64.deb", "b", "A", ""] {
             assert_eq!(check(other), Err(Problem::Forged), "{other}");
         }

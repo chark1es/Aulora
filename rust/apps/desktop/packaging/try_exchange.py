@@ -11,7 +11,8 @@ Three things are tried, and each time the program of the installed app has to st
 
 1. Packages that have to be refused: a changed one, one with the signature of another file, a
    genuine one of another kind, and an old one that calls itself new. The app stays as it was.
-2. An update that ends at each of its steps, as if the power went out, and one on a full disk.
+2. An update that ends at each of its steps, as if the power went out, and one on a full disk. Where
+   an administrator is needed, also a package that is swapped while the system waits for them.
 3. A good package. Nothing of the interrupted ones may be left after it.
 """
 
@@ -60,9 +61,10 @@ def run(*command, **more):
     return subprocess.run([str(part) for part in command], check=True, **more)
 
 
-def ends_with(*command, stop=None):
+def ends_with(*command, stop=None, swap=None):
     """How a program ends, and what it says."""
-    env = {**os.environ, "AULORA_TRIAL_STOP": stop} if stop else None
+    trial = {"AULORA_TRIAL_STOP": stop, "AULORA_TRIAL_SWAP": swap}
+    env = {**os.environ, **{name: str(value) for name, value in trial.items() if value}}
     done = subprocess.run(
         [str(part) for part in command], env=env, capture_output=True, text=True, errors="replace"
     )
@@ -273,18 +275,23 @@ def try_ours(app, update, work):
             fail(f"a full disk left {other.left()}")
 
 
-def try_administrator(app, exchange, work):
-    """A Mac app that belongs to an administrator. The system would run this after it has asked
-    for a password, which nobody can enter here."""
-    new = work / "new"
-    new.mkdir()
-    run("tar", "-xzf", app.package, "-C", new)
+def try_administrator(app, update, other):
+    """A Mac app that belongs to an administrator. `sudo` stands for the window in which the
+    system asks for a password, because nobody can enter one here."""
     run("sudo", "chown", "-R", "root:wheel", app.app)
-    run("sudo", exchange, "--exchange-app", new / "Aulora.app", app.app)
+    # A genuine app, but for another processor and so not the one that was checked.
+    code, said = update(app, swap=other)
+    if code != 1 or "signed by Aulora" not in said:
+        fail(f"a swapped package ended with {code}")
+    stopped(app, "a swapped package", True)
+    if update(app)[0] != 0:
+        fail("an administrator couldn't update the app")
     if app.app.stat().st_uid != 0:
         fail("the new app belongs to somebody else than the old one")
     run("sudo", "chown", "-R", f"{os.getuid()}:{os.getgid()}", app.app)
     stopped(app, "an administrator", False)
+    if app.left():
+        fail(f"an administrator left {app.left()}")
     app.check()
     app.make_old()
 
@@ -303,6 +310,20 @@ def try_dpkg(app, update, work):
     if ends_with("dpkg", "-i", work / "asks.deb")[0] == 0:
         fail("a package was installed that can't start here")
     stopped(app, "something is missing", True)
+    app.check()
+
+    # A package that isn't ours, put there while the system waits for the password. It would run
+    # a program of its own as an administrator.
+    control.write_text(text)
+    ran = work / "ran"
+    script = asks / "DEBIAN/preinst"
+    script.write_text(f"#!/bin/sh\ntouch '{ran}'\n")
+    script.chmod(0o755)
+    run("dpkg-deb", "-Znone", "-b", asks, work / "swapped.deb")
+    code, said = update(app, swap=work / "swapped.deb")
+    if code != 1 or "signed by Aulora" not in said or ran.exists():
+        fail(f"a swapped package ended with {code}, and its script ran: {ran.exists()}")
+    stopped(app, "a swapped package", True)
     app.check()
 
     # First to see at which step the program gets its name, and then to end right there.
@@ -402,7 +423,7 @@ def main(version, packages, key, exchange, way):
         kind = {"appimage": AppImage, "deb": Deb, "mac": Mac, "windows": Windows}[way]
         app = kind(package, installed)
 
-        def offer(app, says, file, signed, here="2.0.0-alpha.1", stop=None):
+        def offer(app, says, file, signed, here="2.0.0-alpha.1", **trial):
             feed = {
                 "version": says,
                 "notes": "A trial",
@@ -411,10 +432,10 @@ def main(version, packages, key, exchange, way):
             }
             (served / "latest.json").write_text(json.dumps(feed))
             command = [exchange, f"{address}/latest.json", key, here, way, *app.arguments]
-            return ends_with(*command, stop=stop)
+            return ends_with(*command, **trial)
 
-        def update(app, stop=None):
-            return offer(app, version, "good", signature, stop=stop)
+        def update(app, **trial):
+            return offer(app, version, "good", signature, **trial)
 
         forged = "signed by Aulora"
         for what, (code, said), wanted, why in (
@@ -438,7 +459,7 @@ def main(version, packages, key, exchange, way):
         else:
             try_ours(app, update, work)
             if way == "mac":
-                try_administrator(app, exchange, work)
+                try_administrator(app, update, other)
 
         if update(app)[0] != 0:
             fail("the good package was refused")

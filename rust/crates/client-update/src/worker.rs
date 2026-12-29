@@ -46,7 +46,8 @@ impl Setup {
         self.room.join(self.way.file_name())
     }
 
-    fn checked(&self, offer: &Offer) -> Result<(), Problem> {
+    /// The digest of the package that is here, if it is the one of this offer.
+    fn checked(&self, offer: &Offer) -> Result<String, Problem> {
         let file = fs::File::open(self.file())?;
         let (signature, version) = (&offer.package.signature, &offer.version);
         let good = check(
@@ -86,13 +87,13 @@ impl Setup {
             }
         });
         loaded.await?;
-        self.checked(offer)
+        self.checked(offer).map(|_| ())
     }
 
     /// Checks it once more: it can have been here for days.
     pub fn install(&self, offer: &Offer) -> Result<Done, Problem> {
-        self.checked(offer)?;
-        install(&self.way, &self.file(), &self.room)
+        let digest = self.checked(offer)?;
+        install(&self.way, &self.file(), &digest, &self.room)
     }
 }
 

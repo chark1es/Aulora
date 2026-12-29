@@ -10,7 +10,7 @@ views. [`update.rs`](../../apps/desktop/src/update.rs) in the app shows it.
 | [`feed`](src/feed.rs) | Reads the list of the newest release. Only the same major version is offered, and a preview only to somebody who has one |
 | [`sign`](src/sign.rs) | Checks a package with the update key of 1.x. The signature has to name the version, and the file that this app needs |
 | [`way`](src/way.rs) | How this app came here: AppImage, `.deb`, Mac or the Windows installer. Any other copy doesn't update itself |
-| [`install`](src/install.rs) | Exchanges the app in one step. If anything fails, the old one stays |
+| [`install`](src/install.rs) | Exchanges the app in one step. If anything fails, the old one stays. An administrator uses only a copy with the digest of what was checked |
 | [`links`](src/links.rs) | Tells Linux that `aulora://` links open this AppImage |
 
 ## What happens when
