@@ -165,6 +165,12 @@ impl Line {
         self.pending = None;
     }
 
+    /// Nothing is known any more, not even that there is nothing. The rows have to be gone.
+    pub(crate) fn forget(&mut self) {
+        self.loaded = false;
+        self.mark = None;
+    }
+
     /// Takes the place of everything. Messages that were here already and are the same keep
     /// their rows. Whatever was asked for before is older than this.
     pub(crate) fn show(&mut self, window: Window, reader: &Id) -> Vec<Change> {

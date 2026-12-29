@@ -1014,6 +1014,83 @@ fn whoever_was_removed_while_the_app_was_closed_keeps_nothing_of_it() {
     assert!(app.talk("c").messages().is_empty());
 }
 
+/// The list of channels after a change of rights.
+fn rights(seq: i64, channels: &[&str]) -> Server {
+    Server::Event {
+        stream: "workspace".into(),
+        seq,
+        kind: "access".into(),
+        data: Some(fixtures::access(&readable(channels), false)),
+    }
+}
+
+impl App {
+    /// How often conversation `c` was asked for.
+    fn asks_for_c(&self) -> usize {
+        let asks = |frame: &&Value| frame["type"] == "subscribe" && frame["stream"] == "chat:c";
+        self.frames.iter().filter(asks).count()
+    }
+}
+
+#[test]
+fn a_conversation_on_screen_is_back_with_its_channel() {
+    let mut app = App::online();
+    app.belongs(fixtures::workspace(&[], &readable(&["c", "d"])));
+    app.open("c");
+    app.has("c", 100, window(1..=3, false, false));
+    app.with("c", |talk, now| talk.look(1, Place::Channel, Some(3), now));
+    app.with("c", |talk, now| talk.open_thread(id("m1"), now));
+    app.denies("chat:c");
+    app.hear(rights(2, &["d"]));
+    app.pass(60_000);
+    assert!(app.talk("c").is_closed());
+    let before = app.asks_for_c();
+    app.asked.clear();
+    app.hear(rights(3, &["c", "d"]));
+    assert_eq!(app.asks_for_c(), before + 1);
+    // Not before the server says so.
+    assert!(app.talk("c").is_closed());
+    app.has("c", 200, window(1..=5, false, false));
+    assert!(!app.talk("c").is_closed());
+    assert_eq!(app.talk("c").messages().len(), 5);
+    assert!(app.talk("c").thread(&id("m1")).is_some() && app.is_asked("chat.thread"));
+    // The view still looks at it, and has said so only once.
+    app.says.clear();
+    app.hear(Server::Event {
+        stream: "chat:c".into(),
+        seq: 201,
+        kind: "message".into(),
+        data: Some(serde_json::to_value(message(6, "theo")).unwrap()),
+    });
+    assert!(app.says.iter().any(|say| matches!(say, Say::Speak(_))));
+}
+
+#[test]
+fn a_stream_that_ends_after_the_channel_is_back_is_asked_for_again() {
+    let mut app = App::online();
+    app.belongs(fixtures::workspace(&[], &readable(&["c", "d"])));
+    app.open("c");
+    app.has("c", 100, window(1..=3, false, false));
+    app.hear(rights(2, &["d"]));
+    app.hear(rights(3, &["c", "d"]));
+    app.denies("chat:c");
+    let before = app.asks_for_c();
+    app.pass(4_000);
+    assert_eq!(app.asks_for_c(), before);
+    app.pass(1_000);
+    assert_eq!(app.asks_for_c(), before + 1);
+    // Refused again, it waits for longer.
+    app.denies("chat:c");
+    app.pass(9_000);
+    assert_eq!(app.asks_for_c(), before + 1);
+    app.pass(1_000);
+    assert_eq!(app.asks_for_c(), before + 2);
+    app.has("c", 200, window(1..=5, false, false));
+    assert_eq!(app.talk("c").messages().len(), 5);
+    app.pass(600_000);
+    assert!(!app.talk("c").is_closed());
+}
+
 #[test]
 fn a_group_that_someone_has_left_goes_from_the_device() {
     let mut app = App::online();

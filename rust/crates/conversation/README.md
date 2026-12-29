@@ -69,6 +69,9 @@ Each of these has a test, because each went wrong once:
 - One message of a conversation is on its way at a time, also after the server refused one.
 - A stream that is only delayed costs nobody anything. When access ends, everything goes at once, on screen and
   on the device, and `Want::Rescue` hands over the words that nobody received. Offer them for copying, once.
+- A conversation that is still on screen is there again once its channel is. The server says nothing of that, so
+  `Talks` asks for it when the list of channels has changed, and by itself with longer and longer pauses. Until
+  the first snapshot it stays closed. The views tell nothing anew: their threads and pins come back too.
 - That is also so for a channel that nobody has open. `Talks` hears it when the stream with its unread messages ends,
   or finds it once the whole list of channels is here. `Say::Rescue` can name a channel without a view.
 - What couldn't be written on the device is said, kept in memory and tried again. Show `Talks::trouble` for as long as

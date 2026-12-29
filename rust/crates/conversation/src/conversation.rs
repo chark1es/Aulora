@@ -108,6 +108,10 @@ pub struct Conversation {
     target: Option<(Option<Id>, Id)>,
     delayed: bool,
     closed: bool,
+    /// What the views showed beside the messages when it was closed: threads, and the pins.
+    /// They show it again if access comes back.
+    left_threads: BTreeSet<Id>,
+    left_pins: bool,
     typists: Typists,
     views: BTreeMap<u32, View>,
     asks: BTreeMap<u64, Purpose>,
@@ -185,6 +189,8 @@ impl Conversation {
             target: None,
             delayed: false,
             closed: false,
+            left_threads: BTreeSet::new(),
+            left_pins: false,
             typists: Typists::default(),
             views: BTreeMap::new(),
             asks: BTreeMap::new(),
@@ -267,7 +273,8 @@ impl Conversation {
         self.delayed
     }
 
-    /// Access has ended. Nothing is left here, and nothing comes any more.
+    /// Access has ended, and nothing is left here. It is over once the server sends a snapshot
+    /// again: see [`Talks`](crate::Talks), which asks for one.
     pub fn is_closed(&self) -> bool {
         self.closed
     }
@@ -487,10 +494,15 @@ impl Conversation {
 
     pub fn hear(&mut self, news: &News, now: Now) -> Out {
         let mut out = Out::default();
-        if self.closed {
-            return out;
-        }
         let own = self.stream();
+        let was_closed = self.closed;
+        if was_closed {
+            // Nobody gets one without the right to read here.
+            if !matches!(news, News::Snapshot { stream, .. } if *stream == own) {
+                return out;
+            }
+            self.begin_again(now);
+        }
         match news {
             // What comes after a break was missed.
             News::Link(link) if *link != Link::Online => {
@@ -563,7 +575,53 @@ impl Conversation {
             }
             _ => {}
         }
+        if was_closed {
+            self.go_on_again(&mut out);
+        }
         self.finish(out, now)
+    }
+
+    /// The question for a snapshot, if this is closed. It stays closed until that comes.
+    pub(crate) fn ask_again(&self) -> Out {
+        Out {
+            wants: self
+                .closed
+                .then_some(Want::Follow(None))
+                .into_iter()
+                .collect(),
+            ..Out::default()
+        }
+    }
+
+    /// Access is back. Everything is as with a conversation that nobody has opened yet, except
+    /// for what the views show.
+    fn begin_again(&mut self, now: Now) {
+        self.closed = false;
+        self.delayed = false;
+        self.caught_up = false;
+        self.main.forget();
+        (self.read, self.cursor, self.target) = (None, None, None);
+        self.readers_at = None;
+        self.asked = BTreeSet::from([Slot::Channel]);
+        self.answered.clear();
+        self.attached.clear();
+        for view in self.views.values_mut() {
+            view.since = now.ticks;
+            view.counted = false;
+        }
+    }
+
+    /// After the snapshot.
+    fn go_on_again(&mut self, out: &mut Out) {
+        // Something else can have asked for it, such as the search, and ends the stream after that.
+        out.wants.push(Want::Follow(self.cursor));
+        out.wants.push(Want::Draft(Slot::Channel));
+        for root in std::mem::take(&mut self.left_threads) {
+            self.open_at(root, None, out);
+        }
+        if std::mem::take(&mut self.left_pins) {
+            self.ask_pins(None, out);
+        }
     }
 
     /// Whether this is the stream of the account itself.
@@ -674,8 +732,10 @@ impl Conversation {
         self.replace(&Place::Channel, nothing(), out);
         for (root, mut thread) in std::mem::take(&mut self.threads) {
             let changes = thread.line.show(nothing(), &self.me);
+            self.left_threads.insert(root.clone());
             self.rows(&Place::Thread(root), changes, out);
         }
+        self.left_pins = self.pinned.is_loaded;
         self.pinned = Pinned::default();
         self.typists = Typists::default();
         self.readers = None;
@@ -684,7 +744,6 @@ impl Conversation {
         self.announcers.clear();
         self.asks.clear();
         self.acts.clear();
-        self.views.clear();
         // First what the person sees, and then the rest.
         if !rescued.is_empty() {
             out.wants.push(Want::Rescue(rescued));
@@ -1097,6 +1156,7 @@ impl Conversation {
 
     fn open_at(&mut self, root: Id, target: Option<Message>, out: &mut Out) {
         if self.closed {
+            self.left_threads.insert(root);
             return;
         }
         if !self.threads.contains_key(&root) {
@@ -1171,6 +1231,7 @@ impl Conversation {
     /// No view shows this thread any more. What someone wrote in it stays.
     pub fn close_thread(&mut self, root: &Id) {
         self.threads.remove(root);
+        self.left_threads.remove(root);
         self.asks
             .retain(|_, own| !matches!(own, Purpose::Thread(asked, _) if asked == root));
     }
@@ -1189,10 +1250,8 @@ impl Conversation {
     /// locked.
     pub fn look(&mut self, view: u32, place: Place, last: Option<i64>, now: Now) -> Out {
         let mut out = Out::default();
-        if self.closed {
-            return out;
-        }
-        if place == Place::Channel && !self.is_seen(&place) && self.main.mark.is_some() {
+        let is_back = place == Place::Channel && !self.is_seen(&place);
+        if !self.closed && is_back && self.main.mark.is_some() {
             // Coming back, the line stands over what arrived meanwhile.
             let changes = self.main.set_mark(self.read, &self.me);
             self.rows(&place, changes, &mut out);
@@ -1223,7 +1282,7 @@ impl Conversation {
     /// good.
     fn counts(&self, view: &View) -> bool {
         let known = view.place != Place::Channel || self.read.is_some();
-        known && !view.counted && view.last.is_some()
+        known && !self.closed && !view.counted && view.last.is_some()
     }
 
     /// The time that [`Out::wake`] gave is over.
