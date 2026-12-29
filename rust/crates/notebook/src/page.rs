@@ -1,7 +1,7 @@
 //! One note that someone looks at or writes in.
 
 use aulora_api::notes::{MAX_BODY, MAX_TITLE, Note, UpdateNote};
-use aulora_client_notes::{Editing, Kind, Next, Text, lines};
+use aulora_client_notes::{Editing, Next, Text};
 
 use crate::History;
 
@@ -233,16 +233,9 @@ impl Page {
 
     /// The lines that this person wrote and that aren't saved. Empty if there are none.
     pub(crate) fn own_words(&self) -> String {
-        let Some(editing) = &self.editing else {
-            return String::new();
-        };
-        let mut own = vec![];
-        if editing.text.title.trim() != editing.base.title.trim() {
-            own.push(editing.text.title.trim());
-        }
-        let changes = lines(&editing.base.body, &editing.text.body);
-        let added = changes.iter().filter(|line| line.kind == Kind::Added);
-        own.extend(added.map(|line| line.text));
-        own.join("\n").trim().to_owned()
+        self.editing
+            .as_ref()
+            .map(Editing::own_words)
+            .unwrap_or_default()
     }
 }

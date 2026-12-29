@@ -1,4 +1,5 @@
 //! The library as this page has it, from its stream.
+use crate::may_see;
 use aulora_api::{
     Code, Id,
     notes::{
@@ -47,14 +48,25 @@ impl Shelf {
             round: StoredValue::new(0),
             subscription: StoredValue::new_local(None),
         };
-        let subscription = shell
-            .live()
-            .subscribe("notes", move |update| shelf.hear(update));
-        shelf.subscription.set_value(Some(subscription));
+        shelf.follow();
+        // The server has ended the stream for good. Whoever may see the notes again asks anew.
+        Effect::new(move |before: Option<()>| {
+            let may = may_see();
+            if before.is_some() && may && shelf.closed.get_untracked() {
+                shelf.follow();
+            }
+        });
         on_cleanup(move || {
             shelf.subscription.try_set_value(None);
         });
         shelf
+    }
+
+    fn follow(&self) {
+        let shelf = *self;
+        let live = self.shell.live();
+        let subscription = live.subscribe("notes", move |update| shelf.hear(update));
+        self.subscription.set_value(Some(subscription));
     }
 
     fn hear(&self, update: &StreamUpdate) {
@@ -66,6 +78,9 @@ impl Shelf {
             StreamUpdate::Snapshot { data, .. } => {
                 if let Some(found) = read::<Library>(data) {
                     self.shelves.set(Some(Shelves::new(found)));
+                    if self.closed.get_untracked() {
+                        self.closed.set(false);
+                    }
                     self.load_rest();
                 }
             }
@@ -92,6 +107,8 @@ impl Shelf {
                 _ => {}
             },
             StreamUpdate::Closed(_) => {
+                // No page that is still coming belongs to anything.
+                self.round.update_value(|round| *round += 1);
                 self.closed.set(true);
                 self.shelves.set(None);
             }

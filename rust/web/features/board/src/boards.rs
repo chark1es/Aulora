@@ -2,7 +2,7 @@
 use crate::{card::board_stream, search::Search};
 use aulora_api::{
     Id,
-    access::Permission,
+    access::{Addon, Permission},
     board::{BoardChange, BoardSummary, CreateBoard},
     read,
 };
@@ -24,8 +24,14 @@ pub fn boards(shell: Shell) -> AnyView {
     let subscription = StoredValue::new_local(None);
     // Another role can show or hide boards, and then the list starts again.
     let rights = move || {
-        let me = workspace().me();
-        me.with(|me| me.as_ref().map(|me| (me.permissions, me.roles.clone())))
+        let (me, about) = (workspace().me(), workspace().about());
+        let own = me.with(|me| me.as_ref().map(|me| (me.permissions, me.roles.clone())));
+        // They can also be switched off for everybody, and on again.
+        let there = about.with(|about| {
+            let about = about.as_ref()?;
+            Some(about.addons.contains(&Addon::Kanban))
+        });
+        (own, there)
     };
     follow(rights, move || {
         closed.set(false);

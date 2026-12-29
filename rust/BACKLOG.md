@@ -155,6 +155,14 @@ What it would take:
 - **What can be done meanwhile.** Writing and sending would wait, as they do in an open page. Everything else would have to
   say why it can't.
 
+## Web client: what comes back while its page is open
+
+An open note, the library and the list of boards ask again when a right or an add-on returns. An open board, card,
+file or list of files doesn't: it says "Not available" until it is opened again after a reload, or after five other
+pages. Left out because a private board or a shared file comes back without any news about the person's rights, so
+each needs a signal of its own. The words that somebody wrote there aren't lost, because they were given back when the
+access ended.
+
 ## Files section of the native apps
 
 1.x has none of these, and the feature audit asks for none.

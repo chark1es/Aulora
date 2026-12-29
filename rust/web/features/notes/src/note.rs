@@ -150,6 +150,11 @@ pub fn note(shell: Shell, place: Place, id: Id) -> AnyView {
     let acts =
         Memo::new(move |_| shelf.may(|rights| rights.edit().is_ok() || rights.delete().is_ok()));
     let chosen = RwSignal::new(None::<Id>);
+    Effect::new(move |_| {
+        if shelf.closed.get() {
+            chosen.set(None);
+        }
+    });
     let summary = move || page.id.with_value(|id| shelf.note(id));
     let place_line = move || {
         let note = summary()?;
@@ -171,8 +176,7 @@ pub fn note(shell: Shell, place: Place, id: Id) -> AnyView {
     });
     let tick = Callback::new(move |tick: Tick| writer.tick(tick));
     let left_over = move || {
-        // Whoever may not see it any more sees nothing of it.
-        let text = writer.left_over().filter(|_| !shelf.closed.get())?;
+        let text = writer.left_over()?;
         Some(view! {
             <p>"This is what you wrote, and it wasn't saved. Copy what you need."</p>
             <pre tabindex="0" role="group" aria-label="What you wrote">
@@ -199,6 +203,7 @@ pub fn note(shell: Shell, place: Place, id: Id) -> AnyView {
         }
         view! {
             <article class="note">
+                {move || writer.has_lost().then(left_over).flatten()}
                 <header>
                     <a href=Route::Notes.to_string()>"All notes"</a>
                     <h1>{move || title.get().unwrap_or_else(|| "Note".into())}</h1>

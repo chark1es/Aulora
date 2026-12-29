@@ -1,14 +1,16 @@
 //! Finding notes by their words. The server looks at some notes for each page.
+use crate::shelf::Shelf;
 use aulora_api::{
     access::Cursor,
     notes::{NoteHit, SearchNotes},
 };
-use aulora_web_shell::{Route, Shell};
+use aulora_web_shell::Route;
 use aulora_web_ui::{Dialog, Show, TextField};
 use leptos::{prelude::*, task::spawn_local};
 
 #[component]
-pub fn Search(open: RwSignal<bool>, shell: Shell) -> impl IntoView {
+pub fn Search(open: RwSignal<bool>, shelf: Shelf) -> impl IntoView {
+    let shell = shelf.shell;
     let text = RwSignal::new(String::new());
     let asked = RwSignal::new(None::<String>);
     let hits = RwSignal::new(Vec::<NoteHit>::new());
@@ -17,6 +19,19 @@ pub fn Search(open: RwSignal<bool>, shell: Shell) -> impl IntoView {
     let busy = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
     let round = StoredValue::new(0_u32);
+    // Nothing that was found stays for somebody who may not see the notes any more, and no answer
+    // that is still on its way counts.
+    Effect::new(move |_| {
+        if shelf.closed.get() {
+            round.update_value(|round| *round += 1);
+            busy.set(false);
+            hits.set(vec![]);
+            asked.set(None);
+            next.set(None);
+            scanned.set(0);
+            problem.set(None);
+        }
+    });
     let load = move |text: String, before: Option<Cursor>| {
         round.update_value(|round| *round += 1);
         let own = round.get_value();
