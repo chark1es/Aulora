@@ -212,7 +212,35 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     file.sync_all()?;
     drop(file);
     std::fs::rename(&new, path).with_context(|| format!("{} can't be written", path.display()))?;
+    sync_name(path)
+}
+
+/// Removes a file for good, also if the power fails right afterwards.
+pub fn remove(path: &Path) -> anyhow::Result<()> {
+    std::fs::remove_file(path).with_context(|| format!("{} can't be removed", path.display()))?;
+    #[cfg(unix)]
+    sync_name(path)?;
     Ok(())
+}
+
+/// The name of a file is a part of its folder. Until that is on the disk too, a power cut can
+/// bring back the old file, or none.
+fn sync_name(path: &Path) -> anyhow::Result<()> {
+    // A folder can't be flushed on Windows. But NTFS writes its changes in order, so with the
+    // file everything before it is there.
+    #[cfg(windows)]
+    let synced = std::fs::OpenOptions::new().write(true).open(path);
+    #[cfg(not(windows))]
+    let synced = {
+        let folder = path.parent().filter(|name| !name.as_os_str().is_empty());
+        std::fs::File::open(folder.unwrap_or(Path::new(".")))
+    };
+    let synced = synced.and_then(|file| file.sync_all());
+    match synced {
+        // Some network disks don't know this for a folder.
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => Ok(()),
+        synced => synced.with_context(|| format!("{} may not be on the disk yet", path.display())),
+    }
 }
 
 /// Leaves only the current user in the file's access list.
@@ -336,6 +364,8 @@ mod tests {
         check_private(&path).unwrap();
         assert_eq!(EnvFile::load(&path).unwrap().get("SECRET"), Some("x"));
         assert!(!beside(&path).exists());
+        remove(&path).unwrap();
+        assert!(!path.exists() && remove(&path).is_err());
         std::fs::remove_dir_all(folder).unwrap();
     }
 }
