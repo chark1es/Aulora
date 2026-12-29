@@ -1018,6 +1018,9 @@ fn a_comment_waits_until_the_device_has_all_of_it() {
     assert_eq!(app.outbox[0].args["account"], "7");
     assert_eq!(app.services.draft(&name), Some(""));
     app.restart();
+    assert_eq!(app.services.has_drafts(), Some(false));
+    // Only what is in the list of drafts is read by itself. A page asks for its own.
+    app.call(|services, accounts, now| services.open_draft(accounts, &name, now));
     assert_eq!(app.services.draft(&name), Some(""));
 }
 
