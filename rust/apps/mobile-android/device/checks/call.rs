@@ -201,6 +201,21 @@ fn sees_green(phone: &Phone, when: &str) -> Outcome<Node> {
     sees_color(phone, when, |now| steps(now, HER_GREEN) <= CLOSE)
 }
 
+/// The same, once she stands still. Android turns the screen and makes a window larger over a
+/// moment, and says all the while where everything is just then.
+fn stands_in_green(phone: &Phone, when: &str) -> Outcome<Node> {
+    let mut last = sees_green(phone, when)?.bounds;
+    phone.until(&format!("camera that stands still, {when}"), 20, || {
+        sleep(Duration::from_millis(500));
+        let mut nodes = phone.app()?.into_iter();
+        let Some(her) = nodes.find(|node| node.label() == HER_CAMERA) else {
+            return Ok(None);
+        };
+        let before = std::mem::replace(&mut last, her.bounds);
+        Ok((her.bounds == before).then_some(her))
+    })
+}
+
 /// How many steps of 255 a color may be off.
 const CLOSE: u8 = 8;
 
@@ -237,7 +252,7 @@ pub fn sees(phone: &Phone) -> Outcome {
         "there is a place for a camera that is off"
     );
     mira("camera")?;
-    let place = sees_green(phone, "upright")?;
+    let place = stands_in_green(phone, "upright")?;
     phone.picture("camera")?;
     audit(
         phone,
@@ -246,7 +261,7 @@ pub fn sees(phone: &Phone) -> Outcome {
     )?;
     // Android makes all views anew then. The buttons have to stay within reach.
     phone.rotate(1)?;
-    let turned = sees_green(phone, "sideways")?;
+    let turned = stands_in_green(phone, "sideways")?;
     phone.picture("camera-sideways")?;
     phone.find("Leave call")?;
     ensure!(
@@ -254,7 +269,7 @@ pub fn sees(phone: &Phone) -> Outcome {
         "the phone wasn’t turned, or the picture stayed where it was"
     );
     phone.rotate(0)?;
-    let place = sees_green(phone, "upright again")?;
+    let place = stands_in_green(phone, "upright again")?;
 
     // Behind another app Android keeps her in a small window, with nothing else of ours in it.
     phone.shell("input keyevent KEYCODE_HOME")?;
