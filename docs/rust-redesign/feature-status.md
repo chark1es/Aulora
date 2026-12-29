@@ -9,8 +9,7 @@ client whether a person can reach it. [What's left](whats-left.md#what-is-still-
 **How it was found:** by reading. Every command and query of the server was looked for in each client, then the words
 and buttons on its screens, and those were compared with the controls that 1.x has. **Nobody pressed anything for
 this.** So "yes" says that the way there is in the code, and not that it works on a real device. The gates for
-[the desktop](desktop-gate.md), the web and the documents say what is proved. The
-last two pages are still in the bundles.
+[the desktop](desktop-gate.md), [the web](web-gate.md) and [the documents](documents-gate.md) say what is proved.
 
 | Word | Meaning |
 | --- | --- |
@@ -90,7 +89,7 @@ last two pages are still in the bundles.
 | F01 | Adding files, with progress | – | yes | yes | yes | yes |  |
 | F02 | Uploads, checked and sealed | yes | – | – | – | – |  |
 | F03 | Downloads by short-lived addresses | yes | – | – | – | – |  |
-| F04 | Pictures, sound and film in the app | yes | yes | yes | part | part | Phones can't play sound or film. See M04 |
+| F04 | Pictures, sound and film in the app | yes | yes | yes | yes | yes | On phones since `rust/phones-playing`, not tried yet |
 | F05 | Going to a channel, person or message | yes | yes | yes | yes | yes |  |
 | F06 | Search on the device | – | yes | yes | yes | yes |  |
 | F07 | Members | yes | yes | yes | yes | yes |  |
@@ -208,7 +207,7 @@ last two pages are still in the bundles.
 | M01 | Getting around | – | – | – | part | part | No swipe from a conversation to its members. The iPhone ticks for emojis only |
 | M02 | Text size, touch, role colors | – | – | – | yes | yes |  |
 | M03 | Search | – | – | – | yes | yes |  |
-| M04 | Camera, photos, files | – | – | – | part | part | Neither plays sound or film. Android opens them in another app after saving (new on this branch), and the iPhone's sheet can do that too. Android can't paste a picture |
+| M04 | Camera, photos, files | – | – | – | part | part | Both play sound and film (`rust/phones-playing`, not tried yet). Android can't paste a picture |
 | M05 | Notices and marks | – | – | – | yes | yes |  |
 | M06 | Sound routes, camera, sharing | – | – | – | part | yes | iPhone: V08 |
 | M07 | Calls in the background, small window | – | – | – | yes | yes |  |

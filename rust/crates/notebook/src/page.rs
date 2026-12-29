@@ -48,6 +48,8 @@ pub struct Page {
     /// The keyboard is in the middle of a word.
     pub(crate) composing: bool,
     pub(crate) sending: Option<UpdateNote>,
+    /// The device was asked for the note, and hasn't answered.
+    pub(crate) recalling: bool,
     /// Something is asked about it.
     pub(crate) loading: bool,
     /// The server has something newer than `note`, whatever the library says.
@@ -75,6 +77,12 @@ impl Page {
     /// [`Notebook::is_behind`](crate::Notebook::is_behind).
     pub fn note(&self) -> Option<&Note> {
         self.note.as_ref()
+    }
+
+    /// The device is still looking whether it has the note. Until it is done, nobody knows whether
+    /// the note is here.
+    pub fn is_recalling(&self) -> bool {
+        self.recalling
     }
 
     /// What to show as its title: what someone wrote here, or else the note's.

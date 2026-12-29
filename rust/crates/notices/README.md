@@ -65,13 +65,20 @@ A push only has an ID. What it was about comes from the server, without a live c
 
 If a system insists on showing something for each push, show a text without content for the last two.
 
+**A silent push** has the kind `seen` or `ended`: something that this phone may still show was read elsewhere, or taken
+back. `PushKind` in [`aulora_api::notifications`](../api/src/notifications.rs) has the names, and a test compares them
+with the relay's. Call `hushed(account, wake)`. The server says what is over, `Step::hides` takes it away, and nobody
+sees or hears the push itself. Call `came_back` whenever somebody opens the app, because such a push can get lost and
+none comes during a pause.
+
 **On an iPhone** a process of its own gets the push, and it can't open the store while the app has it. So the two
 write a file for each other. Each one only writes its own, and both have IDs and times but no content:
 
 - The app: whenever a job has a `Job::ledger`, write that too.
 - The process: `Notices::new` with the app's `Settings`, and `Job::run_apart` with both files in place of
   `Job::run`. `Apart::Write` is what to put into its own file.
-- The app comes to the front: hand it that file with `reopened`, and delete it after the jobs of that step.
+- The app comes to the front: hand it that file with `reopened`, and delete it once `Step::taken` has the account.
+  Until then only this process and that file know what it says.
 
 If both decide at the same moment, a notice can come twice. It has the same `Notice::id`, so it replaces itself.
 In that process nobody knows the channels, so the title has only the person's name.

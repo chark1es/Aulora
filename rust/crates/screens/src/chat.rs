@@ -33,6 +33,8 @@ use crate::{
 };
 
 pub(crate) const GONE: &str = "You can’t see this conversation any more.";
+pub(crate) const MISSING: &str =
+    "This conversation isn’t on this phone. It opens once you’re connected.";
 const DELETED: &str = "Message deleted";
 const NO_CHANCE: &str = "This phone can’t make a new message right now. Try again.";
 /// How many emojis the menu of a message offers, so that a thumb can reach the rest.
@@ -177,12 +179,19 @@ pub enum Hint {
     Screen,
     /// A short sound in a call, and how loud, up to 100.
     Cue(Cue, u8),
-    /// A short vibration, because someone chose something. Never the only sign of it, and never
-    /// for a long press, where the system does that.
+    /// A short vibration, because someone chose, made or sent something. Never the only sign of
+    /// it, and never for a long press, where the system does that.
     Tick,
     /// Write this into a plain file of the app, in place of what was there, for
     /// [`Client::use_call_settings`] at the next start. It has nothing that somebody wrote.
     KeepCalls(String),
+    /// The same with a file of its own, for [`Client::use_hiding`]. If that fails, say
+    /// [`UNKEPT`](crate::hiding::UNKEPT). What counts now is in [`Client::hides_itself`].
+    KeepHiding(String),
+    /// Something else had the sound of a call. Try to get it back, and say what came of it with
+    /// [`Client::call_sound`]: [`Sound::Returned`](crate::calling::Sound::Returned), or
+    /// [`Sound::Interrupted`](crate::calling::Sound::Interrupted) again.
+    TakeSound,
     /// After [`Client::pause`]: the system can stop the app now.
     Rested,
     /// Open this app's page in the phone's store.
@@ -566,6 +575,12 @@ impl Client {
         self.rooms.get(room.account, &room.channel)
     }
 
+    /// The phone has looked, and has nothing of this conversation. A thread says by itself why it
+    /// can't be shown.
+    pub(crate) fn is_missing(&self, room: &Room) -> bool {
+        room.thread.is_none() && self.talk(room).is_some_and(Conversation::is_missing)
+    }
+
     pub(crate) fn lists(&self, room: &Room) -> Option<&Lists> {
         self.accounts.account(room.account).map(|own| &own.lists)
     }
@@ -630,6 +645,7 @@ impl Client {
         }
         out.extend(self.follow_settings(now));
         out.extend(self.follow_threads());
+        out.extend(self.follow_inside());
         out.extend(self.follow_services(now));
         out.extend(self.follow_people(now));
         out.extend(self.follow_drive(now));
@@ -869,7 +885,10 @@ impl Client {
                 // Its reactions become buttons, or stop being any.
                 let may = row.is_some_and(|row| may_react(row.message));
                 let look = row.map_or(0, |row| self.look_of(room.account, &row.message.author));
-                let who = renamed.wrapping_add(look);
+                let plays = row.map_or(0, |row| {
+                    self.plays_look(room.account, &row.message.attachments)
+                });
+                let who = renamed.wrapping_add(look).wrapping_add(plays);
                 let cards = row.map_or(0, |row| self.cards_look(room.account, &row.message.id));
                 (
                     key.seq,
@@ -1060,6 +1079,9 @@ impl Client {
         if said.text != Text::Deleted {
             said.cards = self.cards(room.account, &said.message);
         }
+        for file in &mut said.files {
+            file.plays = self.how_it_plays(room.account, &file.id, file.kind);
+        }
         let row = line(self.talk(room)?, room).and_then(|line| line.row(at));
         if let Some(row) = row {
             let author = &row.message.author;
@@ -1125,6 +1147,7 @@ impl Client {
         if why.is_none() {
             // It is a choice for one reply.
             self.also.remove(room);
+            self.hints.push(Hint::Tick);
         }
         self.explain(room, why);
         out

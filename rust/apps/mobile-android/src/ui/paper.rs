@@ -182,6 +182,11 @@ impl Field {
     ) -> Result<()> {
         let palette = host.style.palette;
         if self.is_locked.replace(new.is_locked) != new.is_locked {
+            if new.is_locked {
+                // What somebody has typed is only in the other one so far.
+                let text = text_of(env, self.edit.as_ref())?;
+                set_text(env, &self.locked, &text)?;
+            }
             show_if(env, self.edit.as_ref(), !new.is_locked)?;
             show_if(env, self.locked.as_ref(), new.is_locked)?;
         }

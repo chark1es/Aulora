@@ -10,13 +10,30 @@ use std::{
     io::{BufRead, Cursor, Seek},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 /// The longest side of a small picture, for a row on a sharp screen.
 const SMALL: u32 = 640;
 const LONGEST: u32 = 20_000;
 const MEMORY: u64 = 512 * 1024 * 1024;
+/// No side of what is drawn in a row is longer than this. Nobody asked for those.
+const IN_A_ROW: u32 = 720;
+/// Pictures that came from someone are read one at a time. A small file can say that it has very
+/// many pixels, and several of those would be too much.
+static TURN: Mutex<()> = Mutex::new(());
+
+/// Whether a picture that is drawn with no side longer than `most` may have so many pixels. The
+/// phones have the same rule. A photo of a phone has twelve million, and some have fifty.
+fn is_fine((wide, high): (u32, u32), format: ImageFormat, most: u32) -> bool {
+    let pixels = u64::from(wide) * u64::from(high);
+    let limit = match format {
+        _ if most > IN_A_ROW => MEMORY / 4,
+        ImageFormat::Jpeg => 50_000_000,
+        _ => 16_000_000,
+    };
+    (1..=limit).contains(&pixels)
+}
 
 /// What the server takes for a picture, and says so.
 pub fn is_picture(mime: Option<&str>) -> bool {
@@ -26,10 +43,12 @@ pub fn is_picture(mime: Option<&str>) -> bool {
     )
 }
 
-fn decode(reader: ImageReader<impl BufRead + Seek>) -> Option<DynamicImage> {
+/// `most` is the longest side of what comes of it.
+fn decode(reader: ImageReader<impl BufRead + Seek>, most: u32) -> Option<DynamicImage> {
     let mut reader = reader.with_guessed_format().ok()?;
+    let format = reader.format()?;
     if !matches!(
-        reader.format()?,
+        format,
         ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP
     ) {
         return None;
@@ -41,9 +60,8 @@ fn decode(reader: ImageReader<impl BufRead + Seek>) -> Option<DynamicImage> {
     reader.limits(limits);
     let picture = catch_unwind(AssertUnwindSafe(|| {
         let mut decoder = reader.into_decoder().ok()?;
-        let (wide, high) = decoder.dimensions();
         // Not every decoder keeps to the limit by itself.
-        if u64::from(wide) * u64::from(high) * 4 > MEMORY {
+        if !is_fine(decoder.dimensions(), format, most) {
             return None;
         }
         let turned = decoder.orientation().ok()?;
@@ -64,7 +82,7 @@ pub struct Small {
 /// Looks at a file on this computer, and makes a small picture of it for others. Nothing if
 /// it isn't a picture.
 pub fn small(path: &Path) -> Option<Small> {
-    let picture = decode(ImageReader::open(path).ok()?)?;
+    let picture = decode(ImageReader::open(path).ok()?, LONGEST)?;
     let size = (picture.width(), picture.height());
     let mut small = Small { size, bytes: None };
     if size.0 <= SMALL && size.1 <= SMALL {
@@ -85,7 +103,7 @@ pub fn small(path: &Path) -> Option<Small> {
 /// A picture for this computer only, drawn anew as a JPEG with no side longer than `most`. So
 /// it is small, and where it was taken isn't in it any more. Nothing if it isn't a picture.
 pub fn redrawn(path: &Path, most: u32) -> Option<Vec<u8>> {
-    let mut picture = decode(ImageReader::open(path).ok()?)?;
+    let mut picture = decode(ImageReader::open(path).ok()?, LONGEST)?;
     if picture.width() > most || picture.height() > most {
         picture = picture.thumbnail(most, most);
     }
@@ -97,13 +115,15 @@ pub fn redrawn(path: &Path, most: u32) -> Option<Vec<u8>> {
 
 /// The width and height of a picture, and red, green and blue of each pixel, row by row.
 pub fn pixels(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    let picture = decode(ImageReader::new(Cursor::new(bytes)))?.into_rgb8();
+    let picture = decode(ImageReader::new(Cursor::new(bytes)), LONGEST)?.into_rgb8();
     Some((picture.width(), picture.height(), picture.into_raw()))
 }
 
-/// What the window draws, with no side longer than `most`. Nothing if this can't be drawn.
+/// What the window draws, with no side longer than `most`. Nothing if this can't be drawn. It
+/// waits until no other one is read, so never call it in the main thread.
 pub fn drawn(bytes: &[u8], most: u32) -> Option<Arc<RenderImage>> {
-    let mut picture = decode(ImageReader::new(Cursor::new(bytes)))?;
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut picture = decode(ImageReader::new(Cursor::new(bytes)), most)?;
     if picture.width() > most || picture.height() > most {
         picture = picture.thumbnail(most, most);
     }
@@ -202,13 +222,31 @@ mod tests {
                 "after a restart it has to be the same"
             );
             if let Some(bytes) = made.bytes {
-                let less = decode(ImageReader::new(Cursor::new(bytes))).unwrap();
+                let less = decode(ImageReader::new(Cursor::new(bytes)), LONGEST).unwrap();
                 assert_eq!((less.width(), less.height()), (640, 320));
             }
         }
         std::fs::write(&path, "no picture").unwrap();
         assert!(small(&path).is_none());
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_small_file_with_very_many_pixels_is_not_read_for_a_row() {
+        let huge = (10_000, 10_000);
+        for format in [ImageFormat::Png, ImageFormat::Jpeg] {
+            assert!(!is_fine(huge, format, IN_A_ROW));
+            assert!(is_fine((4_032, 3_024), format, IN_A_ROW));
+            assert!(!is_fine((0, 10), format, IN_A_ROW));
+            assert!(!is_fine((LONGEST, LONGEST), format, LONGEST));
+        }
+        assert!(is_fine(huge, ImageFormat::Png, 8_192), "someone opened it");
+        assert!(!is_fine((8_000, 6_000), ImageFormat::WebP, IN_A_ROW));
+        assert!(is_fine((8_000, 6_000), ImageFormat::Jpeg, IN_A_ROW));
+        // What is read of it has as many as its head says.
+        let picture = png(5_000, 4_000, [9; 4]);
+        assert!(drawn(&picture, IN_A_ROW).is_none());
+        assert!(drawn(&picture, IN_A_ROW + 1).is_some());
     }
 
     #[test]

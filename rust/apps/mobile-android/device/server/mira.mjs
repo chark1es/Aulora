@@ -197,6 +197,7 @@ async function shows(isPainted) {
     const light = width * height;
     const data = new Uint8Array(light * 1.5);
     data.fill(117, 0, light).fill(70, light, light * 1.25).fill(54, light * 1.25);
+    window.seat.darkens = () => data.fill(16, 0, light).fill(128, light);
     const colorSpace = {
       primaries: "smpte170m", transfer: "smpte170m", matrix: "smpte170m", fullRange: false,
     };
@@ -293,6 +294,11 @@ const does = {
     const muted = others[0]?.media.muted ?? null;
     return { people: others.length, muted, ...(await page.evaluate(listens)) };
   },
+  /** Whether her call still rings for somebody. */
+  async rings() {
+    const { ringing } = await ask("calls.get", { call: seat.call });
+    return { rings: ringing.length > 0 };
+  },
   /** The same about the phone's camera. */
   async watch() {
     const { participants } = await ask("calls.get", { call: seat.call });
@@ -310,6 +316,23 @@ const does = {
   camera: () => films(false),
   /** The same green, but painted. */
   canvas: () => films(true),
+  /** Another camera that sees her green, while the one before still runs. */
+  async second() {
+    await page.evaluate(() => {
+      window.seat.first = window.seat.hides;
+    });
+    return films(false);
+  },
+  /** Only now the one before goes. The other one sees nothing but black from then on. */
+  async only() {
+    await page.evaluate(async () => {
+      await window.seat.first();
+      // The phone has to hear of that before.
+      await new Promise((done) => setTimeout(done, 2000));
+      window.seat.darkens();
+    });
+    return {};
+  },
   async dark() {
     await run("calls.set_media", { ...seat, camera: false });
     await page.evaluate(() => window.seat.hides());

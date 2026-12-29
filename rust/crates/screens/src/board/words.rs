@@ -86,12 +86,13 @@ pub fn ago(at: i64, now: i64) -> String {
     }
 }
 
-/// How old what is shown is, or why nothing is. Nothing while it is current.
-pub fn freshness(fresh: &Fresh, is_online: bool, now: i64) -> Option<String> {
+/// How old what is shown is, or why nothing is. Nothing while it is current. `is_coming` as long as
+/// there is a connection, or the phone is still looking whether it has it.
+pub fn freshness(fresh: &Fresh, is_coming: bool, now: i64) -> Option<String> {
     match fresh {
         Fresh::Now => None,
         Fresh::Old(at) => Some(format!("Last updated {}", ago(*at, now))),
-        Fresh::Loading if is_online => Some("Loading…".into()),
+        Fresh::Loading if is_coming => Some("Loading…".into()),
         Fresh::Loading => Some("This isn’t on this phone. It needs a connection.".into()),
         Fresh::Gone(why) => Some(why.clone()),
     }

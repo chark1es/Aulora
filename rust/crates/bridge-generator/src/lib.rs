@@ -61,6 +61,7 @@ const fn skip(ty: Type, name: &'static str) -> Param {
 }
 
 struct Method {
+    /// Nothing for what only the class's own `fixed` Java calls.
     visibility: &'static str,
     returns: Option<Type>,
     name: &'static str,
@@ -121,6 +122,14 @@ const fn guard(name: &'static str, params: &'static [Param]) -> Method {
     Method {
         watches: Some(BOOLEAN),
         ..question(BOOLEAN, name, params)
+    }
+}
+
+/// What the `fixed` Java of a class asks Rust, by its native name. Android knows nothing of it.
+const fn ask(returns: Type, name: &'static str, params: &'static [Param]) -> Method {
+    Method {
+        visibility: "",
+        ..question(returns, name, params)
     }
 }
 

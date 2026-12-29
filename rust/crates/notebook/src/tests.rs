@@ -885,3 +885,25 @@ fn a_start_sends_only_what_is_not_saved() {
         assert!(!hand.book.is_library_open());
     }
 }
+
+/// Only a finished look that found nothing says that something isn't on this device.
+#[test]
+fn the_device_says_when_it_has_looked() {
+    let now = Now {
+        ticks: 0,
+        server: START,
+    };
+    let (mut book, _) = Notebook::new(id("mira"));
+    assert!(book.is_unpacking());
+    drop(book.open(&id("a"), now));
+    let is_recalling = |book: &Notebook| book.page(&id("a")).unwrap().is_recalling();
+    assert!(is_recalling(&book));
+    // What isn't saved comes first, also for this note, and that is no answer.
+    let editing = aulora_client_notes::Editing::new(&note("a", 1, "one"));
+    drop(book.back(vec![Back(opened(vec![(id("a"), editing)]))], now));
+    assert!(is_recalling(&book) && book.is_unpacking());
+    let out = book.back(vec![Back(Came::Library(None))], now);
+    assert!(!book.is_unpacking() && out.says.contains(&Say::Library));
+    let out = book.back(vec![Back(Came::Read(id("a"), None))], now);
+    assert!(!is_recalling(&book) && out.says.contains(&Say::Note(id("a"))));
+}

@@ -10,7 +10,7 @@ use crate::{
     stored_id,
 };
 use aulora_api::{
-    Id,
+    Id, SessionOver,
     identity::{GetMe, Me, Removed, Unlink},
 };
 use serde::{Deserialize, Serialize};
@@ -316,7 +316,8 @@ pub(super) async fn claim_address(
             .await?;
     providers.sort();
     providers.dedup();
-    let sessions = sessions::end_replaced(ctx, user, Which::All).await?;
+    let over = Some(SessionOver::PasswordChanged);
+    let sessions = sessions::end_replaced(ctx, user, Which::All, over).await?;
     verified_now(ctx, user, email).await?;
     let removed = Removed {
         password,

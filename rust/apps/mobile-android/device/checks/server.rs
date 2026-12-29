@@ -22,6 +22,7 @@ pub(super) const PASSWORD: &str = "a-long-Fixture-passphrase-1";
 /// Someone in the workspace, and someone who isn't yet.
 pub(super) const THEO: &str = "theo@example.test";
 const NORA: &str = "nora@example.test";
+const MIRA: &str = "owner@example.test";
 
 // What the fields are called.
 const ADDRESS: &str = "Server address";
@@ -59,9 +60,37 @@ pub(super) fn field(phone: &Phone, hint: &str) -> Outcome<String> {
 /// As after a new install.
 pub(super) fn begin(phone: &Phone) -> Outcome {
     phone.use_scripted_keyboard()?;
-    phone.shell(&format!("pm clear {APP}"))?;
+    phone.clear()?;
     open(phone)?;
     field(phone, ADDRESS).map(drop)
+}
+
+/// A link that starts the app comes another way than one that finds it open. Neither goes on by
+/// itself.
+pub fn follows_links(phone: &Phone) -> Outcome {
+    begin(phone)?;
+    phone.shell(&format!("am force-stop {APP}"))?;
+    for (how, server) in [("starts", "one.example.org"), ("finds", "two.example.org")] {
+        // The name at the end only says for whom it is. The app's own filter has to take it.
+        phone.shell(&format!(
+            "am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE \
+             -d aulora://connect?server={server} {APP}"
+        ))?;
+        let wanted = format!("https://{server}");
+        phone.until(
+            &format!("{wanted}, from a link that {how} the app"),
+            20,
+            || {
+                let nodes = phone.app()?;
+                let is_there = nodes
+                    .iter()
+                    .any(|node| node.hint == ADDRESS && node.text == wanted);
+                Ok(is_there.then_some(()))
+            },
+        )?;
+        phone.find_start("Enter the address")?;
+    }
+    Ok(())
 }
 
 /// A title can have the same words as the button.
@@ -279,6 +308,22 @@ pub fn writes(phone: &Phone) -> Outcome {
         .map(drop)
 }
 
+/// A finger that goes across the messages leads to the members, and going back to the messages.
+pub fn leads_to_members(phone: &Phone) -> Outcome {
+    signed_in(phone)?;
+    open_channel(phone)?;
+    if !leaves_out("swipe") {
+        let list = phone.list()?.bounds;
+        let (from, to) = (list.width() * 4 / 5, list.width() / 5);
+        let (_, middle) = list.center();
+        phone.shell(&format!("input swipe {from} {middle} {to} {middle} 200"))?;
+    }
+    phone.find("Members")?;
+    phone.find_start("Mira Solen")?;
+    phone.press("Back")?;
+    field(phone, MESSAGE).map(drop)
+}
+
 /// One emoji out of all, found by its name.
 pub fn reacts(phone: &Phone) -> Outcome {
     const FIRST: &str = "The hut is open until October.";
@@ -313,7 +358,7 @@ pub fn reacts(phone: &Phone) -> Outcome {
 /// From Android's own app for files to the server and back. What comes back is what everyone
 /// else gets.
 pub fn sends_a_photo(phone: &Phone) -> Outcome {
-    phone.shell(&format!("rm -f {SAVED}"))?;
+    unsave(phone, PHOTO)?;
 
     is_listed(phone)?;
     signed_in(phone)?;
@@ -355,11 +400,61 @@ pub fn sends_a_photo(phone: &Phone) -> Outcome {
         picture.bounds
     );
 
-    saves_clean(phone)
+    saves_clean(phone, PHOTO)
+}
+
+/// The keyboard has a photo that says where it was taken, and lets the app read it only for this.
+pub fn sends_from_the_keyboard(phone: &Phone) -> Outcome {
+    const NAME: &str = "aulora-keyboard.jpg";
+    phone.use_scripted_keyboard()?;
+    signed_in(phone)?;
+    open_channel(phone)?;
+    // It is there once files can be added.
+    phone.find("Add files")?;
+    phone.touch(MESSAGE)?;
+    let keyboard = phone.connect()?;
+    phone.until("a field that takes pictures", 10, || {
+        Ok(phone.wants_pictures()?.then_some(()))
+    })?;
+    let photo = phone.shell_bytes(&format!("cat {KEPT}"))?;
+    ensure!(
+        keyboard.picture(NAME, &photo)?,
+        "the field refused the picture"
+    );
+    phone.find_start(&format!("{NAME} · "))?;
+    sending(phone, true)?;
+    press_button(phone, "Send")?;
+    let row = phone.until("the picture in a message", 60, || {
+        let mut nodes = phone.app()?.into_iter();
+        Ok(nodes.find(|node| {
+            let label = node.label();
+            label.contains("You, ") && label.contains(&format!("{NAME}, Picture, "))
+        }))
+    })?;
+    phone.press(row.label())?;
+    phone.press(&format!("Open {NAME}"))?;
+    phone.until("the picture in large", 30, || {
+        let nodes = phone.app()?;
+        Ok((!nodes.iter().any(|node| node.label() == "Loading…")).then_some(()))
+    })?;
+    saves_clean(phone, NAME)
+}
+
+/// Takes a file out of Downloads again. Before Android 11 the system keeps its entry, and would
+/// still offer it for picking.
+pub(super) fn unsave(phone: &Phone, name: &str) -> Outcome {
+    phone.shell(&format!("rm -f /sdcard/Download/{name}"))?;
+    phone
+        .shell(&format!(
+            "content delete --uri content://media/external/file \
+             --where _data='/storage/emulated/0/Download/{name}'"
+        ))
+        .map(drop)
 }
 
 /// Saves the photo that is open. What others get says nothing of its place.
-pub(super) fn saves_clean(phone: &Phone) -> Outcome {
+pub(super) fn saves_clean(phone: &Phone, name: &str) -> Outcome {
+    let saved_as = format!("/sdcard/Download/{name}");
     // `device/server/photo.mjs` writes these into it.
     const SECRETS: [&[u8]; 2] = [b"AuloraTestCamera", b"AuloraTestPlace"];
     let contains = |bytes: &[u8], word: &[u8]| bytes.windows(word.len()).any(|part| part == word);
@@ -370,10 +465,10 @@ pub(super) fn saves_clean(phone: &Phone) -> Outcome {
         original.len()
     );
     // The one that was picked can lie there. What is there afterwards has to be the app's.
-    phone.shell(&format!("rm -f {SAVED}"))?;
+    unsave(phone, name)?;
     press_button(phone, "Save")?;
     phone.find("Saved in Downloads.")?;
-    let saved = phone.shell_bytes(&format!("cat {SAVED}"))?;
+    let saved = phone.shell_bytes(&format!("cat {saved_as}"))?;
     ensure!(
         saved.starts_with(&[0xff, 0xd8]) && saved.ends_with(&[0xff, 0xd9]),
         "what was saved is no whole photo, in {} bytes",
@@ -386,6 +481,9 @@ pub(super) fn saves_clean(phone: &Phone) -> Outcome {
             String::from_utf8_lossy(word)
         );
     }
+    // It has the name of the original, and the next check could pick it instead. There would be
+    // nothing to ask about it.
+    unsave(phone, name)?;
     phone.note(&format!(
         "the photo had {} bytes, and {} without its place",
         original.len(),
@@ -432,11 +530,23 @@ pub(super) fn pick(phone: &Phone, again: &str) -> Outcome {
     phone.until("the photo in Android’s own files", 90, || {
         let nodes = phone.nodes(None)?;
         let find = |wanted: &dyn Fn(&Node) -> bool| nodes.iter().find(|node| wanted(node));
-        if let Some(photo) = find(&|node| is_files(node) && node.label() == PHOTO) {
+        let entry = |name: &str| find(&|node| is_files(node) && node.label() == name);
+        if let Some(photo) = entry(PHOTO) {
+            if entry("Open from").is_some() {
+                // The menu lies on it, and would get the tap. One beside the menu closes it.
+                let right = nodes
+                    .iter()
+                    .map(|node| node.bounds.right)
+                    .max()
+                    .unwrap_or(0);
+                let (x, y) = (right * 9 / 10, photo.bounds.center().1);
+                phone.shell(&format!("input tap {x} {y}"))?;
+                sleep(Duration::from_secs(1));
+                return Ok(None);
+            }
             phone.picture("photo-picked")?;
             return Ok(phone.tap(photo)?.then_some(()));
         }
-        let entry = |name: &str| find(&|node| is_files(node) && node.label() == name);
         // The question whether to open the files or the camera. Without a camera there can be
         // only one answer, and then some versions don't ask.
         let answer =
@@ -851,6 +961,61 @@ pub fn explains_calls(phone: &Phone) -> Outcome {
     phone.set_text(MESSAGE, "")
 }
 
+/// The last rows of a page can be below what is in view.
+fn to_the_end(phone: &Phone) -> Outcome {
+    phone.settled()?;
+    let count = phone.app()?.iter().find_map(|node| node.rows);
+    phone.scroll_to(count.ok_or("there is no list")? - 1)
+}
+
+/// How many colors the picture of the app has in Android's list of open apps. The app is in front
+/// again afterwards.
+fn in_open_apps(phone: &Phone, name: &str) -> Outcome<usize> {
+    phone.shell("input keyevent KEYCODE_HOME")?;
+    sleep(Duration::from_secs(2));
+    phone.shell("input keyevent KEYCODE_APP_SWITCH")?;
+    sleep(Duration::from_secs(3));
+    phone.picture(name)?;
+    let colors = phone.colors()?;
+    phone.shell("input keyevent KEYCODE_HOME")?;
+    sleep(Duration::from_secs(1));
+    open(phone)?;
+    to_the_end(phone)?;
+    Ok(colors)
+}
+
+/// Android's list of open apps shows nothing of the page, and in the app itself somebody can
+/// still take a picture of it.
+pub fn hides_itself(phone: &Phone) -> Outcome {
+    const HIDING: &str = "Hide Aulora in the app switcher";
+    /// A page with words has at least so many colors.
+    const WORDS: usize = 8;
+    signed_in(phone)?;
+    press_button(phone, "Account")?;
+    to_the_end(phone)?;
+    let shown = in_open_apps(phone, "open-apps-shown")?;
+    ensure!(
+        shown >= WORDS,
+        "the list of open apps has no page to begin with, only {shown} colors"
+    );
+    let turn = || phone.press(phone.find_start(HIDING)?.label());
+    if !leaves_out("hide") {
+        turn()?;
+    }
+    let hidden = in_open_apps(phone, "open-apps-hidden")?;
+    ensure!(
+        hidden < WORDS,
+        "the list of open apps still shows the page, in {hidden} colors"
+    );
+    let inside = phone.colors()?;
+    ensure!(
+        inside >= WORDS,
+        "nobody can take a picture in the app itself: it has {inside} colors"
+    );
+    // As it was, for the other checks.
+    turn()
+}
+
 /// Nothing of the account is left, also in the next process.
 pub fn signs_out(phone: &Phone) -> Outcome {
     signed_in(phone)?;
@@ -863,6 +1028,7 @@ pub fn signs_out(phone: &Phone) -> Outcome {
     })?;
     phone.press("Back")?;
     phone.settled()?;
+    to_the_end(phone)?;
     // Whoever looks for the end of their account finds a question first.
     phone.press("Delete account, For good, with everything that is only yours")?;
     phone.find("Delete your account?")?;
@@ -889,6 +1055,111 @@ pub fn signs_out(phone: &Phone) -> Outcome {
     open(phone)?;
     field(phone, ADDRESS)?;
     ensure!(!phone.shows("Ridgeline")?, "the workspace is still there");
+    Ok(())
+}
+
+/// `left.sh` of this folder says what the phone has of an account.
+fn left(phone: &Phone, what: &str) -> Outcome<Vec<String>> {
+    let said = phone.shell(&format!("su 0 sh /data/local/tmp/left.sh {what}"))?;
+    Ok(said.lines().map(|line| line.trim().to_owned()).collect())
+}
+
+/// The one account that has a store now, beside the `known` one.
+fn new_store(phone: &Phone, known: Option<&str>) -> Outcome<String> {
+    phone.until("the store of the account", 20, || {
+        let names = left(phone, "names")?;
+        let mut names = names.into_iter().filter(|name| Some(&**name) != known);
+        let found = names.next();
+        ensure!(names.next().is_none(), "there are too many stores");
+        Ok(found)
+    })
+}
+
+/// Words that only this phone has, in the open workspace. Ends in its lists.
+fn leaves_words(phone: &Phone, words: &str) -> Outcome {
+    open_channel(phone)?;
+    phone.set_text(MESSAGE, words)?;
+    // The phone writes them down a moment later.
+    sleep(Duration::from_secs(2));
+    phone.press("Back")?;
+    channel(phone).map(drop)
+}
+
+/// Two people have an account on this phone, with private things of both. One signs out: all of
+/// theirs goes, and nothing of the other's.
+pub fn signs_out_of_two(phone: &Phone) -> Outcome {
+    const ALL: [&str; 4] = ["store", "copies", "drive", "key"];
+    signed_in(phone)?;
+    leaves_words(phone, "Only Theo has this")?;
+    let theo = new_store(phone, None)?;
+    // The way to the workspaces, where another one can be added.
+    phone.press("Back")?;
+    press_button(phone, "Add")?;
+    choose(phone, SERVER)?;
+    sign_in(phone, MIRA, PASSWORD)?;
+    channel(phone)?;
+    leaves_words(phone, "Only Mira has this")?;
+    let mira = new_store(phone, Some(&theo))?;
+    for name in [&theo, &mira] {
+        left(phone, &format!("plant {name}"))?;
+        // Whatever this doesn't see now, it wouldn't miss later either.
+        let there = left(phone, &format!("of {name}"))?;
+        ensure!(there == ALL, "at first there is only {there:?}");
+    }
+
+    press_button(phone, "Switch")?;
+    // Theirs is the first, because it was there before.
+    press_row(phone, "Ridgeline")?;
+    channel(phone)?;
+    press_button(phone, "Account")?;
+    phone.find("Devices, Where you’re signed in, and what gets notices")?;
+    if !leaves_out("sign out of one") {
+        press_button(phone, "Sign out")?;
+        phone.find("Sign out of Ridgeline?")?;
+        press_button(phone, "Sign out")?;
+    }
+    // All of it goes while the app runs, and not only at the next start.
+    let start = Instant::now();
+    loop {
+        let there = left(phone, &format!("of {theo}"))?;
+        if there.is_empty() {
+            break;
+        }
+        ensure!(
+            start.elapsed() < Duration::from_secs(20),
+            "after signing out there still is {there:?}"
+        );
+        sleep(Duration::from_millis(500));
+    }
+    let there = left(phone, &format!("of {mira}"))?;
+    ensure!(there == ALL, "of the other account there is only {there:?}");
+    // Each thing alone would have been noticed.
+    for thing in ["store", "copies", "drive"] {
+        left(phone, &format!("plant {theo} {thing}"))?;
+        let there = left(phone, &format!("of {theo}"))?;
+        ensure!(there == [thing], "{thing} looks like {there:?}");
+        left(phone, &format!("take {theo} {thing}"))?;
+    }
+
+    // The other one goes on in the next process, with their words.
+    phone.shell(&format!("am force-stop {APP}"))?;
+    open(phone)?;
+    phone.until("the lists of the other account", 30, || {
+        let nodes = phone.app()?;
+        if nodes.iter().any(|node| node.label().starts_with(CHANNEL)) {
+            return Ok(Some(()));
+        }
+        if nodes
+            .iter()
+            .any(|node| node.clickable && node.label().starts_with("Ridgeline"))
+        {
+            press_row(phone, "Ridgeline")?;
+        }
+        Ok(None)
+    })?;
+    open_channel(phone)?;
+    let words = field(phone, MESSAGE)?;
+    ensure!(words == "Only Mira has this", "the field holds “{words}”");
     Ok(())
 }
 

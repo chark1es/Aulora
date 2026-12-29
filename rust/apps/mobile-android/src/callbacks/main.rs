@@ -73,7 +73,7 @@ fn arrive(env: &mut Env, app: &Rc<App>, intent: &Intent) -> Result<()> {
     if matches!(action.as_str(), SEND | SEND_MULTIPLE) {
         return app.share(env, intent);
     }
-    if let Some(touch) = notices::touched(env, intent)? {
+    if let Some(touch) = notices::touched(env, app.context(), intent)? {
         return app.touched(env, touch);
     }
     let address = intent.get_data_string(env)?;
@@ -87,13 +87,41 @@ fn arrive(env: &mut Env, app: &Rc<App>, intent: &Intent) -> Result<()> {
 pub fn on_start<'local>(
     env: &mut Env<'local>,
     _: JClass<'local>,
-    _: jlong,
+    id: jlong,
     _: MainActivity<'local>,
 ) -> Result<()> {
-    match app::running() {
-        Some(app) => app.shown(env, true),
-        None => Ok(()),
+    let Some(app) = app::running() else {
+        return Ok(());
+    };
+    // Also a small window, which is never in front.
+    app.is_seen(env, id);
+    app.shown(env, true)
+}
+
+/// It is in front now, and nothing lies over it.
+pub fn on_resume<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: MainActivity<'local>,
+) -> Result<()> {
+    if let Some(app) = app::running() {
+        app.is_seen(env, id);
     }
+    Ok(())
+}
+
+/// Something else is in front, or will be at once.
+pub fn on_pause<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: MainActivity<'local>,
+) -> Result<()> {
+    if let Some(app) = app::running() {
+        app.pauses(env, id);
+    }
+    Ok(())
 }
 
 /// Someone goes to another app, or Android puts a question over this one.
@@ -134,6 +162,7 @@ pub fn on_stop<'local>(
     let Some(host) = app.host(id) else {
         return Ok(());
     };
+    app.stops(env, id);
     host.collect(env)?;
     // The next activity follows at once.
     if host.activity.is_changing_configurations(env)? || !host.is_newest() {

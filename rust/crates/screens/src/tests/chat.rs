@@ -11,6 +11,7 @@ mod drive;
 mod files;
 mod flood;
 mod github;
+mod google;
 mod lists;
 mod meetings;
 mod notes;
@@ -209,6 +210,11 @@ impl Phone {
         self.settle(out);
     }
 
+    /// Someone goes to another app. Android can end this one from now on, and says nothing.
+    fn is_left(&mut self) {
+        self.call(|client, now| client.shown(false, now));
+    }
+
     fn hear(&mut self, frame: Server) {
         let socket = self.socket;
         self.call(|client, now| client.handle(Event::Received { socket, frame }, now));
@@ -225,6 +231,24 @@ impl Phone {
 
     fn act(&mut self, action: &Action) {
         self.call(|client, now| client.act(action, &Typed::default(), now));
+    }
+
+    /// What the next screen says before the phone's own disk has answered, and what after that.
+    fn says(&mut self, action: &Action) -> [String; 2] {
+        let now = self.now();
+        let out = self.client.act(action, &Typed::default(), now);
+        let first = status(&mut self.client);
+        self.settle(out);
+        [first, status(&mut self.client)]
+    }
+
+    /// Nothing comes from the server any more.
+    fn cut(&mut self) {
+        let closed = Event::Closed {
+            socket: self.socket,
+            refused: None,
+        };
+        self.call(|client, now| client.handle(closed, now));
     }
 
     fn does(&mut self, message: &str, does: Does) {
@@ -308,7 +332,10 @@ fn someone_opens_a_channel_and_writes() {
     phone.send();
     // The field has to be emptied, and the message waits below the others.
     assert_eq!(phone.board().field.fill.as_deref(), Some(""));
-    assert_eq!(phone.client.hints(), [Hint::End(phone.room())]);
+    let hints = phone.client.hints();
+    assert!(hints.contains(&Hint::End(phone.room())), "{hints:?}");
+    let ticks = hints.iter().filter(|hint| **hint == Hint::Tick);
+    assert_eq!(ticks.count(), 1);
     let waiting = phone.rows().pop().unwrap();
     assert_eq!(waiting.text, Text::Message("hello".into()));
     assert_eq!(waiting.state, State::Sending);
@@ -682,6 +709,16 @@ fn only_what_someone_sees_counts_as_read() {
 }
 
 #[test]
+fn a_conversation_is_missing_only_once_the_phone_has_looked() {
+    let mut phone = Phone::new();
+    phone.cut();
+    let open = Action::OpenChannel(phone.account, id("general"));
+    let [first, then] = phone.says(&open);
+    assert_ne!(first, crate::chat::MISSING);
+    assert_eq!(then, crate::chat::MISSING);
+}
+
+#[test]
 fn an_open_channel_is_open_again_in_the_next_run() {
     let mut phone = Phone::with(vec![message(1, "theo")]);
     phone.does("m1", Does::Choose);
@@ -723,7 +760,7 @@ fn words_for_a_conversation_that_is_gone_can_be_copied() {
 }
 
 #[test]
-fn signing_out_clears_the_store_and_a_lost_session_doesnt() {
+fn a_store_goes_with_its_account_and_not_with_a_password() {
     let mut phone = Phone::with(vec![message(1, "theo")]);
     let account = phone.account;
     phone.act(&Action::SignOut(account));
@@ -731,7 +768,18 @@ fn signing_out_clears_the_store_and_a_lost_session_doesnt() {
     assert_eq!(phone.errands, all);
 
     let mut phone = Phone::with(vec![message(1, "theo")]);
-    phone.hear(Server::SignInRequired);
-    let all = [format!("open {account}"), format!("close {account}")];
+    let reason = Some(SessionOver::Ended);
+    phone.hear(Server::SignInRequired { reason });
     assert_eq!(phone.errands, all);
+
+    // The next sign-in goes on with it.
+    for reason in [
+        None,
+        Some(SessionOver::PasswordChanged),
+        Some(SessionOver::RanOut),
+    ] {
+        let mut phone = Phone::with(vec![message(1, "theo")]);
+        phone.hear(Server::SignInRequired { reason });
+        assert_eq!(phone.errands, [format!("open {account}")], "{reason:?}");
+    }
 }

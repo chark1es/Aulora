@@ -78,6 +78,8 @@ pub struct Sheet {
     pub(crate) files: BTreeMap<Id, Option<FileInfo>>,
     /// The store has said what it has.
     pub(crate) loaded: bool,
+    /// It hasn't yet said whether it has the card, or on which board that is.
+    pub(crate) reads: bool,
     /// When to write it down.
     pub(crate) due: Option<u64>,
 }
@@ -98,6 +100,7 @@ impl Sheet {
             loading: false,
             files: BTreeMap::new(),
             loaded: false,
+            reads: true,
             due: None,
         }
     }
@@ -112,6 +115,12 @@ impl Sheet {
 
     pub fn fresh(&self) -> &Fresh {
         &self.fresh
+    }
+
+    /// The device is still looking whether it has the card, as in
+    /// [`Open::is_reading`](crate::Open::is_reading).
+    pub fn is_reading(&self) -> bool {
+        self.reads
     }
 
     /// The card to show, with every change that isn't answered yet. Nothing until it is

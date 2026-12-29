@@ -1,0 +1,22 @@
+[package]
+name = "aulora-player-apple"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+aulora-media-kind = { path = "../media-kind" }
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-av-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "AVAsset",
+    "AVAssetResourceLoader",
+    "dispatch2",
+    "objc2-core-media",
+] }
+objc2-core-media = "0.3"
+objc2-foundation = "0.3"
+
+[target.'cfg(target_vendor = "apple")'.dev-dependencies]
+aulora-media-kind = { path = "../media-kind", features = ["fixtures"] }

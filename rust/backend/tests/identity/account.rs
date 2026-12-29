@@ -338,7 +338,7 @@ async fn nobody_can_flood_a_mailbox() {
     world.server.close().await;
 }
 
-async fn forgot(world: &World, email: &str) -> String {
+pub(crate) async fn forgot(world: &World, email: &str) -> String {
     world.post(path::RESET, json!({"email": email})).await.ok();
     world.letter(email).await.token().unwrap()
 }

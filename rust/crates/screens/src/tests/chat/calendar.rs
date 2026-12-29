@@ -409,7 +409,7 @@ fn a_new_event_survives_the_end_of_the_app() {
     phone.press("New event");
     phone.put(&FORM, 0, "Dentist");
     phone.press("Whole days");
-    phone.pass(400);
+    phone.is_left();
 
     let mut phone = phone.again().scheduled("write");
     phone.press("Calendar");

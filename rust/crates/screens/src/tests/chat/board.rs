@@ -202,6 +202,24 @@ impl Phone {
         phone
     }
 
+    /// The rows of a column as a finger sees them, by their numbers.
+    fn stands(&mut self, column: usize) -> Vec<i64> {
+        let wall = self.client.wall(self.account, &id("b")).unwrap();
+        wall.columns[column]
+            .keys
+            .iter()
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Someone lets a card go above these rows.
+    fn drops(&mut self, card: &str, column: &str, below: &[i64]) {
+        let account = self.account;
+        self.call(|client, now| {
+            client.drop_card(account, &id("b"), &id(card), (column, below), now)
+        });
+    }
+
     /// The titles of a column, from top to bottom.
     fn column(&mut self, column: usize) -> Vec<String> {
         let wall = self.client.wall(self.account, &id("b")).unwrap();
@@ -286,7 +304,12 @@ fn a_board_is_a_column_at_a_time_with_counts() {
     // Nobody makes a card in a full column.
     assert!(wall.columns[0].add.is_some() && wall.columns[1].add.is_none());
     assert_eq!(phone.column(0), ["Card c1", "Card c2"]);
-    phone.client.show_column(phone.account, &id("b"), "doing");
+    phone.client.hints();
+    // The second time, somebody is there already.
+    for _ in 0..2 {
+        phone.client.show_column(phone.account, &id("b"), "doing");
+    }
+    assert_eq!(phone.client.hints(), [Hint::Tick]);
     assert_eq!(phone.client.wall(phone.account, &id("b")).unwrap().at, 1);
     // Somebody removes the column in view.
     let mut less = board();
@@ -318,8 +341,8 @@ fn a_card_moves_with_its_menu_and_by_dragging_and_goes_back_if_refused() {
 
     // Dragged to the top, and then let go where it is.
     phone.out.clear();
-    let account = phone.account;
-    phone.call(|client, now| client.drop_card(account, &id("b"), &id("c2"), ("todo", 0), now));
+    let first = phone.stands(0)[0];
+    phone.drops("c2", "todo", &[first]);
     assert_eq!(phone.column(0), ["Card c2", "Card c1"]);
     let args = &phone.left("board.move_card")[0]["args"];
     assert_eq!(
@@ -327,8 +350,42 @@ fn a_card_moves_with_its_menu_and_by_dragging_and_goes_back_if_refused() {
         (&json!("c2"), &json!("c1"))
     );
     phone.out.clear();
-    phone.call(|client, now| client.drop_card(account, &id("b"), &id("c2"), ("todo", 1), now));
+    phone.drops("c2", "todo", &[first]);
     assert!(phone.left("board.move_card").is_empty());
+
+    // Into the next column, which is full.
+    let below = phone.stands(1);
+    phone.drops("c2", "doing", &below);
+    assert!(phone.left("board.move_card").is_empty());
+    assert!(status(&mut phone.client).contains("full"));
+    assert_eq!(phone.column(0), ["Card c2", "Card c1"]);
+}
+
+#[test]
+fn a_card_lands_where_someone_saw_a_gap_whatever_others_have_moved() {
+    let mut phone = Phone::at_board();
+    // The gap is above both cards of the first column. Then somebody archives the upper one.
+    let below = phone.stands(0);
+    let mut gone = summary("c1", "todo");
+    (gone.archived, gone.revision) = (true, 2);
+    let change = json!({"id": "c1", "card": gone});
+    phone.changes("board:b", 2, "card", change);
+    assert_eq!(phone.column(0), ["Card c2"]);
+    phone.drops("c3", "todo", &below);
+    let args = &phone.left("board.move_card")[0]["args"];
+    assert_eq!(
+        (&args["card"], &args["column"], &args["before"]),
+        (&json!("c3"), &json!("todo"), &json!("c2"))
+    );
+    assert_eq!(phone.column(0), ["Card c3", "Card c2"]);
+    // Everything below the gap is gone, so the card goes to the end.
+    phone.out.clear();
+    phone.drops("c2", "doing", &[i64::MAX]);
+    let args = &phone.left("board.move_card")[0]["args"];
+    assert_eq!(
+        (&args["column"], &args["before"]),
+        (&json!("doing"), &Value::Null)
+    );
 }
 
 #[test]
@@ -717,8 +774,16 @@ fn lost_access_takes_the_board_and_leaves_the_own_words() {
     assert_eq!(phone.column(0).len(), 2);
 }
 
+/// Android can end the app without a word as soon as they leave it. An iPhone asks for a pause
+/// before that, and waits for the store.
 #[test]
 fn what_someone_wrote_is_there_after_a_restart() {
+    for pauses in [false, true] {
+        writes_and_starts_again(pauses);
+    }
+}
+
+fn writes_and_starts_again(pauses: bool) {
     let mut phone = Phone::at_card();
     // On its way, and the server hasn't answered.
     let text = Text::Card(id("c1"), Spot::Comment);
@@ -729,9 +794,11 @@ fn what_someone_wrote_is_there_after_a_restart() {
     phone.opens(Pane::Write(text.clone()));
     phone.writes_in(&text, "Bring screws", false);
     phone.client.hints();
-    // The system stops the app, which waits for the store.
-    phone.call(Client::pause);
-    assert!(phone.client.hints().contains(&Hint::Rested));
+    phone.is_left();
+    if pauses {
+        phone.call(Client::pause);
+        assert!(phone.client.hints().contains(&Hint::Rested));
+    }
     let place = phone.client.place().unwrap();
     let saved = serde_json::to_string(&place).unwrap();
     assert!(
@@ -912,4 +979,18 @@ fn nothing_is_deleted_without_a_question() {
     assert_eq!(phone.left("board.delete_card").len(), 1);
     // On the board, where the card goes once the server says so.
     assert!(view(&mut phone.client).shape.wall.is_some());
+}
+
+#[test]
+fn a_card_and_a_board_are_missing_only_once_the_phone_has_looked() {
+    let missing = "This isn’t on this phone. It needs a connection.";
+    let mut phone = Phone::at_board();
+    phone.cut();
+    // From a notice, which knows no board.
+    for pane in [Pane::Card(id("c2")), Pane::Card(id("c9"))] {
+        let open = Action::Board(phone.account, Act::Open(pane));
+        assert_eq!(phone.says(&open), ["Loading…", missing]);
+    }
+    let open = Action::Board(phone.account, Act::Open(Pane::Board(id("other"))));
+    assert_eq!(phone.says(&open), ["Loading…", missing]);
 }

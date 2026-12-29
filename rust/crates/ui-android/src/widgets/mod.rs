@@ -1,6 +1,7 @@
 //! Pieces that screens share. Nothing here knows about any feature.
 
 mod back;
+mod float;
 mod frame;
 mod list;
 mod page;
@@ -9,6 +10,7 @@ mod rows;
 mod style;
 
 pub use back::Back;
+pub use float::Floating;
 pub(crate) use frame::fit;
 pub use frame::{BACK_BUTTON, Frame, Heading, LINE_BUTTON};
 pub use list::{List, Place};
@@ -62,6 +64,13 @@ pub fn place_of(env: &mut Env, view: &View) -> Result<(jint, jint)> {
 pub fn say(env: &mut Env, view: &View, text: &str) -> Result<()> {
     let text = env.new_string(text)?;
     view.announce_for_accessibility(env, &text)
+}
+
+/// A sentence that Android shows over whatever is there for a few seconds, and has read out.
+pub fn toast(env: &mut Env, context: &Context, text: &str) -> Result<()> {
+    const LENGTH_LONG: jint = 1;
+    let text = env.new_string(text)?;
+    Toast::make_text(env, context, &text, LENGTH_LONG)?.show(env)
 }
 
 /// Only since Android 11. See [`crate::older::name_with_state`].

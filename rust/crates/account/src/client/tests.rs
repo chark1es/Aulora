@@ -17,6 +17,8 @@ const NOW: Now = Now {
     unix: 1_800_000_000_000,
 };
 
+const ENDED: Option<SessionOver> = Some(SessionOver::Ended);
+
 fn chance() -> Chance {
     Chance {
         unit: || 1.,
@@ -31,6 +33,7 @@ fn kept(server: &str, user: &str) -> Kept {
         session: id("s1"),
         token: Secret::new("t0ken"),
         deleting: false,
+        lapsed: None,
     }
 }
 
@@ -287,7 +290,13 @@ fn one_account_that_ends_leaves_the_others_alone() {
         panic!("{out:?}")
     };
     let gone = all.all()[0].number;
-    let out = all.handle(Event::Unauthorized { socket: first }, NOW);
+    let out = all.handle(
+        Event::Unauthorized {
+            socket: first,
+            reason: ENDED,
+        },
+        NOW,
+    );
     assert_eq!(saved(&out), Some(&[other][..]));
     let expected = Told::Left {
         number: gone,
@@ -298,7 +307,7 @@ fn one_account_that_ends_leaves_the_others_alone() {
     // What that socket still says finds nobody.
     let late = Event::Received {
         socket: first,
-        frame: Server::SignInRequired,
+        frame: Server::SignInRequired { reason: None },
     };
     assert!(all.handle(late, NOW).is_empty());
     let welcome = Server::Welcome {
@@ -418,16 +427,21 @@ fn a_deleted_account_leaves_at_once() {
 fn a_session_that_ends_while_its_account_is_deleted_leaves_nothing() {
     // The server ends all sessions before it answers.
     let (mut all, _, socket, ..) = deleting();
-    hear(&mut all, socket, Server::SignInRequired);
+    hear(&mut all, socket, Server::SignInRequired { reason: None });
     assert_eq!(why(&mut all), [Gone::PerhapsDeleted]);
 
     // The connection breaks first, and the next one is refused.
     let (mut all, _, socket, ..) = deleting();
     let socket = reconnect(&mut all, socket);
     assert!(why(&mut all).is_empty());
-    all.handle(Event::Unauthorized { socket }, NOW);
+    all.handle(
+        Event::Unauthorized {
+            socket,
+            reason: None,
+        },
+        NOW,
+    );
     assert_eq!(why(&mut all), [Gone::PerhapsDeleted]);
-    assert!(Gone::PerhapsDeleted.clears() && !Gone::ByServer.clears());
 }
 
 #[test]
@@ -438,7 +452,7 @@ fn a_refused_deletion_is_forgotten_at_once() {
         let out = hear(&mut all, socket, failed(&op, code));
         assert_eq!(marked(&out), Some(false), "{code:?}");
         assert!(why(&mut all).is_empty());
-        hear(&mut all, socket, Server::SignInRequired);
+        hear(&mut all, socket, Server::SignInRequired { reason: ENDED });
         assert_eq!(why(&mut all), [Gone::ByServer], "{code:?}");
     }
 }
@@ -462,12 +476,13 @@ fn a_deletion_that_failed_costs_no_draft_later() {
         let (mut all, socket, ticket) = unclear();
         let out = all.handle(reply(ticket, json!({})), NOW);
         assert_eq!(marked(&out), Some(false), "{code:?}");
-        hear(&mut all, socket, Server::SignInRequired);
-        assert_eq!(why(&mut all), [Gone::ByServer], "{code:?}");
+        hear(&mut all, socket, Server::SignInRequired { reason: None });
+        assert_eq!(all.all()[0].lapse(), Some(Lapse::Unknown), "{code:?}");
+        assert!(why(&mut all).is_empty());
 
         // It ends at once.
         let (mut all, socket, _) = unclear();
-        hear(&mut all, socket, Server::SignInRequired);
+        hear(&mut all, socket, Server::SignInRequired { reason: None });
         assert_eq!(why(&mut all), [Gone::PerhapsDeleted], "{code:?}");
 
         // What was on its way before the deletion proves nothing, whoever says first that the
@@ -498,7 +513,7 @@ fn a_deletion_that_failed_costs_no_draft_later() {
                 };
                 all.handle(refused, NOW);
             } else {
-                hear(&mut all, socket, Server::SignInRequired);
+                hear(&mut all, socket, Server::SignInRequired { reason: None });
             }
             assert_eq!(why(&mut all), [Gone::PerhapsDeleted], "{code:?}");
         }
@@ -513,7 +528,7 @@ fn a_deletion_that_failed_costs_no_draft_later() {
         all.handle(silence, NOW);
         assert!(all.all()[0].kept.deleting);
         assert_eq!(marked(&hear(&mut all, socket, own())), Some(false));
-        hear(&mut all, socket, Server::SignInRequired);
+        hear(&mut all, socket, Server::SignInRequired { reason: ENDED });
         assert_eq!(why(&mut all), [Gone::ByServer], "{code:?}");
     }
 }
@@ -555,7 +570,13 @@ fn a_deletion_outlives_the_app() {
     // The app ends there. The next run is refused.
     let (mut all, out) = started(kept.clone());
     let socket = sockets(&out)[0];
-    all.handle(Event::Unauthorized { socket }, NOW);
+    all.handle(
+        Event::Unauthorized {
+            socket,
+            reason: None,
+        },
+        NOW,
+    );
     assert_eq!(why(&mut all), [Gone::PerhapsDeleted]);
 
     // Or the account is still there, and is one like any other.
@@ -563,15 +584,219 @@ fn a_deletion_outlives_the_app() {
     let socket = sockets(&out)[0];
     let out = hear(&mut all, socket, welcome());
     assert_eq!(marked(&out), Some(false));
-    hear(&mut all, socket, Server::SignInRequired);
+    hear(&mut all, socket, Server::SignInRequired { reason: ENDED });
     assert_eq!(why(&mut all), [Gone::ByServer]);
+}
+
+/// The question whether an account without a session is gone for good, by its ticket.
+fn asks_why(out: &[Do]) -> Option<u64> {
+    let path = format!("{}/{}", aulora_api::QUERY, GetMe::NAME);
+    out.iter().find_map(|one| match one {
+        Do::Send { ticket, ask, .. } if ask.path == path => Some(*ticket),
+        _ => None,
+    })
+}
+
+/// A refusal as the server words it, with this reason.
+fn refusal(ticket: u64, reason: Option<SessionOver>) -> Event {
+    let mut body = json!({"code": "sign_in_required", "message": "Sign in."});
+    if let Some(reason) = reason {
+        body["reason"] = reason.name().into();
+    }
+    Event::Replied {
+        ticket,
+        reply: Some(Reply {
+            status: 401,
+            body: body.to_string(),
+        }),
+        refused: None,
+    }
+}
+
+#[test]
+fn whoever_only_has_to_sign_in_again_keeps_the_account() {
+    for (reason, lapse) in [
+        (Some(SessionOver::PasswordChanged), Lapse::PasswordChanged),
+        (Some(SessionOver::RanOut), Lapse::RanOut),
+        (None, Lapse::Unknown),
+    ] {
+        // The live connection says so, or refuses to open, or a question has it for an answer.
+        for way in ["frame", "socket", "answer"] {
+            let (mut all, number, mut socket) = online();
+            let named = Server::Snapshot {
+                stream: "workspace".into(),
+                head: 1,
+                data: workspace(&[], &[channel("general", "text", 0)]),
+            };
+            let own = Server::Snapshot {
+                stream: "user:mira".into(),
+                head: 1,
+                data: user(true, &[], false),
+            };
+            hear(&mut all, socket, own);
+            hear(&mut all, socket, named);
+            all.told();
+            let out = match way {
+                "frame" => hear(&mut all, socket, Server::SignInRequired { reason }),
+                "socket" => {
+                    socket = reconnect(&mut all, socket);
+                    all.told();
+                    all.handle(Event::Unauthorized { socket, reason }, NOW)
+                }
+                _ => {
+                    let (ticket, _) = all.ask(number, &GetMe {}).unwrap();
+                    all.handle(refusal(ticket, reason), NOW)
+                }
+            };
+            let account = &all.all()[0];
+            assert_eq!((account.number, account.lapse()), (number, Some(lapse)));
+            assert_eq!(account.status(), Some(Status::SignedOut));
+            // It has its name, and shows nothing else.
+            assert_eq!(account.name(), "Ridgeline", "{way}");
+            assert!(account.readable().is_empty());
+            let expected = Told::Lapsed {
+                number,
+                name: "Ridgeline".into(),
+                why: lapse,
+            };
+            assert_eq!(told(&mut all).last(), Some(&expected), "{way}");
+            let kept = saved(&out).unwrap().to_vec();
+            assert_eq!(kept[0].lapsed.as_ref().map(|it| it.why), Some(lapse));
+            // Only a refusal without a reason is asked about at once.
+            assert_eq!(asks_why(&out).is_some(), reason.is_none(), "{way}");
+
+            // Nothing more leaves for it.
+            assert!(all.ask(number, &GetMe {}).is_none());
+            assert!(all.change(number, &DeleteAccount {}, NOW).is_none());
+            assert!(all.follow(number, "calls", None, NOW).is_none());
+            assert!(all.ask_sessions(number).is_empty());
+            assert!(sockets(&all.shown(false, NOW)).is_empty());
+            assert!(sockets(&all.shown(true, NOW)).is_empty());
+
+            // That holds after a restart too.
+            let (all, out) = started(kept);
+            assert!(sockets(&out).is_empty() && asks_why(&out).is_some());
+            assert_eq!(all.all()[0].lapse(), Some(lapse));
+            assert_eq!(all.all()[0].name(), "Ridgeline");
+        }
+    }
+}
+
+/// Mira, who has to sign in again because of a new password.
+fn lapsed() -> (Accounts, u64) {
+    let (mut all, number, socket) = online();
+    let reason = Some(SessionOver::PasswordChanged);
+    hear(&mut all, socket, Server::SignInRequired { reason });
+    all.told();
+    (all, number)
+}
+
+#[test]
+fn an_account_without_a_session_can_still_be_gone_for_good() {
+    // Someone looks at the app again, or the network comes back.
+    for by_network in [true, false] {
+        let (mut all, number) = lapsed();
+        let look = |all: &mut Accounts| {
+            let out = if by_network {
+                all.network(true, NOW)
+            } else {
+                all.shown(true, NOW)
+            };
+            asks_why(&out).unwrap()
+        };
+        // Neither of these says anything new.
+        for reason in [None, Some(SessionOver::PasswordChanged)] {
+            let ticket = look(&mut all);
+            assert!(all.handle(refusal(ticket, reason), NOW).is_empty());
+            assert!(all.told().is_empty() && all.account(number).is_some());
+        }
+        let ticket = look(&mut all);
+        let silence = Event::Replied {
+            ticket,
+            reply: None,
+            refused: None,
+        };
+        assert!(all.handle(silence, NOW).is_empty());
+        let ticket = look(&mut all);
+        let out = all.handle(refusal(ticket, ENDED), NOW);
+        assert!(saved(&out).is_some_and(<[_]>::is_empty));
+        assert_eq!(why(&mut all), [Gone::ByServer]);
+    }
+}
+
+#[test]
+fn the_reason_can_come_after_the_refusal() {
+    let (mut all, number, socket) = online();
+    let out = hear(&mut all, socket, Server::SignInRequired { reason: None });
+    all.told();
+    let reason = Some(SessionOver::RanOut);
+    let out = all.handle(refusal(asks_why(&out).unwrap(), reason), NOW);
+    assert!(saved(&out).is_some());
+    assert_eq!(all.account(number).unwrap().lapse(), Some(Lapse::RanOut));
+    assert!(matches!(
+        told(&mut all)[..],
+        [Told::Lapsed {
+            why: Lapse::RanOut,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn whoever_signs_in_again_goes_on_with_the_account() {
+    let (mut all, number) = lapsed();
+    let out = all.begin_again(number, NOW);
+    let asks = |one: &Do| matches!(one, Do::Check { origin, .. } if origin.as_str() == "https://chat.example.org");
+    assert!(out.iter().any(asks), "{out:?}");
+    assert!(all.enter().unwrap().is_busy());
+
+    // Somebody else signs in there. Mira's drafts are not theirs.
+    let session = json!({"type": "session", "user": "theo", "session": "s7", "token": "other"});
+    sign_in(&mut all, session);
+    assert_eq!(all.all().len(), 2);
+    assert!(all.account(number).unwrap().lapse().is_some());
+
+    let session = json!({"type": "session", "user": "mira", "session": "s2", "token": "newer"});
+    let out = sign_in(&mut all, session);
+    assert!(all.account(number).is_none());
+    let mira = all.all().iter().find(|own| own.kept.user == id("mira"));
+    assert!(mira.is_some_and(|own| own.lapse().is_none()));
+    assert!(
+        saved(&out)
+            .unwrap()
+            .iter()
+            .all(|kept| kept.lapsed.is_none())
+    );
+    // It isn't gone, and there is no older session to end.
+    assert!(why(&mut all).is_empty());
+    let ends = |one: &Do| matches!(one, Do::Send { ask, .. } if ask.path == path::SIGN_OUT);
+    assert!(!out.iter().any(ends));
+}
+
+#[test]
+fn removing_an_account_without_a_session_asks_nobody() {
+    let (mut all, number) = lapsed();
+    let out = all.sign_out(number, NOW);
+    assert!(saved(&out).is_some_and(<[_]>::is_empty));
+    assert!(!out.iter().any(|one| matches!(one, Do::Send { .. })));
+    assert_eq!(why(&mut all), [Gone::SignedOut]);
+}
+
+#[test]
+fn a_new_password_during_a_deletion_means_that_nothing_was_deleted() {
+    let (mut all, number, socket, ..) = deleting();
+    let reason = Some(SessionOver::PasswordChanged);
+    let out = hear(&mut all, socket, Server::SignInRequired { reason });
+    assert_eq!(marked(&out), Some(false));
+    let lapse = all.account(number).unwrap().lapse();
+    assert_eq!(lapse, Some(Lapse::PasswordChanged));
 }
 
 #[test]
 fn a_sign_in_from_before_this_mark_can_still_be_read() {
     let mira = kept("https://chat.example.org", "mira");
     let text = serde_json::to_string(&mira).unwrap();
-    assert!(!text.contains("deleting"));
+    assert!(!text.contains("deleting") && !text.contains("lapsed"));
     assert_eq!(serde_json::from_str::<Kept>(&text).unwrap(), mira);
     let marked = Kept {
         deleting: true,

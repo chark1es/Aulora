@@ -2,30 +2,35 @@
 
 use std::{
     cell::RefCell,
+    fs, io,
+    path::PathBuf,
     rc::Rc,
     thread,
     time::{Duration, Instant},
 };
 
+use aulora_account::Timer;
 use aulora_api::notifications::{PushKeys, PushTarget};
 use aulora_calls::{
     MakeHosts,
     fixtures::{Room as Seats, hosts},
 };
-use aulora_client_notices::{Cue, Notice, Outcome, Place};
+use aulora_client_notices::{Content, Cue, Notice, Outcome, Place};
 
 use super::*;
 use crate::{
     account,
-    alerts::{Alert, Allowed},
+    alerts::{Alert, Allowed, KeptFile, is_left_over},
     apart::{Apart, Ledgers},
     calling::Act,
-    unified::{Distributor, Registration, Said, Wakers, read_push, registration},
+    unified::{Distributor, Push, Registration, Said, Wakers, read_push, registration},
 };
 
 thread_local! {
     /// How the server proves to push services who it is.
     static WEB_KEY: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    /// The message that was read on another device.
+    static OVER: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
 fn target() -> PushTarget {
@@ -49,7 +54,11 @@ fn answer(path: &str, body: &Value, relay: bool) -> Option<Value> {
             json!({"webKey": WEB_KEY.get(), "relay": relay, "unifiedPush": true,
             "server": "ridge"})
         }
-        "device" => json!({"device": "phone-1"}),
+        // Each account has a device of its own, also on one phone.
+        "device" => {
+            let others = body["beside"].as_array().map_or(0, Vec::len);
+            json!({"device": format!("phone-{}", others + 1)})
+        }
         "notifications.preferences" => json!({"workspace": {}, "dnd": "broadcasts",
             "noReviews": false, "noConnections": false, "channels": [], "next": null}),
         "people.status" => json!({"choice": "automatic",
@@ -64,6 +73,13 @@ fn answer(path: &str, body: &Value, relay: bool) -> Option<Value> {
             let wake = body["wake"].as_str()?;
             json!({"wake": wake, "kind": "message", "subject": wake.replace('w', "m"),
                 "channel": "general", "at": NOW.unix})
+        }
+        "notifications.seen" => {
+            let over = OVER.get().into_iter();
+            json!(
+                over.map(|own| json!({"kind": "message", "subject": own}))
+                    .collect::<Vec<_>>()
+            )
         }
         "chat.messages" => {
             let own = body["messages"][0].as_str()?;
@@ -220,6 +236,144 @@ fn a_phone_that_nobody_can_find_is_looked_for_again_later() {
     assert_eq!(count(&phone.client.alerts()), 1);
 }
 
+impl Phone {
+    /// Mira and Theo are both signed in at one server, and connected.
+    fn with_two() -> Self {
+        let accounts = vec![super::super::kept("mira"), super::super::kept("theo")];
+        let (client, out) = started(Ok(Saved {
+            accounts,
+            visit: None,
+        }));
+        let mut this = Self::before(client, &out, BTreeMap::new());
+        let sockets = out.iter().filter_map(|one| match one {
+            Do::Open { socket, .. } => Some(*socket),
+            _ => None,
+        });
+        let sockets: Vec<u64> = sockets.collect();
+        this.settle(out);
+        for (name, socket) in ["mira", "theo"].into_iter().zip(sockets) {
+            this.socket = socket;
+            this.hear(Server::Welcome {
+                epoch: NOW.unix,
+                user: id(name),
+                session: id("s1"),
+            });
+            this.hear(snapshot(&format!("user:{name}"), user(true, &[], false)));
+            this.hear(snapshot("workspace", workspace(&[], &[])));
+        }
+        this.client.use_notices(None, 0);
+        this.call(|client, now| client.allowed(Allowed::Yes, now));
+        this.serve(true);
+        this
+    }
+
+    fn found(&mut self) {
+        self.call(|client, now| client.reachable_at(Some(target()), now));
+    }
+}
+
+/// What the server gets, with the devices of the other accounts on this phone.
+fn registered(beside: &[&str]) -> (String, Value) {
+    let mut body = json!({"platform": "android", "target": {"type": "ios", "token": "made-up"}});
+    if !beside.is_empty() {
+        body["beside"] = json!(beside);
+    }
+    ("/v2/push/device".to_owned(), body)
+}
+
+#[test]
+fn two_accounts_at_one_server_share_the_phone() {
+    let mut phone = Phone::with_two();
+    phone.found();
+    // One after the other, so that the second can name the first.
+    let asked = |phone: &Phone| {
+        let all = sent(&phone.out).into_iter();
+        all.filter(|(_, path, _)| *path == "/v2/push/device")
+            .count()
+    };
+    assert_eq!(asked(&phone), 1);
+    assert_eq!(
+        phone.devices(true),
+        [registered(&[]), registered(&["phone-1"])]
+    );
+    phone.pass(1_000);
+    assert!(phone.devices(true).is_empty());
+
+    // Mira leaves this phone, and nobody knows whether the server hears of it. So Theo says who
+    // is still here.
+    let mira = phone.account;
+    phone.act(&Action::SignOut(mira));
+    assert_eq!(phone.devices(true), [registered(&[])]);
+    phone.pass(1_000);
+    assert!(phone.devices(true).is_empty());
+}
+
+#[test]
+fn whoever_leaves_while_another_registers_is_not_named_for_good() {
+    let mut phone = Phone::with_two();
+    phone.found();
+    let register = |phone: &mut Phone| {
+        let all = std::mem::take(&mut phone.out);
+        let own = sent(&all).into_iter();
+        let mut own = own.filter(|(_, path, _)| *path == "/v2/push/device");
+        let (ticket, _, body) = own.next().expect("a registration");
+        (ticket, body)
+    };
+    let (first, _) = register(&mut phone);
+    phone.call(|client, now| client.handle(reply(first, 200, json!({"device": "phone-1"})), now));
+    let (second, body) = register(&mut phone);
+    assert_eq!(body["beside"], json!(["phone-1"]));
+    let mira = phone.account;
+    phone.act(&Action::SignOut(mira));
+    phone.out.clear();
+    phone.call(|client, now| client.handle(reply(second, 200, json!({"device": "phone-2"})), now));
+    assert_eq!(phone.devices(true), [registered(&[])]);
+}
+
+#[test]
+fn a_registration_that_failed_waits_for_the_connection_without_waking_the_app() {
+    let mut phone = Phone::noticing(true, None);
+    phone.call(|client, now| client.allowed(Allowed::Yes, now));
+    phone.found();
+    let ticket = sent(&phone.out)
+        .into_iter()
+        .find_map(|(ticket, path, _)| (path == "/v2/push/device").then_some(ticket))
+        .unwrap();
+    phone.out.clear();
+    phone.call(|client, now| client.handle(silence(ticket), now));
+    let again = phone.client.reach_wake().expect("another try");
+    assert_eq!(again, phone.now().ticks + 30_000);
+
+    let closed = Event::Closed {
+        socket: phone.socket,
+        refused: None,
+    };
+    phone.call(|client, now| client.handle(closed, now));
+    let mut wakes = phone.out.iter().filter_map(|one| match one {
+        Do::Wake { timer, after } => Some((*timer, *after)),
+        _ => None,
+    });
+    let is_live = |(timer, _): &(Timer, u64)| matches!(timer, Timer::Live(_));
+    let (timer, after) = wakes.rfind(is_live).unwrap();
+    phone.out.clear();
+    // Its time passes while the phone is offline. Nothing is due then until it is back.
+    for time in [30_000, 0, 60_000] {
+        phone.pass(time);
+        let now = phone.now().ticks;
+        let next = phone.client.reach_wake();
+        assert!(next.is_none_or(|at| at > now), "{next:?} at {now}");
+    }
+    assert!(phone.devices(true).is_empty());
+
+    phone.ticks += after;
+    phone.call(|client, now| client.handle(Event::Woke(timer), now));
+    phone.socket = socket(&phone.out);
+    phone.hear(welcome());
+    assert_eq!(phone.devices(true), [registered(&[])]);
+    phone.wait(60);
+    assert!(phone.devices(true).is_empty());
+}
+
 #[test]
 fn whoever_says_not_now_is_left_alone_after_a_restart_too() {
     let mut phone = Phone::noticing(true, None);
@@ -269,6 +423,48 @@ fn a_push_is_shown_once_and_leads_to_its_message() {
     // With the app put away it does.
     phone.call(|client, now| client.shown(false, now));
     assert_eq!(shown(&phone.push("w7")).len(), 1);
+}
+
+fn hides(alerts: &[Alert]) -> Vec<&str> {
+    let hides = alerts.iter().filter_map(|alert| match alert {
+        Alert::Hide(id) => Some(id.as_str()),
+        _ => None,
+    });
+    hides.collect()
+}
+
+/// By the names that the relay sends. The apps pass them on as they are.
+#[test]
+fn a_silent_push_takes_away_what_was_read_elsewhere() {
+    let mut phone = Phone::noticing(true, None);
+    phone.allow();
+    phone.call(|client, now| client.shown(false, now));
+    let own = shown(&phone.push("w5"))[0].id.clone();
+    let hush = |phone: &mut Phone, kind: Option<&str>| {
+        phone.call(|client, now| client.pushed("ridge", Some(id("w9")), kind, now));
+        phone.serve(true);
+        phone.client.alerts()
+    };
+    for kind in ["seen", "ended"] {
+        // Nothing is over yet, and nobody sees anything of the push.
+        let alerts = hush(&mut phone, Some(kind));
+        assert!(shown(&alerts).is_empty() && hides(&alerts).is_empty());
+        let done = Alert::Done(Some(id("w9")), Outcome::Nothing);
+        assert!(alerts.contains(&done), "{alerts:?}");
+    }
+    OVER.set(Some("m5"));
+    let alerts = hush(&mut phone, Some("seen"));
+    assert_eq!(hides(&alerts), [own.as_str()]);
+    assert!(shown(&alerts).is_empty());
+    // A kind that this version doesn't know is about something new.
+    let alerts = hush(&mut phone, Some("later"));
+    assert_eq!(shown(&alerts).len(), 1);
+    // That push got lost. Whoever comes back to the app doesn't find the notice any more.
+    OVER.set(Some("m9"));
+    phone.call(|client, now| client.shown(true, now));
+    phone.serve(true);
+    assert_eq!(hides(&phone.client.alerts()).len(), 1);
+    OVER.set(None);
 }
 
 #[test]
@@ -475,6 +671,86 @@ fn whoever_answers_a_call_gets_to_its_channel() {
     assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
 }
 
+/// Someone answers the call of this name, as its notice says it.
+fn answers(phone: &mut Phone, call: &str) {
+    let ring = format!("chat.example.org/mira/ring:{call}");
+    let place = Place::Call {
+        call: id(call),
+        channel: Some(id("general")),
+    };
+    phone.call(|client, now| client.answered(&ring, Some(place), now));
+}
+
+/// Whether the phone asks the server to let it into a call. The engine has threads of its own, so
+/// this looks for a while.
+fn enters(phone: &mut Phone, patience: Duration) -> bool {
+    let end = Instant::now() + patience;
+    loop {
+        phone.call(Client::calls_work);
+        let asked = ["calls.join", "calls.start"];
+        if asked.iter().any(|name| !phone.left(name).is_empty()) {
+            return true;
+        }
+        if Instant::now() > end {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn whoever_answers_a_call_gets_into_that_one() {
+    let mut phone = called(Some(hosts(Seats::default())));
+    answers(&mut phone, "c1");
+    assert!(enters(&mut phone, Duration::from_secs(20)));
+    assert_eq!(phone.left("calls.join")[0]["args"]["call"], "c1");
+}
+
+/// Any app can open ours with something that looks like a notice, and a notice can be about a call
+/// that is over by the time that the phone is connected.
+#[test]
+fn nobody_gets_into_a_call_that_does_not_ring_for_them() {
+    // Another one rings in the same channel.
+    let mut phone = called(Some(hosts(Seats::default())));
+    answers(&mut phone, "c0");
+    assert!(!enters(&mut phone, Duration::from_millis(300)));
+    assert!(phone.client.ringing().is_some(), "that one goes on ringing");
+
+    // Theo is in it, and never called Mira.
+    let mut phone = called(Some(hosts(Seats::default())));
+    let call = json!({
+        "id": "c1", "channel": "general", "kind": "voice", "status": "active",
+        "initiator": "theo", "version": 2, "room": 1, "startedAt": 0, "ringing": [],
+        "sharer": null, "participants": [], "aloneDeadline": null,
+        "aloneTimeoutSeconds": null, "endedBecause": null, "transcript": null,
+        "putOut": null, "codecs": ["vp8"], "report": false, "serverNow": 0,
+    });
+    phone.tell("calls", "call", json!({"id": "c1", "call": call}));
+    assert!(phone.client.ringing().is_none());
+    answers(&mut phone, "c1");
+    assert!(!enters(&mut phone, Duration::from_millis(300)));
+    assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
+}
+
+#[test]
+fn a_declined_call_holds_the_app_until_the_server_knows() {
+    let mut phone = Phone::noticing(true, None);
+    phone.allow();
+    phone.call(|client, now| client.shown(false, now));
+    phone.out.clear();
+    assert!(!phone.client.is_declining());
+    let place = Place::Call {
+        call: id("c1"),
+        channel: Some(id("general")),
+    };
+    let ring = "chat.example.org/mira/ring:c1";
+    phone.call(|client, now| client.declined(ring, Some(place), now));
+    assert!(phone.client.is_declining());
+    let sent = phone.left("calls.decline");
+    phone.done(&sent[0], Value::Null);
+    assert!(!phone.client.is_declining());
+}
+
 #[test]
 fn someone_can_try_what_a_notice_is_like() {
     let mut phone = Phone::noticing(true, None);
@@ -594,6 +870,197 @@ fn a_process_beside_the_app_keeps_to_what_someone_chose() {
         panic!("it wasn’t shown")
     };
     assert!(!format!("{notice:?}").contains("text 7"));
+}
+
+/// Where the app and the process for pushes have the settings.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let name = format!("aulora-notices-{name}-{}", std::process::id());
+        let folder = Self(std::env::temp_dir().join(name));
+        let _ = fs::remove_dir_all(&folder.0);
+        fs::create_dir_all(&folder.0).unwrap();
+        folder
+    }
+
+    fn file(&self) -> KeptFile {
+        KeptFile::new(self.0.join("notices.json"))
+    }
+
+    /// What a process that starts now says about this push.
+    fn says(&self, wake: &str) -> String {
+        let kept = self.file().read().expect("there is a file");
+        let Outcome::Shown(notice) = beside(&kept, &Shared::default(), wake, true) else {
+            panic!("it wasn’t shown")
+        };
+        format!("{notice:?}")
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Phone {
+    /// Someone chooses how much a notice shows. Returns what the app has to write.
+    fn shows(&mut self, content: Content) -> String {
+        let mut settings = self.client.notice_settings().unwrap().clone();
+        settings.content = content;
+        self.call(|client, now| client.settle_notices(settings, now));
+        let alerts = self.client.alerts();
+        kept(&alerts).expect("it is written").to_owned()
+    }
+
+    fn notes_of_settings(&mut self) -> Vec<String> {
+        self.act(&Action::OpenAccount(self.account));
+        self.press("Notifications");
+        let rows = view(&mut self.client).rows.into_iter();
+        let titles = rows.map(|row| row.title);
+        let titles = titles.filter(|title| title.starts_with("What you chose"));
+        let titles = titles.collect();
+        for _ in 0..2 {
+            self.act(&Action::Back);
+        }
+        titles
+    }
+}
+
+/// The disk is full, or iOS doesn't let the app replace the file. Then nobody may see more than
+/// what was chosen last.
+#[test]
+fn a_choice_that_cant_be_written_shows_the_least_and_is_tried_again() {
+    for fails in ["to write", "to rename"] {
+        let folder = Folder::new(&fails.replace(' ', "-"));
+        let file = folder.file();
+        let mut phone = Phone::noticing(true, None);
+        let before = phone.shows(Content::Who);
+        assert!(file.write(&before));
+        phone.call(|client, now| {
+            client.kept_notices(true, now);
+            vec![]
+        });
+        assert!(folder.says("w5").contains("Theo Park"));
+        assert!(phone.notes_of_settings().is_empty());
+
+        let wanted = phone.shows(Content::Nothing);
+        let part = folder.0.join("notices.part");
+        let is_written = if fails == "to write" {
+            // Nobody can write a file where a folder is.
+            fs::create_dir(&part).unwrap();
+            file.write(&wanted)
+        } else {
+            file.put(&wanted, |_, _| Err(io::Error::other("made up")))
+        };
+        assert!(!is_written, "{fails}");
+        phone.call(|client, now| {
+            client.kept_notices(is_written, now);
+            vec![]
+        });
+        let said = folder.says("w6");
+        assert!(!said.contains("Theo") && !said.contains("text 6"), "{said}");
+        assert_eq!(
+            phone.notes_of_settings(),
+            ["What you chose isn’t saved yet"]
+        );
+
+        // After a while it tries again by itself.
+        let _ = fs::remove_dir(&part);
+        phone.client.alerts();
+        phone.pass(29_000);
+        assert_eq!(kept(&phone.client.alerts()), None);
+        phone.pass(1_000);
+        let alerts = phone.client.alerts();
+        assert_eq!(kept(&alerts), Some(wanted.as_str()));
+        assert!(file.write(&wanted));
+        phone.call(|client, now| {
+            client.kept_notices(true, now);
+            vec![]
+        });
+        assert!(phone.notes_of_settings().is_empty());
+        let mut next = Phone::noticing(true, file.read().as_deref());
+        assert!(next.notes_of_settings().is_empty());
+        let settings = next.client.notice_settings().unwrap();
+        assert_eq!(settings.content, Content::Nothing);
+    }
+}
+
+/// Something else couldn't be written, such as the address of the phone. What someone chose is
+/// still what stands there.
+#[test]
+fn a_write_that_changes_no_choice_leaves_the_file_alone() {
+    let folder = Folder::new("same");
+    let file = folder.file();
+    let kept = r#"{"settings":{"content":"who"},"later":false}"#;
+    assert!(file.write(kept));
+    let next = r#"{"settings":{"content":"who"},"later":true}"#;
+    assert!(!file.put(next, |_, _| Err(io::Error::other("made up"))));
+    assert_eq!(file.read().as_deref(), Some(kept));
+}
+
+#[test]
+fn settings_that_cant_be_read_show_the_least() {
+    let folder = Folder::new("broken");
+    let file = folder.0.join("notices.json");
+    let broken = [
+        "",
+        "null",
+        r#"{"settings":{"content":"full""#,
+        r#"{"settings":{"content":"of a later version"}}"#,
+        r#"{"settings":null,"later":true}"#,
+    ];
+    for text in broken {
+        fs::write(&file, text).unwrap();
+        let said = folder.says("w5");
+        let is_quiet = !said.contains("Theo") && !said.contains("text 5");
+        assert!(is_quiet, "{text:?} says {said}");
+    }
+    fs::write(&file, [0xff, 0xfe]).unwrap();
+    assert_eq!(folder.file().read().as_deref(), Some(""));
+
+    // The app says so too, until someone chooses again.
+    let mut phone = Phone::noticing(true, Some(""));
+    let settings = phone.client.notice_settings().unwrap();
+    assert_eq!(settings.content, Content::Nothing);
+    assert_eq!(
+        phone.notes_of_settings(),
+        ["What you chose can’t be read any more"]
+    );
+    phone.client.alerts();
+    // Also if they choose what is there already.
+    let wanted = phone.shows(Content::Nothing);
+    phone.call(|client, now| {
+        client.kept_notices(true, now);
+        vec![]
+    });
+    assert!(phone.notes_of_settings().is_empty());
+    let mut next = Phone::noticing(true, Some(&wanted));
+    assert!(next.notes_of_settings().is_empty());
+
+    // On a new phone nobody has chosen anything.
+    fs::remove_file(&file).unwrap();
+    assert_eq!(folder.file().read(), None);
+    let phone = Phone::noticing(true, None);
+    let settings = phone.client.notice_settings().unwrap();
+    assert_eq!(settings.content, Content::Full);
+}
+
+#[test]
+fn whoever_signs_out_has_every_notice_hidden_that_the_system_still_shows() {
+    let mut phone = Phone::noticing(true, None);
+    phone.client.alerts();
+    let begins = phone.client.begins().unwrap();
+    let own = "chat.example.org/mira/message:m1";
+    assert!(!is_left_over(own, &begins));
+    // Somebody else on the same server, and nobody at all.
+    assert!(is_left_over("chat.example.org/theo/message:m1", &begins));
+    assert!(!is_left_over("trial", &begins));
+    phone.act(&Action::SignOut(phone.account));
+    let hides = Alert::HideAll("chat.example.org/mira/".into());
+    assert!(phone.client.alerts().contains(&hides));
+    assert!(is_left_over(own, &phone.client.begins().unwrap()));
 }
 
 fn named(name: &str) -> String {
@@ -800,7 +1267,12 @@ fn an_app_that_wants_to_know_the_server_hears_its_key() {
 fn a_push_through_another_app_has_what_google_brings() {
     let push = br#"{"serverId": "ridge", "channelId": "-", "messageId": "w5", "kind": "message"}"#;
     let read = read_push(push);
-    assert_eq!(read, Some(("ridge".into(), Some("w5".into()))));
+    let same = Push {
+        server: "ridge".into(),
+        wake: Some("w5".into()),
+        kind: Some("message".into()),
+    };
+    assert_eq!(read, Some(same));
     assert_eq!(read_push(br#"{"messageId": "w5"}"#), None);
     assert_eq!(read_push(b"\xff\x00"), None);
     assert_eq!(registration("not ours"), None);

@@ -10,6 +10,7 @@ mod drive;
 mod lifecycle;
 mod meetings;
 mod people;
+mod playing;
 mod push;
 mod reopen;
 mod server;
@@ -51,12 +52,20 @@ const SERVER: &[(&str, Check)] = &[
         server::writes,
     ),
     (
+        "server: a swipe leads from a conversation to its members",
+        server::leads_to_members,
+    ),
+    (
         "server: an emoji is found by its name, and said by it",
         server::reacts,
     ),
     (
         "server: a photo is picked, sent without its place, and opened",
         server::sends_a_photo,
+    ),
+    (
+        "server: a picture of the keyboard is sent without its place",
+        server::sends_from_the_keyboard,
     ),
     (
         "server: a title keeps its place with the largest text",
@@ -77,6 +86,10 @@ const SERVER: &[(&str, Check)] = &[
     (
         "boards: a card is made, moved, and found with a swipe",
         boards::makes_and_moves,
+    ),
+    (
+        "boards: a finger carries a card into the next column",
+        boards::carries,
     ),
     (
         "boards: someone decides between two titles",
@@ -107,10 +120,18 @@ const SERVER: &[(&str, Check)] = &[
         drive::manages,
     ),
     (
+        "server: the list of open apps shows nothing, if they want that",
+        server::hides_itself,
+    ),
+    (
         "push: without Google another app wakes this one, and a notice comes",
         push::wakes,
     ),
     ("server: signing out leaves nothing", server::signs_out),
+    (
+        "server: one of two signs out, and only theirs goes",
+        server::signs_out_of_two,
+    ),
     (
         "people: a private note is saved, and a draft survives a restart",
         people::notes,
@@ -128,6 +149,12 @@ const SERVER: &[(&str, Check)] = &[
         people::makes_a_channel,
     ),
     ("server: someone joins with an invite", server::joins),
+    ("links: one fills in the server", server::follows_links),
+    // It signs in elsewhere, so nothing may come after it.
+    (
+        "playing: a film and a sound play, pause, and end with their screen or their conversation",
+        playing::stops_with_its_screen,
+    ),
 ];
 
 /// With LiveKit and someone on the other side.
@@ -149,6 +176,14 @@ const CALL: &[(&str, Check)] = &[
         call::shares,
     ),
     ("call: one that comes in is answered", call::answers),
+    (
+        "call: the next one rings behind the app, and only its own notice answers it",
+        call::rings,
+    ),
+    (
+        "call: the button to talk ends with the finger that held it",
+        call::talks,
+    ),
     // Last, because it takes the longest and only measures.
     (
         "call: a screen that a browser shares is on the phone",
@@ -166,6 +201,17 @@ const FAULTS: &[(&str, Check, &str)] = &[
         "sign out",
     ),
     (
+        "what stays of someone who doesn’t sign out is noticed",
+        server::signs_out_of_two,
+        "sign out of one",
+    ),
+    ("a card that nobody carries stays", boards::carries, "carry"),
+    (
+        "no members come by themselves",
+        server::leads_to_members,
+        "swipe",
+    ),
+    (
         "nobody else's title is made up",
         boards::two_write,
         "board.update_card",
@@ -181,7 +227,17 @@ const FAULTS: &[(&str, Check, &str)] = &[
         "meetings.cancel",
     ),
     ("no draft of a meeting is made up", meetings::plans, "type"),
+    (
+        "an app that nobody hides is in the list of open apps",
+        server::hides_itself,
+        "hide",
+    ),
     ("no notice comes without its push", push::wakes, "pass on"),
+    (
+        "a sound whose conversation stays open goes on",
+        playing::stops_with_its_screen,
+        "leave",
+    ),
 ];
 
 /// The step that is left out now, and whether the check got there.

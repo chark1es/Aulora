@@ -88,6 +88,13 @@ impl Phone {
     }
 }
 
+/// What the room of a call was told about Mira's microphone, by the token for it.
+fn told(room: &Seats, token: &str) -> Vec<bool> {
+    let all = room.1.lock().unwrap();
+    let own = all.iter().filter(|(own, _)| own == token);
+    own.map(|(_, muted)| *muted).collect()
+}
+
 /// Mira and Theo are in a call, and connected. Nobody knows yet what 1.x has left.
 fn connected() -> (Phone, Eyes) {
     let eyes = Eyes::default();
@@ -107,7 +114,16 @@ pub(super) fn in_a_call(
     devices: impl Fn(Hosts) -> Hosts + Send + 'static,
     can: impl FnOnce(&mut Client),
 ) -> Phone {
-    let make = fixtures::hosts(Seats::default());
+    in_this_room(Seats::default(), devices, can)
+}
+
+/// The same with a room that remembers what it is told.
+fn in_this_room(
+    room: Seats,
+    devices: impl Fn(Hosts) -> Hosts + Send + 'static,
+    can: impl FnOnce(&mut Client),
+) -> Phone {
+    let make = fixtures::hosts(room);
     let hosts = move |control| devices(make(control));
     let mut phone = Phone::new();
     phone.call(|client, now| client.shown(true, now));
@@ -267,6 +283,121 @@ fn whoever_chose_to_be_seen_joins_with_their_camera_on() {
     let (mut phone, eyes) = joined(true, Some(&blur));
     assert_eq!(view(&mut phone.client).shape.title, "Turn on the camera?");
     assert!(!phone.client.hints().contains(&Hint::Camera) && !eyes.are_open());
+}
+
+/// Mira is muted in the first call and is on her way into the second one, where she would be
+/// heard. The server hasn't answered yet.
+fn on_the_way() -> (Phone, Seats, Value) {
+    let room = Seats::default();
+    let mut phone = in_this_room(room.clone(), |hosts| hosts, Client::with_camera);
+    phone.call(|client, now| client.microphone(true, now));
+    phone.until("being heard", |_| told(&room, "t").last() == Some(&false));
+    phone.camera(Act::Mute(true));
+    phone.until("being muted", |_| told(&room, "t").last() == Some(&true));
+    room.1.lock().unwrap().clear();
+    phone.camera(Act::Join(id("general")));
+    phone.until("the second wish to join", |phone| {
+        phone.left("calls.start").len() == 2
+    });
+    let join = phone.left("calls.start").remove(1);
+    (phone, room, join)
+}
+
+/// Gives the engine time for whatever it could still do.
+fn goes_on(phone: &mut Phone) {
+    for _ in 0..20 {
+        thread::sleep(Duration::from_millis(5));
+        phone.call(Client::calls_work);
+    }
+}
+
+#[test]
+fn nobody_is_unmuted_in_the_call_that_they_leave() {
+    let is_quiet = |phone: &mut Phone, room: &Seats| {
+        goes_on(phone);
+        assert!(!told(room, "t").contains(&false), "the first call hears it");
+        assert!(phone.client.call().unwrap().is_muted);
+    };
+    // The answer is late, and then it is no.
+    let (mut phone, room, join) = on_the_way();
+    is_quiet(&mut phone, &room);
+    phone.done(&join, json!({"type": "full"}));
+    is_quiet(&mut phone, &room);
+    phone.camera(Act::Dismiss);
+    is_quiet(&mut phone, &room);
+
+    // The answer is late, and then it is yes.
+    let (mut phone, room, join) = on_the_way();
+    is_quiet(&mut phone, &room);
+    let mut entered = fixtures::call(1, &[("mira", 1)]);
+    (entered["id"], entered["channel"]) = ("c2".into(), "general".into());
+    let joined = json!({"type": "joined", "call": entered, "generation": 1, "created": true});
+    phone.done(&join, joined);
+    let grant = json!({"type": "grant", "grant": {
+        "url": "wss://calls.example.org", "token": "t2", "generation": 1, "room": 1,
+        "expiresAt": 9_000_000, "serverNow": 1_000,
+        "rights": {"speak": true, "camera": true, "share": true},
+    }});
+    phone.until("the question for a grant", |phone| {
+        phone.answer("/v2/query/calls.grant", grant.clone())
+    });
+    let relay = json!({"urls": ["turn:relay.example.org"], "username": "u", "credential": "p",
+        "ttlSeconds": 3_600, "expiresAt": 3_600});
+    phone.until("the question for a relay", |phone| {
+        phone.answer("/v2/query/calls.relay", relay.clone())
+    });
+    phone.until("being heard in the second call", |_| {
+        told(&room, "t2").last() == Some(&false)
+    });
+    assert!(
+        !told(&room, "t").contains(&false),
+        "the first call hears it"
+    );
+}
+
+#[test]
+fn whoever_mutes_themselves_on_the_way_is_not_heard_in_the_next_call() {
+    let (mut phone, ..) = on_the_way();
+    assert!(phone.client.calling.coming.is_some());
+    phone.camera(Act::Mute(true));
+    let coming = phone.client.calling.coming.as_ref();
+    assert!(!coming.unwrap().heard);
+
+    // Nor by an answer to the question from the call before.
+    let (mut phone, _) = connected();
+    assert!(phone.client.call().unwrap().wants_microphone);
+    phone.camera(Act::JoinMuted(true));
+    phone.camera(Act::Join(id("general")));
+    assert!(!phone.client.call().unwrap().wants_microphone);
+}
+
+#[test]
+fn a_camera_that_is_just_starting_stays_off_once_the_app_is_left() {
+    let (room, eyes) = (Seats::default(), Eyes::default());
+    let own = eyes.clone();
+    let mut phone = in_this_room(
+        room.clone(),
+        move |hosts| Hosts {
+            camera: Arc::new(own.clone()),
+            ..hosts
+        },
+        Client::with_camera,
+    );
+    phone.client.calls_from_1x(None);
+    phone.camera(Act::Camera(true));
+    // The engine stands still, because it waits for the room to hear this.
+    let still = room.1.lock().unwrap();
+    phone.camera(Act::Mute(true));
+    phone.call(|client, now| client.camera(true, now));
+    phone.call(|client, now| client.shown(false, now));
+    drop(still);
+    goes_on(&mut phone);
+    phone.until("its end", |phone| !eyes.are_open() && !phone.sees_camera());
+    phone.call(|client, now| client.shown(true, now));
+    let said = status(&mut phone.client);
+    assert!(said.starts_with("Your camera went off"), "{said}");
+    goes_on(&mut phone);
+    assert!(!eyes.are_open() && !phone.sees_camera());
 }
 
 #[test]

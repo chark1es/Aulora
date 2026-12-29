@@ -1,6 +1,8 @@
 //! The player of each system.
 
-use crate::{Engine, Kind, Problem, Source, coming::Leash};
+use aulora_media_kind::Leash;
+
+use crate::{Engine, Kind, Problem, Source};
 
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fake;
@@ -15,14 +17,14 @@ mod win;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub enum Input {
     File(std::path::PathBuf),
-    Parts(crate::coming::Reader),
+    Parts(aulora_media_kind::Reader),
 }
 
 type Opened = (Box<dyn Engine>, Option<Leash>);
 
 pub fn open(source: &Source, kind: &Kind) -> Result<Opened, Problem> {
     #[cfg(any(test, feature = "fixtures"))]
-    if let Some(fake) = fake::open(source.path(), kind) {
+    if let Some(fake) = source.path().and_then(|path| fake::open(path, kind)) {
         return Ok((Box::new(fake), None));
     }
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

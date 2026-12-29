@@ -191,10 +191,13 @@ impl Seen<'_> {
         let board = pane.board().and_then(|board| self.boards.board(board));
         let card = pane.card().and_then(|card| self.boards.card(card));
         let fresh = board
-            .map(|open| open.fresh())
-            .or(card.map(|own| own.fresh()));
+            .map(|open| (open.fresh(), open.is_reading()))
+            .or(card.map(|own| (own.fresh(), own.is_reading())));
         let why = fresh
-            .and_then(|fresh| words::freshness(fresh, self.is_online(), self.now.server))
+            .and_then(|(fresh, is_reading)| {
+                let is_coming = self.is_online() || is_reading;
+                words::freshness(fresh, is_coming, self.now.server)
+            })
             .unwrap_or_else(|| "Loading…".into());
         let title = if pane.card().is_some() {
             "Card"

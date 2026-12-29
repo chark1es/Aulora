@@ -12,7 +12,7 @@ use jni::{
 use tokens::{Color, Palette, Scheme, Size};
 
 use super::{add, add_state, argb, ripple, set_text, units};
-use crate::android::*;
+use crate::{Host, android::*};
 
 const TRANSPARENT: jint = 0;
 const LAYOUT_DIRECTION_RTL: jint = 1;
@@ -50,6 +50,10 @@ pub struct Style {
     density: f32,
     /// How wide the window is, in pixels.
     pub width: jint,
+    /// And how high, without the bar for going back.
+    pub height: jint,
+    /// How much larger somebody has made all letters.
+    pub letters: f32,
     /// Whether the system's language is written from right to left.
     pub right_to_left: bool,
     /// The window is wider than it is high, so height is what is short.
@@ -65,8 +69,10 @@ impl Style {
         let resources = context.get_resources(env)?;
         let metrics = resources.get_display_metrics(env)?;
         let (density, width) = (metrics.density(env)?, metrics.width_pixels(env)?);
+        let height = metrics.height_pixels(env)?;
         let configuration = resources.get_configuration(env)?;
         let ui_mode = configuration.ui_mode(env)?;
+        let letters = configuration.font_scale(env)?;
         let is_wide = configuration.orientation(env)? == ORIENTATION_LANDSCAPE;
         let right_to_left = configuration.get_layout_direction(env)? == LAYOUT_DIRECTION_RTL;
         let assets = context.get_assets(env)?;
@@ -81,6 +87,8 @@ impl Style {
             palette: scheme.palette(),
             density,
             width,
+            height,
+            letters,
             right_to_left,
             is_wide,
             body: font("fonts/dmsans-400.ttf")?,
@@ -217,6 +225,22 @@ impl Style {
     ) -> Result<EditText<'local>> {
         let edit: EditText = ProseField::new(env, context)?.into();
         self.outfit(env, &edit, hint, text, input_type, ime_options)?;
+        Ok(edit)
+    }
+
+    /// For a message, which can have files too. See [`Screen::handed`](crate::Screen::handed).
+    pub fn message_field<'local>(
+        &self,
+        env: &mut Env<'local>,
+        host: &Host,
+        screen: jint,
+        hint: &str,
+        input_type: jint,
+        ime_options: jint,
+    ) -> Result<EditText<'local>> {
+        let context: &Context = host.activity.as_ref();
+        let edit: EditText = MessageField::new(env, host.id, screen, context)?.into();
+        self.outfit(env, &edit, hint, "", input_type, ime_options)?;
         Ok(edit)
     }
 

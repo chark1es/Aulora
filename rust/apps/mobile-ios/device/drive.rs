@@ -4,7 +4,7 @@
 use crate::{
     check::given,
     phone::{App, Element, Kind, until},
-    server::{Audits, CHANNEL, after, asks, go_back, leaves_out, lists, reads, way_back},
+    server::{Audits, CHANNEL, after, asks, go_back, leaves_out, lists, number, reads, way_back},
     talk::is_without_place,
 };
 
@@ -61,6 +61,7 @@ fn newest() -> String {
 /// and what Mira gets then doesn't say it.
 pub fn adds_a_photo() {
     const ID: &str = r#""id":""#;
+    const REVISION: &str = r#""revision":"#;
     let photo = std::fs::read(given("AULORA_PHOTO")).expect("prove.sh has made a photo");
     let before = newest();
     let before = after(&before, ID);
@@ -101,7 +102,7 @@ pub fn adds_a_photo() {
     let added = newest();
     let name = after(&added, r#""name":""#);
     app.begins(Kind::Row, &format!("{name}, You, ")).wait();
-    let mut sent = reads("mira", after(&added, ID));
+    let mut sent = reads("mira", after(&added, ID), number(&added, REVISION));
     if leaves_out("cleaning") {
         sent.clone_from(&photo);
     }

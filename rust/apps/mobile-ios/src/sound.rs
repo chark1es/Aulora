@@ -23,6 +23,8 @@ use objc2_ui_kit::UIView;
 unsafe extern "C" {
     static AVAudioSessionCategoryAmbient: &'static NSString;
     static AVAudioSessionCategoryPlayAndRecord: &'static NSString;
+    static AVAudioSessionCategoryPlayback: &'static NSString;
+    static AVAudioSessionModeDefault: &'static NSString;
     static AVAudioSessionModeVoiceChat: &'static NSString;
     static AVAudioSessionInterruptionNotification: &'static NSString;
     static AVAudioSessionInterruptionTypeKey: &'static NSString;
@@ -81,6 +83,39 @@ pub fn prepare() {
     }
 }
 
+/// For a film or a sound that someone plays: it can be heard although the phone is silent, as in
+/// every other app, which are quiet meanwhile. Not during a call. [`let_others`] and [`prepare`]
+/// come after it.
+pub fn for_playing() {
+    // SAFETY: as in `prepare`.
+    unsafe {
+        let session: Retained<AnyObject> = msg_send![class!(AVAudioSession), sharedInstance];
+        let _: Bool = msg_send![
+            &*session,
+            setCategory: AVAudioSessionCategoryPlayback,
+            mode: AVAudioSessionModeDefault,
+            options: 0_usize,
+            error: null_mut::<*mut NSError>(),
+        ];
+    }
+}
+
+/// This app is quiet for now, so whatever another one played goes on.
+pub fn let_others() {
+    /// AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation.
+    const NOTIFY: usize = 1;
+    // SAFETY: as in `prepare`. iOS refuses while something here still plays, which is fine.
+    unsafe {
+        let session: Retained<AnyObject> = msg_send![class!(AVAudioSession), sharedInstance];
+        let _: Bool = msg_send![
+            &*session,
+            setActive: false,
+            withOptions: NOTIFY,
+            error: null_mut::<*mut NSError>(),
+        ];
+    }
+}
+
 /// The sound of a call that rings, until it is dropped. The switch on the side of the phone
 /// silences it, and music goes on under it.
 pub struct Bell(Option<Retained<AnyObject>>);
@@ -114,7 +149,11 @@ impl Drop for Bell {
             // SAFETY: a method without anything to it.
             let () = unsafe { msg_send![&**player, stop] };
         }
-        // Whoever answers needs the microphone next.
+        // Whoever answers needs the microphone next. If nobody is in a call, the music that iOS
+        // may have stopped for this goes on.
+        if crate::app::call().is_none_or(|call| !call.is_on()) {
+            let_others();
+        }
         prepare();
     }
 }
@@ -232,6 +271,17 @@ fn began() {
 
 fn returned() {
     crate::app::sound(Sound::Returned);
+}
+
+/// Tries to get the sound back for a call, after something else had it. iOS refuses during a phone
+/// call. It doesn't always say when an interruption is over, so somebody has to try.
+pub fn take_back() -> bool {
+    // SAFETY: as in `prepare`.
+    let has: Bool = unsafe {
+        let session: Retained<AnyObject> = msg_send![class!(AVAudioSession), sharedInstance];
+        msg_send![&*session, setActive: true, error: null_mut::<*mut NSError>()]
+    };
+    has.as_bool()
 }
 
 /// Hears when something else needs the sound, such as a phone call, for as long as it is kept.

@@ -1,14 +1,22 @@
 //! The library as lists: folders and tags, the notes in one of them, and the search.
 
 use aulora_api::{Id, notes::NoteSummary};
-use aulora_client_notes::{Branch, Which};
+use aulora_client_notes::{Branch, Order, Which};
 use aulora_notebook::{Doing, words};
 
 use super::{Act, Name, Pane, Seen, Sure, depth, listed, many};
 use crate::{
+    asking::{Choice, Pick},
     rows::List,
-    view::{Button, Kind, Sign, View},
+    view::{Action, Button, Kind, Sign, View},
 };
+
+/// What a list can go by, as someone reads it.
+const ORDERS: [(Order, &str); 3] = [
+    (Order::Updated, "Recently updated"),
+    (Order::Created, "Recently created"),
+    (Order::Title, "Title (A–Z)"),
+];
 
 /// One note in a list.
 struct Entry<'a> {
@@ -41,7 +49,7 @@ impl Seen<'_> {
         status.extend(book.trouble().map(str::to_owned));
         status.extend(self.age());
         if book.shelves().is_none() {
-            let words = if book.is_online() {
+            let words = if book.is_online() || book.is_unpacking() {
                 "Loading…"
             } else {
                 "The notes aren’t on this phone yet. They come once you’re connected."
@@ -167,7 +175,23 @@ impl Seen<'_> {
         row.at = Some(one.at);
     }
 
-    /// The notes of one place, last changed first.
+    /// The way to choose what comes first, in this list and every other one.
+    fn sorting(&self, list: &mut List<'_>) {
+        let now = self.book.order();
+        let chosen = ORDERS.iter().find(|(order, _)| *order == now);
+        let chosen = chosen.map_or("", |(_, label)| *label);
+        let options = ORDERS
+            .map(|(order, label)| Choice::new(label, order == now, self.act(Act::Sort(order))));
+        let pick = Pick {
+            title: "Sort by".into(),
+            text: None,
+            options: options.into(),
+        };
+        let pick = Action::Pick(self.account.number, Box::new(pick));
+        list.tap("sort", "Sort by", chosen, pick, "Change");
+    }
+
+    /// The notes of one place, in the order that someone chose.
     pub(super) fn list(&self, mut list: List<'_>, which: &Which) -> View {
         let book = self.book;
         let there = match which {
@@ -198,8 +222,17 @@ impl Seen<'_> {
         if notes.is_empty() && book.shelves().is_some() {
             status.push("There is no note here.".into());
         }
+        // One note has no order.
+        if notes.len() > 1 {
+            self.sorting(&mut list);
+        }
         for note in notes {
-            self.entry(&mut list, &note.into());
+            let mut one = Entry::from(note);
+            // The times in a list are those that it goes by.
+            if book.order() == Order::Created {
+                one.at = note.created_at;
+            }
+            self.entry(&mut list, &one);
         }
         let title = if book.shelves().is_some() {
             words::place(book, which)

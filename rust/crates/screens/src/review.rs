@@ -4,6 +4,8 @@
 //!
 //! Nothing here reaches the network. What someone writes lasts until the app ends.
 
+mod made;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::{Ask, Bytes, Do, Event, Now};
@@ -34,11 +36,38 @@ const PEOPLE: [(&str, &str); 3] = [
     ("jordan", "Jordan Ellis"),
 ];
 const NOTES: &str = "review-notes";
+const FILM: &str = "review-film";
+const SOUND: &str = "review-sound";
 const NOTES_TEXT: &str = "This file stays in the offline demo, like everything else here.\n";
 const FILES: &str = "/v2/attachments/content/";
 const NOT_HERE: &str = "The offline demo doesn’t have this.";
 /// Half a page, on each side of a message.
 const HALF: usize = 25;
+
+/// A file of the demo.
+struct File {
+    id: &'static str,
+    name: &'static str,
+    mime: &'static str,
+    bytes: Vec<u8>,
+}
+
+impl File {
+    fn named(id: &str) -> Option<Self> {
+        let (id, name, mime, bytes) = match id {
+            NOTES => (NOTES, "review-notes.txt", "text/plain", NOTES_TEXT.into()),
+            FILM => (FILM, "Sunrise.mp4", "video/mp4", made::film()),
+            SOUND => (SOUND, "Waves.wav", "audio/wav", made::sound()),
+            _ => return None,
+        };
+        Some(Self {
+            id,
+            name,
+            mime,
+            bytes,
+        })
+    }
+}
 
 /// Everything that a server would keep.
 #[derive(Default)]
@@ -169,19 +198,20 @@ impl Review {
                 range,
                 ..
             } => {
-                let text = NOTES_TEXT.as_bytes();
-                let bytes = path.starts_with(FILES).then(|| match range {
+                let file = path.strip_prefix(FILES).and_then(File::named);
+                let bytes = file.map(|file| match range {
                     Some(range) => {
-                        let at = |at: u64| usize::try_from(at).unwrap_or(text.len());
-                        let end = at(range.end).min(text.len());
-                        text.get(at(range.start)..end).unwrap_or_default()
+                        let all = file.bytes.len();
+                        let at = |at: u64| usize::try_from(at).unwrap_or(all).min(all);
+                        let part = file.bytes.get(at(range.start)..at(range.end));
+                        part.unwrap_or_default().to_vec()
                     }
-                    None => text,
+                    None => file.bytes,
                 });
                 vec![Event::Fetched {
                     ticket,
                     status: if bytes.is_some() { 200 } else { 404 },
-                    bytes: bytes.map(|bytes| Bytes(bytes.to_vec())),
+                    bytes: bytes.map(Bytes),
                 }]
             }
             Do::Open { socket, .. } => {
@@ -288,6 +318,13 @@ impl Review {
             "Looks good in light and dark mode.",
         );
         say(
+            "media",
+            "design",
+            "sam",
+            12,
+            "A film and a sound for the start page.",
+        );
+        say(
             "news",
             "announcements",
             "sam",
@@ -313,6 +350,9 @@ impl Review {
         }
         self.change(&id("notes"), |message| {
             message.attachments = vec![id(NOTES)]
+        });
+        self.change(&id("media"), |message| {
+            message.attachments = vec![id(FILM), id(SOUND)];
         });
         self.change(&id("welcome"), |message| {
             message.pinned_at = Some(message.at)
@@ -518,19 +558,20 @@ impl Review {
             }
             Get::NAME => {
                 let Get { ids } = args(given)?;
-                let notes = ids.contains(&id(NOTES)).then(|| Attachment {
-                    id: id(NOTES),
+                let files = ids.iter().filter_map(|id| File::named(id.as_str()));
+                let files = files.map(|file| Attachment {
+                    id: id(file.id),
                     uploader: id("sam"),
-                    size: NOTES_TEXT.len() as u64,
-                    name: Some("review-notes.txt".into()),
-                    mime: Some("text/plain".into()),
+                    size: file.bytes.len() as u64,
+                    name: Some(file.name.into()),
+                    mime: Some(file.mime.into()),
                     dimensions: None,
                     blurhash: None,
                     created_at: self.began,
-                    url: format!("{FILES}{NOTES}"),
+                    url: format!("{FILES}{}", file.id),
                     thumbnail_url: None,
                 });
-                wire(&notes.into_iter().collect::<Vec<_>>())
+                wire(&files.collect::<Vec<_>>())
             }
             // Nobody may add one: see the permissions of the channels.
             GetLimits::NAME => wire(&Limits {

@@ -4,8 +4,8 @@ use crate::{
     socket, view,
 };
 use aulora_api::{
-    COMMAND, CONFIG, Call, Config, DISCOVERY, Discovery, MAX_CLIENT_FRAME, MAX_LARGE_FRAME, QUERY,
-    SYNC,
+    COMMAND, CONFIG, Call, Code, Config, DISCOVERY, Discovery, MAX_CLIENT_FRAME, MAX_LARGE_FRAME,
+    QUERY, SYNC,
 };
 use axum::{
     Json, RequestExt as _, Router, body,
@@ -135,7 +135,14 @@ impl FromRequestParts<State> for Caller {
     async fn from_request_parts(parts: &mut Parts, state: &State) -> Result<Self> {
         let token = token(&parts.headers, &state.settings().origin).ok_or_else(Error::sign_in)?;
         let mut db = state.pool().acquire().await?;
-        let caller = Caller::authenticate(&mut db, token, state.now()).await?;
+        let caller = Caller::authenticate(&mut db, token, state.now()).await;
+        let caller = caller.map_err(|why| {
+            // A browser sends the cookie of whoever used it before, also for the next person. So
+            // that of an ended session is treated like one that was never any good.
+            let is_browser = !parts.headers.contains_key(header::AUTHORIZATION);
+            let is_over = is_browser && why.code() == Code::SignInRequired;
+            if is_over { Error::sign_in() } else { why }
+        })?;
         parts.extensions.insert(Proven(caller.places()));
         Ok(caller)
     }

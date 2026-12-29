@@ -1,6 +1,6 @@
 //! Everything of one account together.
 
-use aulora_account::{Accounts, Now, Told};
+use aulora_account::{Accounts, Now, Standing, Told};
 use aulora_api::{
     Command, Failure, Id,
     calendar::{Refresh, Select},
@@ -20,6 +20,7 @@ use serde_json::Value;
 use crate::{
     Agenda, Back, Ctx, GitHub, Goal, Guests, Letter, Linked, Links, Making, Meetings, Part, Say,
     Shown, Step, Subject, Transcripts, Wish,
+    cabinet::Came,
     drafts::Drafts,
     github::Look,
     letters::{End, KEPT, Letters},
@@ -70,6 +71,8 @@ pub struct Services {
     number: u64,
     me: Id,
     online: bool,
+    /// What the device was asked for, and hasn't said yet.
+    reads: usize,
     links: Links,
     github: GitHub,
     linked: Linked,
@@ -100,6 +103,7 @@ impl Services {
             number,
             me,
             online: false,
+            reads: 0,
             links: Links::new(back),
             github: GitHub::default(),
             linked: Linked::default(),
@@ -129,6 +133,12 @@ impl Services {
 
     pub fn links(&self) -> &Links {
         &self.links
+    }
+
+    /// The device is still looking what it has. Until it is done, nobody knows whether what is
+    /// missing needs a connection.
+    pub fn is_reading(&self) -> bool {
+        self.reads > 0
     }
 
     pub fn github(&self) -> &GitHub {
@@ -183,6 +193,7 @@ impl Services {
         };
         call(self, &mut ctx);
         let (server, mut step) = (ctx.server, ctx.step);
+        self.reads += step.jobs.iter().filter(|job| job.is_read()).count();
         let wakes = [
             self.links.wake(server),
             self.agenda.wake(server),
@@ -269,7 +280,10 @@ impl Services {
     /// What [`Accounts::told`] said. What isn't about this account changes nothing.
     pub fn told(&mut self, accounts: &mut Accounts, told: &Told, now: Now) -> Step {
         self.act(accounts, now, |this, ctx| match told {
-            Told::News { number, news } if *number == this.number => this.hear(ctx, news),
+            Told::News { number, news } if *number == this.number => {
+                this.hear(ctx, news);
+                this.forget_outside(ctx);
+            }
             Told::Answer {
                 number,
                 ticket,
@@ -279,6 +293,17 @@ impl Services {
             Told::Returned { address } => this.links.returned(ctx, address),
             _ => {}
         })
+    }
+
+    /// What this person wrote for a workspace goes with their place in it. The streams say so
+    /// only to whoever follows them, and not after it happened while the app was closed.
+    fn forget_outside(&mut self, ctx: &mut Ctx<'_>) {
+        let account = ctx.accounts.account(ctx.number);
+        if account.is_some_and(|own| own.lists.standing() == Standing::Outside) {
+            self.end_making(ctx);
+            self.drafts.forget(ctx);
+            self.letters.forget(ctx);
+        }
     }
 
     fn hear(&mut self, ctx: &mut Ctx<'_>, news: &News) {
@@ -424,6 +449,9 @@ impl Services {
     pub fn back(&mut self, accounts: &mut Accounts, backs: Vec<Back>, now: Now) -> Step {
         self.act(accounts, now, |this, ctx| {
             for Back { slot, came } in backs {
+                if matches!(came, Came::Found(_)) {
+                    this.reads = this.reads.saturating_sub(1);
+                }
                 if Drafts::is_own(&slot) {
                     this.drafts.came(ctx, &slot, came);
                     continue;
@@ -439,6 +467,8 @@ impl Services {
                 this.agenda.came(ctx, &slot, &came);
                 this.meetings.came(ctx, &slot, &came);
             }
+            // The server can have been faster than the disk.
+            this.forget_outside(ctx);
         })
     }
 

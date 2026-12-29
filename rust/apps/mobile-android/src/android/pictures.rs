@@ -7,7 +7,10 @@ bind! { ByteBuffer => "java.nio.ByteBuffer",
 }
 bind! { ImageSource => "android.graphics.ImageDecoder$Source", }
 bind! { ImageInfo => "android.graphics.ImageDecoder$ImageInfo",
-    methods { fn get_size() -> PixelSize },
+    methods {
+        fn get_mime_type() -> JString,
+        fn get_size() -> PixelSize,
+    },
 }
 bind! { PixelSize => "android.util.Size",
     methods {

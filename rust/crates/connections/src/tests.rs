@@ -111,6 +111,7 @@ impl App {
             session: id("s1"),
             token: Secret::new("t0ken"),
             deleting: false,
+            lapsed: None,
         };
         let saved = Saved {
             accounts: vec![mira],
@@ -1415,6 +1416,21 @@ fn nothing_stays_of_a_workspace_that_someone_left() {
     assert!(empty(&app));
 }
 
+/// The place can be lost while the app is closed, and then no stream ends.
+#[test]
+fn what_someone_wrote_for_a_workspace_goes_with_their_place_there() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    app.call(|services, accounts, now| services.typed(accounts, &name, "Fine.".into(), now));
+    app.restart();
+    assert_eq!(app.services.has_drafts(), Some(true));
+    app.reconnect();
+    let own = json!({"member": false, "directs": [], "more": false, "preferences": []});
+    app.snapshot("user:mira", own);
+    assert_eq!(app.services.has_drafts(), Some(false));
+    assert!(!has_unsaved(&app.store, &id("mira")).unwrap());
+}
+
 #[test]
 fn a_form_for_a_meeting_learns_what_came_of_it() {
     let mut app = App::online();
@@ -1818,4 +1834,18 @@ fn a_summary_that_never_comes_can_be_asked_for_again() {
     assert_eq!(button(&app), None);
     app.pass(11 * MINUTE);
     assert_eq!(button(&app), Some("Ask again"));
+}
+
+/// Only a finished look that found nothing says that something isn't on this device.
+#[test]
+fn the_device_says_when_it_has_looked() {
+    let mut app = App::new();
+    assert!(!app.services.is_reading());
+    app.slow = true;
+    app.restart();
+    assert!(app.services.is_reading());
+    app.slow = false;
+    app.settle();
+    assert!(!app.services.is_reading());
+    assert_eq!(app.services.meetings().at(), None);
 }

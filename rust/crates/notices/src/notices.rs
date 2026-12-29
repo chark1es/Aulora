@@ -14,7 +14,8 @@ use aulora_client_chat::unread::Total;
 
 use crate::{
     Back, Choices, Cue, Edit, Host, Inbox, Notice, Outcome, Place, Settings, Step, View,
-    account::{Cx, One, Shared},
+    account::{Cx, One, Shared, prefix},
+    book::Came,
     choices::{One as Single, split},
     table::Table,
 };
@@ -75,6 +76,7 @@ impl Notices {
                 Told::Ready { .. }
                 | Told::SignedIn { .. }
                 | Told::Left { .. }
+                | Told::Lapsed { .. }
                 | Told::Fetched { .. }
                 | Told::Returned { .. }
                 | Told::Version { .. }
@@ -113,10 +115,24 @@ impl Notices {
     /// What came of a [`Job`](crate::Job).
     pub fn back(&mut self, accounts: &mut dyn Host, back: Back, now: Now) -> Step {
         let mut step = Step::default();
-        self.with(accounts, back.account, &mut step, now, |one, cx| {
-            one.opened(back.book, *back.list, cx);
-        });
+        self.with(
+            accounts,
+            back.account,
+            &mut step,
+            now,
+            |one, cx| match back.what {
+                Came::Opened { book, list } => one.opened(book, *list, cx),
+                Came::TookIn => one.took_in(cx.step),
+            },
+        );
         self.finish(accounts, step, now)
+    }
+
+    /// How the IDs of all notices begin that belong to someone who is signed in.
+    pub fn begins(accounts: &dyn Host) -> Vec<String> {
+        let numbers = accounts.numbers().into_iter();
+        let all = numbers.filter_map(|number| Some(prefix(accounts.account(number)?)));
+        all.collect()
     }
 
     /// Call it when [`Step::wake`] says so. Unlike the others it takes any [`Host`] by its type,
@@ -127,7 +143,7 @@ impl Notices {
 
     /// On an iPhone, when the app comes to the front: what the process that a push woke left
     /// for this account, see [`Job::run_apart`](crate::Job::run_apart). Its file can go once
-    /// [`Step::jobs`] are done.
+    /// [`Step::taken`] has the account.
     pub fn reopened(
         &mut self,
         accounts: &mut dyn Host,
@@ -179,6 +195,42 @@ impl Notices {
             });
         } else {
             step.woken.push((wake, Outcome::Nothing));
+        }
+        self.finish(accounts, step, now)
+    }
+
+    /// A silent push came: something that this device may still show is over. It shows nothing, and
+    /// [`Step::woken`] says when that is done. Call [`Notices::reopened`] before it, where another
+    /// process shows notices too.
+    pub fn hushed(
+        &mut self,
+        accounts: &mut dyn Host,
+        number: u64,
+        wake: Option<Id>,
+        now: Now,
+    ) -> Step {
+        let mut step = Step::default();
+        self.meet(accounts, &mut step);
+        if self.ones.contains_key(&number) {
+            self.with(accounts, number, &mut step, now, |one, cx| {
+                one.hushed(wake, cx);
+            });
+        } else {
+            step.woken.push((wake, Outcome::Nothing));
+        }
+        self.finish(accounts, step, now)
+    }
+
+    /// Somebody comes back to an app on a phone. Asks the same in every account, once it is
+    /// connected: a silent push can get lost, and none comes during a pause.
+    pub fn came_back(&mut self, accounts: &mut dyn Host, now: Now) -> Step {
+        let mut step = Step::default();
+        self.meet(accounts, &mut step);
+        let numbers: Vec<u64> = self.ones.keys().copied().collect();
+        for number in numbers {
+            self.with(accounts, number, &mut step, now, |one, _| {
+                one.look_at_over();
+            });
         }
         self.finish(accounts, step, now)
     }

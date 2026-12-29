@@ -358,10 +358,15 @@ async fn write_page(run: &Run, id: &Id) -> Result<()> {
 
 /// A wake that this worker alone may send now.
 struct Claimed {
-    device: String,
+    /// Several accounts can be signed in on one phone. It is woken once for all of them, and
+    /// asks for each what it was about.
+    devices: Vec<String>,
+    /// Of the first of them.
     attempts: i32,
     /// How often in a row the address didn't answer before this.
     unanswered: i32,
+    /// Of the address.
+    hash: Vec<u8>,
     wake: Wake,
     _place: Place,
 }
@@ -385,6 +390,8 @@ type Due = (
     i32,
     i32,
     i64,
+    Vec<u8>,
+    bool,
 );
 
 /// Takes the wakes that are due, and decides for each person at this moment
@@ -402,15 +409,26 @@ async fn claim(run: &Run, id: &Id, is_ring: bool, most: usize) -> Result<Batch> 
         return Ok(nothing);
     };
     let due = sqlx::query_as::<_, Due>(
-        "SELECT w.device_id, d.user_id, d.kind, d.address, w.reason, w.place, w.attempts,
-            d.unanswered, d.silent_until
+        // All accounts of a phone together, also those that would be due a moment later. If one
+        // of them can still come with the next page of people, the phone waits for that.
+        "WITH due AS (SELECT d.address_hash
+            FROM wakes w JOIN devices d ON d.id = w.device_id AND d.user_id = w.user_id
+            WHERE w.notice_id = $1 AND w.state = 'waiting' AND w.next_at <= $2
+            ORDER BY w.next_at, w.device_id LIMIT $3)
+         SELECT w.device_id, d.user_id, d.kind, d.address, w.reason, w.place, w.attempts,
+            d.unanswered, d.silent_until, d.address_hash,
+            NOT $4::boolean AND EXISTS (SELECT 1 FROM devices o
+                WHERE o.address_hash = d.address_hash AND o.user_id > $5::text)
          FROM wakes w JOIN devices d ON d.id = w.device_id AND d.user_id = w.user_id
-         WHERE w.notice_id = $1 AND w.state = 'waiting' AND w.next_at <= $2
-         ORDER BY w.next_at, w.device_id LIMIT $3 FOR UPDATE OF w",
+         WHERE w.notice_id = $1 AND w.state = 'waiting'
+            AND d.address_hash IN (SELECT address_hash FROM due)
+         ORDER BY w.next_at, w.device_id FOR UPDATE OF w",
     )
     .bind(id.as_str())
     .bind(now)
     .bind(most as i64)
+    .bind(notice.spread)
+    .bind(&notice.reached)
     .fetch_all(ctx.db())
     .await?;
     if due.is_empty() {
@@ -428,13 +446,18 @@ async fn claim(run: &Run, id: &Id, is_ring: bool, most: usize) -> Result<Batch> 
     }
     let wanted = wakes::wanted(ctx.db(), &notice, &reached, now).await?;
     let found = due.len();
-    let (mut sent, mut dropped, mut wakes) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut sent, mut dropped) = (Vec::new(), Vec::new());
+    let mut wakes: Vec<Claimed> = Vec::new();
+    // Where in `wakes` the one of an address is.
+    let mut woken: HashMap<Vec<u8>, usize> = HashMap::new();
     let (mut later, mut there) = (Vec::new(), Vec::new());
     // Whoever is at a device sees it there. But who seems to be there can have closed it just
     // before this came, and nobody has written that down yet. So it is looked at once more when
     // that is certain. By then they have read it, are still there, or are woken.
     let certain_at = notice.created_at + BEHIND_MS;
-    for (device, user, kind, sealed, _, _, attempts, unanswered, silent_until) in due {
+    for one in due {
+        let (device, user, kind, sealed, _, _, attempts, unanswered, silent_until, hash, more) =
+            one;
         if now < certain_at && wanted.there.contains_key(&user) {
             there.push(device);
             continue;
@@ -447,15 +470,27 @@ async fn claim(run: &Run, id: &Id, is_ring: bool, most: usize) -> Result<Batch> 
             dropped.push(device);
             continue;
         };
+        if let Some(first) = woken.get(&hash).and_then(|at| wakes.get_mut(*at)) {
+            sent.push(device.clone());
+            first.devices.push(device);
+            first.unanswered = first.unanswered.max(unanswered);
+            continue;
+        }
+        if more {
+            later.push(device);
+            continue;
+        }
         let Some(place) = run.state.room().take(is_ring, &user) else {
             later.push(device);
             continue;
         };
         sent.push(device.clone());
+        woken.insert(hash.clone(), wakes.len());
         wakes.push(Claimed {
-            device,
+            devices: vec![device],
             attempts: attempts + 1,
             unanswered,
+            hash,
             wake: Wake {
                 notice: id.clone(),
                 about: notice.kind,
@@ -619,12 +654,15 @@ async fn try_again(state: &State, claimed: &Claimed) -> Result<()> {
         .bind(id.as_str())
         .execute(ctx.db())
         .await?;
+    // All of them, because the first one can sign out until then.
     let waits = sqlx::query(
         "UPDATE wakes SET state = 'waiting', over = false, next_at = $4
-         WHERE notice_id = $1 AND device_id = $2 AND state = 'sent' AND attempts = $3",
+         WHERE notice_id = $1 AND device_id = ANY($2) AND state = 'sent'
+         AND EXISTS (SELECT 1 FROM wakes f WHERE f.notice_id = $1 AND f.device_id = ($2::text[])[1]
+            AND f.state = 'sent' AND f.attempts = $3)",
     )
     .bind(id.as_str())
-    .bind(&claimed.device)
+    .bind(&claimed.devices)
     .bind(claimed.attempts)
     .bind(at)
     .execute(ctx.db())
@@ -636,25 +674,24 @@ async fn try_again(state: &State, claimed: &Claimed) -> Result<()> {
 }
 
 async fn record(state: &State, claimed: &Claimed, sent: &Sent) -> Result<()> {
-    let (notice, device) = (claimed.wake.notice.as_str(), claimed.device.as_str());
     if sent.is_late {
         // Such an address takes places from everybody else, so it is left alone for a while. It
         // isn't forgotten, because its service can have trouble. Wakes that were under way
         // together count once, so that one bad moment isn't three.
         sqlx::query(
-            "UPDATE devices SET unanswered = unanswered + 1,
-                silent_until = CASE WHEN unanswered + 1 >= $2 THEN $3 ELSE silent_until END
-             WHERE id = $1 AND unanswered = $4",
+            "UPDATE devices SET unanswered = $4 + 1,
+                silent_until = CASE WHEN $4 + 1 >= $2 THEN $3 ELSE silent_until END
+             WHERE address_hash = $1 AND unanswered <= $4",
         )
-        .bind(device)
+        .bind(&claimed.hash)
         .bind(UNANSWERED)
         .bind(state.now() + LEFT_ALONE_MS)
         .bind(claimed.unanswered)
         .execute(state.pool())
         .await?;
     } else if sent.outcome == Outcome::Done && claimed.unanswered > 0 {
-        sqlx::query("UPDATE devices SET unanswered = 0, silent_until = 0 WHERE id = $1")
-            .bind(device)
+        sqlx::query("UPDATE devices SET unanswered = 0, silent_until = 0 WHERE address_hash = $1")
+            .bind(&claimed.hash)
             .execute(state.pool())
             .await?;
     }
@@ -663,32 +700,20 @@ async fn record(state: &State, claimed: &Claimed, sent: &Sent) -> Result<()> {
         Outcome::Later if claimed.attempts < MAX_ATTEMPTS => try_again(state, claimed).await?,
         Outcome::Later | Outcome::GivenUp => {
             sqlx::query(
-                "UPDATE wakes SET state = 'dropped' WHERE notice_id = $1 AND device_id = $2",
+                "UPDATE wakes SET state = 'dropped' WHERE notice_id = $1 AND device_id = ANY($2)",
             )
-            .bind(notice)
-            .bind(device)
+            .bind(claimed.wake.notice.as_str())
+            .bind(&claimed.devices)
             .execute(state.pool())
             .await?;
         }
         Outcome::Gone => {
-            // Not if the device has registered another address since.
-            let sealed = sqlx::query_scalar::<_, Option<String>>(
-                "SELECT address FROM devices WHERE id = $1",
-            )
-            .bind(device)
-            .fetch_optional(state.pool())
-            .await?
-            .flatten();
-            let Some(sealed) = sealed else {
-                return Ok(());
-            };
-            if address(state, device, &sealed).as_ref() == Some(&claimed.wake.address) {
-                sqlx::query("DELETE FROM devices WHERE id = $1 AND address = $2")
-                    .bind(device)
-                    .bind(sealed)
-                    .execute(state.pool())
-                    .await?;
-            }
+            // For every account on that phone. A device that has registered another address since
+            // isn't found by this one.
+            sqlx::query("DELETE FROM devices WHERE address_hash = $1")
+                .bind(&claimed.hash)
+                .execute(state.pool())
+                .await?;
         }
     }
     Ok(())

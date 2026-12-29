@@ -25,8 +25,8 @@ use aulora_api::{
     files, github,
     meetings::{GetMeeting, MeetingStatus, WaitingKind, WaitingState},
     notifications::{
-        Deed, ForYou, GetPreferences, GetWake, NoticeKind, Preferences, Reason, SeenForYou, Waits,
-        WaitsChange, Woken,
+        Deed, ForYou, GetPreferences, GetWake, GoneNotice, NoticeKind, Preferences, Reason,
+        SeenForYou, SeenNotices, Waits, WaitsChange, Woken,
     },
     people::{Choice, GetStatus},
 };
@@ -122,13 +122,24 @@ enum Question {
     Queue,
     Connections,
     Files,
+    /// What the system may still show and is over.
+    Over,
 }
 
 enum Asked {
     Own(Question),
+    /// The same as [`Question::Over`], for a silent push with this ID.
+    Hush(Option<Id>),
     /// What a push was about.
     Wake(Option<Id>),
     About(Option<Id>, Box<Woken>),
+}
+
+/// What is over, and the silent pushes that asked, until the book is here.
+#[derive(Default)]
+struct Over {
+    notices: Vec<GoneNotice>,
+    wakes: Vec<Option<Id>>,
 }
 
 /// What is known of a channel's counts.
@@ -204,6 +215,10 @@ pub(crate) struct One {
     early: Vec<(i64, String, Option<Value>)>,
     /// The same for what another process of the app left.
     left: Option<Book>,
+    /// The next save has something of that in it, and how many of those saves aren't done.
+    takes_in: bool,
+    taking: u32,
+    over: Over,
     head: Option<i64>,
     list_reader: Option<Reader>,
     calls_reader: Option<Reader>,
@@ -302,12 +317,17 @@ pub(crate) fn lost(connection: &Connection) -> Option<String> {
     })
 }
 
+/// How the ID of each notice of this account begins, on every device and in every run.
+pub(crate) fn prefix(account: &dyn Known) -> String {
+    format!("{}/{}/", account.host(), account.user())
+}
+
 impl One {
     pub fn new(number: u64, account: &dyn Known, step: &mut Step) -> Self {
         let me = account.user().clone();
         let this = Self {
             number,
-            prefix: format!("{}/{me}/", account.host()),
+            prefix: prefix(account),
             me,
             book: None,
             dirty: false,
@@ -316,6 +336,9 @@ impl One {
             tries: 0,
             early: vec![],
             left: None,
+            takes_in: false,
+            taking: 0,
+            over: Over::default(),
             head: None,
             list_reader: None,
             calls_reader: None,
@@ -371,6 +394,7 @@ impl One {
             account: self.number,
             me: self.me.clone(),
             work,
+            takes_in: false,
         }
     }
 
@@ -433,7 +457,9 @@ impl One {
         if let (Some(book), Some(left)) = (&mut self.book, self.left.take()) {
             book.join(left);
             self.dirty = true;
+            self.takes_in = true;
         }
+        self.end_over(cx);
         if let Some(head) = self.head.take() {
             self.starts_at(head);
         }
@@ -450,8 +476,18 @@ impl One {
             Some(book) => {
                 book.join(left);
                 self.dirty = true;
+                self.takes_in = true;
             }
-            None => self.left = Some(left),
+            None => self.left.get_or_insert_default().join(left),
+        }
+    }
+
+    /// A save with something of that in it is done. Nobody else has to keep it any more once
+    /// all of them are.
+    pub fn took_in(&mut self, step: &mut Step) {
+        self.taking = self.taking.saturating_sub(1);
+        if self.taking == 0 && !self.takes_in && self.left.is_none() {
+            step.taken.push(self.number);
         }
     }
 
@@ -1060,6 +1096,7 @@ impl One {
             Question::Queue => accounts.ask(number, &github::GetQueue {}),
             Question::Connections => accounts.ask(number, &Connections {}),
             Question::Files => accounts.ask(number, &files::GetNotices {}),
+            Question::Over => accounts.ask(number, &SeenNotices {}),
         }
     }
 
@@ -1079,6 +1116,13 @@ impl One {
                 }
                 Err(_) => self.unanswered(&question, cx),
             },
+            Some(Asked::Hush(wake)) => {
+                let over = answer.as_ref().ok();
+                let over = over.and_then(|text| read::<Vec<GoneNotice>>(text));
+                self.over.notices.extend(over.unwrap_or_default());
+                self.over.wakes.push(wake);
+                self.end_over(cx);
+            }
             Some(Asked::Wake(wake)) => self.woken_by(wake, answer, cx),
             Some(Asked::About(wake, woken)) => self.woken_about(wake, &woken, answer, cx),
             None => {}
@@ -1175,6 +1219,10 @@ impl One {
             Question::Queue => self.all_reviews(read::<Queue>(text)?.items, cx),
             Question::Connections => self.all_connections(read::<Vec<Connection>>(text)?, cx),
             Question::Files => self.files = read::<Vec<FileNotice>>(text)?,
+            Question::Over => {
+                self.over.notices.extend(read::<Vec<GoneNotice>>(text)?);
+                self.end_over(cx);
+            }
         }
         Some(())
     }
@@ -1349,9 +1397,12 @@ impl One {
                 step.woken.push((wake, Outcome::Nothing));
             }
         }
-        let shown = self.book.into_iter().flat_map(|book| book.shown);
+        // Also those of another process that wait for the store.
+        let books = self.book.into_iter().chain(self.left);
+        let shown = books.flat_map(|book| book.shown);
         let hides = shown.map(|one| format!("{}{}", self.prefix, one.id));
         step.hides.extend(hides);
+        step.leaves.push(self.prefix);
         step.changed = true;
     }
 
@@ -1359,8 +1410,10 @@ impl One {
         let ticks = cx.now.ticks;
         let note = self.noted.is_some_and(|at| ticks >= at + NOTE);
         if let Some(book) = self.book.as_ref().filter(|_| self.dirty || note) {
-            let work = Work::Keep(Box::new(book.clone()));
-            cx.step.jobs.push(self.job(work));
+            let mut job = self.job(Work::Keep(Box::new(book.clone())));
+            job.takes_in = mem::take(&mut self.takes_in);
+            self.taking += u32::from(job.takes_in);
+            cx.step.jobs.push(job);
             self.dirty = false;
             self.noted = None;
         }

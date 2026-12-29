@@ -205,6 +205,10 @@ impl<T: PartialEq> Over<T> {
         self.here = here;
     }
 
+    pub fn is_there(&self) -> bool {
+        self.here.is_some()
+    }
+
     /// Somebody presses one of its buttons. Say it before that does anything.
     pub fn used(&mut self) {
         self.is_used = true;

@@ -1,5 +1,5 @@
-//! Before a picture of Drive leaves Aulora. Drive keeps files as they are, so one can say where it
-//! was taken. [`Helper`](crate::chores::Helper) looks at what this phone has loaded, keeps it
+//! Before a picture, a film or a sound of Drive leaves Aulora. Drive keeps files as they are, so one
+//! can say where it was made. [`Helper`](crate::chores::Helper) looks at what this phone has loaded, keeps it
 //! back, and waits for the answer. The file in Drive stays as it is in any case.
 
 use aulora_account::{Do, Now};
@@ -13,9 +13,9 @@ use crate::{
     view::{Action, Button, Shape, View},
 };
 
-const TELLS: &str = "This picture says where it was taken, and whoever gets it can read that. Without the place, it \
+const TELLS: &str = "This file says where it was made, and whoever gets it can read that. Without the place, it \
                      doesn’t name the camera or the time either. The file in Drive stays as it is.";
-const UNSURE: &str = "This picture may say where it was taken, and Aulora can’t take that out safely. Whoever gets \
+const UNSURE: &str = "This file may say where it was made, and Aulora can’t take that out safely. Whoever gets \
                       it may be able to read it.";
 
 /// On an iPhone the system's sheet comes next, which offers other apps. Android puts the file into

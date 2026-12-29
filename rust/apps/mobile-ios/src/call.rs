@@ -4,12 +4,13 @@ use std::cell::{Cell, OnceCell, RefCell};
 use aulora_media::engine::TileKey;
 use aulora_media::video::{PlaneSink, Planes};
 use aulora_screens::calling::{Act, Call, Person};
+use aulora_screens::fitting::{self, Band, Room};
 use aulora_screens::seeing::{lay_out, main};
 use aulora_screens::view::{Action, Typed, View};
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::action;
 use aulora_ui_uikit::speech;
-use aulora_ui_uikit::theme::{Role, color, label, letter, string};
+use aulora_ui_uikit::theme::{Role, color, font, label, letter, string};
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
@@ -17,11 +18,12 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSArray, ns_string};
 use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIAccessibilityIsSwitchControlRunning,
-    UIAccessibilityIsVoiceOverRunning, UIButton, UIButtonConfiguration, UIControlEvents,
-    UIFontTextStyle, UIFontTextStyleBody, UIFontTextStyleFootnote, UIFontTextStyleHeadline,
-    UILabel, UILayoutConstraintAxis, UIScrollView, UIStackView, UIStackViewAlignment,
-    UIStackViewDistribution, UITraitEnvironment, UIUserInterfaceLayoutDirection, UIView,
-    UIViewController,
+    UIAccessibilityIsVoiceOverRunning, UIButton, UIButtonConfiguration,
+    UIContentSizeCategoryAccessibilityMedium, UIContentSizeCategoryIsAccessibilityCategory,
+    UIControlEvents, UIFontTextStyle, UIFontTextStyleBody, UIFontTextStyleFootnote,
+    UIFontTextStyleHeadline, UILabel, UILayoutConstraintAxis, UIScrollView, UIStackView,
+    UIStackViewAlignment, UIStackViewDistribution, UITraitEnvironment,
+    UIUserInterfaceLayoutDirection, UIView, UIViewController,
 };
 
 use crate::float::{Small, Tells};
@@ -35,16 +37,23 @@ const TARGET: f64 = 44.;
 struct Parts {
     /// Everything that scrolls.
     scroll: Retained<UIScrollView>,
+    /// What stays below that, where a thumb is.
+    below: Retained<UIStackView>,
     /// The pictures of others, and how high it is.
     stage: Retained<UIView>,
     height: Retained<NSLayoutConstraint>,
     state: Retained<UILabel>,
-    /// The sentences about a transcript.
+    /// The sentences about a transcript. They stand above everything that scrolls, because nobody
+    /// hears this person before they could be read.
     notice: Retained<UILabel>,
     people: Retained<UIStackView>,
     buttons: Retained<UIStackView>,
+    /// Those that have no room below, such as with very large letters. They scroll.
+    more: Retained<UIStackView>,
     output: Option<Retained<UIView>>,
 }
+
+type Placed = (Vec<(Act, &'static str)>, Vec<(Act, &'static str)>);
 
 pub struct CallIvars {
     /// Never borrowed across a call to UIKit, like the next one.
@@ -58,6 +67,8 @@ pub struct CallIvars {
     floats: Cell<bool>,
     /// The first button is the one to talk.
     has_talk: Cell<bool>,
+    /// As they are drawn: those that stay, and those that scroll.
+    placed: RefCell<Placed>,
     place: Place,
     parts: OnceCell<Parts>,
 }
@@ -84,7 +95,9 @@ define_class!(
             // SAFETY: matches UIViewController's declaration.
             let _: () = unsafe { msg_send![super(self), viewDidLayoutSubviews] };
             self.turn();
+            self.place_buttons();
             self.arrange();
+            self.say_notice();
         }
 
         #[unsafe(method(viewDidAppear:))]
@@ -210,6 +223,7 @@ impl CallScreen {
             small: OnceCell::new(),
             floats: Cell::new(false),
             has_talk: Cell::new(false),
+            placed: RefCell::default(),
             place,
             parts: OnceCell::new(),
         });
@@ -259,15 +273,25 @@ impl CallScreen {
         let state = label(ns_string!(""), body, 0, |p| p.accent_text, mtm);
         let notice = label(ns_string!(""), body, 0, |p| p.text, mtm);
         notice.setBackgroundColor(Some(&color(|p| p.accent_soft)));
+        // Larger ones would fill a small phone, and then nobody could ever read all of it.
+        // SAFETY: a constant on every iOS.
+        notice.setMaximumContentSizeCategory(Some(unsafe {
+            UIContentSizeCategoryAccessibilityMedium
+        }));
+        // An empty one takes no room.
+        let above = column(0.);
+        above.addArrangedSubview(&notice);
         let (people, buttons) = (column(gap), column(f64::from(tokens::space(2))));
+        let more = column(f64::from(tokens::space(2)));
+        more.setHidden(true);
         let all = column(f64::from(tokens::space(4)));
         // The buttons stay where a thumb is, and everything else scrolls.
         let stage = UIView::new(mtm);
         let height = stage.heightAnchor().constraintEqualToConstant(0.);
         height.setActive(true);
         stage.setHidden(true);
-        let above: [&UIView; 4] = [&notice, &state, &stage, &people];
-        for part in above {
+        let scrolls: [&UIView; 4] = [&state, &stage, &people, &more];
+        for part in scrolls {
             all.addArrangedSubview(part);
         }
         let scroll = UIScrollView::new(mtm);
@@ -284,19 +308,30 @@ impl CallScreen {
             below.addArrangedSubview(output);
         }
         below.addArrangedSubview(&buttons);
-        let parts: [&UIView; 3] = [&scroll, &all, &below];
+        let parts: [&UIView; 4] = [&above, &scroll, &all, &below];
         for part in parts {
             part.setTranslatesAutoresizingMaskIntoConstraints(false);
         }
+        root.addSubview(&above);
         root.addSubview(&scroll);
         root.addSubview(&below);
         let safe = root.safeAreaLayoutGuide();
         let (content, frame) = (scroll.contentLayoutGuide(), scroll.frameLayoutGuide());
         let edge = f64::from(tokens::space(4));
+        let nothing = above.heightAnchor().constraintEqualToConstant(0.);
+        nothing.setPriority(1.);
         let limits = [
+            nothing,
+            above.topAnchor().constraintEqualToAnchor(&safe.topAnchor()),
+            above
+                .leadingAnchor()
+                .constraintEqualToAnchor_constant(&safe.leadingAnchor(), edge),
+            above
+                .trailingAnchor()
+                .constraintEqualToAnchor_constant(&safe.trailingAnchor(), -edge),
             scroll
                 .topAnchor()
-                .constraintEqualToAnchor(&safe.topAnchor()),
+                .constraintEqualToAnchor(&above.bottomAnchor()),
             scroll
                 .leadingAnchor()
                 .constraintEqualToAnchor(&safe.leadingAnchor()),
@@ -328,12 +363,14 @@ impl CallScreen {
         buttons.setDistribution(UIStackViewDistribution::FillEqually);
         let parts = Parts {
             scroll,
+            below,
             stage,
             height,
             state,
             notice,
             people,
             buttons,
+            more,
             output,
         };
         let is_first = self.ivars().parts.set(parts).is_ok();
@@ -357,10 +394,12 @@ impl CallScreen {
         let state = call.question.as_ref().map(|one| one.text.clone());
         let state = state.or(call.ended.clone());
         let state = state.or_else(|| {
+            // Somebody has just tried to get it back.
+            let tried = status.clone().filter(|_| call.is_interrupted);
             let interrupted = call
                 .is_interrupted
                 .then_some("Something else has the sound now.");
-            interrupted.or(call.state).map(str::to_owned)
+            tried.or_else(|| interrupted.or(call.state).map(str::to_owned))
         });
         let state = state.or(status);
         let was = parts.state.text().map(|text| text.to_string());
@@ -397,9 +436,7 @@ impl CallScreen {
         if old.as_ref().is_some_and(is_other) && self.is_seen() {
             gate::changed();
         }
-        if old.as_ref().map(Call::buttons) != Some(call.buttons()) {
-            self.show_buttons(parts, &call);
-        }
+        self.place_buttons();
         if let Some(first) = parts.buttons.arrangedSubviews().firstObject() {
             // VoiceOver says it after the name. Nobody else needs it, with a finger on the button.
             let state = if call.is_talking { "On" } else { "Off" };
@@ -586,11 +623,97 @@ impl CallScreen {
         });
     }
 
-    /// Nobody hears this person before the sentences have stood on the screen for a while.
-    fn say_notice(&self) {
-        let shown = self.ivars().shown.borrow().clone();
-        let has_notice = shown.is_some_and(|call| call.transcript.is_some());
-        app::notice_shown(has_notice && self.is_seen());
+    /// Nobody hears this person before the sentences have stood on the screen for a while, all of
+    /// them.
+    pub fn say_notice(&self) {
+        app::notice_shown(self.is_seen() && self.can_be_read());
+    }
+
+    fn can_be_read(&self) -> bool {
+        let Some(parts) = self.ivars().parts.get() else {
+            return false;
+        };
+        let notice = &parts.notice;
+        let window = notice.window().filter(|_| !notice.isHidden());
+        let Some(window) = window else { return false };
+        // A sheet of iOS lies over all of it.
+        let root = window.rootViewController();
+        if root.is_some_and(|root| root.presentedViewController().is_some()) {
+            return false;
+        }
+        let own = notice.bounds();
+        let place = notice.convertRect_toView(own, None);
+        let any = CGSize::new(own.size.width, f64::from(f32::MAX));
+        let needed = notice.sizeThatFits(any).height;
+        let band = |top: f64, height: f64| Band {
+            top: top as f32,
+            bottom: (top + height) as f32,
+        };
+        let covered = gate::covered();
+        let seen = band(covered, window.bounds().size.height - covered);
+        fitting::can_be_read(band(place.origin.y, place.size.height), needed as f32, seen)
+    }
+
+    /// Whether somebody has chosen one of the largest sizes.
+    fn has_large_letters(&self) -> bool {
+        // SAFETY: a plain getter, on the main thread.
+        let size = unsafe { self.traitCollection().preferredContentSizeCategory() };
+        UIContentSizeCategoryIsAccessibilityCategory(&size)
+    }
+
+    /// Puts each button where it has room. Everything depends on the size of the window and of the
+    /// letters, so it is looked at again after each layout, and changes only with those.
+    fn place_buttons(&self) {
+        /// Above and below the words of a button.
+        const AROUND: f64 = 14.;
+        let Some((parts, root)) = self.ivars().parts.get().zip(self.view()) else {
+            return;
+        };
+        let call = self.ivars().shown.borrow().clone();
+        let Some(call) = call else { return };
+        // SAFETY: a constant on every iOS, and a plain number.
+        let line = unsafe { font(UIFontTextStyleBody).lineHeight() };
+        let CGSize { width, height } = root.bounds().size;
+        let edges = root.safeAreaInsets();
+        let gap = f64::from(tokens::space(2));
+        let placed = call.placed_buttons(Room {
+            height: (height - edges.top - edges.bottom) as f32,
+            button: ((line + AROUND).max(TARGET) + gap) as f32,
+            is_wide: width > height,
+            is_large: self.has_large_letters(),
+        });
+        let old = self.ivars().placed.replace(placed.clone());
+        if old == placed {
+            return;
+        }
+        let (fixed, rest) = placed;
+        // Where the sound goes belongs to the others.
+        if let Some(output) = &parts.output {
+            let is_there = |stack: &UIStackView| {
+                let own = output.superview();
+                own.is_some_and(|own| std::ptr::eq(&*own, &**stack as &UIView))
+            };
+            let place = if rest.is_empty() {
+                &parts.below
+            } else {
+                &parts.more
+            };
+            if !is_there(place) {
+                output.removeFromSuperview();
+                place.insertArrangedSubview_atIndex(output, 0);
+            }
+        }
+        self.show_buttons(parts, &call, fixed);
+        for button in parts.more.arrangedSubviews().to_vec() {
+            if button.downcast_ref::<UIButton>().is_some() {
+                button.removeFromSuperview();
+            }
+        }
+        parts.more.setHidden(rest.is_empty());
+        for (act, name) in rest {
+            let button = self.button(&call, act, name, false);
+            parts.more.addArrangedSubview(&button);
+        }
     }
 
     /// The button is held for as long as somebody talks. A screen reader and a switch can't hold
@@ -623,9 +746,7 @@ impl CallScreen {
         }
     }
 
-    fn show_buttons(&self, parts: &Parts, call: &Call) {
-        let mtm = self.mtm();
-        let new = call.buttons();
+    fn show_buttons(&self, parts: &Parts, call: &Call, new: Vec<(Act, &'static str)>) {
         // The one to talk stays, because a finger can be on it.
         let is_talk = |all: &[(Act, &str)]| matches!(all.first(), Some((Act::Talk(_), _)));
         let had_talk = self.ivars().has_talk.replace(is_talk(&new));
@@ -640,38 +761,50 @@ impl CallScreen {
             button.removeFromSuperview();
         }
         for (at, (act, name)) in new.into_iter().enumerate().skip(keeps) {
-            // The first one is what someone needs in a hurry.
-            let look = if at == 0 {
-                let look = UIButtonConfiguration::filledButtonConfiguration(mtm);
-                look.setBaseBackgroundColor(Some(&color(|p| p.accent)));
-                look.setBaseForegroundColor(Some(&color(|p| p.on_accent)));
-                look
-            } else {
-                let look = UIButtonConfiguration::plainButtonConfiguration(mtm);
-                let ink: Role = if act == Act::Leave {
-                    |p| p.danger
-                } else {
-                    |p| p.accent_text
-                };
-                look.setBaseForegroundColor(Some(&color(ink)));
-                look
-            };
-            letter(&look);
-            let button = if matches!(act, Act::Talk(_)) {
-                look.setTitle(Some(&string(name)));
-                let button = UIButton::buttonWithConfiguration_primaryAction(&look, None);
-                Self::hold_to_talk(&button, call.account, mtm);
-                button
-            } else {
-                let does = Action::Call(call.account, act);
-                let tap = move || app::act(&does, &Typed::default());
-                let tap = action(name, None, tap, mtm);
-                UIButton::buttonWithConfiguration_primaryAction(&look, Some(&tap))
-            };
-            let height = button.heightAnchor();
-            let height = height.constraintGreaterThanOrEqualToConstant(TARGET);
-            height.setActive(true);
+            let button = self.button(call, act, name, at == 0);
             parts.buttons.addArrangedSubview(&button);
         }
+    }
+
+    /// The first one is what someone needs in a hurry.
+    fn button(
+        &self,
+        call: &Call,
+        act: Act,
+        name: &'static str,
+        is_first: bool,
+    ) -> Retained<UIButton> {
+        let mtm = self.mtm();
+        let look = if is_first {
+            let look = UIButtonConfiguration::filledButtonConfiguration(mtm);
+            look.setBaseBackgroundColor(Some(&color(|p| p.accent)));
+            look.setBaseForegroundColor(Some(&color(|p| p.on_accent)));
+            look
+        } else {
+            let look = UIButtonConfiguration::plainButtonConfiguration(mtm);
+            let ink: Role = if act == Act::Leave {
+                |p| p.danger
+            } else {
+                |p| p.accent_text
+            };
+            look.setBaseForegroundColor(Some(&color(ink)));
+            look
+        };
+        letter(&look);
+        let button = if matches!(act, Act::Talk(_)) {
+            look.setTitle(Some(&string(name)));
+            let button = UIButton::buttonWithConfiguration_primaryAction(&look, None);
+            Self::hold_to_talk(&button, call.account, mtm);
+            button
+        } else {
+            let does = Action::Call(call.account, act);
+            let tap = move || app::act(&does, &Typed::default());
+            let tap = action(name, None, tap, mtm);
+            UIButton::buttonWithConfiguration_primaryAction(&look, Some(&tap))
+        };
+        let height = button.heightAnchor();
+        let height = height.constraintGreaterThanOrEqualToConstant(TARGET);
+        height.setActive(true);
+        button
     }
 }

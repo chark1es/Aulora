@@ -96,7 +96,11 @@ impl<'a> Seen<'a> {
         if let Some(problem) = problem {
             return Some(format!("{}{}", problem.message, age().unwrap_or_default()));
         }
-        if !self.desk.services.is_online() {
+        let services = &self.desk.services;
+        if at.is_none() && services.is_reading() {
+            return Some("Loading…".into());
+        }
+        if !services.is_online() {
             let age = age().unwrap_or_else(|| " This isn’t here yet.".into());
             return Some(format!("You’re offline.{age}"));
         }

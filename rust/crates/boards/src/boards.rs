@@ -153,6 +153,11 @@ impl Boards {
         &self.fresh
     }
 
+    /// The device is still looking whether it has [`Boards::list`].
+    pub fn is_reading(&self) -> bool {
+        !self.knows_left
+    }
+
     /// Whether there is a connection. Without one, what isn't on this device can't come.
     pub fn is_online(&self) -> bool {
         self.online
@@ -300,6 +305,18 @@ impl Boards {
         if !boards.is_empty() {
             let card = card.clone();
             self.store(Work::Find { card, boards });
+        } else if self.knows_left {
+            self.not_kept(card);
+        }
+    }
+
+    /// The device has no board with this card.
+    fn not_kept(&mut self, card: &Id) {
+        if let Some(sheet) = self.cards.get_mut(card)
+            && sheet.board.is_none()
+        {
+            sheet.reads = false;
+            self.out.say(Say::Card(card.clone()));
         }
     }
 
@@ -1096,6 +1113,8 @@ impl Boards {
         match back.0 {
             Came::List { kept, words } => {
                 self.knows_left = true;
+                // Also if nothing was there: until now nobody knew.
+                self.out.say(Say::List);
                 for (board, of, text) in words {
                     self.left.entry((board, of)).or_insert(text);
                 }
@@ -1106,7 +1125,6 @@ impl Boards {
                     self.list = kept.what;
                     self.sort();
                     (self.fresh, self.seq) = (Fresh::Old(kept.at), kept.cursor);
-                    self.out.say(Say::List);
                 }
                 if !self.fresh.is_gone() {
                     self.follow(LIST, from);
@@ -1119,7 +1137,11 @@ impl Boards {
             }
             Came::Board { board, kept, words } => self.board_kept(&board, kept, words, now),
             Came::Card { card, kept, words } => self.card_kept(&card, kept, words, now),
-            Came::Found { card, board } => {
+            Came::Found { card, board: None } => self.not_kept(&card),
+            Came::Found {
+                card,
+                board: Some(board),
+            } => {
                 let lost = self.cards.get(&card).is_some_and(|own| own.board.is_none());
                 if lost {
                     self.place(&card, &board);
@@ -1139,6 +1161,7 @@ impl Boards {
         let Some(open) = self.boards.get_mut(board) else {
             return;
         };
+        open.reads = false;
         if open.loaded || open.fresh.is_gone() {
             return;
         }
@@ -1157,6 +1180,7 @@ impl Boards {
         let Some(sheet) = self.cards.get_mut(card) else {
             return;
         };
+        sheet.reads = false;
         if sheet.loaded || sheet.fresh.is_gone() {
             return;
         }

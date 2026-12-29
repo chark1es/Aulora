@@ -83,6 +83,14 @@ bind! { TimeZone => "java.util.TimeZone",
     },
 }
 
+bind! { Locale => "java.util.Locale",
+    methods {
+        static fn get_default() -> Locale,
+        fn get_language_of_three { sig = () -> JString, name = "getISO3Language" },
+        fn to_language_tag() -> JString,
+    },
+}
+
 bind! { Map => "java.util.Map",
     methods { fn get(key: JObject) -> JObject },
 }
@@ -91,13 +99,19 @@ bind! { NotificationManager => "android.app.NotificationManager",
     methods {
         fn are_notifications_enabled() -> jboolean,
         fn create_notification_channel(channel: NotificationChannel),
+        fn delete_notification_channel(id: JString),
         fn cancel(tag: JString, id: jint),
+        fn get_active_notifications() -> StatusBarNotification[],
         fn notify(id: jint, notification: Notification),
         fn notify_tagged {
             sig = (tag: JString, id: jint, notification: Notification),
             name = "notify",
         },
     },
+}
+
+bind! { StatusBarNotification => "android.service.notification.StatusBarNotification",
+    methods { fn get_tag() -> JString },
 }
 
 bind! { AlarmManager => "android.app.AlarmManager",

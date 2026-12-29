@@ -15,15 +15,17 @@ use std::{
 };
 
 use aulora_account::Bytes;
-use aulora_api::attachments::Variant;
+use aulora_api::attachments::{PART, Variant};
 use aulora_conversation::Part;
 use aulora_drive::{Finding, Take};
+use aulora_media_kind::{Coming, Kind};
 pub use aulora_settings::Picture;
 
 use crate::{
     copies::{self, Copies, Kept},
     drive::{self, Copied, Copying},
     files::{Chore, Lost, Read},
+    playing::{self, Came, Track},
     stores::Desk,
 };
 
@@ -102,6 +104,13 @@ pub enum Done {
         load: u64,
         what: Result<Loaded, String>,
     },
+    /// Another part of a film or a sound is there, or why no player gets it. Hand it to
+    /// [`Client::loaded_track`](crate::Client::loaded_track).
+    Track {
+        account: u64,
+        load: u64,
+        what: Result<Came, String>,
+    },
 }
 
 enum Order {
@@ -117,6 +126,22 @@ enum Order {
         load: u64,
     },
     Forget(PathBuf),
+}
+
+/// For whom someone chose a file, and when. Another app can hand it over long after they have
+/// signed out, and then it is for nobody. See [`Helper::whose`].
+#[derive(Clone, Debug)]
+pub struct Whose {
+    owner: String,
+    /// How often they had signed out before.
+    clears: u64,
+}
+
+/// Whether a file with this number stays as it is, because it goes to Drive. An app keeps its
+/// name, its kind, and everything that it says about itself. Only a HEIC of an iPhone's photo
+/// library becomes a JPEG, because Drive can't show it.
+pub fn is_original(file: u64) -> bool {
+    drive::is_file(file)
 }
 
 pub struct Helper {
@@ -153,6 +178,7 @@ impl Helper {
             originals: originals.clone(),
             loads,
             writing: HashMap::new(),
+            playing: HashMap::new(),
             held: HashMap::new(),
             desk: desk.clone(),
         };
@@ -202,16 +228,45 @@ impl Helper {
         most: Option<u64>,
         random: [u8; 16],
     ) {
-        let is_original = drive::is_file(file);
-        let copies = if is_original {
+        let whose = self.whose(file, owner);
+        self.take_for((account, file), whose, source, most, random);
+    }
+
+    fn copies(&self, file: u64) -> &Arc<Copies> {
+        if is_original(file) {
             &self.originals
         } else {
             &self.copies
-        };
-        let (copies, desk) = (copies.clone(), self.desk.clone());
-        let clears = copies.clears(&owner);
+        }
+    }
+
+    /// Call it when someone chooses a file, if [`Helper::take_for`] can only come later.
+    pub fn whose(&self, file: u64, owner: String) -> Whose {
+        let clears = self.copies(file).clears(&owner);
+        Whose { owner, clears }
+    }
+
+    /// The same as [`Helper::take`]. If they have signed out since they chose it, nothing is
+    /// copied, and a temporary file goes.
+    pub fn take_for(
+        &self,
+        (account, file): (u64, u64),
+        whose: Whose,
+        source: Source,
+        most: Option<u64>,
+        random: [u8; 16],
+    ) {
+        let is_original = is_original(file);
+        let (copies, desk) = (self.copies(file).clone(), self.desk.clone());
+        let Whose { owner, clears } = whose;
         let started = thread::Builder::new().name("copy".into()).spawn(move || {
+            let is_theirs = copies.clears(&owner) == clears;
             let copy = match source {
+                Source::File(path) | Source::Picture(path, _) if !is_theirs => {
+                    let _ = fs::remove_file(path);
+                    Err(ErrorKind::NotFound.into())
+                }
+                Source::Stream(_) if !is_theirs => Err(ErrorKind::NotFound.into()),
                 Source::Stream(stream) => {
                     let most = most.unwrap_or(LARGEST_STREAM);
                     copies.take(&owner, stream, most, random)
@@ -391,12 +446,52 @@ impl Writing {
     }
 }
 
+/// A film or a sound whose parts are still coming. It has no name on the disk, so nothing is left
+/// of it once nobody plays it, also after a crash.
+struct Playing {
+    owner: String,
+    coming: Coming,
+    /// What is in it, once that is known.
+    kind: Option<Kind>,
+}
+
+impl Playing {
+    fn new(loads: &Path, owner: String, size: u64) -> io::Result<Self> {
+        Ok(Self {
+            coming: Coming::nameless(&loads.join(&owner), size, PART)?,
+            owner,
+            kind: None,
+        })
+    }
+
+    fn take(&mut self, from: u64, bytes: &[u8]) -> Result<Came, String> {
+        self.coming.put(from, bytes).map_err(|error| {
+            let is_wrong = error.kind() == ErrorKind::InvalidData;
+            if is_wrong { CUT } else { NO_ROOM }
+        })?;
+        if self.kind.is_none() {
+            self.kind = self.coming.look_at().map_err(playing::why)?;
+        }
+        Ok(Came {
+            track: self.kind.clone().map(|kind| Track {
+                coming: self.coming.clone(),
+                kind,
+                is_second: false,
+            }),
+            done: self.coming.done(),
+            next: self.coming.next(),
+        })
+    }
+}
+
 struct Worker {
     copies: Arc<Copies>,
     originals: Arc<Copies>,
     loads: PathBuf,
     /// By account and number.
     writing: HashMap<(u64, u64), Writing>,
+    /// The same for what a player gets.
+    playing: HashMap<(u64, u64), Playing>,
     /// Loaded files that wait for an answer, with the owner of each.
     held: HashMap<(u64, u64), (String, PathBuf)>,
     desk: Arc<Desk<Done>>,
@@ -502,7 +597,33 @@ impl Worker {
                     bytes: bytes.map(Bytes),
                 });
             }
-            Chore::Part { account, part } => self.write(account, part),
+            Chore::Part { account, part } => {
+                if self.playing.contains_key(&(account, part.load)) {
+                    self.play(account, part);
+                } else {
+                    self.write(account, part);
+                }
+            }
+            Chore::Fetch {
+                account,
+                load,
+                owner,
+                size,
+            } => match Playing::new(&self.loads, owner, size) {
+                Ok(playing) => {
+                    self.playing.insert((account, load), playing);
+                }
+                Err(_) => self.desk.tell(Done::Track {
+                    account,
+                    load,
+                    what: Err(NO_ROOM.into()),
+                }),
+            },
+            Chore::Drop { account, load } => {
+                if let Some(playing) = self.playing.remove(&(account, load)) {
+                    playing.coming.cut();
+                }
+            }
             Chore::Free { owner, source } => {
                 self.copies.free(&owner, &source);
             }
@@ -518,6 +639,14 @@ impl Worker {
                 self.originals.clear(&owner);
                 self.writing.retain(|_, writing| writing.owner != owner);
                 self.held.retain(|_, (own, _)| *own != owner);
+                self.playing.retain(|_, playing| {
+                    let is_other = playing.owner != owner;
+                    if !is_other {
+                        // Whoever waits for the rest is let go.
+                        playing.coming.cut();
+                    }
+                    is_other
+                });
                 // Whatever was loaded is in the clear, and was only meant for a moment.
                 let _ = fs::remove_dir_all(self.loads.join(owner));
             }
@@ -556,6 +685,28 @@ impl Worker {
             Copying::KeepOnly(sources) => return originals.keep_only(owner, &sources),
         };
         self.desk.tell(Done::Copied { account, what });
+    }
+
+    /// A part for a player. Once the last one is here, only the player still has the copy.
+    fn play(&mut self, account: u64, part: Part) {
+        let load = part.load;
+        let Some(mut playing) = self.playing.remove(&(account, load)) else {
+            return;
+        };
+        let what = part.bytes.and_then(|b| playing.take(part.from, &b.0));
+        match &what {
+            Ok(came) if came.next.is_some() => {
+                self.playing.insert((account, load), playing);
+            }
+            Ok(_) => {}
+            // A player can wait for it already.
+            Err(_) => playing.coming.cut(),
+        }
+        self.desk.tell(Done::Track {
+            account,
+            load,
+            what,
+        });
     }
 
     fn write(&mut self, account: u64, part: Part) {
@@ -712,39 +863,148 @@ mod tests {
     #[test]
     fn a_copy_that_is_done_after_signing_out_goes_too() {
         /// Another app that takes its time.
-        struct Slow(Receiver<()>);
+        struct Slow {
+            began: Sender<()>,
+            goes_on: Receiver<()>,
+            /// Another file for the same account can have made the folder again meanwhile.
+            again: Option<PathBuf>,
+        }
         impl Stream for Slow {
             fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                let _ = self.0.recv();
+                let _ = self.began.send(());
+                let _ = self.goes_on.recv();
+                if let Some(part) = &self.again {
+                    fs::create_dir_all(part.parent().unwrap())?;
+                    fs::write(part, "later")?;
+                }
                 Ok(0)
             }
         }
         let phone = Phone::new("late");
         let helper = phone.helper();
+        let source = "01".repeat(16);
         // The number of a file for a message, and that of one for Drive.
-        for file in [2, 1 << 62] {
-            let (go_on, waits) = channel();
-            let slow = Source::Stream(Box::new(Slow(waits)));
-            helper.take((1, file), MIRA.into(), slow, None, [1; 16]);
+        for (file, folder) in [(2, "copies"), (1 << 62, "copies-drive")] {
+            let path = phone.0.join(folder).join(MIRA).join(&source);
+            let half = path.with_extension("part");
+            for again in [None, Some(half.clone())] {
+                let (began, begins) = channel();
+                let (go_on, goes_on) = channel();
+                let slow = Slow {
+                    began,
+                    goes_on,
+                    again,
+                };
+                let slow = Source::Stream(Box::new(slow));
+                helper.take((1, file), MIRA.into(), slow, None, [1; 16]);
+                // Its folder is there now. If it went before that, the copy would fail at once.
+                begins.recv().unwrap();
+                helper.carry_out(Chore::Clear { owner: MIRA.into() });
+                // Answered in order, so the account is gone by then.
+                helper.collect((1, 5), MIRA.into(), Goal::Memory);
+                helper.carry_out(part(0, b"", true));
+                assert!(matches!(wait(&helper), Done::Loaded { .. }));
+                assert!(!half.exists());
+                go_on.send(()).unwrap();
+                let copy = Err(Lost::Unreadable);
+                assert_eq!(
+                    wait(&helper),
+                    Done::Taken {
+                        account: 1,
+                        file,
+                        copy
+                    }
+                );
+                assert!(!path.exists() && !half.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn a_choice_from_before_signing_out_brings_nothing_back() {
+        let phone = Phone::new("before");
+        let helper = phone.helper();
+        let source = |name: &str| {
+            let path = phone.0.join(name);
+            fs::write(&path, "a private letter").unwrap();
+            path
+        };
+        for (file, folder) in [(2, "copies"), (1 << 62, "copies-drive")] {
+            // Someone chose it, and the app that has it takes its time.
+            let whose = helper.whose(file, MIRA.into());
+            let again = whose.clone();
             helper.carry_out(Chore::Clear { owner: MIRA.into() });
-            // Answered in order, so the account is gone by then.
+            // Answered in order, so everything of the account is gone by then.
             helper.collect((1, 5), MIRA.into(), Goal::Memory);
             helper.carry_out(part(0, b"", true));
             assert!(matches!(wait(&helper), Done::Loaded { .. }));
-            go_on.send(()).unwrap();
-            let copy = Err(Lost::Unreadable);
-            assert_eq!(
-                wait(&helper),
-                Done::Taken {
+            // Now it comes: from the other app, or as something that this one made of it.
+            let (made, photo) = (source("made"), source("photo"));
+            let late = [
+                (Source::Stream(Box::new(&b"a private letter"[..])), whose),
+                (Source::File(made.clone()), again.clone()),
+                (Source::Picture(photo.clone(), b"small".to_vec()), again),
+            ];
+            for (late, whose) in late {
+                helper.take_for((1, file), whose, late, None, [1; 16]);
+                let copy = Err(Lost::Unreadable);
+                let taken = Done::Taken {
                     account: 1,
                     file,
-                    copy
-                }
-            );
-            for copies in [&helper.copies, &helper.originals] {
-                let source = "01".repeat(16);
-                assert_eq!(copies.read(MIRA, &source, false, 0..0), None);
+                    copy,
+                };
+                assert_eq!(wait(&helper), taken);
+                assert!(!phone.0.join(folder).join(MIRA).exists());
             }
+            assert!(!made.exists() && !photo.exists());
+            // Whoever signs in again can choose one.
+            let whose = helper.whose(file, MIRA.into());
+            let letter = Source::Stream(Box::new(&b"a letter"[..]));
+            helper.take_for((1, file), whose, letter, None, [1; 16]);
+            assert!(matches!(wait(&helper), Done::Taken { copy: Ok(_), .. }));
+        }
+    }
+
+    #[test]
+    fn drive_gets_a_large_photo_of_a_phone_byte_for_byte() {
+        use crate::photos::{SECRET, boxed, heic, holds};
+        const MIB: usize = 1 << 20;
+        let phone = Phone::new("heic");
+        let helper = phone.helper();
+        let mut photo = heic(b"heic", b"hvc1");
+        // More than one part of an upload.
+        let rest = vec![7_u8; 5 * MIB];
+        photo.extend(boxed(b"free", &[&rest]));
+        let file = 1 << 62;
+        assert!(is_original(file) && !is_original(2));
+        let picked = phone.0.join("IMG_0001.HEIC");
+        fs::write(&picked, &photo).unwrap();
+        // Android hands it over as a stream, and an iPhone as a file.
+        let stream = Source::Stream(Box::new(io::Cursor::new(photo.clone())));
+        for (name, source) in [(1, stream), (2, Source::File(picked))] {
+            helper.take((1, file), MIRA.into(), source, None, [name; 16]);
+            let Done::Taken { copy: Ok(kept), .. } = wait(&helper) else {
+                panic!("no copy")
+            };
+            assert!(!kept.asks);
+            assert_eq!(kept.size, photo.len() as u64);
+            let read = || {
+                let mut all = vec![];
+                for from in (0..kept.size).step_by(4 * MIB) {
+                    let to = (from + 4 * MIB as u64).min(kept.size);
+                    let part = helper.originals.read(MIRA, &kept.source, false, from..to);
+                    all.extend(part.unwrap());
+                }
+                all
+            };
+            assert!(read() == photo, "it isn’t what was picked");
+            // The question knows what it says, and an answer cleans the photo itself.
+            let finding = helper.originals.look(MIRA, &kept.source);
+            assert!(matches!(finding, Finding::Tells(_, tells) if tells.place));
+            let size = helper.originals.clean(MIRA, &kept.source).unwrap();
+            assert_eq!(size, kept.size);
+            let clean = read();
+            assert!(!holds(&clean, SECRET) && holds(&clean, b"every pixel of the photo"));
         }
     }
 
@@ -834,6 +1094,109 @@ mod tests {
         assert_eq!(says(&helper, Take::Leave), stayed);
         let path = phone.0.join("loads").join(MIRA).join(format!("1-{LOAD}"));
         assert!(!path.exists());
+    }
+
+    /// So many bytes of a photo come late.
+    const REST: usize = 20;
+
+    /// Another app that hands a photo over a piece at a time.
+    struct Pieces(Receiver<io::Result<Vec<u8>>>);
+
+    impl Stream for Pieces {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            // It is over once nothing more can come.
+            let piece = self.0.recv().unwrap_or_else(|_| Ok(vec![]))?;
+            into[..piece.len()].copy_from_slice(&piece);
+            Ok(piece.len())
+        }
+    }
+
+    /// Takes a photo with a place that comes like this, and says what came of it.
+    fn comes(helper: &Helper, file: u64, name: u8, rest: Option<io::Result<Vec<u8>>>) -> Done {
+        let (hand, pieces) = channel();
+        let source = Source::Stream(Box::new(Pieces(pieces)));
+        helper.take((1, file), MIRA.into(), source, None, [name; 16]);
+        let photo = picture(PLACE);
+        hand.send(Ok(photo[..photo.len() - REST].to_vec())).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        // Nobody hears of it before all of it is there.
+        assert!(helper.events().is_empty());
+        if let Some(rest) = rest {
+            hand.send(rest).unwrap();
+        }
+        drop(hand);
+        wait(helper)
+    }
+
+    /// The number of a file for a message, and that of one for Drive.
+    const BOTH: [u64; 2] = [2, 1 << 62];
+
+    #[test]
+    fn a_photo_that_comes_slowly_never_goes_with_its_place_unasked() {
+        let phone = Phone::new("slowly");
+        let helper = phone.helper();
+        let has = |bytes: &[u8], word: &[u8]| bytes.windows(word.len()).any(|own| own == word);
+        let look = |source: &str| {
+            let what = Copying::Look {
+                account: 1,
+                file: BOTH[1],
+                source: source.into(),
+            };
+            let owner = MIRA.into();
+            helper.carry_out(Chore::Copy { owner, what });
+            match wait(&helper) {
+                Done::Copied {
+                    what: Copied::Looked { finding, .. },
+                    ..
+                } => finding,
+                other => panic!("{other:?}"),
+            }
+        };
+        let whole = || {
+            let photo = picture(PLACE);
+            Some(Ok(photo[photo.len() - REST..].to_vec()))
+        };
+        // The rest never comes, although the other app says that this was all.
+        for (name, rest, is_whole) in [(1, whole(), true), (2, None, false)] {
+            let copy = |done| match done {
+                Done::Taken { copy: Ok(copy), .. } => copy,
+                other => panic!("{other:?}"),
+            };
+            let [message, drive] = BOTH;
+            let rest_again = if is_whole { whole() } else { None };
+            // In a message the place goes at once. Otherwise someone is asked.
+            let own = copy(comes(&helper, message, name, rest));
+            assert_eq!(own.asks, !is_whole);
+            let bytes = helper.copies.read(MIRA, &own.source, false, 0..own.size);
+            assert_eq!(has(&bytes.unwrap(), b"GPS"), !is_whole);
+            // In Drive someone is always asked.
+            let own = copy(comes(&helper, drive, name, rest_again));
+            match look(&own.source) {
+                Finding::Tells(_, tells) => assert!(is_whole && tells.place),
+                finding => assert!(!is_whole && finding == Finding::Unsure),
+            }
+        }
+        // Without a copy nobody can say what is in it.
+        assert_eq!(look(&"03".repeat(16)), Finding::Unsure);
+    }
+
+    #[test]
+    fn a_photo_that_can_not_be_read_to_its_end_goes_nowhere() {
+        let phone = Phone::new("breaks");
+        let helper = phone.helper();
+        for file in BOTH {
+            let breaks = Some(Err(io::ErrorKind::BrokenPipe.into()));
+            let copy = Err(Lost::Unreadable);
+            let taken = Done::Taken {
+                account: 1,
+                file,
+                copy,
+            };
+            assert_eq!(comes(&helper, file, 1, breaks), taken);
+        }
+        for copies in [&helper.copies, &helper.originals] {
+            assert_eq!(copies.read(MIRA, &"01".repeat(16), false, 0..0), None);
+        }
     }
 
     #[test]
@@ -986,6 +1349,111 @@ mod tests {
         helper.carry_out(part(0, b"", true));
         wait(&helper);
         assert!(!copies.join(MIRA).exists() && !loads.join(MIRA).exists());
+    }
+
+    #[test]
+    fn a_player_begins_with_the_parts_that_it_needs() {
+        use aulora_media_kind::samples;
+
+        let phone = Phone::new("player");
+        let helper = phone.helper();
+        let film = samples::long_film(3 * PART as usize);
+        let fetch = |size: usize| Chore::Fetch {
+            account: 1,
+            load: 5,
+            owner: MIRA.into(),
+            size: size as u64,
+        };
+        let come = || {
+            let Done::Track { what, .. } = wait(&helper) else {
+                panic!("no part of a track")
+            };
+            what
+        };
+        let give = |bytes: &[u8], from: u64| {
+            let own = &bytes[from as usize..];
+            let own = &own[..own.len().min(PART as usize)];
+            helper.carry_out(part(from, own, false));
+            come()
+        };
+        helper.carry_out(fetch(film.len()));
+        // What describes it stands at its end, so that comes next.
+        let first = give(&film, 0).unwrap();
+        assert_eq!((first.track.is_none(), first.done), (true, PART));
+        let end = first.next.unwrap();
+        assert_eq!(end, 3 * PART);
+        let second = give(&film, end).unwrap();
+        let track = second.track.unwrap();
+        assert!(track.kind.is_film);
+        assert_eq!(second.next, Some(PART));
+        // It plays already. Nobody finds a file of it.
+        let (reader, _leash) = track.coming.open();
+        let mut start = [0; 8];
+        reader.fill(0, &mut start).unwrap();
+        assert!(start[..] == film[..8]);
+        let folder = phone.0.join("loads").join(MIRA);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        let third = give(&film, PART).unwrap();
+        assert_eq!(third.track, Some(track.clone()));
+        let last = give(&film, 2 * PART).unwrap();
+        assert_eq!((last.next, last.done), (None, film.len() as u64));
+
+        // Whatever somebody called it, it is a sound.
+        let sound = samples::silence();
+        helper.carry_out(fetch(sound.len()));
+        let kind = give(&sound, 0).unwrap().track.unwrap().kind;
+        assert_eq!((kind.ending, kind.is_film), ("wav", false));
+    }
+
+    #[test]
+    fn what_no_player_gets_says_why() {
+        use aulora_media_kind::samples;
+
+        let phone = Phone::new("refused");
+        let helper = phone.helper();
+        let fetch = |size: usize| {
+            helper.carry_out(Chore::Fetch {
+                account: 1,
+                load: 5,
+                owner: MIRA.into(),
+                size: size as u64,
+            });
+        };
+        let failed = || match wait(&helper) {
+            Done::Track { what: Err(why), .. } => why,
+            other => panic!("{other:?}"),
+        };
+        for bad in [
+            samples::reference(),
+            b"#EXTM3U\nhttps://example.org/a.ts".to_vec(),
+        ] {
+            fetch(bad.len());
+            helper.carry_out(part(0, &bad, true));
+            assert!(failed().contains("play"));
+        }
+        // The server says another size than it has.
+        fetch(100);
+        helper.carry_out(part(0, b"half", true));
+        assert_eq!(failed(), CUT);
+        // Nobody wants the rest, and what comes all the same finds nobody.
+        fetch(100);
+        helper.carry_out(Chore::Drop {
+            account: 1,
+            load: 5,
+        });
+        helper.carry_out(part(0, &[0; 100], true));
+        // The connection breaks for good, which is said in its own words.
+        fetch(100);
+        helper.carry_out(Chore::Part {
+            account: 1,
+            part: Part {
+                load: 5,
+                from: 0,
+                bytes: Err("The server is gone.".into()),
+                is_last: true,
+            },
+        });
+        assert_eq!(failed(), "The server is gone.");
     }
 
     /// A made-up photo with this between its beginning and its drawing.

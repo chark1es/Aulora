@@ -15,7 +15,7 @@ use aulora_account::{
     fixtures::{self, id},
 };
 use aulora_api::{
-    Code, Failure, Id, Server,
+    Code, Failure, Id, Server, SessionOver,
     chat::{Mentions, Message, Replies, Unread},
     identity::Device,
 };
@@ -113,6 +113,8 @@ pub(crate) struct World {
     pub meetings: BTreeMap<String, Value>,
     pub waiting: Value,
     pub wakes: BTreeMap<String, Value>,
+    /// What this phone was woken for and is over.
+    pub gone: Value,
     /// These channels aren't for Mira any more.
     pub lost: BTreeSet<String>,
     /// Mira isn't in the workspace any more.
@@ -156,6 +158,7 @@ impl World {
             meetings: BTreeMap::new(),
             waiting: json!([]),
             wakes: BTreeMap::new(),
+            gone: json!([]),
             lost: BTreeSet::new(),
             removed: false,
             timeout: None,
@@ -374,6 +377,7 @@ impl World {
                 let wake = args["wake"].as_str().unwrap_or("w1");
                 self.wakes.get(wake).cloned().unwrap_or_default()
             }
+            "notifications.seen" => self.gone.clone(),
             "calls.get" => self.calls.get(text("call")).cloned().ok_or_else(gone)?,
             "meetings.get" => {
                 let found = self.meetings.get(text("meeting"));
@@ -564,6 +568,7 @@ impl App {
             session: id("s1"),
             token: Secret::new("t0ken"),
             deleting: false,
+            lapsed: None,
         });
         let saved = Saved {
             accounts: kept.collect(),
@@ -599,6 +604,10 @@ impl App {
     pub fn launch(&mut self) {
         self.sign_in();
         self.pass(1_000);
+    }
+
+    pub fn store(&mut self, origin: &str) -> &mut Store {
+        self.stores.get_mut(origin).unwrap()
     }
 
     pub fn number(&self) -> u64 {
@@ -1070,6 +1079,15 @@ impl App {
         for (socket, _) in sockets {
             let refused = None;
             self.events.push_back(Event::Closed { socket, refused });
+        }
+        self.settle();
+    }
+
+    /// The password is another one now, so everybody has to sign in again.
+    pub fn lapse(&mut self) {
+        let reason = Some(SessionOver::PasswordChanged);
+        for (socket, _) in std::mem::take(&mut self.sockets) {
+            self.hear(socket, Server::SignInRequired { reason });
         }
         self.settle();
     }

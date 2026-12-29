@@ -135,6 +135,22 @@ pub fn on_intercept_touch_event<'local>(
     pass_on(env, (id, screen), &touch).map(|goes| goes == Goes::Nowhere)
 }
 
+/// The rest of a touch that the screen has taken.
+pub fn on_touch_event<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    screen: jint,
+    touch: MotionEvent<'local>,
+) -> Result<()> {
+    let Some((host, shown)) = host::current(id, screen) else {
+        return Ok(());
+    };
+    let place = (touch.get_x(env)?, touch.get_y(env)?);
+    let action = touch.get_action_masked(env)?;
+    shown.follows(env, &host, action, place)
+}
+
 pub fn dispatch_touch_event<'local>(
     env: &mut Env<'local>,
     _: JClass<'local>,

@@ -13,6 +13,7 @@
 -keep class dev.spwnd.aulora.ui.BackListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.BackGestureListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.ProseField { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.ui.MessageField { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.MessageText { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ui.Labels { <init>(...); native <methods>; }
 -keep class androidx.recyclerview.widget.RecyclerView {
@@ -34,6 +35,7 @@
     void notifyItemRangeChanged(int, int);
     void notifyItemRangeInserted(int, int);
     void notifyItemRangeRemoved(int, int);
+    void notifyItemMoved(int, int);
     void notifyDataSetChanged();
 }
 -keep class androidx.recyclerview.widget.RecyclerView$ViewHolder {
@@ -74,6 +76,8 @@
 -keep class dev.spwnd.aulora.EngineNotice { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.PictureListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.WindowListener { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.FileSource { <init>(...); native <methods>; }
+-keep class dev.spwnd.aulora.CaptionListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.ScreenListener { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.PushService { <init>(...); native <methods>; }
 -keep class dev.spwnd.aulora.TokenListener { <init>(...); native <methods>; }

@@ -77,7 +77,8 @@ impl Seen<'_> {
             );
             let question = self.ask(
                 format!("Sign out {name}?"),
-                "It has to sign in again to see anything. What it hasn’t sent yet may be lost.",
+                "Everything of this workspace is deleted there as soon as it is online, also what it \
+                 hasn’t sent.",
                 "Sign out",
                 Act::EndSession(session.id.clone()),
             );
@@ -86,7 +87,8 @@ impl Seen<'_> {
         if sessions.len() > 1 {
             let question = self.ask(
                 "Sign out every other device?".into(),
-                "Someone has to sign in again on each of them.",
+                "Everything of this workspace is deleted on each of them as soon as it is online, \
+                 also what it hasn’t sent.",
                 "Sign them out",
                 Act::EndOthers,
             );

@@ -19,7 +19,8 @@ What is here draws that and carries it out, on the foundation of
 | [`talk.rs`](src/talk.rs), [`message.rs`](src/message.rs) | A conversation or a thread: its list, the field, and one message |
 | [`emojis.rs`](src/emojis.rs) | All emojis, to react with one |
 | [`call.rs`](src/call.rs), [`sound.rs`](src/sound.rs) | The screen of a call, and the phone's sound for it: the microphone's question, interruptions, and where the sound goes |
-| [`entry.rs`](src/entry.rs) | The field, which also takes a picture that someone pastes |
+| [`entry.rs`](src/entry.rs) | The field, which also takes files that someone pastes |
+| [`play.rs`](src/play.rs) | A film or a sound of a message, with iOS's own player |
 | [`going.rs`](src/going.rs), [`tile.rs`](src/tile.rs), [`look.rs`](src/look.rs) | Files above the field, a file in a message, and one picture on a screen of its own |
 | [`pick.rs`](src/pick.rs), [`files.rs`](src/files.rs), [`image.rs`](src/image.rs) | The system's sheets for photos and documents, what becomes of a picked file, and reading and making pictures |
 | [`visit.rs`](src/visit.rs) | The system's sheet for signing in with a provider |
@@ -50,8 +51,9 @@ The checks in [`device`](device/lib.rs) look at an app from outside, in Apple's 
 
 - **Choosing.** Photos and documents come from the system's own sheets, which run outside of the app. It needs no
   permission, and sees only what someone picks. A photo that is only in iCloud shows how far it is.
-- **HEIC photos become JPEG**, because not every browser can show them. The others keep their pixels. Pick a photo
-  through Files to send the original.
+- **HEIC photos from the photo library become JPEG** in their full size, because not every browser can show them, and
+  Drive has no preview of a HEIC. The others keep their pixels. Pick a photo through Files to send or add the original.
+  A JPEG for Drive says what the photo said, also where it was taken, so the question about the place stays.
 - **Where a photo or a film was taken** never leaves the phone by accident. `aulora-client-clean` takes the place and the
   camera out of the copy, whatever kind of file it is and wherever it comes from. If it can't, the file waits above the
   field, and someone decides.
@@ -63,14 +65,22 @@ The checks in [`device`](device/lib.rs) look at an app from outside, in Apple's 
   and goes on when someone comes back.
 - **Saving** opens the system's sheet, which offers Photos, Files and other apps.
 
-- **Pasting.** The field takes a picture from the clipboard. What has words too is pasted as words.
+- **Pasting and dropping.** The field takes pictures, films and other files from the clipboard, and files of other
+  apps can be dropped anywhere in the conversation. They go the same way as picked photos. What has words too is
+  pasted as words. Nobody has tried yet whether the stickers of Apple's keyboard arrive.
 - **The camera** is asked for once, by iOS, when someone first takes a photo. A simulator has none.
 
 - **Films** from the photo library go as they are, without the place. Newer iPhones film in HEVC, which not every
   browser can play.
 
-Not there yet: PDFs in the app, and a stand-in for a picture
-that is still loading.
+- **Films and sounds** play in their message and on the file's own screen, with one `AVPlayer` that goes along. It asks
+  for the file through [`aulora-player-apple`](../../crates/player-apple/README.md), and waits there for parts that are
+  still on their way. A film has iOS's own controls: the full screen, the speed, and the captions as the settings of iOS have
+  them. A sound has a small bar of ours, with labels for VoiceOver.
+- **Other apps' sound** pauses while something plays here, and goes on about a second after ours has become quiet. iOS
+  pauses ours for a phone call and when a headset is pulled out, and the client does while a call rings or is on.
+
+Not there yet: PDFs in the app.
 
 # The demo
 

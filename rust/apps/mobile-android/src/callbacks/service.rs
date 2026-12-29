@@ -1,5 +1,5 @@
-//! The foreground audio service and its listeners, for a call and for the trial, and the
-//! trial's audio thread.
+//! The foreground audio service and its listeners, for a call, for what someone plays and for the
+//! trial, and the trial's audio thread.
 
 use jni::{
     Env,
@@ -11,7 +11,7 @@ use jni::{
 
 use crate::{
     android::{Intent, Service, VoiceService},
-    call, voice,
+    call, play, voice,
 };
 
 /// Audio that ended with its process doesn't start again by itself.
@@ -56,6 +56,9 @@ pub fn on_audio_focus_change<'local>(
     _: jint,
     change: jint,
 ) -> Result<()> {
+    if play::is_mine(id) {
+        return play::focus_changed(env, change);
+    }
     if call::is_mine(id) {
         return call::focus_changed(env, change);
     }
@@ -63,6 +66,10 @@ pub fn on_audio_focus_change<'local>(
 }
 
 fn outputs_changed(env: &mut Env, id: jlong) -> Result<()> {
+    if play::is_mine(id) {
+        // Android sends the sound there by itself.
+        return Ok(());
+    }
     if call::is_mine(id) {
         call::outputs_changed(env, id)
     } else {
@@ -85,6 +92,9 @@ pub fn on_audio_devices_removed<'local>(
     id: jlong,
     _: jint,
 ) -> Result<()> {
+    if play::is_mine(id) {
+        return play::unplugged(env);
+    }
     outputs_changed(env, id)
 }
 

@@ -1,7 +1,7 @@
 name: Rust iPhone app with calls
 
-# Lints, compiles and links the app with LiveKit for real phones, and says how large it is. Nothing
-# runs here, and nothing is kept: only a libwebrtc without H.264 may be handed out.
+# Lints the app with LiveKit for real phones, and packages it as a release with calls would. Nothing
+# runs here, and nothing is kept: only the owner decides when an app with calls is handed out.
 #
 # Macs are few, and rust-ios.yml checks the app without LiveKit. So this is only for what calls
 # are made of.
@@ -20,8 +20,10 @@ permissions:
 jobs:
   phone:
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
+      RELEASE_VERSION: 2.0.0-test
+      BUILD_NUMBER: 1000001
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
       # libwebrtc has methods that the linker leaves out otherwise, and the app ends over that.
       CARGO_TARGET_AARCH64_APPLE_IOS_RUSTFLAGS: -C link-args=-ObjC
@@ -54,16 +56,19 @@ jobs:
         run: |
           cargo clippy --release --locked -p aulora-mobile-ios --lib --bins \
             --features calls --target aarch64-apple-ios -- -D warnings
-      - name: Build the app
+      - name: Package it as a release would
         run: |
-          cargo build --release --locked -p aulora-mobile-ios --bin aulora-mobile-ios \
-            --features calls --target aarch64-apple-ios
-      - name: Is LiveKit in it, and how large is it?
+          apps/mobile-ios/package.sh --calls "$RUNNER_TEMP/app"
+          apps/mobile-ios/sign.py "$RUNNER_TEMP/app/Aulora.app" "$RUNNER_TEMP/calls.ipa"
+      - name: Check the package, and that the check can fail
         run: |
-          app=target/aarch64-apple-ios/release/aulora-mobile-ios
-          # Without the feature this would link too, and show nothing.
-          names=$(xcrun nm "$app" | grep -c RTC) || { echo "::error::There is no libwebrtc in the app"; exit 1; }
-          cp "$app" "$RUNNER_TEMP/app"
-          xcrun strip -u -r "$RUNNER_TEMP/app"
-          size=$(stat -f %z "$RUNNER_TEMP/app")
-          echo "The program is $((size / 1000000)) MB without its names, of which $names are libwebrtc's." | tee -a "$GITHUB_STEP_SUMMARY"
+          apps/mobile-ios/check.py --calls "$RUNNER_TEMP/calls.ipa"
+          # What a release without calls would have to notice.
+          if apps/mobile-ios/check.py "$RUNNER_TEMP/calls.ipa" 2> "$RUNNER_TEMP/refused"; then
+            echo "::error::An app with calls passes for one without"
+            exit 1
+          fi
+          for problem in "background modes" "microphone" "libwebrtc is in it"; do
+            grep -F "$problem" "$RUNNER_TEMP/refused"
+          done
+          python3 -B deploy/release/sizes.py "$RUNNER_TEMP/calls.ipa" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -223,14 +223,15 @@ fn what_1x_has_of_an_account_goes_only_after_a_deletion() {
     assert_eq!((forgets(&mut phone), left.count()), (None, 4));
     let left = Left::new("ended");
     let mut phone = at_home(&left);
-    phone.hear(Server::SignInRequired);
+    let reason = Some(SessionOver::Ended);
+    phone.hear(Server::SignInRequired { reason });
     assert_eq!((forgets(&mut phone), left.count()), (None, 4));
 
     let left = Left::new("deleted");
     let mut phone = at_home(&left);
     phone.press("Delete account");
     phone.press("Delete account");
-    phone.hear(Server::SignInRequired);
+    phone.hear(Server::SignInRequired { reason: None });
     let forget = Hint::Forget1x {
         user: id("mira"),
         address: SERVER.into(),
@@ -251,7 +252,7 @@ fn the_session_can_end_before_the_answer_to_a_deletion() {
     let account = phone.account;
     phone.press("Delete account");
     phone.press("Delete account");
-    phone.hear(Server::SignInRequired);
+    phone.hear(Server::SignInRequired { reason: None });
     assert_eq!(phone.errands.last(), Some(&format!("clear {account}")));
     assert!(status(&mut phone.client).contains("while your account there was being deleted"));
 
@@ -277,15 +278,19 @@ fn the_session_can_end_before_the_answer_to_a_deletion() {
     phone.out.clear();
     phone.call(|client, now| client.handle(Event::Woke(timer), now));
     let socket = socket(&phone.out);
-    phone.call(|client, now| client.handle(Event::Unauthorized { socket }, now));
+    phone.call(|client, now| {
+        let reason = None;
+        client.handle(Event::Unauthorized { socket, reason }, now)
+    });
     assert_eq!(phone.errands.last(), Some(&format!("clear {account}")));
 
     // While the question for the password is open, nothing was deleted.
     let mut phone = Phone::at_home();
     let account = phone.account;
     deleting(&mut phone);
-    phone.hear(Server::SignInRequired);
-    assert_eq!(phone.errands.last(), Some(&format!("close {account}")));
+    phone.hear(Server::SignInRequired { reason: None });
+    // So its store stays for the next sign-in.
+    assert_eq!(phone.errands, [format!("open {account}")]);
     assert!(!status(&mut phone.client).contains("deleted"));
 }
 
@@ -786,4 +791,123 @@ fn whoever_leaves_reads_about_a_profile_that_isnt_saved() {
         text.starts_with("Whatever you haven’t sent or saved"),
         "{text}"
     );
+}
+
+#[test]
+fn whoever_hides_the_app_in_the_switcher_does_it_for_this_phone() {
+    use crate::account::HIDING;
+    let kept = |phone: &mut Phone| {
+        let hints = phone.client.hints().into_iter();
+        let mut kept = hints.filter_map(|hint| match hint {
+            Hint::KeepHiding(text) => Some(text),
+            _ => None,
+        });
+        let text = kept.next();
+        assert_eq!(kept.next(), None, "only the last one matters");
+        text
+    };
+    let mut phone = Phone::at_home();
+    assert!(!phone.client.hides_itself());
+    let row = phone.row(HIDING);
+    assert_eq!((row.check, row.sign), (Some(false), Sign::Switch));
+    phone.press(HIDING);
+    assert!(phone.client.hides_itself());
+    assert_eq!(phone.row(HIDING).check, Some(true));
+    let on = kept(&mut phone).unwrap();
+    phone.press(HIDING);
+    phone.press(HIDING);
+    phone.press(HIDING);
+    let off = kept(&mut phone).unwrap();
+    assert!(!phone.client.hides_itself());
+
+    // It stays with the phone, also once nobody is signed in any more.
+    let starts = |text: Option<&str>| {
+        let mut phone = Phone::at_home();
+        phone.client.use_hiding(text);
+        assert_eq!(kept(&mut phone), None);
+        phone
+    };
+    let mut phone = starts(Some(&on));
+    assert_eq!(phone.row(HIDING).check, Some(true));
+    phone.act(&Action::SignOut(phone.account));
+    assert!(phone.client.hides_itself());
+    assert!(!starts(Some(&off)).client.hides_itself());
+    assert!(!starts(None).client.hides_itself());
+    // They chose something, and nobody can read what.
+    assert!(starts(Some("")).client.hides_itself());
+}
+
+fn lapses(phone: &mut Phone, reason: SessionOver) {
+    let reason = Some(reason);
+    phone.hear(Server::SignInRequired { reason });
+}
+
+fn labels(phone: &mut Phone) -> Vec<String> {
+    let buttons = view(&mut phone.client).shape.buttons.into_iter();
+    buttons.map(|button| button.label).collect()
+}
+
+/// A new password ends the session on this phone too. Nobody loses what they were writing.
+#[test]
+fn whoever_has_to_sign_in_again_keeps_their_draft_and_sees_nothing_else() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let account = phone.account;
+    phone.write("half a thought");
+    phone.pass(1_000);
+    lapses(&mut phone, SessionOver::PasswordChanged);
+    let shown = view(&mut phone.client);
+    assert!(shown.rows.is_empty() && shown.shape.fields.is_empty());
+    let text = shown.shape.text.unwrap();
+    assert!(text.contains("password of this account"), "{text}");
+    assert!(text.contains("still on this phone"), "{text}");
+    let both = ["Sign in again", "Remove from this phone"];
+    assert_eq!(labels(&mut phone), both);
+    let draft = phone.stores[&account].0.draft("chat:general", "").unwrap();
+    assert_eq!(draft.text, "half a thought");
+
+    // Nothing leads past that, such as an old notice or a link.
+    phone.act(&Action::OpenChannel(account, id("general")));
+    assert_eq!(labels(&mut phone), both);
+    phone.pass(60_000);
+    assert_eq!(labels(&mut phone), both);
+
+    // The server is known already.
+    phone.out.clear();
+    phone.press("Sign in again");
+    let asks = |one: &Do| matches!(one, Do::Check { origin, .. } if origin.as_str() == SERVER);
+    assert!(phone.out.iter().any(asks), "{:?}", phone.out);
+    phone.act(&Action::Back);
+    assert_eq!(labels(&mut phone), both);
+}
+
+#[test]
+fn removing_an_account_without_a_session_asks_first_and_clears_everything() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let account = phone.account;
+    lapses(&mut phone, SessionOver::RanOut);
+    phone.out.clear();
+    phone.press("Remove from this phone");
+    assert!(phone.client.has(account));
+    assert_eq!(labels(&mut phone), ["Remove", "Cancel"]);
+    phone.press("Remove");
+    assert!(!phone.client.has(account));
+    assert_eq!(phone.errands.last(), Some(&format!("clear {account}")));
+    let paths: Vec<_> = sent(&phone.out).into_iter().map(|one| one.1).collect();
+    assert!(!paths.contains(&"/v2/auth/sign-out"), "{paths:?}");
+}
+
+/// The account was deleted, or lost its place, after the password had changed.
+#[test]
+fn an_account_without_a_session_can_still_lose_everything() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let account = phone.account;
+    lapses(&mut phone, SessionOver::PasswordChanged);
+    phone.is_left();
+    phone.out.clear();
+    phone.call(|client, now| client.shown(true, now));
+    let (ticket, _) = only(&phone.out, ME);
+    let body = json!({"code": "sign_in_required", "message": "Sign in.", "reason": "ended"});
+    phone.call(|client, now| client.handle(reply(ticket, 401, body), now));
+    assert!(!phone.client.has(account));
+    assert_eq!(phone.errands.last(), Some(&format!("clear {account}")));
 }

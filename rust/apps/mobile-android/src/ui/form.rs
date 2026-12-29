@@ -15,11 +15,15 @@ use jni::{
     sys::{jfloat, jint},
 };
 
-use super::{FIRST_BUTTON, page::PageTouches, parts::Buttons, say_status, status_line};
-use crate::{android::*, app::App};
+use super::{
+    FIRST_BUTTON,
+    page::PageTouches,
+    parts::Buttons,
+    play::{Controls, Spot},
+    say_status, status_line,
+};
+use crate::{android::*, app::App, files::LARGE};
 
-/// The longest side of a picture on a screen of its own, in pixels.
-const LARGE: jint = 2048;
 /// The number of the button beside the first password, before those of the form. The next one is
 /// one lower.
 const REVEAL: jint = FIRST_BUTTON - 1;
@@ -27,6 +31,10 @@ const SHOW: &str = "Show password";
 const HIDE: &str = "Hide password";
 /// Of a password that can be read. It is a value of `InputType`.
 const READABLE: jint = 0x1 | 0x90;
+/// The space beside a film, on both sides together.
+const BESIDE: f32 = 32.;
+/// How much of the window's height a film takes at most.
+const TALLEST: f32 = 0.6;
 const NO_PICTURE: &str = "This picture can’t be shown here. Save it to open it.";
 
 pub struct Form {
@@ -37,6 +45,8 @@ pub struct Form {
     fields: Vec<(Kind, Global<EditText<'static>>)>,
     buttons: Buttons,
     reveals: Vec<Reveal>,
+    /// If something plays here.
+    controls: Option<Controls>,
     touches: PageTouches,
 }
 
@@ -115,6 +125,21 @@ impl Form {
         // Large text in landscape can need more room than there is, so it scrolls.
         let touches = PageTouches::on(env, host, number, (&frame.root, &column), &column)?;
 
+        let controls = match app.track().0.zip(shape.plays.clone()) {
+            Some((track, file)) => {
+                let metrics = context.get_resources(env)?.get_display_metrics(env)?;
+                let wide = (metrics.width_pixels(env)? - style.px(BESIDE)).max(1) as f32;
+                let high = metrics.height_pixels(env)? as f32 * TALLEST;
+                let spot = Spot {
+                    file,
+                    name: None,
+                    most: Some((wide, high)),
+                };
+                let place = (&column, &frame.click);
+                Some(Controls::new(env, host, place, &track.kind, spot, None)?)
+            }
+            None => None,
+        };
         if let Some(words) = &shape.text {
             let text = style.text(env, context, Size::Copy, style.palette.text, &style.body)?;
             set_text(env, &text, words)?;
@@ -170,6 +195,7 @@ impl Form {
             fields,
             buttons,
             reveals,
+            controls,
             touches,
             base: Base::new(env, frame)?,
         })
@@ -234,7 +260,14 @@ impl Screen for Form {
             // It has just moved, and a line above it is enough for that.
             (Some(name), _) => self.buttons.named(env, name, self.touches.across())?,
             (None, Some((reveal, _))) => return reveal.turn(env, host),
-            (None, None) => self.buttons.action(id),
+            (None, None) => {
+                if let Some(controls) = &self.controls
+                    && controls.click(env, &self.app, id)?
+                {
+                    return Ok(());
+                }
+                self.buttons.action(id)
+            }
         };
         let Some(action) = action else {
             return Ok(());
@@ -283,6 +316,9 @@ impl Screen for Form {
             } else {
                 status = status.or(Some("Loading…"));
             }
+        }
+        if let Some(controls) = &self.controls {
+            controls.show(env, self.app.playing.player().as_ref())?;
         }
         say_status(env, &self.status, status)?;
         if !self.touches.holds() {

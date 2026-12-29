@@ -232,6 +232,15 @@ finds_faults() {
   return 1
 }
 
+# <folder> <simulator> <app>. The screen of a made-up call, and once with another call that rings
+# on top of what somebody has to read, which has to be noticed.
+call_stays() {
+  run_checks "$1" "$2" "$3" "" AuloraProbeChecks/testCall
+  [[ "$passed/$failed" == 1/0 ]] || return 1
+  run_checks "$1" "$2" "$3" covered AuloraProbeChecks/testCall
+  [[ "$passed/$failed" == 0/1 ]] && grep -q "It can be read" "$1/summary.json"
+}
+
 # <folder> <simulator> <app> <text>. One that isn't found must not go unnoticed.
 passes() {
   local count
@@ -325,10 +334,12 @@ check_server() {
   step "nothing comes in while nobody writes" "${run[@]}" testServerNews 0/1 chat.send || true
   step "nobody comes back to a conversation that they never opened" \
     "${run[@]}" testServerReturns 0/1 conversation || true
+  step "no rows are made up before they come" "${run[@]}" testServerLate 0/1 rows || true
   step "a page that didn't end the app isn't closed" \
     "${run[@]}" testServerGivesUp 0/1 end || true
   step "a card that goes elsewhere isn't in the next column" \
     "${run[@]}" testBoardMove 0/1 move || true
+  step "a card that nobody carries stays" "${run[@]}" testBoardCarry 0/1 carry || true
   step "nobody else's title is made up" \
     "${run[@]}" testBoardTwoWrite 0/1 board.update_card || true
   step "a board that nobody takes away stays" "${run[@]}" testBoardLost 0/1 board.share || true
@@ -337,6 +348,7 @@ check_server() {
   step "no draft of a meeting is made up" "${run[@]}" testMeetingPlan 0/1 type || true
   step "a message that isn't an answer doesn't look like one" \
     "${run[@]}" testTalkAnswer 0/1 reply || true
+  step "no members come by themselves" "${run[@]}" testTalkMembers 0/1 swipe || true
   step "another emoji isn't taken for the right one" \
     "${run[@]}" testTalkReaction 0/1 rocket || true
   step "nobody else's reaction is made up" "${run[@]}" testTalkReaction 0/1 chat.react || true
@@ -373,12 +385,14 @@ check_server() {
 
   "${all[@]}" "signed in" \
     testAccountLook passed "they see where they are signed in, and a question before the end" \
+    testBoardCarry passed "a finger carries a card into the next column" \
     testBoardLost passed "a lost board goes, and the words for it stay" \
     testBoardMove passed "a card is made, moved, and found with a swipe" \
     testBoardTwoWrite passed "someone decides between two titles" \
     testMeetingComes passed "a meeting comes, changes and goes, in the calendar too" \
     testMeetingPlan passed "a meeting is planned, and a draft is there after the app was ended" \
     testServerGivesUp passed "a page that ended the app isn't opened again" \
+    testServerLate passed "iOS finds rows that come after it has looked" \
     testServerMessage passed "they read and answer a message" \
     testServerNews passed "what somebody else writes comes in" \
     testServerReturns passed "the app opens there again, and the lists are behind it" \
@@ -393,6 +407,7 @@ check_server() {
     testNoteTyping passed "a letter is as fast in a long note" \
     testTalkAnswer passed "they answer one message" \
     testTalkAudit passed "everyone can use the conversations" \
+    testTalkMembers passed "a swipe leads from a conversation to its members" \
     testTalkNoCalls passed "a server without calls says so" \
     ${photos[@]+"${photos[@]}"} \
     testTalkReaction passed "an emoji is found by its name, and said by it" \
@@ -406,7 +421,8 @@ check_server() {
   xcrun simctl ui "$2" content_size large || true
   # Nobody is signed in after it.
   "${all[@]}" "at the end" \
-    testAccountSignOut passed "signing out leaves nothing" || true
+    testAccountSignOut passed "signing out leaves nothing" \
+    testAccountTwo passed "one of two signs out, and only theirs goes" || true
   step "every check has a step that it has to pass" all_proven || true
 }
 
@@ -465,7 +481,7 @@ entitlements=$work/entitlements.plist
 sed "s/dev\.spwnd\.aulora\.rust-preview/$probe_id/g" \
   "$CARGO_TARGET_DIR/dev.spwnd.aulora.rust-preview.entitlements" > "$entitlements"
 grep -q "$probe_id" "$entitlements"
-cargo rustc --locked -p aulora-mobile-ios --target "$triple" --example probe -- \
+cargo rustc --locked -p aulora-mobile-ios --target "$triple" --features trial --example probe -- \
   -C "link-arg=-Wl,-sectcreate,__TEXT,__entitlements,$entitlements"
 package_probe "$work"
 package_checks "$work/checks" "$built/libchecks.dylib"
@@ -497,6 +513,8 @@ for version in "$@"; do
       can_fail "$work/checks" "$phone" "$work/Probe.app" || true
     step "an audit finds what nobody can use" \
       finds_faults "$work/checks" "$phone" "$work/Probe.app" || true
+    step "a call keeps what has to be seen, with any letters" \
+      call_stays "$work/checks" "$phone" "$work/Probe.app" || true
     step "the app passes every check" passes "$work/checks" "$phone" "$app" \
       "Enter the address of your workspace’s server." || true
   fi

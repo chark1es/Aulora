@@ -40,7 +40,14 @@ reports what a person did. Everything that is the same on both phones is written
   in place of another, and other buttons on a call's page. The window decides that when the finger comes down, in `gate`.
   What a tap has asked for waits for nothing, and neither does a screen reader, which has read the button out.
 - **Lost access removes** what it showed at once, on every stack. Only `News::Closed` means that.
-- **Signing out** ends the connection first and asks before unsent work would go.
+- **Signing out** ends the connection first and asks before unsent work would go. Then everything of the account is
+  deleted. The same happens without a question once the server says that somebody signed this phone out from another
+  device, or that the account is deleted or has no place in the workspace any more. An app that ends meanwhile finishes
+  it at the next start.
+- **A session that only ran out**, or that ended because of a new password, costs nobody a draft. The account stays in the
+  list with "Sign in again" and "Remove from this phone", and shows nothing else. If the server gives no reason, it is
+  the same. So whoever has lost a phone signs it out in the list of devices: a new password deletes nothing there, and the
+  page for it says so. Whenever the app is opened, it asks whether such an account is gone for good meanwhile.
 - **What waits, says so.** Offline, sending and refused are words on the screen, and VoiceOver hears each
   change once.
 - **A check has to be able to fail.** Each check in the simulator is also run once against a planted fault.
@@ -100,9 +107,14 @@ the keychain (-34018). It works with made-up entitlements in a section of the pr
 for the simulator too. `simulator.sh` adds them.
 
 **What the job checks today:** the keychain, that a check can fail, that the app opens and goes on, the keyboard of
-the address field, typing while the phone is turned, a server that is away, and Apple's accessibility audit in both
-directions, each once the screen has come to rest. What the audit finds fails the check, with the element, its place and a
-picture. If the app doesn't open, it skips the rest on that iOS. Every log and a picture of the app are kept for
+the address field, typing while the phone is turned, a server that is away, a link that starts the app or finds it
+open, and Apple's accessibility audit in both directions, each once the screen has come to rest. What the audit finds
+fails the check, with the element, its place and a picture. In the offline demo of `demo.aulora.example`, it also plays
+a film and a sound, on their own screens and in their message, pauses both, and sees that only one of them plays and
+that neither goes on after its screen or its conversation.
+A small app beside it shows the screen of a made-up call, because the simulator has no LiveKit: the sentences about a
+transcript and the way out have to stay when somebody scrolls, also with the largest letters.
+If the app doesn't open, it skips the rest on that iOS. Every log and a picture of the app are kept for
 seven days. The other rows of the table are still to come.
 
 **With a server** there is a job of its own, [Rust iPhone app with a server](../../.github/workflows/rust-ios-server.yml),
@@ -131,9 +143,16 @@ same title as somebody else, and loses a board in the middle of a sentence. Andr
 
 **Notes** have theirs in [`notes.rs`](../../rust/apps/mobile-ios/device/notes.rs): writing with a button for Markdown and
 "Undo", somebody else who writes at the same time, a draft after the app was ended, a text that grows, and lost access.
-One opens a note before its text has come from the disk, which iOS once took for a page without anything on it. Left to
-luck, that happened in about two of nine starts. So the check holds the disk with a file whose name it gives the app in
-`AULORA_HOLD`, looks at the page, and lets go. Only a debug build knows of this.
+One opens a note before its text has come from the disk, which iOS once took for a page without anything on it.
+
+**A table without rows stays empty for iOS.** If it looks into one before the first row is there, it remembers that. The
+rows come and everybody sees them, but VoiceOver never finds them until the screen is left. That happened to every kind of
+list on a slow start. So `has_rows` in `ui-uikit` keeps a table out of its reach for as long as it is empty. Whoever adds
+a table calls it whenever rows come or go. That alone wasn't enough on iOS 26: the app itself named the table when it
+said that another screen is shown, and in both starts that failed iOS had taken hold of it before anybody had looked. So
+`screen_changed` lays out the rows first, and names no table without any. Left to luck, few starts show this. So
+`testServerLate` and `testNoteOpens` hold the disk and the server, but for the sign-ins, with a file whose name they give
+the app in `AULORA_HOLD`, look at the screen, and let go. Only a debug build knows of this.
 
 **A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything
 about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends
@@ -219,6 +238,19 @@ If older versions of iOS have to be able to share as well, the second way comes 
 
 ### When the app isn't in front
 
+**Somebody can hide the app in the app switcher.** The setting belongs to the phone and is off at first. A plain cover
+([`Window::cover`](../../rust/apps/mobile-ios/src/scene.rs)) lies over the window as soon as the app isn't in front, because
+the switcher shows the window itself before it shows a picture of it. The cover goes before the first frame that somebody
+sees again. Three things to know:
+
+- iOS doesn't say what has come to the front. So the cover also shows behind a question of the system or the Control
+  Center.
+- The card of a call that rings lies above the cover. The page of a call is covered only once the app is away, because the
+  call's small window grows out of it.
+- **Not tried yet, and only a real iPhone shows it:** that the small window still opens by itself, that nobody sees the
+  cover flash on the way back, and whether an open keyboard is in the picture. The cover doesn't reach the keyboard, which
+  can suggest the last word that was typed.
+
 A call goes on when the phone is locked or another app is in front, as it does in 1.x. This replaces the first plan,
 in which calls lasted only while the app was in front: iOS stops an app soon after someone leaves it, so locking the
 phone would have ended the call. The decision has two parts.
@@ -230,7 +262,18 @@ phone would have ended the call. The decision has two parts.
 - Whoever comes back to the app finds its line about the call, with a way into it.
 - The own camera pauses in the background, and the others see that it does.
 - Whoever refuses the microphone can still listen.
+- Something else can take the sound, such as a phone call, and iOS promises no word when that is over. So the app tries
+  to get it back whenever it comes to the front, and the call has a button for it, "Go on". Android does the same.
 - Android behaves the same, and has a notification for it.
+
+**The sentences about a transcript stand above everything that scrolls.** Nobody hears a person before all of these
+sentences have stood on their screen for three seconds. [`fitting`](../../rust/crates/screens/src/fitting.rs) decides
+that for both phones: a text that is cut off, or that a ringing call lies on, doesn't count. With very large letters only
+the first button and "Leave call" stay below, and the others scroll with the people.
+
+**The background mode for pushes: yes.** `remote-notification` lets a push without a text take away a notice that was
+read on another device. iOS starts the app for that without showing it. The app asks its server what is over, and shows
+nothing. Apple drops some of these pushes, so the app asks again whenever somebody opens it.
 
 **CallKit: not in 2.0.** It would add ringing like a phone call while the app is closed, and controls on the lock
 screen. Ringing also needs Apple's special push for calls and a relay that sends it, estimated together at 5 to 8
@@ -244,6 +287,9 @@ Chinese App Store.
 For the review notes of the first build with calls. Cameras, picture-in-picture and sharing need words of their own when
 they come:
 
+> Aulora declares the background mode "remote-notification" so that a notification disappears from this device once the
+> person has read the message on another one. Such a push shows nothing, and is used for nothing else.
+>
 > Aulora declares the background mode "audio" for voice calls between members of a workspace. When someone is in a call
 > and locks the phone or opens another app, they go on hearing the others, and the others go on hearing them. The mode
 > is not used for anything else: the audio session starts when someone joins a call, and ends with it. iOS shows its

@@ -8,7 +8,7 @@ use crate::{
 };
 use aulora_api::{
     Id,
-    notifications::{GetPushSettings, NoticeKind, PushSettings},
+    notifications::{GetPushSettings, NoticeKind, PushKind, PushSettings},
 };
 use aulora_web_push::Recipient;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -220,8 +220,8 @@ impl Push {
             kind if !self.takes(kind, &wake.address) => return None,
             kind => {
                 let about = match wake.about {
-                    NoticeKind::Ring => "call",
-                    _ => "message",
+                    NoticeKind::Ring => PushKind::Call,
+                    _ => PushKind::Message,
                 };
                 match kind {
                     Kind::UnifiedPush => {
@@ -244,7 +244,7 @@ impl Push {
     /// sealed, with a proof of who sends it, because some of these servers want both.
     fn unified(
         &self,
-        about: &str,
+        about: PushKind,
         id: &Id,
         stored: &str,
         (keep, now): (i64, i64),
@@ -255,7 +255,7 @@ impl Push {
             "serverId": self.server,
             "channelId": NO_CHANNEL,
             "messageId": id,
-            "kind": about,
+            "kind": about.name(),
         });
         let body = body.to_string();
         let request = match keys {
@@ -308,7 +308,11 @@ impl Push {
         if !self.takes(kind, address) {
             return true;
         }
-        let about = if ended { "ended" } else { "seen" };
+        let about = if ended {
+            PushKind::Ended
+        } else {
+            PushKind::Seen
+        };
         let now = state.now();
         let id = new_id(now);
         let request = match kind {
@@ -383,11 +387,11 @@ impl Vapid {
 }
 
 /// Asks the relay to wake a phone.
-fn phone(relay: &PushRelay, about: &str, id: &Id, kind: Kind, address: &str) -> Request {
+fn phone(relay: &PushRelay, about: PushKind, id: &Id, kind: Kind, address: &str) -> Request {
     let body = json!({
         // The app says what it is about. An older relay reads this as 1.
         "v": 2,
-        "kind": about,
+        "kind": about.name(),
         "serverId": relay.server,
         "channelId": NO_CHANNEL,
         "messageId": id,

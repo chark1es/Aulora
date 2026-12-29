@@ -71,6 +71,10 @@ jobs:
       - name: Compare every binding with the SDK's table of what came when
         if: ${{ !cancelled() }}
         run: apps/mobile-android/check-api.py
+      - name: Try the check of the native libraries on made-up ones
+        if: ${{ !cancelled() }}
+        working-directory: rust/apps/mobile-android
+        run: python3 -B -m unittest test_check_native
       - name: Lint for Android, with the device tests
         if: ${{ !cancelled() }}
         run: |

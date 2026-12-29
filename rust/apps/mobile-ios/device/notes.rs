@@ -3,15 +3,14 @@
 //! another one has left.
 
 use std::{
-    env, fs,
     thread::sleep,
     time::{Duration, Instant},
 };
 
 use crate::{
-    check::{given, open},
+    check::open,
     phone::{App, Element, Kind},
-    server::{does, leaves_out, lists, once},
+    server::{Hold, does, leaves_out, lists, once},
 };
 
 /// The field with the text of a note.
@@ -146,21 +145,21 @@ pub fn stays() {
 
 /// The app was ended in the fields of a note, and opens there again. iOS looks for what is on the
 /// page before the text has come from the disk, and has to find it all the same. That goes wrong
-/// only now and then if both are left to themselves, so the first start holds the disk.
+/// only now and then if both are left to themselves, so the first start holds the disk and
+/// the server.
 pub fn opens_late() {
     let (app, _) = write("Late", "one");
     if leaves_out("edit") {
         app.element(Kind::Button, "Done").tap();
         app.element(Kind::Row, "one").wait();
     }
-    let hold = env::temp_dir().join(once("aulora-hold").replace(' ', "-"));
-    fs::write(&hold, "").expect("the runner has a folder of its own");
-    let app = App::open_held(&given("AULORA_APP"), &hold.to_string_lossy());
+    let (app, hold) = Hold::open();
     // The page itself, which has this title with its text and without it.
     app.shows("Edit note");
     let field = app.element(Kind::Area, TEXT);
-    let is_early = field.is_there();
-    fs::remove_file(&hold).expect("the file is still there");
+    // The field can be there already, empty and with a word about why.
+    let is_early = field.is_there() && !field.text().is_empty();
+    hold.go_on();
     assert!(
         !is_early,
         "the text came before anybody had looked, so this shows nothing"

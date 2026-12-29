@@ -166,6 +166,10 @@ impl Job {
                 kept: None,
                 words,
             },
+            Work::Find { card, .. } => Came::Found {
+                card: card.clone(),
+                board: None,
+            },
             _ => return None,
         };
         Some(Back(came))
@@ -238,7 +242,8 @@ pub(crate) enum Came {
     },
     Found {
         card: Id,
-        board: Id,
+        /// Nothing if none of them has it.
+        board: Option<Id>,
     },
 }
 
@@ -436,7 +441,7 @@ impl Cabinet {
                     let found = store.record(&board_stream(board), PIECES, &key);
                     matches!(found, Ok(Some(_)))
                 };
-                let board = boards.into_iter().find(has)?;
+                let board = boards.into_iter().find(has);
                 Came::Found { card, board }
             }
             work => {

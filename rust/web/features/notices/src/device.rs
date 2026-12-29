@@ -261,6 +261,7 @@ async fn register(shell: Shell, user: &Id, found: Subscription) -> Result<(), Fa
                 auth: found.auth,
             }),
         },
+        beside: vec![],
     };
     let done: Registered = shell.http().call(REGISTER_DEVICE, &device).await?;
     write(DEVICE, Some(&format!("{user} {}", done.device)));

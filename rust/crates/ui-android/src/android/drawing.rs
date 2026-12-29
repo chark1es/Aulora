@@ -12,7 +12,7 @@ bind! { Resources => "android.content.res.Resources",
 }
 bind! { Configuration => "android.content.res.Configuration",
     methods { fn get_layout_direction() -> jint },
-    fields { orientation: jint, ui_mode: jint },
+    fields { font_scale: jfloat, orientation: jint, ui_mode: jint },
 }
 bind! { ColorStateList => "android.content.res.ColorStateList",
     methods { static fn value_of(color: jint) -> ColorStateList },

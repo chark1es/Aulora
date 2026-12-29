@@ -10,7 +10,7 @@ use crate::{
     http::Body,
     mail::{self, Letter},
 };
-use aulora_api::{Id, identity::ChangePassword};
+use aulora_api::{Id, SessionOver, identity::ChangePassword};
 use aulora_crypto::password as hashing;
 use axum::{Json, extract::State as Shared};
 use sqlx::PgConnection;
@@ -209,7 +209,9 @@ pub(super) async fn change(
     .fetch_optional(ctx.db())
     .await?;
     let email = email.ok_or_else(|| Error::conflict("The password was just changed."))?;
-    sessions::end_replaced(&mut ctx, user, Which::AllBut(&caller.session)).await?;
+    let others = Which::AllBut(&caller.session);
+    let over = Some(SessionOver::PasswordChanged);
+    sessions::end_replaced(&mut ctx, user, others, over).await?;
     mail::notify(&mut ctx, &changed_letter(&email)).await?;
     ctx.commit().await?;
     tokio::time::sleep(crate::SETTLE).await;

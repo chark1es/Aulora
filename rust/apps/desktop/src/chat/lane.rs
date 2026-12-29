@@ -10,6 +10,7 @@ use crate::{
     people::{Heard, People},
     workspace::route_to,
 };
+use aulora_account::Status;
 use aulora_api::{
     Id,
     access::ChannelKind,
@@ -341,6 +342,16 @@ impl Lane {
             Place::Channel => Some(talk.messages()),
             Place::Thread(root) => talk.thread(root).map(|thread| &thread.line),
         }
+    }
+
+    /// The computer has looked, and has nothing of this conversation. A thread says by itself why
+    /// it can't be shown.
+    fn is_missing(&self, cx: &App) -> bool {
+        let account = self.people.read(cx).accounts().account(self.number);
+        let status = account.and_then(aulora_account::Account::status);
+        let is_away = matches!(status, Some(Status::Connecting | Status::Offline));
+        let talk = self.talk(cx).filter(|_| self.place == Place::Channel);
+        is_away && talk.is_some_and(Conversation::is_missing)
     }
 
     fn message<'a>(&self, id: &Id, cx: &'a App) -> Option<&'a Message> {
@@ -1791,6 +1802,7 @@ impl Render for Lane {
         let problem = self.problem.clone().map(|problem| ("problem", problem));
         let mut problems: Vec<_> = trouble.into_iter().chain(problem).collect();
         problems.dedup_by(|one, other| one.1 == other.1);
+        let missing = self.is_missing(cx);
         let line = self.line(cx);
         let loaded = line.is_some_and(Line::is_loaded);
         let empty = loaded && self.rows.is_empty();
@@ -1812,7 +1824,12 @@ impl Render for Lane {
             .on_key_down(cx.listener(Self::list_key))
             .child(rows.size_full())
             .when(!loaded, |x| {
-                let words = kit::status(colors, self.id("loading"), "Loading…", false);
+                let words = if missing {
+                    "This conversation isn’t on this computer. It opens once you’re connected."
+                } else {
+                    "Loading…"
+                };
+                let words = kit::status(colors, self.id("loading"), words, false);
                 x.child(words.absolute().top_0().p_6())
             })
             .when(empty, |x| {

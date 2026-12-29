@@ -10,6 +10,8 @@ const BACK: Type = Type(
 const BACK_EVENT: Type = Type("android.window.BackEvent", "BackEvent");
 const ROW: Type = Type("dev.spwnd.aulora.ui.RowHolder", "RowHolder");
 const INSETS: Type = Type("android.view.WindowInsets", "WindowInsets");
+const CLIP: Type = Type("android.content.ClipData", "ClipData");
+const OBJECT: Type = Type("java.lang.Object", "JObject");
 
 pub const UI: Bridge = Bridge {
     package: "dev.spwnd.aulora.ui",
@@ -70,17 +72,23 @@ const STUBS: &[Stub] = &[
         module: "list",
         ..LISTENER
     },
-    // Sees every touch before the rows do. Once it says yes, the rows get nothing more of it.
+    // Sees every touch before the rows do. Once it says yes, the rows get nothing more of it, and
+    // the rest comes here.
     Stub {
         class: "SwipeListener",
         parent: ON_TOUCH,
-        methods: &[question(
-            BOOLEAN,
-            "onInterceptTouchEvent",
-            &[skip(RECYCLER, "list"), pass(TOUCH, "touch")],
-        )],
-        fixed: "    @Override public void onTouchEvent(androidx.recyclerview.widget.RecyclerView list, android.view.MotionEvent touch) {}\n    \
-                @Override public void onRequestDisallowInterceptTouchEvent(boolean disallow) {}\n",
+        methods: &[
+            question(
+                BOOLEAN,
+                "onInterceptTouchEvent",
+                &[skip(RECYCLER, "list"), pass(TOUCH, "touch")],
+            ),
+            event(
+                "onTouchEvent",
+                &[skip(RECYCLER, "list"), pass(TOUCH, "touch")],
+            ),
+        ],
+        fixed: "    @Override public void onRequestDisallowInterceptTouchEvent(boolean disallow) {}\n",
         module: "list",
         ..LISTENER
     },
@@ -208,6 +216,57 @@ const STUBS: &[Stub] = &[
         interface: false,
         takes: &[pass(CONTEXT, "context")],
         fixed: "    @Override public int getAutofillType() { return AUTOFILL_TYPE_NONE; }\n",
+        ..LISTENER
+    },
+    // The field for a message, which has no autofill either. It also takes files: a picture of
+    // the keyboard, and what somebody pastes or drops. Rust says no to what is words, and then
+    // Android does with it as always. Whoever lends a file does so for as long as the object is
+    // there that came with it.
+    Stub {
+        class: "MessageField",
+        parent: Type("android.widget.EditText", "EditText"),
+        interface: false,
+        takes: &[pass(CONTEXT, "context")],
+        methods: &[ask(
+            BOOLEAN,
+            "handed",
+            &[pass(CLIP, "clip"), pass(OBJECT, "leave")],
+        )],
+        fixed: "    @Override public int getAutofillType() { return AUTOFILL_TYPE_NONE; }\n    \
+                @Override public android.view.inputmethod.InputConnection onCreateInputConnection(android.view.inputmethod.EditorInfo info) {\n        \
+                android.view.inputmethod.InputConnection typing = super.onCreateInputConnection(info);\n        \
+                if (typing == null) return null;\n        \
+                info.contentMimeTypes = new String[] {\"image/*\"};\n        \
+                return new android.view.inputmethod.InputConnectionWrapper(typing, false) {\n            \
+                @Override public boolean commitContent(android.view.inputmethod.InputContentInfo picture, int flags, android.os.Bundle more) {\n                \
+                try {\n                    \
+                if ((flags & INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0) picture.requestPermission();\n                \
+                } catch (RuntimeException refused) {\n                    \
+                return false;\n                \
+                }\n                \
+                return hand(android.content.ClipData.newRawUri(\"\", picture.getContentUri()), picture);\n            \
+                }\n        \
+                };\n    \
+                }\n    \
+                @Override public boolean onTextContextMenuItem(int item) {\n        \
+                if (item == android.R.id.paste || item == android.R.id.pasteAsPlainText) {\n            \
+                android.content.ClipboardManager board = getContext().getSystemService(android.content.ClipboardManager.class);\n            \
+                if (board != null && hand(board.getPrimaryClip(), null)) return true;\n        \
+                }\n        \
+                return super.onTextContextMenuItem(item);\n    \
+                }\n    \
+                @Override public boolean onDragEvent(android.view.DragEvent event) {\n        \
+                if (event.getAction() == android.view.DragEvent.ACTION_DROP) {\n            \
+                Object leave = null;\n            \
+                if (getContext() instanceof android.app.Activity) leave = ((android.app.Activity) getContext()).requestDragAndDropPermissions(event);\n            \
+                if (hand(event.getClipData(), leave)) return true;\n        \
+                }\n        \
+                return super.onDragEvent(event);\n    \
+                }\n    \
+                boolean hand(android.content.ClipData clip, Object leave) {\n        \
+                return clip != null && nativeHanded(session, screen, clip, leave);\n    \
+                }\n",
+        module: "controls",
         ..LISTENER
     },
     // Android's own way to follow a link has the text take every touch, and then nothing of

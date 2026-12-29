@@ -20,9 +20,14 @@ it is the only condition on the H.264 target's dependencies on
 | iOS | `false` | no |
 | Android | `false` | no |
 
+**So calls on phones need no build of ours.** The packages for a release take LiveKit's archives, and
+[`check.py`](../../apps/mobile-ios/check.py) for the iPhone and
+[`check-native.py`](../../apps/mobile-android/check-native.py) for Android look for these names in the finished app.
+
 LiveKit's own phone archives are therefore the evidence that switching it off is
 enough. The iOS device and Android ARM archives of this release list neither
-library and contain none of the names that `webrtc_build.py` looks for, while the
+library and contain none of the names that `webrtc_build.py` looks for, nor do Android's
+two others, while the
 Linux and Windows ones contain all of them. For macOS the evidence is the build
 argument and the archive's list of licences; its symbols weren't read.
 
@@ -31,6 +36,9 @@ argument and the archive's list of licences; its symbols weren't read.
   `rtc_use_h264` is off.
 - `rtc_use_h265` stays as LiveKit has it. It adds parsing and the systems' own
   HEVC support, and no library.
+
+**Android** has the same through `MediaCodec`: LiveKit's Java classes can ask for the phone's own codecs, and bring
+none.
 
 **On macOS and iOS** H.264 and HEVC also come from VideoToolbox, a system
 framework. That code is separate and stays in, so nothing of it is distributed

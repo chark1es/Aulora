@@ -18,19 +18,24 @@ use aulora_ui_uikit::{input, speech};
 use block2::StackBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+};
 use objc2_foundation::{
-    NSArray, NSIndexPath, NSInteger, NSPoint, NSRect, NSSize, NSString, ns_string,
+    NSArray, NSIndexPath, NSInteger, NSItemProvider, NSPoint, NSRect, NSSize, NSString, ns_string,
 };
 use objc2_ui_kit::{
     NSDirectionalEdgeInsets, NSIndexPathUIKitAdditions, NSLayoutConstraint,
     NSObjectUIAccessibility, UIButton, UIButtonConfiguration, UIContentSizeCategoryAdjusting,
-    UIContentSizeCategoryIsAccessibilityCategory, UIControlEvents, UIFontTextStyleBody,
-    UIFontTextStyleFootnote, UIImage, UILabel, UILayoutConstraintAxis, UIMenu, UIMenuElement,
-    UIScrollView, UIScrollViewDelegate, UIScrollViewKeyboardDismissMode, UIStackView,
-    UIStackViewAlignment, UISwitch, UITableView, UITableViewCell, UITableViewCellSeparatorStyle,
-    UITableViewDataSource, UITableViewDelegate, UITableViewRowAnimation, UITableViewScrollPosition,
-    UITableViewStyle, UITextView, UITextViewDelegate, UITraitEnvironment, UIView, UIViewController,
+    UIContentSizeCategoryIsAccessibilityCategory, UIControlEvents, UIDragDropSession as _,
+    UIDropInteraction, UIDropInteractionDelegate, UIDropOperation, UIDropProposal, UIDropSession,
+    UIFontTextStyleBody, UIFontTextStyleFootnote, UIImage, UILabel, UILayoutConstraintAxis, UIMenu,
+    UIMenuElement, UIScrollView, UIScrollViewDelegate, UIScrollViewKeyboardDismissMode,
+    UIStackView, UIStackViewAlignment, UISwipeGestureRecognizer, UISwipeGestureRecognizerDirection,
+    UISwitch, UITableView, UITableViewCell, UITableViewCellSeparatorStyle, UITableViewDataSource,
+    UITableViewDelegate, UITableViewRowAnimation, UITableViewScrollPosition, UITableViewStyle,
+    UITextView, UITextViewDelegate, UITraitEnvironment, UIUserInterfaceLayoutDirection, UIView,
+    UIViewController,
 };
 
 use crate::app;
@@ -204,6 +209,14 @@ define_class!(
                 self.go(self.ivars().reading.get());
             }
         }
+
+        /// To whoever can read along here.
+        #[unsafe(method(swiped:))]
+        fn swiped(&self, _: &UISwipeGestureRecognizer) {
+            let room = &self.ivars().room;
+            let members = Action::OpenMembers(room.account, room.channel.clone());
+            app::act(&members, &Typed::default());
+        }
     }
 
     unsafe impl NSObjectProtocol for Talk {}
@@ -249,6 +262,36 @@ define_class!(
         }
     }
 
+    /// Files of another app can be dropped anywhere in the conversation. Words go to the field,
+    /// which takes them by itself.
+    unsafe impl UIDropInteractionDelegate for Talk {
+        #[unsafe(method(dropInteraction:canHandleSession:))]
+        fn may_drop(
+            &self,
+            _: &UIDropInteraction,
+            session: &ProtocolObject<dyn UIDropSession>,
+        ) -> bool {
+            let takes = |parts: &Parts| parts.field.takes_files();
+            self.parts().is_some_and(takes) && !dropped(session).is_empty()
+        }
+
+        /// UIKit drops nothing without an answer to this.
+        #[unsafe(method_id(dropInteraction:sessionDidUpdate:))]
+        fn hovers(
+            &self,
+            _: &UIDropInteraction,
+            _: &ProtocolObject<dyn UIDropSession>,
+        ) -> Retained<UIDropProposal> {
+            UIDropProposal::initWithDropOperation(self.mtm().alloc(), UIDropOperation::Copy)
+        }
+
+        #[unsafe(method(dropInteraction:performDrop:))]
+        fn drops(&self, _: &UIDropInteraction, session: &ProtocolObject<dyn UIDropSession>) {
+            let goal = Goal::Message(self.ivars().room.clone());
+            app::photos(&goal, dropped(session));
+        }
+    }
+
     unsafe impl UITableViewDataSource for Talk {
         #[unsafe(method(tableView:numberOfRowsInSection:))]
         fn rows(&self, _: &UITableView, _: NSInteger) -> NSInteger {
@@ -287,6 +330,13 @@ define_class!(
         }
     }
 );
+
+/// The files in what someone drags.
+fn dropped(session: &ProtocolObject<dyn UIDropSession>) -> Vec<Retained<NSItemProvider>> {
+    let items = session.items().to_vec();
+    let all = items.iter().map(|item| item.itemProvider());
+    all.filter(|one| pick::kind(one).is_some()).collect()
+}
 
 pub fn path(row: usize) -> Retained<NSIndexPath> {
     NSIndexPath::indexPathForRow_inSection(row as NSInteger, 0)
@@ -441,6 +491,7 @@ impl Talk {
         table.setKeyboardDismissMode(UIScrollViewKeyboardDismissMode::Interactive);
         table.setEstimatedRowHeight(72.);
         table.setAccessibilityLabel(Some(ns_string!("Messages")), mtm);
+        speech::has_rows(&table, false, mtm);
         // SAFETY: the class is a UITableViewCell. UIKit holds the data source and the delegate
         // weakly, and this controller owns the table.
         unsafe {
@@ -451,6 +502,7 @@ impl Talk {
             table.setDelegate(Some(ProtocolObject::from_ref(self)));
         }
         table.setDataSource(Some(ProtocolObject::from_ref(self)));
+        self.lead_to_members(&table);
 
         let gap = f64::from(tokens::space(2));
         let field = Entry::new(&self.ivars().room, mtm);
@@ -549,10 +601,37 @@ impl Talk {
         assert!(is_first, "viewDidLoad runs once");
     }
 
+    /// A swipe the other way than the one that goes back. A thread has no members of its own.
+    fn lead_to_members(&self, table: &UITableView) {
+        if self.ivars().room.thread.is_some() {
+            return;
+        }
+        // SAFETY: this has the method, and UIKit holds it weakly.
+        let swipe = unsafe {
+            UISwipeGestureRecognizer::initWithTarget_action(
+                self.mtm().alloc(),
+                Some(self),
+                Some(sel!(swiped:)),
+            )
+        };
+        let mirrored = table.effectiveUserInterfaceLayoutDirection()
+            == UIUserInterfaceLayoutDirection::RightToLeft;
+        swipe.setDirection(if mirrored {
+            UISwipeGestureRecognizerDirection::Right
+        } else {
+            UISwipeGestureRecognizerDirection::Left
+        });
+        table.addGestureRecognizer(&swipe);
+    }
+
     fn place(&self, parts: &Parts) {
         let mtm = self.mtm();
         let root = self.view().expect("viewDidLoad has a view");
         root.setBackgroundColor(Some(&color(|p| p.surface_1)));
+        // The view keeps it, and it holds its delegate weakly.
+        let new = mtm.alloc();
+        let drops = UIDropInteraction::initWithDelegate(new, ProtocolObject::from_ref(self));
+        root.addInteraction(ProtocolObject::from_ref(&*drops));
         let column = UIStackView::new(mtm);
         column.setAxis(UILayoutConstraintAxis::Vertical);
         let rows: [&UIView; 10] = [
@@ -923,6 +1002,8 @@ impl Talk {
             }
             None => table.reloadData(),
         }
+        let has = !ivars.keys.borrow().is_empty();
+        speech::has_rows(table, has, self.mtm());
         self.go(reading);
     }
 
@@ -1045,11 +1126,13 @@ impl Talk {
                 | Hint::Choose(..)
                 | Hint::Microphone
                 | Hint::Camera
+                | Hint::TakeSound
                 | Hint::Float
                 | Hint::Screen
                 | Hint::Cue(..)
                 | Hint::Tick
                 | Hint::KeepCalls(_)
+                | Hint::KeepHiding(_)
                 | Hint::Rested => {}
             }
         }

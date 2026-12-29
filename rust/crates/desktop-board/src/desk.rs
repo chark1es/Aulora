@@ -67,12 +67,13 @@ impl Desk {
         }
     }
 
-    /// How old what is shown is, in words. Nothing while it is current.
-    pub fn age(&self, fresh: &Fresh, cx: &App) -> Option<String> {
+    /// How old what is shown is, in words. Nothing while it is current. With `is_reading` the
+    /// computer is still looking whether it has it.
+    pub fn age(&self, fresh: &Fresh, is_reading: bool, cx: &App) -> Option<String> {
         let online = self.boards(cx).is_some_and(Boards::is_online);
         match fresh {
             Fresh::Now | Fresh::Gone(_) => None,
-            Fresh::Loading if online => Some("Loading…".into()),
+            Fresh::Loading if online || is_reading => Some("Loading…".into()),
             Fresh::Loading => {
                 Some("This isn’t on this computer yet. It opens once there is a connection.".into())
             }

@@ -10,7 +10,7 @@ use std::{
 
 use block2::RcBlock;
 use objc2::{
-    class, msg_send,
+    Encode, Encoding, class, msg_send,
     rc::{Allocated, Retained},
     runtime::{AnyObject, Bool},
 };
@@ -23,6 +23,11 @@ use objc2_foundation::{
 pub const PATIENCE: f64 = 20.;
 /// Between two looks at something that moves.
 pub const PAUSE: Duration = Duration::from_millis(250);
+
+thread_local! {
+    /// The app that was started last.
+    static STARTED: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+}
 
 pub struct App(Retained<AnyObject>);
 
@@ -58,13 +63,72 @@ pub enum Held {
     Sideways = 3,
 }
 
+/// Some time after a sign-in, iOS can ask by itself whether to save the password. It lies over the
+/// app with that, and is a sheet in the app's own tree. This says no to that one, and to nothing
+/// else: whatever else covers something still fails the check.
+fn save_no_password() {
+    const QUESTION: &str = "Save Password?";
+    let Some(app) = STARTED.with_borrow(Clone::clone) else {
+        return;
+    };
+    // SAFETY: a query that every app has, and one of what it finds, by its name.
+    let object = unsafe {
+        let sheets: Retained<AnyObject> = msg_send![&*app, sheets];
+        msg_send![&*sheets, objectForKeyedSubscript: &*NSString::from_str(QUESTION)]
+    };
+    let sheet = Element {
+        object,
+        name: QUESTION.into(),
+    };
+    if !sheet.is_there() {
+        return;
+    }
+    eprintln!("checks: iOS asks whether to save the password, and hears “Not Now”");
+    // SAFETY: the same for the buttons in that sheet, and a gesture on one of them.
+    unsafe {
+        let buttons: Retained<AnyObject> = msg_send![&*sheet.object, buttons];
+        let no: Retained<AnyObject> =
+            msg_send![&*buttons, objectForKeyedSubscript: ns_string!("Not Now")];
+        let () = msg_send![&*no, tap];
+    }
+    until("iOS has stopped asking for the password", || {
+        !sheet.is_there()
+    });
+}
+
+/// Opens an address as another app does, and says yes when iOS asks whether this one may open.
+pub fn follow(link: &str) {
+    // SAFETY: the one device, its system, and a URL.
+    unsafe {
+        let address: Retained<AnyObject> =
+            msg_send![class!(NSURL), URLWithString: &*NSString::from_str(link)];
+        let device: Retained<AnyObject> = msg_send![class!(XCUIDevice), sharedDevice];
+        let system: Retained<AnyObject> = msg_send![&*device, system];
+        let () = msg_send![&*system, openURL: &*address];
+    }
+    // The question is the home screen's own. iOS doesn't always ask.
+    let question = App::known("com.apple.springboard").element(Kind::Button, "Open");
+    if question.comes(5.) {
+        question.tap();
+    }
+}
+
 impl App {
+    /// One that may run already. It stays as it is.
+    pub fn known(id: &str) -> Self {
+        // SAFETY: XCUIApplication's initializer, with what it expects.
+        unsafe {
+            let new: Allocated<AnyObject> = msg_send![class!(XCUIApplication), alloc];
+            Self(msg_send![new, initWithBundleIdentifier: &*NSString::from_str(id)])
+        }
+    }
+
     /// Starts the app anew, also if it runs already.
     pub fn open(id: &str) -> Self {
         Self::open_with(id, &NSDictionary::new())
     }
 
-    /// The same, but nothing comes from the disk before this file is gone.
+    /// The same, but nothing comes from the disk or the server before this file is gone.
     pub fn open_held(id: &str, file: &str) -> Self {
         let names = [ns_string!("AULORA_HOLD")];
         Self::open_with(
@@ -73,16 +137,38 @@ impl App {
         )
     }
 
-    fn open_with(id: &str, environment: &NSDictionary<NSString, NSString>) -> Self {
-        // SAFETY: XCUIApplication's initializer, a property and a method, with what they expect.
+    /// The probe with the screen of a call, and with letters of this size if it isn't the usual one.
+    pub fn open_call(id: &str, what: &str, letters: Option<&str>) -> Self {
+        let app = Self::known(id);
+        let arguments = letters.map(|letters| ["-UIPreferredContentSizeCategoryName", letters]);
+        let arguments = arguments.into_iter().flatten().map(NSString::from_str);
+        let arguments: Vec<_> = arguments.collect();
+        let names = [ns_string!("AULORA_TRIAL")];
+        let environment = NSDictionary::from_slices(&names, &[&*NSString::from_str(what)]);
+        // SAFETY: two properties and a method, with what they expect.
         unsafe {
-            let new: Allocated<AnyObject> = msg_send![class!(XCUIApplication), alloc];
-            let app: Retained<AnyObject> =
-                msg_send![new, initWithBundleIdentifier: &*NSString::from_str(id)];
-            let () = msg_send![&*app, setLaunchEnvironment: environment];
-            let () = msg_send![&*app, launch];
-            Self(app)
+            let arguments = NSArray::from_retained_slice(&arguments);
+            let () = msg_send![&*app.0, setLaunchArguments: &*arguments];
+            let () = msg_send![&*app.0, setLaunchEnvironment: &*environment];
+            let () = msg_send![&*app.0, launch];
         }
+        app
+    }
+
+    fn open_with(id: &str, environment: &NSDictionary<NSString, NSString>) -> Self {
+        let app = Self::known(id);
+        // SAFETY: a property and a method, with what they expect.
+        unsafe {
+            let () = msg_send![&*app.0, setLaunchEnvironment: environment];
+            let () = msg_send![&*app.0, launch];
+        }
+        STARTED.set(Some(app.0.clone()));
+        app
+    }
+
+    pub fn end(&self) {
+        // SAFETY: takes nothing, and waits until the app has gone.
+        let () = unsafe { msg_send![&*self.0, terminate] };
     }
 
     /// From a check that has failed: what is on the screen now, as a picture, and as the app
@@ -171,7 +257,11 @@ impl App {
     }
 
     fn first(&self, kind: Kind, format: &str, name: &str) -> Element {
-        let found = self.matching(kind, format, name);
+        Self::first_of(&self.all(kind), format, name)
+    }
+
+    fn first_of(all: &AnyObject, format: &str, name: &str) -> Element {
+        let found = Self::matching_in(all, format, name);
         // SAFETY: a property that every query has.
         let object = unsafe { msg_send![&*found, firstMatch] };
         Element {
@@ -181,7 +271,10 @@ impl App {
     }
 
     fn matching(&self, kind: Kind, format: &str, name: &str) -> Retained<AnyObject> {
-        let all = self.all(kind);
+        Self::matching_in(&self.all(kind), format, name)
+    }
+
+    fn matching_in(all: &AnyObject, format: &str, name: &str) -> Retained<AnyObject> {
         let format = NSString::from_str(format);
         let names = NSArray::from_retained_slice(&[NSString::from_str(name)]);
         // SAFETY: a predicate with the one value that its format wants, and a query for it.
@@ -191,7 +284,94 @@ impl App {
                 predicateWithFormat: &*format,
                 argumentArray: &*names
             ];
-            msg_send![&*all, matchingPredicate: &*wanted]
+            msg_send![all, matchingPredicate: &*wanted]
+        }
+    }
+
+    /// Things of any kind.
+    fn everything(&self) -> Retained<AnyObject> {
+        /// `XCUIElementTypeAny`.
+        const ANY: NSUInteger = 0;
+        // SAFETY: a query that every app has.
+        unsafe { msg_send![&*self.0, descendantsMatchingType: ANY] }
+    }
+
+    /// The first thing of any kind whose name has these words, such as the row of a message.
+    pub fn with_words(&self, words: &str) -> Element {
+        Self::first_of(&self.everything(), "label CONTAINS %@", words)
+    }
+
+    /// Taps what is in view already, once a finger reaches it. A plain [`Element::tap`] ends the
+    /// whole runner if none ever does, and then nobody knows what was in its way. This says so.
+    pub fn tap_seen(&self, element: &Element) {
+        element.wait();
+        let start = Instant::now();
+        while !element.is_in_view() {
+            save_no_password();
+            assert!(
+                start.elapsed().as_secs_f64() < 5.,
+                "no finger reaches {}. In its middle are, from the outside to the inside: {}",
+                element.described(),
+                self.in_the_middle_of(element)
+            );
+            sleep(PAUSE);
+        }
+        element.tap();
+    }
+
+    /// Everything that has the middle of this one in its frame, containers before what is in them,
+    /// and which of them the system finds under a finger.
+    fn in_the_middle_of(&self, element: &Element) -> String {
+        let NSRect { origin, size } = element.frame();
+        let (x, y) = (origin.x + size.width / 2., origin.y + size.height / 2.);
+        // SAFETY: a property that every query has.
+        let all: Retained<NSArray<AnyObject>> =
+            unsafe { msg_send![&*self.everything(), allElementsBoundByIndex] };
+        let mut found = vec![];
+        for object in all {
+            let name = String::new();
+            let one = Element { object, name };
+            // The other properties fail the check without one.
+            if !one.is_there() {
+                continue;
+            }
+            let NSRect { origin, size } = one.frame();
+            let is_across = (origin.x..origin.x + size.width).contains(&x);
+            if is_across && (origin.y..origin.y + size.height).contains(&y) {
+                let reach = if one.is_in_view() {
+                    "found"
+                } else {
+                    "not found"
+                };
+                found.push(format!("{} ({reach})", one.described()));
+            }
+        }
+        found.join("; ")
+    }
+
+    /// The button at the beginning of the bar, whose name is that of the screen below.
+    pub fn go_back(&self) {
+        // SAFETY: queries that every app has, and the first of what they find.
+        let object = unsafe {
+            let bars: Retained<AnyObject> = msg_send![&*self.0, navigationBars];
+            let buttons: Retained<AnyObject> = msg_send![&*bars, buttons];
+            msg_send![&*buttons, elementBoundByIndex: 0_usize]
+        };
+        let back = Element {
+            object,
+            name: "the way back".into(),
+        };
+        back.tap();
+    }
+
+    /// A finger on the screen, as parts of its width and height.
+    pub fn touch(&self, across: f64, down: f64) {
+        // SAFETY: takes a CGVector, and what comes back can be tapped.
+        unsafe {
+            let at = Offset { across, down };
+            let point: Retained<AnyObject> =
+                msg_send![&*self.0, coordinateWithNormalizedOffset: at];
+            let () = msg_send![&*point, tap];
         }
     }
 
@@ -231,8 +411,35 @@ impl App {
         }
     }
 
+    /// The same upwards, to what is further down.
+    fn swipe_up(&self) {
+        // SAFETY: the first table of the app, and a gesture on it.
+        unsafe {
+            let tables: Retained<AnyObject> = msg_send![&*self.0, tables];
+            let first: Retained<AnyObject> = msg_send![&*tables, firstMatch];
+            let () = msg_send![&*first, swipeUp];
+        }
+    }
+
+    /// A finger goes up over the middle of the screen, whatever is there.
+    pub fn scroll(&self) {
+        // SAFETY: a gesture that every element has.
+        let () = unsafe { msg_send![&*self.0, swipeUp] };
+    }
+
+    /// Opens a row that can be below the screen, where a list has no cells yet.
+    pub fn open_row(&self, name: &str) {
+        let row = self.begins(Kind::Row, name);
+        let is_near = row.comes(3.);
+        if !is_near {
+            self.swipe_up();
+        }
+        row.tap();
+    }
+
     /// Types where the focus is. Fails if it is nowhere.
     pub fn types(&self, text: &str) {
+        save_no_password();
         // SAFETY: takes a string.
         let () = unsafe { msg_send![&*self.0, typeText: &*NSString::from_str(text)] };
     }
@@ -296,7 +503,7 @@ impl App {
         let heard = RcBlock::new(move |issue: *mut AnyObject| {
             // SAFETY: an XCUIAccessibilityAuditIssue, or nil, for as long as this runs.
             if let Some(issue) = unsafe { issue.as_ref() } {
-                if is_apples(issue) {
+                if is_no_fault(issue) {
                     eprintln!("checks: the audit passes over {}", described(issue));
                     return Bool::YES;
                 }
@@ -322,17 +529,25 @@ impl App {
     }
 }
 
-/// The button that empties a search field is too small for the audit in every app. It is Apple's
-/// own, and so is its place. Nothing else is passed over.
-fn is_apples(issue: &AnyObject) -> bool {
+/// Two things, and nothing else. The button that empties a search field is too small for the audit
+/// in every app. It is Apple's own, and so is its place. And the title of a file is what somebody
+/// has called it, also if that is no word: `files.mjs` of the Android app has made the one here.
+fn is_no_fault(issue: &AnyObject) -> bool {
     /// `XCUIAccessibilityAuditTypeHitRegion`
     const TOO_SMALL: u64 = 1 << 2;
+    /// `XCUIAccessibilityAuditTypeSufficientElementDescription`
+    const NO_WORD: u64 = 1 << 3;
     // SAFETY: two properties of an XCUIAccessibilityAuditIssue.
     let (kind, element): (u64, Option<Retained<AnyObject>>) =
         unsafe { (msg_send![issue, auditType], msg_send![issue, element]) };
-    let name = "Clear text".to_owned();
+    let name = match kind {
+        TOO_SMALL => "Clear text",
+        NO_WORD => "huts.csv",
+        _ => return false,
+    };
+    let name = name.to_owned();
     let element = element.map(|object| Element { object, name });
-    kind == TOO_SMALL && element.is_some_and(|own| own.is_there() && own.label() == own.name)
+    element.is_some_and(|own| own.is_there() && own.label() == own.name)
 }
 
 /// What the audit says about one of its findings, and what it is about.
@@ -377,6 +592,19 @@ fn photographed(path: &str) -> String {
     } else {
         format!("and no picture could be written to {path}")
     }
+}
+
+/// A CGVector.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Offset {
+    across: f64,
+    down: f64,
+}
+
+// SAFETY: the same two numbers, by the name that the runtime has for them.
+unsafe impl Encode for Offset {
+    const ENCODING: Encoding = Encoding::Struct("CGVector", &[f64::ENCODING, f64::ENCODING]);
 }
 
 impl Element {
@@ -424,22 +652,33 @@ impl Element {
         )
     }
 
-    pub fn wait(&self) {
+    /// Whether it is there within so many seconds.
+    pub fn comes(&self, seconds: f64) -> bool {
         // SAFETY: takes seconds.
-        let found: bool =
-            unsafe { msg_send![&*self.object, waitForExistenceWithTimeout: PATIENCE] };
-        assert!(found, "the app doesn't show “{}”", self.name);
+        unsafe { msg_send![&*self.object, waitForExistenceWithTimeout: seconds] }
+    }
+
+    pub fn wait(&self) {
+        assert!(self.comes(PATIENCE), "the app doesn't show “{}”", self.name);
+    }
+
+    /// Until it is there, and without that question of iOS on it.
+    fn wait_for_a_finger(&self) {
+        self.wait();
+        if !self.is_in_view() {
+            save_no_password();
+        }
     }
 
     pub fn tap(&self) {
-        self.wait();
+        self.wait_for_a_finger();
         // SAFETY: takes nothing.
         let () = unsafe { msg_send![&*self.object, tap] };
     }
 
     /// A tap at this place in it, in parts of its size from its corner.
     fn tap_at(&self, place: CGVector) {
-        self.wait();
+        self.wait_for_a_finger();
         // SAFETY: a place in the element, and a gesture there.
         unsafe {
             let place: Retained<AnyObject> =
@@ -462,15 +701,47 @@ impl Element {
 
     /// Until a menu opens.
     pub fn hold(&self) {
-        self.wait();
+        self.wait_for_a_finger();
         // SAFETY: takes seconds.
         let () = unsafe { msg_send![&*self.object, pressForDuration: 1.5_f64] };
+    }
+
+    /// A finger lifts it, goes across to the right edge, stays there for so many seconds, and lets
+    /// go.
+    ///
+    /// The menu of the card opens first, and nothing takes a card until that has closed again,
+    /// which takes about a second. A finger of the runner that rests by then is never heard of,
+    /// unlike a real one, which always moves a little. So it is still on its way at that time.
+    pub fn carry_right(&self, stays: f64) {
+        self.wait_for_a_finger();
+        let place = |dx| CGVector { dx, dy: 0.5 };
+        // SAFETY: two places in the element, and a gesture between them. It takes a speed in points
+        // for each second, and seconds.
+        unsafe {
+            let from: Retained<AnyObject> =
+                msg_send![&*self.object, coordinateWithNormalizedOffset: place(0.4)];
+            let to: Retained<AnyObject> =
+                msg_send![&*self.object, coordinateWithNormalizedOffset: place(0.98)];
+            let () = msg_send![
+                &*from,
+                pressForDuration: 1.0_f64,
+                thenDragToCoordinate: &*to,
+                withVelocity: 100.0_f64,
+                thenHoldForDuration: stays
+            ];
+        }
     }
 
     /// Without waiting for it.
     pub fn is_there(&self) -> bool {
         // SAFETY: a property that every element has.
         unsafe { msg_send![&*self.object, exists] }
+    }
+
+    /// Whether it is the one of several that somebody has chosen.
+    pub fn is_selected(&self) -> bool {
+        // SAFETY: the getter of a property that every element has.
+        self.is_there() && unsafe { msg_send![&*self.object, isSelected] }
     }
 
     /// Whether a tap does something.

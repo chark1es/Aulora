@@ -2,6 +2,7 @@
 # Runs the device tests on the emulator that adb sees, against the release APK.
 # Usage: apps/mobile-android/device/run.sh <app apk> <device tests apk> <output directory> [trial|server|call|faults]
 # All but `trial` need the real server, which server/start.sh puts on its stage first.
+# AULORA_TESTED_APP is the app's ID if it isn't the preview. `trial` and `faults` need the preview.
 set -euo pipefail
 
 problems=()
@@ -10,7 +11,7 @@ trap 'echo "run.sh: line $LINENO stopped: $BASH_COMMAND" >&2' ERR
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 app=$1 tests=$2 out=$3 suite=${4:-trial}
-package=dev.spwnd.aulora.preview
+package=${AULORA_TESTED_APP:-dev.spwnd.aulora.preview}
 checks=dev.spwnd.aulora.device
 for apk in "$app" "$tests"; do
     [[ -s $apk ]] || { echo "run.sh: there is no APK at $apk" >&2; exit 1; }
@@ -62,6 +63,7 @@ if ! put "$app"; then
     put "$app" --no-streaming || { explain app-copied-first; exit 1; }
 fi
 adb push "$here/settle.sh" /data/local/tmp/settle.sh
+adb push "$here/left.sh" /data/local/tmp/left.sh
 # Gestures for Back, which is what a new phone has.
 adb shell cmd overlay enable com.android.internal.systemui.navbar.gestural ||
     echo "run.sh: no gesture navigation, so the check of Back will fail" >&2

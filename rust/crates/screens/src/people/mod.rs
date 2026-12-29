@@ -5,6 +5,7 @@
 
 mod beside;
 mod desks;
+mod inside;
 mod inviting;
 mod moderation;
 mod status;
@@ -20,7 +21,10 @@ use aulora_settings::{Page, Settings};
 use serde::{Deserialize, Serialize};
 
 pub use self::beside::Ink;
-pub(crate) use self::desks::{Desk, Desks, SLOT, Wanted};
+pub(crate) use self::{
+    desks::{Desk, Desks, SLOT, Wanted},
+    inside::{Inside, members_of},
+};
 use crate::{
     Client, Numbers, calling, channels, drive,
     paper::Paper,
@@ -33,6 +37,8 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Pane {
     Members,
+    /// Those of a private channel or a conversation.
+    In(Id),
     Person(Id),
     Note(Id),
     /// Why and for how long someone is banned.
@@ -90,6 +96,8 @@ pub enum Act {
     Open(Pane),
     /// Shows more of the list that is open.
     More(Of),
+    /// Loads who is in this channel once more, or those that are still missing.
+    Inside(Id, bool),
     /// Opens the conversation with this person.
     Talk(Id),
     /// Takes someone into the new conversation, or out of it.
@@ -157,7 +165,10 @@ fn listing(title: impl Into<String>, spot: Option<Spot>, list: List<'_>) -> View
 impl Pane {
     /// Whether it is there again after a restart. What someone writes is kept apart from this.
     pub(crate) fn lasts(&self) -> bool {
-        matches!(self, Self::Members | Self::Person(_) | Self::Note(_))
+        matches!(
+            self,
+            Self::Members | Self::In(_) | Self::Person(_) | Self::Note(_)
+        )
     }
 
     pub(crate) fn settings_page(&self) -> Option<Page> {
@@ -166,7 +177,7 @@ impl Pane {
             Self::Bans => Some(Page::Bans),
             Self::Status => Some(Page::Profile),
             Self::Invite => Some(Page::Invites),
-            Self::Members | Self::Note(_) | Self::New => None,
+            Self::Members | Self::In(_) | Self::Note(_) | Self::New => None,
         }
     }
 
@@ -615,6 +626,10 @@ impl Client {
         let numbers = &mut self.numbers;
         let mut view = match pane {
             Pane::Members => members(own, numbers, desk, settings, now),
+            Pane::In(channel) => {
+                let inside = &self.sections.inside;
+                inside::view(own, numbers, &desk.people, inside, channel, now)
+            }
             Pane::Person(user) => profile(own, numbers, desk, settings, user, now),
             Pane::Note(about) => note(own, desk, about),
             Pane::Ban(user) => moderation::ban(own, numbers, desk, user),
@@ -643,8 +658,10 @@ impl Client {
         self.notice = None;
         match act {
             Act::Open(pane) => {
-                if *pane == Pane::Members {
-                    self.spots.remove(&Spot::Members(account));
+                match pane {
+                    Pane::Members => _ = self.spots.remove(&Spot::Members(account)),
+                    Pane::In(_) => _ = self.spots.remove(&Spot::Inside(account)),
+                    _ => {}
                 }
                 if let Some(desk) = self.sections.people.of_mut(account)
                     && *pane == Pane::New
@@ -657,6 +674,7 @@ impl Client {
             Act::More(of) => self.with_people(account, now, |people, accounts, now| {
                 people.more(accounts, *of, now)
             }),
+            Act::Inside(channel, more) => self.load_inside(account, channel, *more),
             Act::Talk(user) => {
                 let mut who = Choosing::default();
                 who.toggle(user.clone());
@@ -738,6 +756,10 @@ impl Client {
             let open = self.panes.open(&account).iter();
             for pane in open.filter(|_| !is_outside) {
                 match pane {
+                    crate::Pane::People(Pane::In(channel)) => {
+                        let who = inside::who(own, &self.sections.inside, channel);
+                        wanted.people.extend(who.into_iter().flatten().cloned());
+                    }
                     crate::Pane::People(pane) => pane.wants(&mut wanted),
                     crate::Pane::Channels(pane) => wanted.lists.extend(pane.list()),
                     crate::Pane::Services(pane) => {

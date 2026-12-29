@@ -20,6 +20,7 @@ aulora-api-client = { path = "../../crates/api-client" }
 aulora-calls = { path = "../../crates/calls" }
 aulora-chat = { path = "../../crates/chat" }
 aulora-from-1x-phone = { path = "../../crates/from-1x-phone" }
+aulora-media-kind = { path = "../../crates/media-kind" }
 aulora-client-notices = { path = "../../crates/notices" }
 aulora-media = { path = "../../crates/media", default-features = false }
 aulora-screens = { path = "../../crates/screens" }

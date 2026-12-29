@@ -442,6 +442,20 @@ impl Letters {
         self.keep(ctx);
     }
 
+    /// None of them is anybody's any more, whether it was refused or is on its way.
+    pub fn forget(&mut self, ctx: &mut Ctx<'_>) {
+        if self.all.is_empty() && self.again.is_empty() {
+            return;
+        }
+        for one in std::mem::take(&mut self.all) {
+            ctx.changed(one.wish.part());
+        }
+        self.again.clear();
+        self.strays.clear();
+        self.changes += 1;
+        self.keep(ctx);
+    }
+
     pub fn post(&mut self, ctx: &mut Ctx<'_>, wish: Wish) -> Option<Id> {
         let op = ctx.accounts.new_id()?;
         let (name, args) = wish.command()?;

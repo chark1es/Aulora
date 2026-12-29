@@ -2,7 +2,8 @@
 
 use aulora_account::Bytes;
 use aulora_api::{
-    documents::{Content, Grid, Text, TextKind},
+    attachments::PART,
+    documents::{CellContent, Content, Grid, Text, TextKind},
     files::FilePlace,
 };
 use aulora_client_clean::{Kind as Sort, Tells};
@@ -14,6 +15,7 @@ use crate::{
     files::{Chore, Lost, Part, Picked},
     paper::Paper,
     pictures::What,
+    playing::Came,
 };
 
 const MINE: &str = "files:user:mira";
@@ -23,7 +25,7 @@ const PAGES: &str = "/v2/files/pages";
 const TELLS: &str = "/v2/files/tells";
 const FIND: &str = "/v2/query/files.search";
 
-fn file(name: &str, format: &str, owner: &str) -> Value {
+pub(super) fn file(name: &str, format: &str, owner: &str) -> Value {
     json!({
         "id": name.split('.').next(), "name": name, "format": format,
         "place": {"kind": "private"}, "owner": owner, "people": [], "revision": 4, "size": 3,
@@ -36,7 +38,7 @@ fn page(files: &[Value]) -> Value {
     json!({"files": files, "next": null})
 }
 
-fn opened(file: &Value) -> Value {
+pub(super) fn opened(file: &Value) -> Value {
     json!({"file": file, "way": "edit_original", "reason": null,
         "url": "/v2/files/content/a", "links": []})
 }
@@ -269,6 +271,29 @@ fn a_table_shows_a_few_columns_and_a_whole_row() {
     assert_eq!(phone.row("40").detail, "Column D");
 }
 
+/// Somebody can choose another region in the settings of the phone while a file is open.
+#[test]
+fn numbers_in_a_table_are_written_as_in_the_region_of_the_phone() {
+    let mut phone = Phone::new();
+    phone.client.use_region("de_DE");
+    phone.open_file(&file("costs.xlsx", "xlsx", "mira"));
+    let book = json!({"kind": "workbook", "holds": {
+        "sheets": [{"name": "Costs", "hidden": false, "cells": true, "columns": [], "rows": [],
+            "merged": [], "frozen": [0, 0]}],
+        "formats": [{}, {"number": "#,##0.00"}],
+        "cells": [{"sheet": 0, "cells": [
+            {"at": "A1", "holds": CellContent::Number(0.5)},
+            {"at": "B1", "holds": CellContent::Number(1234.5), "format": 1},
+        ]}],
+    }});
+    phone.holds(&serde_json::from_value(book).unwrap(), 1);
+    let last = |phone: &mut Phone| phone.spoken().last().unwrap().clone();
+    assert_eq!(last(&mut phone), "Row 1, Column A: 0,5, Column B: 1.234,50");
+    phone.client.use_region("en-US");
+    phone.call(|client, now| client.zone(60, now));
+    assert_eq!(last(&mut phone), "Row 1, Column A: 0.5, Column B: 1,234.50");
+}
+
 #[test]
 fn a_picture_comes_in_its_own_bytes() {
     let mut phone = Phone::new();
@@ -290,6 +315,114 @@ fn a_picture_comes_in_its_own_bytes() {
     };
     assert_eq!(phone.parts(), [whole]);
     assert!(!phone.client.is_busy());
+}
+
+/// The screen of a film in Drive, which is larger than two parts.
+fn at_a_film() -> (Phone, What) {
+    let mut film = file("Lake.mp4", "film", "theo");
+    film["size"] = json!(10_000_000);
+    let mut phone = Phone::new();
+    phone.open_file(&film);
+    phone.client.chores();
+    (phone, What::Drive(id("Lake"), 4))
+}
+
+fn buttons(phone: &mut Phone) -> Vec<String> {
+    let buttons = view(&mut phone.client).shape.buttons;
+    buttons.into_iter().map(|button| button.label).collect()
+}
+
+#[test]
+fn a_film_of_drive_plays_while_it_loads() {
+    let (mut phone, film) = at_a_film();
+    assert_eq!(buttons(&mut phone), ["Play", "Save", "Details"]);
+    let shape = view(&mut phone.client).shape;
+    assert_eq!(shape.text.as_deref(), Some("Video, 10 MB"));
+    let load = phone.play_it(&film);
+    assert_eq!(status(&mut phone.client), "Loading, 0% of 10 MB");
+    assert_eq!(buttons(&mut phone), ["Stop", "Save", "Details"]);
+    phone.answer("/v2/query/files.content", json!("/v2/files/content/x"));
+    assert_eq!(phone.part_comes(), 0..PART);
+    let [part] = &phone.parts()[..] else {
+        panic!("not one part")
+    };
+    assert_eq!((part.load, part.is_last), (load, false));
+    // What describes this film stands at its end, so that comes next.
+    let came = Came {
+        track: None,
+        done: PART,
+        next: Some(2 * PART),
+    };
+    phone.came(load, Ok(came));
+    assert_eq!(status(&mut phone.client), "Loading, 40% of 10 MB");
+    assert_eq!(phone.part_comes(), 2 * PART..10_000_000);
+    let track = phone.arrives(load, Some(PART));
+    let plays = Some((phone.account, film.clone()));
+    assert_eq!(view(&mut phone.client).shape.plays, plays);
+    assert_eq!(phone.client.track(), Some(&track));
+    assert!(phone.client.may_play());
+
+    // As large as the window it is the same player.
+    phone.act(&Action::Watch(phone.account, film.clone()));
+    let shape = view(&mut phone.client).shape;
+    assert!(shape.is_film && shape.buttons.is_empty() && shape.plays == plays);
+    assert!(phone.client.may_play());
+    phone.act(&Action::Back);
+    // Somebody saves another version. What plays goes on, on the same screen.
+    let mut newer = file("Lake.mp4", "film", "theo");
+    newer["revision"] = json!(5);
+    let news = json!({"file": newer, "conflicts": []});
+    phone.hear(snapshot("file:Lake", news));
+    assert_eq!(view(&mut phone.client).shape.plays, plays);
+
+    assert_eq!(phone.part_comes(), PART..2 * PART);
+    phone.arrives(load, None);
+    assert!(phone.client.may_play() && phone.client.track() == Some(&track));
+    phone.client.chores();
+    // It goes with its screen. All of it was here, so nothing has to be stopped.
+    phone.act(&Action::Back);
+    assert!(phone.client.track().is_none() && phone.parts().is_empty());
+}
+
+#[test]
+fn a_film_ends_with_the_right_to_see_the_file() {
+    let (mut phone, film) = at_a_film();
+    let load = phone.play_it(&film);
+    phone.answer("/v2/query/files.content", json!("/v2/files/content/x"));
+    phone.part_comes();
+    phone.arrives(load, Some(PART));
+    phone.client.chores();
+    phone.hear(Server::Closed {
+        stream: "file:Lake".into(),
+        error: own::failure(Code::Denied),
+    });
+    assert!(phone.client.track().is_none() && !phone.client.may_play());
+    let account = phone.account;
+    // Whatever waits for the rest of it is let go.
+    let chores = phone.client.chores();
+    assert!(
+        chores.contains(&Chore::Drop { account, load }),
+        "{chores:?}"
+    );
+    assert!(view(&mut phone.client).shape.plays.is_none());
+}
+
+#[test]
+fn any_other_file_has_a_name_and_can_be_saved() {
+    let mut phone = Phone::new();
+    let mut tool = file("Tool.exe", "hologram", "theo");
+    tool["size"] = json!(2_000);
+    let mut about = opened(&tool);
+    about["way"] = json!("unsupported");
+    about["reason"] = json!("Files of this kind have no preview. Save it to open it.");
+    phone.drive(Act::Open(Of::File(id("Tool"))));
+    assert!(phone.answer(OPEN, about));
+    assert_eq!(phone.title(), "Tool.exe");
+    assert_eq!(buttons(&mut phone), ["Save", "Details"]);
+    let spoken = phone.spoken().join(" ");
+    assert!(spoken.contains("File, 2 kB") && spoken.contains("Save it to open it."));
+    // Nothing of it is asked for before that.
+    assert!(!sent(&phone.out).iter().any(|(_, to, _)| *to == VIEW));
 }
 
 #[test]
@@ -602,7 +735,7 @@ fn a_file_gets_another_name_that_survives_a_restart() {
     assert_eq!(sheet.fields[0].state, Some(("Enter a name.".into(), true)));
     assert!(sheet.buttons.is_empty());
     phone.put(&paper, 0, "route.txt");
-    phone.pass(1_000);
+    phone.is_left();
 
     // The system ends the app, and it opens at the same place.
     let place = phone.client.place().unwrap();
@@ -854,6 +987,35 @@ fn others_see_a_picture_only_after_an_answer() {
 }
 
 #[test]
+fn nothing_goes_to_others_before_a_picture_was_looked_at() {
+    let mut phone = Phone::new();
+    phone.copying();
+    let mut lake = file("lake.jpg", "jpeg", "mira");
+    lake["place"] = json!({"kind": "channel", "id": "general"});
+    phone.about(&lake);
+    // A new file in a channel, and the next version of one that is there.
+    for (before, goes) in [general(), Goes::Version(id("lake"), 4)].iter().enumerate() {
+        let file = phone.hand_over(goes, "hut.jpg").unwrap();
+        assert!(matches!(phone.copying()[..], [Copying::Look { .. }]));
+        // Reading it takes long.
+        for _ in 0..5 {
+            phone.pass(2_000);
+        }
+        assert_eq!(phone.started().len(), before);
+        assert_ne!(phone.title(), "Before others can see it");
+        // And then it can't be read.
+        phone.looked(file, Finding::Unsure);
+        assert_eq!(phone.title(), "Before others can see it");
+        phone.pass(100);
+        assert_eq!(phone.started().len(), before);
+        // Only the answer lets it go.
+        let buttons = view(&mut phone.client).shape.buttons;
+        phone.act(&buttons[0].action);
+        assert_eq!(phone.started().len(), before + 1);
+    }
+}
+
+#[test]
 fn whoever_goes_back_from_the_question_adds_nothing() {
     let mut phone = Phone::new();
     phone.copying();
@@ -896,6 +1058,38 @@ fn whoever_signs_out_hears_of_files_that_are_not_in_drive_yet() {
     assert_eq!(phone.title(), "Before others can see it");
     phone.act(&Action::OpenAccount(phone.account));
     assert!(own::asks(&mut phone, "Sign out").starts_with(LOST));
+}
+
+/// Someone picked it as a file. Others may not be able to show it, but it is the original.
+#[test]
+fn a_photo_of_a_phone_keeps_its_name_and_its_kind_in_drive() {
+    const SIZE: u64 = 9 * 1024 * 1024;
+    let mut phone = Phone::new();
+    phone.copying();
+    phone.open_file(&file("lake.heic", "other", "mira"));
+    let goes = [Goes::New(FilePlace::Private), Goes::Version(id("lake"), 4)];
+    for (at, goes) in goes.iter().enumerate() {
+        let account = phone.account;
+        let own = phone.client.add_file(account, goes, "File".into()).unwrap();
+        // Which is what tells the app to make nothing else of it.
+        assert!(crate::chores::is_original(own));
+        let picked = Picked {
+            source: "copy".into(),
+            name: "IMG_0001.HEIC".into(),
+            mime: "image/heic".into(),
+            size: SIZE,
+            modified: None,
+            dimensions: None,
+            thumbnail_size: None,
+        };
+        phone.call(|client, now| client.picked(account, own, picked, now));
+        let starts = phone.left("attachments.start");
+        assert_eq!(starts.len(), at + 1);
+        let args = &starts[at]["args"];
+        let sent = (&args["name"], &args["mime"], &args["size"]);
+        let wanted = (json!("IMG_0001.HEIC"), json!("image/heic"), json!(SIZE));
+        assert_eq!(sent, (&wanted.0, &wanted.1, &wanted.2));
+    }
 }
 
 #[test]
@@ -1050,4 +1244,15 @@ fn a_refused_share_is_said_and_nobody_seems_to_have_the_file() {
     phone.lets("Theo Park", "", "Can read");
     let args = json!({"file": "plan", "people": [{"user": "theo", "edit": false}]});
     assert_eq!(phone.args("files.share"), args);
+}
+
+#[test]
+fn files_are_missing_only_once_the_phone_has_looked() {
+    let missing = "You’re offline, and this isn’t here yet.";
+    let mut phone = Phone::new();
+    phone.cut();
+    for pane in [Of::List(Place::Mine), Of::File(id("plan"))] {
+        let open = Action::Drive(phone.account, Act::Open(pane));
+        assert_eq!(phone.says(&open), ["Loading…", missing]);
+    }
 }

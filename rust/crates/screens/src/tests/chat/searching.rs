@@ -89,3 +89,18 @@ fn the_last_searches_are_there_again_after_the_app_ended() {
     phone.act(&Action::OpenSearch(phone.account));
     assert!(titles(&mut phone.client).is_empty());
 }
+
+/// Someone took this person out of the workspace. Their own words about it go too.
+#[test]
+fn the_last_searches_go_with_the_place_in_the_workspace() {
+    let mut phone = Phone::new();
+    phone.searches("theo");
+    phone.act(&Action::Back);
+    phone.pass(1_000);
+    phone.hear(snapshot("user:mira", user(false, &[], false)));
+    phone.pass(1_000);
+
+    let mut phone = phone.again();
+    phone.act(&Action::OpenSearch(phone.account));
+    assert!(titles(&mut phone.client).is_empty());
+}

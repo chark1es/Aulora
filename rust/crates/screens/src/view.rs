@@ -5,6 +5,7 @@ use aulora_api::{Id, people::Status};
 use aulora_api_client::Secret;
 use aulora_client_avatars::{self as avatars, Drawing};
 use aulora_client_notices::{Cue, Place};
+use aulora_drive::Take;
 
 use crate::{
     account, arriving,
@@ -75,6 +76,14 @@ impl Kind {
         }
     }
 
+    /// What an iPhone shows in it while it is empty. It has to fit with the largest letters.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::FindFile => "Find a file",
+            other => other.label(),
+        }
+    }
+
     /// Whether it stands above a list, which then shows what is found.
     pub fn is_search(self) -> bool {
         matches!(
@@ -121,7 +130,10 @@ pub enum Action {
     Switch,
     OpenWorkspace(u64),
     OpenAccount(u64),
+    /// Also takes away an account whose session is over.
     SignOut(u64),
+    /// Its session is over. Goes to its server, for the same person or another one.
+    SignInAgain(u64),
     /// The workspace takes this account without an invite.
     Join,
     OpenChannel(u64, Id),
@@ -142,11 +154,18 @@ pub enum Action {
     Jump(Room, Jump),
     /// Saves a file of a message on the phone, by its account.
     SaveFile(u64, Id),
+    /// Loads a film or a sound of a message or of Drive, and plays it.
+    Play(u64, What),
+    StopPlaying,
+    /// Shows the film that plays as large as the window. The iPhone's player has that itself.
+    Watch(u64, What),
     /// Opens the file of a message that was just saved in another app.
     OpenSaved(u64, Id),
     /// The pinned messages of a channel, and more of them.
     OpenPins(u64, Id),
     MorePins(u64, Id),
+    /// Everybody who can read along in a conversation.
+    OpenMembers(u64, Id),
     /// The threads that someone follows, and more of them.
     OpenThreads(u64),
     MoreThreads(u64),
@@ -211,6 +230,26 @@ pub enum Action {
     Arriving(Option<u64>, arriving::Does),
 }
 
+impl Action {
+    /// Whether a tap on this costs something that nobody can take back: it signs in, says yes to a
+    /// question, lets somebody be heard or seen, or sends a file with the place where it was taken.
+    /// So it counts only if people see what they press. Another app can lay its window over this
+    /// one and let their touches through.
+    pub fn is_costly(&self) -> bool {
+        match self {
+            Self::Continue | Self::Register | Self::Provider(_) | Self::Join => true,
+            Self::Call(_, act) => act.is_costly(),
+            Self::Message(_, _, does) => matches!(does, Does::Anyway(_)),
+            Self::Board(_, act) => matches!(act, board::Act::Anyway(_)),
+            Self::Drive(
+                _,
+                drive::Act::Answer(_, take) | drive::Act::Tell(_, take) | drive::Act::Hand(_, take),
+            ) => *take != Take::Leave,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Button {
     pub action: Action,
@@ -223,6 +262,11 @@ pub struct Button {
 }
 
 impl Button {
+    /// The same as [`Action::is_costly`], and for everything that is red.
+    pub fn is_costly(&self) -> bool {
+        self.is_danger || self.action.is_costly()
+    }
+
     pub fn main(action: Action, label: impl Into<String>) -> Self {
         Self {
             action,
@@ -258,6 +302,8 @@ pub enum Spot {
     Licences(u64),
     Search(u64),
     Members(u64),
+    /// The members of one conversation.
+    Inside(u64),
     Threads(u64),
     ForYou(u64),
     Meetings(u64),
@@ -288,6 +334,7 @@ impl Spot {
             | Self::Licences(number)
             | Self::Search(number)
             | Self::Members(number)
+            | Self::Inside(number)
             | Self::Threads(number)
             | Self::ForYou(number)
             | Self::Meetings(number)
@@ -320,6 +367,11 @@ pub struct Shape {
     pub room: Option<Room>,
     /// The app loads and draws this picture, by its account, and lets someone make it larger.
     pub picture: Option<(u64, What)>,
+    /// The film or the sound of [`Client::track`](crate::Client::track) plays here. It is a form
+    /// with a player above everything else.
+    pub plays: Option<(u64, What)>,
+    /// Only that film is here, as large as the window, with the player's controls over it.
+    pub is_film: bool,
     /// Someone writes here, for this account. The app draws the fields and the buttons from
     /// [`Client::page`](crate::Client::page), and `rows` below them. `buttons` is empty.
     pub paper: Option<(u64, Paper)>,
@@ -636,6 +688,21 @@ impl Typed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_cannot_be_taken_back_wants_a_clear_view() {
+        let call = |act| Action::Call(1, act).is_costly();
+        assert!(call(Act::Mute(false)) && !call(Act::Mute(true)));
+        assert!(call(Act::Camera(true)) && !call(Act::Camera(false)));
+        assert!(!call(Act::Leave) && !call(Act::Adjust));
+        let answer = |take| Action::Drive(1, drive::Act::Answer(7, take)).is_costly();
+        assert!(answer(Take::AsItIs) && answer(Take::Clean) && !answer(Take::Leave));
+        // The way back out of a question stays open for everybody.
+        assert!(Button::main(Action::Continue, "Delete").is_costly());
+        assert!(!Button::other(Action::Back, "Cancel").is_costly());
+        assert!(Button::danger(Action::Switch, "Remove").is_costly());
+        assert!(!Action::OpenForYou(1).is_costly());
+    }
 
     #[test]
     fn a_face_has_letters_and_a_color_that_stay() {

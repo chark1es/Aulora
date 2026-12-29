@@ -6,14 +6,19 @@ use std::{
     fs,
     mem::MaybeUninit,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError, mpsc::Sender},
+    sync::{
+        Mutex, PoisonError,
+        mpsc::{Receiver, Sender},
+    },
+    thread,
+    time::Duration,
 };
 
 use aulora_api::Id;
 use aulora_client_notices::{Cue, Kind, Notice, Outcome, Place};
 use aulora_screens::{
-    alerts::{Alert, Allowed},
-    unified::Said,
+    alerts::{Alert, Allowed, KeptFile, is_left_over},
+    unified::{Push, Said},
 };
 use jni::{
     Env,
@@ -26,14 +31,14 @@ use jni::{
 use crate::{
     android::*,
     app::{self, App},
+    net::{self, replace},
     reminders, unified,
 };
 
 /// What Google said in a thread of its own, or another app, for the main one.
 pub enum Heard {
     Push {
-        server: String,
-        wake: Option<String>,
+        push: Push,
         /// Says that everything about it is done.
         done: Sender<()>,
     },
@@ -41,8 +46,8 @@ pub enum Heard {
     Address(Option<String>),
     /// What the app says that does this in place of Google.
     Distributor(Said),
-    /// Someone doesn't want to answer a call.
-    Declined(String, Option<Place>),
+    /// Someone doesn't want to answer a call. The other end hears when the server knows.
+    Declined(String, Option<Place>, Sender<()>),
 }
 
 /// Someone touched a notice.
@@ -67,10 +72,13 @@ static WAITING: Mutex<Waiting> = Mutex::new(Waiting {
 
 const PERMISSION: &str = "android.permission.POST_NOTIFICATIONS";
 const NOTIFICATION_SERVICE: &str = "notification";
-/// The two of 1.x, so that whatever someone changed there still counts. An older relay names
-/// them too.
+/// The one of 1.x, so that whatever someone changed there still counts. An older relay names it
+/// too.
 const MESSAGES: &str = "default";
-const CALLS: &str = "calls";
+/// Of calls that ring, and of nothing else.
+const RINGS: &str = "incoming-call";
+/// Previews showed the call that goes on in this one too, which made it quiet for good.
+const OLD_CALLS: &str = "calls";
 const MENTIONS: &str = "mentions";
 /// Begins the action of an intent that a notice opens. Two intents with another action are two
 /// for Android.
@@ -79,8 +87,13 @@ const EXTRA_ID: &str = "notice";
 const EXTRA_PLACE: &str = "place";
 /// Only with the button that answers a call.
 const EXTRA_ANSWER: &str = "answer";
+/// What only this app knows, so that no other app and no web page can touch a notice.
+const EXTRA_SECRET: &str = "secret";
+const SECRET_FILE: &str = "notices.secret";
 const EXTRA_SERVER: &str = "serverId";
 const EXTRA_WAKE: &str = "messageId";
+/// Android gives a broadcast ten seconds.
+const BROADCAST: Duration = Duration::from_secs(9);
 /// The one notice for everything that the server couldn't be asked about.
 const UNKNOWN: &str = "something";
 /// The orange of the icon.
@@ -112,6 +125,19 @@ pub fn hear(env: &mut Env, context: &Context, heard: Heard) -> Result<()> {
     let handler = Handler::new(env, &looper)?;
     let notice = NetNotice::new(env, 0, 0)?;
     handler.post(env, &notice)?;
+    Ok(())
+}
+
+/// Android may end the process as soon as a receiver returns, unless it is asked to wait. This
+/// asks for that until somebody says that everything is done, and gives up before Android does.
+pub fn hold(env: &mut Env, receiver: &BroadcastReceiver, waits: Receiver<()>) -> Result<()> {
+    let pending = receiver.go_async(env)?;
+    let pending = env.new_global_ref(&pending)?;
+    // The main thread asks the server, so another one has to wait.
+    thread::spawn(move || {
+        let _ = waits.recv_timeout(BROADCAST);
+        let _ = net::with_env(|env| pending.finish(env));
+    });
     Ok(())
 }
 
@@ -152,16 +178,13 @@ impl Files {
     }
 
     pub fn kept(&self) -> Option<String> {
-        fs::read_to_string(self.at("notices.json")?).ok()
+        KeptFile::new(self.at("notices.json")?).read()
     }
 
-    fn keep(&self, text: &str) {
-        // In one step, so that nobody finds half of it.
-        if let (Some(file), Some(next)) = (self.at("notices.json"), self.at("notices.new"))
-            && fs::write(&next, text).is_ok()
-        {
-            let _ = fs::rename(next, file);
-        }
+    /// Whether the text is in the file. See [`aulora_screens::Client::kept_notices`].
+    pub fn keep(&self, text: &str) -> bool {
+        let file = self.at("notices.json");
+        file.is_some_and(|file| KeptFile::new(file).write(text))
     }
 
     /// Android asks only once, and doesn't say whether it has.
@@ -227,15 +250,50 @@ pub fn zone_name(env: &mut Env) -> Result<String> {
     TimeZone::get_default(env)?.get_id(env)?.try_to_string(env)
 }
 
-/// Where a touch leads, if this intent is from a notice. Any app can send one like it. It only
-/// ever opens something that the person can open by themselves.
-pub fn touched(env: &mut Env, intent: &Intent) -> Result<Option<Touch>> {
+/// The region that somebody has chosen, such as `de-DE`, for how they write numbers.
+pub fn region(env: &mut Env) -> Result<String> {
+    Locale::get_default(env)?
+        .to_language_tag(env)?
+        .try_to_string(env)
+}
+
+/// What every intent of our own notices carries. It is made once for each installation, and stays
+/// out of backups. Nothing if the phone can't keep it: then a notice only opens the app.
+///
+/// Android shows the content of a [`PendingIntent`] to nobody, neither the app that sends it nor
+/// one that may read all notices.
+fn secret(env: &mut Env, context: &Context) -> Option<String> {
+    let file = app::private_folder(env, context)?.join(SECRET_FILE);
+    let is_whole = |text: &String| text.len() == 64;
+    if let Some(kept) = fs::read_to_string(&file).ok().filter(is_whole) {
+        return Some(kept);
+    }
+    let new = app::random::<32>()?;
+    let new = new.map(|byte| format!("{byte:02x}")).concat();
+    replace(&file, new.as_bytes()).ok()?;
+    Some(new)
+}
+
+/// Whether this intent is one of ours. A web page can open the app with any other.
+fn is_ours(env: &mut Env, context: &Context, intent: &Intent) -> Result<bool> {
+    let said = extra(env, intent, EXTRA_SECRET)?;
+    Ok(said.is_some() && said == secret(env, context))
+}
+
+/// Where a touch leads, if this intent is from a notice of ours. Any app can send one that looks
+/// like it, and nothing of that counts.
+///
+/// The text that Google showed by itself can't have the secret. It only ever leads to what the
+/// person's own server says about the push, and never into a call.
+pub fn touched(env: &mut Env, context: &Context, intent: &Intent) -> Result<Option<Touch>> {
     // Android gives the same intent again to someone who comes back from the list of apps.
     const FROM_HISTORY: jint = 0x10_0000;
     if intent.get_flags(env)? & FROM_HISTORY != 0 {
         return Ok(None);
     }
-    if let Some((id, place)) = named(env, intent)? {
+    if is_ours(env, context, intent)?
+        && let Some((id, place)) = named(env, intent)?
+    {
         let answers = extra(env, intent, EXTRA_ANSWER)?.is_some();
         return Ok(Some(if answers {
             Touch::Answer(id, place)
@@ -248,7 +306,8 @@ pub fn touched(env: &mut Env, intent: &Intent) -> Result<Option<Touch>> {
     Ok(server.map(|server| Touch::Push(server, wake.and_then(Id::new))))
 }
 
-/// Which notice this intent is from, and where that leads.
+/// Which notice this intent is from, and where that leads. Ask [`touched`] about one that others
+/// can send too.
 pub fn named(env: &mut Env, intent: &Intent) -> Result<Option<(String, Option<Place>)>> {
     let Some(id) = extra(env, intent, EXTRA_ID)? else {
         return Ok(None);
@@ -274,6 +333,7 @@ pub fn carry_out(env: &mut Env, app: &App, alert: Alert) -> Result<()> {
     let context = app.context();
     match alert {
         Alert::Hide(id) => hide(env, context, &id),
+        Alert::HideAll(begins) => hide_those(env, context, |id| id.starts_with(&begins)),
         Alert::Show(notice) => show(env, context, &notice),
         Alert::Later(at, notice) => reminders::give(env, context, app.reminders(), at, &notice),
         Alert::TakeBack(id) => reminders::take_back(env, context, app.reminders(), &id),
@@ -295,13 +355,9 @@ pub fn carry_out(env: &mut Env, app: &App, alert: Alert) -> Result<()> {
         }
         Alert::Register(at) => unified::register(env, context, &at),
         Alert::Unregister(at) => unified::unregister(env, context, &at),
-        Alert::Keep(text) => {
-            app.notice_files().keep(&text);
-            Ok(())
-        }
-        // Android puts a dot on the icon by itself, and has no number for it. The other one is
-        // only for iPhones.
-        Alert::Badge(_) | Alert::Ledger { .. } => Ok(()),
+        // The app does the first one itself. Android puts a dot on the icon by itself, and has no
+        // number for it. The others are only for iPhones.
+        Alert::Keep(_) | Alert::Badge(_) | Alert::Ledger { .. } | Alert::TookIn { .. } => Ok(()),
     }
 }
 
@@ -355,6 +411,27 @@ pub fn hide(env: &mut Env, context: &Context, id: &str) -> Result<()> {
     manager(env, context)?.cancel(env, &tag, 0)
 }
 
+fn hide_those(env: &mut Env, context: &Context, is_gone: impl Fn(&str) -> bool) -> Result<()> {
+    let manager = manager(env, context)?;
+    let there = manager.get_active_notifications(env)?;
+    for at in 0..there.len(env)? {
+        let tag = there.get_element(env, at)?.get_tag(env)?;
+        // Such as the one of a call that goes on.
+        if tag.is_null() {
+            continue;
+        }
+        if is_gone(&tag.try_to_string(env)?) {
+            manager.cancel(env, &tag, 0)?;
+        }
+    }
+    Ok(())
+}
+
+/// The app can end before everything of an account that is gone is hidden.
+pub fn hide_left_over(env: &mut Env, context: &Context, begins: &[String]) -> Result<()> {
+    hide_those(env, context, |id| is_left_over(id, begins))
+}
+
 /// The person looks at the app, so nothing has to say that there is something.
 pub fn hide_unknown(env: &mut Env, context: &Context) -> Result<()> {
     hide(env, context, UNKNOWN)
@@ -367,7 +444,7 @@ fn channel<'local>(
     kind: Kind,
 ) -> Result<JString<'local>> {
     let (id, name, importance) = match kind {
-        Kind::Ring => (CALLS, "Calls", IMPORTANCE_HIGH),
+        Kind::Ring => (RINGS, "Incoming calls", IMPORTANCE_HIGH),
         Kind::Message => (MESSAGES, "Messages", IMPORTANCE_DEFAULT),
         _ => (MENTIONS, "For you", IMPORTANCE_HIGH),
     };
@@ -380,6 +457,11 @@ fn channel<'local>(
             .set_usage(env, USAGE_NOTIFICATION_RINGTONE)?
             .build(env)?;
         channel.set_sound(env, &sound, &use_of_it)?;
+        let old = env.new_string(OLD_CALLS)?;
+        if manager.delete_notification_channel(env, &old).is_err() {
+            // It stays in Android's settings, and nothing uses it.
+            env.exception_clear();
+        }
     }
     manager.create_notification_channel(env, &channel)?;
     Ok(id)
@@ -419,6 +501,10 @@ pub fn leads<'local, T: Reference>(
         .set_action(env, &action)?;
     for (name, value) in extras {
         let (name, value) = (env.new_string(name)?, env.new_string(value)?);
+        intent = intent.put_text(env, &name, &value)?;
+    }
+    if let Some(secret) = secret(env, context) {
+        let (name, value) = (env.new_string(EXTRA_SECRET)?, env.new_string(secret)?);
         intent = intent.put_text(env, &name, &value)?;
     }
     Ok(intent)

@@ -38,7 +38,8 @@ use windows::{
 };
 
 use super::Input;
-use crate::{Engine, Frame, Kind, Look, Order, Problem, State, coming::Reader, fitting};
+use crate::{Engine, Frame, Kind, Look, Order, Problem, State, fitting};
+use aulora_media_kind::Reader;
 
 /// Four bytes for each point: blue, green, red and one that means nothing.
 const BGRA: u32 = 87;
@@ -473,7 +474,7 @@ impl Drop for Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{coming::tests::while_it_comes, kind::samples};
+    use aulora_media_kind::{samples, while_it_comes};
 
     /// Some editions of Windows come without Media Foundation. Then this shows nothing.
     #[test]

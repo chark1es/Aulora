@@ -218,6 +218,11 @@ pub struct Step {
     pub jobs: Vec<Job>,
     /// Take these away first, by [`Notice::id`].
     pub hides: Vec<String>,
+    /// These accounts are gone from this device: how the ID of each of their notices begins. The
+    /// system may still show some that nobody here knows of, such as from an earlier run.
+    pub leaves: Vec<String>,
+    /// What [`Notices::reopened`] took over for these accounts is in their stores now.
+    pub taken: Vec<u64>,
     pub shows: Vec<Notice>,
     /// Which wakes are done, with the ID that the app gave.
     pub woken: Vec<(Option<Id>, Outcome)>,

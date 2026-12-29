@@ -500,7 +500,7 @@ impl Desks {
     /// Gives every account its notes, and lets go of those that are gone.
     fn settle(&mut self, accounts: &mut Accounts, now: Clock) -> Outcome {
         let mut out = Outcome::default();
-        let all = accounts.all().iter();
+        let all = accounts.signed_in();
         let there: Vec<(u64, Id)> = all.map(|one| (one.number, one.kept.user.clone())).collect();
         self.desks
             .retain(|number, _| there.iter().any(|(own, _)| own == number));
@@ -701,17 +701,28 @@ impl Part for Desks {
             // The title of a note, or a name.
             both = one_line(both);
         }
+        let mut out = Outcome::default();
+        if let Paper::Note(note) = paper {
+            // Also if the word ends as it was. Nobody else gets half of one.
+            let is_half = is_composing && writes;
+            out.join(self.call(accounts, account, now, |book, now| {
+                book.composes(note, is_half, now)
+            }));
+        }
         if both == known || !writes {
-            return Outcome::default();
+            return out;
         }
         match paper {
-            Paper::Note(note) => self.call(accounts, account, now, |book, now| {
-                if field == 0 {
-                    book.typed_title(note, both, now)
-                } else {
-                    book.typed_body(note, both, now)
-                }
-            }),
+            Paper::Note(note) => {
+                out.join(self.call(accounts, account, now, |book, now| {
+                    if field == 0 {
+                        book.typed_title(note, both, now)
+                    } else {
+                        book.typed_body(note, both, now)
+                    }
+                }));
+                out
+            }
             Paper::NoteName(_) => {
                 let desk = self.desks.get_mut(&account);
                 if let Some(naming) = desk.and_then(|desk| desk.naming.as_mut()) {

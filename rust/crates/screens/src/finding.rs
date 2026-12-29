@@ -202,7 +202,8 @@ impl Client {
                 out.extend(self.rooms.act(account, now, forget));
                 out.extend(self.find_people(account, "", now));
             }
-            let is_spare = self.is_spare && self.panes.here() == Some(&account);
+            let has_session = self.accounts.signed_in().any(|own| own.number == account);
+            let is_spare = self.is_spare && has_session && self.panes.here() == Some(&account);
             let own = self.accounts.account(account);
             let own = own.filter(|own| own.is_online() && self.is_shown);
             let own = own.filter(|_| is_open || is_spare);

@@ -2,15 +2,17 @@
 //! waits in a thread of its own for a part that isn't. That part then comes before the others.
 
 use std::{
+    fmt,
     fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write as _},
+    path::Path,
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
 };
 
-use crate::{Kind, LocalCopy, Problem, known};
+use crate::{Kind, LocalCopy, Refused, look_at};
 
 #[derive(Default)]
 struct Parts {
@@ -26,7 +28,8 @@ struct Parts {
 }
 
 struct Inner {
-    copy: LocalCopy,
+    /// Nothing if the file has no name any more.
+    copy: Option<LocalCopy>,
     file: Mutex<File>,
     size: u64,
     part: u64,
@@ -38,8 +41,27 @@ struct Inner {
 #[derive(Clone)]
 pub struct Coming(Arc<Inner>);
 
+/// Whether it is the same copy, and not only a copy of the same file.
+impl PartialEq for Coming {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Coming {}
+
+impl fmt::Debug for Coming {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Coming").finish_non_exhaustive()
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn open(copy: &LocalCopy) -> io::Result<File> {
+    OpenOptions::new().read(true).write(true).open(copy.path())
 }
 
 fn bad(what: &'static str) -> io::Error {
@@ -53,9 +75,30 @@ impl Coming {
     ///
     /// If the copy can't be opened.
     pub fn new(copy: LocalCopy, size: u64, part: u64) -> io::Result<Self> {
+        let file = open(&copy)?;
+        Self::of(file, Some(copy), size, part)
+    }
+
+    /// The same without a name on the disk, in this folder of the app. Nobody can open it, not
+    /// even another part of the app, and the system takes it back with the last clone, or with
+    /// the app if that crashes. It can't be [`Self::finish`]ed.
+    ///
+    /// On Windows a file keeps its name as long as it is open, so there it only goes with
+    /// [`clear`](crate::clear).
+    ///
+    /// # Errors
+    ///
+    /// If there is no room for it.
+    pub fn nameless(place: &Path, size: u64, part: u64) -> io::Result<Self> {
+        let copy = LocalCopy::begin(place)?;
+        let file = open(&copy)?;
+        // Its name goes with that. What is open stays.
+        drop(copy);
+        Self::of(file, None, size, part)
+    }
+
+    fn of(file: File, copy: Option<LocalCopy>, size: u64, part: u64) -> io::Result<Self> {
         let part = part.max(1);
-        let mut options = OpenOptions::new();
-        let file = options.read(true).write(true).open(copy.path())?;
         let count = usize::try_from(size.div_ceil(part)).map_err(|_| bad("too large"))?;
         let parts = Parts {
             here: vec![false; count],
@@ -126,19 +169,19 @@ impl Coming {
         lock(&self.0.parts).here.iter().all(|here| *here)
     }
 
-    /// What is in it, as [`crate::look_at`] says of a whole file. Nothing while the parts aren't
+    /// What is in it, as [`look_at`] says of a whole file. Nothing while the parts aren't
     /// here that say so. Those come next.
     ///
     /// # Errors
     ///
     /// Why no player gets this file.
-    pub fn look_at(&self) -> Result<Option<Kind>, Problem> {
+    pub fn look_at(&self) -> Result<Option<Kind>, Refused> {
         let mut glance = Glance {
             coming: self,
             at: 0,
             lacks: None,
         };
-        let found = known(&mut glance);
+        let found = look_at(&mut glance);
         let lacks = glance.lacks;
         lock(&self.0.parts).asked = lacks;
         if lacks.is_some() {
@@ -157,7 +200,8 @@ impl Coming {
         if !self.is_whole() {
             return Err(bad("not whole"));
         }
-        self.0.copy.clone().finish(ending)
+        let copy = self.0.copy.clone().ok_or_else(|| bad("nameless"))?;
+        copy.finish(ending)
     }
 
     /// The rest never comes, so nobody waits for it any more.
@@ -166,13 +210,14 @@ impl Coming {
         self.0.news.notify_all();
     }
 
+    /// Where it is, for as long as it has a name.
     #[cfg(any(test, feature = "fixtures"))]
-    pub(crate) fn path(&self) -> &std::path::Path {
-        self.0.copy.path()
+    pub fn path(&self) -> Option<&Path> {
+        self.0.copy.as_ref().map(LocalCopy::path)
     }
 
     /// For one player. It stops to wait when the second one goes.
-    pub(crate) fn open(&self) -> (Reader, Leash) {
+    pub fn open(&self) -> (Reader, Leash) {
         let coming = self.clone();
         let reader = Reader {
             coming,
@@ -242,15 +287,11 @@ struct Reach {
 
 /// What a player reads with. It waits, so it is never for the interface's thread.
 #[derive(Clone)]
-pub(crate) struct Reader {
+pub struct Reader {
     coming: Coming,
     reach: Arc<Reach>,
 }
 
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
-    allow(dead_code)
-)]
 impl Reader {
     pub fn size(&self) -> u64 {
         self.coming.0.size
@@ -285,31 +326,71 @@ impl Reader {
     }
 
     fn wait(&self, index: usize, turn: u64) -> io::Result<()> {
-        let mut parts = lock(&self.coming.0.parts);
-        if !parts.here[index] && !self.ends(&parts, turn) {
-            parts.wanted.push(index);
-            let waits = |parts: &mut Parts| !parts.here[index] && !self.ends(parts, turn);
-            let news = &self.coming.0.news;
-            parts = news
-                .wait_while(parts, waits)
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(own) = parts.wanted.iter().rposition(|wanted| *wanted == index) {
-                parts.wanted.remove(own);
-            }
-        }
-        if self.reach.left.load(Relaxed) {
-            Err(io::ErrorKind::ConnectionAborted.into())
-        } else if parts.here[index] {
+        if self.wait_any(&[index], turn)? {
             Ok(())
-        } else if parts.cut {
-            Err(io::ErrorKind::ConnectionAborted.into())
         } else {
             Err(io::ErrorKind::Interrupted.into())
         }
     }
 
+    /// Waits until one of these parts is here. False if somebody wants another place before that.
+    fn wait_any(&self, all: &[usize], turn: u64) -> io::Result<bool> {
+        let is_here = |parts: &Parts| all.iter().any(|index| parts.here[*index]);
+        let mut parts = lock(&self.coming.0.parts);
+        if !is_here(&parts) && !self.ends(&parts, turn) {
+            parts.wanted.extend(all);
+            let waits = |parts: &mut Parts| !is_here(parts) && !self.ends(parts, turn);
+            let news = &self.coming.0.news;
+            parts = news
+                .wait_while(parts, waits)
+                .unwrap_or_else(PoisonError::into_inner);
+            for index in all {
+                if let Some(own) = parts.wanted.iter().rposition(|wanted| wanted == index) {
+                    parts.wanted.remove(own);
+                }
+            }
+        }
+        let is_here = is_here(&parts);
+        if self.reach.left.load(Relaxed) || (parts.cut && !is_here) {
+            Err(io::ErrorKind::ConnectionAborted.into())
+        } else {
+            Ok(is_here)
+        }
+    }
+
+    /// What is here of the bytes from `at` on, without waiting. It can be less than there is room
+    /// for, and is nothing while their part isn't here, or at the end of the file.
+    pub(crate) fn here(&self, at: u64, into: &mut [u8]) -> io::Result<usize> {
+        if self.reach.left.load(Relaxed) {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        if at >= self.size() || into.is_empty() {
+            return Ok(0);
+        }
+        let (index, rest) = self.coming.part_at(at);
+        if !lock(&self.coming.0.parts).here[index] {
+            return Ok(0);
+        }
+        let count = into.len().min(usize::try_from(rest).unwrap_or(usize::MAX));
+        self.coming.read(at, &mut into[..count])?;
+        Ok(count)
+    }
+
+    /// Waits until the byte at one of these places is here, or for the next [`Self::turn`] after
+    /// the one that `turn` counted. The part of the last one comes first.
+    pub(crate) fn wait_for(&self, places: &[u64], turn: u64) -> io::Result<()> {
+        let all: Vec<usize> = places
+            .iter()
+            .map(|place| self.coming.part_at(*place).0)
+            .collect();
+        self.wait_any(&all, turn).map(drop)
+    }
+
+    pub(crate) fn turns(&self) -> u64 {
+        self.reach.turns.load(Relaxed)
+    }
+
     /// Somebody wants another place, so whoever waits right now needn't any more.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn turn(&self) {
         self.reach.turns.fetch_add(1, Relaxed);
         self.wake();
@@ -323,7 +404,7 @@ impl Reader {
 }
 
 /// Belongs to a player. Nothing of it waits any more once this is gone.
-pub(crate) struct Leash(Reader);
+pub struct Leash(Reader);
 
 impl Drop for Leash {
     fn drop(&mut self) {
@@ -332,31 +413,46 @@ impl Drop for Leash {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+/// For the tests of whoever has a player.
+#[cfg(any(test, feature = "fixtures"))]
+pub mod fixtures {
     use super::*;
-    use crate::kind::samples;
-    use std::{path::PathBuf, thread, time::Duration};
+    use std::{env, fs, path::PathBuf, process, sync::mpsc, thread, time::Duration};
 
-    struct Place(PathBuf);
+    pub(crate) struct Place(pub PathBuf);
 
     impl Drop for Place {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
-    fn coming(name: &str, size: usize, part: u64) -> (Coming, Place) {
-        let place = format!("aulora-coming-{}-{name}", std::process::id());
-        let place = Place(std::env::temp_dir().join(place));
+    pub(super) fn place(name: &str) -> Place {
+        let place = format!("aulora-coming-{}-{name}", process::id());
+        Place(env::temp_dir().join(place))
+    }
+
+    pub(crate) fn coming(name: &str, size: usize, part: u64) -> (Coming, Place) {
+        let place = place(name);
         let copy = LocalCopy::begin(&place.0).unwrap();
         (Coming::new(copy, size as u64, part).unwrap(), place)
     }
 
-    fn put(coming: &Coming, bytes: &[u8], from: u64) {
+    pub(crate) fn put(coming: &Coming, bytes: &[u8], from: u64) {
         let part = coming.0.part as usize;
         let own = &bytes[from as usize..];
         coming.put(from, &own[..part.min(own.len())]).unwrap();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn until(what: impl Fn() -> bool) {
+        for _ in 0..4_000 {
+            if what() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("it never happens");
     }
 
     /// Runs `plays` while the parts of this file come one after the other, in the order in
@@ -369,7 +465,7 @@ pub(crate) mod tests {
     ) -> T {
         let (coming, _place) = coming(name, bytes.len(), part);
         let (reader, leash) = coming.open();
-        let (says, said) = std::sync::mpsc::channel();
+        let (says, said) = mpsc::channel();
         thread::spawn(move || says.send(plays(reader)));
         while let Some(from) = coming.next() {
             thread::sleep(Duration::from_millis(5));
@@ -379,16 +475,16 @@ pub(crate) mod tests {
         drop(leash);
         said.expect("it still waits, although all of it is here")
     }
+}
 
-    fn until(what: impl Fn() -> bool) {
-        for _ in 0..4_000 {
-            if what() {
-                return;
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-        panic!("it never happens");
-    }
+#[cfg(test)]
+mod tests {
+    use super::{
+        fixtures::{coming, place, put, until, while_it_comes},
+        *,
+    };
+    use crate::samples;
+    use std::{fs, thread};
 
     #[test]
     fn what_somebody_waits_for_comes_first() {
@@ -428,6 +524,27 @@ pub(crate) mod tests {
             assert_eq!(taken.is_err(), (from, count) != (12, 0), "{from}, {count}");
         }
         assert_eq!(coming.done(), 0);
+    }
+
+    /// Whoever looks for it in the folder finds nothing, from the first part on.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_without_a_name_is_read_all_the_same() {
+        let bytes: Vec<u8> = (0..10).collect();
+        let place = place("nameless");
+        let coming = Coming::nameless(&place.0, 10, 4).unwrap();
+        let is_empty = || fs::read_dir(&place.0).unwrap().next().is_none();
+        assert!(is_empty());
+        for from in [4, 0, 8] {
+            put(&coming, &bytes, from);
+        }
+        assert!(is_empty() && coming.is_whole());
+        let mut into = [0; 10];
+        assert_eq!(coming.open().0.fill(0, &mut into).unwrap(), 10);
+        assert!(into[..] == bytes[..]);
+        // It has nothing that could get an ending.
+        assert!(coming.finish("wav").is_err());
+        assert!(coming == coming.clone());
     }
 
     #[test]
@@ -475,9 +592,9 @@ pub(crate) mod tests {
         );
 
         let list = b"#EXTM3U\nhttps://example.org/a.ts\n";
-        let (coming, _place) = self::coming("list", list.len(), PART as u64);
+        let (coming, _place) = fixtures::coming("list", list.len(), PART as u64);
         put(&coming, list, 0);
-        assert_eq!(coming.look_at(), Err(Problem::Unknown));
+        assert_eq!(coming.look_at(), Err(Refused::Unknown));
     }
 
     #[test]
