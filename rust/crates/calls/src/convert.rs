@@ -70,6 +70,7 @@ fn participant(row: api::Participant) -> Participant {
         },
         silenced: row.silenced,
         rights: row.rights.map(rights),
+        shares: count(row.shares),
     }
 }
 

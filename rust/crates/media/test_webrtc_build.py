@@ -2,9 +2,41 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import webrtc
 import webrtc_build as build
 
 CLEAN = b"!<arch>\n" + b"\0".join(build.REQUIRED)
+
+
+class Archives(unittest.TestCase):
+    def known(self, *targets):
+        digests = {target: f"ours {target}" for target in targets}
+        theirs = {target: f"theirs {target}" for target in webrtc.DESKTOPS}
+        return {
+            "libwebrtc": {"url": "theirs", "archives": theirs},
+            webrtc.OURS: {"url": "ours", "archives": digests},
+        }
+
+    def test_the_digests_of_all_packages_are_the_switch_for_calls(self):
+        self.assertEqual(webrtc.features(self.known()), "")
+        self.assertEqual(webrtc.features(self.known(*webrtc.DESKTOPS[1:])), "")
+        self.assertEqual(
+            webrtc.features(self.known(*webrtc.DESKTOPS)), "--features calls"
+        )
+
+    def test_only_tests_ever_take_the_library_with_h264(self):
+        before, after = self.known(), self.known("linux-x64")
+        choose = webrtc.choose
+        self.assertEqual(choose(before, "linux-x64", False, True)[1], "theirs linux-x64")
+        self.assertEqual(choose(after, "linux-x64", False, True)[1], "ours linux-x64")
+        self.assertEqual(
+            choose(after, "linux-x64", True, False),
+            ("ours/webrtc-linux-x64-release.zip", "ours linux-x64"),
+        )
+        with self.assertRaises(SystemExit):
+            choose(before, "linux-x64", True, False)
+        # Without either it is LiveKit's, as the phones have it.
+        self.assertEqual(choose(after, "linux-x64", False, False)[1], "theirs linux-x64")
 
 
 class Checks(unittest.TestCase):
@@ -27,6 +59,14 @@ class Checks(unittest.TestCase):
             # Also in what isn't a whole library, such as an app.
             with self.subTest(name), self.assertRaises(build.Refused):
                 build.check_absent(self.file("app", b"app" + name))
+
+    def test_an_app_has_calls_and_none_of_the_codecs(self):
+        app = b"app\0" + build.IN_PROGRAMS
+        build.check_program(self.file("good", app))
+        with self.assertRaises(build.Refused):
+            build.check_program(self.file("silent", b"app"))
+        with self.assertRaises(build.Refused):
+            build.check_program(self.file("ffmpeg", app + b"\0libavcodec"))
 
     def test_a_truncated_library_is_not_a_clean_one(self):
         with self.assertRaises(build.Refused):

@@ -62,7 +62,8 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y minisign xvfb xauth x11-utils dbus libvulkan1 mesa-vulkan-drivers
+          # A runner has no sound, and every desktop has these two. The AppImage doesn't bring them.
+          sudo apt-get install -y minisign xvfb xauth x11-utils dbus libvulkan1 mesa-vulkan-drivers libasound2t64 libpulse0
       - name: Are the updates signed with the key that every app knows?
         if: inputs.version != '' && runner.os == 'Linux'
         run: |

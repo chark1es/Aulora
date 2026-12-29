@@ -28,6 +28,16 @@ SYSTEM=' libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 libgcc_s.so.1
 # the second: they have to be from the same build.
 OWN=' libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1 '
 
+# Only with calls: the sound of the system, and the GLib that everything else on a desktop has.
+# A second copy of them would not talk to the first, so the package asks for the system's. Newer
+# systems have some under another name, which stands first.
+sound='libasound2t64 | libasound2' glib='libglib2.0-0t64 | libglib2.0-0'
+declare -A CALLS=(
+  [libasound.so.2]=$sound
+  [libpulse.so.0]=libpulse0 [libpulse-simple.so.0]=libpulse0
+  [libglib-2.0.so.0]=$glib [libgobject-2.0.so.0]=$glib [libgio-2.0.so.0]=$glib
+)
+
 needed() { objdump -p "$1" | awk '$1 == "NEEDED" { print $2 }'; }
 
 # What both packages have in common, below the folder that is /usr in the end.
@@ -46,7 +56,7 @@ fill() {
   done
   for path in "$usr/bin/aulora-desktop" "$usr"/lib/aulora/*; do
     for library in $(needed "$path"); do
-      case "$SYSTEM$OWN" in
+      case "$SYSTEM$OWN ${!CALLS[*]} " in
         *" $library "*) ;;
         *) fail "${path##*/} needs $library, which not every system with 1.x has. Bring it along, or look for it while the app runs" ;;
       esac
@@ -66,7 +76,8 @@ fill() {
 }
 
 debian() {
-  local root=$work/deb
+  local root=$work/deb library calls
+  calls=$(for library in $(needed "$program"); do printf '%s\n' "${CALLS[$library]:-}"; done | sort -u | sed '/^$/d; s/^/, /' | tr -d '\n')
   fill "$root/usr"
   mv "$root/usr/share/doc/aulora/LICENSE" "$root/usr/share/doc/aulora/copyright"
   mkdir "$root/DEBIAN"
@@ -84,7 +95,7 @@ Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Section: net
 Priority: optional
 Homepage: https://github.com/chark1es/Aulora
-Pre-Depends: libc6 (>= 2.35), libgcc-s1, libfontconfig1, libfreetype6, libxcb1, libwayland-client0, xkb-data
+Pre-Depends: libc6 (>= 2.35), libgcc-s1, libfontconfig1, libfreetype6, libxcb1, libwayland-client0, xkb-data$calls
 Recommends: libvulkan1, mesa-vulkan-drivers, libegl1, xdg-desktop-portal, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav
 Description: Secure team chat on your own server
  Aulora is team chat that you host yourself. This is the app for the desktop.

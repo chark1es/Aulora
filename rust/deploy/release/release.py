@@ -184,15 +184,18 @@ OFFER = HERE.parent / "licenses/source-offer.txt"
 APPS = {"desktop": "Mac, Windows and Linux", "android": "Android", "ios": "iPhone and iPad"}
 
 
+def desktop_calls():
+    """Whether the desktop has calls: as soon as our own libwebrtc is published."""
+    sys.path.insert(0, str(RUST / "crates/media"))
+    import webrtc
+    return webrtc.features(webrtc.inventory()) != ""
+
+
 def silent(parts, env):
-    """The apps of this release that are built without calls. The switch of the desktop is in
-    its workflow, and that of the phones is a variable of the repository."""
-    text = (ROOT / ".github/workflows" / parts["desktop"]["workflow"]).read_text()
-    line = re.search(r'^  FEATURES: "(.*)"$', text, re.M)
-    if not line:
-        raise Refused("the desktop's workflow no longer says whether it has calls")
+    """The apps of this release that are built without calls. The switch of the phones is a
+    variable of the repository."""
     phones = env.get("AULORA_RELEASE_CALLS") == "true"
-    has = {"desktop": bool(re.search(r"\bcalls\b", line[1])), "android": phones, "ios": phones}
+    has = {"desktop": desktop_calls(), "android": phones, "ios": phones}
     return [APPS[name] for name in APPS if parts[name]["ready"] and not has[name]]
 
 
@@ -722,7 +725,9 @@ def fill(source, version, programs):
 def oldest(parts):
     """The oldest system for each kind, as 1.9.2 reads it from the feed. Without it, its
     updater would replace an app that works with one that doesn't start."""
-    return {kind: need for part in parts.values() for kind, need in part.get("needs", {}).items()}
+    asks = ["needs", *(["needsForCalls"] if desktop_calls() else [])]
+    return {kind: need for ask in asks for part in parts.values()
+            for kind, need in part.get(ask, {}).items()}
 
 
 def feed(version, notes, date, base, part, folder, needs):

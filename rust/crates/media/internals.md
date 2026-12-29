@@ -166,5 +166,5 @@ lockfile, and `cargo deny` applies the main policy.
 
 **The desktop archives may not be distributed yet.** LiveKit builds them with
 H.264, which links FFmpeg (LGPL-2.1-or-later) and OpenH264 statically. The policy
-doesn't allow the LGPL. [Our own build](webrtc-without-h264.md) leaves both out.
-The owner has to choose between it and accepting the LGPL.
+doesn't allow the LGPL. [Our own build](webrtc-without-h264.md) leaves both out, and
+is the one for packages. `webrtc_build.py program FILE` looks into a finished app.

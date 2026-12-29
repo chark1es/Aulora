@@ -282,7 +282,10 @@ fn a_call_goes_through_the_account_from_joining_to_leaving() {
     let known = [VideoCodec::Vp8, VideoCodec::Vp9];
     assert_eq!(codecs, known, "without the one that nobody knows");
     let (op, args) = stage.command("calls.set_media");
-    assert_eq!(args["generation"], 4);
+    assert_eq!(
+        (&args["generation"], &args["sharing"]),
+        (&json!(4), &json!(false))
+    );
     stage.done(&op, json!("held"));
 
     let number = stage.number(0);

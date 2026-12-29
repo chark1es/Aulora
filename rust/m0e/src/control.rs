@@ -12,8 +12,8 @@ use std::{
 
 use aulora_media::control::{
     AudioTicket, CallControl, CallId, CallKind, CallSnapshot, CallStatus, ClientId, Generation,
-    Grant, JoinTarget, Joined, MediaFlags, Participant, Refusal, Relay, Rights, SeatIdentity,
-    ServerEvent, TranscriptId, UserId, VideoCodec,
+    Grant, JoinTarget, Joined, MediaFlags, MediaNews, Participant, Refusal, Relay, Rights,
+    SeatIdentity, ServerEvent, TranscriptId, UserId, VideoCodec,
 };
 use livekit_api::{
     access_token::{AccessToken, VideoGrants},
@@ -204,6 +204,7 @@ impl Server {
                     media: *media,
                     silenced: false,
                     rights: None,
+                    shares: 0,
                 })
                 .collect(),
             sharer: None,
@@ -463,13 +464,18 @@ impl CallControl for Control {
         Box::pin(async { answer })
     }
 
-    fn media(&self, _: CallId, seat: Generation, flags: MediaFlags) -> Answer<Result<(), Refusal>> {
+    fn media(&self, _: CallId, seat: Generation, news: MediaNews) -> Answer<Result<(), Refusal>> {
         let mut state = self.server.state();
         let answer = self.holds(&state, seat).map(|_| ());
         if answer.is_ok()
             && let Some((_, _, media)) = state.seats.get_mut(&self.user)
         {
-            *media = flags;
+            *media = MediaFlags {
+                muted: news.muted,
+                deafened: news.deafened,
+                camera: news.camera,
+                sharing: news.sharing.unwrap_or(media.sharing),
+            };
             self.server.publish(&mut state);
         }
         Box::pin(async { answer })

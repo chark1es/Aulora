@@ -205,8 +205,61 @@ fn debian(file: &Path) -> Result<(), Problem> {
         Some(0) => Ok(()),
         // What `pkexec` says if somebody closes its window, or may not do this.
         Some(126 | 127) if !root => Err(Problem::Declined),
-        _ => Err(Problem::Failed(said(&output))),
+        _ => {
+            let packages = lacking(&asked_for(file).unwrap_or_default(), is_installed);
+            Err(if packages.is_empty() {
+                Problem::Failed(said(&output))
+            } else {
+                Problem::Lacks {
+                    packages,
+                    file: file.to_owned(),
+                }
+            })
+        }
     }
+}
+
+/// What the package has to find on the system before it is unpacked.
+fn asked_for(file: &Path) -> Option<String> {
+    let mut command = Command::new("dpkg-deb");
+    let output = command.arg("-f").arg(file).arg("Pre-Depends").output();
+    let output = output.ok().filter(|output| output.status.success())?;
+    String::from_utf8(output.stdout).ok()
+}
+
+fn is_installed(package: &str) -> bool {
+    let mut command = Command::new("dpkg-query");
+    let output = command.args(["-W", "-f", "${db:Status-Status}", package]);
+    // Twice if it is there for two processors.
+    output
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|output| output.stdout.starts_with(b"installed"))
+}
+
+/// All that isn't there at once, and not only what `dpkg` stumbled over first. Of several names for
+/// the same it takes the last one, which is the oldest and has no ending that says nothing.
+fn lacking(asked: &str, is_installed: impl Fn(&str) -> bool) -> Vec<String> {
+    let name = |one: &str| {
+        one.split(['(', ':'])
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    let mut lacking = vec![];
+    for each in asked.split(',') {
+        let names: Vec<String> = each.split('|').map(name).collect();
+        if !names.iter().any(|name| is_installed(name)) {
+            lacking.extend(
+                names
+                    .into_iter()
+                    .next_back()
+                    .filter(|name| !name.is_empty()),
+            );
+        }
+    }
+    lacking
 }
 
 /// Runs one of the system's own tools.
@@ -352,6 +405,24 @@ fn is_locked(folder: &Path, app: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_that_the_system_refuses_says_what_to_install() {
+        let asked = "libc6 (>= 2.35), libgcc-s1, libasound2t64 | libasound2, libpulse0, \
+                     libglib2.0-0t64 | libglib2.0-0\n";
+        // An older system, whose GLib still has its old name.
+        let here = ["libc6", "libgcc-s1", "libglib2.0-0"];
+        let packages = lacking(asked, |name| here.contains(&name));
+        assert_eq!(packages, ["libasound2", "libpulse0"]);
+        assert!(lacking(asked, |_| true).is_empty() && lacking("", |_| false).is_empty());
+        let problem = Problem::Lacks {
+            packages,
+            file: "/home/mira/.cache/aulora/aulora.deb".into(),
+        };
+        let words = problem.to_string();
+        assert!(words.contains("needs libasound2, libpulse0 from your system"));
+        assert!(words.ends_with("sudo apt install '/home/mira/.cache/aulora/aulora.deb'"));
+    }
 
     #[test]
     fn a_file_is_replaced_in_one_step_and_keeps_its_name_and_rights() {

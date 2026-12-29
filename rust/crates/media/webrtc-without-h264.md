@@ -2,8 +2,9 @@
 
 LiveKit's desktop archives contain FFmpeg and OpenH264, which
 [block distribution](internals.md#licences). This describes a build of the same
-revision without them. **It hasn't been run, and nothing uses it.** The default
-stays LiveKit's archive until the owner decides.
+revision without them, which is the only one that a desktop app may be given out
+with. The owner has agreed to publish it. **It is built and not published yet,** so the
+packages have no calls, and the tests link LiveKit's.
 
 ## What brings them in
 
@@ -74,16 +75,41 @@ That is about 3 h 45 min of runner time for all six, and an hour if they run sid
 by side. Ours should take about as long, plus a few minutes to pack. Both are far
 below GitHub's six hours; the jobs stop after three.
 
-## Use it
+## Publish it
 
-1. With the owner's yes, attach the archives to the release that `url` in
-   `[libwebrtc-without-h264]` names, and copy the digests that the runs print
-   into `[libwebrtc-without-h264.archives]`. **Make it a pre-release and never the
-   latest one.** The updaters of 1.x install whatever GitHub calls the latest.
-2. Start the *Rust call engine* workflow by hand with *without-h264*. It runs the
-   desktop tests and the live call with this build.
-3. After the owner's decision, move `url` and the archives into `[libwebrtc]` for
-   the desktop targets and remove the two blocked components.
+**The digests in the inventory are the switch for calls on the desktop.** There is no other. As
+soon as all four below are there:
+
+- `webrtc.py --features` says `--features calls`, and with it
+  [the packages](../../../docs/rust-redesign/desktop-packages.md) are built with this library and nothing else
+- the tests in `rust-shell.yml` and `rust-media.yml` link it too, instead of LiveKit's
+- each finished program is searched for the names of FFmpeg and OpenH264, and has to have libwebrtc in it
+- a release no longer says that the desktop has no calls
+
+The current archives are from
+[run 52253763240](https://github.com/chark1es/Aulora/actions/runs/52253763240) of 28 December 2026. GitHub keeps them
+for a day, so take them from whoever has saved them, and compare the digests:
+
+```toml
+linux-x64 = "dc5c67aa470e4853cf1066ad138f991ff7298effd1b69994bde14e7734f037df"
+linux-arm64 = "a09219863c544a5a826f33b9ca25241eb62c357ac681e2651f7de45fd29d061b"
+mac-arm64 = "fb7cdbe1c838827723b24d25c0a51d3c92c4ee85cca81ebbecf101fab671e41a"
+mac-x64 = "254bf13319a6cde58ae1ee9fe32e1069fb29c53e25cb1e105be9bb216027cd84"
+win-x64 = "576094ef3c0a8756f62381c788c1681f7b52d88189efda53d93ec914a05c3f0d"
+win-arm64 = "8fe00cee8b5f35723d10ca613bdbd5dff3804370946c31cfb554608ec828be01"
+```
+
+[The licences that the apps show](../../licenses/notices/README.md) are read from exactly these. If they are lost, the
+workflow has to run again, and `notices.py --webrtc` after it: a new run can give other digests.
+
+1. Publish the six `webrtc-<target>-release.zip`, each with its `.json` beside it, as the release that `url` in
+   `[libwebrtc-without-h264]` names. **Make it a pre-release and never the latest one.** The updaters of 1.x
+   install whatever GitHub calls the latest.
+2. Only then copy the digests into `[libwebrtc-without-h264.archives]`. Before that, every job that fetches the library
+   would fail.
+3. Run the desktop's tests and packages once.
+
+No release takes the two arm64 archives for Linux and Windows yet. The licences cover them, so they belong to it.
 
 `webrtc.py TARGET DIRECTORY --without-h264` fetches it for a local build. The
 engine never sends H.264, whichever build it links, because the server doesn't offer

@@ -37,6 +37,8 @@ struct Server {
     /// A join is answered after a second.
     slow: Mutex<bool>,
     transcript: Mutex<Option<TranscriptId>>,
+    /// How often the call has moved to a new room.
+    moves: Mutex<u64>,
     /// The call is one with pictures.
     video: Mutex<bool>,
     /// The server knows that our voice stays out.
@@ -72,6 +74,7 @@ impl Server {
             media: MediaFlags::default(),
             silenced: false,
             rights: None,
+            shares: 0,
         };
         CallSnapshot {
             id: "c1".into(),
@@ -82,7 +85,7 @@ impl Server {
             },
             status: CallStatus::Active,
             version,
-            room_generation: 1,
+            room_generation: 1 + *self.moves.lock().unwrap(),
             started_at: 0,
             ringing: vec![],
             participants: vec![
@@ -105,7 +108,7 @@ impl Server {
             url: "fake".into(),
             token: "t".into(),
             generation: *self.seat.lock().unwrap(),
-            room_generation: 1,
+            room_generation: 1 + *self.moves.lock().unwrap(),
             expires_at: u64::MAX,
             rights: Rights::ALL,
             relays: vec![],
@@ -186,14 +189,15 @@ impl CallControl for Control {
         &self,
         _: CallId,
         _: Generation,
-        flags: MediaFlags,
+        news: MediaNews,
     ) -> BoxFuture<'static, Result<(), Refusal>> {
         let mut deaf = self.0.deaf.lock().unwrap();
         if *deaf > 0 {
             *deaf -= 1;
             return Box::pin(async { Err(Refusal::Unreachable) });
         }
-        self.0.note(format!("muted {}", flags.muted));
+        self.0.note(format!("muted {}", news.muted));
+        self.0.note(format!("sharing {:?}", news.sharing));
         Box::pin(async { Ok(()) })
     }
     fn audio_ticket(
@@ -641,6 +645,41 @@ fn push_to_talk_and_mute_gate_what_is_sent() {
 }
 
 #[test]
+fn a_key_that_stays_down_is_not_down_in_the_next_call() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(Settings {
+            push_to_talk: true,
+            ..plain()
+        });
+        rig.join().await;
+        rig.engine.send(Command::Talk(true));
+        rig.until("transmitting", |view| view.transmitting).await;
+        // Somebody takes the right to speak away, and gives it back.
+        for (version, speak) in [(2, false), (3, true)] {
+            let mut call = rig.server.call(version);
+            call.participants[0].rights = Some(Rights {
+                speak,
+                ..Rights::ALL
+            });
+            rig.server.tell(call);
+            rig.until("the right", |view| view.problems.is_empty() == speak)
+                .await;
+        }
+        rig.engine.send(Command::Mute(false));
+        let view = rig.until("unmuting", |view| !view.media.muted).await;
+        assert!(!view.transmitting, "they press it again first");
+
+        rig.engine.send(Command::Talk(true));
+        rig.until("transmitting again", |view| view.transmitting)
+            .await;
+        rig.room.event(LinkEvent::Removed);
+        rig.until("the end", |view| view.phase == Phase::Idle).await;
+        rig.join().await;
+        assert!(!rig.view.borrow().transmitting);
+    });
+}
+
+#[test]
 fn a_lost_room_comes_back_with_everything_that_was_on() {
     limited(Clock::Real, || async {
         let mut rig = Rig::new(plain());
@@ -664,6 +703,58 @@ fn a_lost_room_comes_back_with_everything_that_was_on() {
             "a new grant, not the old token"
         );
         assert_eq!(room.count("show Some((640, 360))"), 2);
+    });
+}
+
+#[test]
+fn a_call_that_moves_leaves_nothing_for_whoever_is_shut_out() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        rig.join().await;
+        let room = Arc::clone(&rig.room);
+        rig.engine.send(Command::Camera(true));
+        rig.engine.send(Command::Share(SourceId::Screen(1)));
+        rig.until("sharing", |view| view.sharing_sound.is_some())
+            .await;
+        rig.seen("everything arriving", || {
+            *room.voice.lock().unwrap() > 0 && *room.pictures.lock().unwrap() > 0
+        })
+        .await;
+
+        // The new room can't be reached yet, which is no reason to stay in the old one.
+        *room.refuse.lock().unwrap() = Some(TransportError::Unreachable("not yet".into()));
+        *rig.server.moves.lock().unwrap() = 1;
+        rig.server.tell(rig.server.call(2));
+        let view = rig
+            .until("leaving the old room", |view| {
+                view.phase == Phase::Restarting
+            })
+            .await;
+        assert!(!view.media.sharing && view.media.camera && !view.media.muted);
+        let why = Problem::Share(ShareError::Disconnected);
+        assert!(view.problems.contains(&why), "{:?}", view.problems);
+        assert_eq!(room.microphone().0, Some(true), "before it is closed");
+        // What was on its way.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let sent = || (*room.voice.lock().unwrap(), *room.pictures.lock().unwrap());
+        let before = sent();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(sent(), before, "somebody else is still in there");
+        assert_eq!(room.count("close"), 1);
+
+        *room.refuse.lock().unwrap() = None;
+        rig.until("the new room", |view| view.phase == Phase::Connected)
+            .await;
+        rig.seen("what was on", || {
+            room.count("mic") == 2 && room.count("camera 1500000") == 2
+        })
+        .await;
+        rig.seen("sound and pictures", || {
+            let now = sent();
+            now.0 > before.0 && now.1 > before.1
+        })
+        .await;
+        assert_eq!(room.count("share"), 1, "nobody asked for it again");
     });
 }
 
@@ -1120,6 +1211,100 @@ fn the_newest_share_wins() {
 }
 
 #[test]
+fn a_share_ends_even_if_nobody_saw_that_it_was_replaced() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        rig.join().await;
+        let server = Arc::clone(&rig.server);
+        let tell = |version, shares, sharer: Option<&str>| {
+            let mut call = server.call(version);
+            call.participants[0].shares = shares;
+            call.sharer = sharer.map(Into::into);
+            server.tell(call);
+        };
+        let replaced = |view: &CallView| {
+            !view.media.sharing && view.problems == [Problem::Share(ShareError::Replaced)]
+        };
+        rig.engine.send(Command::Share(SourceId::Screen(1)));
+        rig.until("sharing", |view| view.sharing_sound.is_some())
+            .await;
+        // Ana began a moment later, and the state in between never came.
+        tell(2, 1, Some("ana"));
+        rig.until("the end", replaced).await;
+        rig.seen("the server knowing", || {
+            server.count("sharing Some(false)") == 2
+        })
+        .await;
+
+        rig.engine.send(Command::Share(SourceId::Screen(1)));
+        rig.until("sharing again", |view| view.sharing_sound.is_some())
+            .await;
+        let said = "sharing Some(true)";
+        rig.seen("both claims", || server.count(said) == 2).await;
+        // This is still about the first one.
+        tell(3, 1, Some("ana"));
+        // The server may not know it yet, so it hears it again with everything else.
+        rig.engine.send(Command::Mute(true));
+        rig.seen("the claim again", || server.count(said) == 3)
+            .await;
+        tell(4, 2, Some("me"));
+        rig.until("the server's answer", |view| {
+            let call = view.call.as_ref();
+            call.is_some_and(|call| call.version == 4)
+        })
+        .await;
+        rig.engine.send(Command::Mute(false));
+        rig.seen("news without a claim", || server.count("sharing None") == 1)
+            .await;
+        assert_eq!(server.count(said), 3);
+        assert!(rig.view.borrow().media.sharing);
+        // Ana has shared and stopped, and all that comes is that nobody shares.
+        tell(5, 2, None);
+        rig.until("the other end", replaced).await;
+    });
+}
+
+#[test]
+fn a_share_that_follows_another_at_once_is_counted_as_its_own() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        rig.join().await;
+        let server = Arc::clone(&rig.server);
+        rig.engine.send(Command::Share(SourceId::Screen(1)));
+        rig.seen("the first claim", || {
+            server.count("sharing Some(true)") == 1
+        })
+        .await;
+        // The server doesn't answer while they stop and start again.
+        *server.deaf.lock().unwrap() = 1;
+        rig.engine.send(Command::Mute(true));
+        rig.seen("the outage", || *server.deaf.lock().unwrap() == 0)
+            .await;
+        rig.engine.send(Command::StopSharing);
+        rig.engine.send(Command::Share(SourceId::Screen(1)));
+        rig.seen("the second claim", || {
+            server.count("sharing Some(true)") == 2
+        })
+        .await;
+        let heard: Vec<String> = {
+            let log = server.log.lock().unwrap();
+            let own = log.iter().filter(|line| line.starts_with("sharing "));
+            own.cloned().collect()
+        };
+        let [said, not] = ["sharing Some(true)", "sharing Some(false)"];
+        assert_eq!(heard, [not, said, not, said]);
+
+        // So its count is two, and somebody else who replaces it at once is noticed.
+        let mut call = server.call(2);
+        call.participants[0].shares = 2;
+        call.sharer = Some("ana".into());
+        server.tell(call);
+        let view = rig.until("the end", |view| !view.media.sharing).await;
+        assert_eq!(view.problems, [Problem::Share(ShareError::Replaced)]);
+    });
+}
+
+#[test]
 fn someone_can_see_themselves_before_the_call_and_nobody_else_does() {
     limited(Clock::Real, || async {
         let mut rig = Rig::new(plain());
@@ -1183,6 +1368,35 @@ fn a_check_of_the_camera_ends_with_a_join_that_nothing_comes_of() {
         rig.engine.send(Command::Camera(true));
         let view = rig.until("the call", |view| view.media.camera).await;
         assert!(!view.previews);
+    });
+}
+
+#[test]
+fn the_camera_does_not_wait_for_an_answer_about_the_other_device() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        rig.seen("the engine listening", || {
+            rig.server.events.lock().unwrap().is_some()
+        })
+        .await;
+        let mut call = rig.server.call(1);
+        call.participants[0].client = Some("phone".into());
+        rig.server.tell(call);
+        rig.until("the other device", |view| view.other_device.is_some())
+            .await;
+        rig.engine.send(Command::TestCamera(true));
+        rig.until("the check", |view| view.previews).await;
+        rig.engine
+            .send(Command::Join(JoinTarget::Call("c1".into())));
+        rig.engine.send(Command::Camera(true));
+        let view = rig
+            .until("the question", |view| view.elsewhere.is_some())
+            .await;
+        assert!(!view.previews && !view.media.camera);
+        // They can close the tab now, and nothing is left on. What they chose still counts.
+        rig.engine.send(Command::TakeOver);
+        let view = rig.until("the call", |view| view.media.camera).await;
+        assert!(!view.previews && view.elsewhere.is_none());
     });
 }
 
@@ -1483,6 +1697,47 @@ fn the_transcriber_hears_us_after_the_notice_and_only_while_we_want_it() {
 
         rig.engine.send(Command::OptOut("t1".into(), false));
         let mut line = dictation(&mut rig).await;
+        assert!(voice(&mut line, long).await);
+    });
+}
+
+#[test]
+fn nothing_is_written_down_that_the_call_does_not_hear() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        let room = Arc::clone(&rig.room);
+        *rig.server.transcript.lock().unwrap() = Some("t1".into());
+        // The room doesn't take the microphone at first.
+        *room.mute.lock().unwrap() = u32::MAX;
+        rig.join().await;
+        rig.engine.send(Command::NoticeShown("t1".into(), true));
+        rig.until("the notice", |view| {
+            notice(view) == Some(TranscriptNotice::Stood) && view.transmitting
+        })
+        .await;
+        let (short, long) = (Duration::from_secs(1), Duration::from_secs(10));
+        tokio::time::sleep(short).await;
+        assert_eq!(rig.server.count("ticket t1"), 0, "nobody hears them yet");
+        *room.mute.lock().unwrap() = 0;
+        let mut line = dictation(&mut rig).await;
+        assert!(voice(&mut line, long).await);
+
+        // LiveKit's SDK repairs it by itself.
+        room.event(LinkEvent::Resuming);
+        rig.until("repairing", |view| view.phase == Phase::Resuming)
+            .await;
+        voice_ends(&mut line).await;
+        assert!(!voice(&mut line, short).await);
+        room.event(LinkEvent::Resumed);
+        assert!(voice(&mut line, long).await);
+
+        *room.refuse.lock().unwrap() = Some(TransportError::Unreachable("no".into()));
+        room.event(LinkEvent::Lost);
+        rig.until("losing it", |view| view.phase == Phase::Restarting)
+            .await;
+        voice_ends(&mut line).await;
+        assert!(!voice(&mut line, short).await);
+        *room.refuse.lock().unwrap() = None;
         assert!(voice(&mut line, long).await);
     });
 }

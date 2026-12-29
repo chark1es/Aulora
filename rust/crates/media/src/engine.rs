@@ -29,8 +29,8 @@ use crate::{
     camera::{CameraHost, CameraPath, EffectProvider, OpenCamera, SelfView},
     control::{
         CallControl, CallId, CallKind, CallSnapshot, ChannelId, ClientId, Generation, Grant,
-        JoinTarget, Joined, MediaFlags, Participant, PutOut, Refusal, Rights, SeatIdentity,
-        ServerEvent, TranscriptId, UserId, VideoCodec,
+        JoinTarget, Joined, MediaFlags, MediaNews, Participant, PutOut, Refusal, Rights,
+        SeatIdentity, ServerEvent, TranscriptId, UserId, VideoCodec,
     },
     quality::{Governor, LinkMeter, LinkSample, Quality, SAMPLE_MS, Stage},
     session::{
@@ -404,15 +404,20 @@ impl ShareSlot {
     }
 }
 
-/// The system's sound, silent for as long as `hold` is set.
+/// The system's sound, silent for as long as `hold` is set, and gone once `over` is: the capture
+/// itself can take a while to end.
 struct HeldSound {
     hold: Arc<AtomicBool>,
+    over: Arc<AtomicBool>,
     sink: Arc<dyn AudioSink>,
 }
 
 impl AudioSink for HeldSound {
     fn push(&self, frame: &[i16]) {
         const SILENCE: [i16; FRAME * 2] = [0; FRAME * 2];
+        if self.over.load(Ordering::Relaxed) {
+            return;
+        }
         if self.hold.load(Ordering::Relaxed) {
             self.sink.push(&SILENCE[..frame.len().min(SILENCE.len())]);
         } else {
@@ -426,20 +431,51 @@ struct Sharing {
     sound: Option<Result<SystemSound, ShareError>>,
 }
 
-/// Our media as the server should know it, for the seat that it belongs to.
-type Report = Option<(CallId, Generation, MediaFlags)>;
+/// Our media as the server should know it, for the seat that it belongs to, and which of its
+/// shares that is about.
+type Report = Option<(CallId, Generation, u64, MediaNews)>;
 
 /// Sends one report at a time, so that an old one can't arrive last. What
 /// changed meanwhile is sent once, in its newest state.
+///
+/// Only the end of a share is never left out. The server counts the shares of a seat by it, and
+/// takes one that begins at once after another for the same one otherwise.
 async fn report_media(control: Arc<dyn CallControl>, mut newest: watch::Receiver<Report>) {
+    // The share that was claimed last, unless its end was sent.
+    let mut claimed = None;
     while newest.changed().await.is_ok() {
         loop {
             let report = newest.borrow_and_update().clone();
-            let Some((call, seat, flags)) = report else {
+            let Some((call, seat, share, news)) = report else {
                 break;
             };
-            let answer = tokio::time::timeout(ATTEMPT, control.media(call, seat, flags)).await;
+            let own = (call.clone(), seat, share);
+            let is_left_out = news.sharing == Some(true)
+                && claimed
+                    .as_ref()
+                    .is_some_and(|old: &(CallId, Generation, u64)| {
+                        (&old.0, old.1) == (&own.0, own.1) && old.2 != own.2
+                    });
+            let sent = MediaNews {
+                sharing: if is_left_out {
+                    Some(false)
+                } else {
+                    news.sharing
+                },
+                ..news
+            };
+            if sent.sharing == Some(true) {
+                // It can arrive without an answer.
+                claimed = Some(own);
+            }
+            let answer = tokio::time::timeout(ATTEMPT, control.media(call, seat, sent)).await;
             if !matches!(answer, Err(_) | Ok(Err(Refusal::Unreachable))) {
+                if sent.sharing == Some(false) {
+                    claimed = None;
+                }
+                if is_left_out {
+                    continue;
+                }
                 break;
             }
             tokio::time::sleep(REPORT_AGAIN).await;
@@ -537,6 +573,8 @@ struct Driver {
     /// Where the system records by itself: the microphone was opened on this
     /// connection.
     opened: bool,
+    /// The microphone is published on this connection, so the call can hear it.
+    is_published: bool,
     /// None of our sound may leave yet. Each call has its own, so that a capture
     /// of the last one that is still closing stays silent.
     hold: Arc<AtomicBool>,
@@ -551,7 +589,7 @@ struct Driver {
     let_in: Option<TranscriptId>,
     choices: watch::Sender<Choice>,
     media: MediaFlags,
-    reported: Option<MediaFlags>,
+    reported: Option<MediaNews>,
     reports: watch::Sender<Report>,
     speaking: bool,
 
@@ -561,9 +599,13 @@ struct Driver {
     camera_path: CameraPath,
     share_request: u64,
     share_source: Option<SourceId>,
-    /// The server has named us as the one who shares.
+    /// The server has counted the share that runs, or has named us as the one who shares.
     share_known: bool,
+    /// How many shares the server has counted for our seat once it knows of the one that runs.
+    share_claims: u64,
     share_slot: ShareSlot,
+    /// Nothing of the sound of this share may leave any more.
+    share_over: Arc<AtomicBool>,
     share_codec: VideoCodec,
     share: Option<Sharing>,
     shown: BTreeMap<TrackKey, (u32, u32)>,
@@ -617,6 +659,7 @@ impl Driver {
             chosen: Chosen::default(),
             interrupted: false,
             opened: false,
+            is_published: false,
             hold: Arc::default(),
             dictation: None,
             dictations: 0,
@@ -634,7 +677,9 @@ impl Driver {
             share_request: 0,
             share_source: None,
             share_known: false,
+            share_claims: 0,
             share_slot: ShareSlot::default(),
+            share_over: Arc::default(),
             share_codec: VideoCodec::Vp8,
             share: None,
             shown: BTreeMap::new(),
@@ -742,7 +787,13 @@ impl Driver {
                 if !self.session.joining() {
                     self.chosen = Chosen::default();
                 }
-                self.session.join(target)
+                let effects = self.session.join(target);
+                if self.session.elsewhere().is_some() && !self.session.joining() {
+                    // Nothing comes of it before they have answered, and that can take as long
+                    // as they like. The call opens the camera again.
+                    self.test_camera(false);
+                }
+                effects
             }
             Command::TakeOver => self.session.take_over(),
             Command::Dismiss => {
@@ -912,7 +963,8 @@ impl Driver {
                 effects
             }
             Done::Granted(epoch, answer) => {
-                if answer == Err(Refusal::Unreachable) && self.session.call().is_some() {
+                let is_down = |link: Link| !matches!(link, Link::Connected | Link::Resuming);
+                if answer == Err(Refusal::Unreachable) && self.session.link().is_some_and(is_down) {
                     self.unconnected(TransportError::Unreachable("no new grant".into()));
                 }
                 let server_now = self.server_now();
@@ -969,6 +1021,7 @@ impl Driver {
                     // The right to speak can be gone by now.
                     _ if link != self.link || !self.rights.speak => {}
                     Ok(sink) => {
+                        self.is_published = true;
                         self.solve(Problem::NotSent(Source::Microphone).kind());
                         // It can have changed while this was on its way.
                         if let Some(connection) = &self.connection {
@@ -979,7 +1032,7 @@ impl Driver {
                         }
                     }
                     Err(error) => {
-                        self.opened = false;
+                        (self.opened, self.is_published) = (false, false);
                         self.not_sent(Source::Microphone, &error);
                     }
                 }
@@ -1193,8 +1246,7 @@ impl Driver {
     // The connection.
 
     fn connect(&mut self, epoch: Epoch, grant: Grant) {
-        // The old connection, if any, carries on until the new one is up. Its
-        // events no longer count.
+        // Whatever else is on its way to a room no longer counts.
         self.link += 1;
         let link = self.link;
         self.apply_rights(grant.rights);
@@ -1228,16 +1280,28 @@ impl Driver {
         self.problem(Problem::Connection(error));
     }
 
+    /// Nothing more goes into it from here on, and then it closes. That can take a while, and
+    /// somebody can be in that room who was shut out of the call.
     fn drop_connection(&mut self) {
         self.link += 1;
         self.publisher = None;
-        if let Some(connection) = self.connection.take() {
-            close(connection);
-        }
+        self.is_published = false;
         if let Some(voice) = &self.voice {
             voice.send_to(None);
         }
         self.camera_path.send_to(None);
+        if let Some(connection) = self.connection.take() {
+            // Where the system records by itself, this is what stops it.
+            connection.set_muted(true);
+            close(connection);
+        }
+        if self.media.sharing {
+            // The capture writes into the room that is gone, so it starts over.
+            self.stop_sharing();
+            if self.session.call().is_some() {
+                self.problem(Problem::Share(ShareError::Disconnected));
+            }
+        }
         self.shared.mixer.clear();
         self.quality = None;
     }
@@ -1260,13 +1324,6 @@ impl Driver {
         if self.media.camera {
             self.publish_camera();
         }
-        if self.media.sharing {
-            // The capture writes into the room that is gone, so it starts over.
-            self.stop_sharing();
-            self.problem(Problem::Share(ShareError::Failed(
-                "the connection was lost, so sharing stopped".into(),
-            )));
-        }
     }
 
     /// Follows what the server decides about us during the call.
@@ -1274,13 +1331,18 @@ impl Driver {
         if let Some(rights) = self.session.own().and_then(|row| row.rights) {
             self.apply_rights(rights);
         }
-        let sharer = self.session.call().and_then(|call| call.sharer.clone());
-        match sharer {
-            Some(user) if user == self.user => self.share_known = self.media.sharing,
-            // Only after the server knew about our share. Before that, this is
-            // the one that ours is about to replace.
-            Some(_) if self.share_known => self.share_failed(ShareError::Replaced),
-            _ => {}
+        if !self.media.sharing {
+            return;
+        }
+        let sharer = self.session.call().and_then(|call| call.sharer.as_ref());
+        let is_ours = sharer == Some(&self.user);
+        let shares = self.session.own().map_or(0, |row| row.shares);
+        self.share_known |= is_ours || shares >= self.share_claims;
+        // Only after the server knew about our share. Before that, this is the one that ours is
+        // about to replace. The stream leaves out states in between, so we may never see
+        // ourselves there, and whoever replaced us can have stopped again.
+        if self.share_known && !is_ours {
+            self.share_failed(ShareError::Replaced);
         }
     }
 
@@ -1294,12 +1356,14 @@ impl Driver {
             self.publish_microphone();
         } else if !rights.speak && old.speak {
             self.media.muted = true;
+            // A key that is still down doesn't count once they may speak again.
+            self.talking = false;
             self.apply_microphone();
             if let Some(voice) = &self.voice {
                 voice.send_to(None);
             }
             self.unpublish(Source::Microphone);
-            self.opened = false;
+            (self.opened, self.is_published) = (false, false);
             self.solve(Problem::NotSent(Source::Microphone).kind());
             self.problem(refused(Source::Microphone));
         }
@@ -1430,6 +1494,7 @@ impl Driver {
         self.governor = Governor::default();
         self.problems.clear();
         self.reported = None;
+        self.share_claims = 0;
         self.talking = false;
         self.hold = Arc::default();
         // The first grant says it for certain.
@@ -1466,6 +1531,7 @@ impl Driver {
         self.set_camera(false);
         self.stop_sharing();
         self.media = MediaFlags::default();
+        self.talking = false;
         self.reports.send_replace(None);
         self.rights = Rights::ALL;
         self.send_again_at = None;
@@ -1563,8 +1629,14 @@ impl Driver {
             }
         }
         if let Some((_, dictation)) = &self.dictation {
-            dictation.set_open(self.transmitting());
+            dictation.set_open(self.transmitting() && self.is_heard());
         }
+    }
+
+    /// Whether the call gets what the microphone sends. While a connection is being repaired or
+    /// made anew, somebody would be written down whom nobody hears.
+    fn is_heard(&self) -> bool {
+        self.is_published && self.session.link() == Some(Link::Connected)
     }
 
     fn transcriber(&self) -> TranscriberState {
@@ -1750,6 +1822,9 @@ impl Driver {
         self.solve(4);
         self.share_request += 1;
         self.share_known = false;
+        let shares = self.session.own().map_or(0, |row| row.shares);
+        self.share_claims = self.share_claims.max(shares) + 1;
+        self.share_over = Arc::default();
         self.media.sharing = true;
         self.share_source = Some(source);
         self.share_codec = share_codec(self.settings.screen_codec, self.codecs());
@@ -1817,7 +1892,7 @@ impl Driver {
         let profile = self.share_profile();
         let host = Arc::clone(&self.hosts.share);
         let shared = Arc::clone(&self.shared);
-        let hold = Arc::clone(&self.hold);
+        let (hold, over) = (Arc::clone(&self.hold), Arc::clone(&self.share_over));
         let done = self.done.clone();
         self.block(move || {
             drop(old);
@@ -1836,7 +1911,7 @@ impl Driver {
                 _picture: picture,
                 sound: sound.map(|sink| {
                     sink.map_err(|error| ShareError::Failed(error.to_string()))
-                        .and_then(|sink| host.start_audio(Arc::new(HeldSound { hold, sink })))
+                        .and_then(|sink| host.start_audio(Arc::new(HeldSound { hold, over, sink })))
                 }),
             });
             Done::ShareOpen(request, opened)
@@ -1851,6 +1926,7 @@ impl Driver {
         self.share_known = false;
         self.media.sharing = false;
         self.share_slot.set(None);
+        self.share_over.store(true, Ordering::Relaxed);
         // Stopping can wait for a capture thread, which must not hold us up.
         if let Some(share) = self.share.take() {
             tokio::task::spawn_blocking(move || drop(share));
@@ -1913,15 +1989,31 @@ impl Driver {
             // The check was left open for the call that nothing came of.
             self.test_camera(false);
         }
-        let told = MediaFlags {
+        let told = MediaNews {
             muted: self.media.muted || self.interrupted,
-            ..self.media
+            deafened: self.media.deafened,
+            camera: self.media.camera,
+            sharing: (!self.media.sharing || !self.share_known).then_some(self.media.sharing),
         };
         if let Some((call, seat)) = self.session.seat()
             && self.reported != Some(told)
         {
+            // That the server knows of the share is no news to it. One that is just being sent
+            // again must not claim the share once more, though.
+            let knows = |old: MediaNews| {
+                let old = MediaNews {
+                    sharing: None,
+                    ..old
+                };
+                old == told
+            };
+            let is_news = !self.reported.is_some_and(knows);
+            let share = self.share_claims;
             self.reported = Some(told);
-            self.reports.send_replace(Some((call, seat, told)));
+            self.reports.send_if_modified(|report| {
+                *report = Some((call, seat, share, told));
+                is_news
+            });
         }
         let view = self.view();
         self.publish.send_if_modified(|current| {
