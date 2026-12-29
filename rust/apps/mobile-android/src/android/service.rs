@@ -72,6 +72,10 @@ bind! { BigTextStyle => "android.app.Notification$BigTextStyle",
     methods { fn big_text(text: JCharSequence) -> BigTextStyle },
 }
 
+bind! { Log => "android.util.Log",
+    methods { static fn w(tag: JString, words: JString) -> jint },
+}
+
 bind! { RingtoneManager => "android.media.RingtoneManager",
     methods { static fn get_default_uri(kind: jint) -> Uri },
 }

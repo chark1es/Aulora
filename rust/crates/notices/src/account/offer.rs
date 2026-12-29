@@ -66,6 +66,28 @@ impl One {
         self.show(&saying, cx);
     }
 
+    /// How it stands with the ring of this call, for a log. It names nobody.
+    pub fn ring_state(&self, call: &Id, server: i64) -> String {
+        let id = format!("ring:{call}");
+        let (heard, book) = (self.calls.get(call), self.book.as_ref());
+        let channel = heard.and_then(|call| call.channel.as_ref());
+        let shown = |book: &Book| book.shown.iter().any(|one| one.id == id);
+        let all = [
+            ("heard", heard.is_some()),
+            ("store", book.is_some()),
+            ("choices", self.choices.is_known()),
+            ("wanted", self.is_wanted(Reason::Call, channel, server)),
+            ("waits", self.sayings.iter().any(|one| one.id == id)),
+            (
+                "decided",
+                book.is_some_and(|book| book.is_decided(&id, server)),
+            ),
+            ("shown", book.is_some_and(shown)),
+        ];
+        let words = all.map(|(what, is_so)| format!("{what}={is_so}"));
+        words.join(" ")
+    }
+
     /// Whether someone may still see it. A channel that isn't in the lists is gone, unless
     /// the lists aren't here yet and the server has just answered.
     fn is_open(&self, saying: &Saying, cx: &Cx<'_>) -> bool {

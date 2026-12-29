@@ -586,15 +586,11 @@ fn ring(phone: &Phone) -> Outcome<(String, String)> {
         }))
     });
     found.map_err(|error| {
-        // The app makes the channel right before the notice.
-        let dump = phone.shell("dumpsys notification --noredact");
-        let asked = dump.is_ok_and(|dump| dump.contains("mId='incoming-call'"));
-        let who = if asked {
-            "it has a channel, so Android refused it"
-        } else {
-            "it has no channel either, so the app never asked"
-        };
-        format!("{who}: {error}")
+        // The app says there why, without names.
+        let log = phone
+            .shell("logcat -d -v raw -s Aulora:W")
+            .unwrap_or_default();
+        format!("the app has logged “{}”: {error}", log.trim())
     })
 }
 
@@ -702,7 +698,8 @@ pub fn talks(phone: &Phone) -> Outcome {
     let choice = phone.find_start("Push to talk")?;
     phone.press(choice.label())?;
     press_button(phone, "Back")?;
-    let button = phone.find("Hold to talk")?.bounds.center();
+    // A screen reader hears whether they are heard now.
+    let button = phone.find("Hold to talk, off")?.bounds.center();
     until_she(phone, "silence while nobody holds the button", is_quiet)?;
 
     let nodes = phone.app()?;
