@@ -54,24 +54,67 @@ fn a_cleared_draft_cannot_be_restored_by_an_old_view() -> Result<()> {
 #[test]
 fn a_store_knows_which_words_only_the_memory_has() -> Result<()> {
     let mut store = Device::new().open()?;
-    let refused = |store: &Store| {
-        let all = store.refused().map(|(of, slot)| format!("{of}/{slot}"));
+    let risks = |store: &Store| {
+        let all = store.risks().into_iter().map(|risk| {
+            assert_eq!(risk.why, Why::Refused);
+            format!("{}/{}", risk.stream, risk.place)
+        });
         all.collect::<Vec<_>>()
     };
     let long = "a".repeat(MAX_DRAFT + 1);
     assert!(store.save_draft("design", "main", 0, &long).is_err());
     assert!(store.save_draft("design", "thread", 0, &long).is_err());
     assert!(store.save_draft("random", "main", 0, &long).is_err());
-    assert_eq!(
-        refused(&store),
-        ["design/main", "design/thread", "random/main"]
-    );
+    let all = ["design/main", "design/thread", "random/main"];
+    assert_eq!(risks(&store), all);
+    // Other words in the same place are another thing to lose, and the same ones aren't.
+    let before = store.risks();
+    assert!(store.save_draft("design", "main", 0, &long).is_err());
+    assert_eq!(store.risks(), before);
+    let other = "b".repeat(MAX_DRAFT + 1);
+    assert!(store.save_draft("design", "main", 0, &other).is_err());
+    assert_eq!(risks(&store), all);
+    let changed = store
+        .risks()
+        .into_iter()
+        .filter(|risk| !before.contains(risk));
+    assert_eq!(changed.count(), 1);
     // It worked in the end, or nobody may read the stream any more.
     let _ = store.save_draft("design", "main", 0, "short")?;
     let _ = store.purge(&["random"]);
-    assert_eq!(refused(&store), ["design/thread"]);
+    assert_eq!(risks(&store), ["design/thread"]);
     let _ = store.save_draft("design", "thread", 0, "")?;
-    assert!(refused(&store).is_empty());
+    assert!(risks(&store).is_empty());
+    Ok(())
+}
+
+/// Everything in it goes with the app, until the server has it.
+#[test]
+fn a_store_in_memory_lists_all_that_is_in_it() -> Result<()> {
+    let device = Device::new();
+    let keys = VaultKeys(device.vault.clone());
+    let mut store = Store::open(
+        MemoryBackend::default(),
+        keys,
+        account("mira"),
+        Options::default(),
+    )?;
+    assert_ne!(*store.persistence(), Persistence::Durable);
+    let _ = store.save_draft("design", "main", 0, "one")?;
+    let _ = store.save_draft("design", "thread", 0, "two")?;
+    let whys = |store: &Store| {
+        let all = store.risks().into_iter();
+        let all = all.map(|risk| (risk.why, risk.place));
+        all.collect::<Vec<_>>()
+    };
+    let draft = |slot: &str| (Why::InMemory, slot.to_owned());
+    assert_eq!(whys(&store), [draft("main"), draft("thread")]);
+    // The operation takes its words along.
+    store.enqueue(&submit("op-1", 1))?;
+    let sent = (Why::Unsent, "op-1".to_owned());
+    assert_eq!(whys(&store), [draft("thread"), sent.clone()]);
+    let _ = store.save_draft("design", "thread", 1, "")?;
+    assert_eq!(whys(&store), [sent]);
     Ok(())
 }
 

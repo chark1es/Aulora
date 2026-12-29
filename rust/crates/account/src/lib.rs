@@ -80,6 +80,8 @@ pub enum Timer {
     Again(u64),
     /// An account's counts of unread messages.
     Counts(u64),
+    /// The next try to delete the sign-in of somebody who has left.
+    Leave,
 }
 
 /// A part of a file. It says only how long it is when it is printed.
@@ -170,6 +172,8 @@ pub enum Event {
         ticket: u64,
         /// False if it lasts only until the app ends.
         kept: bool,
+        /// Whether the next start knows at least who has left, and signs nobody in who has.
+        noted: bool,
     },
     Checked {
         ticket: u64,
@@ -397,9 +401,12 @@ pub enum Told {
     /// Someone signed out here, and the server couldn't be told. The session is still
     /// there.
     Untold,
-    /// Nobody is signed in any more, and a sign-in couldn't be deleted. The next start tries again,
-    /// and signs nobody in with it.
-    Undeleted,
+    /// Somebody has signed out here, and their sign-in couldn't be deleted yet.
+    Undeleted {
+        /// The next start tries again, and signs nobody in with it. Otherwise it could: then
+        /// [`Accounts::is_leaving`] until a later try has worked, and the app shouldn't end.
+        noted: bool,
+    },
 }
 
 /// A good answer to a question of the kind `Q`. Nothing if the server is so new that this

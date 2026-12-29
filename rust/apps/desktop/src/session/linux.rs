@@ -52,9 +52,15 @@ pub fn answer(may_end: bool) {
     }
 }
 
-/// The question has been answered, so nothing holds the logout back any more. The portal
-/// can be slow, so don't wait for it.
-pub fn settle() {
+/// The app ends now, or its person wants it to stay.
+pub fn release(ends: bool) {
+    // The portal can still wait for the first answer.
+    answer(ends);
+    settle();
+}
+
+/// Nothing holds the logout back any more. The portal can be slow, so don't wait for it.
+fn settle() {
     let held = HELD.lock().unwrap_or_else(PoisonError::into_inner).take();
     let Some((connection, request)) = held else {
         return;

@@ -28,7 +28,7 @@ use aulora_from_1x::{Part, Past, Places, Removal, Work};
 use aulora_media::{control::JoinTarget, engine::Command, video::covers::Own};
 use aulora_preferences::ThemeFile;
 use aulora_storage::{
-    Account as Owner, CLEAR_FAILED, KeyError, SecretVault, Store, SystemVault, VaultKeys,
+    Account as Owner, CLEAR_FAILED, KeyError, Risk, SecretVault, Store, SystemVault, VaultKeys, Why,
 };
 use aulora_ui_gpui::{
     diagnostics::{Level, record},
@@ -62,6 +62,9 @@ const UNSAVED: &str = "This computer couldn’t save your sign-in. You’ll have
     you quit Aulora.";
 const UNDELETED: &str = "This computer couldn’t delete your sign-in yet. Aulora tries again at its next \
     start, and nobody is signed in until then.";
+const UNSETTLED: &str = "This computer couldn’t delete your sign-in yet, or write down that you signed \
+    out. Aulora goes on trying while it is open. If it closes before that, you may still be signed \
+    in at the next start.";
 const UNTOLD: &str = "You’re signed out on this computer, but the server couldn’t be told. End the \
     session from another device.";
 
@@ -117,17 +120,15 @@ const SETTLE: Duration = Duration::from_secs(10);
 /// Between two looks for what is new in it, and at whether the computer can spare it.
 const AGAIN: Duration = Duration::from_secs(60);
 
-/// Drafts that a store couldn't write, by account: each stream with its slot.
-type Refused = BTreeMap<u64, Vec<(String, String)>>;
+/// What goes with the app, by account, as each store has said it last.
+type Risks = BTreeMap<u64, Vec<Risk>>;
 
 /// Call it after everything that can write a draft, so that whoever wants to end the app hears of
 /// it at once and only once.
-fn note_refused(all: &Mutex<Refused>, number: u64, store: &Store) {
-    let refused = store.refused();
-    let refused = refused.map(|(stream, slot)| (stream.to_owned(), slot.to_owned()));
-    let refused = refused.collect();
+fn note_risks(all: &Mutex<Risks>, number: u64, store: &Store) {
+    let risks = unsaved::risks(store);
     let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
-    all.insert(number, refused);
+    all.insert(number, risks);
 }
 
 pub struct People {
@@ -147,8 +148,8 @@ pub struct People {
     /// The same about accounts whose person has to sign in again, by their servers. The page of
     /// each says it too.
     lapsed: Vec<(SharedString, String)>,
-    /// What the stores couldn't write down, as of the last thing that each did.
-    refused: Arc<Mutex<Refused>>,
+    /// What the stores have only in memory. See [`Self::risks`].
+    risks: Arc<Mutex<Risks>>,
     /// This computer has data and battery to spare. Not known at first.
     spare: bool,
     talking: BTreeMap<u64, Talking>,
@@ -413,7 +414,7 @@ impl People {
             desk,
             names: BTreeMap::new(),
             asked: BTreeMap::new(),
-            refused: Arc::default(),
+            risks: Arc::default(),
             adding: None,
             lifted: vec![],
             arrived: None,
@@ -678,7 +679,7 @@ impl People {
         }
         if !jobs.is_empty() {
             let (drawer, backs) = (talking.drawer.clone(), self.backs.clone());
-            let refused = self.refused.clone();
+            let risks = self.risks.clone();
             self.desk.store(
                 number,
                 move |store| {
@@ -687,7 +688,7 @@ impl People {
                     let jobs = jobs.into_iter();
                     let came = jobs.flat_map(|job| drawer.run(store, job));
                     let came = came.collect::<Vec<_>>();
-                    note_refused(&refused, number, store);
+                    note_risks(&risks, number, store);
                     came
                 },
                 move |came| {
@@ -816,42 +817,15 @@ impl People {
     }
 
     /// What goes with the app, without any sign-out. Usually nothing: the disk has it, and it is
-    /// there again after the start. Nothing at all is there if the store is only in memory, because
-    /// the system refused its key or its file.
-    pub fn fleeting_mark(&self, number: u64) -> Option<u64> {
-        if !self.desk.is_lasting(number) {
-            return self.unsent_mark(number);
-        }
-        let unkept: Vec<&str> = self.talking.get(&number)?.talks.unkept().collect();
-        let mut mark = DefaultHasher::new();
-        unkept.hash(&mut mark);
-        (!unkept.is_empty()).then(|| mark.finish())
-    }
-
-    /// One for each place whose words the disk didn't take, whichever part of the app wrote them.
-    /// Unsent messages aren't among them if [`Self::fleeting_mark`] has them.
-    pub fn refused_marks(&self, number: u64) -> Vec<u64> {
-        // Nobody has written these.
-        let is_own = |slot: &str| {
-            slot == crate::workspace::closed::SLOT || aulora_client_notices::SLOTS.contains(&slot)
-        };
-        let talks = self.talking.get(&number).map(|talking| &talking.talks);
-        let knows = talks.is_some_and(|talks| talks.unkept().next().is_some());
-        let all = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
-        let refused = all.get(&number).into_iter().flatten();
-        let refused = refused
-            .filter(|(stream, slot)| !is_own(slot) && !(knows && stream.starts_with("chat:")));
-        let mark = |place: &(String, String)| {
-            let mut mark = DefaultHasher::new();
-            (number, place).hash(&mut mark);
-            mark.finish()
-        };
-        refused.map(mark).collect()
-    }
-
-    /// See [`Desk::is_lasting`].
-    pub fn is_lasting(&self, number: u64) -> bool {
-        self.desk.is_lasting(number)
+    /// there again after the start. The store says it, whoever wrote it, and whether or not it is on
+    /// screen anywhere.
+    pub fn risks(&self, number: u64) -> Vec<Risk> {
+        let all = self.risks.lock().unwrap_or_else(PoisonError::into_inner);
+        let own = all.get(&number).into_iter().flatten();
+        // In a test every store is in memory. See `Self::forgets`.
+        let is_lasting = self.desk.is_lasting(number);
+        let own = own.filter(|risk| risk.why == Why::Refused || !is_lasting);
+        own.cloned().collect()
     }
 
     /// See [`Desk::forgets`].
@@ -1054,7 +1028,7 @@ impl People {
     /// Ends once the disk has everything that was written until now, such as drafts and unsent
     /// messages, and whoever signs out is gone: each store has a thread of its own, which can be
     /// behind. Wait for it before something replaces the app. After it,
-    /// [`Self::refused_marks`] says what the disk didn't take.
+    /// [`Self::risks`] says what the disk still doesn't have.
     pub fn saved(&self) -> impl Future<Output = ()> + use<> {
         let (sender, waits) = async_channel::unbounded::<()>();
         self.desk.finish(sender);
@@ -1176,11 +1150,7 @@ impl People {
             talking.views.remove(channel);
             let files = talking.shown_files(channel);
             self.forget_pictures(number, &files, cx);
-            let is_lasting = self.desk.is_lasting(number);
             self.talk(number, cx, |talks, accounts, now| {
-                if !is_lasting {
-                    talks.remember(channel);
-                }
                 talks.close(accounts, channel, now)
             });
         }
@@ -1480,7 +1450,8 @@ impl People {
             }
             Told::Unsaved => self.say(UNSAVED, cx),
             Told::Untold => self.say(UNTOLD, cx),
-            Told::Undeleted => self.say(UNDELETED, cx),
+            Told::Undeleted { noted: true } => self.say(UNDELETED, cx),
+            Told::Undeleted { noted: false } => self.say(UNSETTLED, cx),
             // Features hear of these themselves.
             Told::News { .. }
             | Told::Fetched { .. }

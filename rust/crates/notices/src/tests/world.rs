@@ -685,8 +685,12 @@ impl App {
                     self.timers.insert(timer, self.now().ticks + after);
                 }
                 Do::Keep { ticket, .. } => {
-                    let kept = true;
-                    self.events.push_back(Event::Saved { ticket, kept });
+                    let (kept, noted) = (true, true);
+                    self.events.push_back(Event::Saved {
+                        ticket,
+                        kept,
+                        noted,
+                    });
                 }
                 _ => {}
             }

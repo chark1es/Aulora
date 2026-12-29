@@ -28,6 +28,8 @@ const LIBRARY: &str = "library";
 const OPEN: &str = ":open";
 /// The order of the lists, among the drafts too, because a new snapshot leaves those alone.
 const ORDER: &str = ":order";
+/// Where this crate keeps something of its own among the drafts. Nobody has written that.
+pub const OWN_SLOTS: [&str; 2] = [OPEN, ORDER];
 /// More than a workspace can have of anything.
 const ALL: usize = 4096;
 /// So many notes can be read without a connection: those that were read last.

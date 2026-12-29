@@ -107,8 +107,8 @@ impl Field {
         self.input.read(cx).marked_range.is_some()
     }
 
-    /// Replaces the text. While an input method is composing in it, that waits until the word is
-    /// chosen. Then both are in [`Self::value`], and [`Self::observe`] says so.
+    /// Replaces the text. While an input method is composing in it, only [`Self::value`] has it at
+    /// once. It is shown when the word is chosen: then both are there, and [`Self::observe`] says so.
     pub fn set_value(&self, value: impl Into<SharedString>, cx: &mut App) {
         let value = value.into();
         self.input.update(cx, |input, cx| {
@@ -412,7 +412,8 @@ mod tests {
         // Another window changes the same draft. Nothing of it is lost, and nothing of the word.
         v.update(|_, cx| field.set_value("two maps ", cx));
         assert!(v.update(|_, cx| field.is_composing(cx)));
-        assert_eq!(value(&mut v), "maps ");
+        // Whoever gave it that finds it there, and doesn't take the old text for a newer one.
+        assert_eq!(value(&mut v), "two maps ");
         compose("ロープ", &mut v);
         v.update(|_, cx| input::end_word(cx));
         assert_eq!(value(&mut v), "two maps ロープ");
@@ -544,8 +545,8 @@ mod tests {
             field.replace_and_select(0..1, "x", 0..0, w, cx);
             field.set_value_at("else", 0..0, cx);
             assert_eq!(field.input.read(cx).content, "n地");
-            // Nobody else gets the word yet, and the document says what it had before.
-            assert_eq!(field.value(cx), "no");
+            // Nobody else gets the word yet, and the document says what others have written.
+            assert_eq!(field.value(cx), "else");
         });
         // Once it is chosen it is in the document, beside what somebody else wrote meanwhile.
         let choose = |v: &mut VisualTestContext| {

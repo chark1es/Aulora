@@ -2,8 +2,10 @@
 //! take all of it from this computer, so the question before that names it. Everything else
 //! leaves it where it is.
 use aulora_api::Id;
-use aulora_storage::{Result, Store};
+use aulora_conversation::is_written;
+use aulora_storage::{Result, Risk, Store, Why};
 use gpui::App;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// A feature that keeps such words. Add yours to [`PLACES`].
 struct Place {
@@ -15,6 +17,8 @@ struct Place {
     /// Stands for what is there now, in the account with this number. Another number after each
     /// change.
     mark: fn(u64, &App) -> Option<u64>,
+    /// The slots of its drafts that nobody has written.
+    own: &'static [&'static str],
 }
 
 const COUNT: usize = 5;
@@ -23,27 +27,32 @@ static PLACES: [Place; COUNT] = [
         names: &["notes"],
         store: |store, _| aulora_desktop_notes::has_unsaved(store),
         mark: aulora_desktop_notes::unsaved_mark,
+        own: &aulora_desktop_notes::OWN_SLOTS,
     },
     // Those about people.
     Place {
         names: &["notes"],
         store: |store, me| aulora_desktop_people::has_unsaved(store, &format!("user:{me}")),
         mark: aulora_desktop_people::unsaved_mark,
+        own: &[],
     },
     Place {
         names: &["boards"],
         store: |store, _| aulora_desktop_board::has_unsaved(store),
         mark: aulora_desktop_board::unsaved_mark,
+        own: &aulora_desktop_board::OWN_SLOTS,
     },
     Place {
         names: &["Drive"],
         store: |store, _| aulora_drive::has_unsaved(store),
         mark: aulora_drive_gpui::unsaved_mark,
+        own: &aulora_drive::OWN_SLOTS,
     },
     Place {
         names: &["GitHub", "Calendar", "Meetings"],
         store: aulora_ui_connections::has_unsaved,
         mark: aulora_ui_connections::unsaved_mark,
+        own: &aulora_ui_connections::OWN_SLOTS,
     },
 ];
 
@@ -57,13 +66,40 @@ pub fn kept(store: &Store, me: &Id) -> Kept {
     PLACES.each_ref().map(|place| (place.store)(store, me).ok())
 }
 
-/// What is there now, and the marks of all of it.
+/// What is there now, and the marks of all of it. Each says whose it is and which feature's, because
+/// some features only count.
 pub fn now(account: u64, cx: &App) -> (There, Vec<u64>) {
     let marks = PLACES.each_ref().map(|place| (place.mark)(account, cx));
-    (
-        marks.map(|mark| mark.is_some()),
-        marks.into_iter().flatten().collect(),
-    )
+    let there = marks.map(|mark| mark.is_some());
+    let marks = marks.into_iter().enumerate().filter_map(|(at, mark)| {
+        let mut own = DefaultHasher::new();
+        (account, at, mark?).hash(&mut own);
+        Some(own.finish())
+    });
+    (there, marks.collect())
+}
+
+/// What of this store goes with the app, and somebody has written it. Call it in the store's thread.
+pub fn risks(store: &Store) -> Vec<Risk> {
+    let mut all = store.risks();
+    // Nobody has written these.
+    let is_own = |slot: &str| {
+        let mut features = PLACES.iter().flat_map(|place| place.own);
+        slot == crate::workspace::closed::SLOT
+            || aulora_client_notices::SLOTS.contains(&slot)
+            || features.any(|own| *own == slot)
+    };
+    all.retain(|risk| risk.why == Why::Unsent || !is_own(&risk.place));
+    // Whoever opens something for editing has a draft before they have changed anything. Only the
+    // features know that, and only this store has to ask them.
+    if all.iter().any(|risk| risk.why == Why::InMemory) {
+        let me = Id::new(store.account().id());
+        let has = me.is_none_or(|me| kept(store, &me).iter().any(|has| *has != Some(false)));
+        all.retain(|risk| {
+            risk.why != Why::InMemory || is_written(store, &risk.stream, &risk.place).unwrap_or(has)
+        });
+    }
+    all
 }
 
 /// The sentence for the question. Nothing if there is nothing.

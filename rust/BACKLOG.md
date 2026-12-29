@@ -16,6 +16,9 @@ The measurements above still decide whether it is enough.
 
 ## Desktop client (slices 6 and later)
 
+- **The phones write down who has signed out on their main thread.** It is one empty file, and iOS and Android can end an
+  app at any moment after it, so it has to be there at once. The desktop has a thread for it. If a phone's storage is ever
+  slow enough to notice, do the same there (`Net::order` in `crates/account`).
 - **macOS doesn't say whether a connection is metered** without an app that watches the network all the time
   (`NWPathMonitor`). Until then the search index also fills over a phone's hotspot. Low power mode stops it.
 - **A film that plays while it loads has only been tried in CI,** where each system's own reader gets a short sound in

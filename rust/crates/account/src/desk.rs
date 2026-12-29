@@ -265,9 +265,7 @@ impl<K: KeyProvider + 'static> Desk<K> {
             },
             What::Cleared(is_done) => {
                 self.going = self.going.saturating_sub(1);
-                if self.going == 0 {
-                    self.waits.get_mut().clear();
-                }
+                self.let_go();
                 if is_done {
                     Step::default()
                 } else {
@@ -333,6 +331,7 @@ impl<K: KeyProvider + 'static> Desk<K> {
                 one => self.hands.carry_out(one),
             }
         }
+        self.let_go();
         (result, step)
     }
 
@@ -364,9 +363,17 @@ impl<K: KeyProvider + 'static> Desk<K> {
         }
     }
 
-    /// Whether somebody is still being signed out.
+    /// Whether somebody is still being signed out: their data goes, the server hears of it, and the
+    /// next start must not sign them in again.
     pub fn is_leaving(&self) -> bool {
-        self.going > 0
+        self.going > 0 || self.accounts.is_leaving()
+    }
+
+    /// Whoever waits for [`Self::finish`] goes on once nobody is leaving any more.
+    fn let_go(&mut self) {
+        if !self.is_leaving() {
+            self.waits.get_mut().clear();
+        }
     }
 
     fn shelf(&self, number: u64) -> Option<&Shelf> {
@@ -431,9 +438,6 @@ impl<K: KeyProvider + 'static> Desk<K> {
             Told::Left { number, .. } => {
                 let owner = self.owners.remove(number);
                 self.mark(owner.as_ref());
-                if let Some(owner) = &owner {
-                    self.fleeting.remove(owner);
-                }
                 let shelf = owner.and_then(|owner| self.shelves.remove(&owner));
                 if let Some(shelf) = shelf {
                     let tell = self.tell.clone();
@@ -455,7 +459,7 @@ impl<K: KeyProvider + 'static> Desk<K> {
             | Told::Version { .. }
             | Told::Unsaved
             | Told::Untold
-            | Told::Undeleted => {}
+            | Told::Undeleted { .. } => {}
         }
     }
 
@@ -473,6 +477,8 @@ impl<K: KeyProvider + 'static> Desk<K> {
         if self.shelves.contains_key(&owner) {
             return;
         }
+        // The one before it can have been in memory only. This one says itself how it is.
+        self.fleeting.remove(&owner);
         let tell = self.tell.clone();
         let opened = move |how| tell(Happened(What::Opened { number, how }));
         // Without a thread for it the account works, and keeps nothing.
@@ -589,6 +595,17 @@ mod tests {
 
     type Played = Desk<VaultKeys<Plain>>;
 
+    fn kept(user: &str, session: &str) -> Kept {
+        Kept {
+            origin: Origin::parse("https://chat.example.org").unwrap(),
+            user: Id::new(user).unwrap(),
+            session: Id::new(session).unwrap(),
+            token: Secret::new("t0ken"),
+            deleting: false,
+            lapsed: None,
+        }
+    }
+
     /// This person's app, connected, with its store on the disk.
     fn online(user: &str) -> (Played, mpsc::Receiver<Happened>, u64, u64) {
         let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
@@ -607,16 +624,8 @@ mod tests {
             going: 0,
             waits: RefCell::default(),
         };
-        let kept = Kept {
-            origin: Origin::parse("https://chat.example.org").unwrap(),
-            user: Id::new(user).unwrap(),
-            session: Id::new("s1").unwrap(),
-            token: Secret::new("t0ken"),
-            deleting: false,
-            lapsed: None,
-        };
         let saved = Saved {
-            accounts: vec![kept],
+            accounts: vec![kept(user, "s1")],
             visit: None,
         };
         desk.hear_of(Event::Recalled(Ok(saved)));
@@ -658,6 +667,20 @@ mod tests {
         });
         desk.handle(Happened(What::Opened { number, how }));
         assert!(!desk.is_lasting(number));
+
+        // The same person signs in again once the key store is open. This store is another one.
+        desk.sign_out(number);
+        assert!(!desk.is_lasting(number));
+        let kept = kept("finn", "s2");
+        let saved = Saved {
+            accounts: vec![kept],
+            visit: None,
+        };
+        desk.hear_of(Event::Recalled(Ok(saved)));
+        let again = desk.accounts().all()[0].number;
+        let how = Ok(Persistence::Durable);
+        desk.handle(Happened(What::Opened { number: again, how }));
+        assert!(desk.is_lasting(again));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Everyone who is signed in on this device, and someone who is adding a workspace.
 
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range};
 
 use aulora_api::{
     Call, Code, Command, Failure, Id, Query, SessionOver,
@@ -19,6 +19,8 @@ use crate::{
     enter::Outcome,
 };
 
+/// How long until the next try to delete a sign-in, in milliseconds.
+const LEAVE_AGAIN: u64 = 2_000;
 const NO_INVITE: &str = "Enter the invite as you got it.";
 const UNANSWERED: &str = "The server didn’t answer. Try again.";
 
@@ -43,6 +45,11 @@ pub struct Accounts {
     hears: bool,
     /// The way back from the browser, if it came before they were.
     arrived: Option<(String, i64)>,
+    /// Which sessions each [`Do::Keep`] on its way leaves behind, by its ticket.
+    leaving: BTreeMap<u64, Vec<Id>>,
+    /// Those whose sign-in is neither deleted nor written down as left. The next start would sign
+    /// them in again.
+    unsettled: Vec<Id>,
     told: Vec<Told>,
 }
 
@@ -61,6 +68,8 @@ impl Accounts {
             visible: false,
             hears: false,
             arrived: None,
+            leaving: BTreeMap::new(),
+            unsettled: vec![],
             told: vec![],
         };
         (this, vec![Do::Recall])
@@ -231,10 +240,17 @@ impl Accounts {
         self.keep_without(vec![], then)
     }
 
-    fn keep_without(&mut self, gone: Vec<Id>, then: Asked) -> Do {
+    fn keep_without(&mut self, mut gone: Vec<Id>, then: Asked) -> Do {
         let accounts = self.accounts.iter().map(|a| a.kept.clone()).collect();
+        let more = self.unsettled.iter().filter(|own| !gone.contains(own));
+        let more: Vec<Id> = more.cloned().collect();
+        gone.extend(more);
+        let ticket = self.tickets.ask(then);
+        if !gone.is_empty() {
+            self.leaving.insert(ticket, gone.clone());
+        }
         Do::Keep {
-            ticket: self.tickets.ask(then),
+            ticket,
             saved: Saved {
                 accounts,
                 visit: self.visit.clone(),
@@ -255,7 +271,12 @@ impl Accounts {
     pub fn handle(&mut self, event: Event, now: Now) -> Vec<Do> {
         match event {
             Event::Recalled(saved) => self.recalled(saved, now),
-            Event::Saved { ticket, kept } => match self.tickets.waiting.remove(&ticket) {
+            Event::Saved {
+                ticket,
+                kept,
+                noted,
+            } if self.leaving.contains_key(&ticket) => self.has_left(ticket, (kept, noted), now),
+            Event::Saved { ticket, kept, .. } => match self.tickets.waiting.remove(&ticket) {
                 // Without the file it still works, unless the system ends the app meanwhile.
                 Some(Asked::Browse(page)) => {
                     let enter = self.enter.as_ref();
@@ -265,13 +286,7 @@ impl Accounts {
                 Some(Asked::Mark) => vec![],
                 _ => {
                     if !kept {
-                        let is_empty = self.accounts.is_empty();
-                        let told = if is_empty {
-                            Told::Undeleted
-                        } else {
-                            Told::Unsaved
-                        };
-                        self.told.push(told);
+                        self.told.push(Told::Unsaved);
                     }
                     vec![]
                 }
@@ -329,7 +344,42 @@ impl Accounts {
                 |account| account.number == number,
                 |account, tickets| account.recount(tickets),
             ),
+            Event::Woke(Timer::Leave) if self.is_leaving() => vec![self.keep(Asked::Nothing)],
+            Event::Woke(Timer::Leave) => vec![],
         }
+    }
+
+    /// Whether the next start could still sign somebody in who has left. The app tries again by
+    /// itself, so wait for it before the end.
+    pub fn is_leaving(&self) -> bool {
+        !self.unsettled.is_empty()
+    }
+
+    /// What came of leaving some sessions out of the saved ones.
+    fn has_left(&mut self, ticket: u64, (kept, noted): (bool, bool), now: Now) -> Vec<Do> {
+        let gone = self.leaving.remove(&ticket).unwrap_or_default();
+        let is_new = gone.iter().any(|own| !self.unsettled.contains(own));
+        self.unsettled.retain(|own| !gone.contains(own));
+        let mut out = vec![];
+        if !kept && !noted {
+            self.unsettled.extend(gone);
+            let timer = Timer::Leave;
+            out.push(Do::Wake {
+                timer,
+                after: LEAVE_AGAIN,
+            });
+        }
+        if !kept && is_new {
+            self.told.push(Told::Undeleted { noted });
+        }
+        // It can have been about something else too.
+        let saved = Event::Saved {
+            ticket,
+            kept: true,
+            noted: true,
+        };
+        out.extend(self.handle(saved, now));
+        out
     }
 
     /// Tries again to open the saved sign-ins.

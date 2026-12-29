@@ -5,8 +5,11 @@
 use std::{
     collections::BTreeSet,
     fs::{self, File},
+    io,
     path::PathBuf,
 };
+
+use aulora_api::Id;
 
 use crate::{Do, Saved, Unopened, thread::Vault};
 
@@ -21,27 +24,38 @@ impl Left {
         Self(folder)
     }
 
-    /// Call it before this order goes to the thread that carries it out. Once it returns, the disk
-    /// has it.
-    pub fn note(&self, order: &Do) {
-        let Do::Keep { gone, .. } = order else { return };
+    /// The disk has these once it returns true. It can wait for that, so never call it where
+    /// something is drawn.
+    pub(crate) fn note(&self, gone: &[Id]) -> bool {
         if gone.is_empty() {
-            return;
+            return true;
         }
-        // Without the disk, the sign-in itself is still deleted a moment later.
-        let _ = fs::create_dir_all(&self.0);
-        for session in gone {
-            let file = File::create(self.0.join(session.as_str()));
-            let _ = file.and_then(|file| file.sync_all());
-        }
+        let write = |session: &Id| File::create(self.0.join(session.as_str()))?.sync_all();
+        let written = fs::create_dir_all(&self.0).and_then(|()| gone.iter().try_for_each(write));
         // Not every system lets a folder be opened.
         let _ = File::open(&self.0).and_then(|folder| folder.sync_all());
+        written.is_ok()
     }
 
-    fn all(&self) -> BTreeSet<String> {
-        let files = fs::read_dir(&self.0).into_iter().flatten().flatten();
-        let names = files.filter_map(|file| file.file_name().into_string().ok());
-        names.collect()
+    /// The same for an order on its way to whoever carries it out.
+    pub fn note_order(&self, order: &Do) {
+        if let Do::Keep { gone, .. } = order {
+            // `keep` tries once more if it has to, and says what came of it.
+            self.note(gone);
+        }
+    }
+
+    /// An error means that nobody knows. That isn't the same as none.
+    fn all(&self) -> io::Result<BTreeSet<String>> {
+        let files = match fs::read_dir(&self.0) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+            files => files?,
+        };
+        let mut all = BTreeSet::new();
+        for file in files {
+            all.extend(file?.file_name().into_string().ok());
+        }
+        Ok(all)
     }
 
     fn done<'a>(&self, sessions: impl IntoIterator<Item = &'a str>) {
@@ -56,7 +70,8 @@ pub(crate) fn recall(vault: &mut impl Vault) -> Result<Saved, Unopened> {
     let Some(left) = vault.left().cloned() else {
         return vault.read();
     };
-    let gone = left.all();
+    // Whoever has left must not come back, so without that nobody does for now.
+    let gone = left.all().map_err(|_| Unopened::Busy)?;
     let mut saved = vault.read()?;
     let before = saved.accounts.len();
     let stays = |session: &str| !gone.contains(session);
@@ -67,13 +82,17 @@ pub(crate) fn recall(vault: &mut impl Vault) -> Result<Saved, Unopened> {
     Ok(saved)
 }
 
-/// Writes these down. `gone` are sessions that were there before.
-pub(crate) fn keep(vault: &mut impl Vault, saved: &Saved, gone: &[aulora_api::Id]) -> bool {
-    let kept = vault.write(saved);
-    if kept && let Some(left) = vault.left() {
-        left.done(gone.iter().map(aulora_api::Id::as_str));
+/// Writes these down. `gone` are sessions that were there before. Says whether it is kept, and if
+/// not, whether at least the next start knows who has left.
+pub(crate) fn keep(vault: &mut impl Vault, saved: &Saved, gone: &[Id]) -> (bool, bool) {
+    if vault.write(saved) {
+        if let Some(left) = vault.left() {
+            left.done(gone.iter().map(Id::as_str));
+        }
+        return (true, true);
     }
-    kept
+    // Without a folder this device never keeps a sign-in, so there is none to come back.
+    (false, vault.left().is_none_or(|left| left.note(gone)))
 }
 
 #[cfg(test)]
@@ -142,17 +161,17 @@ mod tests {
         // The app ends before the key store has heard of it, or it doesn't answer.
         for stuck in [false, true] {
             let mut vault = vault(if stuck { "stuck" } else { "ends" });
-            vault.left.note(&leaves(&["s1"], &["s2"]));
+            vault.left.note_order(&leaves(&["s1"], &["s2"]));
             vault.stuck = stuck;
             assert_eq!(recall(&mut vault), Ok(saved(&["s2"])));
             let still = if stuck { 1 } else { 0 };
-            assert_eq!(vault.left.all().len(), still);
+            assert_eq!(vault.left.all().unwrap().len(), still);
             // Also the last one of all.
-            vault.left.note(&leaves(&["s2"], &[]));
+            vault.left.note_order(&leaves(&["s2"], &[]));
             assert_eq!(recall(&mut vault), Ok(saved(&[])));
             vault.stuck = false;
             assert_eq!(recall(&mut vault), Ok(saved(&[])));
-            assert!(vault.has.accounts.is_empty() && vault.left.all().is_empty());
+            assert!(vault.has.accounts.is_empty() && vault.left.all().unwrap().is_empty());
             fs::remove_dir_all(&vault.left.0).unwrap();
         }
     }
@@ -161,17 +180,43 @@ mod tests {
     fn a_mark_stays_until_its_own_sign_in_is_gone() {
         let mut vault = vault("order");
         let order = leaves(&["s1"], &["s2", "s3"]);
-        vault.left.note(&order);
+        vault.left.note_order(&order);
         // Something older is written first, and still has it.
-        assert!(keep(&mut vault, &saved(&["s1", "s2"]), &[]));
-        assert_eq!(vault.left.all().len(), 1);
+        assert_eq!(keep(&mut vault, &saved(&["s1", "s2"]), &[]), (true, true));
+        assert_eq!(vault.left.all().unwrap().len(), 1);
         let Do::Keep { saved, gone, .. } = &order else {
             unreachable!()
         };
-        assert!(keep(&mut vault, saved, gone));
-        assert!(vault.left.all().is_empty());
+        assert_eq!(keep(&mut vault, saved, gone), (true, true));
+        assert!(vault.left.all().unwrap().is_empty());
         // The same person has signed in once more, which is another session.
         assert_eq!(recall(&mut vault).as_ref(), Ok(saved));
         fs::remove_dir_all(&vault.left.0).unwrap();
+    }
+
+    /// The disk is full or can't be reached, and the key store doesn't answer either.
+    #[test]
+    fn a_mark_that_cannot_be_written_or_read_is_no_silent_success() {
+        let mut vault = vault("blocked");
+        // Nothing can be made below a file.
+        let file = vault.left.0.clone();
+        fs::write(&file, "").unwrap();
+        vault.left = Left::new(file.join("signed-out"));
+        let gone = [id("s1")];
+        vault.stuck = true;
+        assert_eq!(keep(&mut vault, &saved(&["s2"]), &gone), (false, false));
+        // Nobody knows who has left, so nobody is signed in by that.
+        #[cfg(unix)]
+        assert_eq!(recall(&mut vault), Err(Unopened::Busy));
+        // The key store alone is enough.
+        vault.stuck = false;
+        assert_eq!(keep(&mut vault, &saved(&["s2"]), &gone), (true, true));
+        fs::remove_file(&file).unwrap();
+        // And so is the mark alone.
+        vault.left = Left::new(file.clone());
+        vault.stuck = true;
+        assert_eq!(keep(&mut vault, &saved(&[]), &[id("s2")]), (false, true));
+        assert_eq!(recall(&mut vault), Ok(saved(&[])));
+        fs::remove_dir_all(&file).unwrap();
     }
 }

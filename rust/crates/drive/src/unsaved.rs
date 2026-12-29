@@ -15,6 +15,9 @@ use crate::{
     keeps,
 };
 
+/// Where this crate keeps something of its own among the drafts. Nobody has written that.
+pub const OWN_SLOTS: [&str; 1] = [SLOT];
+
 const UNREADABLE: Error = Error::Damaged("what isn’t saved of the files");
 
 /// Whether this device has changes to files, or files on their way to the server, that the server
