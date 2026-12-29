@@ -26,6 +26,12 @@ pub struct Risk {
     pub mark: u64,
 }
 
+impl Risk {
+    fn is_at(&self, stream: &str, place: &str) -> bool {
+        self.stream == stream && self.place == place
+    }
+}
+
 fn mark(what: &[u8]) -> u64 {
     let mut mark = DefaultHasher::new();
     what.hash(&mut mark);
@@ -42,38 +48,41 @@ impl Store {
         text: &str,
         saved: &Result<DraftSave>,
     ) {
-        let place = (stream.to_owned(), slot.to_owned());
         let is_empty = text.trim().is_empty();
-        match saved {
+        let why = match saved {
             // Whoever merges it saves it once more.
-            Ok(DraftSave::Conflict(_)) => {}
+            Ok(DraftSave::Conflict(_)) => return,
             Ok(DraftSave::Saved(_)) => {
-                self.refused.remove(&place);
+                self.forget_risk(stream, slot);
                 if is_empty || self.is_durable() {
-                    self.held.remove(&place);
-                } else {
-                    self.held.insert(place, mark(text.as_bytes()));
+                    return;
                 }
+                Why::InMemory
             }
-            Err(error) if is_empty || *error == Error::Denied => {
-                self.refused.remove(&place);
+            Err(error) => {
+                self.risky
+                    .retain(|risk| risk.why != Why::Refused || !risk.is_at(stream, slot));
+                if is_empty || *error == Error::Denied {
+                    return;
+                }
+                Why::Refused
             }
-            Err(_) => {
-                self.refused.insert(place, mark(text.as_bytes()));
-            }
-        }
+        };
+        self.risky.push(Risk {
+            why,
+            stream: stream.to_owned(),
+            place: slot.to_owned(),
+            mark: mark(text.as_bytes()),
+        });
     }
 
     /// Nothing is left in this slot, or an empty draft, whatever was before.
     pub(crate) fn forget_risk(&mut self, stream: &str, slot: &str) {
-        let place = (stream.to_owned(), slot.to_owned());
-        self.refused.remove(&place);
-        self.held.remove(&place);
+        self.risky.retain(|risk| !risk.is_at(stream, slot));
     }
 
     pub(crate) fn forget_risks(&mut self, stream: &str) {
-        self.refused.retain(|(of, _), _| of != stream);
-        self.held.retain(|(of, _), _| of != stream);
+        self.risky.retain(|risk| risk.stream != stream);
     }
 
     fn is_durable(&self) -> bool {
@@ -83,17 +92,8 @@ impl Store {
     /// Everything that is lost if the app ends now, in an order that stays the same. Ask before that,
     /// and ask again if there is anything in it then that wasn't in it before.
     pub fn risks(&self) -> Vec<Risk> {
-        let draft = |why, (stream, place): &(String, String), mark: u64| Risk {
-            why,
-            stream: stream.clone(),
-            place: place.clone(),
-            mark,
-        };
-        let refused = self.refused.iter();
-        let refused = refused.map(|(place, mark)| draft(Why::Refused, place, *mark));
-        let held = self.held.iter();
-        let held = held.map(|(place, mark)| draft(Why::InMemory, place, *mark));
-        let mut all: Vec<Risk> = refused.chain(held).collect();
+        let mut all = self.risky.clone();
+        all.sort_unstable();
         if !self.is_durable() {
             // An operation never changes its content.
             all.extend(self.outbox.all().map(|operation| Risk {
