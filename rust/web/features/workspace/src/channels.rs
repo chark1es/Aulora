@@ -10,7 +10,7 @@ use aulora_api::{
 };
 use aulora_web_identity::{act, run};
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{Choice, Confirm, Dialog, Show, TextArea, TextField, Toggle, set_back};
+use aulora_web_ui::{Choice, Confirm, Dialog, Show, Text, TextArea, TextField, Toggle, set_back};
 use leptos::{prelude::*, task::spawn_local};
 use std::collections::BTreeSet;
 
@@ -326,15 +326,24 @@ pub fn ChannelSettings(open: RwSignal<bool>, channel: Id) -> impl IntoView {
     let shell = workspace().shell();
     let id = StoredValue::new(channel);
     let place = Memo::new(move |_| id.with_value(|id| workspace().channel(id)));
-    let (name, topic) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
-    Effect::new(move |_| {
-        if open.get()
-            && let Some(channel) = place.get_untracked()
-        {
-            name.set(channel.name.unwrap_or_default());
-            topic.set(channel.topic.unwrap_or_default());
+    let (name, topic) = (Text::new(""), Text::new(""));
+    // It begins with what the channel has, and follows that where nobody has typed.
+    Effect::new(move |was_open: Option<bool>| {
+        let is_open = open.get();
+        if let Some(channel) = place.get().filter(|_| is_open) {
+            let begin = if was_open == Some(true) {
+                Text::follow
+            } else {
+                Text::reset
+            };
+            begin(name, channel.name.unwrap_or_default());
+            begin(topic, channel.topic.unwrap_or_default());
         }
+        is_open
     });
+    shell.protect(Signal::derive(move || {
+        open.get() && (name.is_changed() || topic.is_changed())
+    }));
     // They are read again when someone is kept out, which is one of them.
     let exceptions = Trigger::new();
     let read = move |part: fn(&Channel) -> bool| {
@@ -349,11 +358,18 @@ pub fn ChannelSettings(open: RwSignal<bool>, channel: Id) -> impl IntoView {
     });
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
+        // Both texts stand there while somebody has to choose.
+        if name.ready().is_none() || topic.ready().is_none() {
+            return;
+        }
         let command = UpdateChannel {
             channel: id.get_value(),
-            name: Some(name.get_untracked()),
-            topic: Some(topic.get_untracked()),
+            name: name.change(),
+            topic: topic.change(),
         };
+        if command.name.is_none() && command.topic.is_none() {
+            return open.set(false);
+        }
         run(shell, command, move |()| {
             let _ = open.try_set(false);
         });
@@ -383,8 +399,10 @@ pub fn ChannelSettings(open: RwSignal<bool>, channel: Id) -> impl IntoView {
     view! {
         <Dialog open title="Channel settings">
             <form on:submit=save>
-                <TextField label="Name" value=name />
-                <TextArea label="Topic" value=topic />
+                <TextField label="Name" value=name.value />
+                {name.meanwhile()}
+                <TextArea label="Topic" value=topic.value />
+                {topic.meanwhile()}
                 <button class="button primary" type="submit">
                     "Save"
                 </button>
@@ -448,7 +466,7 @@ async fn exceptions_of(shell: Shell, scope: Scope) -> Result<Vec<Override>, Fail
 
 /// What the server has now, with those bits as they are in `ours` that somebody changed here.
 /// `before` is what they saw when they began. Each is what is allowed and what is refused.
-fn merged(theirs: Exception, before: Exception, ours: Exception) -> Exception {
+pub(crate) fn merged(theirs: Exception, before: Exception, ours: Exception) -> Exception {
     let bits = |one: Exception| (one.0.bits(), one.1.bits());
     let ((had, hadnt), (has, hasnt)) = (bits(before), bits(ours));
     let changed = Permissions::from_bits((had ^ has) | (hadnt ^ hasnt));
@@ -456,7 +474,7 @@ fn merged(theirs: Exception, before: Exception, ours: Exception) -> Exception {
         |theirs: Permissions, ours: Permissions| theirs.without(changed).with(ours.both(changed));
     (take(theirs.0, ours.0), take(theirs.1, ours.1))
 }
-type Exception = (Permissions, Permissions);
+pub(crate) type Exception = (Permissions, Permissions);
 
 /// Exceptions for a role or a person, in a channel or a whole category. `again` says that
 /// something else has changed them.

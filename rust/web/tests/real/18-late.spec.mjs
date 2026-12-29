@@ -1,5 +1,5 @@
 // Whoever types is quicker than the server. What comes late fills only what nobody has touched.
-import { expect, test, view } from "./people.mjs";
+import { OWNER, expect, test, view } from "./people.mjs";
 
 const field = (scope, name) => scope.getByRole("textbox", { name, exact: true });
 const unique = (name) => `${name}-${Date.now().toString(36)}`;
@@ -32,6 +32,31 @@ test("the page for mail leaves alone what is typed before it knows what is saved
   await expect(sender).toHaveValue("Trail desk <trail@example.test>");
   // Nobody else has changed anything, so nobody has to choose.
   await expect(view(page).getByText(OTHERS)).toHaveCount(0);
+});
+
+test("two owners don't undo each other's mail settings", async ({ owner }) => {
+  const saved = await owner.ask("mail.settings");
+  const { provider, sender, host, port, tls, username } = saved;
+  const change = (more) => owner.post("/v2/admin/mail", { provider, sender, host, port, tls, username, ...more });
+  const now = async () => (await owner.ask("mail.settings")).sender;
+  const page = await owner.open("/admin/mail");
+  const own = field(view(page), "Sender");
+  await expect(own).toHaveValue(sender);
+  try {
+    await own.fill("Trail desk <trail@example.test>");
+    await change({ sender: "Hut desk <hut@example.test>" });
+    await view(page).getByRole("button", { name: "Save", exact: true }).click();
+    await expect(view(page).getByText(OTHERS)).toBeVisible();
+    await expect(own).toHaveValue("Trail desk <trail@example.test>");
+    expect(await now()).toBe("Hut desk <hut@example.test>");
+    await view(page).getByRole("button", { name: "Keep mine" }).click();
+    await view(page).getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(now).toBe("Trail desk <trail@example.test>");
+  } finally {
+    await change({});
+    // Nobody gets a letter before a test has gone out.
+    await owner.post("/v2/admin/mail/test", { to: OWNER.email });
+  }
 });
 
 test("a profile leaves alone what is typed before it is here", async ({ member }) => {

@@ -36,67 +36,79 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
     let done = RwSignal::new(None::<&'static str>);
     // Someone is setting up a new server, and hears what comes after this.
     let first = untrack(unfinished);
-    let load = move || {
-        spawn_local(async move {
-            let found = match shell.http().ask(&GetMailSettings {}).await {
-                Ok(found) => found,
-                Err(failure) => {
-                    problem.try_set(Some(failure.message));
-                    return;
-                }
-            };
-            let encryption = match found.tls {
-                Tls::Implicit => "implicit",
-                Tls::Starttls => "starttls",
-                Tls::None => "none",
-            };
-            sender.follow(found.sender.clone());
-            host.follow(found.host.clone());
-            port.follow(found.port.to_string());
-            username.follow(found.username.clone());
-            tls.follow(encryption.into());
-            match found.provider {
-                Some(MailProvider::Smtp) => provider.follow("smtp".into()),
-                Some(MailProvider::Resend) => provider.follow("resend".into()),
-                None => {}
+    // False if the server doesn't say it.
+    let look = move || async move {
+        let found = match shell.http().ask(&GetMailSettings {}).await {
+            Ok(found) => found,
+            Err(failure) => {
+                problem.try_set(Some(failure.message));
+                return false;
             }
-            held.try_set(Some(found));
-        });
+        };
+        let encryption = match found.tls {
+            Tls::Implicit => "implicit",
+            Tls::Starttls => "starttls",
+            Tls::None => "none",
+        };
+        sender.follow(found.sender.clone());
+        host.follow(found.host.clone());
+        port.follow(found.port.to_string());
+        username.follow(found.username.clone());
+        tls.follow(encryption.into());
+        match found.provider {
+            Some(MailProvider::Smtp) => provider.follow("smtp".into()),
+            Some(MailProvider::Resend) => provider.follow("resend".into()),
+            None => {}
+        }
+        // Nothing if the page is gone.
+        held.try_set(Some(found)).is_none()
     };
-    load();
+    spawn_local(async move {
+        look().await;
+    });
     if let Some(own) = crate::account().me().get_untracked() {
         to.set(own.email);
     }
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         done.set(None);
-        let given = |text: RwSignal<String>| Some(text.get_untracked()).filter(|t| !t.is_empty());
-        let all = [sender, host, port, username, provider, tls];
-        let sent = all.map(|text| text.value.get_untracked());
-        let [sender, host, port, username, provider, tls] = sent.clone();
-        let Ok(number) = port.trim().parse::<u16>() else {
-            problem.set(Some("The port is a number, usually 587 or 465.".into()));
-            return;
-        };
-        let change = ChangeMail {
-            provider: if provider == "smtp" {
-                MailProvider::Smtp
-            } else {
-                MailProvider::Resend
-            },
-            sender,
-            host,
-            port: number,
-            tls: match tls.as_str() {
-                "implicit" => Tls::Implicit,
-                "none" => Tls::None,
-                _ => Tls::Starttls,
-            },
-            username,
-            password: given(password),
-            resend_key: given(key),
-        };
         spawn_local(async move {
+            // They go together, and nothing says that another owner has changed one. So this
+            // asks before.
+            if !look().await {
+                return;
+            }
+            let all = [sender, host, port, username, provider, tls];
+            if all.iter().any(|text| text.ready().is_none()) {
+                problem.set(Some("Choose first which of both to keep.".into()));
+                return;
+            }
+            let given =
+                |text: RwSignal<String>| Some(text.get_untracked()).filter(|t| !t.is_empty());
+            let sent = all.map(|text| text.value.get_untracked());
+            let [sender, host, port, username, provider, tls] = sent.clone();
+            let Ok(number) = port.trim().parse::<u16>() else {
+                problem.set(Some("The port is a number, usually 587 or 465.".into()));
+                return;
+            };
+            let change = ChangeMail {
+                provider: if provider == "smtp" {
+                    MailProvider::Smtp
+                } else {
+                    MailProvider::Resend
+                },
+                sender,
+                host,
+                port: number,
+                tls: match tls.as_str() {
+                    "implicit" => Tls::Implicit,
+                    "none" => Tls::None,
+                    _ => Tls::Starttls,
+                },
+                username,
+                password: given(password),
+                resend_key: given(key),
+            };
             let http = shell.http();
             let saved = with_proof(|| http.call::<()>(path::MAIL, &change)).await;
             match saved {
@@ -112,7 +124,7 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
                     }
                     problem.try_set(None);
                     done.try_set(Some("Saved. Send a test now."));
-                    load();
+                    look().await;
                 }
                 Err(failure) => {
                     problem.try_set(Some(failure.message));
@@ -156,14 +168,18 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
                 value=provider.value
                 on_change=Callback::new(move |now| provider.value.set(now))
             />
+            {provider.meanwhile()}
             <TextField
                 label="Sender"
                 hint="For example Ridgeline <aulora@example.com>."
                 value=sender.value
             />
+            {sender.meanwhile()}
             <Show when=smtp>
                 <TextField label="Host" value=host.value />
+                {host.meanwhile()}
                 <TextField label="Port" value=port.value />
+                {port.meanwhile()}
                 <Choice
                     label="Encryption"
                     options=choices(
@@ -176,7 +192,9 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
                     value=tls.value
                     on_change=Callback::new(move |now| tls.value.set(now))
                 />
+                {tls.meanwhile()}
                 <TextField label="Username (optional)" value=username.value required=false />
+                {username.meanwhile()}
                 <TextField
                     label="Password"
                     hint="Leave it empty to keep the saved one."
@@ -306,7 +324,8 @@ pub fn SignInPage(shell: Shell) -> impl IntoView {
         let (key, cleared) = (one.key.clone(), one.key.clone());
         let save = move |event: leptos::ev::SubmitEvent| {
             event.prevent_default();
-            let typed = text.value.get_untracked();
+            // Both stand there while somebody has to choose.
+            let Some(typed) = text.ready() else { return };
             let set = ChangeSettings {
                 set: vec![(key.clone(), typed.clone())],
                 ..ChangeSettings::default()
