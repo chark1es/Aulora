@@ -3,11 +3,12 @@
 #
 #   windows.ps1 resources <version> <folder with icons> <new file.res>
 #   windows.ps1 installer <version> <program> <folder with icons> <folder for the package>
+#   windows.ps1 trial     the same, as trial-setup.exe. It can be told to end halfway
 #
 # The first one comes before the program is linked: its icon and its version. GPUI brings the
 # manifest, which says that the app follows the size of each screen. There can be only one.
 param(
-  [Parameter(Mandatory)][ValidateSet("resources", "installer")][string]$What,
+  [Parameter(Mandatory)][ValidateSet("resources", "installer", "trial")][string]$What,
   [Parameter(Mandatory)][string]$Version,
   [Parameter(Mandatory)][string]$First,
   [Parameter(Mandatory)][string]$Second,
@@ -81,15 +82,16 @@ function New-Installer([string]$Program, [string]$Icons, [string]$Out) {
   New-Item -ItemType Directory -Force $Out | Out-Null
   $legal = Join-Path $work "legal"
   Invoke-Tool "python" @((Join-Path $here "legal.py"), "windows", $legal)
-  $target = Join-Path (Resolve-Path $Out) "Aulora_${Version}_x64-setup.exe"
+  $name, $more = "Aulora_${Version}_x64-setup.exe", @()
+  if ($What -eq "trial") { $name, $more = "trial-setup.exe", @("-DTRIAL") }
+  $target = Join-Path (Resolve-Path $Out) $name
   # A warning is mostly a name that is written wrong, so it counts as an error.
-  Invoke-Tool (Get-Nsis) @(
-    "-V3", "-WX", "-INPUTCHARSET", "UTF8",
+  Invoke-Tool (Get-Nsis) (@("-V3", "-WX", "-INPUTCHARSET", "UTF8") + $more + @(
     "-DVERSION=$Version", "-DNUMBERS=$numbers.0",
     "-DPROGRAM=$(Resolve-Path $Program)", "-DICON=$(Resolve-Path (Join-Path $Icons 'icon.ico'))",
     "-DLEGAL=$legal", "-DTARGET=$target",
     (Join-Path $here "aulora.nsi")
-  )
+  ))
   Get-Item $target
 }
 
