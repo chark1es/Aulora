@@ -86,6 +86,9 @@ pub enum ShareError {
     /// One person shares at a time, and the newest share wins.
     #[error("someone else is sharing now")]
     Replaced,
+    /// The connection was lost, or the call moved to a new room.
+    #[error("the call has a new connection")]
+    Disconnected,
     #[error("{0}")]
     Failed(String),
 }

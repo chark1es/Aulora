@@ -37,6 +37,8 @@ struct Server {
     /// A join is answered after a second.
     slow: Mutex<bool>,
     transcript: Mutex<Option<TranscriptId>>,
+    /// How often the call has moved to a new room.
+    moves: Mutex<u64>,
     /// The call is one with pictures.
     video: Mutex<bool>,
     /// The server knows that our voice stays out.
@@ -82,7 +84,7 @@ impl Server {
             },
             status: CallStatus::Active,
             version,
-            room_generation: 1,
+            room_generation: 1 + *self.moves.lock().unwrap(),
             started_at: 0,
             ringing: vec![],
             participants: vec![
@@ -105,7 +107,7 @@ impl Server {
             url: "fake".into(),
             token: "t".into(),
             generation: *self.seat.lock().unwrap(),
-            room_generation: 1,
+            room_generation: 1 + *self.moves.lock().unwrap(),
             expires_at: u64::MAX,
             rights: Rights::ALL,
             relays: vec![],
@@ -641,6 +643,41 @@ fn push_to_talk_and_mute_gate_what_is_sent() {
 }
 
 #[test]
+fn a_key_that_stays_down_is_not_down_in_the_next_call() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(Settings {
+            push_to_talk: true,
+            ..plain()
+        });
+        rig.join().await;
+        rig.engine.send(Command::Talk(true));
+        rig.until("transmitting", |view| view.transmitting).await;
+        // Somebody takes the right to speak away, and gives it back.
+        for (version, speak) in [(2, false), (3, true)] {
+            let mut call = rig.server.call(version);
+            call.participants[0].rights = Some(Rights {
+                speak,
+                ..Rights::ALL
+            });
+            rig.server.tell(call);
+            rig.until("the right", |view| view.problems.is_empty() == speak)
+                .await;
+        }
+        rig.engine.send(Command::Mute(false));
+        let view = rig.until("unmuting", |view| !view.media.muted).await;
+        assert!(!view.transmitting, "they press it again first");
+
+        rig.engine.send(Command::Talk(true));
+        rig.until("transmitting again", |view| view.transmitting)
+            .await;
+        rig.room.event(LinkEvent::Removed);
+        rig.until("the end", |view| view.phase == Phase::Idle).await;
+        rig.join().await;
+        assert!(!rig.view.borrow().transmitting);
+    });
+}
+
+#[test]
 fn a_lost_room_comes_back_with_everything_that_was_on() {
     limited(Clock::Real, || async {
         let mut rig = Rig::new(plain());
@@ -664,6 +701,58 @@ fn a_lost_room_comes_back_with_everything_that_was_on() {
             "a new grant, not the old token"
         );
         assert_eq!(room.count("show Some((640, 360))"), 2);
+    });
+}
+
+#[test]
+fn a_call_that_moves_leaves_nothing_for_whoever_is_shut_out() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        rig.join().await;
+        let room = Arc::clone(&rig.room);
+        rig.engine.send(Command::Camera(true));
+        rig.engine.send(Command::Share(SourceId::Screen(1)));
+        rig.until("sharing", |view| view.sharing_sound.is_some())
+            .await;
+        rig.seen("everything arriving", || {
+            *room.voice.lock().unwrap() > 0 && *room.pictures.lock().unwrap() > 0
+        })
+        .await;
+
+        // The new room can't be reached yet, which is no reason to stay in the old one.
+        *room.refuse.lock().unwrap() = Some(TransportError::Unreachable("not yet".into()));
+        *rig.server.moves.lock().unwrap() = 1;
+        rig.server.tell(rig.server.call(2));
+        let view = rig
+            .until("leaving the old room", |view| {
+                view.phase == Phase::Restarting
+            })
+            .await;
+        assert!(!view.media.sharing && view.media.camera && !view.media.muted);
+        let why = Problem::Share(ShareError::Disconnected);
+        assert!(view.problems.contains(&why), "{:?}", view.problems);
+        assert_eq!(room.microphone().0, Some(true), "before it is closed");
+        // What was on its way.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let sent = || (*room.voice.lock().unwrap(), *room.pictures.lock().unwrap());
+        let before = sent();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(sent(), before, "somebody else is still in there");
+        assert_eq!(room.count("close"), 1);
+
+        *room.refuse.lock().unwrap() = None;
+        rig.until("the new room", |view| view.phase == Phase::Connected)
+            .await;
+        rig.seen("what was on", || {
+            room.count("mic") == 2 && room.count("camera 1500000") == 2
+        })
+        .await;
+        rig.seen("sound and pictures", || {
+            let now = sent();
+            now.0 > before.0 && now.1 > before.1
+        })
+        .await;
+        assert_eq!(room.count("share"), 1, "nobody asked for it again");
     });
 }
 
@@ -1187,6 +1276,35 @@ fn a_check_of_the_camera_ends_with_a_join_that_nothing_comes_of() {
 }
 
 #[test]
+fn the_camera_does_not_wait_for_an_answer_about_the_other_device() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        rig.seen("the engine listening", || {
+            rig.server.events.lock().unwrap().is_some()
+        })
+        .await;
+        let mut call = rig.server.call(1);
+        call.participants[0].client = Some("phone".into());
+        rig.server.tell(call);
+        rig.until("the other device", |view| view.other_device.is_some())
+            .await;
+        rig.engine.send(Command::TestCamera(true));
+        rig.until("the check", |view| view.previews).await;
+        rig.engine
+            .send(Command::Join(JoinTarget::Call("c1".into())));
+        rig.engine.send(Command::Camera(true));
+        let view = rig
+            .until("the question", |view| view.elsewhere.is_some())
+            .await;
+        assert!(!view.previews && !view.media.camera);
+        // They can close the tab now, and nothing is left on. What they chose still counts.
+        rig.engine.send(Command::TakeOver);
+        let view = rig.until("the call", |view| view.media.camera).await;
+        assert!(!view.previews && view.elsewhere.is_none());
+    });
+}
+
+#[test]
 fn an_unplugged_camera_is_off_and_says_why() {
     limited(Clock::Real, || async {
         let mut rig = Rig::new(plain());
@@ -1483,6 +1601,47 @@ fn the_transcriber_hears_us_after_the_notice_and_only_while_we_want_it() {
 
         rig.engine.send(Command::OptOut("t1".into(), false));
         let mut line = dictation(&mut rig).await;
+        assert!(voice(&mut line, long).await);
+    });
+}
+
+#[test]
+fn nothing_is_written_down_that_the_call_does_not_hear() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        let room = Arc::clone(&rig.room);
+        *rig.server.transcript.lock().unwrap() = Some("t1".into());
+        // The room doesn't take the microphone at first.
+        *room.mute.lock().unwrap() = u32::MAX;
+        rig.join().await;
+        rig.engine.send(Command::NoticeShown("t1".into(), true));
+        rig.until("the notice", |view| {
+            notice(view) == Some(TranscriptNotice::Stood) && view.transmitting
+        })
+        .await;
+        let (short, long) = (Duration::from_secs(1), Duration::from_secs(10));
+        tokio::time::sleep(short).await;
+        assert_eq!(rig.server.count("ticket t1"), 0, "nobody hears them yet");
+        *room.mute.lock().unwrap() = 0;
+        let mut line = dictation(&mut rig).await;
+        assert!(voice(&mut line, long).await);
+
+        // LiveKit's SDK repairs it by itself.
+        room.event(LinkEvent::Resuming);
+        rig.until("repairing", |view| view.phase == Phase::Resuming)
+            .await;
+        voice_ends(&mut line).await;
+        assert!(!voice(&mut line, short).await);
+        room.event(LinkEvent::Resumed);
+        assert!(voice(&mut line, long).await);
+
+        *room.refuse.lock().unwrap() = Some(TransportError::Unreachable("no".into()));
+        room.event(LinkEvent::Lost);
+        rig.until("losing it", |view| view.phase == Phase::Restarting)
+            .await;
+        voice_ends(&mut line).await;
+        assert!(!voice(&mut line, short).await);
+        *room.refuse.lock().unwrap() = None;
         assert!(voice(&mut line, long).await);
     });
 }

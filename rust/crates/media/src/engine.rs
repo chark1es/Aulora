@@ -404,15 +404,20 @@ impl ShareSlot {
     }
 }
 
-/// The system's sound, silent for as long as `hold` is set.
+/// The system's sound, silent for as long as `hold` is set, and gone once `over` is: the capture
+/// itself can take a while to end.
 struct HeldSound {
     hold: Arc<AtomicBool>,
+    over: Arc<AtomicBool>,
     sink: Arc<dyn AudioSink>,
 }
 
 impl AudioSink for HeldSound {
     fn push(&self, frame: &[i16]) {
         const SILENCE: [i16; FRAME * 2] = [0; FRAME * 2];
+        if self.over.load(Ordering::Relaxed) {
+            return;
+        }
         if self.hold.load(Ordering::Relaxed) {
             self.sink.push(&SILENCE[..frame.len().min(SILENCE.len())]);
         } else {
@@ -537,6 +542,8 @@ struct Driver {
     /// Where the system records by itself: the microphone was opened on this
     /// connection.
     opened: bool,
+    /// The microphone is published on this connection, so the call can hear it.
+    is_published: bool,
     /// None of our sound may leave yet. Each call has its own, so that a capture
     /// of the last one that is still closing stays silent.
     hold: Arc<AtomicBool>,
@@ -564,6 +571,8 @@ struct Driver {
     /// The server has named us as the one who shares.
     share_known: bool,
     share_slot: ShareSlot,
+    /// Nothing of the sound of this share may leave any more.
+    share_over: Arc<AtomicBool>,
     share_codec: VideoCodec,
     share: Option<Sharing>,
     shown: BTreeMap<TrackKey, (u32, u32)>,
@@ -617,6 +626,7 @@ impl Driver {
             chosen: Chosen::default(),
             interrupted: false,
             opened: false,
+            is_published: false,
             hold: Arc::default(),
             dictation: None,
             dictations: 0,
@@ -635,6 +645,7 @@ impl Driver {
             share_source: None,
             share_known: false,
             share_slot: ShareSlot::default(),
+            share_over: Arc::default(),
             share_codec: VideoCodec::Vp8,
             share: None,
             shown: BTreeMap::new(),
@@ -742,7 +753,13 @@ impl Driver {
                 if !self.session.joining() {
                     self.chosen = Chosen::default();
                 }
-                self.session.join(target)
+                let effects = self.session.join(target);
+                if self.session.elsewhere().is_some() && !self.session.joining() {
+                    // Nothing comes of it before they have answered, and that can take as long
+                    // as they like. The call opens the camera again.
+                    self.test_camera(false);
+                }
+                effects
             }
             Command::TakeOver => self.session.take_over(),
             Command::Dismiss => {
@@ -912,7 +929,8 @@ impl Driver {
                 effects
             }
             Done::Granted(epoch, answer) => {
-                if answer == Err(Refusal::Unreachable) && self.session.call().is_some() {
+                let is_down = |link: Link| !matches!(link, Link::Connected | Link::Resuming);
+                if answer == Err(Refusal::Unreachable) && self.session.link().is_some_and(is_down) {
                     self.unconnected(TransportError::Unreachable("no new grant".into()));
                 }
                 let server_now = self.server_now();
@@ -969,6 +987,7 @@ impl Driver {
                     // The right to speak can be gone by now.
                     _ if link != self.link || !self.rights.speak => {}
                     Ok(sink) => {
+                        self.is_published = true;
                         self.solve(Problem::NotSent(Source::Microphone).kind());
                         // It can have changed while this was on its way.
                         if let Some(connection) = &self.connection {
@@ -979,7 +998,7 @@ impl Driver {
                         }
                     }
                     Err(error) => {
-                        self.opened = false;
+                        (self.opened, self.is_published) = (false, false);
                         self.not_sent(Source::Microphone, &error);
                     }
                 }
@@ -1193,8 +1212,7 @@ impl Driver {
     // The connection.
 
     fn connect(&mut self, epoch: Epoch, grant: Grant) {
-        // The old connection, if any, carries on until the new one is up. Its
-        // events no longer count.
+        // Whatever else is on its way to a room no longer counts.
         self.link += 1;
         let link = self.link;
         self.apply_rights(grant.rights);
@@ -1228,16 +1246,28 @@ impl Driver {
         self.problem(Problem::Connection(error));
     }
 
+    /// Nothing more goes into it from here on, and then it closes. That can take a while, and
+    /// somebody can be in that room who was shut out of the call.
     fn drop_connection(&mut self) {
         self.link += 1;
         self.publisher = None;
-        if let Some(connection) = self.connection.take() {
-            close(connection);
-        }
+        self.is_published = false;
         if let Some(voice) = &self.voice {
             voice.send_to(None);
         }
         self.camera_path.send_to(None);
+        if let Some(connection) = self.connection.take() {
+            // Where the system records by itself, this is what stops it.
+            connection.set_muted(true);
+            close(connection);
+        }
+        if self.media.sharing {
+            // The capture writes into the room that is gone, so it starts over.
+            self.stop_sharing();
+            if self.session.call().is_some() {
+                self.problem(Problem::Share(ShareError::Disconnected));
+            }
+        }
         self.shared.mixer.clear();
         self.quality = None;
     }
@@ -1259,13 +1289,6 @@ impl Driver {
         self.publish_microphone();
         if self.media.camera {
             self.publish_camera();
-        }
-        if self.media.sharing {
-            // The capture writes into the room that is gone, so it starts over.
-            self.stop_sharing();
-            self.problem(Problem::Share(ShareError::Failed(
-                "the connection was lost, so sharing stopped".into(),
-            )));
         }
     }
 
@@ -1294,12 +1317,14 @@ impl Driver {
             self.publish_microphone();
         } else if !rights.speak && old.speak {
             self.media.muted = true;
+            // A key that is still down doesn't count once they may speak again.
+            self.talking = false;
             self.apply_microphone();
             if let Some(voice) = &self.voice {
                 voice.send_to(None);
             }
             self.unpublish(Source::Microphone);
-            self.opened = false;
+            (self.opened, self.is_published) = (false, false);
             self.solve(Problem::NotSent(Source::Microphone).kind());
             self.problem(refused(Source::Microphone));
         }
@@ -1466,6 +1491,7 @@ impl Driver {
         self.set_camera(false);
         self.stop_sharing();
         self.media = MediaFlags::default();
+        self.talking = false;
         self.reports.send_replace(None);
         self.rights = Rights::ALL;
         self.send_again_at = None;
@@ -1563,8 +1589,14 @@ impl Driver {
             }
         }
         if let Some((_, dictation)) = &self.dictation {
-            dictation.set_open(self.transmitting());
+            dictation.set_open(self.transmitting() && self.is_heard());
         }
+    }
+
+    /// Whether the call gets what the microphone sends. While a connection is being repaired or
+    /// made anew, somebody would be written down whom nobody hears.
+    fn is_heard(&self) -> bool {
+        self.is_published && self.session.link() == Some(Link::Connected)
     }
 
     fn transcriber(&self) -> TranscriberState {
@@ -1750,6 +1782,7 @@ impl Driver {
         self.solve(4);
         self.share_request += 1;
         self.share_known = false;
+        self.share_over = Arc::default();
         self.media.sharing = true;
         self.share_source = Some(source);
         self.share_codec = share_codec(self.settings.screen_codec, self.codecs());
@@ -1817,7 +1850,7 @@ impl Driver {
         let profile = self.share_profile();
         let host = Arc::clone(&self.hosts.share);
         let shared = Arc::clone(&self.shared);
-        let hold = Arc::clone(&self.hold);
+        let (hold, over) = (Arc::clone(&self.hold), Arc::clone(&self.share_over));
         let done = self.done.clone();
         self.block(move || {
             drop(old);
@@ -1836,7 +1869,7 @@ impl Driver {
                 _picture: picture,
                 sound: sound.map(|sink| {
                     sink.map_err(|error| ShareError::Failed(error.to_string()))
-                        .and_then(|sink| host.start_audio(Arc::new(HeldSound { hold, sink })))
+                        .and_then(|sink| host.start_audio(Arc::new(HeldSound { hold, over, sink })))
                 }),
             });
             Done::ShareOpen(request, opened)
@@ -1851,6 +1884,7 @@ impl Driver {
         self.share_known = false;
         self.media.sharing = false;
         self.share_slot.set(None);
+        self.share_over.store(true, Ordering::Relaxed);
         // Stopping can wait for a capture thread, which must not hold us up.
         if let Some(share) = self.share.take() {
             tokio::task::spawn_blocking(move || drop(share));

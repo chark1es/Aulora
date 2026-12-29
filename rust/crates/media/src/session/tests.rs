@@ -349,12 +349,74 @@ fn a_new_room_generation_moves_the_connection() {
     let (mut session, at) = live();
     let mut moved = call(2, vec![row("me", 3, Some("here"))]);
     moved.room_generation = 2;
-    assert_eq!(session.server(ServerEvent::Call(moved), 0), [fetch(at)]);
     assert_eq!(
-        session.link(),
-        Some(Link::Connected),
-        "the old room carries on until the new one is up"
+        session.server(ServerEvent::Call(moved), 0),
+        [Effect::Disconnect, fetch(at)],
+        "whoever was shut out can still be in the old room"
     );
+    assert_eq!(session.link(), Some(Link::Restarting));
+
+    // This one was made before the call moved, and leads to the old room again.
+    assert_eq!(
+        session.granted(at, Ok(grant(3)), Some(SERVER), 0),
+        [fetch(at)]
+    );
+    assert_eq!(session.granted(at, Ok(grant(3)), Some(SERVER), 0), []);
+    assert_eq!(session.tick(1_000), [fetch(at)], "after a second");
+    let new = Grant {
+        room_generation: 2,
+        ..grant(3)
+    };
+    let connect = Effect::Connect {
+        epoch: at,
+        grant: new.clone(),
+    };
+    let answer = session.granted(at, Ok(new.clone()), Some(SERVER), 1_100);
+    assert_eq!(answer, [connect]);
+    assert!(
+        session
+            .link_event(at, LinkEvent::Connected, 1_200)
+            .is_empty()
+    );
+    // The answer to one of the other questions doesn't replace what works.
+    for late in [Ok(new), Ok(grant(3)), Err(Refusal::Unreachable)] {
+        assert_eq!(session.granted(at, late, Some(SERVER), 1_300), []);
+    }
+    assert_eq!(session.link(), Some(Link::Connected));
+}
+
+#[test]
+fn calls_that_ended_long_ago_are_forgotten() {
+    let mut session = session();
+    let ended = |id: String| CallSnapshot {
+        id: id.as_str().into(),
+        status: CallStatus::Ended,
+        ..call(2, vec![])
+    };
+    for at in 0..50 {
+        session.server(ServerEvent::Call(ended(format!("old{at}"))), 0);
+    }
+    session.server(ServerEvent::Call(call(1, vec![row("ana", 1, None)])), 0);
+    session.tick(0);
+    session.tick(ENDED_MS - 1);
+    assert_eq!(session.calls.len(), 51, "older news can still be on its way");
+    session.tick(ENDED_MS);
+    assert_eq!(session.calls.len(), 1, "the one that goes on");
+    assert!(session.ended.is_empty());
+}
+
+#[test]
+fn a_call_that_moves_while_we_come_in_is_followed() {
+    let mut session = session();
+    let at = epoch(&session.join(target()));
+    session.claimed(at, Ok(joined(3)), 0);
+    session.granted(at, Ok(grant(3)), Some(SERVER), 0);
+    let mut moved = call(2, vec![row("me", 3, Some("here"))]);
+    moved.room_generation = 2;
+    // The connection that is on its way leads to the old room.
+    let effects = session.server(ServerEvent::Call(moved), 0);
+    assert_eq!(effects, [Effect::Disconnect, fetch(at)]);
+    assert_eq!(session.link(), Some(Link::Connecting));
 }
 
 #[test]

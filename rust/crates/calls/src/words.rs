@@ -206,6 +206,9 @@ pub fn share(why: &ShareError) -> &'static str {
         }
         ShareError::Cancelled => "Nothing is shared.",
         ShareError::Replaced => "Someone else shares their screen now.",
+        ShareError::Disconnected => {
+            "Your screen isn’t shared any more, because the call is connected anew. Share it again."
+        }
         ShareError::Failed(_) => "Your screen isn’t shared, because that didn’t start.",
     }
 }

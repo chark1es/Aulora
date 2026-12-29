@@ -1274,8 +1274,8 @@ impl CallsView {
                 }
             });
         }
-        // The key can come up somewhere else.
-        if self.talking && !w.is_window_active() {
+        // The key can come up somewhere else, and after a call it means nothing any more.
+        if self.talking && (live.is_none() || !w.is_window_active()) {
             self.hold_to_talk(false, cx);
         }
     }

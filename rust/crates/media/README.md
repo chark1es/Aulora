@@ -195,7 +195,9 @@ the same between starts.
 | `events` | The stream `calls`. For its snapshot and the event `calls`, send `Reset` and then each call. For the event `call`, send `Call` or `Gone` |
 
 - No answer from the server is always `Unreachable`, which the engine tries again.
-- `Call.room` is `room_generation`. Times are the server's, in milliseconds.
+- `Call.room` is `room_generation`. Times are the server's, in milliseconds. When it grows, the call
+  has moved to shut someone out, who can still be in the old room. The engine leaves that one at
+  once and connects with a new grant. A share ends with it, and says why.
 - `Call.codecs` is what everyone in the call can show, and a share uses nothing else.
   Leave out names that the engine doesn't have.
 - `Participant.identity` is who a seat is in LiveKit. **Pass it on as it is.** Nobody
