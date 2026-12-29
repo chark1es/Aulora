@@ -283,6 +283,8 @@ fn a_channel_without_an_answer_goes_again_as_it_was() {
     phone.finish("access.create_channel", json!("c2"));
     // What was written since then isn't in it, and isn't lost.
     phone.channels(Of::New);
+    // The screen is another one, so the app has built its fields again.
+    phone.client.page_is_new(phone.account, &paper);
     let fill = phone.sheet(&paper).fields.remove(0).fill.unwrap();
     assert_eq!(fill.text, "plans for May");
 }
