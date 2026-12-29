@@ -69,6 +69,34 @@ test("a variable is found, changed and reset", async ({ owner }) => {
   await expect(view(page).getByText("0 variables", { exact: true })).toBeVisible();
 });
 
+test.describe("when a reset is refused", () => {
+  // The browser may keep what goes through a service worker from the test.
+  test.use({ serviceWorkers: "block" });
+
+  test("its variable says so", async ({ owner }) => {
+    const settings = "/v2/admin/settings";
+    await owner.post(settings, { set: [["TURN_TTL_SECONDS", "3700"]] });
+    try {
+      const page = await owner.open("/admin/variables");
+      const name = page.getByText("TURN_TTL_SECONDS", { exact: true });
+      const row = view(page).getByRole("listitem").filter({ has: name });
+      const reset = row.getByRole("button", { name: "Reset: TURN_TTL_SECONDS" });
+      await expect(reset).toBeVisible();
+      const json = { code: "unavailable", message: "The disk is full." };
+      const refuse = (route) => route.fulfill({ status: 503, json });
+      await owner.context.route(`**${settings}`, refuse);
+      await reset.click();
+      await expect(row.getByRole("alert")).toHaveText("The disk is full.");
+      await owner.context.unroute(`**${settings}`, refuse);
+      await reset.click();
+      await expect(reset).toHaveCount(0);
+      await expect(row.getByRole("alert")).toHaveText("");
+    } finally {
+      await owner.post(settings, { clear: ["TURN_TTL_SECONDS"] }).catch(() => null);
+    }
+  });
+});
+
 test("the server's own secrets are never shown", async ({ owner }) => {
   const page = await owner.open("/admin/variables");
   await field(page, "Find a variable").fill("encryption_key");

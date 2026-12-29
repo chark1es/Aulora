@@ -16,6 +16,7 @@ mod model;
 mod panel;
 mod search;
 mod settings;
+mod strays;
 mod tile;
 mod tools;
 mod words;
@@ -67,6 +68,18 @@ pub fn board(shell: Shell, place: Place, parts: Inside) -> AnyView {
     })
 }
 
+/// Whether there are boards for this person now. A private one can still not be for them. Tracks
+/// it.
+fn may_see() -> bool {
+    let about = workspace().about();
+    let on = about.with(|about| {
+        about
+            .as_ref()
+            .is_some_and(|about| about.addons.contains(&Addon::Kanban))
+    });
+    on && workspace().can(Permission::ViewKanban)
+}
+
 impl Feature for Boards {
     fn name(&self) -> &'static str {
         "board"
@@ -81,15 +94,7 @@ impl Feature for Boards {
 
 impl View for Boards {
     fn shown(&self, _: Shell) -> Signal<bool> {
-        Signal::derive(|| {
-            let about = workspace().about();
-            let on = about.with(|about| {
-                about
-                    .as_ref()
-                    .is_some_and(|about| about.addons.contains(&Addon::Kanban))
-            });
-            on && workspace().can(Permission::ViewKanban)
-        })
+        Signal::derive(may_see)
     }
 
     fn view(&self, shell: Shell, place: Place) -> AnyView {

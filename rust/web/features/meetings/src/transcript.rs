@@ -1,8 +1,8 @@
 //! One transcript: its text, also while people speak, corrections, and its summary.
-use crate::{library::title, model::on_change, summary, time::moment};
+use crate::{has, library::title, model::on_change, summary, time::moment};
 use aulora_api::{
     Id,
-    access::Permission,
+    access::{Addon, Permission},
     transcripts::{
         DeleteTranscript, EditLine, ExportTranscript, GetTranscript, Line, LineCursor, ListLines,
         RenameTranscript, StopTranscript, TranscriptDetail, TranscriptStatus,
@@ -11,7 +11,7 @@ use aulora_api::{
 use aulora_client_calls::transcript::{Reading, WHO_IS_MISSING, at, length, stream};
 use aulora_web_client::StreamUpdate;
 use aulora_web_identity::{act, run};
-use aulora_web_shell::{Place, Route, Shell, pause};
+use aulora_web_shell::{Place, Route, Shell, follow_stream, pause};
 use aulora_web_ui::{Confirm, Dialog, For, Show, Text, TextArea, TextField};
 use aulora_web_workspace::workspace;
 use js_sys::Array;
@@ -69,10 +69,12 @@ impl Sheet {
             round: StoredValue::new(0),
             whole,
         };
-        let subscription = shell
-            .live()
-            .subscribe(&from, move |update| sheet.hear(update));
-        let _kept = StoredValue::new_local(subscription);
+        // A meeting's people may read it, and a channel's.
+        let may = || {
+            workspace().channels().with(|_| ());
+            has(Addon::Transcription) && workspace().me().with(Option::is_some)
+        };
+        follow_stream(shell, from, may, move |update| sheet.hear(update));
         sheet
     }
 

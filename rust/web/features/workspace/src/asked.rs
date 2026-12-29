@@ -1,14 +1,15 @@
 //! What a page of the administration asks the server for, and the texts that
 //! someone changes there. Every page needs the same: to say how an answer
 //! stands, to ask again, and to leave alone what is being typed.
+use crate::workspace;
 use aulora_api::{
     Code, Command, Failure, Query,
     access::{Cursor, Page},
     read,
 };
-use aulora_web_client::{Link, StreamUpdate, Subscription};
+use aulora_web_client::{Link, StreamUpdate};
 use aulora_web_identity::{moment, run};
-use aulora_web_shell::{Shell, pause};
+use aulora_web_shell::{Shell, follow_stream, pause};
 pub use aulora_web_ui::Text;
 use aulora_web_ui::{Choice, Dialog, Show, set_back};
 use leptos::{prelude::*, task::spawn_local};
@@ -27,6 +28,11 @@ const UNREADABLE: &str = "The answer couldn't be read. Try again.";
 /// Reads a new answer into its page, and says whether the server is still at
 /// it, so that it has to be asked again. Nothing takes the old one away.
 type Take = Rc<dyn Fn(Option<&Value>) -> Result<bool, Failure>>;
+
+/// Which right a page needs, the server knows. This one says when something about it is new.
+fn there() -> bool {
+    workspace().me().with(Option::is_some)
+}
 
 /// The part that is the same for every question. It knows no types, so that the
 /// client has it once, however many pages there are.
@@ -104,8 +110,7 @@ impl Core {
     }
 
     fn follow(self, stream: &'static str, kinds: &'static [&'static str]) {
-        let live = self.shell.live();
-        hold(live.subscribe(stream, move |update| match update {
+        follow_stream(self.shell, stream, there, move |update| match update {
             StreamUpdate::Snapshot { .. } => self.load(),
             StreamUpdate::Event { kind, .. } => {
                 if kinds.is_empty() || kinds.contains(&&**kind) {
@@ -114,7 +119,7 @@ impl Core {
             }
             StreamUpdate::Closed(_) => self.close(),
             StreamUpdate::Ready | StreamUpdate::Signal { .. } | StreamUpdate::Delayed => {}
-        }));
+        });
     }
 
     fn load(self) {
@@ -372,12 +377,11 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Paged<T> {
 
     /// Asks again whenever something of this kind happens on the stream.
     pub fn follow(self, stream: &'static str, wanted: &'static str) -> Self {
-        let live = self.shell.live();
-        hold(live.subscribe(stream, move |update| {
+        follow_stream(self.shell, stream, there, move |update| {
             if matches!(update, StreamUpdate::Event { kind, .. } if **kind == *wanted) {
                 self.load();
             }
-        }));
+        });
         self
     }
 
@@ -466,14 +470,6 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Paged<T> {
     pub fn run<C: Command>(self, command: C) {
         run(self.shell, command, move |_| self.load());
     }
-}
-
-/// Keeps a stream for as long as the view that calls this.
-pub fn hold(subscription: Subscription) {
-    let held = StoredValue::new_local(Some(subscription));
-    on_cleanup(move || {
-        held.try_set_value(None);
-    });
 }
 
 /// From the browser's source for secrets. Nothing without one.

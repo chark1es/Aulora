@@ -1,7 +1,7 @@
 //! One note that someone looks at or writes in.
 
 use aulora_api::notes::{MAX_BODY, MAX_TITLE, Note, UpdateNote};
-use aulora_client_notes::{Editing, Kind, Next, Text, lines};
+use aulora_client_notes::{Editing, Next, Text};
 
 use crate::History;
 
@@ -30,6 +30,8 @@ pub enum Saving {
     Gone,
     /// It isn't saved, and the device can't keep it.
     Unkept,
+    /// The person took it back, and the device can't delete it. The next start would save it.
+    Undeleted,
 }
 
 /// Also there for a note that nobody looks at, for as long as something in it isn't saved.
@@ -68,6 +70,8 @@ pub struct Page {
     /// Counts what was given to the device. The answer to the last one is `kept`.
     pub(crate) mark: u64,
     pub(crate) kept: Option<bool>,
+    /// The device couldn't write the last time that it said something, and has what it had before.
+    pub(crate) failed: bool,
     pub(crate) version: u64,
     pub(crate) history: Option<History>,
 }
@@ -136,6 +140,12 @@ impl Page {
         self.kept == Some(false)
     }
 
+    /// The device still has what somebody took back, and couldn't delete it. It is tried again.
+    /// The app must not end silently before that, because the next start would save it.
+    pub fn is_undeleted(&self) -> bool {
+        self.failed && !self.is_unsaved()
+    }
+
     /// Whether a view shows it.
     pub fn is_shown(&self) -> bool {
         self.views > 0
@@ -162,6 +172,9 @@ impl Page {
 
     /// Only what belongs to the page itself. The notebook knows the rest.
     pub(crate) fn saving(&self, online: bool) -> Saving {
+        if self.is_undeleted() {
+            return Saving::Undeleted;
+        }
         let Some(editing) = &self.editing else {
             return Saving::Nothing;
         };
@@ -233,16 +246,9 @@ impl Page {
 
     /// The lines that this person wrote and that aren't saved. Empty if there are none.
     pub(crate) fn own_words(&self) -> String {
-        let Some(editing) = &self.editing else {
-            return String::new();
-        };
-        let mut own = vec![];
-        if editing.text.title.trim() != editing.base.title.trim() {
-            own.push(editing.text.title.trim());
-        }
-        let changes = lines(&editing.base.body, &editing.text.body);
-        let added = changes.iter().filter(|line| line.kind == Kind::Added);
-        own.extend(added.map(|line| line.text));
-        own.join("\n").trim().to_owned()
+        self.editing
+            .as_ref()
+            .map(Editing::own_words)
+            .unwrap_or_default()
     }
 }

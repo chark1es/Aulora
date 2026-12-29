@@ -134,6 +134,8 @@ pub(crate) struct Kept<T> {
 pub(crate) enum Words {
     Board,
     Card(Id),
+    /// New cards and comments that were sent and that the outbox doesn't have yet.
+    Mail,
 }
 
 impl Words {
@@ -141,6 +143,7 @@ impl Words {
         match self {
             Self::Board => "texts".to_owned(),
             Self::Card(card) => format!("{card}/texts"),
+            Self::Mail => "mail".to_owned(),
         }
     }
 }

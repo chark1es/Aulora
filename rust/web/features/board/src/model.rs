@@ -1,14 +1,14 @@
 //! One open board: its stream, and what someone does with it.
-use crate::card::board_stream;
+use crate::{card::board_stream, may_see};
 use aulora_api::{
     Id,
     board::{Board, BoardSnapshot, CardChange, CardSummary, ColumnOrder, UpdateBoard},
     read,
 };
 use aulora_client_board::{Live, Rights, Slot, Step};
-use aulora_web_client::{StreamUpdate, Subscription};
+use aulora_web_client::StreamUpdate;
 use aulora_web_identity::act;
-use aulora_web_shell::{Part, Shell};
+use aulora_web_shell::{Part, Shell, follow_stream};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
 
@@ -25,7 +25,6 @@ pub struct Open {
     pub near: RwSignal<Option<Id>>,
     /// The server can't serve it now, so it may be out of date.
     pub behind: RwSignal<bool>,
-    subscription: StoredValue<Option<Subscription>, LocalStorage>,
 }
 
 impl Open {
@@ -37,15 +36,9 @@ impl Open {
             gone: RwSignal::new(false),
             near: RwSignal::new(None),
             behind: RwSignal::new(false),
-            subscription: StoredValue::new_local(None),
         };
-        let stream = board_stream(id);
-        let subscription = shell
-            .live()
-            .subscribe(&stream, move |update| open.hear(update));
-        open.subscription.set_value(Some(subscription));
-        on_cleanup(move || {
-            open.subscription.try_set_value(None);
+        follow_stream(shell, board_stream(id), may_see, move |update| {
+            open.hear(update);
         });
         open
     }
@@ -56,19 +49,22 @@ impl Open {
             return;
         }
         match update {
-            StreamUpdate::Snapshot { data, .. } => {
+            StreamUpdate::Snapshot { head, data } => {
                 let Some(found) = read::<BoardSnapshot>(data) else {
                     return;
                 };
                 self.live.update(|live| match live {
-                    Some(live) => live.replace(found),
-                    None => *live = Some(Live::new(found)),
+                    Some(live) => live.replace(found, *head),
+                    None => *live = Some(Live::new(found, *head)),
                 });
+                if self.gone.get_untracked() {
+                    self.gone.set(false);
+                }
             }
             StreamUpdate::Event {
+                seq,
                 kind,
                 data: Some(data),
-                ..
             } => {
                 let change = |change: &dyn Fn(&mut Live)| {
                     self.live.update(|live| {
@@ -90,7 +86,7 @@ impl Open {
                     }
                     "column" => {
                         if let Some(order) = read::<ColumnOrder>(data) {
-                            change(&|live| live.column_changed(order.clone()));
+                            change(&|live| live.column_changed(order.clone(), *seq));
                         }
                     }
                     _ => {}
@@ -147,7 +143,7 @@ impl Open {
         self.say_place(card);
         let open = *self;
         spawn_local(async move {
-            let done = act(open.shell, &sent).await.is_some();
+            let done = act(open.shell, &sent).await;
             open.live.try_update(|live| {
                 if let Some(live) = live {
                     live.answered(&sent, done);

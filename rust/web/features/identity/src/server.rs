@@ -72,20 +72,27 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         done.set(None);
+        // As it was with the click, and not what is typed while this asks.
+        let given = |text: RwSignal<String>| Some(text.get_untracked()).filter(|t| !t.is_empty());
+        let (given_password, given_key) = (given(password), given(key));
+        let all = [sender, host, port, username, provider, tls];
+        let taken = all.map(Text::take);
         spawn_local(async move {
             // They go together, and nothing says that another owner has changed one. So this
             // asks before.
             if !look().await {
                 return;
             }
-            let all = [sender, host, port, username, provider, tls];
-            if all.iter().any(|text| text.ready().is_none()) {
+            let ready: Vec<Option<String>> = all
+                .into_iter()
+                .zip(&taken)
+                .map(|(text, taken)| text.ready_as(taken))
+                .collect();
+            if ready.iter().any(Option::is_none) {
                 problem.set(Some("Choose first which of both to keep.".into()));
                 return;
             }
-            let given =
-                |text: RwSignal<String>| Some(text.get_untracked()).filter(|t| !t.is_empty());
-            let sent = all.map(|text| text.value.get_untracked());
+            let sent = taken.map(|taken| taken.text);
             let [sender, host, port, username, provider, tls] = sent.clone();
             let Ok(number) = port.trim().parse::<u16>() else {
                 problem.set(Some("The port is a number, usually 587 or 465.".into()));
@@ -106,8 +113,8 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
                     _ => Tls::Starttls,
                 },
                 username,
-                password: given(password),
-                resend_key: given(key),
+                password: given_password,
+                resend_key: given_key,
             };
             let http = shell.http();
             let saved = with_proof(|| http.call::<()>(path::MAIL, &change)).await;

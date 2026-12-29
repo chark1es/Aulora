@@ -8,6 +8,7 @@ mod desks;
 pub mod drag;
 mod pick;
 mod settings;
+mod strays;
 mod tile;
 mod wall;
 mod words;
@@ -18,7 +19,7 @@ use aulora_api::{
     Id,
     board::{Board, CardSummary, Priority},
 };
-use aulora_boards::{BoardSpot, Boards, Now, Open, Spot};
+use aulora_boards::{BoardSpot, Boards, Now, Open, Spot, StrayKey};
 use aulora_client_board::{Refusal, Rights, Step};
 use serde::{Deserialize, Serialize};
 
@@ -122,6 +123,9 @@ pub enum Pane {
     People(Id),
     /// Its archived cards.
     Stored(Id),
+    /// What someone wrote there and that didn't get in, and one of those.
+    Strays(Id),
+    Stray(Id, StrayKey),
 }
 
 impl Pane {
@@ -143,6 +147,7 @@ impl Pane {
             | Self::Links(..)
             | Self::Column(..)
             | Self::Label(..)
+            | Self::Stray(..)
             | Self::Ask(_) => true,
             Self::Pick(_, pick) => pick.is_one(),
             _ => false,
@@ -162,6 +167,8 @@ impl Pane {
             | Self::Label(board, _)
             | Self::People(board)
             | Self::Stored(board)
+            | Self::Strays(board)
+            | Self::Stray(board, _)
             | Self::Ask(Ask::DeleteBoard(board))
             | Self::Write(Text::Board(board, _) | Text::Limit(board, _) | Text::Filter(board)) => {
                 Some(board)
@@ -210,6 +217,8 @@ pub enum Act {
     Archive(Id, bool),
     /// Loads the comments before those that are here.
     Older(Id),
+    /// Asks once more what the files of this card are.
+    LookAgain(Id),
     /// The app lets someone choose a photo or a file for this card, and hands it to
     /// [`Client::attach_to_card`](crate::Client::attach_to_card).
     AddFile(Id, Source),
@@ -223,6 +232,9 @@ pub enum Act {
     /// Sends a new card or a comment again that the server didn't take, or gives it up.
     Retry(u64),
     GiveUp(u64),
+    /// Makes a card in this column of one that didn't get in.
+    PutStray(Id, StrayKey, String),
+    DropStray(Id, StrayKey),
     Copy(String),
     /// Opens this address in the browser.
     Browse(String),
@@ -528,6 +540,11 @@ impl Seen<'_> {
                 let none = list.all.rows.is_empty();
                 let none = none.then(|| "There are no archived cards.".into());
                 listed("Archived cards", gone.or(none), list.rows())
+            }
+            Pane::Strays(id) => self.strays(list, id),
+            Pane::Stray(_, key) => {
+                let (_, board) = board?;
+                self.stray(list, board, key)
             }
             Pane::Board(_) | Pane::Filter(_) | Pane::Write(_) | Pane::New => return None,
         })

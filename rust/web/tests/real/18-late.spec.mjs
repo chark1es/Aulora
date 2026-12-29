@@ -132,6 +132,27 @@ test("a text about oneself from another device isn't replaced without a word", a
   await expect.poll(bio).toBe("Keeps the maps");
 });
 
+test("what is typed after Save isn't saved with it", async ({ member }) => {
+  const theo = await member("Theo Park");
+  await theo.run("people.set_bio", { bio: "Keeps the huts" });
+  const page = await theo.open("/settings");
+  const about = field(view(page), "About you");
+  await expect(about).toHaveValue("Keeps the huts");
+  const bio = async () => (await theo.ask("people.profile", { user: theo.user })).bio;
+  // The page asks first whether another device has changed it, and that takes a while.
+  const letThrough = await hold(theo, "people.profile");
+  const asks = page.waitForRequest("**/v2/query/people.profile");
+  await about.fill("Keeps the maps");
+  await view(page).getByRole("button", { name: "Save the text" }).click();
+  await asks;
+  await about.fill("Keeps the maps and is looking for");
+  letThrough();
+  await expect(page.locator("body > .quiet")).toContainText("Saved");
+  expect(await bio()).toBe("Keeps the maps");
+  await expect(about).toHaveValue("Keeps the maps and is looking for");
+  await expect(view(page).getByText(OTHERS)).toHaveCount(0);
+});
+
 test("a note and a nickname stay while something else about the person comes", async ({
   owner,
   member,

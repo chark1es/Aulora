@@ -269,6 +269,11 @@ impl Draft {
         self.shell.local().is_none() || !self.unread.get_value()
     }
 
+    /// Whether this browser has everything that was typed, so that [`Shell::purge`] can give it back.
+    pub fn is_kept(&self) -> bool {
+        self.unkept.try_get_untracked() != Some(true)
+    }
+
     /// Stores the text as it is now, and waits a moment until this browser has it. Call it before
     /// something leaves that must not be sent twice after the page was closed.
     pub async fn stored(self) {

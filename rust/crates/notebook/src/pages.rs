@@ -106,6 +106,12 @@ impl Notebook {
         self.pages.iter().filter(|(_, page)| page.is_unsaved())
     }
 
+    /// Whether the device still has something that somebody took back. See
+    /// [`Page::is_undeleted`].
+    pub fn has_undeleted(&self) -> bool {
+        self.pages.values().any(Page::is_undeleted)
+    }
+
     /// Whether what someone wrote in a note is saved, and if not, why.
     pub fn saving(&self, note: &Id, now: Now) -> Saving {
         let Some(page) = self.pages.get(note) else {
@@ -588,10 +594,15 @@ impl Notebook {
     pub(crate) fn drafted(&mut self, note: &Id, mark: u64, kept: bool, now: Now, out: &mut Out) {
         if let Some(page) = self.pages.get_mut(note).filter(|page| page.mark == mark) {
             page.kept = Some(kept);
+            let is_new = !std::mem::replace(&mut page.failed, !kept);
             if !kept {
                 page.write_at.get_or_insert(now.ticks + AGAIN_MS);
             }
             out.say(Say::Note(note.clone()));
+            // A view of it says so by itself.
+            if is_new && page.is_undeleted() && page.views == 0 {
+                out.tell(note.clone(), words::UNDELETED);
+            }
         }
     }
 

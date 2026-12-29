@@ -1,4 +1,5 @@
 //! The library as this page has it, from its stream.
+use crate::may_see;
 use aulora_api::{
     Code, Id,
     notes::{
@@ -7,8 +8,8 @@ use aulora_api::{
     read,
 };
 use aulora_client_notes::{Order, Rights, Shelves};
-use aulora_web_client::{StreamUpdate, Subscription};
-use aulora_web_shell::Shell;
+use aulora_web_client::StreamUpdate;
+use aulora_web_shell::{Shell, follow_stream};
 use aulora_web_ui::set_back;
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
@@ -35,7 +36,6 @@ pub struct Shelf {
     pub closed: RwSignal<bool>,
     /// Which snapshot the pages belong to that are still coming.
     round: StoredValue<u32>,
-    subscription: StoredValue<Option<Subscription>, LocalStorage>,
 }
 
 impl Shelf {
@@ -45,15 +45,8 @@ impl Shelf {
             shelves: RwSignal::new(None),
             closed: RwSignal::new(false),
             round: StoredValue::new(0),
-            subscription: StoredValue::new_local(None),
         };
-        let subscription = shell
-            .live()
-            .subscribe("notes", move |update| shelf.hear(update));
-        shelf.subscription.set_value(Some(subscription));
-        on_cleanup(move || {
-            shelf.subscription.try_set_value(None);
-        });
+        follow_stream(shell, "notes", may_see, move |update| shelf.hear(update));
         shelf
     }
 
@@ -66,6 +59,9 @@ impl Shelf {
             StreamUpdate::Snapshot { data, .. } => {
                 if let Some(found) = read::<Library>(data) {
                     self.shelves.set(Some(Shelves::new(found)));
+                    if self.closed.get_untracked() {
+                        self.closed.set(false);
+                    }
                     self.load_rest();
                 }
             }
@@ -92,6 +88,8 @@ impl Shelf {
                 _ => {}
             },
             StreamUpdate::Closed(_) => {
+                // No page that is still coming belongs to anything.
+                self.round.update_value(|round| *round += 1);
                 self.closed.set(true);
                 self.shelves.set(None);
             }

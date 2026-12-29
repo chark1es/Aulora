@@ -1,7 +1,7 @@
 //! What others see of this account, and its address.
 use crate::{NOTHING, account, act, run, status::StatusForm};
 use aulora_api::{
-    Id,
+    Failure, Id,
     identity::{Mailed, SignIn, Verify, path},
     people::{GetProfile, SetBio, SetName},
 };
@@ -9,11 +9,11 @@ use aulora_web_shell::Shell;
 use aulora_web_ui::{Show, Text, TextArea, TextField};
 use leptos::{prelude::*, task::spawn_local};
 
-/// Someone who isn't a member yet has no text.
-async fn look(shell: Shell, user: Id, bio: Text) {
-    if let Ok(found) = shell.http().ask(&GetProfile { user }).await {
-        bio.follow(found.bio.unwrap_or_default());
-    }
+/// Someone who isn't a member yet has no text. An error is why nobody knows what it is now.
+async fn look(shell: Shell, user: Id, bio: Text) -> Result<(), Failure> {
+    let found = shell.http().ask(&GetProfile { user }).await?;
+    bio.follow(found.bio.unwrap_or_default());
+    Ok(())
 }
 
 #[component]
@@ -33,7 +33,10 @@ pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
         }
         asked.set_value(true);
         let user = me.user;
-        spawn_local(async move { look(shell, user, bio).await });
+        spawn_local(async move {
+            // Saving asks again.
+            let _ = look(shell, user, bio).await;
+        });
     });
     let saved = move || shell.say("Saved");
     let rename = move |event: leptos::ev::SubmitEvent| {
@@ -52,17 +55,24 @@ pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
     };
     let describe = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let user = shell.user().get_untracked();
+        let Some(user) = shell.user().get_untracked() else {
+            return;
+        };
+        let taken = bio.take();
         spawn_local(async move {
             // Nothing says that another device has changed it, so this asks before.
-            if let Some(user) = user {
-                look(shell, user, bio).await;
-            }
-            // Disposed, or both texts stand there now.
+            let found = look(shell, user, bio).await;
             if bio.value.is_disposed() {
                 return;
             }
-            let Some(typed) = bio.ready() else { return };
+            // Without that answer, it could replace a text that they haven't seen.
+            if let Err(failure) = found {
+                return shell.tell(failure.message);
+            }
+            // Or both texts stand there now.
+            let Some(typed) = bio.ready_as(&taken) else {
+                return;
+            };
             let command = SetBio { bio: typed.clone() };
             if act(shell, &command).await.is_some() {
                 bio.saved(typed);

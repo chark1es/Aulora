@@ -118,9 +118,10 @@ The browser keeps its own menu for fields, links and pictures, for selected text
 `follow`. What comes late fills only a field that nobody has touched, and if somebody else changes the same text
 later, both stand there. Never set the signal of a field from an answer.
 
-[`again`](crates/shell/src/again.rs) is for every view that follows a stream and stays when access to it has ended.
-The server says nothing in a stream that it has closed, so this says when to ask for it anew. Say "Not available"
-until the first snapshot is here, and not only until the question has left.
+[`follow_stream`](crates/shell/src/again.rs) is for every view that follows a stream and stays when access to it has
+ended. The server says nothing in a stream that it has closed, so this asks for it anew when it can be there again:
+once a right changes, once somebody comes back to the view, and by itself with longer and longer pauses. Say "Not
+available" until the first snapshot is here. `again` beside it is the same for whoever subscribes in a way of their own.
 
 [`Drag`](crates/ui/src/drag.rs) follows a pointer that moves something.
 
@@ -215,7 +216,11 @@ the message that quotes it.
 - **Links.** A link names only a kind and an ID. The card [asks](features/board/src/facts.rs) for the title, and
   whoever may not see the target reads "A note" or "A file".
 - **Texts.** The [description](features/board/src/words.rs) is a draft until it is saved. If someone else
-  changed it, their text stands beside it. A change to a comment or a message is a draft too.
+  changed it, their text stands beside it. A change to a comment or a message is a draft too. So is a
+  [new card](features/board/src/adding.rs), also half a title in the field. If its column is gone, it stands above the
+  others under ["What didn't get in"](features/board/src/strays.rs), where it can be put into another one, copied or
+  thrown away. And so is a [line for the checklist](features/board/src/checklist.rs) until the server has it: after a reload it stands there
+  with "Try again", and its ID keeps it from being added twice.
 
 ## Notes
 
@@ -226,9 +231,12 @@ the message that quotes it.
   into a folder by dragging or in its dialog.
 - **Writing.** The [editor](features/notes/src/write.rs) is the browser's own text field. Buttons and keys
   change its text as typing does, so the browser's undo takes them back. The keys are those of 1.x. It saves after a pause, and what
-  isn't saved is a draft.
+  isn't saved is a draft. The draft also has the lines that its author wrote themselves. Whoever may not see the
+  notes any more can copy those, and nothing of the note.
 - **Together.** Where nobody typed, the other person's changes show up at once. Where both did, their
   version stands beside it, line by line.
+- **Losing the notes and getting them back.** The library, what a search has found and every open dialog go at once.
+  A page that is still open has the notes again when the right or the add-on returns, as every view has.
 
 ## Files
 

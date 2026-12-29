@@ -37,6 +37,7 @@ features = [
     "AudioParam",
     "BroadcastChannel",
     "Document",
+    "Element",
     "GainNode",
     "History",
     "HtmlElement",

@@ -35,15 +35,7 @@ impl Feature for Notes {
 
 impl View for Notes {
     fn shown(&self, _: Shell) -> Signal<bool> {
-        Signal::derive(|| {
-            let about = workspace().about();
-            let on = about.with(|about| {
-                about
-                    .as_ref()
-                    .is_some_and(|about| about.addons.contains(&Addon::Notes))
-            });
-            on && workspace().can(Permission::ViewNotes)
-        })
+        Signal::derive(may_see)
     }
 
     fn view(&self, shell: Shell, place: Place) -> AnyView {
@@ -52,6 +44,17 @@ impl View for Notes {
             _ => for_members(shell, move || library::library(shell)),
         }
     }
+}
+
+/// Whether there are notes for this person now. Tracks it.
+fn may_see() -> bool {
+    let about = workspace().about();
+    let on = about.with(|about| {
+        about
+            .as_ref()
+            .is_some_and(|about| about.addons.contains(&Addon::Notes))
+    });
+    on && workspace().can(Permission::ViewNotes)
 }
 
 /// Draws one note or its history.

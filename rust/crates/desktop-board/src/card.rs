@@ -27,6 +27,7 @@ use crate::{
     board::delete,
     desk::{Around, Desk, Verb, col, enters, form, read_as, row, toggle},
     people::Picker,
+    strays::strays,
     talk::Talk,
 };
 use facts::Facts;
@@ -663,6 +664,7 @@ impl CardView {
                     .gap_4()
                     .child(self.head(card, w, cx))
                     .children(notes)
+                    .children(strays(&self.desk, &card.board, Some(&self.id), cx))
                     .child(
                         div()
                             .flex()

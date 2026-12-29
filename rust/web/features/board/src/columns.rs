@@ -1,13 +1,14 @@
 //! One board: its columns side by side.
 use crate::{
     Inside,
-    adding::NewCard,
+    adding::{Adding, NewCard},
     drag::Drag,
     filter::FilterBar,
     menu::CardMenu,
     model::Open,
     panel::Opened,
     settings::SettingsButton,
+    strays::Strays,
     tile::{Tile, focus_card, focus_move},
 };
 use aulora_api::{Id, board::Column};
@@ -57,6 +58,8 @@ pub fn board(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
         let columns = open.read(|live| live.board().columns.clone());
         columns.unwrap_or_default()
     });
+    // Of the whole board, because a column can go while somebody writes in it.
+    let adding = Adding::new(open, id.clone());
     let id = StoredValue::new(id);
     // Once for all cards.
     let may_move = Memo::new(move |_| open.may(|rights| rights.arrange().is_ok()));
@@ -114,10 +117,12 @@ pub fn board(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
                         "Newer changes may be missing. Aulora is asking for them."
                     </p>
                 </Show>
+                <Strays adding />
                 <div class="columns" on:contextmenu=move |event| menu.asked(&event)>
                     <For each=move || ids.get() key=|column| column.id.clone() let(column)>
                         <OneColumn
                             open
+                            adding
                             board=id.get_value()
                             column=column.id
                             may_move
@@ -147,6 +152,7 @@ pub fn board(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
 #[component]
 fn OneColumn(
     open: Open,
+    adding: Adding,
     board: Id,
     column: String,
     may_move: Memo<bool>,
@@ -237,7 +243,7 @@ fn OneColumn(
                 </For>
                 {end}
             </ol>
-            <NewCard open board=board.get_value() column=id.get_value() />
+            <NewCard adding column=id.get_value() />
         </section>
     }
 }

@@ -70,6 +70,8 @@ let (act, step) = runner.with(accounts, now, |book, now| book.file(&note, Some(f
 - **Nothing that was typed is lost.** It is a draft on this device within about a second, until the server has it.
   After a restart `unsaved` lists every note with one, open or not, and it is saved with the next connection. If the
   device can't keep it, `Saving::Unkept` says so.
+- **What somebody took back isn't saved.** Its draft is deleted. If the device can't do that, it tries again,
+  `Saving::Undeleted` says so, and `has_undeleted` is a reason to ask before the app ends.
 - **One save at a time for each note.** If somebody was faster, their change to another part is taken in. If it was
   the same part, nothing is sent until the person has decided.
 - **Everything but writing needs a connection**, and says so without one. A new note does too.

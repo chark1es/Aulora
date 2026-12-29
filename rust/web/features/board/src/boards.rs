@@ -1,5 +1,5 @@
 //! The boards that someone may open.
-use crate::{card::board_stream, search::Search};
+use crate::{card::board_stream, may_see, search::Search};
 use aulora_api::{
     Id,
     access::Permission,
@@ -9,7 +9,7 @@ use aulora_api::{
 use aulora_client_board::received;
 use aulora_web_client::StreamUpdate;
 use aulora_web_identity::run;
-use aulora_web_shell::{Route, Shell};
+use aulora_web_shell::{Route, Shell, again};
 use aulora_web_ui::{Dialog, For, Show, TextField, Toggle, empty, follow, icons};
 use aulora_web_workspace::{choose_people, workspace};
 use leptos::prelude::*;
@@ -22,13 +22,7 @@ pub fn boards(shell: Shell) -> AnyView {
     let list = RwSignal::new(None::<Vec<BoardSummary>>);
     let closed = RwSignal::new(false);
     let subscription = StoredValue::new_local(None);
-    // Another role can show or hide boards, and then the list starts again.
-    let rights = move || {
-        let me = workspace().me();
-        me.with(|me| me.as_ref().map(|me| (me.permissions, me.roles.clone())))
-    };
-    follow(rights, move || {
-        closed.set(false);
+    let listen = move || {
         subscription.set_value(Some(shell.live().subscribe("boards", move |update| {
             if list.is_disposed() {
                 return;
@@ -41,6 +35,7 @@ pub fn boards(shell: Shell) -> AnyView {
                             found.iter().map(|board| board_stream(&board.id)).collect();
                         shell.retain("board:", &all.iter().map(String::as_str).collect());
                         list.set(Some(found));
+                        closed.set(false);
                     }
                 }
                 StreamUpdate::Event {
@@ -66,7 +61,14 @@ pub fn boards(shell: Shell) -> AnyView {
                 _ => {}
             }
         })));
-    });
+    };
+    // Another role can show or hide boards, and then the list starts again.
+    let rights = move || {
+        let me = workspace().me();
+        me.with(|me| me.as_ref().map(|me| (me.permissions, me.roles.clone())))
+    };
+    follow(rights, listen);
+    again(move || closed.get(), may_see, listen);
     on_cleanup(move || {
         subscription.try_set_value(None);
     });
