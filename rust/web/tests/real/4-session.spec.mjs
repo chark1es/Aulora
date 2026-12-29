@@ -232,6 +232,53 @@ test("signing out leaves nothing of a person in the browser", async ({ member, n
   }
 });
 
+test("signing out leaves no words of a person on the page", async ({ owner, member, newChannel }) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("spoken");
+  const page = await theo.open(`/chat/${id}`);
+  await expect(composer(page)).toBeVisible();
+  await owner.say(id, "The key is under the third stone");
+  await expect(row(page, "third stone")).toBeVisible();
+  const body = page.locator("body");
+  // A screen reader hears it from a place that belongs to no view.
+  const spoken = page.locator("body > .quiet");
+  await expect(spoken).toContainText("third stone");
+  await rail(page).getByRole("link", { name: "Settings" }).click();
+  // What a refusal says stays until somebody dismisses it.
+  await view(page).getByRole("textbox", { name: "Name", exact: true }).fill("x".repeat(500));
+  await view(page).getByRole("button", { name: "Save the name" }).click();
+  await expect(page.getByRole("button", { name: "Dismiss" })).toBeVisible();
+  await signOut(page);
+  await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
+  await expect(spoken).toBeEmpty();
+  await expect(page.getByRole("button", { name: "Dismiss" })).toHaveCount(0);
+  await expect(body).not.toContainText("third stone");
+});
+
+test("signing out deletes what this browser can't read any more", async ({ member, newChannel }) => {
+  const theo = await member("Theo Park");
+  const page = await theo.open(`/chat/${await newChannel("unreadable")}`);
+  await composer(page).fill("a private draft");
+  await expect.poll(async () => (await everything(page)).cells).toBeGreaterThan(0);
+  await page.evaluate(async () => {
+    const wait = (request) =>
+      new Promise((done, fail) => {
+        request.onsuccess = () => done(request.result);
+        request.onerror = () => fail(request.error);
+      });
+    const [{ name }] = await indexedDB.databases();
+    const database = await wait(indexedDB.open(name));
+    const cells = database.transaction("cells", "readwrite").objectStore("cells");
+    await wait(cells.put(new Uint8Array([2]), new Uint8Array([1])));
+    database.close();
+  });
+  await page.reload();
+  await expect(page.getByText(/^Aulora can't read what it stored/)).toBeVisible({ timeout: 30_000 });
+  await signOut(page);
+  await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
+  expect((await kept(page)).databases).toEqual([]);
+});
+
 test("a deleted account leaves nothing in the browser", async ({ member, newChannel }) => {
   const theo = await member("Theo Park");
   const page = await theo.open(`/chat/${await newChannel("last-words")}`);

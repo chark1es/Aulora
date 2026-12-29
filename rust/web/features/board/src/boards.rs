@@ -15,6 +15,9 @@ use aulora_web_workspace::{choose_people, workspace};
 use leptos::prelude::*;
 use std::collections::BTreeSet;
 
+/// Whoever manages boards sees every one, also without being on its list.
+pub const PRIVATE: &str = "Private: only people you add and whoever manages boards can see it";
+
 pub fn boards(shell: Shell) -> AnyView {
     let list = RwSignal::new(None::<Vec<BoardSummary>>);
     let closed = RwSignal::new(false);
@@ -166,7 +169,7 @@ fn NewBoard(open: RwSignal<bool>, shell: Shell) -> impl IntoView {
             <form on:submit=create>
                 <TextField label="Name" value=name />
                 <Toggle
-                    label="Private: only people you add can see it"
+                    label=PRIVATE
                     checked=private
                     on_change=Callback::new(move |on| private.set(on))
                 />

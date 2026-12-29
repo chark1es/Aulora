@@ -291,6 +291,9 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
             description.follow(about.description);
         }
     });
+    shell.protect(Signal::derive(move || {
+        name.is_changed() || description.is_changed()
+    }));
     let settings = Asked::new(shell, GetSettings {}).follow("workspace", &["workspace"]);
     let domains = Text::new("");
     Effect::new(move |_| {
@@ -305,8 +308,8 @@ fn WorkspacePage(shell: Shell) -> impl IntoView {
             return shell.tell("Choose first which text to keep.");
         };
         let command = UpdateWorkspace {
-            name: Some(called.clone()),
-            description: Some(described.clone()),
+            name: name.change(),
+            description: description.change(),
             icon_seed: None,
         };
         run(shell, command, move |()| {

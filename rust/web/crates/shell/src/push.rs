@@ -1,12 +1,13 @@
 //! Asks the browser for push messages. A push only wakes the client and never
 //! says what happened. `features/notices` decides when, and tells the server.
+use crate::worker;
 use js_sys::Reflect;
 use leptos::prelude::window;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
     Notification, NotificationPermission, PushManager, PushSubscription,
-    PushSubscriptionOptionsInit, ServiceWorkerRegistration,
+    PushSubscriptionOptionsInit,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,15 +66,7 @@ pub fn allowed() -> bool {
 }
 
 async fn manager() -> Result<PushManager, Refused> {
-    let ready = window()
-        .navigator()
-        .service_worker()
-        .ready()
-        .map_err(|_| Refused::Unsupported)?;
-    let registration: ServiceWorkerRegistration = JsFuture::from(ready)
-        .await
-        .map_err(|_| Refused::Failed)?
-        .unchecked_into();
+    let registration = worker::running().await.ok_or(Refused::Failed)?;
     registration
         .push_manager()
         .map_err(|_| Refused::Unsupported)

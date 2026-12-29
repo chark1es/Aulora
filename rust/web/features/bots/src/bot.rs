@@ -78,8 +78,8 @@ impl Page {
             };
             let command = UpdateBot {
                 bot: self.id(),
-                name: Some(called.clone()),
-                description: Some(described.clone()),
+                name: name.change(),
+                description: about.change(),
             };
             self.all.then(command, move |()| {
                 name.saved(called);

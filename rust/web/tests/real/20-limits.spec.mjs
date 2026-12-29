@@ -38,8 +38,28 @@ for (const [name, refuse] of Object.entries(REFUSALS)) {
     await page.goto("/settings/appearance");
     await view(page).getByRole("radio", { name: "Light" }).check();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    // Signing out ends the session, also where the page can't write down that it has begun.
+    await page.goto("/settings");
+    await view(page).getByRole("button", { name: "Sign out" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Sign out" }).click();
+    const title = page.getByRole("heading", { level: 1 });
+    await expect(title).toHaveText("Sign in to Aulora", { timeout: 30_000 });
+    await expect(owner.ask("identity.me")).rejects.toThrow(/401/);
+    await page.reload();
+    await expect(title).toHaveText("Sign in to Aulora", { timeout: 30_000 });
   });
 }
+
+test("a tab that can't open its store leaves it to the next tab", async ({ owner }) => {
+  const memory = (page) => page.getByText(/^This tab can't keep unsent work/);
+  const first = await owner.context.newPage();
+  await first.addInitScript(REFUSALS["a database that can't be opened"]);
+  await first.goto("/people");
+  await expect(memory(first)).toBeVisible({ timeout: 30_000 });
+  const second = await owner.open("/people");
+  await expect(heading(second)).toHaveText("People");
+  await expect(memory(second)).toHaveCount(0);
+});
 
 test("a full disk is said, costs nothing in the open page, and is mended by itself", async ({
   owner,
@@ -67,6 +87,8 @@ test("a full disk is said, costs nothing in the open page, and is mended by itse
 
 test("a draft outlasts weeks without the server", async ({ owner, newChannel }) => {
   const [one, other] = [await newChannel("weeks"), await newChannel("weeks")];
+  const more = [];
+  for (let n = 0; n < 6; n++) more.push(await newChannel("weeks"));
   await owner.context.addInitScript(() => {
     const now = Date.now;
     window.shift = 0;
@@ -94,7 +116,11 @@ test("a draft outlasts weeks without the server", async ({ owner, newChannel }) 
   await go(one);
   await expect(composer(page)).toHaveValue("");
   await composer(page).fill("And after it");
+  // More pages than stay open. This one has words that are nowhere else.
+  for (const id of more) await go(id);
   await stage(owner.context, "outage", { on: false });
+  await expect(page.getByText(/^Reconnecting/)).toHaveCount(0, { timeout: 60_000 });
+  await go(one);
   await expect(composer(page)).toHaveValue("Written before the journey\n\nAnd after it", { timeout: 30_000 });
 });
 

@@ -1,6 +1,7 @@
 //! What others see of this account, and its address.
-use crate::{NOTHING, account, run, status::StatusForm};
+use crate::{NOTHING, account, act, run, status::StatusForm};
 use aulora_api::{
+    Id,
     identity::{Mailed, SignIn, Verify, path},
     people::{GetProfile, SetBio, SetName},
 };
@@ -8,9 +9,19 @@ use aulora_web_shell::Shell;
 use aulora_web_ui::{Show, Text, TextArea, TextField};
 use leptos::{prelude::*, task::spawn_local};
 
+/// Someone who isn't a member yet has no text.
+async fn look(shell: Shell, user: Id, bio: Text) {
+    if let Ok(found) = shell.http().ask(&GetProfile { user }).await {
+        bio.follow(found.bio.unwrap_or_default());
+    }
+}
+
 #[component]
 pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
     let (name, bio) = (Text::new(""), Text::new(""));
+    shell.protect(Signal::derive(move || {
+        name.is_changed() || bio.is_changed()
+    }));
     let asked = StoredValue::new(false);
     Effect::new(move |_| {
         let Some(me) = account().me().get() else {
@@ -22,18 +33,14 @@ pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
         }
         asked.set_value(true);
         let user = me.user;
-        spawn_local(async move {
-            let http = shell.http();
-            // Someone who isn't a member yet has none.
-            if let Ok(found) = http.ask(&GetProfile { user }).await {
-                bio.follow(found.bio.unwrap_or_default());
-            }
-        });
+        spawn_local(async move { look(shell, user, bio).await });
     });
     let saved = move || shell.say("Saved");
     let rename = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let typed = name.value.get_untracked();
+        let Some(typed) = name.ready() else {
+            return shell.tell("Choose first which name to keep.");
+        };
         let command = SetName {
             name: typed.clone(),
         };
@@ -45,8 +52,23 @@ pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
     };
     let describe = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let bio = bio.value.get_untracked();
-        run(shell, SetBio { bio }, move |()| saved());
+        let user = shell.user().get_untracked();
+        spawn_local(async move {
+            // Nothing says that another device has changed it, so this asks before.
+            if let Some(user) = user {
+                look(shell, user, bio).await;
+            }
+            // Disposed, or both texts stand there now.
+            if bio.value.is_disposed() {
+                return;
+            }
+            let Some(typed) = bio.ready() else { return };
+            let command = SetBio { bio: typed.clone() };
+            if act(shell, &command).await.is_some() {
+                bio.saved(typed);
+                saved();
+            }
+        });
     };
     view! {
         <section aria-labelledby="profile-title">
@@ -60,6 +82,7 @@ pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
             {name.meanwhile()}
             <form on:submit=describe>
                 <TextArea label="About you" value=bio.value />
+                {bio.meanwhile()}
                 <button class="button" type="submit">
                     "Save the text"
                 </button>

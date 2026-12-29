@@ -15,7 +15,7 @@ use aulora_client_connections::{
     words::length,
 };
 use aulora_web_shell::Route;
-use aulora_web_ui::{Choice, For, Show, TextArea, TextField, Toggle};
+use aulora_web_ui::{Choice, For, Show, TextArea, TextField, Toggle, merged};
 use aulora_web_workspace::{choose_people, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use std::collections::BTreeSet;
@@ -90,23 +90,84 @@ struct Fields {
     guests: RwSignal<bool>,
 }
 
+/// What the fields with a text have for this form, in the order of [`Fields::texts`]. The names
+/// are for somebody who has to choose.
+fn written(form: &Form) -> [(&'static str, String); 6] {
+    let minutes = form.minutes.map(|minutes| minutes.to_string());
+    [
+        ("The title", form.title.clone()),
+        ("The description", form.description.clone()),
+        ("The day", form.first.to_string()),
+        ("The start", clock(form.from)),
+        ("The length in minutes", minutes.unwrap_or_default()),
+        (
+            "How many minutes before people can join",
+            form.lead.to_string(),
+        ),
+    ]
+}
+
+fn set(ids: &[Id]) -> BTreeSet<Id> {
+    ids.iter().cloned().collect()
+}
+
 impl Fields {
     fn new(form: &Form) -> Self {
-        let minutes = form.minutes.map(|minutes| minutes.to_string());
         let place = form.channel.as_ref().map(ToString::to_string);
+        let [title, description, date, time, minutes, lead] =
+            written(form).map(|(_, text)| RwSignal::new(text));
         Self {
-            title: RwSignal::new(form.title.clone()),
-            description: RwSignal::new(form.description.clone()),
-            date: RwSignal::new(form.first.to_string()),
-            time: RwSignal::new(clock(form.from)),
-            minutes: RwSignal::new(minutes.unwrap_or_default()),
-            lead: RwSignal::new(form.lead.to_string()),
+            title,
+            description,
+            date,
+            time,
+            minutes,
+            lead,
             place: RwSignal::new(place.unwrap_or_default()),
             invite_only: RwSignal::new(form.invite_only),
-            people: RwSignal::new(form.people.iter().cloned().collect()),
-            roles: RwSignal::new(form.roles.iter().cloned().collect()),
+            people: RwSignal::new(set(&form.people)),
+            roles: RwSignal::new(set(&form.roles)),
             guests: RwSignal::new(false),
         }
+    }
+
+    fn texts(self) -> [RwSignal<String>; 6] {
+        [
+            self.title,
+            self.description,
+            self.date,
+            self.time,
+            self.minutes,
+            self.lead,
+        ]
+    }
+
+    /// Others have made `now` of what this form began with. It takes that over where nothing was
+    /// changed here, and says what was changed on both sides.
+    fn follow(self, was: &Form, now: &Form) -> Vec<String> {
+        let mut both = vec![];
+        let texts = self.texts().into_iter().zip(written(was)).zip(written(now));
+        for ((field, (what, was)), (_, now)) in texts {
+            let own = field.get_untracked();
+            if was == now || own == now {
+                continue;
+            }
+            if own == was {
+                field.set(now);
+            } else {
+                both.push(format!("{what} is “{now}” now."));
+            }
+        }
+        if self.invite_only.get_untracked() == was.invite_only {
+            self.invite_only.set(now.invite_only);
+        }
+        for (field, was, now) in [
+            (self.people, &was.people, &now.people),
+            (self.roles, &was.roles, &now.roles),
+        ] {
+            field.update(|own| *own = merged(&set(now), &set(was), own));
+        }
+        both
     }
 
     /// Tracks all of them.
@@ -168,7 +229,7 @@ pub fn form(book: Book) -> AnyView {
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         if !busy.get_untracked() {
-            save(book, fields, meeting.get_value(), busy, problem);
+            save(book, fields, meeting, busy, problem);
         }
     };
     view! {
@@ -299,24 +360,38 @@ fn invitations(fields: Fields) -> AnyView {
 fn save(
     book: Book,
     fields: Fields,
-    meeting: Option<Meeting>,
+    meeting: StoredValue<Option<Meeting>>,
     busy: RwSignal<bool>,
     problem: RwSignal<Option<String>>,
 ) {
     let live = book.shell.live();
     let now = live.server_time();
-    let form = untrack(|| fields.read());
     let from = book.shell.route().get_untracked();
     problem.set(None);
     let refuse = move |message: String| {
         busy.try_set(false);
         problem.try_set(Some(message));
     };
+    // Another host can have changed it since the form was opened.
+    let newest = meeting
+        .with_value(|own| own.as_ref().map(|own| own.id.clone()))
+        .and_then(|id| untrack(|| book.meeting(&id)));
+    if let (Some(was), Some(newest)) = (meeting.get_value(), newest) {
+        let both = fields.follow(&Form::of(&was, &offset), &Form::of(&newest, &offset));
+        meeting.set_value(Some(newest));
+        if !both.is_empty() {
+            let both = both.join(" ");
+            return refuse(format!(
+                "Somebody else has changed this meanwhile. {both} Save again to put yours in its place."
+            ));
+        }
+    }
+    let form = untrack(|| fields.read());
     let form = match form {
         Ok(form) => form,
         Err(message) => return refuse(message.into()),
     };
-    if let Some(meeting) = meeting {
+    if let Some(meeting) = meeting.get_value() {
         let update = match form.update(&meeting, now, &offset) {
             Ok(Some(update)) => update,
             Ok(None) => return book.draft.set(None),

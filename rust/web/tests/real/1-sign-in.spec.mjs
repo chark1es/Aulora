@@ -1,5 +1,6 @@
 // From an empty server to everyone's own account. This file runs first, because
 // a server is claimed only once.
+import { randomBytes } from "node:crypto";
 import { expect } from "@playwright/test";
 import {
   CODE,
@@ -230,6 +231,45 @@ withPeople("a provider signs someone in, and can be connected and taken away", a
   await own.goto("/settings");
   await own.getByRole("button", { name: "Disconnect Trail SSO" }).click();
   await expect(own.getByRole("button", { name: "Connect Trail SSO", exact: true })).toBeVisible();
+});
+
+withPeople("an invitation is still there after a provider signed someone in", async ({
+  owner,
+  page,
+  context,
+}) => {
+  await owner.run("access.update_settings", { signupEnabled: true, inviteOnly: true });
+  try {
+    const code = randomBytes(24).toString("hex");
+    await owner.run("access.create_invite", { kind: "link", code });
+    const visitor = { sub: fresh("sso"), email: fresh("lena"), name: "Lena Moor", email_verified: true };
+    await stage(context, "person", visitor);
+    await start(page, `/invite/${code}`);
+    await press(page, "Continue with Trail SSO");
+    await expect(heading(page)).toHaveText("Invitation to Ridgeline", { timeout: 30_000 });
+    await expect(page).toHaveURL(`${SITE}/invite/${code}`);
+    await view(page).getByRole("button", { name: "Join" }).click();
+    await expect(heading(page)).toHaveText("Chat");
+  } finally {
+    await owner.run("access.update_settings", { inviteOnly: false });
+  }
+});
+
+withPeople("a way back that leads elsewhere is never taken", async ({ owner, page, context }) => {
+  await owner.run("access.update_settings", { signupEnabled: true, inviteOnly: false });
+  const visitor = { sub: fresh("sso"), email: fresh("lena"), name: "Lena Moor", email_verified: true };
+  await stage(context, "person", visitor);
+  await page.addInitScript(() => {
+    // Only this page has storage of its own, and not that of the provider.
+    const kept = sessionStorage.getItem("aulora.visit");
+    if (!kept) return;
+    const [visit] = JSON.parse(kept);
+    sessionStorage.setItem("aulora.visit", JSON.stringify([visit, "https://elsewhere.example.test/chat"]));
+  });
+  await start(page);
+  await press(page, "Continue with Trail SSO");
+  await expect(heading(page)).toHaveText("Chat", { timeout: 30_000 });
+  expect(new URL(page.url()).origin).toBe(SITE);
 });
 
 withPeople("an address with someone else's answer signs nobody in", async ({

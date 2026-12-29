@@ -4,6 +4,8 @@
 //! They come with a mouse that rests and with the keyboard's focus, stay while the
 //! mouse or the focus is there, and Escape takes them away. A finger brings none. Screen
 //! readers have the control's own label, so they don't hear these.
+use aulora_api::Id;
+use aulora_web_ui::follow;
 use leptos::{html, prelude::*};
 use std::time::Duration;
 use wasm_bindgen::{JsCast, JsValue};
@@ -63,7 +65,8 @@ fn measure(anchor: &Element) -> Option<Tip> {
     })
 }
 
-pub fn tips() -> impl IntoView {
+/// `account` is whoever is signed in.
+pub fn tips(account: Signal<Option<Id>>) -> impl IntoView {
     let tip = RwSignal::new(None::<Tip>);
     let anchor = StoredValue::new_local(None::<Element>);
     // The focus brought it, so only the keyboard or a click takes it away. A mouse that
@@ -148,6 +151,8 @@ pub fn tips() -> impl IntoView {
             hide(Duration::ZERO);
         }
     });
+    // What it stood beside goes with the account, and the browser says nothing of that.
+    follow(move || account.get(), move || hide(Duration::ZERO));
     let node = NodeRef::<html::Div>::new();
     Effect::new(move |_| {
         let there = tip.with(Option::is_some);

@@ -227,6 +227,55 @@ test("a role is made and given to someone", async ({ owner, member }) => {
   await expect(view(page).getByRole("checkbox", { name: "Scouts" })).toBeChecked();
 });
 
+test("two people who change a role or a channel don't undo each other", async ({ owner, newChannel }) => {
+  const OTHERS = "Somebody else has changed this meanwhile.";
+  const name = `Guides ${Date.now().toString(36)}`;
+  // `AttachFiles`.
+  const attach = 1n << 15n;
+  const role = await owner.run("access.create_role", { name, permissions: "0" });
+  const page = await owner.open("/admin/roles");
+  const dialog = page.getByRole("dialog");
+  const box = (label) => dialog.getByRole("checkbox", { name: label, exact: true });
+  await view(page).getByRole("button", { name: `Change ${name}` }).click();
+  await dialog.getByRole("textbox", { name: "Name", exact: true }).fill(`${name} of the ridge`);
+  await box("Pin messages").check();
+  // The other one changes a color, a box and a right.
+  await owner.run("access.update_role", { role, color: "#1d4ed8", hoisted: true });
+  await owner.run("access.set_role_permissions", { role, permissions: String(attach) });
+  await expect(box("Shown as a group of its own")).toBeChecked();
+  await expect(box("Has a color")).toBeChecked();
+  const others = dialog.getByRole("group", { name: "Rights" }).getByRole("checkbox", { checked: true });
+  await expect(others).toHaveCount(2);
+  await expect(box("Pin messages")).toBeChecked();
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await view(page).getByRole("button", { name: `Change ${name} of the ridge` }).click();
+  await expect(box("Shown as a group of its own")).toBeChecked();
+  await expect(dialog.getByLabel("Color", { exact: true })).toHaveValue("#1d4ed8");
+  await expect(others).toHaveCount(2);
+  await owner.run("access.delete_role", { role });
+
+  const channel = await newChannel("shared");
+  await page.goto(`/chat/${channel}`);
+  await view(page).getByRole("button", { name: "Channel menu" }).click();
+  await dialog.getByRole("button", { name: "Channel settings" }).click();
+  const called = dialog.getByRole("textbox", { name: "Name", exact: true });
+  const topic = dialog.getByRole("textbox", { name: "Topic", exact: true });
+  await called.fill("our-paths");
+  await owner.run("access.update_channel", { channel, topic: "Above the lake" });
+  await expect(topic).toHaveValue("Above the lake");
+  await expect(called).toHaveValue("our-paths");
+  // Both write a name now.
+  await owner.run("access.update_channel", { channel, name: "their-paths" });
+  await expect(dialog.getByText(OTHERS)).toBeVisible();
+  await expect(called).toHaveValue("our-paths");
+  await dialog.getByRole("button", { name: "Keep mine" }).click();
+  await dialog.getByRole("button", { name: "Save", exact: true }).first().click();
+  await expect(heading(page)).toHaveText("our-paths");
+  const now = await owner.ask("access.channel", { channel });
+  expect([now.name, now.topic]).toEqual(["our-paths", "Above the lake"]);
+});
+
 test("a conversation starts from a person's page", async ({ owner, member }) => {
   const theo = await member("Theo Park");
   const page = await owner.open(`/people/${theo.user}`);

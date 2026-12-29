@@ -170,6 +170,40 @@ test("a host changes a meeting, closes its door and cancels it", async ({ owner,
   await expect(button(view(page), "Change")).toHaveCount(0);
 });
 
+test("two hosts who change a meeting don't undo each other", async ({ owner, member }) => {
+  const [nell, ivy, theo] = [
+    await member("Nell Ortiz"),
+    await member("Ivy Quill"),
+    await member("Theo Park"),
+  ];
+  const meeting = await planned(owner, "Gear check", { people: [nell.user, theo.user] });
+  const page = await owner.open(`/meetings/${meeting}`);
+  await button(view(page), "Change").click();
+  const dialog = page.getByRole("dialog", { name: "Change the meeting" });
+  await dialog.getByRole("textbox", { name: "Find by name" }).fill("Ivy Quill");
+  await dialog.getByRole("checkbox", { name: "Ivy Quill" }).check();
+  await dialog.getByRole("textbox", { name: "Title" }).fill("Gear check, part one");
+  // The other one takes Theo off, and writes a title and a description.
+  await owner.run("meetings.update", {
+    meeting,
+    people: [nell.user],
+    title: "Boat check",
+    description: "At the lake",
+  });
+  await expect(heading(page)).toHaveText("Boat check");
+  await button(dialog, "Save").click();
+  await expect(dialog.getByRole("alert")).toContainText("The title is “Boat check” now.");
+  await expect(dialog.getByRole("textbox", { name: /^Description/ })).toHaveValue("At the lake");
+  await button(dialog, "Save").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(heading(page)).toHaveText("Gear check, part one");
+  await button(view(page), "Change").click();
+  await expect(dialog.getByText(/^Invited: /)).toContainText("Ivy Quill");
+  await expect(dialog.getByText(/^Invited: /)).toContainText("Nell Ortiz");
+  await expect(dialog.getByText(/^Invited: /)).not.toContainText("Theo Park");
+  await expect(dialog.getByRole("textbox", { name: /^Description/ })).toHaveValue("At the lake");
+});
+
 test("a guest link is shown once, leads to the meeting, and can be revoked", async ({
   owner,
   browser,

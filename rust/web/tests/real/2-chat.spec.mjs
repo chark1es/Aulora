@@ -186,6 +186,37 @@ test("a thread has its own place, and can answer in the channel too", async ({
   await expect(view(page).getByRole("region", { name: "Your threads" })).toContainText("Which map");
 });
 
+test("a thread and the people have room at every width", async ({ owner, newChannel }) => {
+  test.skip(phone(), "It is about windows between a phone and a desktop.");
+  const id = await newChannel("narrow");
+  const { id: root } = await owner.say(id, "Which way round?");
+  const page = await owner.open(`/chat/${id}/thread/${root}`);
+  const reply = view(page).getByRole("textbox", { name: /^Reply in the thread/ });
+  await expect(reply).toBeVisible();
+  const height = page.viewportSize().height;
+  /** Whoever is on screen is wide enough to write in, and the other one is away. */
+  const fits = async (field, other, width) => {
+    await expect(field).toBeVisible();
+    const box = await field.boundingBox();
+    expect(box.width, `${width}`).toBeGreaterThan(150);
+    expect(box.x + box.width, `${width}`).toBeLessThanOrEqual(width);
+    if (await other.isVisible()) {
+      expect((await other.boundingBox()).width, `${width}`).toBeGreaterThan(150);
+    }
+  };
+  for (const width of [720, 800, 900, 980, 1100]) {
+    await page.setViewportSize({ width, height });
+    await fits(reply, composer(page), width);
+  }
+  await view(page).getByRole("button", { name: "Close thread" }).click();
+  await view(page).getByRole("button", { name: "Who is here" }).click();
+  const people = view(page).getByRole("complementary", { name: "Who is here" });
+  for (const width of [720, 980]) {
+    await page.setViewportSize({ width, height });
+    await fits(people, composer(page), width);
+  }
+});
+
 test("a name can be chosen by keyboard, and calls that person", async ({
   owner,
   member,

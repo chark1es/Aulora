@@ -95,6 +95,7 @@ fn redraw_soon() {
 /// has this code once.
 async fn act_as(shell: Shell, order: Order, args: Value) -> Option<Value> {
     let live = shell.live();
+    let user = shell.user().get_untracked();
     UNDER_WAY.set(UNDER_WAY.get() + 1);
     let answer = with_proof(|| live.send(new_id(), order, args.clone())).await;
     UNDER_WAY.set(UNDER_WAY.get() - 1);
@@ -105,8 +106,10 @@ async fn act_as(shell: Shell, order: Order, args: Value) -> Option<Value> {
         }
         Err(failure) => {
             set_back();
-            // The page says by itself that nobody is signed in any more.
-            if failure.code != Code::SignInRequired {
+            // The page says by itself that nobody is signed in any more, and whoever is here now
+            // didn't want this.
+            let same = shell.user().get_untracked() == user;
+            if same && failure.code != Code::SignInRequired {
                 shell.tell(failure.message);
             }
             None
