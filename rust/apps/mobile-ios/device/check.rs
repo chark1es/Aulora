@@ -329,7 +329,7 @@ fn what_plays_stops_with_its_screen() {
     app.types("review@example.test");
     app.element(Kind::Secret, "Password").tap();
     app.types("any");
-    app.element(Kind::Button, "Sign in").tap();
+    app.signs_in();
     app.with_words("design").tap();
     for (file, kind, ending) in [
         ("Sunrise.mp4", "Video", "mp4"),
