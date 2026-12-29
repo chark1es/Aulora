@@ -300,7 +300,8 @@ impl Hub {
             | Told::Returned { .. }
             | Told::Version { .. }
             | Told::Unsaved
-            | Told::Untold => {}
+            | Told::Untold
+            | Told::Undeleted => {}
         }
     }
 
@@ -325,7 +326,11 @@ fn number_of(told: &Told) -> Option<u64> {
         | Told::Answer { number, .. }
         | Told::Fetched { number, .. }
         | Told::Version { number, .. } => Some(*number),
-        Told::Ready { .. } | Told::Returned { .. } | Told::Unsaved | Told::Untold => None,
+        Told::Ready { .. }
+        | Told::Returned { .. }
+        | Told::Unsaved
+        | Told::Untold
+        | Told::Undeleted => None,
     }
 }
 

@@ -522,6 +522,39 @@ mod tests {
         }
     }
 
+    /// A trial that isn't in the list would run with the files of whoever started it.
+    #[test]
+    fn every_trial_of_the_shell_is_known_as_one() {
+        let shell = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/ui-gpui/src");
+        let mut folders = vec![shell];
+        let mut found = std::collections::BTreeSet::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|it| it == "rs") {
+                    let text = std::fs::read_to_string(path).unwrap();
+                    let words = text.split('"').filter(|word| word.starts_with("--"));
+                    let is_flag = |word: &&str| {
+                        word[2..]
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b == b'-')
+                    };
+                    let words = words.filter(is_flag).filter(|word| word.len() > 2);
+                    found.extend(words.map(str::to_owned));
+                }
+            }
+        }
+        // This one prints a line, and no app starts.
+        assert!(found.remove("--build-info"));
+        let known: std::collections::BTreeSet<String> = aulora_preferences::TRIALS
+            .iter()
+            .map(|&flag| flag.to_owned())
+            .collect();
+        assert_eq!(found, known);
+    }
+
     #[test]
     fn a_second_app_that_reaches_nobody_saves_nothing() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))

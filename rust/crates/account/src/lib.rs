@@ -16,6 +16,8 @@ mod enter;
 pub mod fixtures;
 #[cfg(feature = "device")]
 mod hands;
+#[cfg(feature = "device")]
+mod left;
 mod lists;
 #[cfg(feature = "device")]
 pub mod net;
@@ -31,21 +33,24 @@ mod vault;
 
 use std::{collections::BTreeMap, fmt, ops::Range};
 
-use aulora_api::{Failure, Query, Server, SessionOver, identity::Removed};
+use aulora_api::{Failure, Id, Query, Server, SessionOver, identity::Removed};
 use aulora_api_client::{
     Gate, News, Origin, Reply, Secret,
     sign_in::{Method, PendingVisit, Request, Ticket},
 };
 use serde::{Deserialize, Serialize};
 
-#[cfg(feature = "device")]
-pub use self::desk::{Desk, Happened, Setup, Step, Trouble, now};
 pub use self::{
     account::{Account, Kept, Lapsed, Status},
     client::Accounts,
     enter::{Act, Enter, Problem, explain},
     lists::{Entry, Group, GroupKind, Lists, Need, Remembered, Standing},
     refusal::Refusal,
+};
+#[cfg(feature = "device")]
+pub use self::{
+    desk::{Desk, Happened, Setup, Step, Trouble, now},
+    left::Left,
 };
 
 /// One request, to a path on a server that is named apart from it.
@@ -96,6 +101,9 @@ pub enum Do {
     Keep {
         ticket: u64,
         saved: Saved,
+        /// Sessions that this device has just left. If the app ends before that is written, they
+        /// may not come back: see [`Left::note`].
+        gone: Vec<Id>,
     },
     /// See which version a server runs.
     Check {
@@ -389,6 +397,9 @@ pub enum Told {
     /// Someone signed out here, and the server couldn't be told. The session is still
     /// there.
     Untold,
+    /// Nobody is signed in any more, and a sign-in couldn't be deleted. The next start tries again,
+    /// and signs nobody in with it.
+    Undeleted,
 }
 
 /// A good answer to a question of the kind `Q`. Nothing if the server is so new that this

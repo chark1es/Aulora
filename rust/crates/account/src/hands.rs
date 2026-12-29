@@ -11,7 +11,7 @@ use aulora_storage::SecretVault;
 use rustls::crypto::CryptoProvider;
 
 use crate::{
-    Do, Event, Saved, Unopened,
+    Do, Event, Left, Saved, Unopened, left,
     net::Trust,
     thread::{self, Net},
     vault::Vault,
@@ -27,11 +27,19 @@ pub(crate) enum Source {
 pub(crate) enum Hands {
     Threads {
         network: Net,
-        keys: mpsc::Sender<Do>,
+        keys: mpsc::Sender<Order>,
+        left: Option<Left>,
     },
     /// Nothing is carried out. A test takes the orders and says what came of them.
     #[cfg(any(test, feature = "fixtures"))]
     Played(std::cell::RefCell<Vec<Do>>),
+}
+
+/// For the thread of the key store.
+pub(crate) enum Order {
+    Do(Do),
+    /// Drops it.
+    Done(Box<dyn Send>),
 }
 
 /// The network's thread has nothing to do with the sign-ins here.
@@ -59,20 +67,38 @@ impl Hands {
             wake(Source::Network);
             true
         };
+        let left = thread::Vault::left(&vault).cloned();
         let network = Net::start(version, agent, || Elsewhere, trust, wake)?;
         let (keys, orders) = mpsc::channel();
         Builder::new()
             .name("sign-ins".into())
             .spawn(move || serve(vault, orders, &*tell))?;
-        Ok(Self::Threads { network, keys })
+        Ok(Self::Threads {
+            network,
+            keys,
+            left,
+        })
+    }
+
+    /// Drops `guard` once the key store has done everything that was asked of it until now.
+    pub fn finish(&self, guard: impl Send + 'static) {
+        match self {
+            Self::Threads { keys, .. } => drop(keys.send(Order::Done(Box::new(guard)))),
+            #[cfg(any(test, feature = "fixtures"))]
+            Self::Played(_) => drop(guard),
+        }
     }
 
     /// Leaves out [`Do::Browse`], which is the app's.
     pub fn carry_out(&self, order: Do) {
         match (self, order) {
             // The thread lives as long as this does.
-            (Self::Threads { keys, .. }, order @ (Do::Recall | Do::Keep { .. })) => {
-                drop(keys.send(order));
+            (Self::Threads { keys, left, .. }, order @ (Do::Recall | Do::Keep { .. })) => {
+                if let Some(left) = left {
+                    // It can take the key store a while, and the app can end before that.
+                    left.note(&order);
+                }
+                drop(keys.send(Order::Do(order)));
             }
             (Self::Threads { network, .. }, order) => network.order(order),
             #[cfg(any(test, feature = "fixtures"))]
@@ -91,15 +117,26 @@ impl Hands {
     }
 }
 
-fn serve<V: SecretVault>(mut vault: Vault<V>, orders: mpsc::Receiver<Do>, tell: &dyn Fn(Source)) {
+fn serve<V: SecretVault>(
+    mut vault: Vault<V>,
+    orders: mpsc::Receiver<Order>,
+    tell: &dyn Fn(Source),
+) {
     for order in orders {
         match order {
-            Do::Recall => tell(Source::KeyStore(Event::Recalled(vault.read()))),
-            Do::Keep { ticket, saved } => {
-                let kept = vault.write(&saved);
+            Order::Do(Do::Recall) => {
+                tell(Source::KeyStore(Event::Recalled(left::recall(&mut vault))));
+            }
+            Order::Do(Do::Keep {
+                ticket,
+                saved,
+                gone,
+            }) => {
+                let kept = left::keep(&mut vault, &saved, &gone);
                 tell(Source::KeyStore(Event::Saved { ticket, kept }));
             }
-            _ => {}
+            Order::Do(_) => {}
+            Order::Done(guard) => drop(guard),
         }
     }
 }

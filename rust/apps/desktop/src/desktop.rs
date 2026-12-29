@@ -1406,7 +1406,8 @@ impl Desktop {
         let last = self.windows.count() <= 1;
         // Without an account there is nothing to save.
         let people = self.people.get().map(|people| people.read(cx));
-        let writes = people.is_some_and(|people| !people.accounts().all().is_empty());
+        let writes =
+            people.is_some_and(|people| people.is_leaving() || !people.accounts().all().is_empty());
         let stays = last && writes && Settings::get(cx).quits_on_close();
         if stays {
             if self.saving.get() == Some(true) {
@@ -1648,7 +1649,8 @@ impl Desktop {
                 Notice::Beside => (
                     "Aulora is already running",
                     "The other one doesn’t answer, so this one works without its files. It won’t \
-                     save settings or windows. To change that, quit both and start Aulora again.",
+                     save settings, windows or what you write, and you have to sign in again. To \
+                     change that, quit both and start Aulora once more.",
                 ),
                 Notice::Unasked => (
                     "Aulora is still running",

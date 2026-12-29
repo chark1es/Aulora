@@ -2,6 +2,8 @@
 //! and a store for each. The app draws, and opens pages in the browser.
 
 use std::{
+    any::Any,
+    cell::RefCell,
     collections::{BTreeMap, HashMap},
     io,
     path::PathBuf,
@@ -19,7 +21,7 @@ use aulora_storage::{Account as Owner, Error, KeyProvider, Persistence, SecretVa
 use rustls::crypto::CryptoProvider;
 
 use crate::{
-    Accounts, Chance, Do, Event, Now, Told,
+    Accounts, Chance, Do, Event, Left, Now, Told,
     hands::{Hands, Source},
     net::Trust,
     shelf::{Place, Shelf},
@@ -58,7 +60,10 @@ enum What {
         number: u64,
         how: Result<Persistence, Error>,
     },
+    /// What came of one sign-out.
     Cleared(bool),
+    /// An earlier run couldn't end one, and this one can't either.
+    Unfinished,
     /// The store is blocked, so now the server can be told, with the request of this ticket.
     Revoke(u64),
     /// A test plays the network.
@@ -116,6 +121,10 @@ pub struct Desk<K> {
     /// Sessions that someone is signing out of, by the ticket of the request: that request,
     /// until it is sent, and the store that waits for the answer.
     revoking: BTreeMap<u64, (Option<Do>, mpsc::Sender<bool>)>,
+    /// How many stores are on their way out, with the word to their servers before that.
+    going: usize,
+    /// See [`Desk::finish`]. They wait for those.
+    waits: RefCell<Vec<Box<dyn Any>>>,
 }
 
 impl<K: KeyProvider + 'static> Desk<K> {
@@ -125,13 +134,15 @@ impl<K: KeyProvider + 'static> Desk<K> {
         tell: impl Fn(Happened) + Send + Sync + 'static,
     ) -> io::Result<Self> {
         let tell: Arc<dyn Fn(Happened) + Send + Sync> = Arc::new(tell);
-        let mark = setup.folder.as_ref().map(|folder| folder.join("signed-in"));
+        let within = |name| setup.folder.as_ref().map(|folder| folder.join(name));
+        let mark = within("signed-in");
+        let left = within("signed-out").map(Left::new);
         let from = tell.clone();
         let hands = Hands::start(
             setup.version,
             setup.agent,
             setup.trust,
-            Vault::new(setup.vault, mark),
+            Vault::new(setup.vault, mark).noting(left),
             Arc::new(move |it| from(Happened(What::Told(it)))),
         )?;
         let (accounts, first) = Accounts::new(setup.device, chance());
@@ -143,7 +154,7 @@ impl<K: KeyProvider + 'static> Desk<K> {
             // Without this thread, the next start tries again.
             let _ = thread::Builder::new().name("store".into()).spawn(move || {
                 if !place.finish() {
-                    tell(Happened(What::Cleared(false)));
+                    tell(Happened(What::Unfinished));
                 }
             });
         }
@@ -155,6 +166,8 @@ impl<K: KeyProvider + 'static> Desk<K> {
             shelves: HashMap::new(),
             owners: BTreeMap::new(),
             revoking: BTreeMap::new(),
+            going: 0,
+            waits: RefCell::default(),
         };
         for one in first {
             this.hands.carry_out(one);
@@ -175,6 +188,8 @@ impl<K: KeyProvider + 'static> Desk<K> {
             shelves: HashMap::new(),
             owners: BTreeMap::new(),
             revoking: BTreeMap::new(),
+            going: 0,
+            waits: RefCell::default(),
         }
     }
 
@@ -213,8 +228,18 @@ impl<K: KeyProvider + 'static> Desk<K> {
                 Ok(_) => Step::default(),
                 Err(error) => Step::trouble(Trouble::Unopened { number, error }),
             },
-            What::Cleared(true) => Step::default(),
-            What::Cleared(false) => Step::trouble(Trouble::Uncleared),
+            What::Cleared(is_done) => {
+                self.going = self.going.saturating_sub(1);
+                if self.going == 0 {
+                    self.waits.get_mut().clear();
+                }
+                if is_done {
+                    Step::default()
+                } else {
+                    Step::trouble(Trouble::Uncleared)
+                }
+            }
+            What::Unfinished => Step::trouble(Trouble::Uncleared),
             What::Revoke(ticket) => {
                 let waiting = self.revoking.get_mut(&ticket);
                 if let Some(request) = waiting.and_then(|(request, _)| request.take()) {
@@ -289,6 +314,26 @@ impl<K: KeyProvider + 'static> Desk<K> {
         }
     }
 
+    /// Drops every clone of `guard` once all is done that was asked for until now: what the stores
+    /// write, what the key store keeps or forgets, and every sign-out. Each of them can take a
+    /// while, and a sign-out as long as a server that doesn't answer. Wait for it before the app
+    /// ends. If it ends without that, the next start does the rest, except for telling the server.
+    pub fn finish(&self, guard: impl Clone + Send + 'static) {
+        for shelf in self.shelves.values() {
+            let guard = guard.clone();
+            shelf.run(|_| (), move |()| drop(guard));
+        }
+        self.hands.finish(guard.clone());
+        if self.is_leaving() {
+            self.waits.borrow_mut().push(Box::new(guard));
+        }
+    }
+
+    /// Whether somebody is still being signed out.
+    pub fn is_leaving(&self) -> bool {
+        self.going > 0
+    }
+
     fn shelf(&self, number: u64) -> Option<&Shelf> {
         self.shelves.get(self.owners.get(&number)?)
     }
@@ -319,6 +364,7 @@ impl<K: KeyProvider + 'static> Desk<K> {
         self.revoking
             .extend(ticket.map(|ticket| (ticket, (revoke, answers))));
         let (ask, tell) = (self.tell.clone(), self.tell.clone());
+        self.going += 1;
         shelf.sign_out(
             move || {
                 let Some(ticket) = ticket else { return true };
@@ -354,6 +400,7 @@ impl<K: KeyProvider + 'static> Desk<K> {
                 if let Some(shelf) = shelf {
                     let tell = self.tell.clone();
                     let done = move |cleared| tell(Happened(What::Cleared(cleared)));
+                    self.going += 1;
                     // The session is over already.
                     shelf.sign_out(|| true, done);
                 }
@@ -369,7 +416,8 @@ impl<K: KeyProvider + 'static> Desk<K> {
             | Told::Returned { .. }
             | Told::Version { .. }
             | Told::Unsaved
-            | Told::Untold => {}
+            | Told::Untold
+            | Told::Undeleted => {}
         }
     }
 
@@ -517,6 +565,8 @@ mod tests {
             shelves: HashMap::new(),
             owners: BTreeMap::new(),
             revoking: BTreeMap::new(),
+            going: 0,
+            waits: RefCell::default(),
         };
         let kept = Kept {
             origin: Origin::parse("https://chat.example.org").unwrap(),
@@ -702,6 +752,38 @@ mod tests {
         // Nobody asks a server to end a session that is over.
         let asks = |one: &Do| matches!(one, Do::Send { .. });
         assert!(!desk.orders().iter().any(asks));
+    }
+
+    #[test]
+    fn the_end_waits_for_a_sign_out_and_the_word_to_the_server() {
+        let (mut desk, happened, number, _) = online("gina");
+        desk.orders();
+        desk.sign_out(number);
+        let (guard, done) = mpsc::channel::<()>();
+        desk.finish(guard);
+        let mut told = false;
+        while desk.is_leaving() {
+            assert_eq!(done.try_recv(), Err(mpsc::TryRecvError::Empty));
+            desk.handle(happened.recv_timeout(SOON).unwrap());
+            for order in desk.orders() {
+                if let Do::Send { ticket, .. } = order {
+                    told = true;
+                    let reply = Some(Reply {
+                        status: 200,
+                        body: "{}".into(),
+                    });
+                    let refused = None;
+                    desk.hear_of(Event::Replied {
+                        ticket,
+                        reply,
+                        refused,
+                    });
+                }
+            }
+        }
+        assert!(told);
+        let ended = done.recv_timeout(SOON);
+        assert_eq!(ended, Err(mpsc::RecvTimeoutError::Disconnected));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, fs, path::PathBuf};
 use aulora_api_client::{Secret, sign_in::PendingVisit};
 use aulora_storage::{Account as Owner, KeyError, SecretVault};
 
-use crate::{Kept, Saved, Unopened};
+use crate::{Kept, Left, Saved, Unopened, thread};
 
 const INDEX: &str = "accounts";
 const VISIT: &str = "accounts.visit";
@@ -21,6 +21,19 @@ pub struct Vault<V> {
     mark: Option<PathBuf>,
     /// What the key store has, as far as this process knows.
     holds: Option<Holds>,
+    left: Option<Left>,
+}
+
+impl<V: SecretVault> thread::Vault for Vault<V> {
+    fn read(&mut self) -> Result<Saved, Unopened> {
+        Self::read(self)
+    }
+    fn write(&mut self, saved: &Saved) -> bool {
+        Self::write(self, saved)
+    }
+    fn left(&self) -> Option<&Left> {
+        self.left.as_ref()
+    }
 }
 
 #[derive(Clone, Default)]
@@ -47,7 +60,12 @@ impl<V: SecretVault> Vault<V> {
             keys,
             mark,
             holds: None,
+            left: None,
         }
+    }
+
+    pub fn noting(self, left: Option<Left>) -> Self {
+        Self { left, ..self }
     }
 
     fn marked(&self) -> bool {

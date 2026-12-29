@@ -8,7 +8,8 @@ use aulora_ui_gpui::{
 use gpui::{App, Context, FocusHandle, Focusable, Render, WeakEntity, Window, div, prelude::*};
 
 const TITLE: &str = "Saving";
-const SLOW: &str = "Aulora is still saving what you wrote. It closes by itself once that is done.";
+const SLOW: &str = "Aulora is still saving what you wrote, or signing you out. It closes by itself once \
+    that is done.";
 const LATE: &str = "This computer’s disk doesn’t answer, so the last of what you wrote may not be \
     saved. Aulora still closes by itself once it is.";
 pub const ANYWAY: &str = "Close without waiting";
