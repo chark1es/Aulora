@@ -124,9 +124,8 @@ pub struct Wall {
 
 /// How far the cards scroll now for a finger at this height, down or up.
 fn scrolled(y: f32, height: f32, sizes: Sizes) -> jint {
-    let into = |far: f32| (far / sizes.edge).clamp(0., 1.);
-    let down = into(y - (height - sizes.edge)) - into(sizes.edge - y);
-    (down * sizes.scroll).round() as jint
+    let (near, most) = (sizes.edge.into(), sizes.scroll.into());
+    drag::scrolled(y.into(), height.into(), near, most).round() as jint
 }
 
 /// Whether a finger that went so far wants what comes next, or what was before. Nothing while

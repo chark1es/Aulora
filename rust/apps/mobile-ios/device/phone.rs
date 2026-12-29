@@ -749,9 +749,7 @@ impl Element {
     /// A finger lifts it, goes across to the right edge, stays there for so many seconds, and lets
     /// go.
     ///
-    /// The menu of the card opens first, and nothing takes a card until that has closed again,
-    /// which takes about a second. A finger of the runner that rests by then is never heard of,
-    /// unlike a real one, which always moves a little. So it is still on its way at that time.
+    /// A card is lifted after less than half a second, and goes along from then on.
     pub fn carry_right(&self, stays: f64) {
         self.wait_for_a_finger();
         let place = |dx| CGVector { dx, dy: 0.5 };

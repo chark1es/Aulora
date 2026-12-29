@@ -193,7 +193,7 @@ explain() {
   # What wall.rs says of a card that somebody carries.
   if grep -q 'aulora drag: ' "$log"; then
     echo "--- what became of the cards that were carried"
-    grep -E 'aulora drag: |takePotentialDrop' "$log" | tail -n 60 | cut -c 1-600
+    grep 'aulora drag: ' "$log" | tail -n 60 | cut -c 1-300
   fi
   echo "--- crash reports"
   find ~/Library/Logs/DiagnosticReports \( -name 'aulora-mobile-ios*' -o -name 'Probe*' \
