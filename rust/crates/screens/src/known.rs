@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 
 use aulora_account::{Accounts, Now, Remembered, Standing, Told};
-use aulora_storage::MAX_DRAFT;
 
 use crate::{
     keeping::{Keeper, What},
@@ -16,6 +15,9 @@ use crate::{
 pub(crate) const SLOT: &str = "lists";
 /// How long after a change it is written down. Much changes at once after a start.
 const SOON: u64 = 3_000;
+/// A long list is written down less often: a second for each of so many bytes, so a minute for the
+/// longest ones. The phone writes it down in any case when somebody leaves the app.
+const A_SECOND: usize = 100_000;
 /// How long after a try that failed there is another one.
 const AGAIN: u64 = 30_000;
 
@@ -25,6 +27,15 @@ struct Known {
     seen: u64,
     /// When they are written down.
     at: Option<u64>,
+    /// How long the text was the last time, in bytes.
+    size: usize,
+}
+
+impl Known {
+    fn soon(&self) -> u64 {
+        let seconds = u64::try_from(self.size / A_SECOND).unwrap_or_default();
+        SOON.max(seconds * 1_000)
+    }
 }
 
 #[derive(Default)]
@@ -37,9 +48,7 @@ fn text(accounts: &Accounts, number: u64) -> Option<String> {
         // Nothing of a workspace stays after someone has left it.
         return Some(String::new());
     }
-    let text = serde_json::to_string(&lists.remembered()?).ok()?;
-    // The store doesn't take more, and it is far above every workspace that there is.
-    (text.len() <= MAX_DRAFT).then_some(text)
+    serde_json::to_string(&lists.remembered()?).ok()
 }
 
 impl Knows {
@@ -51,6 +60,7 @@ impl Knows {
         match what {
             What::Opened(text) => {
                 known.keeper.opened(&text);
+                known.size = text.len();
                 // The server can have been faster, and what this version can't read is nothing.
                 if let Ok(lists) = serde_json::from_str::<Remembered>(&text) {
                     accounts.remember_lists(number, lists);
@@ -83,6 +93,7 @@ impl Part for Knows {
                             keeper,
                             seen: 0,
                             at: None,
+                            size: 0,
                         }
                     });
                 }
@@ -97,7 +108,8 @@ impl Part for Knows {
             let changes = accounts.account(*number).map(|own| own.lists.changes());
             if let Some(changes) = changes.filter(|changes| *changes != known.seen) {
                 known.seen = changes;
-                known.at.get_or_insert(now.ticks + SOON);
+                let soon = known.soon();
+                known.at.get_or_insert(now.ticks + soon);
             }
         }
         out
@@ -118,8 +130,10 @@ impl Part for Knows {
                     // It is asked again for what it has, also while there are no lists yet.
                     Some(String::new())
                 };
-                let errand = text.and_then(|text| known.keeper.write_down(text));
-                out.errands.extend(errand);
+                if let Some(text) = text {
+                    known.size = known.size.max(text.len());
+                    out.errands.extend(known.keeper.write_down(text));
+                }
             }
         }
         out

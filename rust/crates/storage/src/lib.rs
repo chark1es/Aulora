@@ -16,6 +16,7 @@ mod error;
 pub mod fixtures;
 mod keys;
 mod lease;
+mod long;
 mod memory;
 mod outbox;
 #[cfg(not(target_family = "wasm"))]

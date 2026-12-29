@@ -178,6 +178,12 @@ spreadsheet or text has to survive a crash. 256 KiB, the first limit, would cut
 that off. A larger one would cost too much, because each save writes the whole
 draft and a browser keeps all of them in memory.
 
+`save_long_draft` and `long_draft` are for what can still outgrow that, such as
+everything that a phone knows of a workspace with thousands of channels. They
+split the text into parts of 1 MiB, up to 64 of them, and save all that changed
+in one transaction. So the text from before stays whole until the new one is.
+Only one view may write to such a slot, because it has no revision.
+
 An operation in the outbox stays at 256 KiB, because the server takes no larger
 request, neither on the socket nor over HTTP. Changes to a document that need
 more are sent as an upload, and the operation names it.

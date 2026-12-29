@@ -3,7 +3,9 @@
 //! has ended the app.
 
 use aulora_account::{Account, Now};
-use aulora_storage::{DraftSave, Store};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+
+use aulora_storage::Store;
 
 use crate::{Errand, stores::Work};
 
@@ -13,6 +15,18 @@ const SOON: u64 = 400;
 const AGAIN: u64 = 5_000;
 const UNKEPT: &str = "This phone can’t save anything right now. Make some room on it, or what you \
     have just changed is lost once Aulora closes.";
+
+/// Stands for a text that the store has or was given. The text itself can be long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark(usize, u64);
+
+impl Mark {
+    fn of(words: &str) -> Self {
+        let mut mark = DefaultHasher::new();
+        words.hash(&mut mark);
+        Self(words.len(), mark.finish())
+    }
+}
 
 #[derive(Debug, PartialEq)]
 enum Todo {
@@ -44,9 +58,9 @@ pub enum What {
     /// The store can't say now what it has.
     Unopened,
     /// The store has these words now.
-    Kept(String),
+    Kept(Mark),
     /// It couldn't take them, such as because the disk is full.
-    Unkept(String),
+    Unkept(Mark),
     Rested,
 }
 
@@ -54,20 +68,15 @@ impl Job {
     pub(crate) fn run(self, store: &mut Store) -> Back {
         let Self { stream, slot, todo } = self;
         let what = match todo {
-            Todo::Open => match store.draft(&stream, slot) {
-                Ok(draft) => What::Opened(draft.text),
+            Todo::Open => match store.long_draft(&stream, slot) {
+                Ok(text) => What::Opened(text),
                 Err(_) => What::Unopened,
             },
-            Todo::Keep(text) => {
-                // Only this thread writes there, so nobody was faster.
-                let revision = store.draft(&stream, slot).map(|draft| draft.revision);
-                let saved = revision.and_then(|base| store.save_draft(&stream, slot, base, &text));
-                if matches!(saved, Ok(DraftSave::Saved(_))) {
-                    What::Kept(text)
-                } else {
-                    What::Unkept(text)
-                }
-            }
+            // Only this thread writes there.
+            Todo::Keep(text) => match store.save_long_draft(&stream, slot, &text) {
+                Ok(()) => What::Kept(Mark::of(&text)),
+                Err(_) => What::Unkept(Mark::of(&text)),
+            },
             Todo::Rest => What::Rested,
         };
         Back { slot, what }
@@ -77,7 +86,7 @@ impl Job {
     pub(crate) fn lost(&self) -> Back {
         let what = match &self.todo {
             Todo::Open => What::Unopened,
-            Todo::Keep(text) => What::Unkept(text.clone()),
+            Todo::Keep(text) => What::Unkept(Mark::of(text)),
             Todo::Rest => What::Rested,
         };
         Back {
@@ -93,9 +102,9 @@ pub(crate) struct Keeper {
     stream: String,
     slot: &'static str,
     /// The store has said that it has this.
-    kept: String,
+    kept: Mark,
     /// What it was given last, until it says how that went.
-    sent: Option<String>,
+    sent: Option<Mark>,
     /// The store has said what was there. Before that nothing may replace it.
     is_open: bool,
     /// It was asked for that, and hasn't answered.
@@ -115,7 +124,7 @@ impl Keeper {
             account: account.number,
             stream: format!("user:{}", account.kept.user),
             slot,
-            kept: String::new(),
+            kept: Mark::of(""),
             sent: None,
             is_open: false,
             asks: true,
@@ -143,7 +152,7 @@ impl Keeper {
     }
 
     pub fn opened(&mut self, kept: &str) {
-        kept.clone_into(&mut self.kept);
+        self.kept = Mark::of(kept);
         self.is_open = true;
         self.asks = false;
     }
@@ -162,7 +171,7 @@ impl Keeper {
                 return None;
             }
             What::Kept(words) => {
-                if self.sent.as_ref() == Some(&words) {
+                if self.sent == Some(words) {
                     self.sent = None;
                 }
                 self.kept = words;
@@ -171,7 +180,7 @@ impl Keeper {
             }
             What::Unkept(words) => {
                 // Something newer is on its way.
-                if self.sent.as_ref().is_some_and(|sent| *sent != words) {
+                if self.sent.is_some_and(|sent| sent != words) {
                     return None;
                 }
                 self.sent = None;
@@ -203,13 +212,13 @@ impl Keeper {
     }
 
     /// What the store has once it has done everything that it was given.
-    fn latest(&self) -> &str {
-        self.sent.as_ref().unwrap_or(&self.kept)
+    fn latest(&self) -> Mark {
+        self.sent.unwrap_or(self.kept)
     }
 
     /// These are the words now.
     pub fn remember(&mut self, words: &str, now: Now) {
-        self.is_new = words != self.latest();
+        self.is_new = Mark::of(words) != self.latest();
         if self.is_new {
             self.at.get_or_insert(now.ticks + SOON);
         } else if self.is_open {
@@ -226,10 +235,11 @@ impl Keeper {
             return (!asks).then(|| self.job(Todo::Open));
         }
         self.is_new = false;
-        if words == self.latest() {
+        let mark = Mark::of(&words);
+        if mark == self.latest() {
             return None;
         }
-        self.sent = Some(words.clone());
+        self.sent = Some(mark);
         Some(self.job(Todo::Keep(words)))
     }
 

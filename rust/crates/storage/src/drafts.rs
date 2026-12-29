@@ -91,7 +91,7 @@ impl Store {
         self.stored_draft(stream, slot)
     }
 
-    fn stored_draft(&self, stream: &str, slot: &str) -> Result<Draft> {
+    pub(crate) fn stored_draft(&self, stream: &str, slot: &str) -> Result<Draft> {
         let at = self.address(DRAFT, self.scope("drafts", stream)?, slot)?;
         let Some((_, record)) = self.read(&at)? else {
             return Ok(Draft::default());
@@ -126,7 +126,7 @@ impl Store {
         }
     }
 
-    fn draft_write(&self, stream: &str, slot: &str, draft: &Draft) -> Result<Write> {
+    pub(crate) fn draft_write(&self, stream: &str, slot: &str, draft: &Draft) -> Result<Write> {
         let at = self.address(DRAFT, self.scope("drafts", stream)?, slot)?;
         let mut out = Writer::default();
         out.u64(draft.revision);

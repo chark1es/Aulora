@@ -71,7 +71,7 @@ static WAITING: Mutex<Waiting> = Mutex::new(Waiting {
     context: None,
 });
 
-const PERMISSION: &str = "android.permission.POST_NOTIFICATIONS";
+pub const PERMISSION: &str = "android.permission.POST_NOTIFICATIONS";
 const NOTIFICATION_SERVICE: &str = "notification";
 /// The one of 1.x, so that whatever someone changed there still counts. An older relay names it
 /// too.
@@ -207,7 +207,8 @@ impl Files {
         self.at("notices.asked").is_some_and(|file| file.exists())
     }
 
-    fn asked(&self) {
+    /// Say it with every question, also with that of a call.
+    pub fn asked(&self) {
         if let Some(file) = self.at("notices.asked") {
             let _ = fs::write(file, "");
         }

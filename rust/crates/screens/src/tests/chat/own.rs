@@ -709,6 +709,16 @@ fn whoever_leaves_reads_first_that_something_is_half_written() {
     for words in leaves {
         assert!(!asks(&mut phone, words).contains("lost"), "{words}");
     }
+    // What was there before can't be read, and it goes with the account all the same.
+    let unopened = Stored::Unopened(phone.account);
+    phone.call(|client, now| client.stored(unopened, now));
+    for words in leaves {
+        let text = asks(&mut phone, words);
+        assert!(
+            text.starts_with("Whatever you haven’t sent or saved"),
+            "{text}"
+        );
+    }
 
     // They look at it, and then it isn't open any more.
     let mut phone = Phone::with(vec![message(1, "theo")]);
