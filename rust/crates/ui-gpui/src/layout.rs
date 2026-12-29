@@ -315,11 +315,19 @@ impl Shell {
     /// marker, if any.
     fn begin_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         if std::mem::take(&mut self.arrived) {
+            if self.stands_in(cx).is_some() {
+                // They can name what the page has just taken the place of.
+                self.set_popup(None, w);
+                self.lookup = lookup::Search::default();
+            }
             self.update_conversation(w);
             let (shell, before) = (cx.weak_entity(), w.focused(cx));
             // It changes the search field, which is drawn in this frame too.
             w.defer(cx, move |w, cx| {
                 let _ = shell.update(cx, |shell, cx| {
+                    if shell.stands_in(cx).is_some() {
+                        shell.search.update(cx, |field, cx| field.reset(w, cx));
+                    }
                     // A page can have gone back to a place of its own while it was drawn, such
                     // as the field that someone was in before the window went to the tray.
                     if w.focused(cx) == before {
@@ -393,7 +401,11 @@ impl Render for Shell {
             return self.cover_page(w, cx).into_any_element();
         }
         let marker = self.begin_frame(w, cx);
-        let body = self.workspace_body(width, w, cx);
+        let page = self.stands_in(cx).map(|page| page.view.clone());
+        let body = match page {
+            Some(page) => row().relative().flex_1().min_w_0().h_full().child(page),
+            None => self.workspace_body(width, w, cx),
+        };
         self.application(body, w, cx)
             .when_some(marker, |x, m| x.child(m))
             .when_some(sample, |x, sample| {

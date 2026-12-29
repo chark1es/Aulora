@@ -5,6 +5,7 @@
 //! [`View`] is what someone sees of that, for the chat, for Drive and for everything else.
 
 mod engine;
+pub mod taking;
 #[cfg(any(target_os = "linux", target_os = "windows", test))]
 mod thread;
 mod view;
@@ -14,7 +15,7 @@ use std::{fmt, fs::File, path::Path};
 pub use aulora_media_kind::{Coming, Kind, LocalCopy, Turn, clear};
 use aulora_media_kind::{Leash, Refused};
 
-pub use self::view::{View, keep_lent, pause_all};
+pub use self::view::{View, keep_in, keep_lent, pause_all, place};
 
 /// What tests of screens need: files, and a player that does what they say.
 #[cfg(any(test, feature = "fixtures"))]

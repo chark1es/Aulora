@@ -288,10 +288,7 @@ impl Hub {
 
     fn forget_those_gone(&mut self, cx: &App) {
         let accounts = self.backend.accounts(cx);
-        let here = |number: u64| {
-            let own = accounts.and_then(|all| all.account(number));
-            own.is_some_and(|own| own.lapse().is_none())
-        };
+        let here = |number: u64| accounts.is_some_and(|all| signed_in(all, number).is_some());
         self.asked.0.retain(|_, (number, _)| here(*number));
         self.fetched.0.retain(|_, (number, _)| here(*number));
         self.changed.0.retain(|_, (number, _)| here(*number));
@@ -344,17 +341,23 @@ impl HostAccount for Host {
     }
 }
 
+/// Not one that waits for its person to sign in again. Nothing of it is shown until then.
+fn signed_in(accounts: &Accounts, number: u64) -> Option<&Account> {
+    let account = accounts.account(number)?;
+    account.lapse().is_none().then_some(account)
+}
+
 /// The same by the ID of a server in the shell, as in `Feature::destinations`.
 pub fn account(server: &str, cx: &App) -> Option<Access> {
     let hub = hub(cx)?;
     let number = hub.read(cx).backend.number(server, cx)?;
-    Some(Access { hub, number })
+    numbered(number, cx)
 }
 
 /// The same by the number that it has in [`Accounts`].
 pub fn numbered(number: u64, cx: &App) -> Option<Access> {
     let hub = hub(cx)?;
-    hub.read(cx).backend.accounts(cx)?.account(number)?;
+    signed_in(hub.read(cx).backend.accounts(cx)?, number)?;
     Some(Access { hub, number })
 }
 
@@ -427,11 +430,21 @@ impl Access {
     /// The workspace: channels, roles, names, and what the person may do. Nothing once nobody
     /// is signed in to it any more. Then close everything that shows its content.
     pub fn workspace<'a>(&self, cx: &'a App) -> Option<&'a Account> {
-        self.backend(cx).accounts(cx)?.account(self.number)
+        signed_in(self.backend(cx).accounts(cx)?, self.number)
     }
 
     pub fn is_online(&self, cx: &App) -> bool {
         self.workspace(cx).is_some_and(Account::is_online)
+    }
+
+    /// Whether the person only has to sign in again. The store keeps what they wrote until then,
+    /// so don't offer it for copying: nobody may read it now.
+    pub fn is_lapsed(&self, cx: &App) -> bool {
+        let backend = self.backend(cx);
+        let own = backend
+            .accounts(cx)
+            .and_then(|all| all.account(self.number));
+        own.is_some_and(|own| own.lapse().is_some())
     }
 
     /// Who this is, once the server said so.
@@ -677,13 +690,14 @@ impl Access {
 
     // For a crate that all native apps share, and that works with `Accounts` itself.
 
-    /// Lets the accounts decide something, and carries it out. Nothing without the account.
+    /// Lets the accounts decide something, and carries it out. Nothing without the account. One
+    /// that waits for a new sign-in can still write down what is here.
     pub fn run<R>(
         &self,
         cx: &mut App,
         decide: impl FnOnce(&mut Accounts, Now) -> (R, Vec<Do>),
     ) -> Option<R> {
-        self.workspace(cx)?;
+        self.backend(cx).accounts(cx)?.account(self.number)?;
         self::decide(cx, decide)
     }
 

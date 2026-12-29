@@ -107,7 +107,7 @@ this.** So "yes" says that the way there is in the code, and not that it works o
 | N03 | Notices while the app is open, unread totals | yes | yes | part | yes | yes | Web: no totals of other servers, because the page asks no other server anything |
 | N04 | Notices of a closed browser | yes | – | yes | – | – |  |
 | N05 | One's devices | yes | yes | yes | yes | yes |  |
-| N06 | Push through the relay | part | – | – | yes | yes | The bundled relay is that of 1.9.1 and wakes no phone over UnifiedPush |
+| N06 | Push through the relay, and over UnifiedPush without Google's services | yes | – | – | yes | yes | [No real phone has tried UnifiedPush](../../rust/BACKLOG.md#what-unifiedpush-leaves-open) |
 | N07 | Many receivers, once each | yes | – | – | – | – |  |
 
 ### Calls

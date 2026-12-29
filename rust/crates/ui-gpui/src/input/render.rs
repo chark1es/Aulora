@@ -536,6 +536,7 @@ fn text_caret(runs: &[AccessibleRun], position: &TextPosition) -> Option<Caret> 
 }
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.end_with_focus(window, cx);
         let layout = RunLayout::default();
         self.accessible_editor(layout.clone(), window.scale_factor(), cx)
             .overflow_hidden()

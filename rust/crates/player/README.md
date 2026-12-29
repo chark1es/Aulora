@@ -28,6 +28,9 @@ program shows, except from accounts that are still here.
 
 `pause_all(cx)` is for a call that begins. Only one `View` plays at a time, without any help.
 
+`taking::write` puts a part of a download into a `Coming` and says what there is to play, for messages and for Drive.
+The app says once with `keep_in(place, cx)` where copies go, and every feature asks with `place(cx)`.
+
 ## Files come from strangers
 
 [`aulora-media-kind`](../media-kind/README.md) decides which files a player gets. The phones use the same rule.

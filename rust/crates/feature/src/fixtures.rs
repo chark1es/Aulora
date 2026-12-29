@@ -18,7 +18,7 @@ use std::{
 pub use aulora_account::fixtures::*;
 use aulora_account::{Accounts, Bytes, Chance, Do, Event, Kept, Now, Saved, Timer, Told};
 use aulora_api::{
-    Code, Failure, Id, Server,
+    Code, Failure, Id, Server, SessionOver,
     identity::{Device, Me},
 };
 use aulora_api_client::{Origin, Reply, Secret};
@@ -457,6 +457,12 @@ impl Played {
     }
 
     /// Somebody signs out here.
+    /// Mira has another password now, so she has to sign in again.
+    pub fn lapse(&mut self, cx: &mut Context<Self>) {
+        let reason = Some(SessionOver::PasswordChanged);
+        self.hear(Server::SignInRequired { reason }, cx);
+    }
+
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
         let number = self.number;
         self.run(|accounts, now| accounts.sign_out(number, now), cx);

@@ -480,11 +480,11 @@ pub mod fixtures {
 #[cfg(test)]
 mod tests {
     use super::{
-        fixtures::{coming, place, put, until, while_it_comes},
+        fixtures::{coming, put, until, while_it_comes},
         *,
     };
     use crate::samples;
-    use std::{fs, thread};
+    use std::thread;
 
     #[test]
     fn what_somebody_waits_for_comes_first() {
@@ -531,9 +531,9 @@ mod tests {
     #[test]
     fn a_copy_without_a_name_is_read_all_the_same() {
         let bytes: Vec<u8> = (0..10).collect();
-        let place = place("nameless");
+        let place = fixtures::place("nameless");
         let coming = Coming::nameless(&place.0, 10, 4).unwrap();
-        let is_empty = || fs::read_dir(&place.0).unwrap().next().is_none();
+        let is_empty = || std::fs::read_dir(&place.0).unwrap().next().is_none();
         assert!(is_empty());
         for from in [4, 0, 8] {
             put(&coming, &bytes, from);

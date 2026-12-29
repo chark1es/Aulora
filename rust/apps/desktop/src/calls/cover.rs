@@ -110,6 +110,7 @@ impl Calling {
                         |all| {
                             all.background_effect = BackgroundEffect::Image;
                             all.background_image = OWN.into();
+                            all.background_shown = false;
                         },
                         cx,
                     );
@@ -144,6 +145,7 @@ impl Calling {
                 |all| {
                     all.background_effect = BackgroundEffect::Blur;
                     all.background_blur = BlurStrength::Strong;
+                    all.background_shown = false;
                 },
                 cx,
             );

@@ -1,11 +1,11 @@
 //! Notices in the whole app, with real accounts. The test plays the server, and GPUI's test
 //! platform the system.
 use super::*;
-use crate::chat::tests::{Stage, message};
+use crate::chat::tests::{ELSEWHERE, Stage, kept, message};
 use crate::desktop::tests::settle;
 use crate::update::tests as update;
 use aulora_account::fixtures;
-use aulora_api::Server;
+use aulora_api::{Server, SessionOver};
 use aulora_client_notices::{Kind, Place, Sounds};
 use gpui::{SystemNotificationResponse, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
@@ -236,6 +236,30 @@ fn signing_out_takes_its_notices_away(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(cx.delivered_system_notifications().is_empty());
+}
+
+#[gpui::test]
+fn a_session_that_is_over_takes_its_notices_away(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    know(&mut stage, cx);
+    go(&stage, "for-you", cx);
+    mention(&mut stage, cx);
+    stage.name_everyone(cx);
+    assert_eq!(cx.delivered_system_notifications().len(), 1);
+    let reason = Some(SessionOver::PasswordChanged);
+    stage.hear(Server::SignInRequired { reason }, cx);
+    assert!(cx.delivered_system_notifications().is_empty());
+}
+
+#[gpui::test]
+fn one_account_is_heard_while_another_waits_for_its_password(cx: &mut TestAppContext) {
+    let mut stage = Stage::beside(vec![kept(ELSEWHERE, "mira")], cx);
+    know(&mut stage, cx);
+    go(&stage, "for-you", cx);
+    stage.ends_elsewhere(cx);
+    mention(&mut stage, cx);
+    stage.name_everyone(cx);
+    assert_eq!(cx.delivered_system_notifications().len(), 1);
 }
 
 /// A click on a notice of the version before would lead nowhere.

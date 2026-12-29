@@ -28,7 +28,7 @@ impl Model {
 
     fn new(access: Access, cx: &mut Context<Self>) -> Self {
         let hears = access.hear(cx, |this, told, cx| {
-            if let Told::Left { .. } = told {
+            if let Told::Left { .. } | Told::Lapsed { .. } = told {
                 // Nobody can save anything here any more.
                 let number = this.access.number();
                 let left = std::mem::replace(&mut this.settings, Settings::new(number));

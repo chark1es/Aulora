@@ -321,6 +321,45 @@ mod tests {
     }
 
     #[test]
+    fn a_word_is_chosen_once_somebody_goes_on_to_something_else() {
+        struct Two([Field; 2]);
+        impl Render for Two {
+            fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let all = self.0.each_ref();
+                div().children(all.map(|field| field.show(Scheme::Dark.palette(), w, cx)))
+            }
+        }
+        let (mut shell, _) = crate::tests::shell();
+        let window = shell.cx.open_window(size(px(600.), px(400.)), |w, cx| {
+            let all = [("first", "First"), ("second", "Second")];
+            let all = all.map(|(id, label)| Field::line(id, label, cx));
+            w.focus(&all[0].focus_handle(cx), cx);
+            Two(all)
+        });
+        let mut v = VisualTestContext::from_window(window.into(), &shell.cx);
+        v.update(|w, _| w.activate_window());
+        v.run_until_parked();
+        let root = window.root(&mut v.cx).unwrap();
+        let [first, second] = v.update(|_, cx| root.read(cx).0.clone());
+        v.update(|w, cx| {
+            first.input.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(None, "地", None, w, cx);
+            });
+        });
+        v.run_until_parked();
+        assert!(v.update(|_, cx| first.is_composing(cx)));
+        // Another app comes to the front, such as the one that offers the words.
+        v.deactivate_window();
+        v.run_until_parked();
+        assert!(v.update(|_, cx| first.is_composing(cx)));
+        v.update(|w, _| w.activate_window());
+        v.run_until_parked();
+        v.update(|w, cx| w.focus(&second.focus_handle(cx), cx));
+        v.run_until_parked();
+        assert!(v.update(|_, cx| !first.is_composing(cx) && first.value(cx) == "地"));
+    }
+
+    #[test]
     fn a_list_beside_the_field_can_have_its_arrow_keys() {
         struct Chooser(Field, Vec<String>);
         impl Render for Chooser {

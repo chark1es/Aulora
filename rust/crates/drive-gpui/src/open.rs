@@ -8,6 +8,7 @@ use aulora_api::{
     documents::{Content, Edits},
     files::{Decision, File, Side},
 };
+use aulora_client_chat::merge;
 use aulora_client_edit::{
     find::Phrase,
     look::{text_change, typed_change, with_plain_breaks, with_steps},
@@ -34,7 +35,15 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 
-use self::{both::Both, drawn::Drawn, frame::Frame, link::Supplying, marks::Sheets, zoom::Zoom};
+use self::{
+    both::Both,
+    drawn::Drawn,
+    frame::Frame,
+    link::Supplying,
+    marks::Sheets,
+    play::{Playing, is_media},
+    zoom::Zoom,
+};
 use crate::{
     adding::{Adding, LEFT},
     album::Album,
@@ -52,6 +61,7 @@ mod drawn;
 mod frame;
 mod link;
 mod marks;
+mod play;
 mod undo;
 mod zoom;
 
@@ -77,8 +87,6 @@ const MOST_NAMED: usize = 10;
 const MOVED: &str =
     "Somebody has saved since you opened this. Look at the versions again before you decide.";
 const BROKEN: &str = "This can’t be shown. You can still save the file.";
-/// What stands in place of a film or a sound until this app plays it.
-const UNPLAYED: &str = "Save this file to play it in another app.";
 
 /// What somebody has changed while this computer can't keep it. It is nowhere but here, and a line
 /// can show its old words again, so they can be copied.
@@ -131,6 +139,8 @@ struct Writing {
     /// What the shared state knows of it, with the line breaks of the file. The field has only
     /// one kind.
     known: String,
+    /// Somebody else has saved while an input method was composing here.
+    waits: bool,
     _follows: Subscription,
 }
 
@@ -158,6 +168,10 @@ pub struct FileView {
     /// The pictures of a presentation.
     album: Option<(Entity<Album>, Subscription)>,
     zoom: Zoom,
+    /// A film or a sound that somebody plays.
+    play: Option<Playing>,
+    /// The button that begins it, and whatever takes its place.
+    play_focus: FocusHandle,
     /// The pages of a PDF, and what is marked on them.
     pdf: Option<Sheets>,
     /// A new version that waits for an answer.
@@ -202,6 +216,7 @@ impl FileView {
             cx.on_release(|this, cx| {
                 this.forget_frame(cx);
                 this.close_both(cx);
+                this.end_play(cx);
                 this.give_up(cx);
                 let (id, picture) = (this.id.clone(), this.picture);
                 this.files.update(cx, |files, cx| {
@@ -233,6 +248,8 @@ impl FileView {
             picture: None,
             album: None,
             zoom: Zoom::default(),
+            play: None,
+            play_focus: cx.focus_handle(),
             pdf: None,
             asking: None,
             supplying: None,
@@ -309,7 +326,12 @@ impl FileView {
                 self.said = Some((why.clone().into(), true));
             }
             // Others' changes are in it. What is on screen is no longer what is saved.
-            Say::Reread(file) if *file == self.id => self.paper.grows_old(cx),
+            Say::Reread(file) if *file == self.id => {
+                // Without its text the field would go too, in the middle of a word.
+                if !self.is_composing(cx) {
+                    self.paper.grows_old(cx);
+                }
+            }
             // The words are nowhere else any more. They stay on screen until someone took them.
             Say::Rescue(all) => {
                 let own = all.iter().find(|one| one.file == self.id);
@@ -328,6 +350,11 @@ impl FileView {
 
     /// Takes over what the shared state has: the title, and the content once it is whole.
     fn follow(&mut self, cx: &mut Context<Self>) {
+        let composes = self.is_composing(cx);
+        let writing = self.writing.as_mut();
+        if !composes && writing.is_some_and(|own| std::mem::take(&mut own.waits)) {
+            return self.join_texts(cx);
+        }
         let Some(sheet) = self.sheet(cx) else {
             // Nobody is signed in there any more.
             self.paper.clear();
@@ -336,6 +363,7 @@ impl FileView {
             self.forget_frame(cx);
             self.close_pdf(cx);
             self.close_both(cx);
+            self.end_play(cx);
             return;
         };
         if sheet.fresh().is_gone() {
@@ -351,6 +379,7 @@ impl FileView {
             self.album = None;
             self.forget_frame(cx);
             self.close_both(cx);
+            self.end_play(cx);
             if !typed.is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(typed.join("\n")));
                 self.said = Some((RESCUED.into(), true));
@@ -376,6 +405,9 @@ impl FileView {
         let types = types || self.paper.is_changing(cx);
         let new = content.map(|(revision, content)| (revision.to_string(), content));
         let new = new.filter(|(version, _)| known.as_ref() != Some(version) && !types);
+        // A field that is composing takes no other text.
+        let waits = composes && new.is_some();
+        let new = new.filter(|_| !composes);
         let unsaved = sheet.unsaved();
         let may = sheet.shown().is_some_and(|shown| shown.edit);
         let picture = self.wanted_picture(sheet);
@@ -402,9 +434,13 @@ impl FileView {
             self.picture = Some((revision, view));
             self.zoom = Zoom::default();
         }
+        if waits && let Some(writing) = &mut self.writing {
+            writing.waits = true;
+        }
         self.look_at_slide(cx);
         self.follow_frame(cx);
         self.follow_pdf(cx);
+        self.follow_play(cx);
         self.follow_conflicts(cx);
         self.follow_links(cx);
         self.follow_both(cx);
@@ -505,15 +541,51 @@ impl FileView {
             self.writing = Some(Writing {
                 field,
                 known,
+                waits: false,
                 _follows: follows,
             });
         }
     }
 
+    /// Whether an input method is composing a word in the text.
+    fn is_composing(&self, cx: &App) -> bool {
+        let writing = self.writing.as_ref();
+        writing.is_some_and(|own| own.field.is_composing(cx))
+    }
+
+    /// An input method is done with its word, and somebody else has saved meanwhile. Their
+    /// version comes into the field, with what was written here.
+    fn join_texts(&mut self, cx: &mut Context<Self>) {
+        let Some(writing) = &self.writing else {
+            return;
+        };
+        let field = writing.field.clone();
+        let had = with_plain_breaks(&writing.known);
+        let (mine, chosen) = (field.value(cx), field.selection(cx).unwrap_or_default());
+        self.follow(cx);
+        let Some(writing) = &self.writing else {
+            return;
+        };
+        let both = merge::carry(&had, &mine, &with_plain_breaks(&writing.known));
+        if *field.value(cx) != *both {
+            let chosen = merge::follow(&mine, &both, chosen);
+            field.set_value_at(both, chosen, cx);
+        }
+        self.typed(cx);
+    }
+
+    /// Someone typed, or only the caret moved. A word that they are still choosing stays here,
+    /// because what is typed is saved for everybody.
     fn typed(&mut self, cx: &mut Context<Self>) {
+        if self.is_composing(cx) {
+            return;
+        }
         let Some(writing) = &mut self.writing else {
             return;
         };
+        if std::mem::take(&mut writing.waits) {
+            return self.join_texts(cx);
+        }
         let value = writing.field.value(cx);
         let before = writing.known.clone();
         let sent = match typed_change(&before, &value) {
@@ -628,12 +700,19 @@ impl FileView {
             return;
         }
         self.close_both(cx);
+        self.end_play(cx);
         self.looking = revision;
         // Of a picture and the like the bytes are loaded, as soon as another version is wanted.
         let can_read = self.sheet(cx).is_some_and(Sheet::can_read);
         if let Some(revision) = revision.filter(|_| can_read) {
             let id = self.id.clone();
             self.call(cx, |drive, now| drive.read_version(&id, revision, now));
+        }
+        let shown = self.sheet(cx).and_then(Sheet::shown);
+        if revision.is_some() && shown.is_some_and(|it| is_media(it.viewer)) {
+            // Only the history says how large an older one is.
+            let id = self.id.clone();
+            self.call(cx, |drive, now| drive.history(&id, now));
         }
         self.paper.clear();
         self.follow(cx);
@@ -1017,9 +1096,9 @@ impl FileView {
         };
         let now = self.files.read(cx).server_time(cx);
         let user = &account.kept.user;
-        let is_picture = sheet
-            .shown()
-            .is_some_and(|it| matches!(it.viewer, Viewer::Picture | Viewer::Pages(_)));
+        let is_picture = sheet.shown().is_some_and(|it| {
+            matches!(it.viewer, Viewer::Picture | Viewer::Pages(_)) || is_media(it.viewer)
+        });
         let has_content = is_picture || sheet.content().is_some() || self.paper.held.is_some();
         let row = |version: &aulora_api::files::Version| {
             let rights = Rights { file, user };
@@ -1193,7 +1272,7 @@ impl FileView {
                 None => self.drawn_picture(sheet, say, cx),
             },
             Viewer::Pages(Pdf::Server) => self.drawn_pdf(sheet, w, cx),
-            Viewer::Film | Viewer::Sound => say(UNPLAYED.into(), false),
+            Viewer::Film | Viewer::Sound => self.drawn_play(sheet, cx),
             Viewer::Pages(_) | Viewer::Nothing => say(BROKEN.into(), false),
             Viewer::Text(_) | Viewer::Grid | Viewer::Word | Viewer::Workbook | Viewer::Deck => {
                 let Some(held) = &self.paper.held else {

@@ -8,7 +8,7 @@ use aulora_api::{
 use aulora_client_notes::{Kind, Part, folded, lines};
 use aulora_settings::{
     Page,
-    bot::{FileChange, changes, variables},
+    bot::{FileChange, changes, plain, variables},
     words::RIGHTS,
 };
 use aulora_ui_gpui::kit;
@@ -22,6 +22,9 @@ use crate::{form::Form, view::View, when::moment};
 const AT_ONCE: usize = 500;
 /// How many lines are shown around a change.
 const AROUND: usize = 3;
+/// Said before the code.
+const HIDES: &str = "There are letters in here that nobody sees, or that change the order in which others are read. \
+                     Each stands as a mark such as [U+202E]. Code with them can do something else than it seems to.";
 
 #[derive(Debug, PartialEq)]
 enum Row {
@@ -56,6 +59,8 @@ impl Row {
 struct File {
     title: String,
     rows: Vec<Row>,
+    /// Something in it stands as a mark, because nobody would see it otherwise.
+    hides: bool,
 }
 
 impl File {
@@ -65,10 +70,13 @@ impl File {
             (_, None) => "deleted",
             _ => "changed",
         };
-        let all = lines(
+        let texts = [
+            change.path,
             change.before.unwrap_or_default(),
             change.after.unwrap_or_default(),
-        );
+        ];
+        let [path, before, after] = texts.map(plain);
+        let all = lines(&before.0, &after.0);
         let mut rows = vec![];
         for part in folded(&all, AROUND) {
             match part {
@@ -80,8 +88,9 @@ impl File {
             }
         }
         Self {
-            title: format!("{}, {what}", change.path),
+            title: format!("{}, {what}", path.0),
             rows,
+            hides: path.1 || before.1 || after.1,
         }
     }
 }
@@ -92,15 +101,22 @@ pub(crate) struct Compared {
     runs: Option<Revision>,
     variables: Vec<String>,
     files: Vec<File>,
+    hides: bool,
 }
 
 impl Compared {
     fn new(next: &Source, runs: Option<&Source>) -> Self {
+        let files: Vec<File> = changes(runs, next).into_iter().map(File::new).collect();
+        let variables: Vec<_> = variables(runs, next)
+            .iter()
+            .map(|words| plain(words))
+            .collect();
         Self {
             next: next.revision.clone(),
             runs: runs.map(|runs| runs.revision.clone()),
-            variables: variables(runs, next),
-            files: changes(runs, next).into_iter().map(File::new).collect(),
+            hides: files.iter().any(|file| file.hides) || variables.iter().any(|(_, hides)| *hides),
+            variables: variables.into_iter().map(|(words, _)| words).collect(),
+            files,
         }
     }
 }
@@ -171,6 +187,9 @@ fn differences(view: &View, form: &mut Form, found: &Compared) {
     }
     if !found.variables.is_empty() {
         form.text(format!("Variables: {}.", found.variables.join(", ")));
+    }
+    if found.hides {
+        form.status("hides", HIDES, true);
     }
     if found.files.is_empty() {
         form.text("The code is the same.");
@@ -318,5 +337,21 @@ mod tests {
         });
         assert_eq!(gone.title, "lib.py, deleted");
         assert_eq!(gone.rows, [Row::Line(Kind::Removed, "a".into())]);
+        assert!(!file.hides && !gone.hides);
+    }
+
+    #[test]
+    fn letters_that_hide_something_are_seen_and_heard() {
+        let file = File::new(FileChange {
+            path: "ma\u{200b}in.py",
+            before: None,
+            after: Some("if ok: \u{202e}}\u{2066}run()\n"),
+        });
+        assert!(file.hides);
+        assert_eq!(file.title, "ma[U+200B]in.py, new");
+        assert_eq!(
+            file.rows[0].spoken(),
+            "Added: if ok: [U+202E]}[U+2066]run()"
+        );
     }
 }

@@ -27,6 +27,7 @@ use gpui::{
 use crate::{
     adding::{Adding, Batch, Chosen, Goal, gather},
     album::Album,
+    plays::Open,
 };
 
 /// This app has editors, and the server draws pages of a PDF for it.
@@ -38,7 +39,7 @@ const CAN: Can = Can {
 const MOST_SIDE: u32 = 4096;
 /// The largest file that a view takes into memory.
 pub const MOST_SHOWN: i64 = 60 * 1024 * 1024;
-const CLOSED: &str = "You aren’t signed in here any more.";
+pub(crate) const CLOSED: &str = "You aren’t signed in here any more.";
 const NOT_WRITTEN: &str = "This file couldn’t be saved here. Is there enough space?";
 
 /// Something that a view may have to follow.
@@ -84,6 +85,8 @@ pub struct Files {
     shown: HashMap<u64, Vec<u8>>,
     /// Pictures that somebody looks at, by the number of the view.
     pictures: HashMap<u64, Picture>,
+    /// The same for films and sounds.
+    pub(crate) plays: HashMap<u64, Open>,
     last_view: u64,
     /// What the window's search looks for.
     phrase: Option<SharedString>,
@@ -185,6 +188,7 @@ impl Files {
             wake: None,
             shown: HashMap::new(),
             pictures: HashMap::new(),
+            plays: HashMap::new(),
             last_view: 0,
             phrase: None,
             jumps: None,
@@ -317,7 +321,7 @@ impl Files {
         }
         let changed = !step.says.is_empty();
         if step.says.contains(&Say::Moving) {
-            self.miss_pictures(cx);
+            self.miss_views(cx);
         }
         for say in step.says {
             cx.emit(Heard(say));
@@ -395,6 +399,9 @@ impl Files {
     fn write(&mut self, part: Part, cx: &mut Context<Self>) {
         let load = part.load;
         if let To::View(view) = part.to {
+            if self.takes_part(view, &part, cx) {
+                return;
+            }
             return self.show(view, part, cx);
         }
         let executor = cx.background_executor();
@@ -489,15 +496,16 @@ impl Files {
         view
     }
 
-    /// A view whose picture doesn't come any more says so.
-    fn miss_pictures(&mut self, cx: &App) {
-        let loads = self.drive(cx).map(Drive::loads).unwrap_or_default();
-        for load in loads.into_iter().filter(|load| load.failed.is_some()) {
-            if let To::View(view) = load.to
-                && let Some(picture) = self.pictures.get_mut(&view)
-            {
+    /// A view whose picture or film doesn't come any more says so.
+    fn miss_views(&mut self, cx: &App) {
+        for load in self.drive(cx).map(Drive::loads).unwrap_or_default() {
+            let (To::View(view), Some(why)) = (load.to, load.failed) else {
+                continue;
+            };
+            if let Some(picture) = self.pictures.get_mut(&view) {
                 *picture = Picture::Failed;
             }
+            self.fail_play(view, why);
         }
     }
 

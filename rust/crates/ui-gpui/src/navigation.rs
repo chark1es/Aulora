@@ -320,6 +320,7 @@ impl Shell {
         };
         let history = self.views.history.get(&self.workspace.current().active());
         if !self.detached
+            && self.stands_in(cx).is_none()
             && history.is_some_and(|(back, next)| !(if forward { next } else { back }).is_empty())
         {
             muted_button(colors, name, glyph)
@@ -397,6 +398,7 @@ impl Shell {
         // macOS hides its buttons in full screen.
         let inset = self.system_buttons && !w.is_fullscreen();
         let width = w.viewport_size().width;
+        let has_tabs = self.stands_in(cx).is_none();
         row()
             .h(s(12))
             .flex_none()
@@ -420,7 +422,7 @@ impl Shell {
                         s(4)
                     })),
             )
-            .child(search(colors, &self.search, cx))
+            .when(has_tabs, |x| x.child(search(colors, &self.search, cx)))
             .child(
                 row()
                     .flex_1()
@@ -603,6 +605,8 @@ impl Shell {
         let colors = self.colors();
         let room = room_below_title(w);
         let in_call = self.call_state(cx).active;
+        // Each opens a tab, and nobody would see it.
+        let has_tabs = self.stands_in(cx).is_none();
         let compact = in_call && room < RAIL_PINNED + t::space(3) + TILE;
         self.rail_column.reveal(&self.tiles, room, w);
         let gap = if compact { s(2) } else { s(4) };
@@ -630,6 +634,7 @@ impl Shell {
                         FEATURES
                             .into_iter()
                             .enumerate()
+                            .filter(|_| has_tabs)
                             .map(|(i, r)| self.tile(i, r, cx)),
                     )
                     .when(compact, |x| x.child(self.return_to_call(cx))),

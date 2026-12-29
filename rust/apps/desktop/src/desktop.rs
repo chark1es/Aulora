@@ -4,6 +4,7 @@ use crate::{
     Event,
     calls::{self, BackToCall, Calling, CallsFeature, Float},
     instance::Handed,
+    lapsed::Lapsed,
     licences::LicencesFeature,
     motion, notices, open,
     people::{Heard, People, Unsaved, id_of},
@@ -13,7 +14,7 @@ use crate::{
     tray, unsaved,
     update::{UpdatesFeature, Updating, Wish},
     window::Windows,
-    workspace::WorkspaceFeature,
+    workspace::{self, WorkspaceFeature},
 };
 use async_channel::Sender;
 use aulora_account::{Accounts, Standing};
@@ -649,6 +650,7 @@ impl Desktop {
         aulora_desktop_notes::register(rescue, cx);
         let desktop = Rc::downgrade(self);
         let mut kept: Vec<u64> = vec![];
+        let mut away: Vec<u64> = vec![];
         cx.observe(&people, move |people, cx| {
             // This runs often, and the accounts are mostly the same.
             let all = people.read(cx).accounts().all();
@@ -664,9 +666,14 @@ impl Desktop {
             }
             let all = people.read(cx).accounts().all().iter();
             let outside = all.filter(|own| own.lists.standing() == Standing::Outside);
-            for account in outside.map(|own| own.number).collect::<Vec<_>>() {
+            let outside: Vec<u64> = outside.map(|own| own.number).collect();
+            for &account in &outside {
                 aulora_drive_gpui::left(account, cx);
+                if !away.contains(&account) {
+                    workspace::left(account, cx);
+                }
             }
+            away = outside;
             if let Some(desktop) = desktop.upgrade() {
                 desktop.follow_people(cx);
             }
@@ -806,6 +813,7 @@ impl Desktop {
             return;
         };
         self.cover(shell, window, cx);
+        self.stand_in(shell, window, cx);
         let desktop = self.clone();
         window
             .subscribe(
@@ -874,6 +882,7 @@ impl Desktop {
                     return;
                 };
                 self.cover(&shell, window, cx);
+                self.stand_in(&shell, window, cx);
                 if let Some((at, id)) = &arrived
                     && *at == window.window_handle().window_id()
                 {
@@ -881,7 +890,9 @@ impl Desktop {
                 }
             });
         }
-        let said = people.update(cx, |people, _| people.take_said());
+        let front = self.front(cx);
+        let shown = front.and_then(|front| front.read(cx).ok()?.shown_server(cx));
+        let said = people.update(cx, |people, _| people.take_said(shown.as_ref()));
         if !said.is_empty() {
             let said = said.into_iter().map(Notice::Account);
             self.notices.borrow_mut().extend(said);
@@ -945,6 +956,28 @@ impl Desktop {
             (page.into(), first)
         });
         shell.update(cx, |shell, cx| shell.set_cover(page, window, cx));
+    }
+
+    /// Shows the way back in the place of what belongs to an account whose session is over.
+    fn stand_in(&self, shell: &Entity<Shell>, window: &Window, cx: &mut App) {
+        let Some(people) = self.people.get() else {
+            return;
+        };
+        let all = people.read(cx).accounts().all().iter();
+        let all = all.filter_map(|own| Some((id_of(own)?, own.lapse().is_some())));
+        for (server, lapsed) in all.collect::<Vec<_>>() {
+            if lapsed == shell.read(cx).has_stand_in(&server) {
+                continue;
+            }
+            let page = lapsed.then(|| {
+                let (people, weak) = (people.clone(), shell.downgrade());
+                let window = window.window_handle().window_id();
+                let page = cx.new(|cx| Lapsed::new(people, weak, window, server.clone(), cx));
+                let first = page.read(cx).first();
+                (page.into(), first)
+            });
+            shell.update(cx, |shell, cx| shell.set_stand_in(&server, page, cx));
+        }
     }
 
     /// What signing out of a server would lose, in every window.
@@ -1038,6 +1071,8 @@ impl Desktop {
             *lost |= kept == Some(true);
         }
         let deletes = leaves == AccountRequest::Delete;
+        let account = people.read(cx).accounts().account(number);
+        let lapsed = account.is_some_and(|account| account.lapse().is_some());
         let kept = if deletes {
             "Your account, its sessions and your personal settings are gone for good, also from \
              this computer. Your messages stay in their channels."
@@ -1069,12 +1104,16 @@ impl Desktop {
             PromptButton::cancel("Cancel"),
             PromptButton::new(if deletes {
                 "Delete account"
+            } else if lapsed {
+                "Remove"
             } else {
                 "Sign out"
             }),
         ];
         let question = if deletes {
             format!("Delete your account in {name}?")
+        } else if lapsed {
+            format!("Remove your account in {name} from this computer?")
         } else {
             format!("Sign out of {name}?")
         };
@@ -2352,6 +2391,17 @@ pub(crate) mod tests {
     pub(crate) fn type_in(window: WindowHandle<Shell>, text: &str, cx: &mut TestAppContext) {
         let mut view = VisualTestContext::from_window(window.into(), cx);
         view.simulate_input(text);
+        view.run_until_parked();
+    }
+
+    /// An input method shows this unfinished word, or is done with it.
+    pub(crate) fn compose(
+        window: WindowHandle<Shell>,
+        word: Option<&str>,
+        cx: &mut TestAppContext,
+    ) {
+        let mut view = VisualTestContext::from_window(window.into(), cx);
+        view.update(|w, cx| aulora_ui_gpui::fixtures::compose(word, w, cx));
         view.run_until_parked();
     }
     fn unsent(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> bool {
