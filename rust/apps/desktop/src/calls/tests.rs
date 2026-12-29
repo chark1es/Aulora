@@ -1323,6 +1323,10 @@ fn what_somebody_chose_before_1x_was_read_counts_more(cx: &mut TestAppContext) {
             .calling
             .update(cx, |calling, cx| calling.set(|all| *all = own.clone(), cx));
     });
+    // It is written away from the interface.
+    cx.run_until_parked();
+    let file = stage.folder.0.join("ours/calls.json");
+    assert_eq!(Settings::from_json(&fs::read_to_string(file).unwrap()), own);
     stays(&stage, &own, cx);
 }
 

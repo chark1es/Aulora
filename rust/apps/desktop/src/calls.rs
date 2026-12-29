@@ -1,6 +1,9 @@
 //! Calls: the one that someone is in, which all windows share, whoever calls, and the page
 //! with those of a server. `aulora-calls` does the work.
-use crate::people::{CallsMoved, People, id_of};
+use crate::{
+    disk,
+    people::{CallsMoved, People, id_of},
+};
 use aulora_account::Account;
 use aulora_api::{Code, Command as Change, Id, meetings::Meeting};
 use aulora_calls::{Unsent, words};
@@ -63,6 +66,15 @@ fn write(file: &Path, settings: &Settings) -> io::Result<()> {
     new.sync_all()?;
     drop(new);
     fs::rename(&beside, file)
+}
+
+/// The same. Whether it worked, and Diagnostics has the reason.
+fn save(file: &Path, settings: &Settings) -> bool {
+    let written = write(file, settings);
+    if let Err(error) = &written {
+        record(Level::Warning, "calls", format!("settings: {error}"));
+    }
+    written.is_ok()
 }
 
 pub type Screens = Arc<dyn ShareHost>;
@@ -704,20 +716,18 @@ impl Calling {
         let mut settings = self.settings(cx).clone();
         change(&mut settings);
         self.is_chosen = true;
-        self.keep(&settings);
+        if let Some(file) = self.file.clone() {
+            let settings = settings.clone();
+            disk::write("calls", cx, move || {
+                save(&file, &settings);
+            });
+        }
         self.apply(settings, cx);
     }
 
     /// Whether they are on the disk now.
     fn keep(&self, settings: &Settings) -> bool {
-        let Some(file) = &self.file else {
-            return false;
-        };
-        let written = write(file, settings);
-        if let Err(error) = &written {
-            record(Level::Warning, "calls", format!("settings: {error}"));
-        }
-        written.is_ok()
+        self.file.as_ref().is_some_and(|file| save(file, settings))
     }
 
     /// What a poor connection has done to their camera, until they undo it or have read it.

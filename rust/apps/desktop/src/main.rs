@@ -5,6 +5,7 @@ mod body;
 mod calls;
 mod chat;
 mod desktop;
+mod disk;
 #[cfg(test)]
 mod drive_tests;
 mod earlier;
@@ -52,7 +53,7 @@ use gpui::{
     WindowOptions, px, size,
 };
 use instance::Handed;
-use std::{cell::Cell, path::Path, rc::Rc};
+use std::{cell::Cell, path::Path, rc::Rc, sync::Arc};
 use window::{Opening, Windows};
 
 /// Names the app to the system, as its desktop entry in `packaging` does.
@@ -94,6 +95,7 @@ fn remember_theme(
     windows: Rc<Windows<Shell>>,
     cx: &mut App,
 ) {
+    let file = file.map(Arc::new);
     if let Some(file) = &file
         && windows.views().is_empty()
     {
@@ -112,10 +114,13 @@ fn remember_theme(
                 peer.update(cx, |other, cx| other.restore_theme(chosen.0, cx));
             }
         }
-        if let Some(file) = &file
-            && let Err(error) = file.save(chosen.0)
-        {
-            report("theme", format!("Could not save the theme: {error}"));
+        if let Some(file) = &file {
+            let (file, theme) = (file.clone(), chosen.0);
+            disk::write("theme", cx, move || {
+                if let Err(error) = file.save(theme) {
+                    report("theme", format!("Could not save the theme: {error}"));
+                }
+            });
         }
     })
     .detach();

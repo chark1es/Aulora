@@ -292,6 +292,43 @@ fn before_signing_out(stage: &mut Stage, cx: &mut TestAppContext) -> String {
     detail
 }
 
+/// Either tab can be closed, because the other one still has the change. Not both.
+#[gpui::test]
+fn two_tabs_with_settings_hide_no_change_from_each_other(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.snapshot("workspace", 2, workspace(true, &[]), cx);
+    stage.go("administration/page/workspace", cx);
+    stage.answer("access.settings", &settings(), cx);
+    stage.page(cx);
+    stage.tab_to("Name", cx);
+    type_in(stage.window, " Ltd", cx);
+    let lost = "Unfinished forms and message edits will be lost.";
+    let quits = |cx: &mut TestAppContext| {
+        cx.update(|cx| stage.desktop.request_quit(cx));
+        cx.run_until_parked();
+        let (question, detail) = cx.pending_prompt().unwrap();
+        assert_eq!(question, "Quit Aulora without saving your changes?");
+        assert_eq!(detail, lost);
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+    };
+    quits(cx);
+    stage.go("account/page/profile", cx);
+    cx.run_until_parked();
+    let tabs = |cx: &mut TestAppContext| {
+        let shell = stage.window.root(cx).unwrap();
+        cx.update(|cx| {
+            let shell = shell.read(cx);
+            assert!(!shell.unsaved(cx), "one of them can go");
+            shell.shared_work(None, cx).len()
+        })
+    };
+    assert_eq!(tabs(cx), 2);
+    quits(cx);
+    let detail = before_signing_out(&mut stage, cx);
+    assert!(detail.starts_with(lost), "{detail}");
+}
+
 #[gpui::test]
 fn signing_out_names_a_message_that_is_half_written(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);

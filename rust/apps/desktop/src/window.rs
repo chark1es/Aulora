@@ -2,6 +2,7 @@
 //! the next. A window reopens on the display it was on, moved or shrunk as
 //! needed to fit there. Wayland neither reports nor accepts a position, so its
 //! compositor places the windows.
+use crate::disk;
 use aulora_preferences::{SavedPlace, SavedState, SavedWindow, WindowFile};
 use aulora_ui_gpui::{
     diagnostics::{Level, record},
@@ -299,51 +300,24 @@ const SETTLE: Duration = Duration::from_secs(2);
 /// [`SETTLE`], so that what is written is up to date.
 const SHOWN: Duration = Duration::from_millis(250);
 
-/// Writes on whichever thread it is called, one after the other.
+/// Writes away from the interface, see [`disk`].
 struct Writer {
     file: WindowFile,
-    /// The number of the latest save so far, and what the file has.
-    last: Mutex<(u64, Vec<SavedWindow>)>,
+    /// What the file has, as far as this run knows.
+    last: Mutex<Vec<SavedWindow>>,
 }
 
 impl Writer {
-    /// Does nothing if a later save got here first or nothing has changed.
-    fn write(&self, turn: u64, windows: Vec<SavedWindow>) {
+    /// Does nothing if nothing has changed.
+    fn write(&self, windows: Vec<SavedWindow>) {
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        if turn < last.0 {
-            return;
-        }
-        // Also when there is nothing to write, or an older save could still
-        // come after this one.
-        last.0 = turn;
-        if windows == last.1 || self.file.is_kept() {
+        if windows == *last || self.file.is_kept() {
             return;
         }
         match self.file.save(&windows) {
-            Ok(()) => last.1 = windows,
+            Ok(()) => *last = windows,
             Err(error) => eprintln!("Could not save the windows: {error}"),
         }
-    }
-
-    /// Removes what was put aside. With a turn, also what the file says of these
-    /// servers, because no window does.
-    fn forget(&self, turn: Option<u64>, gone: &[SharedString]) {
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(turn) = turn.filter(|turn| *turn >= last.0)
-            && let Ok(mut windows) = self.file.load()
-            && !windows.is_empty()
-        {
-            last.0 = turn;
-            for layout in windows.iter_mut().filter_map(|it| it.layout.as_mut()) {
-                *layout = without_servers(layout, gone);
-            }
-            match self.file.save(&windows) {
-                Ok(()) => last.1 = windows,
-                Err(error) => eprintln!("Could not save the windows: {error}"),
-            }
-        }
-        // Last, because reading a damaged file puts it aside.
-        self.file.clear_aside();
     }
 }
 
@@ -354,8 +328,8 @@ impl Writer {
 pub struct Windows<V: 'static> {
     entries: RefCell<Vec<Entry<V>>>,
     writer: Option<Arc<Writer>>,
-    /// Counts the saves.
-    turns: Cell<u64>,
+    /// The last that this run has given to the disk, which can be behind.
+    given: RefCell<Vec<SavedWindow>>,
     /// A save is due.
     waiting: Cell<bool>,
     snapshot: fn(&V, &App) -> Option<String>,
@@ -388,7 +362,7 @@ impl<V: 'static> Windows<V> {
                     last: Mutex::default(),
                 })
             }),
-            turns: Cell::default(),
+            given: RefCell::default(),
             waiting: Cell::default(),
             snapshot,
             opening: RefCell::default(),
@@ -424,7 +398,10 @@ impl<V: 'static> Windows<V> {
             if !entries.is_empty() {
                 group.save(&entries, cx);
             }
-            async {}
+            drop(entries);
+            // GPUI waits a moment for this. Whoever is signed in has it already, because the
+            // app waits for as long as it takes before it quits.
+            disk::written(cx)
         })
         .detach();
         windows
@@ -477,9 +454,18 @@ impl<V: 'static> Windows<V> {
                 *layout = without_servers(layout, gone);
             }
         }
-        let turn = entries.is_empty().then(|| self.next_turn());
+        if entries.is_empty() {
+            // No window says it, so only the file does.
+            let mut windows = self.saved();
+            for layout in windows.iter_mut().filter_map(|it| it.layout.as_mut()) {
+                *layout = without_servers(layout, gone);
+            }
+            self.give(windows, cx);
+        }
         drop(entries);
-        writer.forget(turn, gone);
+        let writer = writer.clone();
+        // Last, because reading a damaged file puts it aside.
+        disk::after(cx, move || writer.file.clear_aside());
         self.changed(cx);
     }
 
@@ -491,6 +477,10 @@ impl<V: 'static> Windows<V> {
 
     /// The windows as the last save left them.
     pub fn saved(&self) -> Vec<SavedWindow> {
+        let given = self.given.borrow();
+        if !given.is_empty() {
+            return given.clone();
+        }
         self.writer
             .as_ref()
             .and_then(|writer| writer.file.load().ok())
@@ -582,38 +572,34 @@ impl<V: 'static> Windows<V> {
                 // The file still has windows that aren't here yet.
                 if group.opening.borrow().is_empty() {
                     group.waiting.set(false);
-                    return cx.update(|cx| group.save_aside(cx));
+                    return cx.update(|cx| group.keep(cx));
                 }
             }
         })
         .detach();
     }
 
-    fn save_aside(&self, cx: &App) {
+    /// Saves the windows as they are now, unless one of the file is still opening.
+    pub fn keep(&self, cx: &mut App) {
         let entries = self.entries.borrow();
         // The last window saved itself when it closed.
-        if let Some(writer) = &self.writer
-            && !entries.is_empty()
-        {
-            let (writer, turn) = (writer.clone(), self.next_turn());
-            let windows = self.records(&entries, cx);
-            cx.background_executor()
-                .spawn(async move { writer.write(turn, windows) })
-                .detach();
+        if !entries.is_empty() && self.opening.borrow().is_empty() {
+            self.save(&entries, cx);
         }
     }
 
-    /// Saves before going on. Waits for a write that has begun.
-    fn save(&self, entries: &[Entry<V>], cx: &App) {
-        if let Some(writer) = &self.writer {
-            writer.write(self.next_turn(), self.records(entries, cx));
+    fn save(&self, entries: &[Entry<V>], cx: &mut App) {
+        if self.writer.is_some() {
+            self.give(self.records(entries, cx), cx);
         }
     }
 
-    fn next_turn(&self) -> u64 {
-        let turn = self.turns.get() + 1;
-        self.turns.set(turn);
-        turn
+    fn give(&self, windows: Vec<SavedWindow>, cx: &mut App) {
+        let Some(writer) = self.writer.clone().filter(|_| !windows.is_empty()) else {
+            return;
+        };
+        self.given.replace(windows.clone());
+        disk::write("windows", cx, move || writer.write(windows));
     }
 
     fn records(&self, entries: &[Entry<V>], cx: &App) -> Vec<SavedWindow> {
@@ -765,6 +751,7 @@ mod tests {
         handle
             .update(cx, |_, window, _| window.remove_window())
             .unwrap();
+        cx.run_until_parked();
     }
     fn arranged(width: u32, height: u32, cx: &mut TestAppContext) -> SavedWindow {
         let display = cx.update(|cx| tag(&*cx.primary_display().unwrap()));
@@ -881,7 +868,13 @@ mod tests {
         for path in &aside {
             fs::write(path, before).unwrap();
         }
-        cx.update(|cx| windows.forget(&["a".into()], cx));
+        cx.update(|cx| {
+            windows.forget(&["a".into()], cx);
+            // A new window can come before the disk has it.
+            let layout = windows.saved().remove(0).layout.unwrap();
+            assert_eq!(layout, "v1 - true\nb 0.5 -");
+        });
+        cx.run_until_parked();
         assert_eq!(layout(), "v1 - true\nb 0.5 -");
         assert!(aside.iter().all(|path| !path.exists()));
     }
@@ -1004,8 +997,8 @@ mod tests {
     }
 
     #[test]
-    fn an_older_save_never_replaces_a_newer_one() {
-        let scratch = Scratch::new("turns");
+    fn nothing_to_save_leaves_the_file_alone() {
+        let scratch = Scratch::new("nothing");
         let writer = Writer {
             file: scratch.file(),
             last: Mutex::default(),
@@ -1017,16 +1010,29 @@ mod tests {
             place: None,
             layout: None,
         };
-        writer.write(2, vec![window(1000)]);
-        writer.write(1, vec![window(900)]);
+        writer.write(vec![window(1000)]);
         assert_eq!(scratch.file().load().unwrap(), [window(1000)]);
-        // Nothing to save leaves the file alone too.
-        writer.write(3, vec![]);
+        writer.write(vec![]);
         assert_eq!(scratch.file().load().unwrap(), [window(1000)]);
-        // Back to what the file has, while the change in between is on its way.
-        writer.write(6, vec![window(1000)]);
-        writer.write(5, vec![window(900)]);
+        writer.write(vec![window(900)]);
+        writer.write(vec![window(1000)]);
         assert_eq!(scratch.file().load().unwrap(), [window(1000)]);
+    }
+
+    /// The disk is busy, or the volume sleeps.
+    #[gpui::test]
+    fn the_interface_never_waits_for_the_file(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("aside");
+        let windows = scratch.windows(cx);
+        open(&windows, cx);
+        let saved = arranged(1000, 700, cx);
+        cx.update(|cx| {
+            windows.keep(cx);
+            assert!(!scratch.0.exists());
+            assert_eq!(windows.saved(), std::slice::from_ref(&saved));
+        });
+        cx.run_until_parked();
+        assert_eq!(scratch.file().load().unwrap(), [saved]);
     }
 
     #[gpui::test]
@@ -1035,6 +1041,7 @@ mod tests {
         open(&scratch.windows(cx), cx);
         let saved = arranged(1000, 700, cx);
         cx.quit();
+        cx.run_until_parked();
         assert_eq!(scratch.file().load().unwrap(), [saved]);
     }
 

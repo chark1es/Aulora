@@ -3,6 +3,7 @@
 use crate::{
     Event,
     calls::{self, BackToCall, Calling, CallsFeature, Float},
+    disk,
     instance::Handed,
     lapsed::Lapsed,
     licences::LicencesFeature,
@@ -44,6 +45,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -143,6 +145,27 @@ struct Stake {
     texts: BTreeSet<u64>,
     /// What features have on its way, in their words.
     busy: Vec<SharedString>,
+}
+
+/// The work that several tabs have together, if these windows have all of its tabs, or if `all` of
+/// it goes in any case.
+fn shared(
+    shells: &[Entity<Shell>],
+    all: bool,
+    server: Option<&str>,
+    cx: &App,
+) -> Vec<(EntityId, Work)> {
+    let there = |shell: &Entity<Shell>| {
+        let id = shell.entity_id();
+        let work = shell.read(cx).shared_work(server, cx).into_iter();
+        work.map(move |(what, tabs, work)| (what, tabs, (id, work)))
+    };
+    let there: Vec<_> = shells.iter().flat_map(there).collect();
+    let goes = |what: EntityId, tabs: usize| {
+        all || there.iter().filter(|(other, ..)| *other == what).count() >= tabs
+    };
+    let gone = there.iter().filter(|(what, tabs, _)| goes(*what, *tabs));
+    gone.map(|(.., work)| work.clone()).collect()
 }
 
 impl Stake {
@@ -1021,6 +1044,8 @@ impl Desktop {
         {
             stake.texts.extend(people.unsent_mark(account.number));
         }
+        let shared = shared(&self.shells(), true, Some(server), cx);
+        stake.work.extend(shared);
         stake.loss.work = !stake.work.is_empty();
         stake.loss.drafts = !stake.texts.is_empty();
         let account = self
@@ -1233,9 +1258,13 @@ impl Desktop {
             let work = shell.read(cx).work(which, cx);
             work.into_iter().map(move |work| (id, work))
         };
-        let work: Vec<_> = shells.iter().flat_map(work).collect();
+        let mut work: Vec<_> = shells.iter().flat_map(work).collect();
         // It belongs to no window, and only goes with the app.
         let ends = closing.is_none() || last && quits;
+        // With the last window in the tray, the next one goes on with it.
+        if ends || !last {
+            work.extend(shared(&shells, ends, None, cx));
+        }
         let busy = if ends { self.busy(cx) } else { vec![] };
         let mut loss = Loss {
             busy: !busy.is_empty(),
@@ -1428,11 +1457,15 @@ impl Desktop {
             return then(cx);
         };
         let saved = people.read(cx).saved();
+        // GPUI only waits a moment for what the app itself keeps.
+        self.windows.keep(cx);
+        let files = disk::written(cx);
         let executor = cx.background_executor().clone();
         let (ends, ended) = async_channel::bounded::<()>(1);
         self.gives_up.replace(Some(ends.clone()));
         let writes = async move {
             saved.await;
+            files.await;
             let _ = ends.try_send(());
         };
         executor.spawn(writes).detach();
@@ -2124,7 +2157,7 @@ impl Desktop {
 
     /// Loads the preferences and writes every change to them.
     fn keep_settings(self: Rc<Self>, cx: &mut App) {
-        let Some(file) = SettingsFile::for_this_run() else {
+        let Some(file) = SettingsFile::for_this_run().map(Arc::new) else {
             return;
         };
         let loaded = file.load().unwrap_or_else(|error| {
@@ -2146,15 +2179,18 @@ impl Desktop {
             if *written.borrow() == now {
                 return;
             }
-            let saved = file.save(&SavedSettings {
+            let settings = SavedSettings {
                 text_size: now.text_size,
                 reduce_motion: now.reduce_motion,
                 quit_on_close: now.quit_on_close,
                 keys: now.keys.clone(),
+            };
+            let file = file.clone();
+            disk::write("settings", cx, move || {
+                if let Err(error) = file.save(&settings) {
+                    record(Level::Error, "settings", format!("save: {error}"));
+                }
             });
-            if let Err(error) = saved {
-                record(Level::Error, "settings", format!("save: {error}"));
-            }
             let keys_changed = written.borrow().keys != now.keys;
             written.replace(now);
             if keys_changed && cfg!(target_os = "macos") {

@@ -123,6 +123,13 @@ pub trait Screen: 'static {
         self.draft(cx).is_some_and(|draft| !draft.trim().is_empty())
     }
 
+    /// Work in here that other tabs show as well, so that [`Self::unsaved`] is false: what they
+    /// share, and how many of them there are. To close one loses nothing. Whatever takes all of
+    /// them away has to ask, see [`Shell::shared_work`].
+    fn shared(&self, _cx: &App) -> Option<(EntityId, usize)> {
+        None
+    }
+
     /// What was open beside the object itself, and which part had the keyboard, in a word of the
     /// screen's own. `focus` is what had it when the window closed to the tray. Nothing if a new
     /// screen is the same by itself.

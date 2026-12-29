@@ -886,4 +886,10 @@ impl Screen for SettingsScreen {
         let last = view.model.as_ref().map(|model| model.read(cx).views);
         last.is_none_or(|views| views <= 1) && self.draft(cx).is_some()
     }
+
+    fn shared(&self, cx: &App) -> Option<(EntityId, usize)> {
+        let model = self.0.read(cx).model.as_ref()?;
+        let views = model.read(cx).views;
+        (views > 1 && self.draft(cx).is_some()).then(|| (model.entity_id(), views))
+    }
 }
