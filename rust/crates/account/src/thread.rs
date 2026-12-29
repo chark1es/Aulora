@@ -20,6 +20,7 @@ use std::{
     time::Duration,
 };
 
+use aulora_api::Id;
 use aulora_api_client::{Gate, Origin, check};
 use rustls::crypto::CryptoProvider;
 use tokio::{
@@ -50,6 +51,9 @@ pub trait Vault {
     /// False if these sign-ins last only until the app ends. Never writes anything in the
     /// clear.
     fn write(&mut self, saved: &Saved) -> bool;
+    /// Whether the sign-in with this session is still there, as far as this knows. A write that
+    /// failed can have left all of them, or none.
+    fn has(&self, session: &Id) -> bool;
     /// Where it stands who has left. It has to be the folder of [`Net::noting`].
     fn left(&self) -> Option<&Left> {
         None
@@ -282,12 +286,8 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
                 saved,
                 gone,
             } => {
-                let (kept, noted) = left::keep(&mut self.vault, &saved, &gone);
-                desk.tell(Event::Saved {
-                    ticket,
-                    kept,
-                    noted,
-                });
+                let (kept, gone) = left::keep(&mut self.vault, &saved, &gone);
+                desk.tell(Event::Saved { ticket, kept, gone });
             }
             Do::Check { ticket, origin } => {
                 let server = self.server(&origin);
@@ -511,6 +511,10 @@ mod tests {
         }
 
         fn write(&mut self, _: &Saved) -> bool {
+            false
+        }
+
+        fn has(&self, _: &Id) -> bool {
             false
         }
     }

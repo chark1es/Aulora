@@ -11,7 +11,7 @@ use std::{
 
 use aulora_api::Id;
 
-use crate::{Do, Saved, Unopened, thread::Vault};
+use crate::{Departed, Do, Saved, Unopened, thread::Vault};
 
 /// Which sessions are signed in on this device, for another process of the same app that reads the
 /// key store too. What it finds there can be older than what somebody has done since. So it takes
@@ -154,17 +154,27 @@ pub(crate) fn recall(vault: &mut impl Vault) -> Result<Saved, Unopened> {
     Ok(saved)
 }
 
-/// Writes these down. `gone` are sessions that were there before. Says whether it is kept, and if
-/// not, whether at least the next start knows who has left.
-pub(crate) fn keep(vault: &mut impl Vault, saved: &Saved, gone: &[Id]) -> (bool, bool) {
+/// Writes these down. `gone` are sessions that were there before. Says whether those who stay are
+/// kept, and what is still there of those who left.
+pub(crate) fn keep(vault: &mut impl Vault, saved: &Saved, gone: &[Id]) -> (bool, Departed) {
     if vault.write(saved) {
         if let Some(left) = vault.left() {
             left.done(gone.iter().map(Id::as_str));
         }
-        return (true, true);
+        return (true, Departed::Gone);
     }
-    // Without a folder this device never keeps a sign-in, so there is none to come back.
-    (false, vault.left().is_none_or(|left| left.note(gone)))
+    // Some vaults give up all of it then, so that nobody comes back who has left. Others have what
+    // they had before, and then nothing is wrong for whoever stays.
+    let mut stay = saved.accounts.iter();
+    let kept = !gone.is_empty() && stay.all(|kept| vault.has(&kept.session));
+    let departed = if !gone.iter().any(|session| vault.has(session)) {
+        Departed::Gone
+    } else if vault.left().is_some_and(|left| left.note(gone)) {
+        Departed::Noted
+    } else {
+        Departed::Unsure
+    };
+    (kept, departed)
 }
 
 #[cfg(test)]
@@ -190,6 +200,12 @@ mod tests {
                 self.has = saved.clone();
             }
             !self.stuck
+        }
+        fn has(&self, session: &Id) -> bool {
+            self.has
+                .accounts
+                .iter()
+                .any(|kept| kept.session == *session)
         }
         fn left(&self) -> Option<&Left> {
             Some(&self.left)
@@ -290,12 +306,15 @@ mod tests {
         let order = leaves(&["s1"], &["s2", "s3"]);
         vault.left.note_order(&order);
         // Something older is written first, and still has it.
-        assert_eq!(keep(&mut vault, &saved(&["s1", "s2"]), &[]), (true, true));
+        assert_eq!(
+            keep(&mut vault, &saved(&["s1", "s2"]), &[]),
+            (true, Departed::Gone)
+        );
         assert_eq!(vault.left.all().unwrap().len(), 1);
         let Do::Keep { saved, gone, .. } = &order else {
             unreachable!()
         };
-        assert_eq!(keep(&mut vault, saved, gone), (true, true));
+        assert_eq!(keep(&mut vault, saved, gone), (true, Departed::Gone));
         assert!(vault.left.all().unwrap().is_empty());
         // The same person has signed in once more, which is another session.
         assert_eq!(recall(&mut vault).as_ref(), Ok(saved));
@@ -312,19 +331,43 @@ mod tests {
         vault.left = Left::new(file.join("signed-out"));
         let gone = [id("s1")];
         vault.stuck = true;
-        assert_eq!(keep(&mut vault, &saved(&["s2"]), &gone), (false, false));
+        let stays = saved(&["s2"]);
+        assert_eq!(keep(&mut vault, &stays, &gone), (true, Departed::Unsure));
         // Nobody knows who has left, so nobody is signed in by that.
         #[cfg(unix)]
         assert_eq!(recall(&mut vault), Err(Unopened::Busy));
         // The key store alone is enough.
         vault.stuck = false;
-        assert_eq!(keep(&mut vault, &saved(&["s2"]), &gone), (true, true));
+        assert_eq!(
+            keep(&mut vault, &saved(&["s2"]), &gone),
+            (true, Departed::Gone)
+        );
         fs::remove_file(&file).unwrap();
         // And so is the mark alone.
         vault.left = Left::new(file.clone());
         vault.stuck = true;
-        assert_eq!(keep(&mut vault, &saved(&[]), &[id("s2")]), (false, true));
+        let last = keep(&mut vault, &saved(&[]), &[id("s2")]);
+        assert_eq!(last, (true, Departed::Noted));
         assert_eq!(recall(&mut vault), Ok(saved(&[])));
         fs::remove_dir_all(&file).unwrap();
+    }
+
+    /// A phone's vault deletes its file then, because that could bring somebody back.
+    #[test]
+    fn a_vault_that_gave_up_everything_loses_those_who_stay() {
+        let mut vault = vault("gives-up");
+        vault.stuck = true;
+        vault.has = saved(&[]);
+        let came = keep(&mut vault, &saved(&["s2"]), &[id("s1")]);
+        assert_eq!(came, (false, Departed::Gone));
+        // And somebody new isn't in it, whoever has left before.
+        vault.has = saved(&["s1", "s2"]);
+        let came = keep(&mut vault, &saved(&["s2", "s3"]), &[id("s1")]);
+        assert_eq!(came, (false, Departed::Noted));
+        assert_eq!(
+            keep(&mut vault, &saved(&["s2", "s3"]), &[]),
+            (false, Departed::Gone)
+        );
+        fs::remove_dir_all(&vault.left.0).unwrap();
     }
 }

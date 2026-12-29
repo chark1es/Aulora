@@ -146,6 +146,10 @@ impl network::Vault for Borrowed {
     fn write(&mut self, _: &Saved) -> bool {
         true
     }
+
+    fn has(&self, _: &Id) -> bool {
+        true
+    }
 }
 
 /// What the push is about. Nothing if this process can't find out.

@@ -114,8 +114,8 @@ const UNSAVED: &str = "This phone couldn’t save your sign-in. You’ll have to
 const UNTOLD: &str = "You’re signed out on this phone, but the server couldn’t be told. End the \
     session from another device.";
 
-const UNDELETED: &str = "This phone couldn’t delete your sign-in yet. It tries again when Aulora starts, and \
-    nobody is signed in until then.";
+const UNDELETED: &str = "This phone couldn’t delete the sign-in that you left yet. It tries again when Aulora \
+    starts, and doesn’t sign you in with it.";
 
 const UNSETTLED: &str = "This phone couldn’t delete your sign-in yet, or write down that you signed out. Aulora \
     goes on trying while it is open. If it closes before that, you may still be signed in at the \

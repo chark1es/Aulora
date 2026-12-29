@@ -4,6 +4,7 @@
 
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
+use aulora_api::Id;
 use aulora_api_client::{Secret, sign_in::PendingVisit};
 use aulora_storage::{Account as Owner, KeyError, SecretVault};
 
@@ -30,6 +31,11 @@ impl<V: SecretVault> thread::Vault for Vault<V> {
     }
     fn write(&mut self, saved: &Saved) -> bool {
         Self::write(self, saved)
+    }
+    fn has(&self, session: &Id) -> bool {
+        let holds = self.holds.iter();
+        let mut all = holds.flat_map(|holds| holds.accounts.values());
+        all.any(|kept| kept.session == *session)
     }
     fn left(&self) -> Option<&Left> {
         self.left.as_ref()

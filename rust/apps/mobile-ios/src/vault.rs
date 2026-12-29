@@ -12,6 +12,7 @@ use std::{
 };
 
 use aulora_account::{Kept, Left, Saved, Unopened, thread};
+use aulora_api::Id;
 use aulora_api_client::Secret;
 
 /// The one item in the keychain.
@@ -62,10 +63,12 @@ impl<I: Item> Vault<I> {
 
     /// Whether nothing is left that could sign anyone in again.
     fn clear(&mut self) -> bool {
-        self.holds.clear();
         let deleted = self.item.delete();
         // Without it, an item that couldn't be deleted now goes with the next start.
         let unmarked = fs::remove_file(&self.mark).is_ok() || !self.mark.exists();
+        if deleted || unmarked {
+            self.holds.clear();
+        }
         deleted || unmarked
     }
 }
@@ -73,6 +76,10 @@ impl<I: Item> Vault<I> {
 impl<I: Item> thread::Vault for Vault<I> {
     fn left(&self) -> Option<&Left> {
         Some(&self.left)
+    }
+
+    fn has(&self, session: &Id) -> bool {
+        self.holds.iter().any(|held| held.session == *session)
     }
 
     fn read(&mut self) -> Result<Saved, Unopened> {
@@ -130,7 +137,6 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use aulora_account::thread::Vault as _;
-    use aulora_api::Id;
     use aulora_api_client::Origin;
 
     use super::*;
@@ -257,7 +263,9 @@ mod tests {
         keychain.full.set(true);
         assert!(!vault.write(&saved(&["mira", "theo"])));
         assert_eq!(folder.vault(&keychain).read(), Ok(saved(&["mira"])));
+        assert!(vault.has(&saved(&["mira"]).accounts[0].session));
         assert!(!vault.write(&saved(&["theo"])));
+        assert!(vault.holds.is_empty());
         assert_eq!(folder.vault(&keychain).read(), Ok(Saved::default()));
         // The first sign-in on a phone that can't keep it leaves no trace either.
         assert!(!folder.vault(&keychain).write(&saved(&["mira"])));

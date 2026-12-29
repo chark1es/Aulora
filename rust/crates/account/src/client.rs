@@ -13,8 +13,8 @@ use aulora_api_client::{
 };
 
 use crate::{
-    Account, Act, Ask, Asked, Bytes, Chance, Do, Enter, Event, Gone, Kept, Lapse, Now, Once,
-    Refusal, Remembered, Saved, Tickets, Timer, Told, Unopened,
+    Account, Act, Ask, Asked, Bytes, Chance, Departed, Do, Enter, Event, Gone, Kept, Lapse, Now,
+    Once, Refusal, Remembered, Saved, Tickets, Timer, Told, Unopened,
     account::{Work, query, query_by_name},
     enter::Outcome,
     once::Makes,
@@ -277,11 +277,9 @@ impl Accounts {
     pub fn handle(&mut self, event: Event, now: Now) -> Vec<Do> {
         match event {
             Event::Recalled(saved) => self.recalled(saved, now),
-            Event::Saved {
-                ticket,
-                kept,
-                noted,
-            } if self.leaving.contains_key(&ticket) => self.has_left(ticket, (kept, noted), now),
+            Event::Saved { ticket, kept, gone } if self.leaving.contains_key(&ticket) => {
+                self.has_left(ticket, kept, gone, now)
+            }
             Event::Saved { ticket, kept, .. } => match self.tickets.waiting.remove(&ticket) {
                 // Without the file it still works, unless the system ends the app meanwhile.
                 Some(Asked::Browse(page)) => {
@@ -350,7 +348,8 @@ impl Accounts {
                 |account| account.number == number,
                 |account, tickets| account.recount(tickets),
             ),
-            Event::Woke(Timer::Leave) if self.is_leaving() => vec![self.keep(Asked::Nothing)],
+            // Whoever is here has heard already whether their own sign-in is kept.
+            Event::Woke(Timer::Leave) if self.is_leaving() => vec![self.keep(Asked::Mark)],
             Event::Woke(Timer::Leave) => vec![],
         }
     }
@@ -362,12 +361,12 @@ impl Accounts {
     }
 
     /// What came of leaving some sessions out of the saved ones.
-    fn has_left(&mut self, ticket: u64, (kept, noted): (bool, bool), now: Now) -> Vec<Do> {
+    fn has_left(&mut self, ticket: u64, kept: bool, how: Departed, now: Now) -> Vec<Do> {
         let gone = self.leaving.remove(&ticket).unwrap_or_default();
         let is_new = gone.iter().any(|own| !self.unsettled.contains(own));
         self.unsettled.retain(|own| !gone.contains(own));
         let mut out = vec![];
-        if !kept && !noted {
+        if how == Departed::Unsure {
             self.unsettled.extend(gone);
             let timer = Timer::Leave;
             out.push(Do::Wake {
@@ -375,16 +374,13 @@ impl Accounts {
                 after: LEAVE_AGAIN,
             });
         }
-        if !kept && is_new {
+        if how != Departed::Gone && is_new {
+            let noted = how == Departed::Noted;
             self.told.push(Told::Undeleted { noted });
         }
-        // It can have been about something else too.
-        let saved = Event::Saved {
-            ticket,
-            kept: true,
-            noted: true,
-        };
-        out.extend(self.handle(saved, now));
+        // And what it means for everybody else.
+        let gone = Departed::Gone;
+        out.extend(self.handle(Event::Saved { ticket, kept, gone }, now));
         out
     }
 

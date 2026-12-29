@@ -167,15 +167,26 @@ pub enum Unopened {
     Lost,
 }
 
+/// What this device still has of a sign-in after somebody has left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Departed {
+    /// Nothing. Also if nobody has left.
+    Gone,
+    /// It couldn't be deleted. The next start knows that, tries again and signs nobody in with it.
+    Noted,
+    /// The same, and nobody could write that down either. The next start could sign them in again.
+    Unsure,
+}
+
 /// What happened.
 pub enum Event {
     Recalled(Result<Saved, Unopened>),
     Saved {
         ticket: u64,
-        /// False if it lasts only until the app ends.
+        /// False if the sign-ins of those who are here last only until the app ends.
         kept: bool,
-        /// Whether the next start knows at least who has left, and signs nobody in who has.
-        noted: bool,
+        /// What is still there of those who have left with this.
+        gone: Departed,
     },
     Checked {
         ticket: u64,

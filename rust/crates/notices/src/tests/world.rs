@@ -11,7 +11,7 @@ use std::{
 };
 
 use aulora_account::{
-    Accounts, Chance, Do, Event, Kept, Now, Saved, Timer,
+    Accounts, Chance, Departed, Do, Event, Kept, Now, Saved, Timer,
     fixtures::{self, id},
 };
 use aulora_api::{
@@ -692,12 +692,8 @@ impl App {
                     self.timers.insert(timer, self.now().ticks + after);
                 }
                 Do::Keep { ticket, .. } => {
-                    let (kept, noted) = (true, true);
-                    self.events.push_back(Event::Saved {
-                        ticket,
-                        kept,
-                        noted,
-                    });
+                    let (kept, gone) = (true, Departed::Gone);
+                    self.events.push_back(Event::Saved { ticket, kept, gone });
                 }
                 _ => {}
             }

@@ -61,8 +61,8 @@ const PAST_LOST: &str = "The earlier Aulora app may still have data of this acco
     app can’t read it now, so it can’t remove it.";
 const UNSAVED: &str = "This computer couldn’t save your sign-in. You’ll have to sign in again after \
     you quit Aulora.";
-const UNDELETED: &str = "This computer couldn’t delete your sign-in yet. Aulora tries again at its next \
-    start, and nobody is signed in until then.";
+const UNDELETED: &str = "This computer couldn’t delete the sign-in that you left yet. Aulora tries again \
+    at its next start, and doesn’t sign you in with it.";
 const UNSETTLED: &str = "This computer couldn’t delete your sign-in yet, or write down that you signed \
     out. Aulora goes on trying while it is open. If it closes before that, you may still be signed \
     in at the next start.";
