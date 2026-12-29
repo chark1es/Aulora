@@ -437,7 +437,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: name, place and people of a file | 22.5 kB (now 21 kB) |
 | Later: what a search for files finds | 9 kB (now 8 kB) |
 | Later: Google Drive | 38.6 kB (now 38 kB) |
-| Later: one file | 29.2 kB (now 29 kB) |
+| Later: one file | 29.8 kB (now 29.2 kB) |
 | Later: notices | 110 kB (now 103 kB) |
 | Later: For you | 20 kB (now 15 kB) |
 | Later: settings of notices | 40 kB (now 25 kB) |

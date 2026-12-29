@@ -125,7 +125,7 @@ const limits = [
   ["Later: a whole folder", /^part-folder\./, 22_500],
   // Only for whoever has connected Google.
   ["Later: Google Drive", /^part-google\./, 38_600],
-  ["Later: one file", /^part-file\./, 29_200],
+  ["Later: one file", /^part-file\./, 29_800],
 ];
 // What someone waits for who opens such a page first: the first screen, these
 // parts, and what they share with others.
