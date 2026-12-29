@@ -7,6 +7,7 @@ use aulora_api::{
     Id,
     board::{Board, BoardSnapshot, Card, CardSummary, UpdateBoard},
 };
+use aulora_api_client::Again;
 use aulora_client_board::{Filter, Live, tracked_ms};
 
 use crate::{BoardSpot, Form, Fresh, Setting, StrayKey, forms::Forms};
@@ -73,6 +74,8 @@ pub struct Open {
     /// How many views and open cards need it.
     pub(crate) holds: u32,
     pub(crate) fresh: Fresh,
+    /// When to ask for it again, if it is gone.
+    pub(crate) again: Again,
     /// The last event that is in here. The same one can come twice.
     pub(crate) seq: i64,
     pub(crate) live: Option<Live>,
@@ -100,6 +103,7 @@ impl Open {
             id,
             holds: 0,
             fresh: Fresh::Loading,
+            again: Again::default(),
             seq: 0,
             live: None,
             loaded: false,

@@ -847,6 +847,52 @@ fn notes_that_nobody_may_see_are_never_followed_twice() {
     assert_eq!(hand.book.state(), State::Loading);
 }
 
+/// The rights are back already when the end of the stream arrives.
+#[test]
+fn notes_whose_end_comes_late_are_asked_for_again() {
+    let mut hand = Hand::new(library(vec![summary("a", 1)]));
+    hand.open(&note("a", 1, "one"));
+    let ends = |hand: &mut Hand| {
+        let error = failure(Code::Denied, "No.");
+        let stream = STREAM.to_owned();
+        hand.hear(&News::Closed { stream, error });
+        hand.may(&ALL);
+        hand.wants.clear();
+    };
+    let asks = |hand: &Hand| {
+        hand.wants
+            .iter()
+            .filter(|want| **want == Want::Follow(None))
+            .count()
+    };
+    let comes = |hand: &mut Hand| {
+        hand.hear(&News::Snapshot {
+            stream: STREAM.into(),
+            head: 20,
+            data: json!(library(vec![summary("a", 1)])),
+        });
+    };
+    ends(&mut hand);
+    // Nobody has asked for this one.
+    comes(&mut hand);
+    assert_eq!(hand.book.state(), State::Hidden);
+    hand.pass(4_999);
+    assert_eq!(asks(&hand), 0);
+    hand.pass(1);
+    assert_eq!(asks(&hand), 1);
+    ends(&mut hand);
+    hand.pass(9_999);
+    assert_eq!(asks(&hand), 0);
+    hand.pass(1);
+    assert_eq!((asks(&hand), hand.book.state()), (1, State::Hidden));
+    comes(&mut hand);
+    assert_eq!(hand.book.state(), State::Here);
+    hand.answer(&note("a", 1, "one"));
+    assert_eq!(hand.page("a").body(), "one");
+    hand.pass(600_000);
+    assert_eq!(asks(&hand), 1);
+}
+
 /// Somebody else saves between the question and the answer, or between that and the server.
 #[test]
 fn an_earlier_version_never_goes_over_what_nobody_has_seen() {

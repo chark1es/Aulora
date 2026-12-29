@@ -105,7 +105,7 @@ pub(crate) fn snapshot() -> BoardSnapshot {
     }
 }
 
-fn card() -> Card {
+pub(crate) fn card() -> Card {
     Card {
         board: id("b"),
         summary: summary("c1", "todo"),
@@ -1723,6 +1723,89 @@ fn a_board_that_comes_back_opens_again_by_itself() {
     assert_eq!(rig.wants, [follow]);
     rig.hears_board(9, snapshot());
     assert_eq!(rig.column("todo"), ["c1", "c2"]);
+}
+
+impl Rig {
+    /// How often this stream was asked for from its beginning.
+    fn asks_for(&self, wanted: &str) -> usize {
+        let follow = Want::Follow {
+            stream: wanted.into(),
+            from: None,
+        };
+        self.wants.iter().filter(|want| **want == follow).count()
+    }
+
+    fn lists(&mut self, seq: i64, board: Option<BoardSummary>) {
+        let change = BoardChange { id: id("b"), board };
+        self.event("boards", seq, "board", change);
+    }
+}
+
+#[test]
+fn an_open_card_is_back_with_its_board() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    rig.closes("board:b");
+    rig.closes("card:c1");
+    rig.lists(2, None);
+    rig.waits(60_000);
+    rig.quiet();
+    rig.lists(3, Some(listed("b")));
+    // Not before the server has sent it.
+    let is_gone = |rig: &Rig| rig.boards.board(&id("b")).unwrap().fresh().is_gone();
+    assert!(is_gone(&rig) && rig.sheet().fresh().is_gone());
+    assert_eq!((rig.asks_for("board:b"), rig.asks_for("card:c1")), (1, 0));
+    rig.hears_board(9, snapshot());
+    assert!(!is_gone(&rig) && rig.sheet().fresh().is_gone());
+    assert_eq!(rig.asks_for("card:c1"), 1);
+    rig.arrives("card:c1", 9, whole(card()));
+    assert_eq!(*rig.sheet().fresh(), Fresh::Now);
+    assert_eq!(rig.sheet().card().unwrap().notes, "Bring nails");
+    // Whatever someone writes now is kept like before.
+    rig.write(Spot::Notes, "Bring tar");
+    rig.waits(500);
+    assert!(has_unsaved(&rig.store).unwrap());
+    rig.comes_back();
+    rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+    assert_eq!(rig.sheet().text(&Spot::Notes), "Bring tar");
+}
+
+#[test]
+fn an_end_that_comes_after_the_return_is_asked_about_again() {
+    let mut rig = Rig::ready();
+    rig.lists(2, None);
+    rig.lists(3, Some(listed("b")));
+    rig.quiet();
+    rig.closes("board:b");
+    rig.waits(4_999);
+    assert_eq!(rig.asks_for("board:b"), 0);
+    rig.waits(1);
+    assert_eq!(rig.asks_for("board:b"), 1);
+    // Refused again, it waits for longer.
+    rig.closes("board:b");
+    rig.waits(9_999);
+    assert_eq!(rig.asks_for("board:b"), 1);
+    rig.waits(1);
+    assert_eq!(rig.asks_for("board:b"), 2);
+    rig.hears_board(9, snapshot());
+    assert_eq!(rig.column("todo"), ["c1", "c2"]);
+    rig.waits(600_000);
+    assert_eq!(rig.asks_for("board:b"), 2);
+
+    // The same with the whole list, for whoever may see boards.
+    rig.closes("boards");
+    rig.quiet();
+    rig.waits(5_000);
+    assert_eq!(rig.asks_for("boards"), 1);
+    assert!(rig.boards.fresh().is_gone());
+    rig.arrives("boards", 20, vec![listed("b")]);
+    assert_eq!((rig.boards.list().len(), rig.asks_for("board:b")), (1, 1));
+    let nobody = person(&[]);
+    rig.call(|boards, now| boards.set_rights(Some(&nobody), now));
+    rig.closes("boards");
+    rig.quiet();
+    rig.waits(600_000);
+    assert_eq!(rig.asks_for("boards"), 0);
 }
 
 #[test]

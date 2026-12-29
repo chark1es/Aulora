@@ -11,7 +11,7 @@ use aulora_api::{
     access::{Me, Permission},
     notes::{GetNote, Library, ListNotes, Note, NoteSummary, SearchNotes, Tag},
 };
-use aulora_api_client::{Link, News};
+use aulora_api_client::{Again, Link, News};
 use aulora_client_notes::{Branch, Editing, Order, Shelves, Which};
 
 use crate::{
@@ -78,6 +78,13 @@ pub struct Notebook {
     /// The server closed the stream, whatever the rights say. It is tried again when they
     /// change, or with the next connection.
     barred: bool,
+    /// When to ask for it once more all the same.
+    again: Again,
+    /// Their rights and the workspace say that they may see notes.
+    sees: bool,
+    /// Notes that views showed when access ended: how many of them, and whether one looked at the
+    /// history. They show it again if access comes back.
+    pub(crate) left: BTreeMap<Id, (usize, bool)>,
     /// The device has said what it has.
     opened: bool,
     /// Somebody needs the library. Before that, only what isn't saved is worth a request.
@@ -118,6 +125,9 @@ impl Notebook {
             rights: None,
             state: State::Loading,
             barred: false,
+            again: Again::default(),
+            sees: false,
+            left: BTreeMap::new(),
             opened: false,
             wanted: false,
             fetching: false,
@@ -279,8 +289,11 @@ impl Notebook {
                 out.say(Say::Note(note.clone()));
             }
         }
+        self.sees = sees;
         if !sees {
             self.lose(&mut out);
+            // It comes back with the rights, or with the workspace's choice.
+            (self.barred, self.again) = (false, Again::default());
         } else if self.state == State::Hidden && !self.barred {
             self.state = State::Loading;
             out.say(Say::Library);
@@ -312,6 +325,8 @@ impl Notebook {
                 (self.online, self.fresh) = (false, false);
                 self.met(&mut out);
             }
+            News::Snapshot { stream, .. }
+                if stream == STREAM && self.state == State::Hidden && !self.again.is_asked() => {}
             News::Snapshot { stream, head, data } if stream == STREAM => {
                 match serde_json::from_value(data.clone()) {
                     Ok(library) => self.snapshot(*head, library, now, &mut out),
@@ -338,11 +353,14 @@ impl Notebook {
                 self.trouble = Some(error.message.clone());
                 out.say(Say::Library);
             }
-            News::Closed { stream, .. }
-                if (stream == STREAM || stream == WORKSPACE) && self.state != State::Hidden =>
-            {
+            News::Closed { stream, .. } if stream == STREAM => {
+                self.barred = true;
+                self.lose(&mut out);
+                self.again.ended(now.ticks);
+            }
+            News::Closed { stream, .. } if stream == WORKSPACE && self.state != State::Hidden => {
                 // The rights are gone with the workspace, and come with it again.
-                self.barred = stream == STREAM;
+                self.barred = false;
                 self.lose(&mut out);
             }
             _ => {}
@@ -372,6 +390,15 @@ impl Notebook {
     fn snapshot(&mut self, head: i64, library: Library, now: Now, out: &mut Out) {
         (self.head, self.seen) = (head, head);
         self.state = State::Here;
+        (self.barred, self.again) = (false, Again::default());
+        for (note, (views, looks)) in std::mem::take(&mut self.left) {
+            let page = self.pages.entry(note.clone()).or_default();
+            page.views += views;
+            if looks {
+                page.history.get_or_insert_default();
+            }
+            out.say(Say::Note(note));
+        }
         self.at = Some(now.server);
         // What an earlier snapshot still asked for has other places in the list.
         self.asks.retain(|_, asked| *asked != Asked::List);
@@ -611,6 +638,10 @@ impl Notebook {
         let pages = std::mem::take(&mut self.pages);
         let words = pages.into_iter().filter_map(|(note, page)| {
             out.say(Say::Note(note.clone()));
+            if page.views > 0 {
+                let looks = page.history.is_some();
+                self.left.insert(note.clone(), (page.views, looks));
+            }
             let text = page.own_words();
             (!text.is_empty()).then_some(Rescued { note, text })
         });
@@ -697,6 +728,13 @@ impl Notebook {
 
     /// Everything that each call ends with.
     pub(crate) fn finish(&mut self, mut out: Out, now: Now) -> Out {
+        if self.online && self.again.is_due(now.ticks) {
+            let hidden = self.state == State::Hidden && self.opened && self.wanted;
+            if hidden && self.sees {
+                self.again.asks();
+                out.wants.push(Want::Follow(None));
+            }
+        }
         if self.online
             && let Some((round, question)) = self.search.leaves(now.ticks)
         {
@@ -718,7 +756,8 @@ impl Notebook {
             let server = server.into_iter().filter(move |_| online);
             server.chain([page.write_at]).flatten()
         });
-        let own = [self.rest_at, self.search.due()].into_iter().flatten();
+        let own = [self.rest_at, self.search.due(), self.again.wake()];
+        let own = own.into_iter().flatten();
         let own = own.filter(|_| online);
         let ends = self.timeout_ends(now);
         let next = due.chain(own).chain(ends).min();

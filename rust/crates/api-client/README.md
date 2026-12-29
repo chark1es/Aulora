@@ -7,6 +7,7 @@ phone. It has no network code, no views and no storage, and it never reads a clo
 | --- | --- |
 | [`check`](src/gate.rs) | Whether this client can use this server. Nothing else runs before it says `Gate::Open` |
 | [`Connection`](src/connection.rs) | What to say on the socket: when to connect again, when a quiet connection counts as lost, which streams to ask for again, and sending an operation again under the same ID |
+| [`Again`](src/again.rs) | When to ask again for a stream that the server has ended, because access can come back |
 | [`Origin`](src/origin.rs) | Which server someone means by the address that they typed. HTTPS, except on this device |
 | [`SignIn`](src/sign_in.rs) | Each step of signing in, registering and visiting a provider |
 | [`Route`](src/route.rs) | Where every channel, card, note and page is, so that a link means the same in every client |
