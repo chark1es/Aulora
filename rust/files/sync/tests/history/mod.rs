@@ -235,12 +235,16 @@ async fn copies_match(world: &World) -> Result<(), String> {
 
 async fn step(world: &mut World, rng: &mut ChaCha8Rng) {
     if rng.random_bool(0.12) {
+        runner::tell(|| "decide".into());
         return decide(world, rng).await;
     }
     if rng.random_bool(0.06) {
+        runner::tell(|| "share".into());
         return share(world, rng);
     }
-    match rng.random_range(0..100) {
+    let what = rng.random_range(0..100);
+    runner::tell(|| format!("step {what} at {}", world.clock.now()));
+    match what {
         0..18 => save(world, rng).await,
         18..24 => edit(world, rng).await,
         24..28 => die_discovering(world, rng).await,
@@ -274,6 +278,7 @@ async fn step(world: &mut World, rng: &mut ChaCha8Rng) {
 /// With no more faults or edits, a link that is active and says nothing has
 /// both sides equal.
 pub async fn settled(world: &World) -> Result<(), String> {
+    runner::tell(|| "no more faults or edits".into());
     world.fake.state().faults.clear();
     world.fake.clear_hook();
     world.fake.settle();
@@ -327,6 +332,7 @@ pub async fn run(base: Base, seed: u64, bug: Option<Planted>) -> Result<(), Stri
     }
     // Most histories end by pushing through whatever was set up.
     if rng.random_bool(0.5) {
+        runner::tell(|| "a last race".into());
         faults::race(&mut world, &mut rng).await;
     }
     settled(&world).await?;

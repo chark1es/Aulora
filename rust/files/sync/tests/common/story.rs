@@ -1,6 +1,6 @@
 //! What step 4 made of a story, as its cases ask for it.
 
-use super::{Kind, Side, World, pdf};
+use super::{Kind, Side, World, pdf, runner};
 use aulora_drive_sync::Capture;
 use aulora_files::{Choice, Resolve};
 
@@ -66,6 +66,7 @@ impl World {
 
     /// A person resolves the newest open conflict. Gives the resolution.
     pub async fn resolve(&self, choice: Choice) -> i64 {
+        runner::tell(|| format!("  a conflict is resolved: {choice:?}"));
         let merged = matches!(choice, Choice::Merged).then(|| pdf("synthetic-merged"));
         let files = &self.base.files;
         let open = files.conflicts(&self.mira, &self.file).await.unwrap();
