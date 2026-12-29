@@ -98,7 +98,11 @@ class Plan(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "nothing is signed.*\n- the environment release-signing"):
             release.decide(facts(**dry, unguarded=["release-signing"]))
         plan, why = release.decide(facts(**dry, unguarded=["rust-release"]))
-        self.assertEqual((plan["publish"], len(why)), (False, 1))
+        self.assertFalse(plan["publish"])
+        # A dry run goes on, and says what a release would need: nobody typed the tag out either.
+        self.assertEqual(len(why), 2, why)
+        self.assertIn("typed out", why[0])
+        self.assertIn("the environment rust-release asks nobody", why[1])
         environments = {
             "guarded": {"protection_rules": [
                 {"type": "branch_policy"}, {"type": "required_reviewers", "reviewers": [{"type": "User"}]}]},

@@ -9,7 +9,7 @@ writes the files that people download. It never publishes anything.
     release.py assemble <in> <out>        every file of the release
     release.py sums <folder> [--check]    SHA256SUMS
     release.py sign <file>                signs it with AULORA_RELEASE_PRIVATE_KEY
-    release.py verify <file>              looks at that with AULORA_RELEASE_KEYS
+    release.py verify <file>              looks at that with the public keys that `plan` handed on
     release.py back <ours> <back>         whether GitHub gave back exactly our files
     release.py out <tag>                  is it public already? For GITHUB_OUTPUT
     release.py same <approved> <public>   whether a public version is the approved one
@@ -1009,7 +1009,7 @@ def sign(file, key):
 def verify(file, keys):
     """Whether one of the keys that are built into every program signed exactly these bytes."""
     if wrong := bad_keys(keys):
-        raise Refused(f"AULORA_RELEASE_KEYS {wrong}")
+        raise Refused(f"rust/deploy/release/{KEYS.name} {wrong}")
     file = pathlib.Path(file)
     try:
         signature = base64.b64decode(pathlib.Path(f"{file}.sig").read_text().strip(), validate=True)
@@ -1021,7 +1021,7 @@ def verify(file, keys):
                 key=PUBLIC_FORM + base64.b64decode(key), data=data, signature=signature) is not None
         for key in re.split("[, ]", keys) if key
     ):
-        raise Refused(f"{file.name} isn't signed with one of the keys in AULORA_RELEASE_KEYS")
+        raise Refused(f"{file.name} isn't signed with one of the keys in rust/deploy/release/{KEYS.name}")
 
 
 def same(approved, public):
