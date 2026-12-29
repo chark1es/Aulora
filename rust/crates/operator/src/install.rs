@@ -688,11 +688,12 @@ impl Installer<'_> {
     fn release(&self, env: &EnvFile) -> anyhow::Result<Release> {
         let own = env.get("AULORA_UPDATE_MANIFEST_URL");
         let own = self.options.release.as_deref().or(own);
-        update::fetch(
+        let offer = update::fetch(
             self.machine,
             release::address(own, env.get("AULORA_UPDATE_CHANNEL")),
             env.get("AULORA_RELEASE_PUBLIC_KEY"),
-        )
+        );
+        Ok(offer?.release)
     }
 
     fn ports(&self, env: &EnvFile) -> anyhow::Result<()> {

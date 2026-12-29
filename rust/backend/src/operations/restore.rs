@@ -4,7 +4,7 @@ use super::{
     archive::{self, Archive, Manifest},
     backup::{self, Reference, archive_of, references},
     database::{Accounts, database_exists, quoted, quoted_in},
-    replaced::{BEFORE, FAILED, set_aside},
+    replaced::{BEFORE, COPY, FAILED, set_aside},
     store::Store,
 };
 use crate::{
@@ -16,15 +16,16 @@ use anyhow::{Context, anyhow, bail, ensure};
 use aulora_crypto::{FileHead, KeyState, Keyring};
 use aulora_files::Loss;
 use serde::Serialize;
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::{AssertSqlSafe, Connection as _, PgConnection, PgPool};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
     time::Duration,
 };
 
-/// The name of a copy begins with it, and the name of the backup follows.
-const COPY: &str = "aulora_restore_";
+/// Whoever works on a copy holds this lock, so that nobody else takes it for a leftover.
+const LOCK: &str =
+    "SELECT pg_try_advisory_lock(hashtextextended('aulora.restore.' || $1::text, 0))";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -105,9 +106,16 @@ pub(super) async fn sealed_versions(pool: &PgPool) -> anyhow::Result<BTreeSet<St
                     regexp_matches({column}::text, 'aulora-sse-v1\.([^."]+)\.', 'g') m"#
             )
         } else {
+            // The proof of a key that was removed on purpose stays there, and nobody has to
+            // open it.
+            let still = if table == "encryption_keys" {
+                "AND removed_at IS NULL"
+            } else {
+                ""
+            };
             format!(
                 "SELECT DISTINCT split_part({column}, '.', 2) FROM {table}
-                 WHERE {column} LIKE 'aulora-sse-v1.%'"
+                 WHERE {column} LIKE 'aulora-sse-v1.%' {still}"
             )
         };
         let found: Vec<String> = sqlx::query_scalar(AssertSqlSafe(sql))
@@ -195,6 +203,10 @@ pub(super) async fn quiet(pool: &PgPool, name: &str) -> anyhow::Result<()> {
     .await?;
     sqlx::query("UPDATE sessions SET revoked_at = $1 WHERE revoked_at IS NULL")
         .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    // Which version runs now has nothing to do with the updates that this database knows of.
+    sqlx::query("UPDATE backup_runs SET accepted_at = NULL WHERE accepted_at IS NOT NULL")
         .execute(&mut *tx)
         .await?;
     // Some of them may have been revoked since. New ones are quickly made.
@@ -307,6 +319,21 @@ async fn try_exchange(admin: &PgPool, live: &str, copy: &str, kept: &str) -> any
     Ok(())
 }
 
+/// A database that one restore works on, and what keeps everybody else away from it.
+pub(super) struct Scratch {
+    pub name: String,
+    lock: PgConnection,
+}
+
+/// What a restore has just read in the bucket.
+#[derive(Default)]
+struct Bucket {
+    /// The same bytes as in the backup.
+    whole: BTreeSet<String>,
+    /// Neither the bucket nor the backup has these whole.
+    gone: BTreeSet<String>,
+}
+
 pub(super) struct Restore<'a> {
     env: &'a Env,
     settings: Settings,
@@ -317,10 +344,14 @@ pub(super) struct Restore<'a> {
 
 impl<'a> Restore<'a> {
     pub async fn new(env: &'a Env) -> anyhow::Result<Self> {
+        Self::with(env, Settings::from_env()?).await
+    }
+
+    pub async fn with(env: &'a Env, settings: Settings) -> anyhow::Result<Self> {
         let accounts = Accounts::from_env(env)?;
         let admin = accounts.admin()?.pool().await?;
         Ok(Self {
-            settings: Settings::from_env()?,
+            settings,
             archive: archive_of(env),
             accounts,
             admin,
@@ -330,14 +361,77 @@ impl<'a> Restore<'a> {
 
     pub async fn run(&self, name: &str, mode: Mode, force: bool) -> anyhow::Result<Report> {
         let manifest = self.archive.manifest(name)?;
-        let copy = format!("{COPY}{}", name.to_lowercase());
-        self.remove(&copy).await?;
-        let result = self.restore(&manifest, &copy, mode, force).await;
-        // What went in place has another name now, so this finds only leftovers.
-        let removed = self.remove(&copy).await;
+        // They can be as large as the live one. But they are no reason not to restore.
+        if let Err(e) = self.abandoned().await {
+            eprintln!("the rest of an interrupted restore is still there: {e:#}");
+        }
+        let copy = self.scratch().await?;
+        let result = self.restore(&manifest, &copy.name, mode, force).await;
+        let removed = self.discard(copy).await;
         let report = result?;
         removed?;
         Ok(report)
+    }
+
+    /// Makes an empty database under a name that nobody else has. Several restores can run at
+    /// once, also of the same backup.
+    pub async fn scratch(&self) -> anyhow::Result<Scratch> {
+        let live = &self.accounts.server.database;
+        let mut at = Clock::System.now();
+        loop {
+            let name = format!("{live}{COPY}{}", archive::name(at).to_lowercase());
+            if let Some(copy) = self.claim(name).await? {
+                if !database_exists(&self.admin, &copy.name).await? {
+                    self.accounts.create(&self.admin, &copy.name).await?;
+                    return Ok(copy);
+                }
+                let _ = copy.lock.close().await;
+            }
+            at += 1000;
+        }
+    }
+
+    /// `None` if another restore works on it now.
+    async fn claim(&self, name: String) -> anyhow::Result<Option<Scratch>> {
+        let mut lock = self.admin.acquire().await?.detach();
+        let is_free: bool = sqlx::query_scalar(LOCK)
+            .bind(&name)
+            .fetch_one(&mut lock)
+            .await?;
+        if is_free {
+            return Ok(Some(Scratch { name, lock }));
+        }
+        let _ = lock.close().await;
+        Ok(None)
+    }
+
+    /// Removes the copy, unless it took the live database's place. Then it has another name.
+    pub async fn discard(&self, copy: Scratch) -> anyhow::Result<()> {
+        let removed = self.remove(&copy.name).await;
+        let _ = copy.lock.close().await;
+        removed
+    }
+
+    /// Removes the copies of restores that were interrupted, and none that is in use.
+    async fn abandoned(&self) -> anyhow::Result<Vec<String>> {
+        let mut gone = Vec::new();
+        for name in self.kept(COPY).await? {
+            if let Some(copy) = self.claim(name.clone()).await? {
+                self.discard(copy).await?;
+                gone.push(name);
+            }
+        }
+        Ok(gone)
+    }
+
+    /// Whose data is live here. `None` without an owner, and on a machine that lost its data.
+    async fn lives_here(&self) -> Option<String> {
+        let pool = self.accounts.server.pool().await.ok()?;
+        let id = sqlx::query_scalar("SELECT id FROM workspace WHERE claimed_at IS NOT NULL")
+            .fetch_optional(&pool)
+            .await;
+        stopping::close(&pool).await;
+        id.ok().flatten()
     }
 
     async fn remove(&self, database: &str) -> anyhow::Result<()> {
@@ -374,6 +468,27 @@ impl<'a> Restore<'a> {
                 .notes
                 .push("the storage of the bundled Vault is in it".into());
         }
+        if manifest.without_vault {
+            let without = "the storage of the bundled Vault isn't in it, so without this machine \
+                           nobody can open it";
+            // Here that Vault is, or the check of the keys says otherwise.
+            match mode {
+                Mode::Trial => report.problems.push(without.into()),
+                _ => report.notes.push(without.into()),
+            }
+        }
+        // Another server's can have the same name, because that is only a time.
+        if mode == Mode::Replace
+            && let Some(theirs) = &manifest.workspace
+            && let Some(ours) = self.lives_here().await
+            && *theirs != ours
+        {
+            report.problems.push(format!(
+                "it is a backup of another server, {}. With --force its data takes the place of \
+                 yours",
+                manifest.origin
+            ));
+        }
         for (keys, what) in [
             (&manifest.missing, "missing"),
             (&manifest.altered, "altered"),
@@ -388,7 +503,6 @@ impl<'a> Restore<'a> {
             // Nothing else can be checked, and nothing may take its place.
             return Ok(report);
         }
-        self.accounts.create(&self.admin, copy).await?;
         self.load(copy, &dump).await?;
         self.migrate(copy, manifest, &mut report).await?;
         // The way back from a failed update leaves the storage alone. Whatever is lost there or
@@ -403,8 +517,8 @@ impl<'a> Restore<'a> {
         if !report.passed() && !force {
             return Ok(report);
         }
-        let gone = match mode {
-            Mode::Rewind => BTreeSet::new(),
+        let read = match mode {
+            Mode::Rewind => Bucket::default(),
             _ => self.objects(manifest, &mut report).await?,
         };
         let pool = self.accounts.owner.with_database(copy).pool().await?;
@@ -420,7 +534,7 @@ impl<'a> Restore<'a> {
         .await?;
         // Nobody wrote since the backup before a failed update, so that needs none
         // of this.
-        if mode == Mode::Replace && !self.settle(&pool, force, &gone, &mut report).await? {
+        if mode == Mode::Replace && !self.settle(&pool, force, &read, &mut report).await? {
             stopping::close(&pool).await;
             return Ok(report);
         }
@@ -531,16 +645,11 @@ impl<'a> Restore<'a> {
         Ok(())
     }
 
-    /// Puts back what the bucket lost. It overwrites only altered objects. Returns the keys
-    /// that neither the bucket nor the backup has whole.
-    async fn objects(
-        &self,
-        manifest: &Manifest,
-        report: &mut Report,
-    ) -> anyhow::Result<BTreeSet<String>> {
-        let mut gone = BTreeSet::new();
+    /// Puts back what the bucket lost. It overwrites only altered objects.
+    async fn objects(&self, manifest: &Manifest, report: &mut Report) -> anyhow::Result<Bucket> {
+        let mut read = Bucket::default();
         if manifest.objects.is_empty() {
-            return Ok(gone);
+            return Ok(read);
         }
         let altered: BTreeSet<&String> = manifest.altered.iter().collect();
         let store = Store::of_server(self.env)?.context("set S3_ENDPOINT_URL first")?;
@@ -552,6 +661,9 @@ impl<'a> Restore<'a> {
                 .as_ref()
                 .is_some_and(|there| there.sha256 == object.sha256)
             {
+                if !altered.contains(key) {
+                    read.whole.insert(key.clone());
+                }
                 continue;
             }
             if altered.contains(key) && there.is_some() {
@@ -561,7 +673,7 @@ impl<'a> Restore<'a> {
             let file = self.archive.object(&object.sha256);
             if !archive::holds(&file, &object.sha256, object.bytes).await? {
                 // Reported as damage, and the operator chose to go on.
-                gone.insert(key.clone());
+                read.gone.insert(key.clone());
                 continue;
             }
             store.send(key, &file).await?;
@@ -570,12 +682,15 @@ impl<'a> Restore<'a> {
                 sent.is_some_and(|sent| sent.sha256 == object.sha256),
                 "the stored file {key} didn't arrive whole"
             );
+            if !altered.contains(key) {
+                read.whole.insert(key.clone());
+            }
             returned += 1;
         }
         report
             .notes
             .push(format!("{returned} stored files were put back"));
-        Ok(gone)
+        Ok(read)
     }
 
     /// Makes a database fit the bucket, which is newer or older than it, before a
@@ -584,12 +699,13 @@ impl<'a> Restore<'a> {
         &self,
         pool: &PgPool,
         force: bool,
-        gone: &BTreeSet<String>,
+        read: &Bucket,
         report: &mut Report,
     ) -> anyhow::Result<bool> {
         files::mark_restored(pool).await?;
         let mut bucket: Vec<(String, i64)> = Vec::new();
-        if let Some(store) = Store::of_server(self.env)? {
+        let store = Store::of_server(self.env)?;
+        if let Some(store) = &store {
             store.create().await?;
             for (key, bytes) in store.list("").await? {
                 bucket.push((key, i64::try_from(bytes)?));
@@ -601,10 +717,23 @@ impl<'a> Restore<'a> {
         drop(db);
         let mut gone_for_good = Vec::new();
         for (key, reference) in wanted.iter().filter(|(_, reference)| !reference.given_up) {
-            let bytes = there.get(key.as_str()).copied();
             // The files with a history are read whole, below.
-            let whole = bytes.is_some_and(|b| reference.bytes.is_none_or(|want| want == b));
-            if (!whole || gone.contains(key)) && !key.starts_with("o/") {
+            if key.starts_with("o/") {
+                continue;
+            }
+            let bytes = there.get(key.as_str()).copied();
+            let mut whole = !read.gone.contains(key)
+                && bytes.is_some_and(|b| reference.bytes.is_none_or(|want| want == b));
+            // Damage can keep the length, so every byte is read, if it wasn't just now.
+            if whole
+                && !read.whole.contains(key)
+                && let Some(store) = &store
+                && let Some(want) = &reference.sha256
+            {
+                let there = store.digest(key).await?;
+                whole = there.is_some_and(|there| there.sha256 == *want);
+            }
+            if !whole {
                 let how = if bytes.is_some() {
                     "altered"
                 } else {
@@ -707,7 +836,7 @@ impl<'a> Restore<'a> {
         };
         let pool = self.accounts.owner.with_database(&name).pool().await?;
         let whole = self
-            .settle(&pool, force, &BTreeSet::new(), &mut report)
+            .settle(&pool, force, &Bucket::default(), &mut report)
             .await;
         let renewed = renew_streams(&pool).await;
         stopping::close(&pool).await;
@@ -722,15 +851,11 @@ impl<'a> Restore<'a> {
         Ok(report)
     }
 
-    /// The databases that were replaced, the oldest first.
+    /// The databases with this between the live one's name and a time, the oldest first.
     async fn kept(&self, what: &str) -> anyhow::Result<Vec<String>> {
         let prefix = format!("{}{what}", self.accounts.server.database);
-        self.own(&prefix).await
-    }
-
-    async fn own(&self, prefix: &str) -> anyhow::Result<Vec<String>> {
         let owner = Some(self.accounts.owner.user.as_str());
-        Ok(set_aside(&self.admin, prefix, owner).await?)
+        Ok(set_aside(&self.admin, &prefix, owner).await?)
     }
 
     /// Removes the databases that earlier restores and failed updates replaced, and the copies
@@ -738,10 +863,10 @@ impl<'a> Restore<'a> {
     pub async fn forget(&self) -> anyhow::Result<Vec<String>> {
         let mut old = self.kept(BEFORE).await?;
         old.extend(self.kept(FAILED).await?);
-        old.extend(self.own(COPY).await?);
         for name in &old {
             self.remove(name).await?;
         }
+        old.extend(self.abandoned().await?);
         Ok(old)
     }
 }
@@ -803,6 +928,7 @@ mod tests {
                 bytes: 0,
             },
             vault: None,
+            without_vault: false,
             objects: ["good", "altered", "surplus"]
                 .map(|key| (key.to_owned(), object("aa")))
                 .into(),

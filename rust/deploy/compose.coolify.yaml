@@ -196,7 +196,8 @@ services:
       GENERATED_DBOWNER: ${SERVICE_PASSWORD_64_DBOWNER}
       GENERATED_DBSERVER: ${SERVICE_PASSWORD_64_DBSERVER}
       GENERATED_DBBACKUP: ${SERVICE_PASSWORD_64_DBBACKUP}
-    networks: [data]
+    # The database and the storage can be somewhere else.
+    networks: [data, out]
     depends_on:
       postgres: { condition: service_healthy }
       minio: { condition: service_healthy }

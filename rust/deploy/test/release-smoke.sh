@@ -50,6 +50,8 @@ unset private keys
 . "$(dirname "$0")/lib.sh"
 api=http://localhost:8080
 answers > "$work/answers"
+# Otherwise the first owner's server makes one by itself, in the middle of this.
+echo BACKUP_ENABLED=false >> "$work/answers"
 clean_install
 get $api/v2/config | has "\"version\":\"$version\"" || fail 'another version runs'
 
@@ -65,8 +67,9 @@ step 'somebody can use it'
 python3 -I "$here/owner.py" $api "$(setup_token)" > "$work/session"
 python3 -I "$here/live.py" localhost 8080 "$(cat "$work/session")"
 ctl check
-ctl backup
-operator restore "$(ctl backup list | tail -n 1)" > "$work/report" || { cat "$work/report"; fail 'its backup is damaged'; }
+made=$(ctl backup | tail -n 1)
+[[ $made =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || fail "a backup names itself $made"
+operator restore "$made" > "$work/report" || { cat "$work/report"; fail 'its backup is damaged'; }
 
 step 'the published Compose file is the one that was installed'
 cmp "$release/aulora-compose.yaml" "$site/compose.yaml"

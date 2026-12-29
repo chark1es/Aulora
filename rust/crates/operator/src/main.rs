@@ -155,6 +155,24 @@ impl Args {
     /// told that nothing here is dry.
     fn fit(&self) -> anyhow::Result<()> {
         let words: Vec<&str> = self.words.iter().map(String::as_str).collect();
+        // The program in the container knows words here that delete something at once.
+        match words[..] {
+            ["restore", name] => ensure!(
+                is_backup(name),
+                "{name} isn't the name of a backup, such as 20261228T030000Z, so nothing was done. \
+                 auloractl backup list names them. Going back is `restore --undo`, and giving that \
+                 up is `restore --forget`"
+            ),
+            ["backup", "fetch", name] => {
+                let (place, name) = name.rsplit_once('/').unwrap_or(("-", name));
+                let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
+                ensure!(
+                    is_backup(name) && !place.is_empty() && place.chars().all(plain),
+                    "auloractl backup fetch takes a name as auloractl backup list prints it"
+                );
+            }
+            _ => {}
+        }
         let known: &[&str] = match words[..] {
             ["install"] => &[
                 "--set",
@@ -236,6 +254,16 @@ impl Args {
             new_push_keys: self.has("--new-push-keys"),
         })
     }
+}
+
+/// Whether it is written like `20261228T030000Z`.
+fn is_backup(name: &str) -> bool {
+    let is_right = |(at, byte): (usize, u8)| match at {
+        8 => byte == b'T',
+        15 => byte == b'Z',
+        _ => byte.is_ascii_digit(),
+    };
+    name.len() == 16 && name.bytes().enumerate().all(is_right)
 }
 
 fn main() -> ExitCode {
@@ -361,7 +389,12 @@ fn run() -> anyhow::Result<()> {
             folder.load()?;
             updater.undo_restore(args.has("--force"))
         }
-        ["restore"] if args.has("--forget") => operator(&["restore", "forget"]),
+        ["restore"] if args.has("--forget") => {
+            let _lock = folder.lock()?;
+            // What was interrupted may still need them.
+            updater.undisturbed()?;
+            operator(&["restore", "forget"])
+        }
         ["restore", name] if args.has("--replace") => {
             let _lock = folder.lock()?;
             folder.load()?;
@@ -417,7 +450,7 @@ fn run() -> anyhow::Result<()> {
         ["release", "show"] => {
             let url = args.value("--url").unwrap_or(release::MANIFEST_URL);
             let key = std::env::var("AULORA_RELEASE_PUBLIC_KEY").ok();
-            let release = update::fetch(&host, url, key.as_deref())?;
+            let release = update::fetch(&host, url, key.as_deref())?.release;
             for (name, value) in release.variables() {
                 println!("{name}={value}");
             }
@@ -453,7 +486,8 @@ fn yes(question: &str) -> bool {
 fn update_now(updater: &Updater, folder: &Folder, args: &Args) -> anyhow::Result<()> {
     let _lock = folder.lock()?;
     updater.undisturbed()?;
-    let release = updater.check()?;
+    let offer = updater.check()?;
+    let release = &offer.release;
     let current = updater.current()?;
     if !release.is_newer_than(&current) {
         println!("version {current} is the newest");
@@ -465,7 +499,7 @@ fn update_now(updater: &Updater, folder: &Folder, args: &Args) -> anyhow::Result
         let answer = ask("Install it now? yes or no", Some("no"))?;
         ensure!(is_yes(&answer), "nothing was changed");
     }
-    updater.download(release)?;
+    updater.download(offer)?;
     if args.has("--download") {
         println!("It is ready. Run auloractl update again, or install it from the app");
         return Ok(());
@@ -502,7 +536,14 @@ mod tests {
             &["rollback", "--restore-backup", "--force"],
             &["restore", "--undo", "--force"],
             &["restore", "--forget"],
+            &["restore", "20261228T030000Z"],
             &["restore", "20261228T030000Z", "--replace", "--force"],
+            &["backup", "fetch", "20261228T030000Z"],
+            &[
+                "backup",
+                "fetch",
+                "team.example.com-0123456789abcdef/20261228T030000Z",
+            ],
             &["import", "x", "--verify", "--json"],
             &["import", "x", "--digest", "y", "--rehearsal"],
             &["key", "remove", "1", "--yes"],
@@ -514,6 +555,13 @@ mod tests {
             &["rollback", "--dry-run"],
             &["restore", "--forget", "--dry-run"],
             &["restore", "--undo", "--forget"],
+            // Without the dashes these would delete at once, or work beside a running server.
+            &["restore", "forget"],
+            &["restore", "undo"],
+            &["restore", "undo", "--replace"],
+            &["restore", "20261228T030000", "--replace"],
+            &["backup", "fetch", "pin"],
+            &["backup", "fetch", "../../20261228T030000Z"],
             &["restore", "20261228T030000Z", "--force"],
             &["restore", "20261228T030000Z", "--undo"],
             &["import", "x", "--digest", "y", "--dry-run"],

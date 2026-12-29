@@ -3,7 +3,6 @@
 use crate::{
     env_file::{EnvFile, write_private},
     host::{Folder, Machine},
-    settings::{ENCRYPTION, SETTINGS},
     update::Updater,
 };
 use anyhow::{Context, bail, ensure};
@@ -14,6 +13,46 @@ const RETIRED: &str = "AULORA_RETIRED_KEYS";
 const PROVIDER: &str = "AULORA_EKM_PROVIDER";
 /// What only the `local` provider reads, the second if there is no first.
 const LOCAL: [&str; 2] = ["AULORA_ENCRYPTION_KEY", "INSTANCE_SECRET"];
+/// What each provider reads to get a root key, as in `config.rs` of the crypto crate. The first
+/// one of each has to be there.
+const INPUTS: [(&str, &[&str]); 5] = [
+    ("local", &LOCAL),
+    (
+        "vault",
+        &[
+            "AULORA_KEK_WRAPPED",
+            "AULORA_EKM_KEY_ID",
+            "VAULT_ADDR",
+            "VAULT_TOKEN",
+            "VAULT_TRANSIT_MOUNT",
+            "VAULT_NAMESPACE",
+        ],
+    ),
+    (
+        "http",
+        &[
+            "AULORA_KEK_WRAPPED",
+            "AULORA_EKM_KEY_ID",
+            "EKM_PROXY_URL",
+            "EKM_PROXY_TOKEN",
+        ],
+    ),
+    (
+        "gcp-kms",
+        &["AULORA_KEK_WRAPPED", "GCP_KMS_KEY_NAME", "EKM_PROXY_TOKEN"],
+    ),
+    (
+        "aws-kms",
+        &[
+            "AULORA_KEK_WRAPPED",
+            "AWS_REGION",
+            "AWS_KMS_KEY_ID",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+        ],
+    ),
+];
 
 fn server(machine: &dyn Machine, args: &[&str]) -> anyhow::Result<String> {
     let exec = ["compose", "exec", "-T", "server", "/aulora"];
@@ -38,29 +77,93 @@ fn older_backups(machine: &dyn Machine, since: &str) -> anyhow::Result<Vec<Strin
         .collect())
 }
 
-fn retired(env: &EnvFile) -> anyhow::Result<Map<String, Value>> {
+/// What the server says about its keys: which one is active, and the older ones.
+fn known(machine: &dyn Machine) -> anyhow::Result<Value> {
+    serde_json::from_str(&server(machine, &["keys", "--json"])?)
+        .context("the server gave an unexpected answer. Update it first")
+}
+
+/// The versions that the server still reads. The settings needn't name all of them, because
+/// every version of a local key can have the same root key.
+pub(crate) fn versions(machine: &dyn Machine) -> anyhow::Result<Vec<String>> {
+    let known = known(machine)?;
+    let older = known["older"].as_array().into_iter().flatten();
+    let older = older.map(|key| &key["version"]);
+    let all = std::iter::once(&known["active"]).chain(older);
+    Ok(all.filter_map(Value::as_str).map(str::to_owned).collect())
+}
+
+/// Makes this version's entry say what it only has from the settings of now, before those get
+/// other values for these names.
+pub(crate) fn pin(env: &EnvFile, entry: &mut Value, names: &[&str]) {
+    let Some(entry) = entry.as_object_mut() else {
+        return;
+    };
+    let own = entry.get(PROVIDER).and_then(Value::as_str);
+    let local = is_local(own.or(env.get(PROVIDER)));
+    for name in names {
+        if entry.contains_key(*name) || (local && *name != PROVIDER) {
+            continue;
+        }
+        let value = env.get(name).unwrap_or_default();
+        let value = if *name == PROVIDER && value.is_empty() {
+            "local"
+        } else {
+            value
+        };
+        entry.insert((*name).into(), json!(value));
+    }
+}
+
+pub(crate) fn retired(env: &EnvFile) -> anyhow::Result<Map<String, Value>> {
     let Some(text) = env.get(RETIRED) else {
         return Ok(Map::new());
     };
     serde_json::from_str(text).with_context(|| format!("{RETIRED} isn't a JSON object"))
 }
 
-/// Everything that this version's key is made from, whatever else the settings say
-/// later. It has the form of an entry in `AULORA_RETIRED_KEYS`.
-fn whole(env: &EnvFile, entry: &Value) -> Value {
-    let settings = SETTINGS.iter().filter(|setting| {
-        setting.group == ENCRYPTION && setting.name != VERSION && setting.name != RETIRED
-    });
-    let value = |name: &str| match entry[name].as_str() {
-        Some(own) => own.to_owned(),
-        // Empty unsets it, also where a later setting has a value.
-        None => env.get(name).unwrap_or_default().to_owned(),
+/// Everything that this version's key is made from, whatever else the settings say later, and
+/// nothing else, because it leaves this machine. It has the form of an entry in
+/// `AULORA_RETIRED_KEYS`.
+fn whole(env: &EnvFile, entry: &Value) -> anyhow::Result<Value> {
+    let value = |name: &str| {
+        let own = entry[name].as_str().map(str::trim);
+        own.unwrap_or_else(|| env.get(name).unwrap_or_default())
     };
-    Value::Object(
-        settings
-            .map(|setting| (setting.name.to_owned(), json!(value(setting.name))))
-            .collect(),
-    )
+    let provider = match value(PROVIDER) {
+        "" => "local",
+        name => name,
+    };
+    let inputs = INPUTS.iter().find(|(name, _)| *name == provider);
+    let (_, inputs) = inputs.with_context(|| format!("{PROVIDER} can't be {provider}"))?;
+    let mut whole = Map::new();
+    whole.insert(PROVIDER.into(), json!(provider));
+    for name in *inputs {
+        // Empty unsets it, also where a later setting has a value.
+        whole.insert((*name).into(), json!(value(name)));
+        if provider == "local" && !value(name).is_empty() {
+            // The second one isn't read then, and can be the key of another version.
+            break;
+        }
+    }
+    let has = |name: &str| whole.get(name).is_some_and(|value| value != "");
+    ensure!(
+        has(inputs[0]) || has(LOCAL[1]),
+        "the settings don't have the key of this version"
+    );
+    Ok(Value::Object(whole))
+}
+
+/// Whether the file has the same key in it, so that nobody relies on one that opens nothing.
+fn is_saved(text: &[u8], version: &str, whole: &Value) -> bool {
+    let saved: Value = serde_json::from_slice(text).unwrap_or_default();
+    let saved = &saved[version];
+    let is_same = |(name, value): (&String, &Value)| match saved[name].as_str() {
+        Some(own) => value == own,
+        None => value == "",
+    };
+    let whole = whole.as_object();
+    saved.is_object() && whole.is_some_and(|whole| whole.iter().all(is_same))
 }
 
 fn is_local(provider: Option<&str>) -> bool {
@@ -92,8 +195,7 @@ pub fn remove(
         version != current,
         "version {version} is the one in {VERSION}. New data is sealed with it"
     );
-    let known: Value = serde_json::from_str(&server(machine, &["keys", "--json"])?)
-        .context("the server gave an unexpected answer. Update it first")?;
+    let known = known(machine)?;
     ensure!(
         known["active"] == current.as_str(),
         "the server still seals with another version than {current}. Run: docker compose exec \
@@ -119,6 +221,20 @@ pub fn remove(
 
     let entry = others.remove(version).unwrap_or(json!({}));
     let file = folder.path().join(format!("old-key-{version}.json"));
+    let whole = whole(&env, &entry).with_context(|| format!("key version {version}"))?;
+    let is_there = match std::fs::read(&file) {
+        Ok(text) => {
+            ensure!(
+                is_saved(&text, version, &whole),
+                "{} is there already, and what is in it isn't key version {version} of this \
+                 server. Nothing was changed. Look at it, and move it somewhere else first",
+                file.display()
+            );
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e).with_context(|| format!("{} can't be read", file.display())),
+    };
     machine.say(&format!(
         "Nothing on this server needs key version {version} any more. BACKUPS FROM BEFORE STILL \
          DO: without this key none of them can be opened, and nobody can help with that."
@@ -142,8 +258,8 @@ pub fn remove(
     ensure!(agreed()?, "nothing was changed");
 
     // First of all, so that no moment has the key in no place.
-    if !file.exists() {
-        let saved = json!({version: whole(&env, &entry)});
+    if !is_there {
+        let saved = json!({version: whole});
         write_private(&file, saved.to_string().as_bytes())?;
     }
     if key.is_some() {
@@ -260,9 +376,9 @@ mod tests {
         }
         assert!(!said.contains("20270116T030000Z"));
         // The entry works by itself, whatever the settings are then.
-        let entry = &saved(&place)["1"];
-        assert_eq!(entry["AULORA_ENCRYPTION_KEY"], "old-key");
-        assert_eq!(entry[PROVIDER], "local");
+        // And it has nothing of today's in it, because it leaves this machine.
+        let entry = json!({PROVIDER: "local", "AULORA_ENCRYPTION_KEY": "old-key"});
+        assert_eq!(saved(&place), json!({"1": entry}));
         let env = place.0.load().unwrap();
         assert_eq!(env.get(RETIRED), None);
         assert_eq!(env.get("AULORA_ENCRYPTION_KEY"), None);
@@ -270,6 +386,101 @@ mod tests {
         assert!(fake.position("remove-key 1") < fake.position("compose up -d"));
         let calls = fake.calls.borrow().join("\n");
         assert!(!calls.contains("old-key") && !said.contains("server-token"));
+    }
+
+    #[test]
+    fn a_file_that_is_there_has_to_have_this_key_in_it() {
+        let before = [
+            ("AULORA_ENCRYPTION_KEY", "key-2"),
+            (VERSION, "2"),
+            (RETIRED, r#"{"1":{"AULORA_ENCRYPTION_KEY":"key-1"}}"#),
+        ];
+        let good = r#"{"1":{"AULORA_EKM_PROVIDER":"local","AULORA_ENCRYPTION_KEY":"key-1"}}"#;
+        for (text, is_good) in [
+            (good, true),
+            // With more than it needs, as earlier previews wrote it.
+            (
+                r#"{"1":{"AULORA_EKM_PROVIDER":"local","AULORA_ENCRYPTION_KEY":"key-1","VAULT_ADDR":""}}"#,
+                true,
+            ),
+            (r#"{"1":{"AULORA_ENCRYPTION_KEY":"another"}}"#, false),
+            (r#"{"7":{"AULORA_ENCRYPTION_KEY":"key-1"}}"#, false),
+            (&good[..40], false),
+            ("", false),
+        ] {
+            let place = place(&before);
+            let file = place.0.path().join("old-key-1.json");
+            std::fs::write(&file, text).unwrap();
+            let settings = std::fs::read(place.0.env()).unwrap();
+            let fake = server();
+            let done = remove(&fake, &place.0, "1", &|| Ok(true));
+            assert_eq!(done.is_ok(), is_good, "{text}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+            assert_eq!(fake.count("remove-key"), usize::from(is_good), "{text}");
+            if let Err(e) = done {
+                assert!(e.to_string().contains("there already"), "{e}");
+                assert_eq!(std::fs::read(place.0.env()).unwrap(), settings);
+            }
+        }
+    }
+
+    #[test]
+    fn a_saved_key_has_what_its_provider_reads_and_nothing_else() {
+        let env = |settings: &[(&str, &str)]| {
+            let mut env = EnvFile::default();
+            for (name, value) in settings {
+                env.set(name, value);
+            }
+            env
+        };
+        let now = env(&[
+            (PROVIDER, "vault"),
+            ("AULORA_KEK_WRAPPED", "today"),
+            ("VAULT_ADDR", "http://vault:8200"),
+            ("VAULT_TOKEN", "today's"),
+            ("INSTANCE_SECRET", "the first"),
+        ]);
+        // The oldest root key of a server from 1.x. A later one in the settings must not count.
+        let first = whole(&now, &json!({PROVIDER: "local"})).unwrap();
+        assert_eq!(
+            first,
+            json!({PROVIDER: "local", "AULORA_ENCRYPTION_KEY": "", "INSTANCE_SECRET": "the first"})
+        );
+        let amazon = json!({PROVIDER: "aws-kms", "AULORA_KEK_WRAPPED": "a", "AWS_REGION": "r"});
+        let amazon = whole(&now, &amazon).unwrap().to_string();
+        assert!(!amazon.contains("today") && amazon.contains(r#""AWS_SESSION_TOKEN":"""#));
+        // Its own Vault is the one of now.
+        let other = whole(&now, &json!({"AULORA_KEK_WRAPPED": "a"})).unwrap();
+        assert_eq!(
+            (&other["VAULT_TOKEN"], &other["AULORA_KEK_WRAPPED"]),
+            (&json!("today's"), &json!("a"))
+        );
+        for nothing in [
+            json!({PROVIDER: "http", "AULORA_KEK_WRAPPED": ""}),
+            json!({PROVIDER: "x"}),
+        ] {
+            assert!(whole(&now, &nothing).is_err(), "{nothing}");
+        }
+        assert!(whole(&env(&[]), &json!({})).is_err());
+
+        // Every setting about keys belongs to one of them.
+        use crate::settings::{ENCRYPTION, SETTINGS};
+        let all: Vec<&str> = SETTINGS
+            .iter()
+            .filter(|s| s.group == ENCRYPTION)
+            .map(|s| s.name)
+            .collect();
+        let read = |name: &&str| INPUTS.iter().any(|(_, inputs)| inputs.contains(name));
+        assert!(
+            all.iter()
+                .all(|name| [VERSION, RETIRED, PROVIDER].contains(name) || read(name))
+        );
+        assert!(
+            INPUTS
+                .iter()
+                .flat_map(|(_, inputs)| *inputs)
+                .all(|name| all.contains(name))
+        );
     }
 
     #[test]

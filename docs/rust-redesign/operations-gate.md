@@ -10,7 +10,8 @@ would notice a mistake. "Nothing" means that. "Stack" tests are the scripts in [
 with the real images on a Linux machine of GitHub. "Crate" tests run without containers, those of the server against a
 real Postgres.
 
-**State.** Tests marked ◦ were written with the [fixes after the reviews](https://github.com/chark1es/Aulora/pull/365), the
+**State.** Tests marked ◆ came with the fixes after the council's review of 29 December 2026 and haven't run yet either.
+Tests marked ◦ were written with the [fixes after the reviews](https://github.com/chark1es/Aulora/pull/365), the
 first installation or this page. **They haven't passed yet**, so "Proved ◦" means "will be, once they are green".
 
 ## Installing (I01, I02, I04)
@@ -48,6 +49,8 @@ first installation or this page. **They haven't passed yet**, so "Proved ◦" me
 | --- | --- |
 | A changed release is refused, a broken download is repeated | Proved: stack `update` |
 | A version that doesn't start, or fails on trial, is undone with its migration. Nobody got in, and nothing was sent | Proved: stack `update` |
+| A version whose proxy answers nobody is undone too | Proved ◆: stack `update`; crate `update.rs` |
+| A download counts only as long as the key that signed it | Proved ◆: crate `update.rs` and `watch.rs` |
 | A power cut at any step of an update or a rollback, and a second one while resuming | Proved ◦: crate `update.rs`, `a_power_cut_at_any_step_loses_nothing`; stack `update` kills both once |
 | Going back later says what it costs, and its backup is still there | Proved ◦: stack `update`, also with one backup to keep |
 | Between two versions that were written at different times | Proved: stack `upgrade`, from the newest `main` before the change. **Nothing** from a published version, because there is none yet, and nothing with the old version's real web client |
@@ -72,6 +75,10 @@ first installation or this page. **They haven't passed yet**, so "Proved ◦" me
 | A disk that is full | Proved ◦: stack `backup` |
 | Many files | Proved ◦: 300,000 in the crate, for the memory. **Nothing** for the time |
 | Another root key, an older one, and Vault | Proved: stack `vault` |
+| Several changes of the root key, then Vault, an old key removed, no copies of Vault's storage with one backup to keep, and a machine that is lost | Proved ◆: stack `keys` |
+| Two restores at once, and a fetched backup with the name of another one | Proved ◆: crate `operations/tests.rs` and `off_site.rs`; stack `backup` |
+| Damage that keeps the length of a file stops the way back | Proved ◆: stack `backup` |
+| A database and a storage on another machine | Proved ◆: stack `outside` |
 | Deleted files stay while somebody can still go back | Proved: stack `backup` |
 
 ## Coolify (I06)
@@ -81,6 +88,7 @@ first installation or this page. **They haven't passed yet**, so "Proved ◦" me
 | The Compose file with the real images: start, first owner, mail, backup, new version | Proved ◦: stack `coolify`. **Until now nothing had ever started that file** |
 | Going back by hand, as the guide has it | Proved ◦: stack `coolify`, also that the older version does no harm if it is deployed too early |
 | An owner's update: backup, commit, images, one deployment, also after an interruption | Proved ◦: crate, `an_update_through_coolify_ends_with_the_new_server_and_one_deployment`, with a pretended Coolify written after the source of 4.7.13 |
+| The way back stays until the next version has proved itself, and an update stops for a file that is lost anew | Proved ◆: crate `operations/tests.rs`; stack `coolify` |
 | **Coolify itself:** what it makes of the file, its passwords, its proxy, its API | **Nothing.** A person: [part B](first-server-checks.md) |
 
 ## Moving from 1.x (M2, repeated in M5)
