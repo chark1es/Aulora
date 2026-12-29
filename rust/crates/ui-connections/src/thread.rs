@@ -305,7 +305,7 @@ impl ThreadView {
             })
             .children(problem.map(|failure| look.problem("talk.problem", failure.message.clone())))
             .children(more)
-            .children(look.letters(model, services, own))
+            .children(look.letters(model, services, own, cx))
     }
 
     fn said(

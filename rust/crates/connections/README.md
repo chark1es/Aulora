@@ -45,10 +45,11 @@ Tell it what happens:
   and `comment` refuses with a sentence. What is typed meanwhile is the next draft and is stored at once.
 - **What the server has taken is never only in memory.** GitHub or Google can still refuse it. The outbox lets go of
   it and puts it among the letters in one step (`Posting::keeps`), and every start looks there and asks what came of it.
+  What the outbox has no room for goes there in the same way, before anybody types the next words over it.
 - **A draft that can't be read isn't empty.** While `is_draft_unknown` is true, say `UNREADABLE` and offer
   `start_without_draft`. The store is asked again by itself, and nothing is written over it before.
 - **A comment names its GitHub account,** because everybody sees who has written it. `try_again` keeps it. If another
-  one is connected by now, `other_author` has its name: offer `send_as` with that name on the button.
+  one is connected by now, `other_author` has its name: ask with that name before `send_as`.
 - **It asks before `agree`,** with the name of the account, from `connect::confirm`.
 
 A meeting is planned and changed with `plan` and `replan`. They return an ID: keep the form and its draft until

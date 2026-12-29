@@ -241,6 +241,23 @@ impl Store {
         Ok(self.commit(vec![Write::Delete(at)])?)
     }
 
+    /// Takes a draft that is still at this revision out of its slot, and writes `text` into another
+    /// one in the same step. For words that [`Store::enqueue`] had no room for, so that the next ones
+    /// don't take their place.
+    pub fn set_aside(
+        &mut self,
+        (from, old, revision): (&str, &str, u64),
+        (to, new): (&str, &str),
+        text: &str,
+    ) -> Result<()> {
+        self.readable()?;
+        let cleared = self.submitted_draft(from, old, revision)?;
+        let cleared = cleared.ok_or(Error::Invalid("draft"))?;
+        let kept = self.kept_write(to, new, text);
+        let kept = kept.ok_or(Error::Invalid("draft"))?;
+        Ok(self.commit(vec![cleared, kept])?)
+    }
+
     /// The write for [`Store::settle`]. Nothing if the slot can't have this.
     pub(crate) fn kept_write(&mut self, stream: &str, slot: &str, text: &str) -> Option<Write> {
         if text.len() > MAX_DRAFT || slot.len() > 256 {

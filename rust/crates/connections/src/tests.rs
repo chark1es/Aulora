@@ -24,7 +24,7 @@ use aulora_client_connections::{
     meeting::Form,
 };
 use aulora_storage::{
-    Account as Owner, DataKey, KeyError, KeyProvider, MemoryBackend, Options, Store,
+    Account as Owner, DataKey, KeyError, KeyProvider, MemoryBackend, Options, Store, Submission,
 };
 use serde_json::{Value, json};
 
@@ -257,10 +257,24 @@ impl App {
 
     /// What the outbox of an account does, which takes the draft in the same step.
     fn post(&mut self, posting: Posting) -> Result<(), String> {
-        if let Some(why) = self.full.clone() {
-            return Err(why);
+        let fillers = self.full.iter().flat_map(|_| 0..32);
+        let fillers: Vec<_> = fillers.map(|number| format!("filler-{number}")).collect();
+        for filler in &fillers {
+            // Some have no room, because of what is there already.
+            let _ = self.store.enqueue(&Submission {
+                id: filler,
+                stream: "filler",
+                payload: b"x",
+                replaces: None,
+                draft: None,
+            });
         }
-        outbox::post(&mut self.store, &posting).map_err(|error| format!("{error:?}"))?;
+        let result = outbox::post(&mut self.store, &posting);
+        for filler in &fillers {
+            let gone = aulora_storage::Reply::Acknowledged(0);
+            self.store.resolve(filler, gone);
+        }
+        result.map_err(|error| self.full.clone().unwrap_or(format!("{error:?}")))?;
         self.outbox.push(Posted {
             id: posting.id,
             stream: posting.stream,
@@ -278,7 +292,9 @@ impl App {
                 Errand::Job(job) => {
                     self.cabinet.run(&mut self.store, job);
                 }
-                Errand::Post(posting) => self.post(posting).unwrap(),
+                Errand::Post(posting) => {
+                    let _ = self.post(posting);
+                }
             }
         }
     }
@@ -1141,6 +1157,53 @@ fn a_full_outbox_gives_the_words_back() {
     app.restart();
     assert_eq!(app.services.letters().len(), 1);
     assert_eq!(app.services.letters()[0].standing, Standing::Waiting);
+}
+
+#[test]
+fn a_comment_without_room_is_on_the_disk_before_anybody_hears_of_it() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    let today = local(START, &|_| 0).0;
+    let text = |app: &App| {
+        let letters = app.services.letters();
+        let texts = letters.iter().map(|one| one.wish.text(today, &|_| 0));
+        texts.map(Option::unwrap).collect::<Vec<_>>()
+    };
+    app.full = Some("Too many changes are waiting.".into());
+    write(&mut app, &name, "Fine.");
+    app.slow = true;
+    send(&mut app);
+    write(&mut app, &name, "And another.");
+    app.disk_only(app.queue.len());
+    app.crash();
+    assert!(app.outbox.is_empty());
+    assert_eq!(app.services.draft(&name), Some("And another."));
+    assert_eq!(text(&app), ["Fine."]);
+    let letter = app.services.letters()[0].clone();
+    assert!(letter.standing.words().contains("wasn’t sent"));
+    assert!(has_unsaved(&app.store, &id("mira")).unwrap());
+
+    // Nobody has typed the next ones, and it isn't there twice.
+    app.call(|services, accounts, now| services.give_up(accounts, &letter.op, now));
+    app.slow = true;
+    send(&mut app);
+    app.disk_only(1);
+    app.crash();
+    app.call(|services, accounts, now| services.open_draft(accounts, &name, now));
+    assert_eq!(app.services.draft(&name), Some(""));
+    assert_eq!(text(&app), ["And another."]);
+
+    // Whoever does hear of it has them in the field again, and only there.
+    app.full = None;
+    let op = app.services.letters()[0].op.clone();
+    app.call(|services, accounts, now| services.try_again(accounts, &op, now));
+    assert_eq!(app.outbox[0].args["body"], "And another.");
+    app.full = Some("Too many changes are waiting.".into());
+    write(&mut app, &name, "A third.");
+    send(&mut app);
+    app.restart();
+    assert_eq!(app.services.draft(&name), Some("A third."));
+    assert_eq!(text(&app), ["And another."]);
 }
 
 #[test]

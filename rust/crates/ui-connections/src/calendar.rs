@@ -651,7 +651,7 @@ impl CalendarView {
             })
             .children(kept)
             .children(look.unknown(model, services, DRAFT))
-            .children(look.letters(model, services, letters))
+            .children(look.letters(model, services, letters, cx))
             .children(look.notice(model, cx))
     }
 

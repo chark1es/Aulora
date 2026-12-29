@@ -57,7 +57,7 @@ server refuses one and could take the next.
 takes along in the same step: `words` is for whoever can't wait for a revision, and takes the draft
 only if it still says exactly this. If somebody other than the server can refuse the work later, such as
 GitHub, `Posting::keeps` names a stream. The words are there from the moment in which the outbox lets go
-of them, and whoever posts has to remove them from there.
+of them, or has no room for them, and whoever posts has to remove them from there.
 
 ## Differences from 1.x
 

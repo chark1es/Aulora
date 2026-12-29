@@ -198,13 +198,14 @@ impl Look {
         model: &Entity<Model>,
         services: &Services,
         letters: impl Iterator<Item = &'a Letter>,
+        cx: &App,
     ) -> Vec<Div> {
         letters
-            .map(|letter| self.letter(model, services, letter))
+            .map(|letter| self.letter(model, services, letter, cx))
             .collect()
     }
 
-    fn letter(&self, model: &Entity<Model>, services: &Services, letter: &Letter) -> Div {
+    fn letter(&self, model: &Entity<Model>, services: &Services, letter: &Letter, cx: &App) -> Div {
         let words = format!("{}. {}", letter.wish.words(), letter.standing.words());
         let refused = matches!(letter.standing, Standing::Refused(_));
         let name = format!("letter.{}", letter.op);
@@ -215,6 +216,38 @@ impl Look {
         }
         let (again, gone) = (letter.op.clone(), letter.op.clone());
         let other = services.other_author(letter).map(str::to_owned);
+        // Everybody sees who has written it, so nobody becomes that with one press.
+        let asked = other
+            .clone()
+            .zip(model.read(cx).question())
+            .filter(|(now, (op, name))| *op == letter.op && now == name);
+        if let Some((name, _)) = asked {
+            let words = "You wrote this with another GitHub account.";
+            let send = format!("Send as {name}");
+            let title = format!("{words} Send it as {name}?");
+            let id = format!("letter.{}", letter.op);
+            let keep = model.clone();
+            // The first button is where the one was that asked, so pressing twice sends nothing.
+            return stack()
+                .child(self.problem(&format!("{id}.question"), title))
+                .child(
+                    line()
+                        .child(self.button(
+                            &format!("{id}.again"),
+                            "Keep it here",
+                            Kind::Other,
+                            move |_, _, cx| keep.update(cx, Model::stop_asking),
+                        ))
+                        .child(self.button(
+                            &format!("{id}.yes"),
+                            send,
+                            Kind::Main,
+                            press(model, move |services, accounts, now| {
+                                services.send_as(accounts, &again, &name, now)
+                            }),
+                        )),
+                );
+        }
         let copies = match &letter.wish {
             Wish::Delete { .. } => false,
             Wish::Respond { note, .. } => !note.is_empty(),
@@ -234,29 +267,36 @@ impl Look {
                 },
             )
         });
-        let row = row
-            .child(self.button(
+        let again = match other {
+            None => self.button(
                 &format!("{name}.again"),
-                match &other {
-                    None => "Try again".to_owned(),
-                    // Everybody sees who has written it, so the button names them.
-                    Some(name) => format!("Send as {name}"),
-                },
+                "Try again",
                 Kind::Other,
-                press(model, move |services, accounts, now| match &other {
-                    None => services.try_again(accounts, &again, now),
-                    Some(name) => services.send_as(accounts, &again, name, now),
-                }),
-            ))
-            .children(copy)
-            .child(self.button(
-                &format!("{name}.discard"),
-                "Discard",
-                Kind::Quiet,
                 press(model, move |services, accounts, now| {
-                    services.give_up(accounts, &gone, now)
+                    services.try_again(accounts, &again, now)
                 }),
-            ));
+            ),
+            Some(other) => {
+                let model = model.clone();
+                self.button(
+                    &format!("{name}.again"),
+                    format!("Send as {other}"),
+                    Kind::Other,
+                    move |_, _, cx| {
+                        let (op, name) = (again.clone(), other.clone());
+                        model.update(cx, |model, cx| model.ask(op, name, cx));
+                    },
+                )
+            }
+        };
+        let row = row.child(again).children(copy).child(self.button(
+            &format!("{name}.discard"),
+            "Discard",
+            Kind::Quiet,
+            press(model, move |services, accounts, now| {
+                services.give_up(accounts, &gone, now)
+            }),
+        ));
         // The title of an event is in the words already.
         let body = match &letter.wish {
             Wish::Comment { body, .. } => Some(self.note(&format!("{name}.text"), body.clone())),

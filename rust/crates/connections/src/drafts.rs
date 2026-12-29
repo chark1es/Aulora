@@ -286,7 +286,7 @@ impl Drafts {
         ctx.changed(Part::Drafts);
         if !is_saved && is_untouched {
             draft.text = Some(sending.text);
-            // The device still has it, unless somebody typed meanwhile and took that back.
+            // The outbox can have set it aside, or somebody typed meanwhile and took that back.
             self.write(ctx, slot);
             return true;
         }

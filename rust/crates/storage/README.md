@@ -169,6 +169,7 @@ draft in the same transaction that saves the operation, unless another view
 changed it. A window stores its layout and tab descriptors. Descriptors accept
 IDs only, not URLs, paths or text with spaces. Check access before opening one.
 
+`set_aside` moves words that the outbox has no room for from their draft to another slot, in one step.
 `forget_draft` removes a slot with its revision. Use it only for names that are never used again.
 
 `Store::refused` names the drafts whose last save failed, for example on a full disk.

@@ -35,6 +35,8 @@ const SOON_MS: i64 = 3_000;
 const LATEST_MS: i64 = 10 * 60 * 1000;
 const UNSURE_EVENT: &str = "Nobody knows any more whether this change arrived. Look in Google \
     Calendar before you send it again.";
+/// The app ended before anybody heard why, and the outbox only refuses for want of room or a disk.
+const NO_ROOM: &str = "This wasn’t sent, because too many changes were waiting.";
 const NOT_NOW: &str = "This device can’t do that right now. Try again.";
 
 /// What someone wants to change.
@@ -394,14 +396,15 @@ struct Kept {
     refused: Option<String>,
 }
 
-/// The same as the outbox has written it, in the step in which it let go of it: see
-/// [`Posting::keeps`]. It is all that is left if the app ends right after that.
+/// The same as the outbox has written it, in the step in which it let go of it or had no room for
+/// it: see [`Posting::keeps`]. It is all that is left if the app ends right after that.
 #[derive(Deserialize)]
 struct Taken {
     op: Id,
     name: String,
     args: Value,
-    output: Value,
+    /// Nothing if it never left this device.
+    output: Option<Value>,
 }
 
 impl Kept {
@@ -411,11 +414,15 @@ impl Kept {
         }
         let taken: Taken = serde_json::from_str(text).ok()?;
         let wish = Wish::read(&taken.name, &taken.args)?;
+        let sent = match &taken.output {
+            Some(output) => Some(taken_as(&wish, output)?),
+            None => None,
+        };
         Some(Self {
             op: taken.op,
-            sent: Some(taken_as(&wish, &taken.output)?),
             wish,
-            refused: None,
+            refused: sent.is_none().then(|| NO_ROOM.to_owned()),
+            sent,
         })
     }
 }
@@ -633,6 +640,8 @@ impl Letters {
                 let has_words = !matches!(self.all[at].wish, Wish::Delete { .. });
                 if is_back || again.is_some() || !has_words {
                     self.all.remove(at);
+                    // The outbox can have set the words aside, and they are elsewhere again.
+                    ctx.step.jobs.push(Job::letter(op, String::new()));
                 } else {
                     let one = &mut self.all[at];
                     one.standing = Standing::Refused(why.clone());
