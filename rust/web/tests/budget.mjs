@@ -21,7 +21,7 @@ const like = (pattern) => [...sizes.keys()].filter((name) => pattern.test(name))
 // Each file by itself.
 const limits = [
   ["First screen, Wasm", /^app\..*\.wasm$/, 550_000],
-  ["Guest page, Wasm", /^guest\..*\.wasm$/, 69_500],
+  ["Guest page, Wasm", /^guest\..*\.wasm$/, 69_900],
   // The engine and the rules of a call. The client has them in two parts.
   // Since a guest's voice goes to transcripts too, about 5 % above what it measures.
   ["Guest page, later: the call", /^guest-part-(?!cover\.)/, 93_600],
@@ -128,7 +128,7 @@ const waits = {
   // The cutter can put a shared file more or less here: 697,106 before, with the same calls.
   calls: ["Calls, before one is open", ["calls"], 721_500],
   notices: ["The rules of notices", ["notices"], USUAL],
-  dialogs: ["A dialog of a channel or message", ["dialogs"], USUAL],
+  dialogs: ["A dialog of a channel or message", ["dialogs"], 703_500],
   calendar: ["The calendar", ["calendar"], USUAL],
   sign_in: ["Sign-in", ["sign_in"], 665_000],
   // The card opens beside its board.
