@@ -3,7 +3,8 @@
 //! The server ends a stream for good when somebody loses the right to read it, and says nothing in
 //! it when they get it back. A view can stay in the page for long after that. So whoever follows
 //! a stream in a view asks here to hear when it is worth another try.
-use crate::Place;
+use crate::{Place, Shell};
+use aulora_web_client::{StreamUpdate, Subscription};
 use leptos::prelude::*;
 use std::{rc::Rc, time::Duration};
 
@@ -18,6 +19,42 @@ struct Again {
     tries: StoredValue<u32>,
     /// Another one whenever something has changed, so that an old pause ends nothing.
     turn: StoredValue<u32>,
+}
+
+/// Follows a stream for as long as its view lives, also after the server has ended it: see
+/// [`again`]. `hear` gets a snapshot each time that it begins. After
+/// [`StreamUpdate::Closed`] show nothing of it any more, and with the next snapshot all of it.
+pub fn follow_stream(
+    shell: Shell,
+    stream: impl Into<String>,
+    may: impl Fn() -> bool + 'static,
+    hear: impl Fn(&StreamUpdate) + 'static,
+) {
+    let stream: String = stream.into();
+    let hear = Rc::new(hear);
+    let closed = RwSignal::new(false);
+    let held = StoredValue::new_local(None::<Subscription>);
+    let ask = move || {
+        let hear = hear.clone();
+        let new = shell.live().subscribe(&stream, move |update| {
+            match update {
+                StreamUpdate::Closed(_) => {
+                    closed.try_set(true);
+                }
+                StreamUpdate::Snapshot { .. } if closed.try_get_untracked() == Some(true) => {
+                    closed.try_set(false);
+                }
+                _ => {}
+            }
+            hear(update);
+        });
+        held.try_set_value(Some(new));
+    };
+    ask();
+    on_cleanup(move || {
+        held.try_set_value(None);
+    });
+    again(move || closed.get(), may, ask);
 }
 
 /// Runs `ask` when a view that is closed can be open again: as soon as `may` or anything that it

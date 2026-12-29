@@ -15,7 +15,7 @@ use aulora_client_connections::{
 };
 use aulora_web_client::StreamUpdate;
 use aulora_web_connections::{hides, links, offset, page_owner};
-use aulora_web_shell::{Draft, Place, Route, Shell};
+use aulora_web_shell::{Draft, Place, Route, Shell, follow_stream};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
 use std::{cell::Cell, collections::BTreeMap, time::Duration};
@@ -185,7 +185,11 @@ impl Face {
             TICK,
         )
         .ok();
-        let stream = shell.live().subscribe(STREAM, move |update| {
+        let may = || {
+            workspace().me().with(|_| ());
+            has(Addon::ScheduledCalls)
+        };
+        follow_stream(shell, STREAM, may, move |update| {
             if self.planned.is_disposed() {
                 return;
             }
@@ -204,12 +208,10 @@ impl Face {
                 _ => {}
             });
         });
-        let stream = StoredValue::new_local(Some(stream));
         on_cleanup(move || {
             if let Some(ticking) = ticking {
                 ticking.clear();
             }
-            stream.try_set_value(None);
         });
         // With another account at Google everything there is somebody else's.
         Effect::new(move |before: Option<Option<Id>>| {

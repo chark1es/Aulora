@@ -8,8 +8,8 @@ use aulora_api::{
     read,
 };
 use aulora_client_notes::{Order, Rights, Shelves};
-use aulora_web_client::{StreamUpdate, Subscription};
-use aulora_web_shell::Shell;
+use aulora_web_client::StreamUpdate;
+use aulora_web_shell::{Shell, follow_stream};
 use aulora_web_ui::set_back;
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
@@ -36,7 +36,6 @@ pub struct Shelf {
     pub closed: RwSignal<bool>,
     /// Which snapshot the pages belong to that are still coming.
     round: StoredValue<u32>,
-    subscription: StoredValue<Option<Subscription>, LocalStorage>,
 }
 
 impl Shelf {
@@ -46,27 +45,9 @@ impl Shelf {
             shelves: RwSignal::new(None),
             closed: RwSignal::new(false),
             round: StoredValue::new(0),
-            subscription: StoredValue::new_local(None),
         };
-        shelf.follow();
-        // The server has ended the stream for good. Whoever may see the notes again asks anew.
-        Effect::new(move |before: Option<()>| {
-            let may = may_see();
-            if before.is_some() && may && shelf.closed.get_untracked() {
-                shelf.follow();
-            }
-        });
-        on_cleanup(move || {
-            shelf.subscription.try_set_value(None);
-        });
+        follow_stream(shell, "notes", may_see, move |update| shelf.hear(update));
         shelf
-    }
-
-    fn follow(&self) {
-        let shelf = *self;
-        let live = self.shell.live();
-        let subscription = live.subscribe("notes", move |update| shelf.hear(update));
-        self.subscription.set_value(Some(subscription));
     }
 
     fn hear(&self, update: &StreamUpdate) {

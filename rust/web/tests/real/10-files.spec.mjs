@@ -97,6 +97,24 @@ test("a file is shared, renamed, deleted and brought back", async ({ owner, memb
   await expect(link(page, renamed)).toBeVisible();
 });
 
+test("an open file comes back with the right", async ({ owner, member }) => {
+  const theo = await member("Theo Park");
+  const page = await owner.open("/drive");
+  const name = fresh("Tide table");
+  const file = await added(page, text(name, "High at six"));
+  const people = [{ user: theo.user, edit: false }];
+  await owner.run("files.share", { file, seen: [], people });
+  const theirs = await theo.open(`/drive/${file}`);
+  await expect(content(theirs)).toHaveText("High at six");
+  await owner.run("files.share", { file, seen: people, people: [] });
+  await expect(heading(theirs)).toHaveText("Not available");
+  await expect(theirs.getByText("High at six")).toHaveCount(0);
+  // Nothing tells the page of a file that is there again. It asks by itself.
+  await owner.run("files.share", { file, seen: [], people });
+  await expect(heading(theirs)).toHaveText(name, { timeout: 40_000 });
+  await expect(content(theirs)).toHaveText("High at six");
+});
+
 test("a channel's files are for whoever sees the channel", async ({ owner, member, newChannel }) => {
   const [theo, nora] = [await member("Theo Park"), await member("Nora Lind")];
   const maps = `maps-${randomUUID().slice(0, 8)}`;

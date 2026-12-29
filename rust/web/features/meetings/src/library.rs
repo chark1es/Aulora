@@ -1,7 +1,7 @@
 //! Every transcript, the newest first, and a search through what was said.
-use crate::{Listener, model::on_change, time::moment};
+use crate::{Listener, has, model::on_change, time::moment};
 use aulora_api::{
-    access::Permission,
+    access::{Addon, Permission},
     transcripts::{
         Hit, ListTranscripts, SearchCursor, SearchTranscripts, Service, Transcript,
         TranscriptStatus,
@@ -9,7 +9,7 @@ use aulora_api::{
 };
 use aulora_client_calls::transcript::{LIBRARY, Shelf, at, is_called, length};
 use aulora_web_client::StreamUpdate;
-use aulora_web_shell::{Part, Route, Shell, piece};
+use aulora_web_shell::{Part, Route, Shell, follow_stream, piece};
 use aulora_web_ui::{Dialog, For, Show, TextField};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
@@ -34,7 +34,8 @@ pub fn title(transcript: &Transcript) -> String {
 pub fn library(shell: Shell, settings: Part) -> AnyView {
     let shelf = RwSignal::new(None::<Shelf>);
     let closed = RwSignal::new(None::<String>);
-    let stream = shell.live().subscribe(LIBRARY, move |update| match update {
+    let may = || has(Addon::Transcription) && workspace().me().with(Option::is_some);
+    follow_stream(shell, LIBRARY, may, move |update| match update {
         StreamUpdate::Snapshot { data, .. } => {
             let mut new = Shelf::default();
             if new.begin(data) {
@@ -55,8 +56,6 @@ pub fn library(shell: Shell, settings: Part) -> AnyView {
         }
         _ => {}
     });
-    // It ends with the view.
-    let _kept = StoredValue::new_local(stream);
     let name = RwSignal::new(String::new());
     let all = move || {
         let wanted = name.get();
