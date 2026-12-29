@@ -148,7 +148,7 @@ pub fn sheet(_: Shell) -> AnyView {
             fallback=|| view! { <p class="hint">"There is nothing in it."</p> }
         >
             <p class="cell-said">{all}</p>
-            <Grid label size version head=letters cell at />
+            <Grid label size version table=chosen head=letters cell at />
         </Show>
     }
     .into_any()

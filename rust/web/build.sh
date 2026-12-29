@@ -41,8 +41,9 @@ cut() {
 if [[ ${3:-} == parts ]]; then
   # It puts code that several parts share into files of their own, and joins those where it
   # expects that to save something, also with the first screen. Its own number for one more
-  # request is 16 kB. Ours all come at once over one connection.
-  cut "$package" target/parts --cost-model binary --request-cost 4096
+  # request is 16 kB. Ours all come at once over one connection. With 4 kB, what 41 parts share
+  # went into the first screen as soon as boards needed some of it too, and made it 5 kB larger.
+  cut "$package" target/parts --cost-model binary --request-cost 2048
 else
   cargo build --locked --profile web --target $target -p "$package"
   bind "$crate" "target/$target/web/$crate.wasm"

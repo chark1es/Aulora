@@ -204,6 +204,12 @@ which is off at first and is kept in this browser. A guest chooses it for one vi
 picture" beside the background: nothing of that leaves the page. The first time that somebody shows their room, one
 line says that it can be covered.
 
+**What the client says about camera and microphone is what is sent.** Each device has one newest wish. An answer to an
+older one says nothing, and one that fails turns off what was there before. What is chosen while a camera opens holds
+for it too, and another press of "Camera" takes it back. The engine has the last word: `Mine::On`, `Lost` and `Refused`
+change what the client shows. Whoever was muted in a call and loads the page again comes back muted. A guest always
+does, without their camera, and with the background that they had chosen.
+
 **V08 is built.** The sizes and rates are those of 1.x, under its names. It begins with 15 pictures a second and not
 with 60, because the numbers of the trial are for text. Above 15, movement counts for more than sharp letters.
 

@@ -362,10 +362,9 @@ fn Correction(actions: Actions) -> impl IntoView {
             }
             Ok(()) => problem.set(None),
         }
-        let (message, saved) = (id.get_value(), rewrite.when_saved());
+        let (message, sending) = (id.get_value(), rewrite.sends());
         spawn_local(async move {
-            if act(shell, &Edit { message, body }).await.is_some() {
-                saved();
+            if act(shell, &Edit { message, body }).await.is_some() && sending.done() {
                 editing.try_set(false);
             }
         });

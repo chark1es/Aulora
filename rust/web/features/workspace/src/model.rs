@@ -2,7 +2,7 @@
 //!
 //! What the server says about rights replaces what was held before. Whatever a
 //! channel left behind here goes at the same moment: see [`Workspace::settle`].
-use crate::order::Pending;
+use crate::{coming::Coming, order::Pending};
 use aulora_api::{
     Code, Id, Query,
     access::{
@@ -73,6 +73,8 @@ pub struct Workspace {
     profiles: StoredValue<Option<Subscription>, LocalStorage>,
     /// Which of the two lists of channels are here in full.
     whole: StoredValue<(bool, bool)>,
+    /// The other channels, and the conversations.
+    coming: StoredValue<[Coming; 2]>,
     listeners: StoredValue<Vec<Listener>, LocalStorage>,
     /// What this person moves in the list: see `order.rs`.
     pub(crate) moves: Shared<Vec<Pending>>,
@@ -113,6 +115,7 @@ pub(crate) fn begin(shell: Shell, dialogs: Part, join: Part) {
         shared: StoredValue::new_local(None),
         profiles: StoredValue::new_local(None),
         whole: StoredValue::new((false, false)),
+        coming: StoredValue::new(Default::default()),
         listeners: StoredValue::new_local(vec![]),
         moves: Shared::new(vec![]),
         next_move: StoredValue::new(0),
@@ -431,7 +434,7 @@ impl Workspace {
                     if found.more {
                         self.load_directs();
                     } else {
-                        self.settle(found.directs, true);
+                        self.settle(found.directs, true, self.expect(true));
                     }
                 } else {
                     self.outside();
@@ -613,6 +616,8 @@ impl Workspace {
     fn set_channel(&self, channel: Channel) {
         let lost = !channel.permissions.has(Permission::ReadHistory);
         let id = channel.id.clone();
+        let kind = usize::from(channel.kind.is_direct());
+        self.coming.update_value(|coming| coming[kind].hear(&id));
         self.channels.update(|channels| {
             channels.insert(id.clone(), channel);
         });
@@ -628,8 +633,9 @@ impl Workspace {
         };
         self.me.set(Some(me));
         self.standing.set(Standing::Member);
+        let turn = self.expect(false);
         if !access.more {
-            self.settle(access.channels, false);
+            self.settle(access.channels, false, turn);
             return;
         }
         let (workspace, round) = (*self, self.round.get_value());
@@ -646,12 +652,20 @@ impl Workspace {
                     break;
                 }
             }
-            workspace.settle(channels, false);
+            workspace.settle(channels, false, turn);
         });
+    }
+
+    /// A list of all begins to come: of conversations, or of the other channels.
+    fn expect(&self, direct: bool) -> u32 {
+        let kind = usize::from(direct);
+        let turn = self.coming.try_update_value(|coming| coming[kind].begin());
+        turn.unwrap_or_default()
     }
 
     fn load_directs(&self) {
         let (workspace, round) = (*self, self.round.get_value());
+        let turn = self.expect(true);
         spawn_local(async move {
             let mut directs = vec![];
             let mut before = None;
@@ -665,7 +679,7 @@ impl Workspace {
                     break;
                 }
             }
-            workspace.settle(directs, true);
+            workspace.settle(directs, true, turn);
         });
     }
 
@@ -689,19 +703,30 @@ impl Workspace {
 
     /// Takes a complete list, of conversations or of the other channels. What
     /// is missing from it is gone for this person: from the page, and from
-    /// what this browser stored.
-    fn settle(&self, list: Vec<Channel>, direct: bool) {
+    /// what this browser stored. What was heard of since it began to come is newer.
+    fn settle(&self, list: Vec<Channel>, direct: bool, turn: u32) {
+        let kind = usize::from(direct);
+        let heard = self
+            .coming
+            .try_update_value(|coming| coming[kind].end(turn));
+        let Some(heard) = heard.flatten() else {
+            return;
+        };
         let mut gone = vec![];
         self.channels.update(|channels| {
             let kept: BTreeSet<Id> = list.iter().map(|c| c.id.clone()).collect();
             channels.retain(|id, channel| {
-                let stays = channel.kind.is_direct() != direct || kept.contains(id);
+                let other = channel.kind.is_direct() != direct;
+                let stays = other || kept.contains(id) || heard.contains(id);
                 if !stays {
                     gone.push(id.clone());
                 }
                 stays
             });
             for channel in list {
+                if heard.contains(&channel.id) && channels.contains_key(&channel.id) {
+                    continue;
+                }
                 if !channel.permissions.has(Permission::ReadHistory) {
                     gone.push(channel.id.clone());
                 }

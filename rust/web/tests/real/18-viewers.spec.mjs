@@ -9,6 +9,14 @@ const pick = (page, label, file) => view(page).getByLabel(label, { exact: true }
 const link = (page, name) => view(page).getByRole("link", { name, exact: true });
 const grid = (page) => view(page).getByRole("grid");
 const cells = (page) => grid(page).getByRole("gridcell");
+/** What the grid says that its reader is at, if that is in view. */
+const active = (page) =>
+  grid(page).evaluate((grid) => {
+    const cell = document.getElementById(grid.getAttribute("aria-activedescendant"));
+    const [box, frame] = [cell?.getBoundingClientRect(), grid.getBoundingClientRect()];
+    const inside = box && box.top >= frame.top && box.bottom <= frame.bottom + 1;
+    return inside ? cell.textContent : null;
+  });
 const once = () => ({ save: randomUUID(), epoch: Date.now() });
 
 /** Makes a file of the server's own, and changes it. Returns its ID and its version. */
@@ -110,6 +118,45 @@ test("a workbook shows results, and stays where its reader is", async ({ owner }
   await expect(grid(page)).toBeFocused();
 });
 
+test("another sheet begins at its first cell, however far the one before was scrolled", async ({
+  owner,
+}) => {
+  const { file, head } = await made(owner, fresh("Tides", "xlsx"), "xlsx");
+  const seen = await owner.post("/v2/files/view", { file, revision: head, part: 0 });
+  const first = seen.content.holds.sheets[0].name;
+  const set = (sheet, cell, value) => ({
+    change: "set", sheet, cell, seen: { type: "empty" }, content: { type: "text", value },
+  });
+  // Both have the same size, so nothing else tells the grid that it is another one.
+  const next = await changed(owner, file, head, "xlsx", [
+    { change: "add_sheet", name: "Later", at: 1 },
+    set(first, "A1", "Spring"),
+    set(first, "AD3000", "Neap"),
+    set("Later", "A1", "Autumn"),
+    set("Later", "AD3000", "Ebb"),
+  ]);
+  const page = await owner.open(`/drive/${file}`);
+  await expect(cells(page).filter({ hasText: "Spring" })).toBeVisible();
+  await grid(page).focus();
+  await page.keyboard.press("Control+End");
+  await expect.poll(() => active(page)).toBe("Neap");
+  await press(view(page).getByRole("group", { name: "Sheets" }), "Later");
+  // Before anybody presses another key it is drawn, chosen and named.
+  await expect.poll(() => active(page)).toBe("Autumn");
+  await expect(cells(page).filter({ hasText: "Autumn" })).toHaveAttribute("aria-selected", "true");
+  await expect(view(page).getByText("A1: Autumn")).toBeVisible();
+
+  // Somebody saves the file. Whoever has scrolled away from their cell isn't taken back to it.
+  await grid(page).focus();
+  await page.keyboard.press("Control+End");
+  await expect.poll(() => active(page)).toBe("Ebb");
+  await grid(page).evaluate((grid) => grid.scrollTo(0, 0));
+  await expect(cells(page).filter({ hasText: "Autumn" })).toBeVisible();
+  await changed(owner, file, next, "xlsx", [set("Later", "A2", "Flood")]);
+  await expect(cells(page).filter({ hasText: "Flood" })).toBeVisible();
+  expect(await grid(page).evaluate((grid) => grid.scrollTop)).toBe(0);
+});
+
 test("a large table is read with the keyboard, and only a part of it is in the page", async ({
   owner,
 }) => {
@@ -125,14 +172,6 @@ test("a large table is read with the keyboard, and only a part of it is in the p
   await expect(cells(page).filter({ hasText: /^r1c1$/ })).toBeVisible();
   const few = async () => expect(await cells(page).count()).toBeLessThan(900);
   await few();
-  /** What the grid says that its reader is at. */
-  const active = () =>
-    grid(page).evaluate((grid) => {
-      const cell = document.getElementById(grid.getAttribute("aria-activedescendant"));
-      const [box, frame] = [cell?.getBoundingClientRect(), grid.getBoundingClientRect()];
-      const inside = box && box.top >= frame.top && box.bottom <= frame.bottom + 1;
-      return inside ? cell.textContent : null;
-    });
   await grid(page).focus();
   const steps = [
     ["ArrowDown", "r2c1"],
@@ -146,10 +185,10 @@ test("a large table is read with the keyboard, and only a part of it is in the p
   ];
   for (const [key, cell] of steps) {
     await page.keyboard.press(key);
-    await expect.poll(active, { message: key }).toBe(cell);
+    await expect.poll(() => active(page), { message: key }).toBe(cell);
   }
   await page.keyboard.press("PageDown");
-  await expect.poll(active).not.toBe("r1c1");
+  await expect.poll(() => active(page)).not.toBe("r1c1");
   await expect(grid(page)).toBeFocused();
   // By scrolling, too.
   await grid(page).evaluate((grid) => grid.scrollTo(0, grid.scrollHeight / 2));

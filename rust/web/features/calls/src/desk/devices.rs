@@ -21,7 +21,8 @@ fn storage() -> Option<Storage> {
     window().local_storage().ok().flatten()
 }
 
-/// Without storage everything is as the browser has it.
+/// Without storage everything is as the browser has it. The shell takes it away when somebody
+/// signs out.
 pub(super) fn kept() -> Devices {
     let kept = storage().and_then(|store| store.get_item(KEY).ok().flatten());
     Devices::read(kept.as_deref())
@@ -31,6 +32,28 @@ pub(super) fn kept() -> Devices {
 pub fn own_picture() -> Option<String> {
     let kept = storage()?.get_item(OWN_KEY).ok()??;
     kept.starts_with("data:image/").then_some(kept)
+}
+
+/// The call in which this person was muted last. It is of this tab, like the tab's name:
+/// whoever reloads the page and comes back is as quiet as before.
+const MUTED: &str = "aulora.muted";
+
+fn of_tab() -> Option<Storage> {
+    window().session_storage().ok().flatten()
+}
+
+pub(super) fn keep_muted(call: Option<&Id>) {
+    if let Some(store) = of_tab() {
+        let _ = match call {
+            Some(call) => store.set_item(MUTED, call.as_str()),
+            None => store.remove_item(MUTED),
+        };
+    }
+}
+
+fn was_muted(call: &Id) -> bool {
+    let kept = of_tab().and_then(|store| store.get_item(MUTED).ok().flatten());
+    kept.as_deref() == Some(call.as_str())
 }
 
 /// In the form that a browser takes.
@@ -72,6 +95,11 @@ impl Desk {
             Change::Open => {
                 self.microphone.set_value(None);
                 self.fit_microphone();
+                if self.microphone.get_value().is_none() {
+                    // Nobody is to be heard now. The next time it isn't the old one, not even
+                    // for a moment.
+                    self.drop_microphone();
+                }
             }
         }
         if before.device(Kind::Speaker) != after.device(Kind::Speaker) {
@@ -82,10 +110,12 @@ impl Desk {
         if before.level(Level::Others) != others {
             self.each(|line| line.loudness(others));
         }
-        let films = self.films();
-        if films {
+        // Also while it is opening: what was asked for before isn't wanted any more.
+        if self.films() || self.opening.get_untracked() {
             let was = before.background();
-            if was != after.background() {
+            if before.device(Kind::Camera) != after.device(Kind::Camera) {
+                self.move_camera();
+            } else if was != after.background() {
                 self.change_background(was == Background::Room);
             } else if before.camera() != after.camera() {
                 self.open_camera();
@@ -115,7 +145,7 @@ impl Desk {
         } else if picture.is_none() && is_own {
             // Not back to the room by itself.
             self.arrange(|devices| devices.set_background(&Background::Blur { strong: true }));
-        } else if is_own && self.films() {
+        } else if is_own && (self.films() || self.opening.get_untracked()) {
             // Its name is the same, and the picture isn't.
             self.open_camera();
         }
@@ -157,7 +187,7 @@ impl Desk {
                 devices.is(Switch::JoinWithCamera),
             )
         });
-        if muted {
+        if muted || was_muted(call) {
             self.mute(true);
         }
         let can = self.session.with_value(|session| {
@@ -179,6 +209,7 @@ impl Desk {
         if is_out && self.arrived.with_value(Option::is_some) {
             self.arrived.set_value(None);
             self.saving.set(None);
+            self.forget_pictures();
         }
     }
 

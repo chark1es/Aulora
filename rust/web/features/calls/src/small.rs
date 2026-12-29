@@ -435,7 +435,7 @@ fn register(small: Small) -> Vec<Handler> {
             "togglecamera",
             Box::new(move || {
                 if of(|session| session.rights().camera) {
-                    desk.turn_camera(!of(|session| session.media().camera));
+                    desk.turn_camera(!untrack(|| desk.wants_camera()));
                 }
             }),
         ),
