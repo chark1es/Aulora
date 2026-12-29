@@ -28,15 +28,12 @@ trial = []
 
 [dependencies]
 aulora-account = { path = "../../crates/account" }
+aulora-api = { path = "../../crates/api" }
 aulora-api-client = { path = "../../crates/api-client" }
 serde_json = "1"
 
-[dev-dependencies]
-aulora-api = { path = "../../crates/api" }
-
 # UIKit, the keychain and the certificate check. The rest runs in host tests.
 [target.'cfg(target_os = "ios")'.dependencies]
-aulora-api = { path = "../../crates/api" }
 aulora-calls = { path = "../../crates/calls" }
 aulora-chat = { path = "../../crates/chat" }
 aulora-from-1x-phone = { path = "../../crates/from-1x-phone" }

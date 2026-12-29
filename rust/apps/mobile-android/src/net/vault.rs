@@ -10,6 +10,7 @@ use std::{
 };
 
 use aulora_account::{Kept, Left, Saved, Unopened, thread};
+use aulora_api::Id;
 use aulora_api_client::Secret;
 use jni::{
     Env,
@@ -76,6 +77,10 @@ impl thread::Vault for Vault {
         self.left.as_ref()
     }
 
+    fn has(&self, session: &Id) -> bool {
+        self.holds.iter().any(|held| held.session == *session)
+    }
+
     fn read(&mut self) -> std::result::Result<Saved, Unopened> {
         let Some(file) = &self.file else {
             return Ok(Saved::default());
@@ -104,8 +109,11 @@ impl thread::Vault for Vault {
         if saved.accounts.is_empty() && saved.visit.is_none() {
             // Without its key, a copy of the file is worth nothing.
             let _ = with_env(|env| forget(env, KEY));
-            self.holds.clear();
-            return fs::remove_file(file).is_ok() || !file.exists();
+            let is_gone = fs::remove_file(file).is_ok() || !file.exists();
+            if is_gone {
+                self.holds.clear();
+            }
+            return is_gone;
         }
         let Ok(text) = serde_json::to_string(saved).map(Secret::new) else {
             return false;
@@ -121,8 +129,7 @@ impl thread::Vault for Vault {
         // What the file has is better than nothing, unless it would bring back an account
         // that left this phone.
         let left = |held: &Kept| !saved.accounts.iter().any(|kept| kept.is_same(held));
-        if self.holds.iter().any(left) {
-            let _ = fs::remove_file(file);
+        if self.holds.iter().any(left) && (fs::remove_file(file).is_ok() || !file.exists()) {
             self.holds.clear();
         }
         false
@@ -314,8 +321,8 @@ mod tests {
     fn a_failed_write_keeps_what_is_there_unless_someone_left() {
         let kept = |user: &str| Kept {
             origin: aulora_api_client::Origin::parse("chat.example.org").unwrap(),
-            user: aulora_api::Id::new(user).unwrap(),
-            session: aulora_api::Id::new("s1").unwrap(),
+            user: Id::new(user).unwrap(),
+            session: Id::new("s1").unwrap(),
             token: Secret::new("t0ken"),
             deleting: false,
             lapsed: None,
@@ -331,9 +338,9 @@ mod tests {
         let mut vault = Vault::new(Some(file.clone()));
         vault.holds = saved(&["mira"]).accounts;
         assert!(!vault.write(&saved(&["mira", "theo"])));
-        assert!(file.exists());
+        assert!(file.exists() && vault.holds.len() == 1);
         assert!(!vault.write(&saved(&["theo"])));
-        assert!(!file.exists());
+        assert!(!file.exists() && vault.holds.is_empty());
         fs::remove_dir_all(&folder).unwrap();
     }
 }

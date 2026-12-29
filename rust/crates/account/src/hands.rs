@@ -7,6 +7,7 @@ use std::{
     thread::Builder,
 };
 
+use aulora_api::Id;
 use aulora_storage::SecretVault;
 use rustls::crypto::CryptoProvider;
 
@@ -49,6 +50,9 @@ impl thread::Vault for Elsewhere {
         Err(Unopened::Busy)
     }
     fn write(&mut self, _: &Saved) -> bool {
+        false
+    }
+    fn has(&self, _: &Id) -> bool {
         false
     }
 }
@@ -137,12 +141,8 @@ fn serve<V: SecretVault>(
                 saved,
                 gone,
             }) => {
-                let (kept, noted) = left::keep(&mut vault, &saved, &gone);
-                tell(Source::KeyStore(Event::Saved {
-                    ticket,
-                    kept,
-                    noted,
-                }));
+                let (kept, gone) = left::keep(&mut vault, &saved, &gone);
+                tell(Source::KeyStore(Event::Saved { ticket, kept, gone }));
             }
             Order::Do(_) => {}
             Order::Done(guard) => drop(guard),

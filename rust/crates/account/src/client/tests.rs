@@ -352,12 +352,12 @@ fn signing_out_doesnt_wait_for_the_server() {
     let (ticket, gone) = kept.unwrap();
     assert_eq!(gone, [id("s1")]);
     // Neither the key store nor the disk takes it, so the next start could sign Mira in again.
-    let came = |ticket, kept, noted| Event::Saved {
+    let came = |ticket, gone| Event::Saved {
         ticket,
-        kept,
-        noted,
+        kept: true,
+        gone,
     };
-    let out_again = all.handle(came(ticket, false, false), NOW);
+    let out_again = all.handle(came(ticket, Departed::Unsure), NOW);
     assert!(matches!(
         out_again[..],
         [Do::Wake {
@@ -368,15 +368,15 @@ fn signing_out_doesnt_wait_for_the_server() {
     assert!(all.is_leaving());
     assert_eq!(told(&mut all), [Told::Undeleted { noted: false }]);
     // It tries again by itself, and says that only once.
-    for (kept, noted) in [(false, false), (false, true)] {
+    for how in [Departed::Unsure, Departed::Noted] {
         let again = all.handle(Event::Woke(Timer::Leave), NOW);
         let [Do::Keep { ticket, gone, .. }] = &again[..] else {
             panic!("{again:?}")
         };
         assert_eq!(*gone, [id("s1")]);
-        all.handle(came(*ticket, kept, noted), NOW);
+        all.handle(came(*ticket, how), NOW);
         assert!(told(&mut all).is_empty());
-        assert_eq!(all.is_leaving(), !noted);
+        assert_eq!(all.is_leaving(), how == Departed::Unsure);
     }
     assert!(all.handle(Event::Woke(Timer::Leave), NOW).is_empty());
     let silence = Event::Replied {
@@ -386,6 +386,38 @@ fn signing_out_doesnt_wait_for_the_server() {
     };
     all.handle(silence, NOW);
     assert_eq!(told(&mut all), [Told::Untold]);
+}
+
+/// Theo signs out, and Mira stays. Only the vault knows what a write that failed has left of them.
+#[test]
+fn whoever_stays_hears_only_what_is_true_for_them() {
+    let undeleted = Told::Undeleted { noted: true };
+    for (stays, gone, says) in [
+        // A phone gave up all of it, so that Theo can't come back.
+        (false, Departed::Gone, vec![Told::Unsaved]),
+        // A computer still has both.
+        (true, Departed::Noted, vec![undeleted.clone()]),
+        (false, Departed::Noted, vec![undeleted, Told::Unsaved]),
+        (true, Departed::Gone, vec![]),
+    ] {
+        let origin = "https://chat.example.org";
+        let (mut all, _) = started(vec![kept(origin, "mira"), kept(origin, "theo")]);
+        let number = all.all()[1].number;
+        let out = all.sign_out(number, NOW);
+        told(&mut all);
+        let ticket = out.iter().find_map(|one| match one {
+            Do::Keep { ticket, .. } => Some(*ticket),
+            _ => None,
+        });
+        let ticket = ticket.unwrap();
+        let saved = Event::Saved {
+            ticket,
+            kept: stays,
+            gone,
+        };
+        all.handle(saved, NOW);
+        assert_eq!(told(&mut all), says, "{stays} {gone:?}");
+    }
 }
 
 /// Mira deletes her account. Its number, its socket, the operation and what leaves.
@@ -584,7 +616,7 @@ fn a_mark_that_cant_be_saved_says_nothing_about_the_sign_in() {
             Event::Saved {
                 ticket,
                 kept: false,
-                noted: true,
+                gone: Departed::Gone,
             },
             NOW,
         );
@@ -905,7 +937,7 @@ fn only_the_page_that_someone_waits_for_opens() {
         Event::Saved {
             ticket,
             kept: true,
-            noted: true,
+            gone: Departed::Gone,
         }
     }
     fn page(out: &[Do]) -> Option<&str> {
