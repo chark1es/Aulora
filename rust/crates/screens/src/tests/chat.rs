@@ -12,6 +12,7 @@ mod files;
 mod flood;
 mod github;
 mod google;
+mod keeping;
 mod lists;
 mod meetings;
 mod notes;

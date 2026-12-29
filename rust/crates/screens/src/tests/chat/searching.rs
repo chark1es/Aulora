@@ -6,7 +6,7 @@ use crate::people::{Act as Of, Pane as About};
 const DIRECTORY: &str = "/v2/query/people.directory";
 
 impl Phone {
-    fn searches(&mut self, words: &str) {
+    pub(super) fn searches(&mut self, words: &str) {
         self.act(&Action::OpenSearch(self.account));
         self.call(|client, now| client.search(words, now));
         self.pass(PAUSE);

@@ -16,6 +16,8 @@ use crate::{
 pub(crate) const SLOT: &str = "lists";
 /// How long after a change it is written down. Much changes at once after a start.
 const SOON: u64 = 3_000;
+/// How long after a try that failed there is another one.
+const AGAIN: u64 = 30_000;
 
 struct Known {
     keeper: Keeper,
@@ -47,7 +49,6 @@ impl Knows {
             return;
         };
         match what {
-            What::Rested => known.keeper.rested(),
             What::Opened(text) => {
                 known.keeper.opened(&text);
                 // The server can have been faster, and what this version can't read is nothing.
@@ -55,6 +56,13 @@ impl Knows {
                     accounts.remember_lists(number, lists);
                 }
                 known.at.get_or_insert(now.ticks + SOON);
+            }
+            other => {
+                if matches!(other, What::Unopened | What::Unkept(_)) {
+                    known.at.get_or_insert(now.ticks + AGAIN);
+                }
+                // Nobody wrote any of it, and the server says it all again.
+                known.keeper.hear(other, now);
             }
         }
     }
@@ -104,7 +112,12 @@ impl Part for Knows {
         for (number, known) in &mut self.0 {
             if known.at.is_some_and(|at| at <= now.ticks) {
                 known.at = None;
-                let text = text(accounts, *number);
+                let text = if known.keeper.is_open() {
+                    text(accounts, *number)
+                } else {
+                    // It is asked again for what it has, also while there are no lists yet.
+                    Some(String::new())
+                };
                 let errand = text.and_then(|text| known.keeper.write_down(text));
                 out.errands.extend(errand);
             }
@@ -133,7 +146,7 @@ impl Part for Knows {
 
     fn go_on(&mut self, _: &mut Accounts, _: Now) -> Outcome {
         for known in self.0.values_mut() {
-            known.keeper.rested();
+            known.keeper.go_on();
         }
         Outcome::default()
     }

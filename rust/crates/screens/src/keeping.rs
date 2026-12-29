@@ -3,12 +3,16 @@
 //! has ended the app.
 
 use aulora_account::{Account, Now};
-use aulora_storage::Store;
+use aulora_storage::{DraftSave, Store};
 
 use crate::{Errand, stores::Work};
 
 /// How long after a change it is written down. Nobody waits for it.
 const SOON: u64 = 400;
+/// How long after a try that failed there is another one.
+const AGAIN: u64 = 5_000;
+const UNKEPT: &str = "This phone can’t save anything right now. Make some room on it, or what you \
+    have just changed is lost once Aulora closes.";
 
 #[derive(Debug, PartialEq)]
 enum Todo {
@@ -37,24 +41,49 @@ pub struct Back {
 pub enum What {
     /// Empty if nothing was kept.
     Opened(String),
+    /// The store can't say now what it has.
+    Unopened,
+    /// The store has these words now.
+    Kept(String),
+    /// It couldn't take them, such as because the disk is full.
+    Unkept(String),
     Rested,
 }
 
 impl Job {
-    pub(crate) fn run(self, store: &mut Store) -> Option<Back> {
+    pub(crate) fn run(self, store: &mut Store) -> Back {
         let Self { stream, slot, todo } = self;
         let what = match todo {
-            Todo::Open => What::Opened(store.draft(&stream, slot).unwrap_or_default().text),
+            Todo::Open => match store.draft(&stream, slot) {
+                Ok(draft) => What::Opened(draft.text),
+                Err(_) => What::Unopened,
+            },
             Todo::Keep(text) => {
-                let draft = store.draft(&stream, slot).ok()?;
-                // Only this thread writes there, so nobody was faster. If the disk is full, the
-                // words last until the app ends.
-                let _ = store.save_draft(&stream, slot, draft.revision, &text);
-                return None;
+                // Only this thread writes there, so nobody was faster.
+                let revision = store.draft(&stream, slot).map(|draft| draft.revision);
+                let saved = revision.and_then(|base| store.save_draft(&stream, slot, base, &text));
+                if matches!(saved, Ok(DraftSave::Saved(_))) {
+                    What::Kept(text)
+                } else {
+                    What::Unkept(text)
+                }
             }
             Todo::Rest => What::Rested,
         };
-        Some(Back { slot, what })
+        Back { slot, what }
+    }
+
+    /// The answer if there is no store that could do it.
+    pub(crate) fn lost(&self) -> Back {
+        let what = match &self.todo {
+            Todo::Open => What::Unopened,
+            Todo::Keep(text) => What::Unkept(text.clone()),
+            Todo::Rest => What::Rested,
+        };
+        Back {
+            slot: self.slot,
+            what,
+        }
     }
 }
 
@@ -63,23 +92,37 @@ pub(crate) struct Keeper {
     account: u64,
     stream: String,
     slot: &'static str,
+    /// The store has said that it has this.
     kept: String,
+    /// What it was given last, until it says how that went.
+    sent: Option<String>,
     /// The store has said what was there. Before that nothing may replace it.
     is_open: bool,
+    /// It was asked for that, and hasn't answered.
+    asks: bool,
+    /// There are words that the store wasn't given.
+    is_new: bool,
     at: Option<u64>,
     is_resting: bool,
+    /// The person knows that it doesn't work now.
+    is_told: bool,
 }
 
 impl Keeper {
+    /// Give the store [`Keeper::open`] next.
     pub fn new(account: &Account, slot: &'static str) -> Self {
         Self {
             account: account.number,
             stream: format!("user:{}", account.kept.user),
             slot,
             kept: String::new(),
+            sent: None,
             is_open: false,
+            asks: true,
+            is_new: false,
             at: None,
             is_resting: false,
+            is_told: false,
         }
     }
 
@@ -102,14 +145,53 @@ impl Keeper {
     pub fn opened(&mut self, kept: &str) {
         kept.clone_into(&mut self.kept);
         self.is_open = true;
+        self.asks = false;
     }
 
-    pub fn rested(&mut self) {
-        self.is_resting = false;
+    pub fn is_open(&self) -> bool {
+        self.is_open
+    }
+
+    /// Takes what the store says, and tells the person if it couldn't do it. Then the part is due
+    /// again a little later. [`What::Opened`] is for the part itself, and for [`Keeper::opened`].
+    pub fn hear(&mut self, what: What, now: Now) -> Option<String> {
+        match what {
+            What::Opened(_) => return None,
+            What::Rested => {
+                self.is_resting = false;
+                return None;
+            }
+            What::Kept(words) => {
+                if self.sent.as_ref() == Some(&words) {
+                    self.sent = None;
+                }
+                self.kept = words;
+                self.is_told = false;
+                return None;
+            }
+            What::Unkept(words) => {
+                // Something newer is on its way.
+                if self.sent.as_ref().is_some_and(|sent| *sent != words) {
+                    return None;
+                }
+                self.sent = None;
+            }
+            What::Unopened => self.asks = false,
+        }
+        self.at = Some(now.ticks + AGAIN);
+        // Nobody misses what an earlier run has left before they look for it.
+        let is_missed = !self.is_open && !self.is_new;
+        (!is_missed && !std::mem::replace(&mut self.is_told, true)).then(|| UNKEPT.to_owned())
     }
 
     pub fn is_resting(&self) -> bool {
         self.is_resting
+    }
+
+    /// The app goes on. Whoever was away can have missed what it said.
+    pub fn go_on(&mut self) {
+        self.is_resting = false;
+        self.is_told = false;
     }
 
     pub fn wake(&self) -> Option<u64> {
@@ -120,31 +202,48 @@ impl Keeper {
         self.at.is_some_and(|at| at <= now.ticks)
     }
 
+    /// What the store has once it has done everything that it was given.
+    fn latest(&self) -> &str {
+        self.sent.as_ref().unwrap_or(&self.kept)
+    }
+
     /// These are the words now.
     pub fn remember(&mut self, words: &str, now: Now) {
-        if words == self.kept {
-            self.at = None;
-        } else {
+        self.is_new = words != self.latest();
+        if self.is_new {
             self.at.get_or_insert(now.ticks + SOON);
+        } else if self.is_open {
+            self.at = None;
         }
     }
 
-    /// Writes them down, if the store doesn't have them yet.
+    /// Writes them down, if the store doesn't have them yet. Until it has said what is there, this
+    /// only asks it again for that.
     pub fn write_down(&mut self, words: String) -> Option<Errand> {
         self.at = None;
-        if !self.is_open || words == self.kept {
+        if !self.is_open {
+            let asks = std::mem::replace(&mut self.asks, true);
+            return (!asks).then(|| self.job(Todo::Open));
+        }
+        self.is_new = false;
+        if words == self.latest() {
             return None;
         }
-        self.kept.clone_from(&words);
+        self.sent = Some(words.clone());
         Some(self.job(Todo::Keep(words)))
     }
 
     /// The system is about to stop the app.
     pub fn rest(&mut self, words: String) -> Vec<Errand> {
-        let Some(errand) = self.write_down(words) else {
+        if !self.is_open {
             return vec![];
-        };
-        self.is_resting = true;
-        vec![errand, self.job(Todo::Rest)]
+        }
+        let mut out: Vec<Errand> = self.write_down(words).into_iter().collect();
+        // Also for what it was given before.
+        if self.sent.is_some() {
+            self.is_resting = true;
+            out.push(self.job(Todo::Rest));
+        }
+        out
     }
 }

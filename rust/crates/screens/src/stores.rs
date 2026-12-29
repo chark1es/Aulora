@@ -50,7 +50,8 @@ pub enum Work {
     BoardsRest,
     Notes(aulora_notebook::Job),
     Arriving(Look),
-    Settings(Box<setting::Job>),
+    /// Whether something is written and not sent.
+    Settings(setting::Job),
     Drive(drive::Job),
     /// For any part that keeps only words.
     Words(keeping::Job),
@@ -66,6 +67,7 @@ impl Work {
     fn lost(&self) -> Option<Backs> {
         match self {
             Self::Drive(job) => Some(Backs::Drive(job.lost())),
+            Self::Words(job) => Some(Backs::Words(job.lost())),
             _ => None,
         }
     }
@@ -79,9 +81,9 @@ pub enum Backs {
     BoardsRest,
     Notes(Vec<aulora_notebook::Back>),
     Arriving(Looked),
-    Settings(Option<Box<setting::Back>>),
+    Settings(setting::Back),
     Drive(Option<drive::Back>),
-    Words(Option<keeping::Back>),
+    Words(keeping::Back),
     Services(aulora_connections::Back),
 }
 
@@ -94,9 +96,9 @@ impl Backs {
             Self::BoardsRest => false,
             Self::Notes(backs) => backs.is_empty(),
             Self::Arriving(_) => false,
-            Self::Settings(back) => back.is_none(),
+            Self::Settings(_) => false,
             Self::Drive(back) => back.is_none(),
-            Self::Words(back) => back.is_none(),
+            Self::Words(_) => false,
             Self::Services(_) => false,
         }
     }
@@ -121,7 +123,7 @@ impl Hands {
             Work::BoardsRest => Backs::BoardsRest,
             Work::Notes(job) => Backs::Notes(self.keeper.run(store, job)),
             Work::Arriving(look) => Backs::Arriving(look.run(store)),
-            Work::Settings(job) => Backs::Settings(job.run(store).map(Box::new)),
+            Work::Settings(job) => Backs::Settings(job.run(store)),
             Work::Drive(job) => Backs::Drive(job.run(&mut self.files, store)),
             Work::Words(job) => Backs::Words(job.run(store)),
             Work::Services { me, job } => {
