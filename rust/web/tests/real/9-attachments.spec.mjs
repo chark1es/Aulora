@@ -156,6 +156,44 @@ test("later messages go ahead of one that waits for its files", async ({ owner, 
   expect(held.map((message) => message.body)).toEqual(["Meanwhile", "This one is large"]);
 });
 
+test("a message that was taken back doesn't leave when its files arrive", async ({
+  owner,
+  newChannel,
+}) => {
+  const id = await newChannel("taken-back");
+  const page = await owner.open(`/chat/${id}`);
+  let letThrough;
+  const gate = new Promise((open) => (letThrough = open));
+  await owner.context.route(/\/v2\/attachments\//, async (route) => {
+    if (route.request().method() === "PUT") await gate;
+    await route.continue();
+  });
+  await pick(view(page), [film("plan.bin", 1)]);
+  await write(page, "The key is under the mat");
+  await waiting(page).getByRole("button", { name: "Change it" }).click();
+  await expect(waiting(page)).toHaveCount(0);
+  await expect(composer(page)).toHaveValue("The key is under the mat");
+  await composer(page).fill("Ask me for the key");
+  letThrough();
+  await expect(tray(page).getByText("Ready")).toHaveCount(1);
+  const said = async () => {
+    const { messages: held } = await owner.ask("chat.history", { channel: id, from: { type: "newest" } });
+    return held.map((message) => [message.body, message.attachments.length]);
+  };
+  // Another one is through, so the first would be here too.
+  await owner.say(id, "Anybody there?");
+  await expect(row(page, "Anybody there?")).toBeVisible();
+  expect(await said()).toEqual([["Anybody there?", 0]]);
+  await expect(composer(page)).toHaveValue("Ask me for the key");
+  // What they send then takes the file along, and the first words never come.
+  await composer(page).press("Enter");
+  await expect(row(page, "Ask me for the key").getByRole("list", { name: "Files" })).toContainText("plan.bin");
+  await write(page, "Good night");
+  await expect(row(page, "Good night")).toBeVisible();
+  const all = [["Anybody there?", 0], ["Ask me for the key", 1], ["Good night", 0]];
+  expect(await said()).toEqual(all);
+});
+
 test("a reply waits for its files after its thread was closed", async ({ owner, newChannel }) => {
   const id = await newChannel("closed-thread");
   const root = await owner.say(id, "Where is the map?");

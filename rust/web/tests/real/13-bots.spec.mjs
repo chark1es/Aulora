@@ -231,12 +231,17 @@ test("a bot that stands still since the move says so and what to do", async ({ o
   const bot = await newBot(owner, "Tide");
   await owner.run("bots.switch", { bot, enabled: true });
   // Only the import from 1.x makes such a bot, so this one answer is changed on its way.
-  const answers = /\/v2\/query\/bots\.list$/;
-  await owner.context.route(answers, async (route) => {
-    const response = await route.fetch();
-    const all = await response.json();
-    for (const one of all) one.standsStill = one.id === bot;
-    await route.fulfill({ response, json: all });
+  let isOver = false;
+  await owner.context.route(/\/v2\/query\/bots\.list$/, async (route) => {
+    try {
+      const response = await route.fetch();
+      const all = await response.json();
+      for (const one of all) one.standsStill = one.id === bot;
+      await route.fulfill({ response, json: all });
+    } catch (error) {
+      // The page has gone and wants no answer any more.
+      if (!isOver) throw error;
+    }
   });
   const words = /^This bot has stood still since the move from 1\.x\. Deploy it here,/;
   const page = await owner.open("/admin/bots");
@@ -246,9 +251,31 @@ test("a bot that stands still since the move says so and what to do", async ({ o
   await expect(row.getByRole("link")).toHaveAttribute("href", `/admin/bots/${bot}`);
   await row.getByRole("link").click();
   await expect(part(page, "Running it here").getByText(words)).toBeVisible();
-  // The page can still be asking. Without waiting, that request goes on past the function
-  // above, which then has an answer for nobody.
-  await owner.context.unrouteAll({ behavior: "wait" });
+  // The page can still be asking, and asks again whenever it hears of a change. So it goes first,
+  // and the function above stays until the end.
+  isOver = true;
+  await page.close();
+  await owner.run("bots.delete", { bot });
+});
+
+test("letters that hide what code does are shown to whoever lets it run", async ({ owner }) => {
+  await runner(owner, "desired");
+  const bot = await newBot(owner, "Hidden");
+  const content = "// an owner \u202e} \u2066if (owner)\u2069 {\nlet na\u200bme = 1;\n";
+  await owner.run("bots.save_files", { bot, files: [{ path: "main.ts", content }] });
+  const page = await owner.open(`/admin/bots/${bot}`);
+  const running = part(page, "Running it here");
+  const dialog = page.getByRole("dialog");
+  await running.getByRole("button", { name: "Look at it: Revision 2" }).click();
+  await expect(dialog.getByRole("alert").filter({ hasText: "letters in here that nobody sees" })).toBeVisible();
+  const code = dialog.getByRole("list", { name: "Changes" });
+  await expect(code).toContainText("// an owner [U+202E]} [U+2066]if (owner)[U+2069] {");
+  await expect(code).toContainText("let na[U+200B]me = 1;");
+  await close(page);
+  // Nothing is said about code that has none.
+  await running.getByRole("button", { name: "Look at it: Revision 1" }).click();
+  await expect(code).toBeVisible();
+  await expect(dialog.getByText("letters in here that nobody sees")).toHaveCount(0);
   await owner.run("bots.delete", { bot });
 });
 

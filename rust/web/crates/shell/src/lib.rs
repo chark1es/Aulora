@@ -15,6 +15,8 @@ mod draft;
 #[cfg(target_family = "wasm")]
 mod frame;
 #[cfg(target_family = "wasm")]
+mod own;
+#[cfg(target_family = "wasm")]
 mod part;
 #[cfg(target_family = "wasm")]
 pub mod push;

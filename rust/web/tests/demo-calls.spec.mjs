@@ -1,6 +1,7 @@
 // Being in a call, with an engine and a server that the test plays: joining,
 // ringing, the bar, and everything that ends a call. Sound itself is tried in
 // tests/call.
+import { tooWide } from "./pages.mjs";
 import { expect, phone, start, test } from "./support.mjs";
 
 const heading = (page) =>
@@ -8,6 +9,11 @@ const heading = (page) =>
 const bar = (page) => page.getByRole("region", { name: "Call", exact: true });
 const strip = (page) => page.getByRole("region", { name: "Call of this channel" });
 const button = (page, name) => page.getByRole("button", { name, exact: true });
+/** It is sent. Until then the button is pressed too, so that one can take it back, and busy. */
+const isOn = async (camera) => {
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await expect(camera).toHaveAttribute("aria-busy", "false");
+};
 
 const everything = { speak: true, camera: true, share: true };
 const person = (user, generation, more = {}) => ({
@@ -183,6 +189,41 @@ test("a voice channel shows who is there, and joining leads to the bar", async (
     .toEqual(["grant", "wss://localhost/livekit", "fixture-token", 0]);
 });
 
+test("a call fits a narrow page, and text of twice the size", async ({ page, server, rust }) => {
+  const VIEW = "[data-view]:not([inert])";
+  const own = page.viewportSize();
+  const large = (on) =>
+    page.evaluate((size) => (document.documentElement.style.fontSize = size), on ? "200%" : "");
+  /** Nothing sticks out of it, and it doesn't stick out of the page. */
+  const fits = async (one, selector, name) => {
+    expect.soft(await tooWide(page, selector), name).toEqual([]);
+    const box = await one.boundingBox();
+    expect.soft(box.x + box.width, name).toBeLessThanOrEqual(page.viewportSize().width + 1);
+  };
+  const look = async (one, selector, name) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await fits(one, selector, `${name}, 320 pixels wide`);
+    // A small phone. The minimum widths grow with the text, and the page doesn't.
+    await large(true);
+    await page.setViewportSize({ width: 360, height: 740 });
+    await fits(one, selector, `${name}, text at 200% on a small phone`);
+    await page.setViewportSize(own);
+    await large(false);
+  };
+  const calls = await arrive(page, server, rust);
+  await look(strip(page), ".call-strip", "the way in");
+  await join(page, calls);
+  await look(bar(page), ".call-bar", "the bar");
+  // The page of the call, as wide as any other page has to be.
+  await bar(page).getByRole("link", { name: "Porch" }).click();
+  await expect(page.getByRole("region", { name: "Stage" })).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect.soft(await tooWide(page, VIEW), "the stage, 320 pixels wide").toEqual([]);
+  await page.setViewportSize(own);
+  await large(true);
+  expect.soft(await tooWide(page, VIEW), "the stage, text at 200%").toEqual([]);
+});
+
 test("the call goes on while the reader moves through the client", async ({ page, server, rust }) => {
   const calls = await arrive(page, server, rust);
   await join(page, calls);
@@ -263,7 +304,7 @@ test("the camera goes on and off, and moves to a new room", async ({ page, serve
   const camera = button(page, "Camera");
   await expect(camera).toHaveAttribute("aria-pressed", "false");
   await camera.press("Enter");
-  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await isOn(camera);
   expect(await calls.pictures()).toEqual([["camera", 1280, 720]]);
   await expect
     .poll(async () => (await calls.sent("calls.set_media")).at(-1))
@@ -271,7 +312,7 @@ test("the camera goes on and off, and moves to a new room", async ({ page, serve
   await calls.change(calls.call(seated(), { room: 2 }));
   await expect.poll(() => calls.pictures(1)).toEqual([["camera", 1280, 720]]);
   await calls.says(1, "connected");
-  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await isOn(camera);
   await camera.click();
   await expect(camera).toHaveAttribute("aria-pressed", "false");
   expect((await calls.pictures(1)).at(-1)).toEqual(["stop", "camera"]);
@@ -415,7 +456,7 @@ test("a camera that can't be used is explained, and can be done without", async 
   await rust("engine_picture", "");
   await problem.getByRole("button", { name: "Try again" }).click();
   await expect(problem).toHaveCount(0);
-  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await isOn(camera);
   // Pulled out in the middle.
   await calls.says(0, "camera unplugged");
   await expect(problem).toContainText("the camera was disconnected");
@@ -1129,7 +1170,7 @@ for (const kind of ["voice", "video"]) {
     const offer = page.getByText("you can put something behind you");
     await expect(offer).toHaveCount(0);
     await camera.click();
-    await expect(camera).toHaveAttribute("aria-pressed", "true");
+    await isOn(camera);
     const can = await page.evaluate(() => !!document.querySelector("meta[name=cover-program]"));
     await expect(offer).toHaveCount(can ? 1 : 0);
     expect((await chosen(page)).backgroundOffered).toBe(can ? true : undefined);
@@ -1253,19 +1294,19 @@ test("on a poor connection the camera gets smaller and goes off, and that can be
   await join(page, calls);
   const camera = button(page, "Camera");
   await camera.click();
-  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await isOn(camera);
   const lowered = async () => (await calls.heard())[0].filter(([what]) => what === "lower");
   // Somebody else's connection is no reason.
   await calls.says(0, "poor", "mira#1");
   await calls.says(0, "poor", "eli#7");
   await expect(page.getByText(/so your camera sends a smaller picture/)).toBeVisible();
   expect(await lowered()).toEqual([["lower", true]]);
-  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await isOn(camera);
   await expect(page.getByText(/so your camera was turned off/)).toBeVisible();
   await expect(camera).toHaveAttribute("aria-pressed", "false");
   expect((await calls.pictures()).at(-1)).toEqual(["stop", "camera"]);
   await button(page, "Undo").click();
-  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await isOn(camera);
   await expect(button(page, "Undo")).toHaveCount(0);
   expect((await lowered()).at(-1)).toEqual(["lower", false]);
 });
@@ -1288,7 +1329,7 @@ test("a workspace can turn off that a camera gets smaller, also during a call", 
   expect(lowered).toEqual([["lower", true], ["lower", false]]);
   // The connection is still poor, and longer than it takes to turn a camera off.
   await page.waitForTimeout(11_000);
-  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await isOn(camera);
   await expect(smaller).toHaveCount(0);
 });
 
@@ -1432,9 +1473,12 @@ test("a room that is hidden is covered from the first picture", async ({
   await join(page, calls, 0, { kind: "video" });
   const camera = button(page, "Camera");
   await expect(button(page, "Mute")).toBeVisible();
+  await expect(camera).toHaveAttribute("aria-busy", "true");
+  // Nobody is told that it is on, and nothing of the room is sent.
+  expect((await calls.sent("calls.set_media")).filter((media) => media.camera)).toEqual([]);
   expect(await calls.pictures()).toEqual([]);
   await rust("cover_is", "");
-  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await isOn(camera);
   expect(await calls.pictures()).toEqual([["covered", 1280, 720]]);
   expect(await behind(rust)).toEqual([["blur", true]]);
 
@@ -1452,12 +1496,216 @@ test("a room that is hidden is covered from the first picture", async ({
 
   // Only whoever says so shows their room, and it is their choice from then on.
   await camera.click();
-  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await isOn(camera);
   await rust("cover_is_slow");
   await button(question, "Turn it on and show my room").click();
-  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await isOn(camera);
   expect((await calls.pictures()).at(-1)).toEqual(["camera", 1280, 720]);
   expect(await chosen(page)).toMatchObject({ backgroundEffect: "none" });
+});
+
+test("a camera that can't take the place of another one turns both off", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page, { backgroundOffered: true });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const camera = button(page, "Camera");
+  await camera.click();
+  await isOn(camera);
+  await rust("engine_picture", "NotReadableError");
+  await button(bar(page), "Devices").click();
+  const dialog = page.getByRole("dialog", { name: "Sound and camera" });
+  await dialog.getByRole("combobox", { name: "Camera", exact: true }).selectOption("Top camera");
+  const opened = ["camera", 1280, 720];
+  // The first goes before the second is opened, and the line hears that nothing is left.
+  await expect
+    .poll(() => calls.pictures())
+    .toEqual([opened, ["stop", "camera"], opened, ["stop", "camera"]]);
+  await page.keyboard.press("Escape");
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("alert").filter({ hasText: "Nobody sees you" })).toBeVisible();
+  await expect
+    .poll(async () => (await calls.sent("calls.set_media")).at(-1))
+    .toMatchObject({ camera: false });
+});
+
+test("a larger picture that fails doesn't leave the smaller one on", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page, { backgroundOffered: true });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await button(page, "Camera").click();
+  await expect(button(page, "Camera")).toHaveAttribute("aria-pressed", "true");
+  await rust("engine_picture", "NotReadableError");
+  await button(bar(page), "Devices").click();
+  const dialog = page.getByRole("dialog", { name: "Sound and camera" });
+  await dialog.getByRole("combobox", { name: "Largest picture of my camera" }).selectOption("1080p");
+  await expect.poll(async () => (await calls.pictures()).at(-1)).toEqual(["stop", "camera"]);
+  await page.keyboard.press("Escape");
+  await expect(button(page, "Camera")).toHaveAttribute("aria-pressed", "false");
+});
+
+test("a background that is chosen while the camera opens covers the first picture", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page);
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await rust("engine_asks", true);
+  const camera = button(page, "Camera");
+  await camera.click();
+  await expect(camera).toHaveAttribute("aria-busy", "true");
+  await button(bar(page), "Devices").click();
+  const dialog = page.getByRole("dialog", { name: "Sound and camera" });
+  await dialog.getByRole("combobox", { name: "Background" }).selectOption("Dusk");
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await calls.pictures()).at(-1)).toEqual(["covered", 1280, 720]);
+  await rust("engine_asks", false);
+  await expect(camera).toHaveAttribute("aria-busy", "false");
+  await isOn(camera);
+  const sent = (await calls.heard())[0].filter(([what]) => what === "sends");
+  expect(sent).toEqual([["sends", "covered"]]);
+});
+
+test("a camera that is still opening can be taken back, and its answer counts for nothing", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page, { backgroundOffered: true });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const camera = button(page, "Camera");
+  const sent = async () => (await calls.heard())[0].filter(([what]) => what === "sends");
+  await rust("engine_asks", true);
+  await camera.click();
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await camera.click();
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  await rust("engine_asks", false);
+  // Twice as long as the engine waits between two looks.
+  await page.waitForTimeout(100);
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  expect(await sent()).toEqual([]);
+
+  // An old one that fails late says nothing about the new one, which works.
+  await rust("engine_asks", true);
+  await rust("engine_picture", "NotReadableError");
+  await camera.click();
+  await camera.click();
+  await rust("engine_picture", "");
+  await camera.click();
+  await rust("engine_asks", false);
+  await expect(camera).toHaveAttribute("aria-busy", "false");
+  await isOn(camera);
+  expect(await sent()).toEqual([["sends", "camera"]]);
+  expect((await calls.pictures()).at(-1)).toEqual(["camera", 1280, 720]);
+  await expect(page.getByRole("alert").filter({ hasText: "Nobody sees you" })).toHaveCount(0);
+});
+
+test("whatever the line says last about a camera or a microphone is what one reads", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page, { backgroundOffered: true });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const camera = button(page, "Camera");
+  const [unseen, unheard, deaf] = ["Nobody sees you", "Nobody hears you", "doesn't play any sound"].map(
+    (hasText) => page.getByRole("alert").filter({ hasText }),
+  );
+  await camera.click();
+  await isOn(camera);
+  // The old one goes just as the new one comes.
+  await calls.says(0, "camera unplugged");
+  await expect(unseen).toBeVisible();
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  await calls.says(0, "camera on");
+  await expect(unseen).toHaveCount(0);
+  await isOn(camera);
+  await expect
+    .poll(async () => (await calls.sent("calls.set_media")).at(-1))
+    .toMatchObject({ camera: true });
+  // Whoever has turned it off isn't seen again by a late word.
+  await camera.click();
+  await calls.says(0, "camera on");
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+
+  await calls.says(0, "unplugged");
+  await expect(unheard).toBeVisible();
+  // That somebody hears nothing takes nothing away from that nobody hears them.
+  await calls.says(0, "blocked");
+  await expect(deaf).toBeVisible();
+  await calls.says(0, "plays");
+  await expect(deaf).toHaveCount(0);
+  await expect(unheard).toBeVisible();
+  await calls.says(0, "microphone on");
+  await expect(unheard).toHaveCount(0);
+  await calls.says(0, "microphone refused");
+  await expect(unheard).toBeVisible();
+  await button(page, "Try again").click();
+  await expect(unheard).toHaveCount(0);
+  // LiveKit itself has muted them.
+  await calls.says(0, "microphone muted");
+  await expect(button(page, "Mute")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("another microphone that can't be opened doesn't leave the old one on", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await equipped(page);
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const last = async () =>
+    (await calls.heard())[0].filter(([, what]) => what === "microphone").at(-1);
+  await rust("engine_microphone", "NotReadableError");
+  await button(bar(page), "Devices").click();
+  const dialog = page.getByRole("dialog", { name: "Sound and camera" });
+  const microphone = dialog.getByRole("combobox", { name: "Microphone" });
+  await microphone.selectOption("Desk microphone");
+  await expect.poll(last).toEqual(["stop", "microphone"]);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("alert").filter({ hasText: "Nobody hears you" })).toBeVisible();
+
+  // Whoever is muted and takes another one isn't heard through the old one at first.
+  await rust("engine_microphone", "");
+  await button(page, "Try again").click();
+  await button(page, "Mute").click();
+  await button(bar(page), "Devices").click();
+  await microphone.selectOption("The system's choice");
+  await expect.poll(last).toEqual(["stop", "microphone"]);
+});
+
+test("whoever was muted and loads the page again comes back muted", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await button(page, "Mute").click();
+  await expect(button(page, "Mute")).toHaveAttribute("aria-pressed", "true");
+  await page.reload();
+  await expect(strip(page)).toBeVisible();
+  // Nobody comes back into a call by themselves.
+  await expect(bar(page)).toHaveCount(0);
+  calls.told = [];
+  await join(page, calls);
+  await expect(button(page, "Mute")).toHaveAttribute("aria-pressed", "true");
+  const heard = (await calls.heard())[0].map(([what]) => what);
+  expect(heard).not.toContain("microphone");
+  await expect(button(page, "Camera")).toHaveAttribute("aria-pressed", "false");
 });
 
 test("a cover that can't be loaded leaves the camera off", async ({ page, server, rust }) => {
@@ -1476,7 +1724,7 @@ test("a cover that can't be loaded leaves the camera off", async ({ page, server
   // The next click asks for it again.
   await rust("cover_is", "");
   await camera.click();
-  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await isOn(camera);
   expect(await behind(rust)).toEqual([["colors", ["#fef3c7", "#fdba74", "#fb7185"]]]);
 });
 
@@ -1489,7 +1737,7 @@ test("a background is chosen in a call, and also a picture of one's own", async 
   await join(page, calls);
   const camera = button(page, "Camera");
   await camera.click();
-  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await isOn(camera);
   await button(bar(page), "Devices").click();
   const dialog = page.getByRole("dialog", { name: "Sound and camera" });
   const background = dialog.getByRole("combobox", { name: "Background" });

@@ -19,7 +19,7 @@ use aulora_api::{
     attachments::{Discard, PART},
     chat::{ChannelSnapshot, Located, Mentions, Reaction, Replies, ThreadView, Window as Messages},
 };
-use aulora_api_client::{Origin, Reply, Secret};
+use aulora_api_client::{Link, News, Origin, Reply, Secret};
 use aulora_client_chat::{text::Unsendable, unread::Total};
 use aulora_client_update::Phase;
 use aulora_ui_gpui::{
@@ -939,6 +939,43 @@ fn names_can_be_chosen_while_someone_types(cx: &mut TestAppContext) {
         this.left("chat.send").len() == 2
     });
     assert_eq!(stage.left("chat.send")[1]["args"]["body"], "@th");
+}
+
+#[gpui::test]
+fn somebody_who_was_let_in_meanwhile_can_be_named(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![message(1, "theo", "Who comes along?")], 1, cx);
+    stage.name_everyone(cx);
+    type_in(stage.window, "@t", cx);
+    stage.answer("access.readers", &json!(["mira", "theo"]), cx);
+    // His name is here since his message, so nobody asks for it again.
+    assert!(stage.page(cx).contains("Theo Park, person, 1 of 1"));
+    // Another letter asks nobody.
+    type_in(stage.window, "h", cx);
+    stage.wait("whatever it asks", cx, |_, _| true);
+    let asks = |stage: &Stage| {
+        let mut asked = stage.asked.iter();
+        asked.any(|(_, path)| path.ends_with("access.readers"))
+    };
+    assert!(!asks(&stage));
+
+    // After a break nobody knows who came, and the next letter asks.
+    let channel = id("general");
+    cx.update(|cx| {
+        stage.people.update(cx, |people, cx| {
+            let number = people.accounts().all()[0].number;
+            let gone = News::Link(Link::Offline);
+            people.with(number, &channel, cx, |talk, now| talk.hear(&gone, now));
+        });
+    });
+    type_in(stage.window, "e", cx);
+    assert!(stage.page(cx).contains("Theo Park, person, 1 of 1"));
+    stage.answer("access.readers", &json!(["mira", "theo", "thea"]), cx);
+    let thea = json!([fixtures::person("thea", "Thea Holm", None)]);
+    stage.answer("people.by_id", &thea, cx);
+    // The choice stays on the one who was there.
+    let page = stage.page(cx);
+    assert!(page.contains("Theo Park, person, 2 of 2"), "{page}");
 }
 
 #[gpui::test]

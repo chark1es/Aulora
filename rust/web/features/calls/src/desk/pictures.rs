@@ -85,10 +85,49 @@ impl Desk {
         }
     }
 
-    fn close_camera(self) {
+    /// Whether this person is seen, or is about to be. Tracks it.
+    pub fn wants_camera(self) -> bool {
+        self.opening.get() || self.read(|session| session.media().camera) == Some(true)
+    }
+
+    /// Whatever was begun for the camera before doesn't count any more. Returns the number of
+    /// this try.
+    fn film_anew(self) -> u32 {
         self.filming.update_value(|turn| *turn += 1);
+        self.seen_wanted.set_value(true);
+        self.opening.set(true);
+        self.filming.get_value()
+    }
+
+    /// Nothing that was begun leads to a picture any more. It says nothing to the line.
+    pub(super) fn forget_camera(self) {
+        self.filming.update_value(|turn| *turn += 1);
+        self.seen_wanted.set_value(false);
+        self.opening.set(false);
+    }
+
+    /// The same for the shared screen too, once the call is another one or over.
+    pub(super) fn forget_pictures(self) {
+        self.forget_camera();
+        self.showing.update_value(|turn| *turn += 1);
+    }
+
+    pub(super) fn close_camera(self) {
+        self.forget_camera();
         self.each(|line| line.stop(Source::Camera));
         self.change_media(|media| media.camera = false);
+    }
+
+    /// A try that failed or a camera that went isn't the present one.
+    fn forget_camera_trouble(self) {
+        self.picture.update(|now| {
+            now.take_if(|trouble| {
+                !matches!(
+                    trouble,
+                    Trouble::ShareRefused | Trouble::ShareFailed | Trouble::ShareEnded
+                )
+            });
+        });
     }
 
     /// They want the camera all the same, and know what everybody sees.
@@ -116,14 +155,26 @@ impl Desk {
         self.open_camera();
     }
 
+    /// Goes on with another camera. Many phones open a second one only once the first is off,
+    /// and that takes a moment.
+    pub(super) fn move_camera(self) {
+        let turn = self.film_anew();
+        self.each(|line| line.stop(Source::Camera));
+        spawn_local(async move {
+            pause(REST).await;
+            if self.filming.get_value() == turn {
+                self.open_camera();
+            }
+        });
+    }
+
     pub(super) fn open_camera(self) {
         self.inside(|inside| (inside.camera)(self));
     }
 
     /// Also for a new line, while the camera is on. Every way to it goes through here.
     pub(super) fn open_camera_now(self) {
-        self.filming.update_value(|turn| *turn += 1);
-        let turn = self.filming.get_value();
+        let turn = self.film_anew();
         let chosen = self.devices.get_untracked();
         let Some(behind) = behind(&chosen.background()) else {
             self.film(turn, &chosen, None);
@@ -173,26 +224,38 @@ impl Desk {
         let wanted = constraints(&chosen.camera());
         let most = (width, height, rate);
         let asked = self.ask_line(|line| line.camera(wanted, covering, most));
-        let Some((number, opening)) = asked else {
+        let Some((_, opening)) = asked else {
+            // The next line of this call opens it.
+            let waits = self
+                .session
+                .with_value(|session| session.as_ref().and_then(Session::line).is_some());
+            if !waits {
+                self.forget_camera();
+            }
             return;
         };
         spawn_local(async move {
             let opened = opening.await;
-            if !self.is_present(number) {
+            // Something newer was wanted in the meantime, or a new line has opened it itself.
+            // Then this says nothing about the camera of now.
+            if self.filming.get_value() != turn {
                 return;
             }
             match opened {
                 Ok(true) => {
                     self.change_media(|media| media.camera = true);
+                    self.opening.set(false);
+                    self.forget_camera_trouble();
                     self.offer_background();
                 }
-                // Something newer was wanted in the meantime.
-                Ok(false) => {}
+                // The line has ended.
+                Ok(false) => self.opening.set(false),
                 Err(error) if is_uncovered(&error) => {
                     self.uncover(turn, Uncovered::Failed);
                 }
                 Err(error) => {
-                    self.change_media(|media| media.camera = false);
+                    // Also the one before, which would go on being sent.
+                    self.close_camera();
                     self.picture.set(Some(Trouble::of(&error)));
                 }
             }
@@ -202,9 +265,13 @@ impl Desk {
     /// What helps a camera that sends nothing, if anything does.
     pub fn restart_camera(self) {
         self.turn_camera(false);
+        let turn = self.filming.get_value();
         spawn_local(async move {
             pause(REST).await;
-            self.turn_camera(true);
+            // They can have done something about it themselves, or be in another call.
+            if self.filming.get_value() == turn {
+                self.turn_camera(true);
+            }
         });
     }
 
@@ -212,8 +279,12 @@ impl Desk {
     /// the first.
     pub fn change_camera(self) {
         self.turn_camera(false);
+        let turn = self.filming.get_value();
         spawn_local(async move {
             let all = cameras().await;
+            if self.filming.get_value() != turn {
+                return;
+            }
             let now = self.devices.get_untracked();
             let now = now.device(Kind::Camera);
             let at = all.iter().position(|id| Some(id.as_str()) == now);
@@ -237,12 +308,22 @@ impl Desk {
         let chosen = self.devices.get_untracked();
         let wanted = constraints(&chosen.share());
         let rate = chosen.share_rate();
+        self.showing.update_value(|turn| *turn += 1);
+        let turn = self.showing.get_value();
         let Some((number, opening)) = self.ask_line(|line| line.share(wanted, rate)) else {
             return;
         };
         spawn_local(async move {
             let opened = opening.await;
+            if self.showing.get_value() != turn {
+                return;
+            }
             if !self.is_present(number) {
+                // The call has a new line, and the old one would go on sending it until it ends.
+                self.with_line(number, |one| one.line.stop(Source::Share));
+                if opened.is_ok() {
+                    self.picture.set(Some(Trouble::ShareEnded));
+                }
                 return;
             }
             match opened {
@@ -263,6 +344,7 @@ impl Desk {
     }
 
     fn end_share(self) {
+        self.showing.update_value(|turn| *turn += 1);
         self.each(|line| line.stop(Source::Share));
         self.change_media(|media| media.sharing = false);
         self.shell.say("Your screen isn't shared any more.");
@@ -273,7 +355,7 @@ impl Desk {
     pub(super) fn carry_pictures(self) {
         let media = self.session.with_value(|s| s.as_ref().map(Session::media));
         let media = media.unwrap_or_default();
-        if media.camera {
+        if media.camera || self.opening.get_untracked() {
             self.open_camera();
         }
         if media.sharing {
@@ -287,18 +369,24 @@ impl Desk {
         match (source, state) {
             (Source::Camera, Mine::Still) => self.picture.set(Some(Trouble::Still)),
             (Source::Camera, Mine::On) => {
-                if self.picture.get_untracked() == Some(Trouble::Still) {
-                    self.picture.set(None);
+                // The one before can have gone just as this one came. If they have turned it
+                // off since, the line says that next.
+                if self.seen_wanted.get_value() {
+                    self.change_media(|media| media.camera = true);
+                    self.forget_camera_trouble();
                 }
             }
             (Source::Camera, Mine::Lost | Mine::Refused) => {
                 self.change_media(|media| media.camera = false);
-                let lost = state == Mine::Lost;
-                self.picture.set(Some(if lost {
-                    Trouble::Lost
-                } else {
-                    Trouble::Unknown
-                }));
+                // The next one is coming already, as on a phone that has only one at a time.
+                if !self.opening.get_untracked() {
+                    let lost = state == Mine::Lost;
+                    self.picture.set(Some(if lost {
+                        Trouble::Lost
+                    } else {
+                        Trouble::Unknown
+                    }));
+                }
             }
             // Ended in the browser's own bar.
             (Source::Share, Mine::Lost) => self.end_share(),

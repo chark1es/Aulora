@@ -146,6 +146,90 @@ const kept = (page) =>
   });
 const DELETING = "aulora.deleting";
 
+/** What says nothing about anybody, and stays: see `own.rs`. */
+const STAYS = ["aulora.theme", "aulora.ownSide", "aulora.unicode", "aulora.signed-in"];
+/** Everything that a page can keep, by its name, and what is in the databases. */
+const everything = (page) =>
+  page.evaluate(async () => {
+    const wait = (request) =>
+      new Promise((done, fail) => {
+        request.onsuccess = () => done(request.result);
+        request.onerror = () => fail(request.error);
+      });
+    let cells = 0;
+    let secrets = 0;
+    for (const { name } of await indexedDB.databases()) {
+      const database = await wait(indexedDB.open(name));
+      if (database.objectStoreNames.length > 0) {
+        const read = database.transaction([...database.objectStoreNames]);
+        cells += await wait(read.objectStore("cells").count());
+        const keys = await wait(read.objectStore("keys").getAllKeys());
+        secrets += keys.filter((key) => key !== "mark").length;
+      }
+      database.close();
+    }
+    return { local: Object.keys(localStorage), tab: Object.keys(sessionStorage), cells, secrets };
+  });
+/** Fills in what a person can leave here. The last one stands for a key that comes later. */
+const leaves = (page) =>
+  page.evaluate(() => {
+    localStorage.setItem("aulora.devices", '{"backgroundEffect":"image","backgroundImage":"custom"}');
+    localStorage.setItem("aulora.background", "data:image/png;base64,iVBORw0KGgo=");
+    localStorage.setItem("aulora.notices", "{}");
+    localStorage.setItem("aulora.servers", '[{"name":"Lodge","address":"https://lodge.example.test"}]');
+    localStorage.setItem("aulora.push-later", "1");
+    localStorage.setItem("aulora.comes-later", "something");
+    localStorage.setItem("aulora.theme", "dark");
+    sessionStorage.setItem("aulora.muted", "a-call");
+    sessionStorage.setItem("aulora.comes-later", "something");
+  });
+
+test("signing out leaves nothing of a person in the browser", async ({ member, newChannel }) => {
+  const [theo, nora] = [await member("Theo Park"), await member("Nora Finch")];
+  const place = `/chat/${await newChannel("left-behind")}`;
+  const page = await theo.open(place);
+  await composer(page).fill("a private draft");
+  await expect.poll(async () => (await everything(page)).cells).toBeGreaterThan(0);
+  await leaves(page);
+  await page.reload();
+  await expect(composer(page)).toHaveValue("a private draft", { timeout: 30_000 });
+  await signOut(page);
+  await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
+  const nothing = async () => {
+    const left = await everything(page);
+    left.local = left.local.filter((key) => !STAYS.includes(key));
+    // One says that nothing may be read here until this account signs in again.
+    left.cells = Math.max(left.cells - 1, 0);
+    return left;
+  };
+  await expect.poll(nothing).toEqual({ local: [], tab: [], cells: 0, secrets: 0 });
+  expect(await page.evaluate(() => localStorage.getItem("aulora.theme"))).toBe("dark");
+
+  // Without the server at first, and finished by the next page.
+  await signIn(page, theo);
+  await expect(rail(page)).toBeVisible({ timeout: 30_000 });
+  await leaves(page);
+  await stage(theo.context, "outage", { on: true });
+  await signOut(page);
+  await expect(title(page)).toHaveText("Signing out");
+  await stage(theo.context, "outage", { on: false });
+  await page.reload();
+  await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 45_000 });
+  await expect.poll(nothing).toEqual({ local: [], tab: [], cells: 0, secrets: 0 });
+
+  // Whoever comes without the last one having signed out finds nothing of theirs either.
+  await signIn(page, theo);
+  await expect(rail(page)).toBeVisible({ timeout: 30_000 });
+  await leaves(page);
+  await become(theo, nora);
+  await page.goto("/settings/appearance");
+  await expect(heading(page)).toHaveText("Settings", { timeout: 30_000 });
+  const { local } = await everything(page);
+  for (const key of ["devices", "background", "servers", "comes-later"]) {
+    expect(local).not.toContain(`aulora.${key}`);
+  }
+});
+
 test("a deleted account leaves nothing in the browser", async ({ member, newChannel }) => {
   const theo = await member("Theo Park");
   const page = await theo.open(`/chat/${await newChannel("last-words")}`);

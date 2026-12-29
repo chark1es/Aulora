@@ -106,14 +106,19 @@ fn under(open: Open, card: &Id, (x, y): Point) -> Option<Slot> {
     if full != Some(false) {
         return None;
     }
-    let tiles = column.query_selector_all("[data-card]").ok()?;
+    let tiles = column.query_selector_all("[data-card], [data-next]").ok()?;
     let before = (0..tiles.length())
         .filter_map(|at| tiles.get(at)?.dyn_into::<Element>().ok())
         .filter(|tile| tile.get_attribute("data-card").as_deref() != Some(card.as_str()))
-        .find(|tile| {
+        .find_map(|tile| {
+            // Below all that are drawn comes the first that isn't, and not the end.
+            if let Some(next) = tile.get_attribute("data-next") {
+                return Some(next);
+            }
             let place = tile.get_bounding_client_rect();
-            y < place.top() + place.height() / 2.
+            let is_above = y < place.top() + place.height() / 2.;
+            is_above.then(|| tile.get_attribute("data-card")).flatten()
         })
-        .and_then(|tile| Id::new(tile.get_attribute("data-card")?));
+        .and_then(Id::new);
     Some(Slot { column: id, before })
 }

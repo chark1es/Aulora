@@ -6,7 +6,7 @@
 //! said through `localStorage`, which tells the other tabs about each change
 //! and outlives the page. It holds no name and no ID.
 use crate::{
-    Shell,
+    Shell, own,
     shell::{Phase, Storage},
 };
 use aulora_api::{
@@ -178,6 +178,11 @@ impl Shell {
         self.leaving.set_value(true);
         self.phase.set(Phase::Leaving);
         self.live().sign_out();
+        // Before the page hears of it and reads there again.
+        let user = self.user().get_untracked();
+        let name = user.and_then(|user| Self::store_of(&user));
+        own::forget_tab();
+        self.forget_own(&name.map(|store| store.storage_name()).unwrap_or_default());
         self.close();
         log::clear();
         let cleared = match local {
@@ -188,6 +193,11 @@ impl Shell {
             self.tell(REMAINS);
         }
         self.end_session().await;
+    }
+
+    fn forget_own(&self, name: &str) {
+        own::forget(name);
+        self.servers().look_again();
     }
 
     /// Waits until no other tab is asking the server to end the session. Its
@@ -261,6 +271,7 @@ impl Shell {
         let shell = *self;
         self.leaving.set_value(true);
         self.phase.set(Phase::Leaving);
+        self.forget_own(&name);
         spawn_local(async move {
             if !name.is_empty() {
                 match Local::forget(&name).await {

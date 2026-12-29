@@ -26,17 +26,68 @@ const said = (error) =>
   String(error?.stack || (error instanceof Error ? `${error.name}: ${error.message}` : error));
 
 /**
+ * Runs in each page of WebKit. It said once that a `ResizeObserver` had "undelivered
+ * notifications", in a test where nothing was wrong otherwise. That is no fault by itself: the
+ * rest is told with the next frame. But it means that a size changed while sizes were told, and
+ * `rows.rs`, which has the client's only observer, is written so that it changes none then. So
+ * this says whose size it was.
+ */
+function sizes() {
+  const Native = window.ResizeObserver;
+  if (!Native) return;
+  const told = new Map();
+  const size = (one) => {
+    const style = getComputedStyle(one);
+    const less = (...sides) => sides.reduce((all, side) => all + parseFloat(style[side]), 0);
+    const box = one.getBoundingClientRect();
+    return [
+      box.width - less("paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"),
+      box.height - less("paddingTop", "paddingBottom", "borderTopWidth", "borderBottomWidth"),
+    ];
+  };
+  window.ResizeObserver = class extends Native {
+    constructor(callback) {
+      super((entries, observer) => {
+        for (const { target, contentRect } of entries) told.set(target, [contentRect.width, contentRect.height]);
+        return callback(entries, observer);
+      });
+    }
+    observe(target, options) {
+      if (!told.has(target)) told.set(target, [0, 0]);
+      super.observe(target, options);
+    }
+    unobserve(target) {
+      told.delete(target);
+      super.unobserve(target);
+    }
+  };
+  window.addEventListener("error", ({ message }) => {
+    if (!message?.includes("ResizeObserver")) return;
+    const round = (sides) => sides.map((side) => Math.round(side * 100) / 100).join("×");
+    const changed = [...told]
+      .filter(([one]) => one.isConnected)
+      .map(([one, before]) => [one, before, size(one)])
+      .filter(([, before, now]) => before.some((side, at) => Math.abs(side - now[at]) > 0.01))
+      .map(([one, before, now]) => `<${one.localName} class="${one.className}"> ${round(before)} to ${round(now)}`);
+    console.error(`Sizes: ${changed.join(", ") || "none that is observed"}, of ${told.size}, at ${location.pathname}`);
+  });
+}
+
+/**
  * Collects crashes of the client in this browser: errors that nobody caught,
  * promises that nobody waited for, and what the client itself says when its code
  * has stopped. The page still looks alive after one, so other checks can pass.
  */
 export function watch(context, crashes) {
+  if (context.browser()?.browserType().name() === "webkit") {
+    context.addInitScript(sizes).catch(() => {});
+  }
   context.on("weberror", (error) => {
     const own = error.error();
     if (!isCutOff(own, context)) crashes.push(said(own));
   });
   context.on("console", (line) => {
-    if (line.text().startsWith("Aulora stopped at")) crashes.push(line.text());
+    if (/^(Aulora stopped at|Sizes: )/.test(line.text())) crashes.push(line.text());
   });
 }
 

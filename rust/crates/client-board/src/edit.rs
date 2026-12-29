@@ -34,6 +34,19 @@ impl Writing {
         serde_json::to_string(self).unwrap_or_default()
     }
 
+    /// The same while this text is on its way. Whoever reads the draft finds that one saved, as
+    /// a rule, so everything else is a change, also the text from before.
+    pub fn stored_over(&self, sent: Option<&str>) -> String {
+        match sent {
+            Some(sent) if sent != self.text => Self {
+                base: sent.into(),
+                text: self.text.clone(),
+            }
+            .stored(),
+            _ => self.stored(),
+        }
+    }
+
     pub fn restored(draft: &str) -> Option<Self> {
         decode(draft.as_bytes())
     }
@@ -312,6 +325,17 @@ pub(crate) mod tests {
         assert_eq!(Change::Start(None).over(&seen, &now), Next::Nothing);
         let start = sent(Change::Start(Some(3)).over(&seen, &now));
         assert_eq!((start.start_at, start.due_at), (Some(Some(3)), None));
+    }
+
+    #[test]
+    fn a_draft_during_a_save_is_what_was_typed_after_it() {
+        let mut own = write("Bring nails", "Bring tar");
+        assert_eq!(own.stored_over(Some("Bring tar")), own.stored());
+        own.text = "Bring nails".into();
+        assert_eq!(own.stored(), "");
+        let kept = Writing::restored(&own.stored_over(Some("Bring tar")));
+        assert_eq!(kept, Some(write("Bring tar", "Bring nails")));
+        assert_eq!(own.stored_over(None), "");
     }
 
     #[test]

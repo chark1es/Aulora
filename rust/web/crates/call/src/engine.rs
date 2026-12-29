@@ -527,8 +527,14 @@ impl Engine {
                     .iter()
                     .find(|sending| sending.sid == sid)
                     .map(|sending| sending.source);
-                if let Some(source) = source {
-                    self.mute(source, true);
+                match source {
+                    Some(Source::Microphone) => {
+                        self.mute(Source::Microphone, true);
+                        self.page.mine(Source::Microphone, Mine::Silenced);
+                    }
+                    // Nobody has a button to unmute a picture, so it is off.
+                    Some(source) => self.stop(source, Mine::Refused).await,
+                    None => {}
                 }
             }
             Response::Wanted { sid, sizes } => {
@@ -680,8 +686,18 @@ impl Engine {
             self.post(&request);
         } else {
             self.sending.retain(|sending| sending.source != source);
-            self.page.mine(source, Mine::Refused);
+            self.refuse(source);
         }
+    }
+
+    /// Says that a device is off because the server or the browser doesn't take it.
+    fn refuse(&self, source: Source) {
+        if source.is_video() {
+            self.page.own(source, None);
+        } else if source == Source::Microphone {
+            self.page.voice(None);
+        }
+        self.page.mine(source, Mine::Refused);
     }
 
     /// Moves a running share to VP8 when somebody comes who can't show what it is sent
@@ -701,8 +717,9 @@ impl Engine {
         let old = self.sending.remove(at);
         // The next offer says that it is gone.
         self.post(&signal::mute(&old.sid, true));
-        if let Some(capture) = old.again().await {
-            self.send(capture).await;
+        match old.again().await {
+            Some(capture) => self.send(capture).await,
+            None => self.refuse(Source::Share),
         }
     }
 
@@ -749,7 +766,8 @@ impl Engine {
             .find(|sending| sending.source == source);
         if let Some(sending) = known {
             if sending.replace(capture, &self.mail).await.is_err() {
-                self.page.mine(source, Mine::Refused);
+                // The one before isn't what its owner chose any more, so it goes too.
+                self.stop(source, Mine::Refused).await;
                 return;
             }
             if source.is_video() && sending.is_known() {
@@ -789,6 +807,7 @@ impl Engine {
             Some(Sight::Blind) => Mine::Still,
             Some(Sight::Again) => {
                 if let Some((camera, width, height, rate)) = sending.close().await {
+                    self.page.own(Source::Camera, None);
                     self.tickets += 1;
                     let ticket = self.tickets;
                     sending.awaits = Some(ticket);
@@ -863,7 +882,7 @@ impl Engine {
             let sending = self.sending.remove(at);
             let source = sending.source;
             sending.withdraw().await;
-            self.page.mine(source, Mine::Refused);
+            self.refuse(source);
             self.publish();
         }
     }

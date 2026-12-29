@@ -15,10 +15,29 @@ const OPENROUTER: &str = "https://openrouter.ai/api/v1";
 
 /// Inside their dialog. They are a part of their own.
 pub fn settings(shell: Shell, Listener { service, open }: Listener) -> AnyView {
-    view! {
-        {listener(shell, service)}
-        {loaded(shell, open)}
-    }
+    let found = RwSignal::new(None::<Result<TranscriptionSettings, String>>);
+    spawn_local(async move {
+        let answer = shell.http().ask(&GetTranscriptionSettings {}).await;
+        found.try_set(Some(answer.map_err(|failure| failure.message)));
+    });
+    // All at once: the dialog grows with the form, and a button that was there before would move
+    // away under a finger.
+    (move || {
+        let Some(found) = found.get() else {
+            return view! { <p role="status">"Loading…"</p> }.into_any();
+        };
+        untrack(|| {
+            let form = match found {
+                Ok(now) => form(shell, now, open),
+                Err(message) => view! { <p role="alert">{message}</p> }.into_any(),
+            };
+            view! {
+                {listener(shell, service)}
+                {form}
+            }
+            .into_any()
+        })
+    })
     .into_any()
 }
 
@@ -43,20 +62,6 @@ fn listener(shell: Shell, service: Memo<Option<Service>>) -> AnyView {
             </button>
         </Show>
     }
-    .into_any()
-}
-
-fn loaded(shell: Shell, open: RwSignal<bool>) -> AnyView {
-    let found = RwSignal::new(None::<Result<TranscriptionSettings, String>>);
-    spawn_local(async move {
-        let answer = shell.http().ask(&GetTranscriptionSettings {}).await;
-        found.try_set(Some(answer.map_err(|failure| failure.message)));
-    });
-    (move || match found.get() {
-        None => view! { <p role="status">"Loading…"</p> }.into_any(),
-        Some(Err(message)) => view! { <p role="alert">{message}</p> }.into_any(),
-        Some(Ok(now)) => untrack(|| form(shell, now, open)),
-    })
     .into_any()
 }
 

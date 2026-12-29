@@ -1,10 +1,10 @@
 //! The check of camera and microphone before the call. Nothing is opened until the
 //! guest asks for it, and everything is closed again before the call begins.
 use crate::{
-    choices::{Choices, device},
+    choices::{Choices, FIXED, chosen, device, id},
     dom::{Interval, attribute, button, every, node, on, put, say, text, window},
 };
-use aulora_client_calls::devices::{BACKGROUNDS, Background, Uncovered};
+use aulora_client_calls::devices::{BACKGROUNDS, Uncovered};
 use aulora_web_call::{Preview, Trouble, is_uncovered, named};
 use js_sys::Array;
 use std::{
@@ -36,32 +36,6 @@ struct Check {
     checks: Cell<bool>,
     /// They have turned their camera on, and see first what others would.
     looks: Cell<bool>,
-}
-
-/// What can be behind a guest. Their own picture would have to be kept somewhere.
-const FIXED: [(&str, &str); 3] = [
-    ("room", "My room, as it is"),
-    ("light", "My room, a little blurred"),
-    ("strong", "My room, blurred"),
-];
-
-fn chosen(id: &str) -> Background {
-    match id {
-        "room" => Background::Room,
-        "light" | "strong" => Background::Blur {
-            strong: id == "strong",
-        },
-        _ => Background::Picture(id.to_owned()),
-    }
-}
-
-fn id(background: &Background) -> &str {
-    match background {
-        Background::Room => "room",
-        Background::Blur { strong: false } => "light",
-        Background::Blur { strong: true } => "strong",
-        Background::Picture(id) => id,
-    }
 }
 
 fn devices() -> Option<MediaDevices> {

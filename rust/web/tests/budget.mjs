@@ -108,8 +108,8 @@ const limits = [
   ["Later: lists of files", /^part-files\./, 30_000],
   ["Later: the pages of a PDF", /^part-pages\./, 26_000],
   ["Later: documents and slides", /^part-paper\./, 22_000],
-  // It was about 27,000 before it showed numbers as the format of their cell says. Measured at 30,586.
-  ["Later: tables", /^part-sheet\./, 31_050],
+  // It was about 27,000 before it showed numbers as the format of their cell says. Measured at 31,280.
+  ["Later: tables", /^part-sheet\./, 31_900],
   ["Later: the versions of a file", /^part-versions\./, 15_500],
   ["Later: name, place and people of a file", /^part-file_dialog\./, 22_500],
   ["Later: what a search for files finds", /^part-hits\./, 9_000],
@@ -132,7 +132,7 @@ const waits = {
   calendar: ["The calendar", ["calendar"], USUAL],
   sign_in: ["Sign-in", ["sign_in"], 661_500],
   // The card opens beside its board.
-  card: ["One card, by its link", ["board", "card"], 750_000],
+  card: ["One card, by its link", ["board", "card"], 768_700],
   // It is a group of the settings, and stands on their page.
   connections: ["Connected accounts", ["settings", "connections"], 763_900],
   // They open over the days, like a card over its board.
