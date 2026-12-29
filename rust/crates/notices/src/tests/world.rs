@@ -487,6 +487,9 @@ pub(crate) struct App {
     follows: BTreeSet<(u64, String)>,
     timers: BTreeMap<Timer, u64>,
     wake: Option<u64>,
+    /// Somebody else who is signed in to the first server on this device from the next start on.
+    /// The server never answers their connection.
+    pub other_person: Option<&'static str>,
     events: VecDeque<Event>,
     /// Whether anyone can reach the server.
     pub online: bool,
@@ -545,6 +548,7 @@ impl App {
             follows: BTreeSet::new(),
             timers: BTreeMap::new(),
             wake: None,
+            other_person: None,
             events: VecDeque::new(),
             online: true,
             slow: BTreeSet::new(),
@@ -563,16 +567,21 @@ impl App {
     }
 
     fn sign_in(&mut self) {
-        let kept = self.stores.keys().map(|origin| Kept {
+        let kept = |origin: &str, user: &str| Kept {
             origin: Origin::parse(origin).unwrap(),
-            user: id("mira"),
+            user: id(user),
             session: id("s1"),
             token: Secret::new("t0ken"),
             deleting: false,
             lapsed: None,
+        };
+        let mira = self.stores.keys().map(|origin| kept(origin, "mira"));
+        let other = self.other_person.map(|user| Kept {
+            token: Secret::new("other"),
+            ..kept(HOME, user)
         });
         let saved = Saved {
-            accounts: kept.collect(),
+            accounts: mira.chain(other).collect(),
             visit: None,
         };
         let now = self.now();
@@ -641,6 +650,7 @@ impl App {
     fn carry(&mut self, dos: Vec<Do>) {
         for one in dos {
             match one {
+                Do::Open { token, .. } if token.expose() == "other" => {}
                 Do::Open { socket, origin, .. } => {
                     let mut all = self.accounts.all().iter();
                     let owner = all.find(|own| own.kept.origin == origin).unwrap().number;

@@ -103,22 +103,30 @@ impl One {
         }
     }
 
-    /// Asks for the person's name and for a card's title, if they aren't here.
+    /// This person, if a title has to say their name and it isn't here.
+    pub(super) fn unnamed(&self, accounts: &dyn Host) -> Option<Id> {
+        let account = accounts.account(self.number)?;
+        let is_named = account.lists().name_of(account.user()).is_some();
+        (!is_named && !beside(accounts, account).is_empty()).then(|| account.user().clone())
+    }
+
+    /// Asks for the names in it and for a card's title, if they aren't here.
     fn waits_for_words(&self, saying: &Saying, cx: &mut Cx<'_>) -> bool {
         let title = match (&saying.what, &saying.place) {
             (What::Card(_, None), Place::Card { card, .. }) => !self.cards.contains_key(card),
             _ => false,
         };
         let account = cx.accounts.account(self.number);
-        let nameless = account.is_some_and(|account| {
-            let who = saying.who.as_ref();
-            who.is_some_and(|who| is_nameless(account, who))
-        });
-        if nameless && let Some(who) = saying.who.clone() {
-            let dos = cx.accounts.ask_names(self.number, vec![who]);
+        let who = saying.who.as_ref();
+        let who = who.filter(|who| account.is_some_and(|account| is_nameless(account, who)));
+        let mut nameless: Vec<Id> = who.cloned().into_iter().collect();
+        nameless.extend(self.unnamed(&*cx.accounts));
+        let waits = title || !nameless.is_empty();
+        if !nameless.is_empty() {
+            let dos = cx.accounts.ask_names(self.number, nameless);
             cx.step.dos.extend(dos);
         }
-        title || nameless
+        waits
     }
 
     fn show(&mut self, saying: &Saying, cx: &mut Cx<'_>) {
@@ -126,7 +134,7 @@ impl One {
         let Some(account) = cx.accounts.account(self.number) else {
             return;
         };
-        let mut notice = self.notice_of(saying, account, cx.shared);
+        let mut notice = self.notice_of(saying, account, &*cx.accounts, cx.shared);
         let ticks = cx.now.ticks;
         let rests = |last: u64| ticks < last + HUSH;
         let is_ring = notice.cue == Some(Cue::Ring);
@@ -155,12 +163,13 @@ impl One {
         &self,
         saying: &Saying,
         account: &dyn Known,
+        accounts: &dyn Host,
         shared: &Shared,
     ) -> Notice {
         let (said, when) = self.words_of(saying, account);
         let settings = &shared.settings;
-        let name = shared.many.then(|| account.name());
-        let (title, body) = said.within(settings.content, saying.kind, name);
+        let name = whose(accounts, account);
+        let (title, body) = said.within(settings.content, saying.kind, name.as_deref());
         let cue = match (saying.kind, saying.reason) {
             (Kind::Ring, _) => Cue::Ring,
             (_, Some(Reason::Message | Reason::Direct | Reason::Follow))
@@ -298,4 +307,46 @@ impl One {
         };
         (said, when)
     }
+}
+
+/// The other accounts of this app.
+fn others<'a>(accounts: &'a dyn Host, own: &dyn Known) -> Vec<&'a dyn Known> {
+    let all = accounts.numbers().into_iter();
+    let all = all.filter_map(|number| accounts.account(number));
+    all.filter(|other| (other.host(), other.user()) != (own.host(), own.user()))
+        .collect()
+}
+
+/// Other people who are signed in to the same server here.
+fn beside<'a>(accounts: &'a dyn Host, own: &dyn Known) -> Vec<&'a dyn Known> {
+    let mut all = others(accounts, own);
+    all.retain(|other| other.host() == own.host());
+    all
+}
+
+fn called(account: &dyn Known) -> Option<&str> {
+    account.lists().name_of(account.user())
+}
+
+/// Which account a notice is of. Nothing if there is only one. The workspace says it, unless two
+/// people here are in it.
+fn whose(accounts: &dyn Host, account: &dyn Known) -> Option<String> {
+    if others(accounts, account).is_empty() {
+        return None;
+    }
+    let workspace = account.name();
+    let beside = beside(accounts, account);
+    if beside.is_empty() {
+        return Some(workspace.to_owned());
+    }
+    let id = account.user();
+    let person = match called(account) {
+        Some(name) if beside.iter().any(|other| called(*other) == Some(name)) => {
+            format!("{name}, {id}")
+        }
+        Some(name) => name.to_owned(),
+        // The server hasn't said it in time.
+        None => id.to_string(),
+    };
+    Some(format!("{workspace} ({person})"))
 }

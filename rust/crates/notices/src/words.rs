@@ -111,8 +111,8 @@ impl Said {
         }
     }
 
-    /// The title and the body. `server` is there if someone has more than one account.
-    pub fn within(self, content: Content, kind: Kind, server: Option<&str>) -> (String, String) {
+    /// The title and the body. `whose` is there if the app has more than one account.
+    pub fn within(self, content: Content, kind: Kind, whose: Option<&str>) -> (String, String) {
         let (title, body) = match content {
             Content::Full => (self.title, self.body),
             Content::Who => self.plain,
@@ -125,8 +125,8 @@ impl Said {
                 return ("Aulora".into(), body.into());
             }
         };
-        match server {
-            Some(server) => (format!("{title} · {server}"), body),
+        match whose {
+            Some(whose) => (format!("{title} · {whose}"), body),
             None => (title, body),
         }
     }
