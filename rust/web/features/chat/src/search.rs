@@ -197,7 +197,16 @@ impl Index {
         });
     }
 
-    /// Takes in what is new in every channel.
+    /// Whether this browser has read the channel, and something has changed there since.
+    fn is_behind(&self, channel: &Id) -> bool {
+        let local = self.workspace.shell().local();
+        let cursor = local.and_then(|local| shelf::cursor(&local, &chat_stream(channel)));
+        let head = self.heads.with_value(|heads| heads.get(channel).copied());
+        cursor.is_some() && head > cursor
+    }
+
+    /// Takes in what is new in every channel. That takes a while if there are many, so it ends
+    /// early if someone asks for what is new again. What was read already isn't read twice.
     async fn visit_all(&self, user: &Option<Id>) {
         // It begins some time after the connection, and that or the session can be over by
         // then. Nothing is asked for somebody who has signed out.
@@ -209,17 +218,29 @@ impl Index {
             let heads = heads.into_iter().map(|one| (one.channel, one.head));
             self.heads.set_value(heads.collect());
         }
-        let mut new = false;
-        for channel in self.channels() {
-            if !self.goes_on(user) {
+        let mut channels = self.channels();
+        // Someone may look for what was changed or answered just now.
+        channels.sort_by_cached_key(|channel| !self.is_behind(channel));
+        let (mut new, mut told) = (0, 0);
+        for channel in channels {
+            if !self.goes_on(user) || self.again.get_value() {
                 break;
             }
-            new |= self.visit(channel).await;
+            new += usize::from(self.visit(channel).await);
+            // At once for the first one, and then ever less often, because each search asks the
+            // server too.
+            if new > 2 * told {
+                self.tell();
+                told = new;
+            }
         }
-        // Once for all of them, because each search asks the server too.
-        if new {
-            self.news.update(|news| *news = news.wrapping_add(1));
+        if new > told {
+            self.tell();
         }
+    }
+
+    fn tell(&self) {
+        self.news.update(|news| *news = news.wrapping_add(1));
     }
 
     fn goes_on(&self, user: &Option<Id>) -> bool {
@@ -496,7 +517,9 @@ pub(crate) fn Hits(hunt: Hunt) -> impl IntoView {
                 return;
             };
             let result = index().find(&text, channel).await;
-            if round.try_get_value() == Some(own) {
+            // The same results aren't drawn again, or whoever is on one of them loses their place.
+            let is_new = || found.with_untracked(|known| known.as_ref() != Some(&result));
+            if round.try_get_value() == Some(own) && is_new() {
                 found.set(Some(result));
             }
         });

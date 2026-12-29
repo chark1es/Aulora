@@ -1567,7 +1567,8 @@ test("search finds what was changed and answered in a channel that isn't open", 
     await dialog.getByRole("textbox", { name: "Words" }).fill(words);
     await page.keyboard.press("Enter");
     if (texts.length === 0) await expect(dialog.getByText("Nothing found.")).toBeVisible();
-    await expect(dialog.getByRole("article")).toHaveCount(texts.length, { timeout: 20_000 });
+    // The other tests leave many channels, and reading all of them once takes longer than this.
+    await expect(dialog.getByRole("article")).toHaveCount(texts.length, { timeout: 8_000 });
     for (const text of texts) await expect(dialog.getByRole("article").filter({ hasText: text })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
