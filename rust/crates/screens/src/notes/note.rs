@@ -59,8 +59,10 @@ impl Seen<'_> {
     }
 
     /// Why nothing of a note can be shown yet.
-    pub(super) fn waiting(&self) -> String {
-        if self.book.is_online() {
+    pub(super) fn waiting(&self, note: &Id) -> String {
+        // The phone may have it, and is still looking.
+        let is_recalling = self.page(note).is_some_and(Page::is_recalling);
+        if self.book.is_online() || is_recalling {
             "Loading…".into()
         } else {
             "This note isn’t on this phone. It opens once you’re connected.".into()
@@ -89,7 +91,7 @@ impl Seen<'_> {
         }
         match page.problem() {
             Some(why) => status.push(why.to_owned()),
-            None if page.note().is_none() && !page.is_unsaved() => status.push(self.waiting()),
+            None if page.note().is_none() && !page.is_unsaved() => status.push(self.waiting(note)),
             None => {}
         }
         status
@@ -241,7 +243,7 @@ impl Seen<'_> {
         };
         let summary = self.book.summary(id);
         let Some(note) = summary.or(page.note().map(|note| &note.summary)) else {
-            return listed("Details", vec![self.waiting()], vec![]);
+            return listed("Details", vec![self.waiting(id)], vec![]);
         };
         let (edits, deletes) = (self.may(Doing::Edit), self.may(Doing::Delete));
         let tags = &self.book.places().tags;
@@ -458,7 +460,7 @@ impl Seen<'_> {
                 let again = self.act(Act::Again(id.clone()));
                 list.tap("again", "Try again", "", again, "Load");
             }
-            (None, None) => status.push(self.waiting()),
+            (None, None) => status.push(self.waiting(id)),
             (None, Some(_)) => {}
         }
         for entry in history.entries().into_iter().flatten() {
@@ -488,7 +490,7 @@ impl Seen<'_> {
         let mut status = vec![];
         match (history.problem(), history.compared()) {
             (Some(why), _) => status.push(why.to_owned()),
-            (None, None) => status.push(self.waiting()),
+            (None, None) => status.push(self.waiting(id)),
             (None, Some(compared)) if compared.is_same() => {
                 status.push("Nothing differs.".into());
             }

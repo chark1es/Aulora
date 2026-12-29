@@ -158,6 +158,12 @@ impl Notebook {
         self.online
     }
 
+    /// The device is still looking whether it has the library. Until it is done, nobody knows
+    /// whether the library is here.
+    pub fn is_unpacking(&self) -> bool {
+        !self.opened || self.fetching
+    }
+
     pub fn age(&self) -> Age {
         if self.online && self.fresh {
             return Age::Now;
@@ -503,6 +509,7 @@ impl Notebook {
                 *page = Page {
                     views: page.views,
                     note: page.note.take(),
+                    recalling: page.recalling,
                     loading: page.loading,
                     editing: Some(editing),
                     // It goes to the server with the next connection.
@@ -576,6 +583,8 @@ impl Notebook {
             self.state = State::Here;
             self.changed(out);
         }
+        // Also if there was none: until now nobody knew.
+        out.say(Say::Library);
         out.wants.push(Want::Follow(from));
     }
 
@@ -732,6 +741,7 @@ impl Notebook {
         let Some(page) = self.pages.get_mut(note) else {
             return;
         };
+        page.recalling = false;
         if let Some(kept) = kept
             && page.note.is_none()
         {

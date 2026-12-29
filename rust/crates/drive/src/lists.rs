@@ -40,6 +40,8 @@ pub struct List {
     views: u32,
     files: Files,
     fresh: Fresh,
+    /// The device was asked for it, and hasn't answered.
+    recalling: bool,
     /// The next page is on its way.
     paging: bool,
     /// The first page is.
@@ -63,6 +65,12 @@ impl List {
 
     pub fn fresh(&self) -> &Fresh {
         &self.fresh
+    }
+
+    /// The device is still looking whether it has the list, as in
+    /// [`Sheet::is_reading`](crate::Sheet::is_reading).
+    pub fn is_reading(&self) -> bool {
+        self.recalling
     }
 
     /// There is another page. [`Drive::more`](crate::Drive::more) asks for it.
@@ -125,12 +133,14 @@ impl Lists {
             next: None,
         };
         let stream = stream(shelf, &hub.me);
+        let slot = slot(shelf, &hub.me);
         let list = List {
             files: Files::new(shelf.clone(), hub.me.clone(), empty),
             shelf: shelf.clone(),
             stream: stream.clone(),
             views: 1,
             fresh: Fresh::Loading,
+            recalling: slot.is_some(),
             paging: false,
             reading: false,
             not_before: 0,
@@ -138,7 +148,7 @@ impl Lists {
             write_at: None,
         };
         self.open.insert(key(shelf), list);
-        if let Some(slot) = slot(shelf, &hub.me) {
+        if let Some(slot) = slot {
             hub.load(slot);
         }
         match stream {
@@ -202,14 +212,16 @@ impl Lists {
         let Some(list) = found else {
             return slot_of.name == SLOT || slot_of.name == RECENT_SLOT;
         };
-        if list.fresh == Fresh::Loading
-            && let Ok(kept) = serde_json::from_str::<Kept>(text)
-        {
-            list.fresh = Fresh::Old(kept.at);
-            list.files.replace(Page {
-                files: kept.files,
-                next: None,
-            });
+        list.recalling = false;
+        if list.fresh == Fresh::Loading {
+            if let Ok(kept) = serde_json::from_str::<Kept>(text) {
+                list.fresh = Fresh::Old(kept.at);
+                list.files.replace(Page {
+                    files: kept.files,
+                    next: None,
+                });
+            }
+            // Also if there was none: until now nobody knew.
             let shelf = list.shelf.clone();
             hub.say(Say::List(shelf));
         }

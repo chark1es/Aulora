@@ -1245,3 +1245,14 @@ fn a_refused_share_is_said_and_nobody_seems_to_have_the_file() {
     let args = json!({"file": "plan", "people": [{"user": "theo", "edit": false}]});
     assert_eq!(phone.args("files.share"), args);
 }
+
+#[test]
+fn files_are_missing_only_once_the_phone_has_looked() {
+    let missing = "You’re offline, and this isn’t here yet.";
+    let mut phone = Phone::new();
+    phone.cut();
+    for pane in [Of::List(Place::Mine), Of::File(id("plan"))] {
+        let open = Action::Drive(phone.account, Act::Open(pane));
+        assert_eq!(phone.says(&open), ["Loading…", missing]);
+    }
+}

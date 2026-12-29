@@ -847,7 +847,7 @@ impl Library {
             return None;
         }
         if book.state() == State::Loading {
-            return Some(if book.is_online() {
+            return Some(if book.is_online() || book.is_unpacking() {
                 "Loading…"
             } else {
                 "These notes aren’t on this computer yet. They come once you’re connected."

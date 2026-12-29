@@ -1837,3 +1837,46 @@ fn a_change_of_the_notes_by_a_click_is_a_change_like_any_other() {
     assert_eq!(rig.told().len(), 1, "theirs stays, and that is said");
     assert_eq!(rig.sheet().card().unwrap().notes, "Bring screws");
 }
+
+/// Only a finished look that found nothing says that something isn't on this device.
+#[test]
+fn the_device_says_when_it_has_looked() {
+    let (boards, first) = Boards::new();
+    assert!(boards.is_reading() && first.wants.len() == 1);
+
+    let mut rig = Rig::new();
+    assert!(!rig.boards.is_reading());
+    let now = rig.now();
+    let out = rig.boards.open(&id("b"), now);
+    assert!(rig.boards.board(&id("b")).unwrap().is_reading());
+    rig.quiet();
+    rig.take(out);
+    let open = rig.boards.board(&id("b")).unwrap();
+    assert!(!open.is_reading() && *open.fresh() == Fresh::Loading);
+    assert!(rig.says.contains(&Say::Board(id("b"))));
+
+    // Nobody knows its board, and there is none to look at.
+    rig.call(|boards, now| boards.open_card(&id("c9"), None, now));
+    assert!(!rig.boards.card(&id("c9")).unwrap().is_reading());
+
+    // There are boards, and none of them has it.
+    let mut rig = Rig::new();
+    rig.enter();
+    rig.cut();
+    let now = rig.now();
+    let out = rig.boards.open_card(&id("c9"), None, now);
+    assert!(rig.boards.card(&id("c9")).unwrap().is_reading());
+    rig.quiet();
+    rig.take(out);
+    assert!(!rig.boards.card(&id("c9")).unwrap().is_reading());
+    assert!(rig.says.contains(&Say::Card(id("c9"))));
+
+    // The board is known, and the device doesn't have the card.
+    let mut rig = Rig::ready();
+    rig.cut();
+    let now = rig.now();
+    let out = rig.boards.open_card(&id("c2"), None, now);
+    assert!(rig.boards.card(&id("c2")).unwrap().is_reading());
+    rig.take(out);
+    assert!(!rig.boards.card(&id("c2")).unwrap().is_reading());
+}

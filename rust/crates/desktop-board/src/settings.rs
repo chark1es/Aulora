@@ -633,12 +633,14 @@ impl Render for SettingsView {
             .overflow_y_scroll()
             .track_focus(&self.page)
             .on_key_down(cx.listener(Self::key));
-        let state = self.open(cx).map(|open| open.fresh().clone());
+        let open = self.open(cx);
+        let is_reading = open.is_some_and(aulora_boards::Open::is_reading);
+        let state = open.map(|open| open.fresh().clone());
         if let Some(Fresh::Gone(why)) = &state {
             let words = kit::status(colors, self.desk.id("gone"), why.clone(), false);
             return page.child(div().p_6().child(words));
         }
-        let age = state.and_then(|state| self.desk.age(&state, cx));
+        let age = state.and_then(|state| self.desk.age(&state, is_reading, cx));
         let age = age.map(|age| kit::status(colors, self.desk.id("age"), age, false));
         let Some(board) = self.board(cx) else {
             return page.child(div().p_6().children(age));

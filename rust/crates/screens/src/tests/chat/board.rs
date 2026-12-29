@@ -980,3 +980,17 @@ fn nothing_is_deleted_without_a_question() {
     // On the board, where the card goes once the server says so.
     assert!(view(&mut phone.client).shape.wall.is_some());
 }
+
+#[test]
+fn a_card_and_a_board_are_missing_only_once_the_phone_has_looked() {
+    let missing = "This isn’t on this phone. It needs a connection.";
+    let mut phone = Phone::at_board();
+    phone.cut();
+    // From a notice, which knows no board.
+    for pane in [Pane::Card(id("c2")), Pane::Card(id("c9"))] {
+        let open = Action::Board(phone.account, Act::Open(pane));
+        assert_eq!(phone.says(&open), ["Loading…", missing]);
+    }
+    let open = Action::Board(phone.account, Act::Open(Pane::Board(id("other"))));
+    assert_eq!(phone.says(&open), ["Loading…", missing]);
+}

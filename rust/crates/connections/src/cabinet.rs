@@ -23,6 +23,11 @@ impl Job {
         }
     }
 
+    /// Whether [`Came::Found`] comes of it.
+    pub(crate) fn is_read(&self) -> bool {
+        self.text.is_none()
+    }
+
     /// Empty text forgets it.
     pub(crate) fn write(slot: impl Into<String>, text: String) -> Self {
         Self {

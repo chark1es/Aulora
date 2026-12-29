@@ -742,12 +742,14 @@ impl Render for BoardView {
             .size_full()
             .track_focus(&self.page)
             .on_key_down(cx.listener(Self::key));
-        let state = self.open(cx).map(|open| open.fresh().clone());
+        let open = self.open(cx);
+        let is_reading = open.is_some_and(aulora_boards::Open::is_reading);
+        let state = open.map(|open| open.fresh().clone());
         if let Some(aulora_boards::Fresh::Gone(why)) = &state {
             let words = kit::status(colors, self.desk.id("gone"), why.clone(), false);
             return page.p_6().child(words);
         }
-        let age = state.and_then(|state| self.desk.age(&state, cx));
+        let age = state.and_then(|state| self.desk.age(&state, is_reading, cx));
         let age = age.map(|age| {
             let words = kit::status(colors, self.desk.id("age"), age, false);
             div().flex_none().px_4().py_1().child(words)

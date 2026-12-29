@@ -59,8 +59,10 @@ impl Seen<'_> {
         let listed_as = self.boards.listed(id).map(|board| board.name.as_str());
         let name = found.map(|(_, board)| board.name.as_str()).or(listed_as);
         let open = self.boards.board(id);
-        let fresh =
-            open.and_then(|open| words::freshness(open.fresh(), self.is_online(), self.now.server));
+        let fresh = open.and_then(|open| {
+            let is_coming = self.is_online() || open.is_reading();
+            words::freshness(open.fresh(), is_coming, self.now.server)
+        });
         let own = found.and_then(|(_, board)| {
             if board.archived {
                 Some("This board is archived. Restore it to change it.")

@@ -1835,3 +1835,17 @@ fn a_summary_that_never_comes_can_be_asked_for_again() {
     app.pass(11 * MINUTE);
     assert_eq!(button(&app), Some("Ask again"));
 }
+
+/// Only a finished look that found nothing says that something isn't on this device.
+#[test]
+fn the_device_says_when_it_has_looked() {
+    let mut app = App::new();
+    assert!(!app.services.is_reading());
+    app.slow = true;
+    app.restart();
+    assert!(app.services.is_reading());
+    app.slow = false;
+    app.settle();
+    assert!(!app.services.is_reading());
+    assert_eq!(app.services.meetings().at(), None);
+}

@@ -714,7 +714,7 @@ impl NoteView {
     fn reading(&self, book: &Notebook, page: &Page, cx: &Context<Self>) -> AnyElement {
         let colors = self.host.colors(cx);
         if page.note().is_none() {
-            let words = if book.is_online() {
+            let words = if book.is_online() || page.is_recalling() {
                 "Loading…"
             } else {
                 "This note isn’t on this computer. It opens once you’re connected."

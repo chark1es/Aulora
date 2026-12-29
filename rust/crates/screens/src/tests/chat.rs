@@ -233,6 +233,24 @@ impl Phone {
         self.call(|client, now| client.act(action, &Typed::default(), now));
     }
 
+    /// What the next screen says before the phone's own disk has answered, and what after that.
+    fn says(&mut self, action: &Action) -> [String; 2] {
+        let now = self.now();
+        let out = self.client.act(action, &Typed::default(), now);
+        let first = status(&mut self.client);
+        self.settle(out);
+        [first, status(&mut self.client)]
+    }
+
+    /// Nothing comes from the server any more.
+    fn cut(&mut self) {
+        let closed = Event::Closed {
+            socket: self.socket,
+            refused: None,
+        };
+        self.call(|client, now| client.handle(closed, now));
+    }
+
     fn does(&mut self, message: &str, does: Does) {
         let action = Action::Message(self.room(), id(message), does);
         self.act(&action);
