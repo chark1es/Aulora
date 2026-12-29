@@ -53,6 +53,43 @@ pub(crate) async fn journal_copy(
     Ok(())
 }
 
+/// When to give the copy the name that says that its conflict is over, or that there is no need.
+pub(crate) async fn name_later(
+    db: &mut PgConnection,
+    link: &str,
+    at: Option<i64>,
+) -> Result<(), Error> {
+    sqlx::query("UPDATE drive_copies SET name_at=$2 WHERE link_id=$1")
+        .bind(link)
+        .bind(at)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn is_unnamed(db: &mut PgConnection, link: &str) -> Result<bool, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM drive_copies WHERE link_id=$1 AND name_at IS NOT NULL)",
+    )
+    .bind(link)
+    .fetch_one(db)
+    .await?)
+}
+
+/// The links whose copy should be given its last name by now, and that have no job which will.
+pub(crate) async fn to_name(db: &mut PgConnection, now: i64) -> Result<Vec<String>, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT c.link_id FROM drive_copies c JOIN drive_links l ON l.id=c.link_id
+           JOIN drive_grants g ON g.id=l.grant_id
+         WHERE c.name_at<=$1 AND NOT g.revoked AND l.ended_at IS NULL
+         AND NOT EXISTS (SELECT FROM drive_jobs j WHERE j.link_id=c.link_id
+           AND j.kind='deliver' AND j.state<>'done') ORDER BY 1",
+    )
+    .bind(now)
+    .fetch_all(db)
+    .await?)
+}
+
 /// Drive has the copy, private to the holder.
 pub(crate) async fn mark_created(db: &mut PgConnection, link: &str, at: i64) -> Result<(), Error> {
     sqlx::query("UPDATE drive_copies SET created_at=coalesce(created_at,$2) WHERE link_id=$1")
