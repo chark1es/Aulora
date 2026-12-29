@@ -29,11 +29,13 @@ SYSTEM=' libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 libgcc_s.so.1
 OWN=' libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1 '
 
 # Only with calls: the sound of the system, and the GLib that everything else on a desktop has.
-# A second copy of them would not talk to the first, so the package asks for the system's.
+# A second copy of them would not talk to the first, so the package asks for the system's. Newer
+# systems have some under another name, which stands first.
+sound='libasound2t64 | libasound2' glib='libglib2.0-0t64 | libglib2.0-0'
 declare -A CALLS=(
-  [libasound.so.2]=libasound2
+  [libasound.so.2]=$sound
   [libpulse.so.0]=libpulse0 [libpulse-simple.so.0]=libpulse0
-  [libglib-2.0.so.0]=libglib2.0-0 [libgobject-2.0.so.0]=libglib2.0-0 [libgio-2.0.so.0]=libglib2.0-0
+  [libglib-2.0.so.0]=$glib [libgobject-2.0.so.0]=$glib [libgio-2.0.so.0]=$glib
 )
 
 needed() { objdump -p "$1" | awk '$1 == "NEEDED" { print $2 }'; }
@@ -80,9 +82,10 @@ debian() {
   mv "$root/usr/share/doc/aulora/LICENSE" "$root/usr/share/doc/aulora/copyright"
   mkdir "$root/DEBIAN"
   # The minus of a preview is a tilde here. Otherwise 2.0.0-rc.1 would be newer than 2.0.0.
-  # All that is needed came along with 1.x too, so that an update never fails halfway.
-  # The rest makes the app better or is found while it runs: drivers, and what plays sound
-  # and films.
+  # All that is needed came along with 1.x too. It is `Pre-Depends` because an update is a
+  # `dpkg -i`, which fetches nothing: it looks at those before it touches a file, and at
+  # `Depends` only when the old app is gone already. The rest makes the app better or is
+  # found while it runs: drivers, and what plays sound and films.
   cat > "$root/DEBIAN/control" <<CONTROL
 Package: aulora
 Version: ${version/-/\~}
@@ -92,7 +95,7 @@ Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Section: net
 Priority: optional
 Homepage: https://github.com/chark1es/Aulora
-Depends: libc6 (>= 2.35), libgcc-s1, libfontconfig1, libfreetype6, libxcb1, libwayland-client0, xkb-data$calls
+Pre-Depends: libc6 (>= 2.35), libgcc-s1, libfontconfig1, libfreetype6, libxcb1, libwayland-client0, xkb-data$calls
 Recommends: libvulkan1, mesa-vulkan-drivers, libegl1, xdg-desktop-portal, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav
 Description: Secure team chat on your own server
  Aulora is team chat that you host yourself. This is the app for the desktop.

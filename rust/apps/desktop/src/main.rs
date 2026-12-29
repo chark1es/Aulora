@@ -364,6 +364,10 @@ fn prepare(cx: &mut App) {
 }
 
 fn main() {
+    // An update of a Mac app that only an administrator may change. Nothing else runs then.
+    if let Some(worked) = aulora_client_update::exchange_only() {
+        std::process::exit(i32::from(!worked));
+    }
     if aulora_ui_gpui::report_build_info(cfg!(debug_assertions)) {
         return;
     }

@@ -9,7 +9,10 @@
 //!
 //! It ends with 0 if the new one is in its place, with 3 if there is none, and with 1 if it
 //! was refused. Only a build for a trial has this: it takes a feed without TLS from 127.0.0.1.
-use aulora_client_update::{Problem, Setup, Version, Way, Web};
+//!
+//! With the name of a step in `AULORA_TRIAL_STOP` it ends right there with 9, as if the power
+//! went out: `copied`, `written` or `exchanged`.
+use aulora_client_update::{Problem, Setup, Version, Way, Web, exchange_only};
 use rustls::{ClientConfig, RootCertStore};
 use std::process::ExitCode;
 
@@ -35,6 +38,10 @@ async fn run(setup: Setup, web: Web) -> Result<bool, Problem> {
 }
 
 fn main() -> ExitCode {
+    // As the app does.
+    if let Some(worked) = exchange_only() {
+        return ExitCode::from(u8::from(!worked));
+    }
     let given: Vec<String> = std::env::args().skip(1).collect();
     let given: Vec<&str> = given.iter().map(String::as_str).collect();
     let (feed, key, version, way) = match given[..] {

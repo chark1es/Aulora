@@ -9,12 +9,15 @@ use std::io::Read;
 /// `apps/desktop/src-tauri/tauri.conf.json`, with a line of comment.
 pub const KEY: &str = "RWRIqFIZVKI7vu2A5704hMdO4Gunv++6HxNOuEMKddk7Az7e56/b8w40";
 
-/// Fails unless exactly this file was signed with `key`, and for this version. Without the
-/// version, whoever can change the feed could hand out an old release as a new one.
+/// Fails unless exactly this file was signed with `key`, for this version and under this
+/// name. The name says for which system and processor a package is, and in which form.
+/// Without both, whoever can change the feed could hand out an old release as a new one, or
+/// the package of another computer.
 pub fn check(
     mut file: impl Read,
     signature: &str,
     version: &Version,
+    name: &str,
     key: &str,
 ) -> Result<(), Problem> {
     let forged = |_| Problem::Forged;
@@ -24,9 +27,11 @@ pub fn check(
     let text = String::from_utf8(text).map_err(|_| Problem::Forged)?;
     let signature = Signature::decode(&text).map_err(forged)?;
     let version = version.to_string();
-    let signed = signature.trusted_comment().split('\t');
-    let mut signed = signed.filter_map(|field| field.strip_prefix("version:"));
-    if signed.next() != Some(version.as_str()) {
+    let signed = |what: &str| {
+        let mut fields = signature.trusted_comment().split('\t');
+        fields.find_map(|field| field.strip_prefix(what))
+    };
+    if signed("version:") != Some(version.as_str()) || signed("file:") != Some(name) {
         return Err(Problem::Forged);
     }
     let key = PublicKey::from_base64(key).map_err(forged)?;
@@ -48,7 +53,7 @@ mod tests {
 
     /// Made for these tests. Its private half is gone.
     const TEST_KEY: &str = "RWR0ZXN0a2V5MStZvcbgkp11wHYTwkwkKPBrC3sECJBSCUQNg7YHkQs0";
-    /// Of `a package`, for version 2.0.1.
+    /// Of `a package`, for version 2.0.1. The file was called `a`.
     const GOOD: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1hZGUgZm9yIGEgdGVzdApSVVIwWlhOMGEyVjVNZno1NTQ1WkZ0MXAzUnlkTGNSL1VzOVhuT1hxM3VLTVdyZnVqdnJhM080SmlDS1o3SW11NEQ2R1U5OFl4WE5laVo4Ukd0Y25iMUNrUUE4bjlqMElLUUk9CnRydXN0ZWQgY29tbWVudDogdGltZXN0YW1wOjEJZmlsZTphCXZlcnNpb246Mi4wLjEKRmVZMTdFVDU0Um1UM2lZUXdTWGVRQVlkZ1BUeEt1Y253anNLbmtlNWVWOWgyMWhoMGt1RHJMNmFEOTFCMldicWJlc1pFVXdFTk0yYlFVeFBrWVhvQnc9PQo=";
     /// The same without a version.
     const PLAIN: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1hZGUgZm9yIGEgdGVzdApSVVIwWlhOMGEyVjVNZno1NTQ1WkZ0MXAzUnlkTGNSL1VzOVhuT1hxM3VLTVdyZnVqdnJhM080SmlDS1o3SW11NEQ2R1U5OFl4WE5laVo4Ukd0Y25iMUNrUUE4bjlqMElLUUk9CnRydXN0ZWQgY29tbWVudDogdGltZXN0YW1wOjEJZmlsZTphCno3em94SE5Nbm0yVGJpdzVPV0JjZzFzT0xWVjlNYkY1TGM5Mlc1Sm5qZ1BWN09TTXhvY0tab2p2ajVLNWRVTys0RkR3ZDdwVER1bFg0RTg1SmszdUFnPT0K";
@@ -57,7 +62,7 @@ mod tests {
     fn only_the_signed_file_of_the_named_version_is_good() {
         let version = Version::new(2, 0, 1);
         let check = |file: &str, signature: &str, version: &Version, key| {
-            check(file.as_bytes(), signature, version, key)
+            check(file.as_bytes(), signature, version, "a", key)
         };
         assert_eq!(check("a package", GOOD, &version, TEST_KEY), Ok(()));
         let next = Version::new(2, 0, 2);
@@ -78,6 +83,16 @@ mod tests {
         let changed = STANDARD.encode(text.replace("version:2.0.1", "version:2.0.2"));
         let forged = check("a package", &changed, &next, TEST_KEY);
         assert_eq!(forged, Err(Problem::Forged));
+    }
+
+    #[test]
+    fn a_genuine_package_of_another_kind_is_refused() {
+        let version = Version::new(2, 0, 1);
+        let check = |name| check(&b"a package"[..], GOOD, &version, name, TEST_KEY);
+        assert_eq!(check("a"), Ok(()));
+        for other in ["Aulora_2.0.1_amd64.deb", "b", "A", ""] {
+            assert_eq!(check(other), Err(Problem::Forged), "{other}");
+        }
     }
 
     #[test]

@@ -217,16 +217,22 @@ jobs:
           TARGET: x86_64-pc-windows-msvc
           RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --release --locked -p aulora-client-update --features trial --example exchange --target "$TARGET"
+      - shell: pwsh
+        run: |
+          rust/apps/desktop/packaging/windows.ps1 installer $env:VERSION rust/target/x86_64-pc-windows-msvc/release/aulora-desktop.exe icons "$env:RUNNER_TEMP/packages"
+      - name: Make the installer that a test can stop halfway
+        if: inputs.version == ''
+        shell: pwsh
+        run: |
+          rust/apps/desktop/packaging/windows.ps1 trial $env:VERSION rust/target/x86_64-pc-windows-msvc/release/aulora-desktop.exe icons "$env:RUNNER_TEMP/tool"
+          Copy-Item rust/target/x86_64-pc-windows-msvc/release/examples/exchange.exe "$env:RUNNER_TEMP/tool"
       - if: inputs.version == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-exchange-windows
-          path: rust/target/x86_64-pc-windows-msvc/release/examples/exchange.exe
+          path: ${{ runner.temp }}/tool
           if-no-files-found: error
           retention-days: 3
-      - shell: pwsh
-        run: |
-          rust/apps/desktop/packaging/windows.ps1 installer $env:VERSION rust/target/x86_64-pc-windows-msvc/release/aulora-desktop.exe icons "$env:RUNNER_TEMP/packages"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-windows
@@ -482,7 +488,8 @@ jobs:
       unsigned: true
 
   exchange:
-    # Whether 2.0 can replace itself with the next one, with the same code as in the app.
+    # Whether 2.0 can replace itself with the next one, with the same code as in the app. And
+    # whether an app that starts is there if that ends at any step, or the disk is full.
     if: ${{ !cancelled() && inputs.version == '' }}
     needs: unsigned
     runs-on: ${{ matrix.runner }}
@@ -512,8 +519,8 @@ jobs:
           tool=tool/exchange python=python3
           case $SYSTEM in
             windows) tool=$tool.exe python=python ;;
-            # The last two are what the package asks for, and every desktop has them.
-            linux) sudo apt-get update; sudo apt-get install -y libasound2t64 libpulse0; chmod +x "$tool" ;;
+            # The first two are what the package asks for, and every desktop has them.
+            linux) sudo apt-get update; sudo apt-get install -y libasound2t64 libpulse0 strace; chmod +x "$tool" ;;
             *) chmod +x "$tool" ;;
           esac
           for way in $WAYS; do

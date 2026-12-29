@@ -17,7 +17,7 @@ mod web;
 mod worker;
 
 pub use feed::{Offer, Package};
-pub use install::{Done, install};
+pub use install::{Done, exchange_only, install};
 pub use semver::Version;
 pub use sign::{KEY, check};
 pub use updates::{Order, Phase, Updates};
@@ -44,7 +44,8 @@ pub enum Problem {
     NoPackage,
     /// There is a newer version, and it needs at least this system.
     TooOld(String),
-    /// The package isn't from us, or was changed on its way, or is another version.
+    /// The package isn't from us, or was changed on its way, or is one of another version or
+    /// for another system.
     Forged,
     /// The system asked for a password, and didn't get one.
     Declined,
