@@ -26,6 +26,8 @@ thread_local! {
     /// The screen that is in front has come by itself.
     static SCREEN: Cell<Option<Came>> = const { Cell::new(None) };
     static BY_HAND: Cell<bool> = const { Cell::new(false) };
+    /// A cover lies over everything.
+    static HIDES: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whatever `run` changes is what somebody has just asked for with a tap, so nobody has to wait
@@ -58,6 +60,16 @@ pub fn covered() -> f64 {
     let is_there = CARD.with_borrow(Over::is_there);
     let place = PLACE.get().filter(|_| is_there);
     place.map_or(0., |place| place.origin.y + place.size.height)
+}
+
+/// The app hides itself behind a cover now, or doesn't any more.
+pub fn hides(on: bool) {
+    HIDES.set(on);
+}
+
+/// Whether nothing at all can be read.
+pub fn is_hidden() -> bool {
+    HIDES.get()
 }
 
 /// Somebody presses a button on the card. Say it before that does anything.

@@ -1,4 +1,4 @@
-//! The card for a call that rings. It lies over everything in the window, whatever is open.
+//! The card for a call that rings. It lies over every screen in the window, whatever is open.
 use aulora_screens::calling::Ringing;
 use aulora_screens::view::Typed;
 use aulora_tokens as tokens;

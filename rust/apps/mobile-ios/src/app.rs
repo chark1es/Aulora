@@ -1744,13 +1744,14 @@ impl App {
         let Some(window) = self.window.borrow().clone() else {
             return;
         };
-        if !hides {
-            window.uncover();
-        } else if window.call().is_none() {
+        if hides {
             self.cover(&window);
+        } else {
+            window.uncover();
+            if let Some(call) = window.call() {
+                call.say_notice();
+            }
         }
-        // The small window of a call grows out of the call's page, and iOS needs to see it for
-        // that. So this one page is covered only once the app is away.
     }
 
     /// Whatever lay over the app is gone, such as a phone call that never took all of the screen.
@@ -1771,8 +1772,14 @@ impl App {
 
     fn cover(&self, window: &Window) {
         let hides = self.client.borrow().hides_itself();
-        if hides {
-            window.cover();
+        if !hides {
+            return;
+        }
+        window.cover();
+        // Nobody can read there now that somebody writes down what is said.
+        if let Some(call) = window.call() {
+            call.say_notice();
+            self.run(|_, _| vec![]);
         }
     }
 

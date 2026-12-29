@@ -1,11 +1,11 @@
 //! A made-up call for `device/probe.rs`. The simulator has no LiveKit, so no app can be in a call
 //! there, and its screen still has to be looked at. Only with the feature `trial`, which nothing
 //! that people get has.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use aulora_api::Id;
-use aulora_screens::calling::{Call, Person, Transcript};
-use aulora_screens::view::{Shape, View};
+use aulora_screens::calling::{Call, Person, Ringing, Transcript};
+use aulora_screens::view::{Action, Button, Face, Shape, View};
 use objc2::MainThreadMarker;
 use objc2::rc::{Retained, Weak};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
@@ -13,12 +13,48 @@ use objc2_foundation::NSString;
 use objc2_ui_kit::UIViewController;
 
 use crate::call::CallScreen;
+use crate::front::Front;
 use crate::gate;
 use crate::screen::Place;
 
 thread_local! {
     static CALL: RefCell<Option<Call>> = const { RefCell::new(None) };
     static SCREEN: RefCell<Option<Weak<CallScreen>>> = const { RefCell::new(None) };
+    /// The app has to hide itself as soon as the sentences can be read.
+    static HIDES: Cell<bool> = const { Cell::new(false) };
+    /// Whether nothing could be seen then.
+    static HIDDEN: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Say it before [`in_a_call`].
+pub fn then_hides() {
+    HIDES.set(true);
+}
+
+/// Covers the call for a moment, as for the app switcher, and another one rings meanwhile. Whether
+/// nothing of the two could be seen.
+fn hides_both(screen: &CallScreen) -> bool {
+    let window = screen.view().and_then(|view| view.window());
+    let (Some(window), Some(call)) = (window, Id::new("another")) else {
+        return false;
+    };
+    let ringing = Ringing {
+        account: 1,
+        call,
+        title: "Nina Finch".into(),
+        text: "Calls you in Ridgeline".into(),
+        face: Face::default(),
+        makes_sound: false,
+        buttons: vec![Button::main(Action::Back, "Answer")],
+    };
+    let front = Front::default();
+    front.cover(&window);
+    let is_unread = !screen.can_be_read();
+    front.show_ringing(Some(&ringing), &window);
+    let is_covered = front.hides_all(&window);
+    front.show_ringing(None, &window);
+    front.uncover();
+    is_unread && is_covered
 }
 
 pub(crate) fn call() -> Option<Call> {
@@ -29,10 +65,14 @@ pub(crate) fn call() -> Option<Call> {
 pub(crate) fn notice_shown(shown: bool) {
     let screen = SCREEN.with_borrow(|screen| screen.as_ref()?.load());
     if let Some(screen) = screen {
-        let words = if shown {
-            "It can be read"
-        } else {
-            "It can’t be read"
+        if shown && HIDES.take() {
+            HIDDEN.set(Some(hides_both(&screen)));
+        }
+        let words = match (HIDDEN.get(), shown) {
+            (Some(true), _) => "Nothing can be seen",
+            (Some(false), _) => "Something can be seen",
+            (None, true) => "It can be read",
+            (None, false) => "It can’t be read",
         };
         screen.setTitle(Some(&NSString::from_str(words)));
     }

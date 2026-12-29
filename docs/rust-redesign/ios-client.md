@@ -239,15 +239,19 @@ If older versions of iOS have to be able to share as well, the second way comes 
 ### When the app isn't in front
 
 **Somebody can hide the app in the app switcher.** The setting belongs to the phone and is off at first. A plain cover
-([`Window::cover`](../../rust/apps/mobile-ios/src/scene.rs)) lies over the window as soon as the app isn't in front, because
+([`Front::cover`](../../rust/apps/mobile-ios/src/front.rs)) lies over the window as soon as the app isn't in front, because
 the switcher shows the window itself before it shows a picture of it. The cover goes before the first frame that somebody
-sees again. Three things to know:
+sees again. Four things to know:
 
 - iOS doesn't say what has come to the front. So the cover also shows behind a question of the system or the Control
   Center.
-- The card of a call that rings lies above the cover. The page of a call is covered only once the app is away, because the
-  call's small window grows out of it.
-- **Not tried yet, and only a real iPhone shows it:** that the small window still opens by itself, that nobody sees the
+- The cover lies over the page of a call and over the card of a call that rings too, because both say who is there.
+  Whoever wants to answer comes back to the app first, or uses the notice. While it is covered, nobody can read the
+  sentences about a transcript, so that time doesn't count.
+- A call's small window is iOS's own and stays in front of everything. The setting says so. Only the workspace can turn such
+  windows off.
+- **Not tried yet, and only a real iPhone shows it:** that the small window still opens by itself, although the page that it
+  grows out of is covered by then, that nobody sees the
   cover flash on the way back, and whether an open keyboard is in the picture. The cover doesn't reach the keyboard, which
   can suggest the last word that was typed.
 

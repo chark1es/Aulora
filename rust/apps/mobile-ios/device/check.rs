@@ -170,10 +170,15 @@ fn finds_faults() {
 /// The sentences about a transcript stay above everything that scrolls, or somebody would be heard
 /// who couldn't read them. With the largest letters the way out and the first person stay too. The
 /// probe's title says what the app would tell the engine. If the run says "covered", another call
-/// rings on top of the sentences, and this has to fail.
+/// rings on top of the sentences, and this has to fail. If it says "hidden", the app hides itself
+/// as for the app switcher, and neither this call nor one that rings then may be seen.
 fn a_call_keeps_what_has_to_be_seen() {
     const LARGEST: &str = "UICTContentSizeCategoryAccessibilityXXXL";
     let what = given("AULORA_LOOK_FOR");
+    if what == "hidden" {
+        let app = App::open_call(&given("AULORA_APP"), &what, None);
+        return app.shows("Nothing can be seen");
+    }
     for letters in [None, Some(LARGEST)] {
         let app = App::open_call(&given("AULORA_APP"), &what, letters);
         let notice = app.with_words("This call is being transcribed.");
