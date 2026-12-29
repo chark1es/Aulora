@@ -181,14 +181,19 @@ pub fn install(folder: &Path) -> anyhow::Result<()> {
     } else if cfg!(target_os = "linux") {
         let text = unit(&places.program, &places.folder);
         write_private(&places.file, text.as_bytes())?;
+        // First, because a systemd that is just ending with its user refuses everything below,
+        // and then this is what helps.
+        let warning = warning(folder);
+        if let Some(warning) = &warning {
+            println!("\nWARNING: {warning}\n");
+        }
         run("systemctl", &["--user", "daemon-reload"])?;
         let name = format!("{}.service", places.label);
         run("systemctl", &["--user", "enable", &name])?;
         run("systemctl", &["--user", "restart", &name])?;
         println!("{name} runs now");
-        match warning(folder) {
-            Some(warning) => println!("\nWARNING: {warning}\n"),
-            None => println!("It goes on after you sign out, and starts with the machine"),
+        if warning.is_none() {
+            println!("It goes on after you sign out, and starts with the machine");
         }
     } else {
         bail!("there is no service for this system. Keep `auloractl watch` running yourself");
