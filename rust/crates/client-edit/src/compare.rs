@@ -32,6 +32,8 @@ const SLIDES: &str = "A line more or less on a slide can’t be taken over by it
 const NO_SHEET: &str = "Only one version has this sheet. It can’t be taken over by itself.";
 const DAYS: &str =
     "The two versions count their days from different years, so this day would be another one.";
+const FORMULA: &str = "Both versions have changes. A formula can read other cells in a version made of both, because \
+                       rows and columns can have moved in one of them. Look at what it reads before you choose.";
 const NO_VALUE: &str = "What this cell holds can’t be written into another version.";
 /// Say it with every file that has more than words.
 pub const WORDS_ONLY: &str = "Only words and values are compared. Formats, pictures and widths stay as in the version that \
@@ -123,6 +125,9 @@ pub enum Missing {
     /// This one can't be put into the other version.
     Way(usize, &'static str),
 }
+
+/// The units of both sides at one change, as [`key`] has them.
+type BothSides<'a> = [Vec<(&'a str, &'a [String])>; 2];
 
 /// Two versions of a file, and where they differ.
 #[derive(Clone, Debug, PartialEq)]
@@ -702,13 +707,15 @@ impl Comparison {
             By::Unknown => "The versions differ here.",
         };
         let read = |side| quoted(&self.text(change, side));
+        let warning = self.warning(change);
+        let warning = warning.map_or(String::new(), |words| format!(" {words}"));
         let taken = match pick {
             Some(Side::Current) => "The current one is taken.",
             Some(Side::Other) => "The other one is taken.",
             None => "Nothing is chosen yet.",
         };
         format!(
-            "Change {} of {}, {}. {who} Current: {}. Other: {}. {taken}",
+            "Change {} of {}, {}. {who}{warning} Current: {}. Other: {}. {taken}",
             change + 1,
             self.len(),
             self.place(change),
@@ -722,32 +729,154 @@ impl Comparison {
         !matches!(self.kind, Kind::Text | Kind::Grid)
     }
 
+    /// Whether a version made of both can have changes of each. Then a formula of one meets cells
+    /// of the other.
+    fn is_mixed(&self) -> bool {
+        let changed = |side: By| {
+            let mut all = self.regions.iter();
+            all.any(|region| {
+                !matches!(
+                    (region.by, side),
+                    (By::Current, By::Other) | (By::Other, By::Current)
+                )
+            })
+        };
+        self.len() > 1 && changed(By::Current) && changed(By::Other)
+    }
+
+    fn has_formula(&self, region: &Region, side: Side) -> bool {
+        self.side(side)[region.of(side)].iter().any(|unit| {
+            matches!(
+                unit.at,
+                At::Cell {
+                    holds: CellContent::Formula(_),
+                    ..
+                }
+            )
+        })
+    }
+
+    /// What somebody should know before they choose. The server looks once more at what each formula
+    /// reads, and says so if that would be something else.
+    pub fn warning(&self, change: usize) -> Option<&'static str> {
+        let region = self.regions.get(change)?;
+        let is = [Side::Current, Side::Other]
+            .into_iter()
+            .any(|side| self.has_formula(region, side));
+        (is && self.is_mixed()).then_some(FORMULA)
+    }
+
     /// What is chosen before anybody has looked: a change that only one side has made. Where both
-    /// have changed the same, somebody has to say.
+    /// have changed the same, somebody has to say, and also for a formula that would meet changes
+    /// of the other side.
     pub fn first_picks(&self) -> Vec<Option<Side>> {
-        let pick = |region: &Region| match region.by {
-            By::Current => Some(Side::Current),
-            By::Other => Some(Side::Other),
-            By::Both | By::Unknown => None,
+        let is_mixed = self.is_mixed();
+        let pick = |region: &Region| {
+            let side = match region.by {
+                By::Current => Side::Current,
+                By::Other => Side::Other,
+                By::Both | By::Unknown => return None,
+            };
+            (!is_mixed || !self.has_formula(region, side)).then_some(side)
         };
         self.regions.iter().map(pick).collect()
     }
 
-    /// The choices for a newer comparison of the same file: whatever was chosen stays where both
-    /// sides still have the same words, and the rest begins anew.
+    /// The choices for a newer comparison of the same file. Whatever somebody has chosen stays for
+    /// the same place, if both sides still have the same there. Where that isn't certain, the choice
+    /// begins anew: one that goes elsewhere would be nobody's.
     pub fn carry(&self, picks: &[Option<Side>], new: &Self) -> Vec<Option<Side>> {
-        let mut made: HashMap<(String, String), Vec<Option<Side>>> = HashMap::new();
-        for (at, pick) in picks.iter().enumerate().take(self.len()).rev() {
-            let both = (self.text(at, Side::Current), self.text(at, Side::Other));
-            made.entry(both).or_default().push(*pick);
-        }
-        let first = new.first_picks().into_iter().enumerate();
-        let pick = |(at, first): (usize, Option<Side>)| {
-            let both = (new.text(at, Side::Current), new.text(at, Side::Other));
-            let known = made.get_mut(&both).and_then(Vec::pop).flatten();
-            known.or(first)
+        let (before, first) = (self.first_picks(), new.first_picks());
+        let pick = |(known, first): (Option<usize>, Option<Side>)| {
+            let kept = known.and_then(|at| {
+                let pick = picks.get(at).copied().flatten()?;
+                // What was chosen by itself isn't once somebody has to say.
+                (first.is_some() || before[at] != Some(pick)).then_some(pick)
+            });
+            kept.or(first)
         };
-        first.map(pick).collect()
+        self.found_in(new)
+            .into_iter()
+            .zip(first)
+            .map(pick)
+            .collect()
+    }
+
+    /// For each change of a newer comparison the one of this that it is, if that is certain.
+    fn found_in(&self, new: &Self) -> Vec<Option<usize>> {
+        if self.kind != new.kind {
+            return vec![None; new.len()];
+        }
+        if self.kind == Kind::Workbook {
+            let known: HashMap<(&str, &str), usize> =
+                (0..self.len()).map(|at| (self.cell_of(at), at)).collect();
+            let found = |at: usize| {
+                let old = *known.get(&new.cell_of(at))?;
+                let both = |of: &Self, at: usize| {
+                    let region = &of.regions[at];
+                    [Side::Current, Side::Other].map(|side| of.side(side)[region.of(side)].to_vec())
+                };
+                // With the values themselves: `1` can be a number or a text.
+                (both(self, old) == both(new, at)).then_some(old)
+            };
+            return (0..new.len()).map(found).collect();
+        }
+        // Most of the time only one side has moved on. Places of the other one are still the same.
+        let still = [Side::Other, Side::Current];
+        let still = still
+            .into_iter()
+            .find(|side| self.side(*side) == new.side(*side));
+        if let Some(side) = still {
+            let place = |of: &Self, at: usize| {
+                let Range { start, end } = of.regions[at].of(side);
+                (start, end)
+            };
+            let known: HashMap<(usize, usize), usize> =
+                (0..self.len()).map(|at| (place(self, at), at)).collect();
+            let found = |at: usize| {
+                let old = *known.get(&place(new, at))?;
+                (self.words_of(old) == new.words_of(at)).then_some(old)
+            };
+            return (0..new.len()).map(found).collect();
+        }
+        // Otherwise only what there is once can be told from everything else.
+        fn once(of: &Comparison) -> HashMap<BothSides<'_>, Option<usize>> {
+            let mut all = HashMap::new();
+            for at in 0..of.len() {
+                all.entry(of.words_of(at))
+                    .and_modify(|known| *known = None)
+                    .or_insert(Some(at));
+            }
+            all
+        }
+        let (known, now) = (once(self), once(new));
+        let found = |at: usize| {
+            let words = new.words_of(at);
+            now.get(&words).copied().flatten()?;
+            known.get(&words).copied().flatten()
+        };
+        (0..new.len()).map(found).collect()
+    }
+
+    /// Which cell a change of a workbook is, or which sheet.
+    fn cell_of(&self, change: usize) -> (&str, &str) {
+        let region = &self.regions[change];
+        let (left, right) = (
+            &self.current[region.current.start],
+            &self.other[region.other.start],
+        );
+        match &left.at {
+            At::Cell { sheet, cell, .. } => (sheet, cell),
+            _ if left.text.is_empty() => ("", &right.text),
+            _ => ("", &left.text),
+        }
+    }
+
+    /// What both sides have at a change, field by field.
+    fn words_of(&self, change: usize) -> BothSides<'_> {
+        let region = &self.regions[change];
+        let words = |side: Side| self.side(side)[region.of(side)].iter().map(key).collect();
+        [words(Side::Current), words(Side::Other)]
     }
 
     /// What to send so that the file becomes what was chosen. It begins with the side on which
@@ -1194,6 +1323,24 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_never_goes_to_another_place_that_reads_the_same() {
+        // Mira takes the other one's first line and leaves the second one.
+        let (base, other) = ("0\nm\n0\n", "2\nm\n2\n");
+        let old = compared("1\nm\n1\n", other, Some(base));
+        // Then the first one is the same on both sides, and only the second one is left.
+        let new = compared("2\nm\n1\n", other, Some(base));
+        assert_eq!(
+            (old.len(), new.len(), new.place(0)),
+            (2, 1, "Line 3".into())
+        );
+        assert_eq!(old.carry(&[OTHER, CURRENT], &new), [CURRENT]);
+        assert_eq!(old.carry(&[CURRENT, OTHER], &new), [OTHER]);
+        // If both have moved on, nobody can say which of the two it was.
+        let both = compared("2\nm\n1\nend\n", "2\nm\n2\nlast\n", Some(base));
+        assert_eq!(old.carry(&[OTHER, CURRENT], &both), [None]);
+    }
+
+    #[test]
     fn rows_of_a_csv_file_are_taken_as_they_are() {
         let grid = |rows: &[&[&str]]| {
             let row = |row: &&[&str]| row.iter().map(|text| (*text).to_owned()).collect();
@@ -1300,6 +1447,55 @@ mod tests {
             number: None,
         };
         assert_eq!((side, edits), (Side::Current, Edits::Workbook(vec![set])));
+    }
+
+    #[test]
+    fn a_choice_for_a_cell_stays_with_that_cell() {
+        let number = CellContent::Number;
+        let costs = |a, b| book(&[("Costs", &[("A1", a), ("B1", b)])]);
+        let (base, other) = (costs(number(0.), number(0.)), costs(number(2.), number(2.)));
+        let old = costs(number(1.), number(1.));
+        let old = Comparison::new(&old, &other, Some(&base)).unwrap();
+        let picks = [OTHER, CURRENT];
+        let new = |a, b| Comparison::new(&costs(a, b), &other, Some(&base)).unwrap();
+        let after = new(number(2.), number(1.));
+        assert_eq!((after.len(), after.place(0)), (1, "Costs, B1".into()));
+        assert_eq!(old.carry(&picks, &after), [CURRENT]);
+        // It reads the same and is a text now.
+        let after = new(number(1.), CellContent::Text("1".into()));
+        assert_eq!(old.carry(&picks, &after), [OTHER, None]);
+    }
+
+    #[test]
+    fn a_formula_that_meets_the_other_side_s_changes_is_never_chosen_by_itself() {
+        let number = CellContent::Number;
+        let reads = || CellContent::Formula("Costs!B7*5".into());
+        let base = book(&[("Costs", &[("B7", number(10.))]), ("Summary", &[])]);
+        // Bob has put two rows above the amount, and Alice's formula still names its old place.
+        let bob = book(&[("Costs", &[("B9", number(10.))]), ("Summary", &[])]);
+        let alice = book(&[
+            ("Costs", &[("B7", number(10.))]),
+            ("Summary", &[("A1", reads())]),
+        ]);
+        let both = Comparison::new(&bob, &alice, Some(&base)).unwrap();
+        assert_eq!((both.len(), both.place(2)), (3, "Summary, A1".into()));
+        assert_eq!(both.first_picks(), [CURRENT, CURRENT, None]);
+        assert_eq!((both.warning(0), both.warning(2)), (None, Some(FORMULA)));
+        assert!(both.spoken(2, None).contains(FORMULA));
+        assert_eq!(
+            both.decision(&both.first_picks()).unwrap_err(),
+            Missing::Choice(2)
+        );
+        // As long as only one side has changed anything, that very version is kept.
+        let alone = Comparison::new(&base, &alice, Some(&base)).unwrap();
+        assert_eq!((alone.first_picks(), alone.warning(0)), (vec![OTHER], None));
+        // What was chosen by itself then is asked about once the other side has changes too.
+        assert_eq!(alone.carry(&[OTHER], &both), [CURRENT, CURRENT, None]);
+        // And what somebody has said stays.
+        assert_eq!(
+            both.carry(&[CURRENT, CURRENT, OTHER], &both),
+            [CURRENT, CURRENT, OTHER]
+        );
     }
 
     #[test]

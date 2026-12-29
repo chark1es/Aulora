@@ -546,8 +546,10 @@ impl FileView {
             By::Both => "Both versions have changed this. Choose one.",
             By::Unknown => "The versions differ here. Choose one.",
         };
+        let warning = words.warning(at);
+        let warning = warning.map_or(String::new(), |own| format!(" {own}"));
         let short = format!(
-            "Change {} of {}, {}. {who}",
+            "Change {} of {}, {}. {who}{warning}",
             at + 1,
             words.len(),
             words.place(at)
