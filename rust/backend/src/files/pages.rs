@@ -479,12 +479,21 @@ pub async fn examine_pages(state: &State) -> (WorkerHealth, String) {
     }
     let own = desk.clone();
     let drawn = tokio::task::spawn_blocking(move || {
-        let place = own.places.take_some(needed(0), PATIENCE);
-        let setup = own.setup(place.as_ref().map_or(MEMORY, |place| place.memory));
-        let mut open = Open::open(&setup, &aulora_pdf::blank(), None)?;
-        draw(&mut open, 0, WIDTHS[0], Instant::now()).map(|_| open.guard())
+        let place = own.places.take_some(needed(0), PATIENCE)?;
+        let drawn = Open::open(&own.setup(place.memory), &aulora_pdf::blank(), None);
+        Some(drawn.and_then(|mut open| {
+            draw(&mut open, 0, WIDTHS[0], Instant::now()).map(|_| open.guard())
+        }))
     });
-    match drawn.await {
+    let drawn = match drawn.await {
+        Ok(None) => {
+            let why = "the documents of others took all the memory, so no page was drawn to try it";
+            return (WorkerHealth::Warning, why.into());
+        }
+        Ok(Some(drawn)) => Ok(drawn),
+        Err(e) => Err(e),
+    };
+    match drawn {
         Ok(Ok(guard)) if guard.ends => {
             let held = "the process that draws pages works, and can open nothing";
             (WorkerHealth::Ok, held.into())
