@@ -142,7 +142,8 @@ stream that ends because the server is busy costs nothing: only `Denied` and `No
 
 The rail and the settings have links to [other servers](crates/shell/src/servers.rs) that someone uses. They are names
 and addresses in this browser. The page never asks another server for anything. `Options`
-also has `rail_end`, a place at the end of the rail for something like the controls of a call.
+also has `rail_end`, a place at the end of the rail for something like the controls of a call, and
+`home_end`, one at the end of the page `/`.
 
 ## Icons and tips
 
@@ -398,7 +399,7 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: one bot | 65.5 kB (now 62 kB) |
 | Later: connected accounts | 31 kB (now 28 kB) |
 | Later: the calendar | 54 kB (now 49 kB) |
-| Later: dialogs of the calendar | 51.2 kB (now 46 kB) |
+| Later: dialogs of the calendar | 54.1 kB (54 kB at the last count) |
 | Later: GitHub | 84.2 kB (now 74 kB) |
 | Later: GitHub under messages | 28 kB (now 26 kB) |
 | Later: boards | 80 kB (now 46 kB) |
