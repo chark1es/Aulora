@@ -431,20 +431,51 @@ struct Sharing {
     sound: Option<Result<SystemSound, ShareError>>,
 }
 
-/// Our media as the server should know it, for the seat that it belongs to.
-type Report = Option<(CallId, Generation, MediaNews)>;
+/// Our media as the server should know it, for the seat that it belongs to, and which of its
+/// shares that is about.
+type Report = Option<(CallId, Generation, u64, MediaNews)>;
 
 /// Sends one report at a time, so that an old one can't arrive last. What
 /// changed meanwhile is sent once, in its newest state.
+///
+/// Only the end of a share is never left out. The server counts the shares of a seat by it, and
+/// takes one that begins at once after another for the same one otherwise.
 async fn report_media(control: Arc<dyn CallControl>, mut newest: watch::Receiver<Report>) {
+    // The share that was claimed last, unless its end was sent.
+    let mut claimed = None;
     while newest.changed().await.is_ok() {
         loop {
             let report = newest.borrow_and_update().clone();
-            let Some((call, seat, news)) = report else {
+            let Some((call, seat, share, news)) = report else {
                 break;
             };
-            let answer = tokio::time::timeout(ATTEMPT, control.media(call, seat, news)).await;
+            let own = (call.clone(), seat, share);
+            let is_left_out = news.sharing == Some(true)
+                && claimed
+                    .as_ref()
+                    .is_some_and(|old: &(CallId, Generation, u64)| {
+                        (&old.0, old.1) == (&own.0, own.1) && old.2 != own.2
+                    });
+            let sent = MediaNews {
+                sharing: if is_left_out {
+                    Some(false)
+                } else {
+                    news.sharing
+                },
+                ..news
+            };
+            if sent.sharing == Some(true) {
+                // It can arrive without an answer.
+                claimed = Some(own);
+            }
+            let answer = tokio::time::timeout(ATTEMPT, control.media(call, seat, sent)).await;
             if !matches!(answer, Err(_) | Ok(Err(Refusal::Unreachable))) {
+                if sent.sharing == Some(false) {
+                    claimed = None;
+                }
+                if is_left_out {
+                    continue;
+                }
                 break;
             }
             tokio::time::sleep(REPORT_AGAIN).await;
@@ -1977,9 +2008,10 @@ impl Driver {
                 old == told
             };
             let is_news = !self.reported.is_some_and(knows);
+            let share = self.share_claims;
             self.reported = Some(told);
             self.reports.send_if_modified(|report| {
-                *report = Some((call, seat, told));
+                *report = Some((call, seat, share, told));
                 is_news
             });
         }

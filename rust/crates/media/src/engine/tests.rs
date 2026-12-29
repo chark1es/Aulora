@@ -1265,6 +1265,46 @@ fn a_share_ends_even_if_nobody_saw_that_it_was_replaced() {
 }
 
 #[test]
+fn a_share_that_follows_another_at_once_is_counted_as_its_own() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        rig.join().await;
+        let server = Arc::clone(&rig.server);
+        rig.engine.send(Command::Share(SourceId::Screen(1)));
+        rig.seen("the first claim", || {
+            server.count("sharing Some(true)") == 1
+        })
+        .await;
+        // The server doesn't answer while they stop and start again.
+        *server.deaf.lock().unwrap() = 1;
+        rig.engine.send(Command::Mute(true));
+        rig.seen("the outage", || *server.deaf.lock().unwrap() == 0)
+            .await;
+        rig.engine.send(Command::StopSharing);
+        rig.engine.send(Command::Share(SourceId::Screen(1)));
+        rig.seen("the second claim", || {
+            server.count("sharing Some(true)") == 2
+        })
+        .await;
+        let heard: Vec<String> = {
+            let log = server.log.lock().unwrap();
+            let own = log.iter().filter(|line| line.starts_with("sharing "));
+            own.cloned().collect()
+        };
+        let [said, not] = ["sharing Some(true)", "sharing Some(false)"];
+        assert_eq!(heard, [not, said, not, said]);
+
+        // So its count is two, and somebody else who replaces it at once is noticed.
+        let mut call = server.call(2);
+        call.participants[0].shares = 2;
+        call.sharer = Some("ana".into());
+        server.tell(call);
+        let view = rig.until("the end", |view| !view.media.sharing).await;
+        assert_eq!(view.problems, [Problem::Share(ShareError::Replaced)]);
+    });
+}
+
+#[test]
 fn someone_can_see_themselves_before_the_call_and_nobody_else_does() {
     limited(Clock::Real, || async {
         let mut rig = Rig::new(plain());
