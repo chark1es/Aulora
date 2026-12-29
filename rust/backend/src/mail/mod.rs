@@ -155,7 +155,7 @@ impl Outgoing {
             }
             configured(state, &mut db).await?
         };
-        let letter = letter.as_of(state.now());
+        let letter = letter.at_time(state.now());
         // Twice at worst: once more if the server stops right after sending.
         send::deliver(state, &config, &letter, &self.id)
             .await

@@ -919,11 +919,11 @@ fn a_note_stays_until_the_device_has_thrown_its_draft_away() {
     let mut hand = Hand::new(library(vec![summary("a", 1)]));
     hand.open(&note("a", 1, "one"));
     let drafted = |hand: &mut Hand, kept| {
-        let drafts = hand.wants.iter().filter_map(|want| match want {
+        let mut drafts = hand.wants.iter().filter_map(|want| match want {
             Want::Keep(Job(Work::Draft { text, mark, .. })) => Some((text.clone(), *mark)),
             _ => None,
         });
-        let (text, mark) = drafts.last().unwrap();
+        let (text, mark) = drafts.next_back().unwrap();
         let note = id("a");
         let came = Came::Drafted { note, mark, kept };
         hand.call(|book, now| book.back(vec![Back(came)], now));

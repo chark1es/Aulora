@@ -1267,13 +1267,13 @@ fn what_is_left_of_others_goes_as_soon_as_the_accounts_are_here() {
     };
     client.handle(Event::Recalled(Ok(saved)), NOW);
     let mira = vec!["chat.example.org/mira/".to_owned()];
-    assert_eq!(hides(&mut client), [mira.clone()]);
+    assert_eq!(hides(&mut client), std::slice::from_ref(&mira));
     // Once for each time that somebody comes to the app.
     client.tick(NOW);
     client.shown(false, NOW);
     assert!(hides(&mut client).is_empty());
     client.shown(true, NOW);
-    assert_eq!(hides(&mut client), [mira.clone()]);
+    assert_eq!(hides(&mut client), std::slice::from_ref(&mira));
     client.sweep(NOW);
     assert_eq!(hides(&mut client), [mira]);
 }

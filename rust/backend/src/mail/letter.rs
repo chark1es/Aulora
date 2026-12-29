@@ -88,7 +88,7 @@ impl Letter {
     }
 
     /// The letter as it goes out now.
-    pub(super) fn as_of(mut self, now: i64) -> Self {
+    pub(super) fn at_time(mut self, now: i64) -> Self {
         if let (Some(what), Some(at)) = (self.ending.take(), self.ends_at) {
             self.text.push_str("\n\n");
             self.text.push_str(&left(&what, at - now));
@@ -170,14 +170,14 @@ mod tests {
         const MINUTE: i64 = 60_000;
         let at = |now: i64| {
             let letter = Letter::new("a@b.example", "x", "12345678");
-            letter.ending("The code", 30 * MINUTE).as_of(now).text
+            letter.ending("The code", 30 * MINUTE).at_time(now).text
         };
         assert_eq!(at(0), "12345678\n\nThe code works for 30 more minutes.");
         assert!(at(1).ends_with("works for 29 more minutes."));
         assert!(at(28 * MINUTE + 1).ends_with("works for 1 more minute."));
         assert!(at(29 * MINUTE + 1).ends_with("works for less than a minute."));
         let plain = Letter::new("a@b.example", "x", "Hi").until(30 * MINUTE);
-        assert_eq!(plain.as_of(0).text, "Hi");
+        assert_eq!(plain.at_time(0).text, "Hi");
     }
 
     #[test]

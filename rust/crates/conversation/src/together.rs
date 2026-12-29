@@ -793,7 +793,7 @@ fn the_search_finds_what_nobody_has_opened() {
     // Someone may have changed it since, so only the server's word counts.
     app.answer("chat.messages", &json!([old]));
     let search = app.talks.search();
-    assert_eq!(search.messages, [old.clone()]);
+    assert_eq!(search.messages, std::slice::from_ref(&old));
     assert!(search.is_done && !search.is_busy);
 
     // It is deleted while the results are on screen, and somebody has the channel open.

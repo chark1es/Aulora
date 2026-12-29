@@ -491,8 +491,11 @@ fn what_a_model_writes_when_the_app_rests_comes_before_the_end(cx: &mut TestAppC
             rest(cx, move |cx| {
                 let found = |store: &mut Store| store.draft("user:mira", "late").unwrap().text;
                 let found = access.store(found, cx);
-                cx.spawn(async move |_| got.borrow_mut().push(format!("{:?}", found.await)))
-                    .detach();
+                cx.spawn(async move |_| {
+                    let found = found.await;
+                    got.borrow_mut().push(format!("{found:?}"));
+                })
+                .detach();
             });
         });
     };

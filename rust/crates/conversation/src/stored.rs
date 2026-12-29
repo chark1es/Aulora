@@ -548,7 +548,7 @@ fn the_index_catches_up_and_then_reads_the_past() {
     };
     assert!(matches!(question, Question::MessagesById(asked) if asked.messages == [id("m7")]));
     search.answered(ask, Ok(json!([old]).to_string()));
-    assert_eq!(search.messages, [old.clone()]);
+    assert_eq!(search.messages, std::slice::from_ref(&old));
     assert!(search.is_done && !search.is_busy && search.more().is_none());
 
     // An edit leaves the last message as it is. Whoever goes on searching finds it too.

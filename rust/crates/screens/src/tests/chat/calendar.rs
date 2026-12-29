@@ -561,7 +561,9 @@ fn started_again(phone: Phone, list: &str) -> Phone {
 
 #[test]
 fn a_choice_on_this_phone_takes_reminders_away_without_the_server() {
-    let choices: [(&str, bool, fn(&mut Settings)); 6] = [
+    /// What it is, whether the reminder goes, and how somebody chooses it.
+    type Choice = (&'static str, bool, fn(&mut Settings));
+    let choices: [Choice; 6] = [
         ("off", true, |all| all.on = false),
         ("less to read", true, |all| all.content = Content::Nothing),
         ("no sound", true, |all| all.sounds.mention = false),

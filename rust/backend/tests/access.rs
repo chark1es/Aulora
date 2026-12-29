@@ -825,10 +825,10 @@ async fn two_managers_do_not_undo_each_other() {
     let both = [mods.clone(), low.clone()];
     run(&server, "owner", set(&both, &[])).await.unwrap();
     let turned = [low.clone(), mods.clone()];
-    run(&server, "owner", set(&[mods.clone()], &turned))
+    run(&server, "owner", set(std::slice::from_ref(&mods), &turned))
         .await
         .unwrap();
-    let late = run(&server, "owner", set(&[low.clone()], &both)).await;
+    let late = run(&server, "owner", set(std::slice::from_ref(&low), &both)).await;
     assert_eq!(code(late), Code::Conflict);
 
     // Names, of which only the changed one is compared.
