@@ -18,8 +18,8 @@ use aulora_api::{
 use aulora_storage::DraftSave;
 use aulora_ui_gpui::kit;
 use gpui::{
-    Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, point, px,
+    Bounds, ClipboardItem, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, point, px,
 };
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, time::Duration};
@@ -2348,6 +2348,71 @@ fn a_pdf_is_marked_with_the_keyboard_alone(cx: &mut TestAppContext) {
 }
 
 /// Somebody else has highlighted something, and a copy has that drawn into its pages.
+/// Somebody selects on the first page, jumps to the last, and goes on there with Shift.
+#[gpui::test]
+fn a_selection_over_pages_that_nobody_has_seen_waits_for_them(cx: &mut TestAppContext) {
+    const PAGES: usize = 8;
+    const COPY: &str = if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    };
+    let text = |asked: &Value| {
+        let words = format!("part {}", asked["page"]);
+        let place = |at: usize| [10. + at as f32 * 5., 20., 15. + at as f32 * 5., 30.];
+        let boxes: Vec<[f32; 4]> = (0..words.len()).map(place).collect();
+        json!({"text": words, "boxes": boxes, "complete": true, "missing": false})
+    };
+    let sizes = vec![[600.0, 600.0]; PAGES];
+    let mut holds = walk_holds(1, &json!([]));
+    let one = holds["content"]["holds"]["pages"][0].clone();
+    holds["content"]["holds"]["pages"] = json!(vec![one; PAGES]);
+
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    stage.answer("files.open", &walk(1), cx);
+    let pages = json!({"sizes": sizes, "url": "/v2/files/pages/t1"});
+    stage.answer("files/pages", &pages, cx);
+    stage.answer("files/view", &holds, cx);
+    stage.page(cx);
+    stage.answer_each("files/page-text", text, cx);
+    says(&mut stage, "part 0", cx);
+
+    let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+    let room = view.update(|w, _| w.viewport_size());
+    let middle = point(room.width / 2., room.height / 2.);
+    view.simulate_click(middle, Modifiers::default());
+    stage.press("end", cx);
+    stage.page(cx);
+    stage.answer_each("files/page-text", text, cx);
+    says(&mut stage, "part 7", cx);
+    view.simulate_click(middle, Modifiers::shift());
+    says(&mut stage, "of what you selected is still loading.", cx);
+    // A part of it must not pass for all of it.
+    cx.write_to_clipboard(ClipboardItem::new_string("from before".into()));
+    stage.press(COPY, cx);
+    let copied = |cx: &mut TestAppContext| {
+        let item = cx.read_from_clipboard();
+        item.and_then(|item| item.text()).unwrap()
+    };
+    assert_eq!(copied(cx), "from before");
+
+    let waits = |stage: &Stage, cx: &mut TestAppContext| stage.page(cx).contains("still loading");
+    while waits(&stage, cx) {
+        stage.wait("the pages in between", cx, |this, cx| {
+            this.question("files/page-text").is_some() || !waits(this, cx)
+        });
+        if stage.question("files/page-text").is_some() {
+            stage.answer_each("files/page-text", text, cx);
+        }
+    }
+    stage.press(COPY, cx);
+    let all = copied(cx);
+    for page in 1..PAGES - 1 {
+        assert!(all.contains(&format!("part {page}")), "{page} in {all}");
+    }
+}
+
 #[gpui::test]
 fn a_copy_of_a_pdf_has_its_marks_drawn_in(cx: &mut TestAppContext) {
     let pages = walk_pages();

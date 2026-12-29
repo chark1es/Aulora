@@ -15,7 +15,7 @@ Save and Close, stands around it. Drop it when access to the place ends: it hear
 
 | Part | What it does |
 | --- | --- |
-| [`pages`](src/pages.rs) | The sizes, the pictures and the text of the pages. It asks for a new address when the old one has ended, once, and loads only what is near |
+| [`pages`](src/pages.rs) | The sizes, the pictures and the text of the pages. It asks for a new address when the old one has ended, once, and loads only what is near. The places of a million letters stay, and beyond that only the words of pages far away |
 | [`select`](src/select.rs) | Which letter is at a place, which lines a selection covers, and where words are |
 | [`view`](src/view.rs) | One long column that fits into the window, with sizes from half to four times that |
 
@@ -23,7 +23,13 @@ Save and Close, stands around it. Drop it when access to the place ends: it hear
 `+`, `-` and `0` change the size. Mod+C copies what is selected, and Mod+A selects the page. Shift with left and right
 makes a selection longer or shorter by a word.
 
-**Searching** reads the text of every page from the server, three at a time, and says how far it is. Enter goes to the
+**A selection is whole or nothing.** Somebody can jump from the first page to the last and go on there with Shift. The
+pages in between are read first then, and nothing can be copied or marked before all of them are here. The bar says which
+one is missing, or that one can't be read. `selection` gives nothing until then, and `has_selection` says whether it would.
+
+**Searching** reads the text of every page from the server, three at a time, and says how far it is. Each page is looked
+through once for the same words, beside the window's own thread. It ends when the words go, or after 10,000 places. Enter
+goes to the
 next place and Shift+Enter to the last one, and so do two buttons beside the field. The place is selected then, so
 everything that needs a selection works without a mouse.
 

@@ -863,7 +863,7 @@ impl FileView {
             let id = self.id("marks-why");
             return bar.child(kit::status(colors, id, words, false));
         }
-        let selects = pdf.view.read(cx).selection(cx).is_some();
+        let selects = pdf.view.read(cx).has_selection(cx);
         let draws = marks.tool == Tool::Draw;
         let points = marks.tool == Tool::Point;
         let count = marks.added.len();
