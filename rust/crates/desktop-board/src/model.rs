@@ -54,7 +54,7 @@ pub struct Model {
     rescued: Vec<Rescued>,
     /// What the outbox had when it was last different.
     posted: Vec<Posted>,
-    _hears: [Subscription; 2],
+    _hears: [Subscription; 4],
 }
 
 /// The model of each account that has one, by its number.
@@ -103,6 +103,17 @@ impl Model {
             });
         });
         let watches = access.watch(cx, Self::look_at_outbox);
+        // Typing waits for a pause before it is written down.
+        let rests = access.on_rest(cx, |this, cx| this.with(cx, Boards::pause));
+        // The system can end the app without that.
+        let quits = cx.on_app_quit(|this: &mut Self, cx| {
+            this.with(cx, Boards::pause);
+            // After all that was asked of the store before.
+            let done = this.access.store(|_| (), cx);
+            async move {
+                done.await;
+            }
+        });
         let mut this = Self {
             access,
             carrier: None,
@@ -111,7 +122,7 @@ impl Model {
             saving: BTreeMap::new(),
             rescued: vec![],
             posted: vec![],
-            _hears: [hears, watches],
+            _hears: [hears, watches, rests, quits],
         };
         let number = this.access.number();
         let made = this.access.run(cx, |accounts, now| {
