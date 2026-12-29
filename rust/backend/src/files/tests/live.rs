@@ -684,6 +684,58 @@ async fn an_edit_is_made_once_also_when_google_s_answer_is_lost() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_edit_takes_away_no_name_that_somebody_needs() {
+    let Some(rig) = Rig::new(&["one"]).await else {
+        return;
+    };
+    // Another program's, another person's, and one that only looks like this server's.
+    let other = format!("aulora-{}-{}", "0".repeat(32), "a".repeat(24));
+    let short = format!("aulora-{}-total", rig.doc.id);
+    let theirs = ["aulora-total", other.as_str(), short.as_str()];
+    for name in theirs {
+        let range = json!({"startIndex": 1, "endIndex": 2, "tabId": "t.0"});
+        rig.theirs(json!([{"createNamedRange": {"name": name, "range": range}}]));
+    }
+    let names = || rig.google.in_doc("plan", |doc| doc.names());
+
+    // This one arrives, and Google says neither that nor what the document holds then.
+    let seen = rig.revision().await;
+    let lost = rig.steps("a", &seen, vec![typed(0, "one", 3, 3, "!")]);
+    rig.google.fault("POST", ":batchUpdate", Does::Lose);
+    let silent = Does::Fail(500, "internalError");
+    rig.google.fault("GET", "/v1/documents/", silent);
+    assert!(rig.send(&lost).await.is_err());
+    assert_eq!(rig.text(), "one!\n");
+    // Two more edits, and it can still be told that the first one is in.
+    for (save, seen_text) in [("b", "one!"), ("c", "one!!")] {
+        let seen = rig.revision().await;
+        let end = seen_text.len();
+        let more = rig.steps(save, &seen, vec![typed(0, seen_text, end, end, "!")]);
+        let answer = rig.send(&more).await.unwrap();
+        assert!(matches!(answer, EditedGoogle::Saved { .. }), "{answer:?}");
+    }
+    assert_eq!(
+        names().len(),
+        5,
+        "theirs, the lost one's and the last one's"
+    );
+    let answer = rig.send(&lost).await.unwrap();
+    assert!(matches!(answer, EditedGoogle::Saved { .. }), "{answer:?}");
+    assert_eq!(rig.text(), "one!!!\n");
+
+    // Nobody needs it any more now.
+    let seen = rig.revision().await;
+    let last = rig.steps("d", &seen, vec![typed(0, "one!!!", 0, 0, "x")]);
+    rig.send(&last).await.unwrap();
+    let left = names();
+    assert_eq!(left.len(), 4, "{left:?}");
+    for name in theirs {
+        assert!(left.iter().any(|one| one == name), "{name}: {left:?}");
+    }
+    rig.world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn tabs_are_added_renamed_and_removed() {
     let Some(rig) = Rig::new(&["one"]).await else {
         return;

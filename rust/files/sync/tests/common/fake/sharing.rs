@@ -15,6 +15,7 @@ fn name_of(who: &Grantee) -> String {
     match who {
         Grantee::User(name) | Grantee::Group(name) | Grantee::Domain(name) => name.clone(),
         Grantee::Anyone => "anyone".into(),
+        Grantee::Unnamed(id) => format!("unnamed {id}"),
     }
 }
 

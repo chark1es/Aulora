@@ -129,6 +129,8 @@ pub(crate) struct Entry<'a> {
     pub ordered: bool,
     /// True only for a planted bug.
     pub by_seq: bool,
+    /// True only for a planted bug.
+    pub still_gone: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -229,7 +231,39 @@ pub(crate) async fn head_moved(
     .await?)
 }
 
-/// Add one row. Only `observe::take` calls this: it also accounts for the revision.
+/// The row that says just what this listing says of a revision, if that is still the last word: no
+/// listing after it said anything else, and nothing gave the revision other bytes. One that Drive
+/// had denied is news, however often it was listed before.
+///
+/// Every hour a link's history is listed, up to a thousand revisions, and it hardly ever changes.
+/// What the proofs ask is when something was first seen, and which bytes came last.
+async fn listed_before(db: &mut PgConnection, link: &str, obs: &Obs) -> Result<Option<i64>, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT o.seq FROM drive_observations o
+           JOIN drive_revisions r ON r.link_id=o.link_id AND r.revision_id=o.revision_id
+         WHERE o.link_id=$1 AND o.revision_id=$2 AND o.source='snapshot' AND o.version IS NULL
+         AND o.md5 IS NOT DISTINCT FROM $3 AND o.size IS NOT DISTINCT FROM $4
+         AND o.modified_time IS NOT DISTINCT FROM $5 AND o.keep_forever IS NOT DISTINCT FROM $6
+         AND o.last_user IS NOT DISTINCT FROM $7
+         AND r.missed=0 AND r.lost IS NULL
+         AND NOT EXISTS (SELECT FROM drive_observations n WHERE n.link_id=$1
+           AND n.revision_id=$2 AND n.seq>o.seq
+           AND ((n.source='snapshot' AND n.version IS NULL)
+             OR n.md5 IS DISTINCT FROM $3 OR n.size IS DISTINCT FROM $4))",
+    )
+    .bind(link)
+    .bind(&obs.revision)
+    .bind(&obs.md5)
+    .bind(obs.size.map(|s| s as i64))
+    .bind(&obs.modified_time)
+    .bind(obs.keep_forever)
+    .bind(&obs.last_user)
+    .fetch_optional(db)
+    .await?)
+}
+
+/// Add one row, unless a listing only repeats itself. Only `observe::take` calls this: it also
+/// accounts for the revision.
 pub(crate) async fn observe(
     db: &mut PgConnection,
     entry: Entry<'_>,
@@ -238,6 +272,17 @@ pub(crate) async fn observe(
     let size = obs.size.map(|s| s as i64);
     if entry.ordered {
         lock_ledger(db, entry.link).await?;
+    }
+    if matches!(entry.source, Source::Snapshot)
+        && obs.version.is_none()
+        && let Some(seq) = listed_before(db, entry.link, obs).await?
+    {
+        return Ok(Recorded {
+            seq,
+            at: entry.at,
+            // If it does, that was noted with the first one.
+            contradicts: false,
+        });
     }
     let seq = sqlx::query_scalar::<_, i64>(
         "INSERT INTO drive_observations(link_id,source,operation,at,revision_id,md5,size,version,
@@ -266,8 +311,8 @@ pub(crate) async fn observe(
          ON CONFLICT (link_id,revision_id) DO UPDATE SET
          md5=coalesce(r.md5, excluded.md5), size=coalesce(r.size, excluded.size),
          modified_time=coalesce(r.modified_time, excluded.modified_time),
-         lost=CASE WHEN r.lost='G2' OR (r.lost IN ('G3','G5') AND $7)
-           OR (r.lost IS NOT NULL AND r.missed>0 AND $8) THEN NULL ELSE r.lost END,
+         lost=CASE WHEN (r.lost='G2' AND NOT $9) OR (r.lost IN ('G3','G5') AND $7)
+           OR (r.lost IS NOT NULL AND r.missed>0 AND $8 AND NOT $9) THEN NULL ELSE r.lost END,
          tries=CASE WHEN r.lost='G2' OR (r.lost IN ('G3','G5') AND $7)
            OR (r.lost IS NOT NULL AND r.missed>0 AND $8) THEN 0 ELSE r.tries END,
          missed=CASE WHEN $8 THEN 0 ELSE r.missed END
@@ -281,6 +326,7 @@ pub(crate) async fn observe(
     .bind(&obs.modified_time)
     .bind(obs.keep_forever.unwrap_or(false))
     .bind(read)
+    .bind(entry.still_gone)
     .fetch_one(db)
     .await?;
     Ok(Recorded {
@@ -290,9 +336,12 @@ pub(crate) async fn observe(
     })
 }
 
+/// Each content that was ever stated for a revision, with the first row that did. The rules ask
+/// whether something was there by then, and never how often.
 pub(crate) async fn sightings(db: &mut PgConnection, link: &str) -> Result<Vec<Sighting>, Error> {
     let rows = sqlx::query_as::<_, (i64, String, Option<String>, Option<i64>)>(
-        "SELECT seq,revision_id,md5,size FROM drive_observations WHERE link_id=$1 ORDER BY seq",
+        "SELECT min(seq),revision_id,md5,size FROM drive_observations WHERE link_id=$1
+         GROUP BY revision_id,md5,size ORDER BY 1",
     )
     .bind(link)
     .fetch_all(db)

@@ -129,7 +129,7 @@ impl<S: ObjectStore> Files<S> {
         self.submit_with(actor, command, content, None).await
     }
 
-    async fn submit_with(
+    pub(crate) async fn submit_with(
         &self,
         actor: &Actor,
         command: &Command,

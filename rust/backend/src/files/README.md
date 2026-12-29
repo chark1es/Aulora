@@ -10,6 +10,7 @@ address are in [`aulora_api::files`](../../../crates/api/src/files.rs).
 | [`host.rs`](host.rs) | What the log asks the server: sessions, access, names, events |
 | [`rights.rs`](rights.rs) | Who may do what with a file |
 | [`act.rs`](act.rs) | Create, save, view, edit, restore, resolve, and downloads |
+| [`asked.rs`](asked.rs) | What a request asked for, kept with the version that came of it |
 | [`edit.rs`](edit.rs), [`engines`](engines/README.md) | What an editor is, and the document engines in their worker process |
 | [`pages.rs`](pages.rs) | Pages of a PDF as pictures, for clients without a renderer |
 | [`change.rs`](change.rs) | Rename, move, share, delete and bring back |
@@ -87,8 +88,13 @@ Edits of one file wait for each other in this process. What saves in between by 
 Drive or an upload, makes the edit a conflict, and neither is lost.
 
 **At most once.** `file_edits` keeps a keyed digest of what was asked under a save ID, and the log's
-receipt what came of it. A repeat gets the same answer, at any time and whatever is current by then. The
-same ID for something else is refused. A refused edit leaves its ID free.
+receipt what came of it. Both are written in one step, so there is no digest without a version. A repeat gets
+the same answer, at any time and whatever is current by then. The same ID for something else is refused. A
+refused edit leaves its ID free.
+
+`file_asked` does the same for a new file, a save, a restored version and a merged one. Their bytes come from an
+upload or an older version, and an upload is gone a day after its last use. A device that comes back after that
+still gets its answer, because the request is looked up before the bytes are.
 
 **One version of two.** `Decision::Edited` ends a conflict with one of the two versions and steps over it. The server's
 own editor writes the file, as for an edit, and a repeat gets the same answer. Both versions have to be the ones that

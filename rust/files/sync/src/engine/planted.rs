@@ -36,7 +36,9 @@ pub enum Planted {
     /// than the pair once its capture has failed. It is marked as gone, which holds
     /// until it is seen again: only what Drive then leaves out is gone over.
     GapEndsDoubt,
-    /// The same, with nothing that makes the ledger safe with two workers: no
+    /// Go on taking a revision for gone after Drive has shown it once more.
+    StillGone,
+    /// [`Self::OlderBySeq`], with nothing that makes the ledger safe with two workers: no
     /// lock before an insert, and no second look before the final send.
     UnorderedLedger,
 }

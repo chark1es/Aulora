@@ -234,6 +234,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 offset,
                 total: bytes.len() as u64,
                 bytes: &bytes[offset as usize..next as usize],
+                leave_ms: None,
             };
             let request = self.drive.send_chunk(&call, session, uri, chunk);
             match self.once(point!("send chunk"), request).await {

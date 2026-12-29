@@ -30,10 +30,11 @@ use super::{
 };
 use crate::{Caller, Error, Result, State, access as policy, limit};
 use aulora_api::{
-    Code,
+    Code, Id,
     files::{self as api, EditedGoogle, GoogleContent, GoogleKind},
 };
 use aulora_drive_sync::{Call, DriveError};
+use aulora_files::Digests;
 use journal::Edit;
 
 pub(super) use docs::Kept as KeptDoc;
@@ -53,6 +54,13 @@ const KEPT: usize = 64 * 1024 * 1024;
 
 /// What edits leave behind starts like this.
 const MARK: &str = "aulora-";
+
+/// The name that one edit leaves. Whoever has no key can't tell one from another.
+fn mark(digests: &Digests, google: &Id, save: &str) -> String {
+    let tag = digests.tag("google-mark", save.as_bytes());
+    let tag: String = tag[..12].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{MARK}{google}-{tag}")
+}
 
 fn call(connection: &str, timeout_ms: i64) -> Call {
     Call {
@@ -138,8 +146,6 @@ impl Act for api::EditGoogle {
         let connection = entry.connection()?;
         let digests = super::log(state).await?.digests();
         let asked = serde_json::to_vec(&(&self.revision, &self.change))?;
-        let mark = digests.tag("google-mark", self.once.save.as_str().as_bytes());
-        let mark: String = mark[..12].iter().map(|b| format!("{b:02x}")).collect();
         let trip = Trip {
             edit: Edit {
                 state,
@@ -149,7 +155,7 @@ impl Act for api::EditGoogle {
             },
             connection,
             drive_file: &entry.drive_file,
-            mark: format!("{MARK}{}-{mark}", entry.id),
+            mark: mark(digests, &entry.id, self.once.save.as_str()),
         };
         // One after another, so that a repeat finds what the first one came to.
         let _turn = state.files().turn(format!("google:{}", entry.id)).await?;

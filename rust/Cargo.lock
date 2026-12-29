@@ -1196,6 +1196,8 @@ name = "aulora-google-drive"
 version = "0.1.0"
 dependencies = [
  "aulora-drive-sync",
+ "bytes",
+ "http-body",
  "rand 0.9.5",
  "reqwest",
  "serde",

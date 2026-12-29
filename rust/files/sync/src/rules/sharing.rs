@@ -94,11 +94,13 @@ pub struct Difference {
     /// Access on the copy that nothing on the original matches, and that somebody
     /// else gave. A person has to end it.
     pub foreign: Vec<Access>,
+    /// Somebody may see the original whom nobody can give the copy: Drive says no address.
+    pub unnamed: bool,
 }
 
 impl Difference {
     pub fn equal(&self) -> bool {
-        self.repairs.is_empty() && self.foreign.is_empty()
+        self.repairs.is_empty() && self.foreign.is_empty() && !self.unnamed
     }
 }
 
@@ -130,9 +132,12 @@ pub fn compare(
             None => found.foreign.push(has),
         }
     }
-    let missing = wanted.iter().filter(|w| !met.contains(w));
-    let grants = missing.map(|w| Repair::Grant(w.clone()));
-    found.repairs.extend(grants);
+    for want in wanted.iter().filter(|w| !met.contains(w)) {
+        match want.who {
+            Grantee::Unnamed(_) => found.unnamed = true,
+            _ => found.repairs.push(Repair::Grant(want.clone())),
+        }
+    }
     found
 }
 

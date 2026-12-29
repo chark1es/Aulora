@@ -111,6 +111,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         match push.delivers {
             None if now.state == LinkState::Active => {}
             Some(_) if store::only_diverged(db, link, false).await? => {
+                if store::copy_undecided(db, link).await? {
+                    return Ok(Err(Stop::Changed));
+                }
                 // What was reviewed, or nothing: a newer edit is a new decision.
                 let same = now.divergence.as_ref().is_some_and(|d| {
                     Some(d.id) == push.delivers

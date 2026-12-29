@@ -258,6 +258,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             offset,
             total,
             bytes: &bytes[offset as usize..end as usize],
+            leave_ms: None,
         };
         // Sessions of a creation have the file's own ID for a name.
         let request = self.drive.send_chunk(&call, &copy.drive_file, uri, chunk);

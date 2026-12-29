@@ -66,6 +66,9 @@ pub enum Grantee {
     Domain(String),
     /// Whoever has the link.
     Anyone,
+    /// Somebody of whom Drive says no address, by the permission's ID. Google gives each person,
+    /// group and domain one ID on every file. Access can't be given to them.
+    Unnamed(String),
 }
 
 /// Weakest first.
@@ -178,6 +181,10 @@ pub struct Chunk<'a> {
     pub offset: u64,
     pub total: u64,
     pub bytes: &'a [u8],
+    /// Milliseconds from now in which the first of them has to leave. The adapter waits for a place
+    /// in the quota, for a token and for a connection first, and if that takes longer it sends
+    /// nothing and answers [`DriveError::Unsent`].
+    pub leave_ms: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -205,6 +212,9 @@ pub enum DriveError {
     /// Any other non-retryable 4xx.
     #[error("request refused ({0})")]
     Refused(u16),
+    /// Not one byte of the content left, because it would have been too late (R24).
+    #[error("not sent in time")]
+    Unsent,
     /// 409: a file with this ID exists already.
     #[error("it exists already")]
     Exists,

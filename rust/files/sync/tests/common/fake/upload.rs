@@ -264,7 +264,7 @@ impl Fake {
         let effect = match self.enter(kind) {
             Ok(effect) => effect,
             Err(error) => {
-                self.unanswered(&uri.0, true);
+                self.unanswered(&uri.0, error != DriveError::Unsent);
                 return Err(error);
             }
         };

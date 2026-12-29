@@ -88,8 +88,8 @@ fn seeded_histories_keep_every_invariant() {
 
 /// The simulation is only proof of anything if it fails for a broken engine. The
 /// search starts at the seed that last showed the bug, and goes on from there once
-/// the histories have changed. Two bugs that chance hardly ever meets have a history
-/// of their own: `CursorBeforeJobs` in `cases_changes`, `GapEndsDoubt` in
+/// the histories have changed. Three bugs that chance hardly ever meets have a history
+/// of their own: `CursorBeforeJobs` in `cases_changes`, `GapEndsDoubt` and `StillGone` in
 /// `cases_evidence`.
 fn caught(bug: Planted, from: u64, looking_for: &str) {
     let failures = run(from, 4000, Some(bug), Some(looking_for));
