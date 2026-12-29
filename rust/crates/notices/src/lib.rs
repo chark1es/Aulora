@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use self::{
-    book::{Apart, Back, Job},
+    book::{Apart, Back, Job, SLOTS},
     choices::{Choices, Chosen, Edit, Joins, Same, Scope},
     host::{Host, Known, Roster},
     list::{Entry, Inbox},

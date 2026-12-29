@@ -117,6 +117,9 @@ const SETTLE: Duration = Duration::from_secs(10);
 /// Between two looks for what is new in it, and at whether the computer can spare it.
 const AGAIN: Duration = Duration::from_secs(60);
 
+/// Drafts that a store couldn't write, by account: each stream with its slot.
+type Refused = BTreeMap<u64, Vec<(String, String)>>;
+
 pub struct People {
     desk: Desk<VaultKeys<KeyStore>>,
     /// Who the accounts are, once their servers said so.
@@ -134,6 +137,8 @@ pub struct People {
     /// The same about accounts whose person has to sign in again, by their servers. The page of
     /// each says it too.
     lapsed: Vec<(SharedString, String)>,
+    /// What the stores couldn't write down, by account, as of the last [`Self::saved`].
+    refused: Arc<Mutex<Refused>>,
     /// This computer has data and battery to spare. Not known at first.
     spare: bool,
     talking: BTreeMap<u64, Talking>,
@@ -398,6 +403,7 @@ impl People {
             desk,
             names: BTreeMap::new(),
             asked: BTreeMap::new(),
+            refused: Arc::default(),
             adding: None,
             lifted: vec![],
             arrived: None,
@@ -809,6 +815,32 @@ impl People {
         (!unkept.is_empty()).then(|| mark.finish())
     }
 
+    /// Stands for what the disk didn't take of this account, whichever part of the app wrote it.
+    /// Unsent messages aren't in it if [`Self::fleeting_mark`] has them.
+    pub fn refused_mark(&self, number: u64) -> Option<u64> {
+        // Nobody has written these.
+        let is_own = |slot: &str| {
+            slot == crate::workspace::closed::SLOT || aulora_client_notices::SLOTS.contains(&slot)
+        };
+        let talks = self.talking.get(&number).map(|talking| &talking.talks);
+        let knows = talks.is_some_and(|talks| talks.unkept().next().is_some());
+        let all = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        let refused = all
+            .get(&number)?
+            .iter()
+            .filter(|(stream, slot)| !is_own(slot) && !(knows && stream.starts_with("chat:")));
+        let refused: Vec<_> = refused.collect();
+        let mut mark = DefaultHasher::new();
+        refused.hash(&mut mark);
+        (!refused.is_empty()).then(|| mark.finish())
+    }
+
+    /// The app goes on after all, and tries again. What it can't write is asked about anew.
+    pub fn goes_on(&self) {
+        let mut all = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        all.clear();
+    }
+
     /// See [`Desk::is_lasting`].
     pub fn is_lasting(&self, number: u64) -> bool {
         self.desk.is_lasting(number)
@@ -1013,8 +1045,21 @@ impl People {
 
     /// Ends once the disk has everything that was written until now, such as drafts and unsent
     /// messages, and whoever signs out is gone: each store has a thread of its own, which can be
-    /// behind. Wait for it before something replaces the app.
+    /// behind. Wait for it before something replaces the app. After it,
+    /// [`Self::refused_mark`] says what the disk didn't take.
     pub fn saved(&self) -> impl Future<Output = ()> + use<> {
+        for number in self.accounts().all().iter().map(|account| account.number) {
+            let all = self.refused.clone();
+            let look = |store: &mut Store| {
+                let refused = store.refused();
+                let refused = refused.map(|(stream, slot)| (stream.to_owned(), slot.to_owned()));
+                refused.collect::<Vec<_>>()
+            };
+            self.desk.store(number, look, move |refused| {
+                let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
+                all.insert(number, refused);
+            });
+        }
         let (sender, waits) = async_channel::unbounded::<()>();
         self.desk.finish(sender);
         async move {

@@ -1483,6 +1483,65 @@ fn words_that_go_with_the_app_are_asked_about_before_it_ends(cx: &mut TestAppCon
     stage.wait("the end", cx, |_, _| crate::session::has_agreed());
 }
 
+/// The disk is full. Boards, notes, Drive and the notes about people all write into this store, and
+/// only the last try says that it didn't work.
+#[gpui::test]
+fn words_that_the_disk_refuses_at_the_end_are_asked_about(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    let writes = |stage: &Stage, slot: &'static str, text: String, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let number = stage.people.read(cx).accounts().all()[0].number;
+            let access = aulora_feature::numbered(number, cx).unwrap();
+            let write = move |store: &mut aulora_storage::Store| {
+                let _ = store.save_draft("user:mira", slot, 0, &text);
+            };
+            access.store(write, cx).detach();
+        });
+    };
+    let too_much = || "a".repeat(aulora_storage::MAX_DRAFT + 1);
+    writes(&stage, "people.notes", too_much(), cx);
+    writes(&stage, crate::workspace::closed::SLOT, too_much(), cx);
+    for ends in [false, true] {
+        cx.update(|cx| stage.desktop.request_quit(cx));
+        stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+        assert!(!crate::session::has_agreed());
+        let (question, detail) = cx.pending_prompt().unwrap();
+        assert_eq!(question, "Quit Aulora without saving your changes?");
+        let lost = "This computer couldn’t save everything that you wrote, and that will be lost.";
+        assert_eq!(detail, lost);
+        cx.simulate_prompt_answer(if ends { "Discard and quit" } else { "Cancel" });
+        cx.run_until_parked();
+    }
+    // One answer is enough, although it tries once more.
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+    assert!(!cx.has_pending_prompt());
+}
+
+/// There is room again before the app ends. How the groups of the list stand is nobody's words.
+#[gpui::test]
+fn whatever_the_disk_takes_in_the_end_is_no_question(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    cx.update(|cx| {
+        let number = stage.people.read(cx).accounts().all()[0].number;
+        let access = aulora_feature::numbered(number, cx).unwrap();
+        let write = |store: &mut aulora_storage::Store| {
+            let long = "a".repeat(aulora_storage::MAX_DRAFT + 1);
+            let _ = store.save_draft("user:mira", "people.notes", 0, &long);
+            for slot in aulora_client_notices::SLOTS {
+                let _ = store.save_draft("user:mira", slot, 0, &long);
+            }
+            let _ = store.save_draft("user:mira", crate::workspace::closed::SLOT, 0, &long);
+            let _ = store.save_draft("user:mira", "people.notes", 0, "{}");
+        };
+        access.store(write, cx).detach();
+        stage.desktop.request_quit(cx);
+    });
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+    assert!(!cx.has_pending_prompt());
+}
+
 /// Whoever writes Japanese pauses while they choose a word, and another window has this draft too.
 #[gpui::test]
 fn a_word_goes_into_the_draft_only_once_it_is_chosen(cx: &mut TestAppContext) {

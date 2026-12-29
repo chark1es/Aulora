@@ -145,6 +145,37 @@ impl Store {
         base: u64,
         text: &str,
     ) -> Result<DraftSave> {
+        let saved = self.write_draft(stream, slot, base, text);
+        if matches!(saved, Ok(DraftSave::Conflict(_))) {
+            // Whoever merges it saves it once more.
+            return saved;
+        }
+        // Without words there is nothing to lose. Where access has ended, the app that purges the
+        // stream offers them for copying.
+        let is_over = saved.is_ok() || saved == Err(Error::Denied) || text.trim().is_empty();
+        let place = (stream.to_owned(), slot.to_owned());
+        if is_over {
+            self.refused.remove(&place);
+        } else {
+            self.refused.insert(place);
+        }
+        saved
+    }
+
+    /// Where the last save of a draft failed, such as on a full disk: each stream with its slot.
+    /// Only the memory has the newest words of these, so they are lost if the app ends now.
+    pub fn refused(&self) -> impl Iterator<Item = (&str, &str)> {
+        let all = self.refused.iter();
+        all.map(|(stream, slot)| (&**stream, &**slot))
+    }
+
+    fn write_draft(
+        &mut self,
+        stream: &str,
+        slot: &str,
+        base: u64,
+        text: &str,
+    ) -> Result<DraftSave> {
         self.readable()?;
         if text.len() > MAX_DRAFT || slot.len() > 256 {
             return Err(Error::Invalid("draft"));
