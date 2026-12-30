@@ -651,7 +651,12 @@ fn a_share_that_the_server_does_not_take_ends_at_once() {
         assert_eq!(session.share_told(&id("share-1"), shares), []);
         assert!(session.media().sharing);
         let over = session.share_told(&id("share-1"), state);
-        assert_eq!(over, [Effect::StopShare], "{state:?}");
+        // The server may have it if nobody knows what it said.
+        let wanted = match state {
+            None => vec![share(1, false), Effect::StopShare],
+            Some(_) => vec![Effect::StopShare],
+        };
+        assert_eq!(over, wanted, "{state:?}");
         // A late answer about it says nothing about the next one.
         session.share(true);
         assert_eq!(session.share_told(&id("share-1"), state), []);
