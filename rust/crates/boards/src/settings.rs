@@ -426,7 +426,8 @@ mod tests {
         let seen = limit(Some(5)).after(seen);
         let change = limit(Some(3)).over(&seen, &now);
         assert!(matches!(change, Next::Send(_)));
-        let left = remove.after(seen).columns;
+        // Once it is carried out, the column with the name that they saw is gone.
+        let left = remove.after(now).columns;
         assert_eq!(left.len(), 1);
     }
 
