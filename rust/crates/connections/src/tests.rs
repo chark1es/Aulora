@@ -2444,6 +2444,25 @@ fn a_host_sees_who_waits_and_an_old_answer_takes_nobody_away() {
     assert!(!app.services.guests().lobbies().answers(&id("call")));
 }
 
+/// The stream says only what changes, so nothing else shows who waited before.
+#[test]
+fn a_busy_server_is_asked_again_who_waits() {
+    let mut app = App::online();
+    app.snapshot("meetings", meetings(&[hosted()]));
+    app.refuse("guests.lobby", &failure(Code::Unavailable, "Not now."));
+    assert!(!app.is_asked("guests.lobby"));
+    app.pass(5_100);
+    app.refuse("guests.lobby", &failure(Code::Unavailable, "Not now."));
+    // Without a connection nobody asks, and the next one does at once.
+    app.cut();
+    app.pass(5_100);
+    assert!(!app.is_asked("guests.lobby"));
+    app.reconnect();
+    app.answer("guests.lobby", lobby("call", &["Ada"])["lobby"].clone());
+    assert_eq!(waits(&app), ["Ada"]);
+    assert!(!app.is_asked("guests.lobby"));
+}
+
 #[test]
 fn guests_go_from_the_screen_of_whoever_loses_their_call() {
     let mut app = App::online();

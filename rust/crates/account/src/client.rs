@@ -356,7 +356,7 @@ impl Accounts {
             ),
             Event::Woke(Timer::Counts(number)) => self.with(
                 |account| account.number == number,
-                |account, tickets| account.recount(tickets),
+                |account, tickets| account.count_again(tickets),
             ),
             // Whoever is here has heard already whether their own sign-in is kept.
             Event::Woke(Timer::Leave) if !self.unsettled.is_empty() => {

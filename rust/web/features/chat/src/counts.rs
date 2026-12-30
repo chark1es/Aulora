@@ -29,8 +29,8 @@ pub struct Counts {
     threads: Shared<u32>,
     following: StoredValue<ById<Subscription>, LocalStorage>,
     asking: StoredValue<bool>,
-    /// The last question about all channels got no answer.
-    stale: StoredValue<bool>,
+    /// The last question about these got no answer.
+    unanswered: StoredValue<BTreeSet<Id>>,
 }
 
 thread_local! {
@@ -50,7 +50,7 @@ pub(crate) fn begin() {
         threads: Shared::new(0),
         following: StoredValue::new_local(ById::new()),
         asking: StoredValue::new(false),
-        stale: StoredValue::new(false),
+        unanswered: StoredValue::new(BTreeSet::new()),
     };
     COUNTS.set(Some(counts));
     aulora_web_notices::feed(counts.unread());
@@ -160,13 +160,10 @@ impl Counts {
     /// Asks for the counts, then follows each channel from there on.
     fn ask(&self, channels: Vec<Id>) {
         let counts = *self;
-        spawn_local(async move {
-            counts.answer(channels).await;
-        });
+        spawn_local(async move { counts.answer(channels).await });
     }
 
-    /// Whether all of it was answered.
-    async fn answer(self, channels: Vec<Id>) -> bool {
+    async fn answer(self, channels: Vec<Id>) {
         let user = self.workspace.shell().user();
         let own = user.get_untracked();
         for some in channels.chunks(MAX_CHANNELS) {
@@ -176,14 +173,16 @@ impl Counts {
             let http = self.workspace.shell().http();
             let turn = self.turns.try_update_value(Turns::ask);
             let turn = turn.unwrap_or_default();
-            // The next connection asks again.
             let Ok(found) = http.ask(&question).await else {
+                // Also those with a stream of their own: it says nothing of what was read elsewhere.
+                self.unanswered
+                    .update_value(|all| all.extend(channels.iter().cloned()));
                 self.subscribe();
-                return false;
+                return;
             };
             if user.with_untracked(|now| *now != own) {
                 // These are the counts of whoever was signed in before.
-                return true;
+                return;
             }
             let visible = self.workspace.channels();
             self.unread.update(|unread| {
@@ -196,7 +195,6 @@ impl Counts {
             });
         }
         self.subscribe();
-        true
     }
 
     /// Follows the channels that need it most, each from its counts on.
@@ -261,31 +259,30 @@ impl Counts {
                 let all = counts
                     .unread
                     .with_untracked(|u| u.keys().cloned().collect());
-                spawn_local(async move {
-                    // A channel with a stream of its own is asked for only here.
-                    counts.stale.set_value(!counts.answer(all).await);
-                });
+                counts.ask(all);
             },
             SOON,
         );
     }
 
-    /// The channels that have no stream of their own.
+    /// The channels that have no stream of their own, and those whose last question failed.
     fn ask_rest(&self) {
-        if self.stale.get_value() && self.workspace.online() {
-            self.ask_all_soon();
+        if !self.workspace.online() {
+            return;
         }
+        let unanswered = self.unanswered.try_update_value(std::mem::take);
+        let unanswered = unanswered.unwrap_or_default();
         let rest: Vec<Id> = self.workspace.channels().with_untracked(|channels| {
             self.following.with_value(|following| {
                 let own = channels.values().filter(|c| {
                     c.permissions.has(Permission::ReadHistory)
                         && !c.archived
-                        && !following.contains_key(&c.id)
+                        && (!following.contains_key(&c.id) || unanswered.contains(&c.id))
                 });
                 own.map(|c| c.id.clone()).collect()
             })
         });
-        if !rest.is_empty() && self.workspace.online() {
+        if !rest.is_empty() {
             self.ask(rest);
         }
     }

@@ -1299,6 +1299,129 @@ fn a_new_channel_takes_the_stream_of_the_quietest() {
     assert_eq!(streams, expected);
 }
 
+/// Each mark asks for the counts of one channel, and each answer would like the others again in a
+/// minute.
+#[test]
+fn whoever_reads_all_the_time_still_hears_of_the_channels_without_a_stream() {
+    const UNREAD: &str = "/v2/query/chat.unread";
+    let (mut all, number, socket) = online();
+    let at = |ticks: u64| Now {
+        ticks,
+        unix: NOW.unix + i64::try_from(ticks).unwrap(),
+    };
+    // As the thread of the timers does it: a newer one replaces the one that runs.
+    let rings = |out: &[Do], now: u64, timer: Timer, before: Option<u64>| {
+        let found = out.iter().rev().find_map(|one| match one {
+            Do::Wake { timer: own, after } if *own == timer => Some(now + after),
+            _ => None,
+        });
+        found.or(before)
+    };
+    let counts = Timer::Counts(number);
+    let member = Server::Snapshot {
+        stream: "user:mira".into(),
+        head: 1,
+        data: user(true, &[], false),
+    };
+    hear(&mut all, socket, member);
+    // One more than there are streams for. Something happened last in the first one.
+    let names: Vec<String> = (100..281).map(|at| format!("c{at}")).collect();
+    let channels: Vec<Value> = names.iter().map(|name| readable(name)).collect();
+    let lists = Server::Snapshot {
+        stream: "workspace".into(),
+        head: 1,
+        data: workspace(&[], &channels),
+    };
+    let ticket = sent(&hear(&mut all, socket, lists), UNREAD);
+    let found = names.iter().zip((100..281).rev()).map(|(name, at)| {
+        let mut one = unread(name, 0, 0, 1, 7);
+        one["lastAt"] = json!(at);
+        one
+    });
+    let found: Vec<Value> = found.collect();
+    let out = all.handle(reply(ticket, json!(found)), at(0));
+    assert_eq!(subscribed(&out).len(), 180);
+    let mut due = rings(&out, 0, counts, None);
+    assert_eq!(due, Some(60_000));
+
+    for (seq, now) in [(2, 25_000), (3, 50_000)] {
+        let read = Server::Event {
+            stream: "user:mira".into(),
+            seq,
+            kind: "read".into(),
+            data: Some(json!({"id": "c100", "seq": seq})),
+        };
+        let frame = Event::Received {
+            socket,
+            frame: read,
+        };
+        let out = all.handle(frame, at(now));
+        due = rings(&out, now, counts, due);
+        let answer = reply(sent(&out, UNREAD), json!([unread("c100", 0, 0, seq, 7)]));
+        due = rings(&all.handle(answer, at(now)), now, counts, due);
+    }
+    assert_eq!(due, Some(60_000));
+
+    let out = all.handle(Event::Woke(counts), at(60_000));
+    let asked = out.iter().find_map(|one| match one {
+        Do::Send { ask, .. } if ask.path == UNREAD => ask.body.as_ref(),
+        _ => None,
+    });
+    let asked: Value = serde_json::from_str(asked.unwrap().expose()).unwrap();
+    assert_eq!(asked["channels"], json!(["c280"]));
+    let answer = reply(sent(&out, UNREAD), json!([unread("c280", 1, 1, 1, 8)]));
+    let out = all.handle(answer, at(60_000));
+    let account = all.account(number).unwrap();
+    assert_eq!(account.unread(&id("c280")).unwrap().mentions, 1);
+    // And so on, every minute.
+    assert_eq!(rings(&out, 60_000, counts, None), Some(120_000));
+}
+
+/// The same for what a busy server left open.
+#[test]
+fn a_later_failure_puts_no_question_off() {
+    const UNREAD: &str = "/v2/query/chat.unread";
+    let (mut all, number, socket) = online();
+    let snapshot = |stream: &str, data| Server::Snapshot {
+        stream: stream.into(),
+        head: 1,
+        data,
+    };
+    let member = snapshot("user:mira", user(true, &[], false));
+    hear(&mut all, socket, member);
+    let lists = snapshot("workspace", workspace(&[], &[readable("c1")]));
+    let first = sent(&hear(&mut all, socket, lists), UNREAD);
+    let read = Server::Event {
+        stream: "user:mira".into(),
+        seq: 2,
+        kind: "read".into(),
+        data: Some(json!({"id": "c1", "seq": 4})),
+    };
+    let second = sent(&hear(&mut all, socket, read), UNREAD);
+    let fails = |all: &mut Accounts, ticket, ticks| {
+        let silence = Event::Replied {
+            ticket,
+            reply: None,
+            refused: None,
+        };
+        let out = all.handle(silence, Now { ticks, ..NOW });
+        let again =
+            |one: &Do| matches!(one, Do::Wake { timer: Timer::Again(own), .. } if *own == number);
+        out.iter().any(again)
+    };
+    assert!(fails(&mut all, first, 0));
+    assert!(!fails(&mut all, second, 3_000));
+    let now = Now {
+        ticks: 5_000,
+        ..NOW
+    };
+    let out = all.handle(Event::Woke(Timer::Again(number)), now);
+    let asks = |one: &&Do| matches!(one, Do::Send { ask, .. } if ask.path == UNREAD);
+    assert_eq!(out.iter().filter(asks).count(), 2);
+    // Nothing waits any more, so the next failure sets it again.
+    assert!(fails(&mut all, sent(&out, UNREAD), 6_000));
+}
+
 #[test]
 fn a_thread_that_was_seen_elsewhere_stays_seen() {
     const UNREAD: &str = "/v2/query/chat.unread";
