@@ -307,6 +307,26 @@ impl Local {
         Ok(())
     }
 
+    /// The number of the last change so far, for [`Local::stores`].
+    pub fn latest(&self) -> u64 {
+        self.0.store.borrow().latest_write()
+    }
+
+    /// Waits until this browser has everything up to this change. Later ones don't count, because
+    /// they can fail while this one is there for the next start. `false` if it takes longer than
+    /// `limit` milliseconds: then **nobody knows** whether the next start finds it, until it is
+    /// stored after all. Without a limit it waits for that.
+    pub async fn stores(&self, change: u64, limit: Option<u32>) -> bool {
+        let end = limit.map(|limit| Date::now() + f64::from(limit));
+        while !self.0.store.borrow().is_written(change) {
+            if end.is_some_and(|end| Date::now() >= end) {
+                return false;
+            }
+            sleep(if end.is_some() { 10 } else { 250 }).await;
+        }
+        true
+    }
+
     /// Waits until everything is stored. `false` if that takes longer than
     /// `limit` milliseconds.
     pub async fn settle(&self, limit: u32) -> bool {

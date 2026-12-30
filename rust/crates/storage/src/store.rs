@@ -413,6 +413,18 @@ impl Store {
         }
     }
 
+    /// The number of the latest change, for [`Store::is_written`]. Ask right after the call that
+    /// made it.
+    pub fn latest_write(&self) -> u64 {
+        self.disk().latest()
+    }
+
+    /// Whether this change and all before it are durable, whatever became of later ones. Always so
+    /// with a backend whose `Ok` already means that.
+    pub fn is_written(&self, number: u64) -> bool {
+        self.disk().confirmed() >= number
+    }
+
     /// Call when the app returns to the foreground and at least hourly, so
     /// that the stored clock keeps up. An expired lease hides all content.
     pub fn lease(&mut self) -> Result<LeaseState> {

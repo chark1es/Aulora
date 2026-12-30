@@ -2,7 +2,7 @@
 //! this browser keeps them until GitHub has them, also when their page is closed or loaded again.
 use aulora_api::{Id, github::Kind};
 use aulora_web_identity::Once;
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Draft, Shell};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -37,8 +37,15 @@ impl Going {
 
 /// Changes what is kept. Another tab can have changed it meanwhile, so it is read again each
 /// time. False if the store doesn't take it, such as if it is too much. It can still be on its way to
-/// the disk: see [`settled`](aulora_web_shell::settled).
-pub fn change(shell: Shell, all: RwSignal<Vec<Going>>, change: &dyn Fn(&mut Vec<Going>)) -> bool {
+/// the disk: see [`Storing`](aulora_web_shell::Storing).
+///
+/// `from` is a draft whose text goes there in the same step. If that doesn't work, nothing changes.
+pub fn change(
+    shell: Shell,
+    all: RwSignal<Vec<Going>>,
+    from: Option<Draft>,
+    change: &dyn Fn(&mut Vec<Going>),
+) -> bool {
     let user = shell.user().get_untracked();
     let stream = format!("user:{}", user.as_ref().map(Id::as_str).unwrap_or_default());
     let local = shell.local();
@@ -59,7 +66,11 @@ pub fn change(shell: Shell, all: RwSignal<Vec<Going>>, change: &dyn Fn(&mut Vec<
         } else {
             serde_json::to_string(&now).unwrap_or_default()
         };
-        if text != kept.text {
+        if let Some(from) = from {
+            if !from.moves(SLOT, &text) {
+                return false;
+            }
+        } else if text != kept.text {
             let _ = local.with(|store| store.save_draft(&stream, SLOT, kept.revision, &text));
             let now = local.with(|store| store.draft(&stream, SLOT));
             is_kept = now.is_ok_and(|now| now.text == text);
