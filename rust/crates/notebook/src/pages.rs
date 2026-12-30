@@ -380,6 +380,7 @@ impl Notebook {
     }
 
     fn write(&mut self, note: &Id, now: Now, out: &mut Out) {
+        let knows = self.taken.contains(note);
         let Some(page) = self.pages.get_mut(note) else {
             return;
         };
@@ -394,6 +395,7 @@ impl Notebook {
             note: note.clone(),
             text: text.unwrap_or_default(),
             mark: page.mark,
+            knows,
         });
     }
 

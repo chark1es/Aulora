@@ -155,12 +155,13 @@ pub struct Job(pub(crate) Work);
 impl Job {
     /// What comes back if this account has no store, as if nothing was in it.
     pub fn without_store(&self) -> Option<Back> {
-        let words = String::new();
+        let words = Some(String::new());
         let came = match &self.0 {
             Work::OpenList => Came::List {
                 kept: None,
-                words: vec![],
+                left: Left::none(),
             },
+            Work::Reread => Came::Left(Left::none()),
             Work::Open(board) => Came::Board {
                 board: board.clone(),
                 kept: None,
@@ -181,6 +182,7 @@ impl Job {
                 place: (board.clone(), of.clone()),
                 mark: *mark,
                 kept: false,
+                left: Left::none(),
             },
             _ => return None,
         };
@@ -191,6 +193,8 @@ impl Job {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Work {
     OpenList,
+    /// Reads once more what someone wrote and what couldn't be read.
+    Reread,
     Open(Id),
     /// A whole card of this board, and what someone wrote on it.
     OpenCard {
@@ -225,6 +229,9 @@ pub(crate) enum Work {
         of: Words,
         text: String,
         mark: u64,
+        /// The boards have taken in what was found there. Before that, this is about something
+        /// else, and nothing is written over what was found.
+        knows: bool,
     },
     /// Only these boards are for this person.
     Retain(Vec<Id>),
@@ -237,22 +244,42 @@ pub(crate) enum Work {
 #[derive(Debug, PartialEq)]
 pub struct Back(pub(crate) Came);
 
+/// Texts that someone hasn't finished, and of which the boards don't know yet.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Left {
+    pub words: Vec<(Id, Words, String)>,
+    /// There is nothing else that couldn't be read.
+    pub whole: bool,
+}
+
+impl Left {
+    /// Nobody could keep any.
+    fn none() -> Self {
+        Self {
+            words: vec![],
+            whole: true,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Came {
     List {
         kept: Option<Kept<Vec<BoardSummary>>>,
-        /// Every text that someone hasn't finished.
-        words: Vec<(Id, Words, String)>,
+        /// Every one that there is.
+        left: Left,
     },
+    Left(Left),
     Board {
         board: Id,
         kept: Option<Box<Kept<BoardSnapshot>>>,
-        words: String,
+        /// Nothing if they couldn't be read.
+        words: Option<String>,
     },
     Card {
         card: Id,
         kept: Option<Box<KeptCard>>,
-        words: String,
+        words: Option<String>,
     },
     Found {
         card: Id,
@@ -264,6 +291,8 @@ pub(crate) enum Came {
         mark: u64,
         /// The store has them, or has thrown them away if they were empty.
         kept: bool,
+        /// What was found there, or elsewhere, before anything was written over it.
+        left: Left,
     },
 }
 
@@ -386,12 +415,7 @@ fn read(store: &Store, stream: &str) -> Option<Kept<Vec<Piece>>> {
 ///
 /// The store can't be read, or not all of it. Then there can be some.
 pub fn has_unsaved(store: &Store) -> Result<bool> {
-    let places = store.draft(LIST, PLACES)?.text;
-    if places.is_empty() {
-        return Ok(false);
-    }
-    let places: BTreeSet<(Id, Words)> =
-        serde_json::from_str(&places).map_err(|_| Error::Damaged("the places of texts"))?;
+    let (_, places) = listed(store)?;
     let mut trouble = None;
     for (board, of) in places {
         match store.draft(&board_stream(&board), &of.slot()) {
@@ -406,13 +430,39 @@ pub fn has_unsaved(store: &Store) -> Result<bool> {
     trouble.map_or(Ok(false), Err)
 }
 
+/// Where all the texts are, with the revision of that list. One that this version can't read isn't
+/// an empty one.
+fn listed(store: &Store) -> Result<(u64, BTreeSet<(Id, Words)>)> {
+    let list = store.draft(LIST, PLACES)?;
+    if list.text.is_empty() {
+        return Ok((list.revision, BTreeSet::new()));
+    }
+    let places = serde_json::from_str(&list.text);
+    let places = places.map_err(|_| Error::Damaged("the places of texts"))?;
+    Ok((list.revision, places))
+}
+
+/// The stream and the slot of a place.
+fn key((board, of): &(Id, Words)) -> (String, String) {
+    (board_stream(board), of.slot())
+}
+
 /// Lives beside the store of one account.
 #[derive(Default)]
 pub struct Cabinet {
-    /// The revision of each draft, by stream and slot.
+    /// The revision of each draft, by stream and slot. Nobody may write one that isn't in here:
+    /// it wasn't read yet, and somebody's words can be in it.
     words: BTreeMap<(String, String), u64>,
     /// Where there are any. It is kept too, because the store can't list them.
     places: BTreeSet<(Id, Words)>,
+    /// The store's list of them was read. It isn't written before.
+    is_listed: bool,
+    /// It doesn't name the places that it should.
+    is_stale: bool,
+    /// Places whose words couldn't be read. They stay in the list.
+    unread: BTreeSet<(Id, Words)>,
+    /// Places with words that the boards were told of, and that they haven't written since.
+    offered: BTreeSet<(Id, Words)>,
 }
 
 impl Cabinet {
@@ -432,9 +482,10 @@ impl Cabinet {
                         })
                         .collect(),
                 });
-                let words = self.unfinished(store);
-                Came::List { kept, words }
+                let left = self.look(store);
+                Came::List { kept, left }
             }
+            Work::Reread => Came::Left(self.look(store)),
             Work::Open(board) => {
                 let stream = board_stream(&board);
                 trim(store, &stream);
@@ -445,14 +496,14 @@ impl Cabinet {
                         what: assembled(kept.what)?,
                     }))
                 });
-                let words = self.text(store, stream, Words::Board.slot());
+                let words = self.text(store, (board.clone(), Words::Board));
                 Came::Board { board, kept, words }
             }
             Work::OpenCard { board, card } => {
                 let stream = board_stream(&board);
                 let kept = store.record(&stream, CARDS, card.as_str()).ok().flatten();
                 let kept = kept.as_ref().and_then(parse).map(Box::new);
-                let words = self.text(store, stream, Words::Card(card.clone()).slot());
+                let words = self.text(store, (board, Words::Card(card.clone())));
                 Came::Card { card, kept, words }
             }
             Work::Find { card, boards } => {
@@ -469,15 +520,39 @@ impl Cabinet {
                 of,
                 text,
                 mark,
+                knows,
             } => {
                 let place = (board, of);
-                let kept = match self.keep_words(store, &place, &text) {
-                    Ok(()) => true,
-                    // Access to it has ended, and so nothing is left there.
-                    Err(Error::Denied) => text.is_empty(),
-                    Err(_) => false,
+                if knows {
+                    self.offered.remove(&place);
+                }
+                let mut words = if self.is_whole() {
+                    vec![]
+                } else {
+                    self.look(store).words
                 };
-                Came::Words { place, mark, kept }
+                // The boards put both together first.
+                let is_known = words
+                    .iter()
+                    .all(|(board, of, _)| (board, of) != (&place.0, &place.1));
+                let kept = is_known
+                    && match self.keep_words(store, &place, &text) {
+                        Ok(None) => true,
+                        Ok(Some(other)) => {
+                            words.push((place.0.clone(), place.1.clone(), other));
+                            false
+                        }
+                        // Access to it has ended, and so nothing is left there.
+                        Err(Error::Denied) => text.is_empty(),
+                        Err(_) => false,
+                    };
+                let whole = self.is_whole();
+                Came::Words {
+                    place,
+                    mark,
+                    kept,
+                    left: Left { words, whole },
+                }
             }
             work => {
                 // Without it, the next start asks the server for more.
@@ -522,6 +597,8 @@ impl Cabinet {
                 self.words
                     .retain(|(stream, _), _| streams.contains(stream.as_str()));
                 self.places.retain(|(board, _)| boards.contains(board));
+                self.unread.retain(|(board, _)| boards.contains(board));
+                self.offered.retain(|(board, _)| boards.contains(board));
                 Ok(())
             }
             Work::Purge(board) => {
@@ -529,16 +606,18 @@ impl Cabinet {
                 let _ = store.purge(&[&stream]);
                 self.words.retain(|(own, _), _| *own != stream);
                 self.places.retain(|(own, _)| *own != board);
+                self.unread.retain(|(own, _)| *own != board);
+                self.offered.retain(|(own, _)| *own != board);
                 Ok(())
             }
             Work::PurgeAll => {
                 let _ = store.purge(&[LIST]);
                 let _ = store.retain("board:", &BTreeSet::new());
-                self.words.clear();
-                self.places.clear();
+                *self = Self::default();
                 Ok(())
             }
             Work::OpenList
+            | Work::Reread
             | Work::Open(_)
             | Work::OpenCard { .. }
             | Work::Find { .. }
@@ -546,58 +625,120 @@ impl Cabinet {
         }
     }
 
-    /// The list comes first, so that a text is in it also if the app ends in between.
-    fn keep_words(&mut self, store: &mut Store, place: &(Id, Words), text: &str) -> Result<()> {
-        let (board, of) = place;
-        let there = !text.is_empty();
-        let listed = if there {
-            self.list(store, place, true)
-        } else {
-            Ok(())
-        };
-        self.write(store, board_stream(board), of.slot(), text)?;
-        if there {
-            listed
-        } else {
-            self.list(store, place, false)
-        }
+    fn is_whole(&self) -> bool {
+        self.is_listed && self.unread.is_empty()
     }
 
-    fn list(&mut self, store: &mut Store, place: &(Id, Words), there: bool) -> Result<()> {
-        if self.places.contains(place) == there {
+    /// The list comes first, so that a text is in it also if the app ends in between. Without
+    /// it, the text can still be written, but nobody may rely on it.
+    ///
+    /// Returns what somebody else has left there. Then nothing is written over it.
+    fn keep_words(
+        &mut self,
+        store: &mut Store,
+        place: &(Id, Words),
+        text: &str,
+    ) -> Result<Option<String>> {
+        let key = key(place);
+        if self.unread.contains(place) || self.offered.contains(place) {
+            return Err(Error::Damaged("a draft"));
+        }
+        if !self.words.contains_key(&key) {
+            let there = store.draft(&key.0, &key.1)?;
+            self.words.insert(key.clone(), there.revision);
+            if !there.text.is_empty() {
+                self.is_stale |= self.places.insert(place.clone());
+                self.offered.insert(place.clone());
+                return Ok(Some(there.text));
+            }
+        }
+        if !text.is_empty() {
+            self.is_stale |= self.places.insert(place.clone());
+        }
+        let listed = self.list(store);
+        self.write(store, key.0, key.1, text)?;
+        if text.is_empty() {
+            self.is_stale |= self.places.remove(place);
+            self.list(store)?;
+        } else {
+            listed?;
+        }
+        Ok(None)
+    }
+
+    fn list(&mut self, store: &mut Store) -> Result<()> {
+        if !self.is_stale {
             return Ok(());
         }
-        let mut places = self.places.clone();
-        if there {
-            places.insert(place.clone());
-        } else {
-            places.remove(place);
+        if !self.is_listed {
+            return Err(Error::Damaged("the places of texts"));
         }
+        let places: BTreeSet<&(Id, Words)> = self.places.iter().chain(&self.unread).collect();
         let text = serde_json::to_string(&places).unwrap_or_default();
         self.write(store, LIST.to_owned(), PLACES.to_owned(), &text)?;
-        self.places = places;
+        self.is_stale = false;
         Ok(())
     }
 
-    fn unfinished(&mut self, store: &Store) -> Vec<(Id, Words, String)> {
-        let places = self.text(store, LIST.to_owned(), PLACES.to_owned());
-        let places: BTreeSet<(Id, Words)> = serde_json::from_str(&places).unwrap_or_default();
-        let mut found = vec![];
-        for (board, of) in places {
-            let text = self.text(store, board_stream(&board), of.slot());
-            // Its board can have gone since.
-            if !text.is_empty() {
-                self.places.insert((board.clone(), of.clone()));
-                found.push((board, of, text));
+    /// Reads whatever couldn't be read until now, and returns what is new.
+    fn look(&mut self, store: &Store) -> Left {
+        if !self.is_listed
+            && let Ok((revision, places)) = listed(store)
+        {
+            self.is_listed = true;
+            self.words
+                .insert((LIST.to_owned(), PLACES.to_owned()), revision);
+            let new = places.into_iter();
+            self.unread
+                .extend(new.filter(|place| !self.places.contains(place)));
+        }
+        let mut words = vec![];
+        for place in std::mem::take(&mut self.unread) {
+            let key = key(&place);
+            match store.draft(&key.0, &key.1) {
+                Ok(draft) => {
+                    self.words.insert(key, draft.revision);
+                    if draft.text.is_empty() {
+                        self.is_stale = true;
+                    } else {
+                        self.is_stale |= !self.is_listed;
+                        self.places.insert(place.clone());
+                        self.offered.insert(place.clone());
+                        words.push((place.0, place.1, draft.text));
+                    }
+                }
+                // Its board has gone since.
+                Err(Error::Denied) => self.is_stale = true,
+                Err(_) => {
+                    self.unread.insert(place);
+                }
             }
         }
-        found
+        let whole = self.is_whole();
+        Left { words, whole }
     }
 
-    fn text(&mut self, store: &Store, stream: String, slot: String) -> String {
-        let found = store.draft(&stream, &slot).unwrap_or_default();
-        self.words.insert((stream, slot), found.revision);
-        found.text
+    /// The words of a place that somebody opens. Nothing if they can't be read.
+    fn text(&mut self, store: &Store, place: (Id, Words)) -> Option<String> {
+        let key = key(&place);
+        match store.draft(&key.0, &key.1) {
+            Ok(found) => {
+                self.unread.remove(&place);
+                if !found.text.is_empty() {
+                    self.is_stale |= self.places.insert(place);
+                }
+                self.words.insert(key, found.revision);
+                Some(found.text)
+            }
+            Err(Error::Denied) => Some(String::new()),
+            Err(_) => {
+                // Whatever was read once is known, and the boards have it.
+                if !self.words.contains_key(&key) {
+                    self.unread.insert(place);
+                }
+                None
+            }
+        }
     }
 
     fn write(&mut self, store: &mut Store, stream: String, slot: String, text: &str) -> Result<()> {

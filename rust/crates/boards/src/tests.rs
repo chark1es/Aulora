@@ -1,7 +1,7 @@
 //! Boards with a real store in memory, and a server that says what the test wants it to.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering::Relaxed},
@@ -315,24 +315,33 @@ impl Rig {
         }
     }
 
+    /// The store does one job after the other, in the order in which they were handed out.
     fn take(&mut self, out: Out) {
-        self.says.extend(out.says);
-        self.wake = out.wake;
-        for want in out.wants {
-            if let Want::Store(job) = want {
-                let back = if self.broken {
-                    job.without_store()
-                } else {
-                    self.cabinet.run(&mut self.store, job)
-                };
-                if let Some(back) = back {
-                    let out = self.boards.back(back, self.now());
-                    self.take(out);
-                }
+        let mut jobs = self.sort(out);
+        while let Some(job) = jobs.pop_front() {
+            let back = if self.broken {
+                job.without_store()
             } else {
-                self.wants.push(want);
+                self.cabinet.run(&mut self.store, job)
+            };
+            if let Some(back) = back {
+                let out = self.boards.back(back, self.now());
+                jobs.extend(self.sort(out));
             }
         }
+    }
+
+    fn sort(&mut self, out: Out) -> VecDeque<Job> {
+        self.says.extend(out.says);
+        self.wake = out.wake;
+        let mut jobs = VecDeque::new();
+        for want in out.wants {
+            match want {
+                Want::Store(job) => jobs.push_back(job),
+                want => self.wants.push(want),
+            }
+        }
+        jobs
     }
 
     fn call(&mut self, call: impl FnOnce(&mut Boards, Now) -> Out) {
@@ -997,6 +1006,53 @@ fn words_count_as_kept_once_the_store_has_them() {
     assert!(!kept(&rig));
     rig.restart();
     assert_eq!(rig.boards.has_unsaved(), Some(false));
+}
+
+/// After a long time without a connection the store hides everything until the server has
+/// accepted the account again. The app starts before that, and somebody writes.
+#[test]
+fn words_that_could_not_be_read_are_not_written_over() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    let new_card = BoardSpot::NewCard("todo".into());
+    let title = |rig: &mut Rig, text: &str| {
+        rig.call(|boards, now| boards.write_board(&id("b"), &new_card, text.into(), now));
+    };
+    rig.write(Spot::Notes, "Bring nails and tar");
+    rig.write(Spot::Comment, "I have a ladder");
+    title(&mut rig, "Paint");
+    rig.waits(500);
+    rig.time.0.fetch_add(15 * 24 * 60 * 60 * 1000, Relaxed);
+    rig.restart();
+    assert!(has_unsaved(&rig.store).is_err());
+    assert_eq!(rig.boards.has_unsaved(), None, "nobody knows");
+    rig.enter();
+    rig.open();
+    rig.hears_board(9, snapshot());
+    rig.open_card();
+    rig.write(Spot::Notes, "Bring nails and rope");
+    title(&mut rig, "Oil");
+    rig.waits(500);
+    assert_eq!(rig.told(), [words::NOT_KEPT]);
+    rig.waits(5_000);
+    assert_eq!(rig.told(), [words::NOT_KEPT, words::UNREAD]);
+
+    // It is read again by itself, and nothing of either is lost. What was to be written meanwhile
+    // doesn't get in between.
+    rig.store.authorize().unwrap();
+    rig.waits(600_000);
+    let there = |rig: &Rig| {
+        let notes = rig.sheet().text(&Spot::Notes).to_owned();
+        assert!(notes.contains("tar") && notes.contains("rope"), "{notes}");
+        assert_eq!(rig.sheet().text(&Spot::Comment), "I have a ladder");
+        let open = rig.boards.board(&id("b")).unwrap();
+        assert_eq!(open.text(&new_card), "Paint Oil");
+        assert_eq!(rig.boards.has_unsaved(), Some(true));
+    };
+    there(&rig);
+    rig.comes_back();
+    rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+    there(&rig);
 }
 
 /// The app ends before the answer to a save, and what was typed since is the text from before.

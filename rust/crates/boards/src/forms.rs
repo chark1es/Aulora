@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use aulora_client_board::Writing;
+use aulora_client_chat::merge::both;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// How long someone has to stop typing before it is written down.
@@ -237,7 +238,7 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
         true
     }
 
-    /// Words from the store. What is being typed already wins.
+    /// Words from the store. What is being typed already stands beside them then.
     pub(crate) fn found(&mut self, kept: String) {
         let lines: Vec<serde_json::Value> = serde_json::from_str(&kept).unwrap_or_default();
         // One that this version can't read doesn't cost the others.
@@ -251,7 +252,14 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
                 FormState::Writing
             };
             let writing = line.writing;
-            if self.all.contains_key(&line.spot) {
+            if let Some(form) = self.all.get_mut(&line.spot) {
+                let own = &form.writing;
+                form.writing = Writing {
+                    text: both(&own.base, &own.text, &writing.text),
+                    // If that is something else by now, the person decides.
+                    base: writing.base,
+                };
+                self.due = Some(0);
                 continue;
             }
             if let Some(going) = line.going {
@@ -260,6 +268,20 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
             self.all.insert(line.spot, Form { writing, state });
         }
         self.kept = kept;
+    }
+
+    /// The same for words that couldn't be read when this was opened.
+    pub(crate) fn join(&mut self, kept: String) {
+        self.found(kept);
+        self.due = Some(0);
+    }
+
+    /// Two of what [`Self::keep`] gives as one: what is known, and what was there before.
+    pub(crate) fn joined(known: String, left: String) -> String {
+        let mut forms = Self::default();
+        forms.found(known);
+        forms.found(left);
+        forms.text()
     }
 
     /// What someone would miss of a text that [`Self::keep`] once gave.

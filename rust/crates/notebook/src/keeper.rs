@@ -10,7 +10,9 @@ use aulora_api::{
     notes::{FolderChange, Library, Note, NoteChange, NotePage, TagChange},
 };
 use aulora_client_notes::{Editing, Order, edit::draft_slot};
-use aulora_storage::{Change, Collection, DraftSave, Edge, Event, Record, Result, Store};
+use aulora_storage::{
+    Change, Collection, Draft, DraftSave, Edge, Error, Event, Record, Result, Store,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::STREAM;
@@ -53,6 +55,7 @@ impl Job {
             Work::Open => Came::Opened {
                 unsaved: vec![],
                 order: None,
+                whole: true,
             },
             Work::Library => Came::Library(None),
             Work::Read(note) => Came::Read(note.clone(), None),
@@ -91,7 +94,8 @@ pub(crate) enum Changed {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Work {
-    /// Finds what an earlier start couldn't save, and nothing else.
+    /// Finds what an earlier start couldn't save, and nothing else. Again for what couldn't be
+    /// read the last time.
     Open,
     Library,
     /// Takes the place of everything that was kept, except for what isn't saved.
@@ -119,6 +123,9 @@ pub(crate) enum Work {
         text: String,
         /// Comes back with [`Came::Drafted`].
         mark: u64,
+        /// The notebook has taken in what was found of this note. Before that, this is about
+        /// something else, and nothing is written over what was found.
+        knows: bool,
     },
     /// What comes first in the lists on this device from now on.
     Order(Order),
@@ -131,6 +138,8 @@ pub(crate) enum Came {
         unsaved: Vec<(Id, Editing)>,
         /// Nothing if nobody has ever chosen one here.
         order: Option<Order>,
+        /// There is nothing else that couldn't be read.
+        whole: bool,
     },
     Library(Option<Box<Kept>>),
     Read(Id, Option<Box<Note>>),
@@ -155,6 +164,16 @@ pub(crate) struct Kept {
 pub struct Keeper {
     /// Notes with unsaved text, and the revision of each draft.
     drafts: BTreeMap<Id, u64>,
+    /// [`OPEN`] was read. Before that nobody may write it: it can name drafts that would never be
+    /// found again.
+    is_listed: bool,
+    /// Notes that it names and whose drafts couldn't be read. They stay in it, and nothing is
+    /// written over them.
+    unread: BTreeSet<Id>,
+    /// Notes with a draft that the notebook was told of, and that it hasn't written since.
+    offered: BTreeSet<Id>,
+    /// It doesn't name the notes that it should.
+    is_stale: bool,
     /// The revision of [`OPEN`].
     open: u64,
     /// That of [`ORDER`].
@@ -168,27 +187,47 @@ pub struct Keeper {
 ///
 /// The store can't be read. Then there can be some.
 pub fn has_unsaved(store: &Store) -> Result<bool> {
-    let open = store.draft(STREAM, OPEN)?;
-    let open: Vec<Id> = serde_json::from_str(&open.text).unwrap_or_default();
+    let open = names(&store.draft(STREAM, OPEN)?.text)?;
+    let mut trouble = None;
     for note in open {
-        let draft = store.draft(STREAM, &draft_slot(&note))?;
-        if Editing::restored(&draft.text).is_some_and(|editing| editing.is_changed()) {
-            return Ok(true);
+        match store.draft(STREAM, &draft_slot(&note)).and_then(restored) {
+            Ok(Some((_, editing))) if editing.is_changed() => return Ok(true),
+            Ok(_) => {}
+            Err(error) => trouble = Some(error),
         }
     }
-    Ok(false)
+    trouble.map_or(Ok(false), Err)
+}
+
+/// The notes in [`OPEN`]. A list that this version can't read isn't an empty one.
+fn names(text: &str) -> Result<Vec<Id>> {
+    if text.is_empty() {
+        return Ok(vec![]);
+    }
+    serde_json::from_str(text).map_err(|_| Error::Damaged("the list of drafts"))
+}
+
+/// The same for a draft, with its revision. Nothing if it is empty.
+fn restored(draft: Draft) -> Result<Option<(u64, Editing)>> {
+    if draft.text.is_empty() {
+        return Ok(None);
+    }
+    let editing = Editing::restored(&draft.text).ok_or(Error::Damaged("a draft"))?;
+    Ok(Some((draft.revision, editing)))
 }
 
 impl Keeper {
     /// Can wait for the disk, so never call it where something is drawn.
     pub fn run(&mut self, store: &mut Store, job: Job) -> Vec<Back> {
+        let mut backs = vec![];
         let came = match job.0 {
             Work::Open => {
                 let order = store.draft(STREAM, ORDER).unwrap_or_default();
                 self.order = order.revision;
                 Some(Came::Opened {
-                    unsaved: self.open(store),
+                    unsaved: self.look(store),
                     order: serde_json::from_str(&order.text).ok(),
+                    whole: self.is_whole(),
                 })
             }
             Work::Library => Some(Came::Library(library(store).map(Box::new))),
@@ -197,8 +236,37 @@ impl Keeper {
                 let found = found.and_then(|record| read(&record));
                 Some(Came::Read(note, found.map(Box::new)))
             }
-            Work::Draft { note, text, mark } => {
-                let kept = self.draft(store, &note, &text).is_ok();
+            Work::Draft {
+                note,
+                text,
+                mark,
+                knows,
+            } => {
+                if knows {
+                    self.offered.remove(&note);
+                }
+                let was_whole = self.is_whole();
+                let mut unsaved = if was_whole { vec![] } else { self.look(store) };
+                // The notebook puts both together first.
+                let mut kept = unsaved.iter().all(|(own, _)| *own != note);
+                if kept {
+                    match self.draft(store, &note, &text) {
+                        Ok(None) => {}
+                        Ok(Some(other)) => {
+                            unsaved.push((note.clone(), other));
+                            kept = false;
+                        }
+                        Err(_) => kept = false,
+                    }
+                }
+                let whole = self.is_whole();
+                if !unsaved.is_empty() || whole != was_whole {
+                    backs.push(Back(Came::Opened {
+                        unsaved,
+                        order: None,
+                        whole,
+                    }));
+                }
                 Some(Came::Drafted { note, mark, kept })
             }
             Work::Order(order) => {
@@ -245,62 +313,102 @@ impl Keeper {
                 None
             }
         };
-        came.map(Back).into_iter().collect()
+        backs.extend(came.map(Back));
+        backs
     }
 
-    fn open(&mut self, store: &Store) -> Vec<(Id, Editing)> {
-        let open = store.draft(STREAM, OPEN).unwrap_or_default();
-        self.open = open.revision;
-        let open: Vec<Id> = serde_json::from_str(&open.text).unwrap_or_default();
-        let mut unsaved = vec![];
-        for note in open {
-            let Ok(draft) = store.draft(STREAM, &draft_slot(&note)) else {
-                continue;
+    fn is_whole(&self) -> bool {
+        self.is_listed && self.unread.is_empty()
+    }
+
+    /// Reads whatever couldn't be read until now, and returns what is new.
+    fn look(&mut self, store: &Store) -> Vec<(Id, Editing)> {
+        if !self.is_listed {
+            let open = store.draft(STREAM, OPEN);
+            let Ok((revision, notes)) =
+                open.and_then(|open| Ok((open.revision, names(&open.text)?)))
+            else {
+                return vec![];
             };
-            if let Some(editing) = Editing::restored(&draft.text) {
-                self.drafts.insert(note.clone(), draft.revision);
-                unsaved.push((note, editing));
+            (self.is_listed, self.open) = (true, revision);
+            let new = notes.into_iter();
+            self.unread
+                .extend(new.filter(|note| !self.drafts.contains_key(note)));
+        }
+        let mut found = vec![];
+        for note in std::mem::take(&mut self.unread) {
+            match store.draft(STREAM, &draft_slot(&note)).and_then(restored) {
+                Ok(Some((revision, editing))) => {
+                    self.drafts.insert(note.clone(), revision);
+                    self.offered.insert(note.clone());
+                    found.push((note, editing));
+                }
+                // Access to notes has ended meanwhile, or only its name was there.
+                Ok(None) | Err(Error::Denied) => self.is_stale = true,
+                Err(_) => {
+                    self.unread.insert(note);
+                }
             }
         }
-        unsaved
+        found
     }
 
     /// The list of drafts names one before it is there, and until it is gone. So a crash
     /// can leave a name without a draft, but never a draft that nobody finds.
-    fn draft(&mut self, store: &mut Store, note: &Id, text: &str) -> Result<()> {
+    ///
+    /// Returns what somebody else has left there. Then nothing is written over it.
+    fn draft(&mut self, store: &mut Store, note: &Id, text: &str) -> Result<Option<Editing>> {
         let slot = draft_slot(note);
-        let known = self.drafts.get(note).copied();
-        if known.is_none() && text.is_empty() {
-            return Ok(());
+        if self.unread.contains(note) || self.offered.contains(note) {
+            return Err(Error::Damaged("a draft"));
         }
-        if known.is_none() {
-            // It can have one from another client on this device.
-            let revision = store.draft(STREAM, &slot)?.revision;
+        if !self.drafts.contains_key(note) {
+            if text.is_empty() && self.is_whole() {
+                return Ok(None);
+            }
+            let there = store.draft(STREAM, &slot)?;
+            let revision = there.revision;
+            let other = restored(there)?;
+            if other.is_none() && text.is_empty() {
+                return Ok(None);
+            }
             self.drafts.insert(note.clone(), revision);
-            if let Err(error) = self.list(store) {
-                self.drafts.remove(note);
-                return Err(error);
+            self.is_stale = true;
+            if let Some((_, editing)) = other {
+                self.offered.insert(note.clone());
+                return Ok(Some(editing));
             }
         }
+        // Without the list, the text can still be written, but nobody may rely on it.
+        let listed = self.list(store);
         let base = self.drafts.get(note).copied().unwrap_or_default();
         let revision = write(store, &slot, base, text)?;
         if text.is_empty() {
             self.drafts.remove(note);
-            self.list(store)
+            self.is_stale = true;
+            self.list(store)?;
         } else {
             self.drafts.insert(note.clone(), revision);
-            Ok(())
+            listed?;
         }
+        Ok(None)
     }
 
     fn list(&mut self, store: &mut Store) -> Result<()> {
-        let open: Vec<&Id> = self.drafts.keys().collect();
+        if !self.is_stale {
+            return Ok(());
+        }
+        if !self.is_listed {
+            return Err(Error::Damaged("the list of drafts"));
+        }
+        let open: BTreeSet<&Id> = self.drafts.keys().chain(&self.unread).collect();
         let text = if open.is_empty() {
             String::new()
         } else {
             serde_json::to_string(&open).unwrap_or_default()
         };
         self.open = write(store, OPEN, self.open, &text)?;
+        self.is_stale = false;
         Ok(())
     }
 }
