@@ -34,9 +34,8 @@ pub fn start() {
 
 /// The code of the link, which leaves the address bar, the history and any
 /// screenshot at once. Browsers never send what stands behind the `#`. The tab
-/// keeps it until it was used, or a reload would lose the invitation. Second is whether somebody
-/// has opened it just now.
-fn code() -> (Option<String>, bool) {
+/// keeps it until it was used, or a reload would lose the invitation.
+fn code() -> Option<String> {
     let window = window();
     let place = window.location();
     let fragment = place.hash().unwrap_or_default();
@@ -44,18 +43,17 @@ fn code() -> (Option<String>, bool) {
         let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
     }
     if fragment.trim_start_matches('#').is_empty() {
-        return (store::code(), false);
+        return store::code();
     }
     store::forget_code();
-    let code = guest::code(&fragment);
-    if let Some(code) = code {
-        store::keep_code(code);
-    }
-    (code.map(str::to_owned), true)
+    let code = guest::code(&fragment)?;
+    store::keep_code(code);
+    Some(code.to_owned())
 }
 
 /// Somebody has opened this link while the tab still has a visit with another one. Whether they
-/// stay with that one.
+/// stay with that one. A link is only kept until it was used or given up, so this asks again after
+/// a reload in the middle of it.
 async fn stays(http: Http, code: &str) -> bool {
     let Some(before) = store::token().filter(|_| !store::began_with(code)) else {
         return false;
@@ -76,7 +74,7 @@ async fn stays(http: Http, code: &str) -> bool {
 }
 
 async fn visit() {
-    let (mut code, is_new) = code();
+    let mut code = code();
     // After a reload the visit goes on, although the address has no code any more.
     if code.is_none() && store::token().is_none() {
         return over(End::NoCode);
@@ -103,8 +101,7 @@ async fn visit() {
             }
         }
     }
-    let other = code.as_deref().filter(|_| is_new);
-    if let Some(other) = other
+    if let Some(other) = &code
         && stays(http, other).await
     {
         store::forget_code();

@@ -294,7 +294,12 @@ impl Engine {
                 let step = self.room.hide(&who, source);
                 self.carry(step);
             }
-            Event::Send(capture) => self.send(capture).await,
+            Event::Send(capture) => {
+                self.send(capture).await;
+                // The next share goes out on the track of the one before. Somebody can have come in
+                // between who can't show its codec.
+                self.follow_codecs().await;
+            }
             Event::Again { ticket, capture } => self.opened(ticket, capture).await,
             Event::Mute { source, muted } => self.mute(source, muted),
             Event::Stop(source) => self.stop(source, Mine::Off).await,

@@ -285,11 +285,24 @@ test("a guest link is shown once, leads to the meeting, and can be revoked", asy
   await expect(links).toContainText("For the roofers");
   await expect(links).toContainText("0 of 2 let in, works until");
   // It isn't there to be copied for the next one, when no second link was made.
+  // The browser itself would refuse the first of these, and nobody would clear the link then.
   const count = dialog.getByRole("spinbutton", { name: "How many guests it lets in" });
-  await count.fill("99");
+  const wrong = dialog.getByText("Enter a number from 1 to 25.");
+  await count.fill("");
   await button(dialog, "Make a link").click();
-  await expect(dialog.getByText("Enter a number from 1 to 25.")).toBeVisible();
+  await expect(wrong).toBeVisible();
   await expect(dialog.locator("code")).toHaveCount(0);
+  await count.fill("1");
+  await dialog.getByRole("textbox", { name: /^Name of the link/ }).fill("For Ada");
+  await button(dialog, "Make a link").click();
+  await expect(dialog.locator("code")).toHaveCount(1);
+  await expect(wrong).toHaveCount(0);
+  for (const number of ["2.5", "99"]) {
+    await count.fill(number);
+    await button(dialog, "Make a link").click();
+    await expect(wrong).toBeVisible();
+    await expect(dialog.locator("code")).toHaveCount(0);
+  }
 
   // Someone who has no account here.
   const context = await browser.newContext(contextOptions);
