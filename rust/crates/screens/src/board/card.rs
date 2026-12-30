@@ -503,7 +503,8 @@ impl Seen<'_> {
             );
         }
         if manages {
-            let ask = Pane::Ask(Ask::DeleteCard(id.clone(), card.summary.revision));
+            let saw = self.boards.card_seen(id).unwrap_or_default();
+            let ask = Pane::Ask(Ask::DeleteCard(id.clone(), saw));
             list.tap("delete", "Delete…", "", Act::Open(ask), "Delete")
                 .is_danger = true;
         }
@@ -582,7 +583,8 @@ impl Seen<'_> {
             list.tap("archive", words, "", act, words);
         }
         if self.may(&board.id, |rights| rights.manage()) {
-            let ask = Pane::Ask(Ask::DeleteCard(id.clone(), card.revision));
+            let saw = self.boards.card_seen(id).unwrap_or_default();
+            let ask = Pane::Ask(Ask::DeleteCard(id.clone(), saw));
             list.tap("delete", "Delete…", "", Act::Open(ask), "Delete")
                 .is_danger = true;
         }

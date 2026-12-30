@@ -595,8 +595,7 @@ impl SettingsView {
 
     fn ask_to_delete(&self, w: &mut Window, cx: &mut Context<Self>) {
         let boards = self.desk.boards(cx);
-        let board = boards.and_then(|boards| boards.board(&self.id)?.board());
-        let Some(seen) = board.map(|board| board.revision) else {
+        let Some(seen) = boards.and_then(|boards| boards.board_seen(&self.id)) else {
             return;
         };
         let words = (

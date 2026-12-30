@@ -97,9 +97,9 @@ there is a number, copying, and `drop_stray`. None of them leaves the device bef
 `Say::Rescue` has them.
 
 **Ask first** before `delete_card`, `delete_board`, `delete_comment` and `drop_stray`. They want what the person saw when
-the question appeared: the revision (`revision_of` for a card), or a `Seen` of a text that nobody else has. A line, a
-column and a label are removed with the words that stood there. If somebody has changed it since, it stays, and the
-person hears of it.
+the question appeared: `card_seen` and `board_seen` with all that is in it, the revision of a comment, or a `Seen` of
+a text that nobody else has. A line, a column and a label are removed with the words that stood there. If somebody has
+changed it since, it stays, and the person hears of it.
 
 ## What it holds to
 
@@ -123,8 +123,9 @@ Each of these has a test:
 - Words come back whatever ended the access: also those on cards that nobody has open, and those in the outbox.
 - A new card or a comment is in the store until the outbox has it, and in the outbox until the server has it or the
   person throws it away.
-- A new line of a checklist, a new column and a new label keep their ID until the server has them. So the same text
-  sent again, also after a restart, makes no second one. They leave only once the store has that ID, or can't take it.
+- A new line of a checklist, a new column and a new label get their ID with the first letter, and keep it until the
+  server has them. So the same text sent again, also after a restart, makes no second one. They leave only once the store
+  has them, or can't take them. Then it still has an older text with that ID, and the next start knows what became of it.
 - An event that comes twice counts once, and the answer to an earlier search doesn't show.
 
 ## In the store

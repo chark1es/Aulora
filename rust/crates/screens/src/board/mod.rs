@@ -74,12 +74,14 @@ pub enum Text {
     NewBoard,
 }
 
-/// Something that can't be undone, so someone is asked first. Each one says what they saw then: the
-/// revision, or something that nobody can change. Until the yes, others can.
+/// Something that can't be undone, so someone is asked first. Each one says what they saw then: a
+/// mark of all of it, the revision, or something that nobody can change. Until the yes, others can.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ask {
-    DeleteCard(Id, i64),
-    DeleteBoard(Id, i64),
+    /// With all that is in it.
+    DeleteCard(Id, seen::Seen),
+    /// With every card on it.
+    DeleteBoard(Id, seen::Seen),
     DeleteComment(Id, Id, i64),
     /// Takes this file off the card.
     Detach(Id, Id),

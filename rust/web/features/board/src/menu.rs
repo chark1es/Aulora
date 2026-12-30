@@ -22,30 +22,29 @@ pub fn archive(shell: Shell, card: Id, archived: bool) {
     run(shell, ArchiveCard { card, archived }, |()| {});
 }
 
-/// Whoever has the card open goes back to its board. `revision` is the one that they saw when they
-/// were asked.
-pub fn delete(shell: Shell, board: Id, card: Id, revision: i64) {
-    let revision = Some(revision);
+/// Whoever has the card open goes back to its board. `seen` is the card as it was when they were
+/// asked.
+pub fn delete(shell: Shell, board: Id, seen: DeleteCard) {
     let from = shell.route().get_untracked();
-    let is_open = matches!(&from, Some(Route::Card { card: open, .. }) if *open == card);
-    run(shell, DeleteCard { card, revision }, move |()| {
+    let is_open = matches!(&from, Some(Route::Card { card: open, .. }) if *open == seen.card);
+    run(shell, seen, move |()| {
         if is_open {
             shell.follow(from.as_ref(), &Route::Board(board));
         }
     });
 }
 
-/// `revision` is that of the card, as the person sees it.
+/// `card` is what the person sees of it.
 #[component]
 pub fn AskToDelete(
     open: RwSignal<bool>,
-    revision: Callback<(), Option<i64>>,
-    on_yes: Callback<Option<i64>>,
+    card: Callback<(), Option<DeleteCard>>,
+    on_yes: Callback<Option<DeleteCard>>,
 ) -> impl IntoView {
     view! {
         <Question
             open
-            about=revision
+            about=card
             title="Delete this card?"
             text="Its comments and files go with it. It can't be brought back."
             action="Delete the card"
@@ -123,18 +122,18 @@ impl CardMenu {
 
     pub fn draw(self) -> AnyView {
         let shell = self.open.shell;
-        let revision = Callback::new(move |()| {
+        let card = Callback::new(move |()| {
             let card = self.card.get_value()?;
-            Some(self.open.card(&card)?.revision)
+            Some(DeleteCard::seen(&self.open.card(&card)?))
         });
-        let on_yes = Callback::new(move |revision: Option<i64>| {
-            if let (Some(card), Some(revision)) = (self.card.get_value(), revision) {
-                delete(shell, self.board.get_value(), card, revision);
+        let on_yes = Callback::new(move |seen: Option<DeleteCard>| {
+            if let Some(seen) = seen {
+                delete(shell, self.board.get_value(), seen);
             }
         });
         view! {
             {self.menu.draw()}
-            <AskToDelete open=self.deleting revision on_yes />
+            <AskToDelete open=self.deleting card on_yes />
         }
         .into_any()
     }

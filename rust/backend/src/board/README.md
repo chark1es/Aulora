@@ -29,6 +29,9 @@ A board that someone can't see is `not_found`, whatever they ask. What they see 
   conflict nothing is saved, and the client compares. Moves, comments, files and the timer don't
   change a card's revision. A comment has a revision of its own, which `EditComment` names.
   Deleting a board, a card or a comment names the revision that the person saw when they were asked.
+  That says nothing about what is inside. So each card counts in `changes` whatever would be lost
+  with it: its fields, comments, files and the start of the timer. `DeleteCard` names that number, and
+  `DeleteBoard` every card with its number. If more has come since, nothing is deleted.
 - **The timer** stops in the same transaction that archives the card or board, or takes away what its
   owner needs to start it: a role, the board, membership, the account, the addon, or a timeout.
 - **Deleting** hides everything at once. A job removes the rest in batches and can start over.

@@ -159,7 +159,7 @@ impl Handle for AttachFile {
         if added.rows_affected() == 0 {
             return Ok(());
         }
-        cards::touched(ctx, &card).await?;
+        cards::added(ctx, &card).await?;
         activity(ctx, &card.id, "Added an attachment").await
     }
 }

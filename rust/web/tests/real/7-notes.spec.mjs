@@ -355,6 +355,42 @@ withNotes("an older answer takes nothing out of the history again", async ({ own
   await expect(entries).toHaveCount(3);
 });
 
+withNotes.describe("while the new text of a note is still coming", () => {
+  // The browser may keep what goes through a service worker from the test.
+  withNotes.use({ serviceWorkers: "block" });
+
+  withNotes("nobody deletes a text that they haven't seen", async ({ owner, write }) => {
+    const { id } = await write("Cabin", "The old way in");
+    const path = "**/v2/query/notes.note";
+    const gate = Promise.withResolvers();
+    let isLate = false;
+    await owner.context.route(path, async (route) => {
+      if (isLate) await gate.promise;
+      await route.continue();
+    });
+    const page = await owner.open(`/notes/${id}`);
+    await expect(view(page).getByText("The old way in", { exact: true })).toBeVisible();
+    // The list hears of the change at once, and then the page asks for the text.
+    isLate = true;
+    const asked = page.waitForRequest(path);
+    await owner.run("notes.update", { note: id, revision: 0, body: "The new way in" });
+    await asked;
+    const dialog = page.getByRole("dialog");
+    const remove = async () => {
+      await press(view(page), "Folder, tags and more");
+      await press(dialog, "Delete");
+      await press(dialog, "Delete the note");
+    };
+    await remove();
+    await expect(page.getByText(/^Someone else has changed this meanwhile/).first()).toBeVisible();
+    expect(await text(owner, id)).toBe("The new way in");
+    gate.resolve();
+    await expect(view(page).getByText("The new way in", { exact: true })).toBeVisible();
+    await remove();
+    await expect(page).toHaveURL(/\/notes$/);
+  });
+});
+
 withNotes("a box is ticked where it was seen, or not at all", async ({ owner, write }) => {
   const { id, title } = await write("Packing", "- [ ] maps\n- [ ] rope");
   const page = await owner.open(`/notes/${id}`);

@@ -107,6 +107,11 @@ struct Line {
 /// What the field has: the next line, or one that the server refused.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Typed {
+    /// The line gets it when it is sent. It is stored with the first letter. So if this browser
+    /// can't keep any more that the line was sent, the next page still knows what became of it. A
+    /// draft from before there was one has none.
+    #[serde(default)]
+    id: String,
     text: String,
     why: Option<String>,
 }
@@ -159,23 +164,33 @@ fn NewItem(whole: Whole) -> impl IntoView {
     let draft = whole.draft("lines", "Checklist of", Some("words"));
     let (text, problem) = (RwSignal::new(String::new()), RwSignal::new(None::<String>));
     let lines = RwSignal::new(Vec::<Line>::new());
+    // Of the line in the field.
+    let next = RwSignal::new(new_id().to_string());
+    // What an earlier page left in the field.
+    let before = StoredValue::new(String::new());
     draft.keeps(
         move || {
             let typed = Typed {
+                id: next.get(),
                 text: text.get(),
                 why: problem.get(),
             };
             lines.with(|lines| Lines::stored(lines, typed))
         },
         move |left| {
-            let (mut left, typed) = Lines::restored(left);
+            let (mut left, mut typed) = Lines::restored(left);
+            if typed.id.is_empty() {
+                typed.id = new_id().to_string();
+            }
             if text.with(String::is_empty) {
+                next.set(typed.id);
+                before.set_value(typed.text.clone());
                 text.set(typed.text);
                 problem.set(typed.why);
             } else if !typed.text.trim().is_empty() {
                 // Something newer is in the field.
                 left.push(Line {
-                    id: new_id().to_string(),
+                    id: typed.id,
                     text: typed.text,
                     why: typed.why.or_else(|| Some(EARLIER.into())),
                 });
@@ -193,9 +208,17 @@ fn NewItem(whole: Whole) -> impl IntoView {
         whole.held(ids).unwrap_or_default()
     });
     Effect::new(move |_| {
-        let is_there =
-            |line: &Line| line.why.is_some() && held.with(|held| held.contains(&line.id));
-        held.with(|_| ());
+        let has = |id: &String| held.with(|held| held.contains(id));
+        // It was sent, and this browser has it from before that. If somebody has typed on here, that
+        // is another line.
+        if next.with(has) {
+            next.set(new_id().to_string());
+            if before.with_value(|before| text.with_untracked(|text| text == before)) {
+                text.set(String::new());
+                problem.set(None);
+            }
+        }
+        let is_there = |line: &Line| line.why.is_some() && has(&line.id);
         if lines.with_untracked(|lines| lines.iter().any(is_there)) {
             lines.update(|lines| lines.retain(|line| !is_there(line)));
         }
@@ -253,7 +276,8 @@ fn NewItem(whole: Whole) -> impl IntoView {
         }
         problem.set(None);
         text.set(String::new());
-        let id = new_id().to_string();
+        let id = next.get_untracked();
+        next.set(new_id().to_string());
         lines.update(|lines| {
             lines.push(Line {
                 id: id.clone(),

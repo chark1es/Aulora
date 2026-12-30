@@ -170,6 +170,10 @@ pub fn note(shell: Shell, place: Place, id: Id) -> AnyView {
         Some(format!("{folder} · Last changed by {editor}, {changed}"))
     };
     let archived = move || summary().is_some_and(|note| note.archived);
+    let revision = Signal::derive(move || {
+        page.note
+            .with(|note| note.as_ref().map(|note| note.summary.revision))
+    });
     let body = Memo::new(move |_| {
         page.note
             .with(|note| note.as_ref().map(|note| note.body.clone()))
@@ -256,7 +260,7 @@ pub fn note(shell: Shell, place: Place, id: Id) -> AnyView {
                 >
                     <Form writer edits />
                 </Show>
-                <NoteDialog shelf chosen />
+                <NoteDialog shelf chosen shown=revision />
             </article>
         }
         .into_any()
