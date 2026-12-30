@@ -48,6 +48,13 @@ pub fn release(ends: bool) {
     }
 }
 
+/// AppKit leaves its wait, and the logout is off, as if the app had asked at once. While it waits it
+/// runs only what belongs to a modal panel, and nobody promises that our windows get anything then. It
+/// also gives up after two minutes. The app still ends by itself once somebody has agreed.
+pub fn asks() {
+    release(false);
+}
+
 /// Call this before the app runs, since AppKit looks only once at what its
 /// delegate can do.
 pub fn install() {

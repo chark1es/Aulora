@@ -24,8 +24,8 @@ struct Session {
     watch: RefCell<Option<Watch>>,
     /// The reader has agreed to end the app.
     agreed: Cell<bool>,
-    /// The system was told to wait.
-    waiting: Cell<bool>,
+    /// What the system was told if it was told to wait.
+    told: Cell<Option<Ends>>,
 }
 
 /// What the end of the app has to wait for.
@@ -49,7 +49,7 @@ thread_local! {
     static SESSION: Session = Session::default();
 }
 
-/// Call once the app can answer. `ends` must work at any time.
+/// Call once the app can answer. `ends` must work at any time, and may take a moment.
 pub fn watch(ends: impl Fn() -> Ends + 'static, events: Sender<Event>) {
     #[cfg(target_os = "linux")]
     system::install(events.clone());
@@ -88,7 +88,7 @@ pub fn may_end() -> Ends {
         };
         let ends = (watch.ends)();
         if ends != Ends::Now {
-            session.waiting.set(true);
+            session.told.set(Some(ends));
             // Fails only once the app is ending.
             let _ = watch.events.try_send(Event::Quit);
         }
@@ -102,13 +102,36 @@ pub fn agree() {
     release(true);
 }
 
+/// Something would be lost after all, so somebody has to answer in a window. Call it before that
+/// window asks. A system that was told that the app only saves something hears of it: macOS would
+/// keep the app in a wait for its answer, where nobody can be sure that a window gets their clicks.
+pub fn asks() {
+    let only_saves = SESSION.with(|session| {
+        let only_saves = session.told.get() == Some(Ends::AfterSaving);
+        if only_saves {
+            session.told.set(Some(Ends::Asks));
+        }
+        only_saves
+    });
+    if only_saves {
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+        system::asks();
+    }
+}
+
+/// Saving takes so long that a window offers to end the app without it. The same counts for that.
+pub fn takes_long() {
+    #[cfg(target_os = "macos")]
+    system::asks();
+}
+
 /// The reader wants the app to stay.
 pub fn stay() {
     release(false);
 }
 
 fn release(ends: bool) {
-    if SESSION.with(|session| session.waiting.replace(false)) {
+    if SESSION.with(|session| session.told.take()).is_some() {
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         system::release(ends);
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
@@ -122,7 +145,7 @@ pub fn reset() {
     SESSION.with(|session| {
         session.watch.replace(None);
         session.agreed.set(false);
-        session.waiting.set(false);
+        session.told.set(None);
     });
 }
 
@@ -131,9 +154,15 @@ pub fn has_agreed() -> bool {
     SESSION.with(|session| session.agreed.get())
 }
 
+/// What the system was told if it waits.
+#[cfg(test)]
+pub fn told() -> Option<Ends> {
+    SESSION.with(|session| session.told.get())
+}
+
 #[cfg(test)]
 fn is_waiting() -> bool {
-    SESSION.with(|session| session.waiting.get())
+    told().is_some()
 }
 
 #[cfg(test)]
@@ -160,6 +189,16 @@ mod tests {
             assert!(!is_waiting() && may_end() == waits);
             assert_eq!(received.try_recv(), Ok(Event::Quit));
         }
+        // While it saves, it turns out that somebody has to be asked.
+        now.set(Ends::AfterSaving);
+        may_end();
+        assert_eq!(told(), Some(Ends::AfterSaving));
+        asks();
+        assert_eq!(told(), Some(Ends::Asks));
+        stay();
+        asks();
+        assert_eq!(told(), None, "no system waits any more");
+        may_end();
         agree();
         assert!(may_end() == Ends::Now && !is_waiting());
     }

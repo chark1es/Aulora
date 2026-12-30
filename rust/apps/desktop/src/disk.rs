@@ -54,6 +54,11 @@ pub fn written(cx: &mut App) -> impl Future<Output = ()> + Send + use<> {
     }
 }
 
+/// Whether nothing waits to be written.
+pub fn is_quiet(cx: &App) -> bool {
+    cx.try_global::<Disk>().is_none_or(|disk| !disk.line().runs)
+}
+
 fn give(file: Option<&'static str>, job: Job, cx: &mut App) {
     let disk = cx.default_global::<Disk>().clone();
     let mut line = disk.line();
@@ -110,5 +115,10 @@ mod tests {
         cx.update(|cx| write_all(&["a3"], cx));
         cx.run_until_parked();
         assert_eq!(wrote.lock().unwrap().last(), Some(&"a3"));
+        cx.update(|cx| {
+            assert!(is_quiet(cx));
+            write_all(&["a4"], cx);
+            assert!(!is_quiet(cx));
+        });
     }
 }
