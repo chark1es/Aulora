@@ -1307,8 +1307,11 @@ fn whoever_leaves_right_after_the_disk_is_back_keeps_older_and_newer_words() {
     app.write("c", "the new one");
     let there = |app: &App| app.store.draft("chat:c", "").unwrap().text;
     assert_eq!(there(&app), "the old one", "nothing is written over it");
+    // The store was given nothing, so it can't know. Whoever ends the app has to ask here.
+    assert!(app.talks.unwritten_mark().is_some());
     app.call(|talks, _, now| talks.write_again(now));
     assert_eq!(there(&app), "the old one the new one");
+    assert_eq!(app.talks.unwritten_mark(), None);
 }
 
 impl App {
@@ -2040,6 +2043,36 @@ fn an_upload_that_the_server_gave_up_begins_again_by_itself() {
     app.arrives("a2");
     let message = &app.calls("chat.send")[0];
     assert_eq!(message["args"]["attachments"], json!(["a2"]));
+}
+
+#[test]
+fn an_answer_from_before_a_loss_says_nothing_of_a_file() {
+    let url = "/v2/attachments/content/t1";
+    // Without access the server leaves it out, and with access it is there.
+    for old in [json!([]), about(url)] {
+        let mut app = App::in_c();
+        let asks = |app: &mut App| {
+            let ids = vec![id("a1")];
+            app.call(|talks, accounts, now| talks.describe(accounts, &id("c"), ids, now));
+        };
+        asks(&mut app);
+        let (late, path) = app.asked.pop().unwrap();
+        assert!(path.ends_with("attachments.get"));
+        app.denies("chat:c");
+        // They have the channel back by now.
+        asks(&mut app);
+        app.happens(Event::Replied {
+            ticket: late,
+            reply: Some(Reply {
+                status: 200,
+                body: old.to_string(),
+            }),
+            refused: None,
+        });
+        assert_eq!(app.talks.file(&id("a1")), About::Unknown);
+        app.answer("attachments.get", &about(url));
+        assert!(matches!(app.talks.file(&id("a1")), About::Here(_)));
+    }
 }
 
 #[test]

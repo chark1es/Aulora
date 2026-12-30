@@ -175,6 +175,13 @@ impl Ledger {
         self.all.values().any(|page| page.done < page.version)
     }
 
+    /// Every text that isn't on the disk yet, with its version. An empty one has no words to lose.
+    pub fn behind(&self) -> impl Iterator<Item = (&Slot, u64)> {
+        let behind = |page: &Page| page.done < page.version && !page.text.is_empty();
+        let all = self.all.iter().filter(move |(_, page)| behind(page));
+        all.map(|(slot, page)| (slot, page.version))
+    }
+
     /// These streams are erased. Whatever was to be written there isn't any more.
     pub fn purge(&mut self, streams: &[String]) {
         self.all.retain(|slot, _| !streams.contains(&slot.stream));
@@ -245,6 +252,7 @@ mod tests {
         ledger.wrote(3, true, 0);
         ledger.wrote(4, false, 0);
         assert!(ledger.is_behind() && ledger.is_failing());
+        assert_eq!(ledger.behind().count(), 1);
         assert_eq!(writes(&ledger.pump(1_000).0), [(5, "four".into())]);
     }
 

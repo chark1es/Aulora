@@ -315,6 +315,27 @@ pub fn title(event: &Event) -> &str {
     }
 }
 
+/// Which state of an event somebody had before them when they were asked something about it. What
+/// they answer is about that one. Nobody may compare its parts with anything but themselves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    version: String,
+    series: Option<String>,
+}
+
+impl Asked {
+    pub fn of(event: &Event) -> Self {
+        Self {
+            version: event.version.clone(),
+            series: event.series_version.clone(),
+        }
+    }
+}
+
+/// Instead of deleting an event that is another one than in the question.
+pub const CHANGED: &str = "Somebody has changed this event meanwhile. Look at it before you delete \
+    it.";
+
 /// The part of an entry that is on one day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Piece {

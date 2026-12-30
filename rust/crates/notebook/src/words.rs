@@ -128,6 +128,11 @@ pub fn saving(saving: &Saving) -> Option<String> {
         Saving::Sending => "Saving…".into(),
         Saving::Offline => "Not saved: you’re offline. This device keeps what you wrote.".into(),
         Saving::Contested => "Not saved: someone else has changed the same text.".into(),
+        Saving::Earlier => {
+            "Not saved: you wrote another text here before, and Aulora could only read it now. \
+             Choose one of them."
+                .into()
+        }
         Saving::Unnamed => "Not saved: a note needs a title.".into(),
         Saving::TooLong { over } => {
             format!("Not saved. This is {over} characters too long.")

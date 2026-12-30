@@ -134,10 +134,13 @@ impl History {
         self.compared.as_ref()
     }
 
-    /// What the version said that someone looks at.
-    pub fn version(&self) -> Option<&NoteText> {
-        let (number, _) = self.picked?;
-        self.found.get(&number)?.after.as_ref()
+    /// What a version said, by the number of its entry. Nothing until it is here.
+    pub fn version(&self, number: i64) -> Option<Text> {
+        let version = self.found.get(&number)?.after.as_ref()?;
+        Some(Text {
+            title: version.title.clone(),
+            body: version.body.clone(),
+        })
     }
 
     /// Asks again for what couldn't be loaded.
@@ -189,13 +192,16 @@ impl History {
 }
 
 impl Page {
-    /// From what is written here to what somebody else saved: what would change here with
-    /// their version. Nothing if there is no conflict. Made anew by each call.
+    /// From what is written here to what somebody else saved, or to what an earlier start left if
+    /// that is the question ([`Page::has_earlier`]): what would change here with the other version.
+    /// Nothing if there is no conflict. Made anew by each call.
     pub fn conflict(&self) -> Option<Compared> {
-        let (editing, note) = self.editing.as_ref().zip(self.note.as_ref())?;
-        let theirs = Text::of(note);
-        self.contested
-            .then(|| Compared::texts(&editing.text, &theirs))
+        let editing = self.editing.as_ref().filter(|_| self.contested)?;
+        let other = match editing.earlier() {
+            Some(earlier) => earlier.clone(),
+            None => Text::of(self.note.as_ref()?),
+        };
+        Some(Compared::texts(&editing.text, &other))
     }
 
     /// Either side of a comparison can be another one now.
@@ -318,27 +324,23 @@ impl Notebook {
         out.say(Say::Note(note.clone()));
     }
 
-    /// Makes the version that someone looks at the note's title and text again. What the note
-    /// has now stays in its history. [`Say::Restored`] says that it worked, and
-    /// [`Say::Acted`] with the number too, or why not. Ask first. `seen` is the revision that
-    /// the note had at that question: if it has another one since, they have to look again.
-    pub fn restore(&mut self, note: &Id, seen: i64, now: Now) -> (u64, Out) {
+    /// Makes an earlier version the note's title and text again. What the note has now stays in
+    /// its history. [`Say::Restored`] says that it worked, and [`Say::Acted`] with the number too,
+    /// or why not. Ask first. `version` is the one that the question was about, from
+    /// [`History::version`]: another view can look at another one before the answer. `seen` is the
+    /// revision that the note had then: if it has another one since, they have to look again.
+    pub fn restore(&mut self, note: &Id, version: Option<Text>, seen: i64, now: Now) -> (u64, Out) {
         let page = self.pages.get(note);
         let own = page.and_then(Page::note).map(|note| note.summary.revision);
         let listed = self.summary(note).map(|note| note.revision);
         let is_newer = own.max(listed) != Some(seen);
-        let version = page.and_then(|page| page.history()?.version().cloned());
         let shown = page.and_then(Page::note).map(Text::of);
-        let why = match (&version, &shown) {
+        let why = match (version, &shown) {
             (Some(_), Some(_)) if page.is_some_and(Page::is_unsaved) => words::SAVE_FIRST,
             (Some(_), Some(_)) if is_newer => words::CHANGED,
-            (Some(version), Some(shown))
-                if version.title == shown.title && version.body == shown.body =>
-            {
-                words::SAME
-            }
+            (Some(version), Some(shown)) if version == *shown => words::SAME,
             (Some(version), Some(_)) => {
-                let what = What::Text(version.title.clone(), version.body.clone());
+                let what = What::Text(version.title, version.body);
                 return self.change(note, what, now);
             }
             _ => words::UNREADABLE,

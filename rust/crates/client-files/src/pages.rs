@@ -1,6 +1,6 @@
 //! The pages of a PDF that the server draws: where each is in a long column, which are in
 //! view, and which pictures to load for that.
-use aulora_api::files::{GetPageText, GetPages, MOST_WIDE, PageSource, Pages};
+use aulora_api::files::{GetPageText, GetPages, MOST_WIDE, PageSource, PageText, Pages};
 use std::ops::Range;
 
 /// An address is given up this long after it came. The server's own ends a little later.
@@ -36,6 +36,15 @@ pub struct Picture {
     pub width: u32,
     /// On this server. It needs no session.
     pub path: String,
+}
+
+/// What a page says, for an app that only shows or reads out the words. The places take several times
+/// as much room, and somebody can go through thousands of pages.
+pub fn without_places(text: PageText) -> PageText {
+    PageText {
+        boxes: Vec::new(),
+        ..text
+    }
 }
 
 /// The first question about a PDF.
@@ -186,6 +195,22 @@ mod tests {
             url: "/v2/files/content/t".into(),
         };
         Column::new(source(), pages, 0)
+    }
+
+    #[test]
+    fn the_words_of_a_page_stay_without_their_places() {
+        let text = PageText {
+            text: "Tiles".into(),
+            boxes: vec![[1.0, 1.0, 2.0, 2.0]; 5],
+            complete: false,
+            missing: true,
+        };
+        let own = without_places(text.clone());
+        assert_eq!(own.boxes.capacity(), 0);
+        assert_eq!(
+            (own.text, own.complete, own.missing),
+            (text.text, false, true)
+        );
     }
 
     #[test]

@@ -74,6 +74,7 @@ async fn whoever_may_not_read_transcripts_learns_nothing() {
     };
     let summarize = Summarize {
         transcript: transcript.clone(),
+        edited_at: None,
     };
     let delete = DeleteTranscript {
         transcript: transcript.clone(),

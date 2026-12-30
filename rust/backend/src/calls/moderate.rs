@@ -8,7 +8,7 @@ use super::{
 use crate::{
     Answer, Cleanup, Ctx, Error, Handle, Result, State, View,
     access::{self, Member, Permission},
-    stored_id,
+    bots, stored_id,
 };
 use aulora_api::{
     Code, Id,
@@ -35,6 +35,11 @@ async fn wields(
     power: Power,
 ) -> Result<(Row, Member, bool)> {
     let (found, member) = store::reach_as(state, &mut *db, actor, now, call).await?;
+    // Letting somebody in again needs no rank. So whoever was put out would do that for
+    // themselves, or have their bot do it.
+    if store::is_out(&mut *db, &found.id, actor).await? {
+        return Err(store::put_out());
+    }
     let held = match power {
         Power::Silence => member.has(Permission::ModerateAudio),
         // Whoever may end the call for everyone may end it for one person.
@@ -153,8 +158,12 @@ impl Handle for RemoveFromCall {
         // Also for someone who is let in again and isn't here yet: they and the others see
         // it at once.
         store::save(ctx, &mut call).await?;
-        // The guests whom they let in go too, see `Cleanup::access` of meetings.
+        // The guests whom they let in go too, see `Cleanup::access` of meetings, and the bots that
+        // they hold.
         ctx.access_changed(Some(&self.user));
+        for bot in bots::held_by(ctx.db(), &self.user).await? {
+            ctx.access_changed(Some(&bot));
+        }
         let about = json!({
             "call": call.id, "channel": call.channel, "removed": self.removed,
         });

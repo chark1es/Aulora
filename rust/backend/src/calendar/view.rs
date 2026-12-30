@@ -6,6 +6,7 @@ use super::{
     pick::Earliest,
     repeat::{Series, Work},
     respond::invited,
+    seen::{marks, with_mark},
     sync::{Details, opened, role},
     wire::Stored,
 };
@@ -164,7 +165,9 @@ const RULES: &str = "SELECT w.place, e.calendar_id, e.external_id, e.details,
      ORDER BY w.place";
 const SHOWN: &str = "SELECT w.place, e.series_id, e.version, e.details,
         (SELECT s.version FROM calendar_events s
-         WHERE s.calendar_id = e.calendar_id AND s.external_id = e.series_id)
+         WHERE s.calendar_id = e.calendar_id AND s.external_id = e.series_id),
+        EXISTS (SELECT 1 FROM calendar_meetings m WHERE m.calendar_id = e.calendar_id
+            AND m.event_id IN (e.external_id, e.series_id))
      FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS w (calendar, event, place)
      JOIN calendar_events e ON e.calendar_id = w.calendar AND e.external_id = w.event";
 
@@ -180,7 +183,9 @@ type ShownCalendar = (
     Option<i64>,
 );
 type RuleRow = (i64, String, String, String, Vec<i64>);
-type ShownRow = (i64, Option<String>, String, String, Option<String>);
+/// The last one says whether it is the copy of a meeting. One that stayed when its meeting went still
+/// has the mark of that, and is an event like any other.
+type ShownRow = (i64, Option<String>, String, String, Option<String>, bool);
 
 impl Shown {
     fn event(
@@ -455,13 +460,20 @@ impl Answer for Events {
         }
         let (of, wanted) = names(starts.keys().map(|number| &sources[*number]));
         let rows: Vec<ShownRow> = sqlx::query_as(SHOWN)
-            .bind(of)
-            .bind(wanted)
+            .bind(&of)
+            .bind(&wanted)
             .fetch_all(view.db())
             .await?;
+        let series = rows.iter().filter_map(|(place, series, ..)| {
+            series
+                .as_ref()
+                .or_else(|| wanted.get(index(*place)))
+                .cloned()
+        });
+        let marks = marks(view.db(), &of, &series.collect::<Vec<_>>()).await?;
         let events = aside(move || {
             let starts: Vec<(usize, Vec<i64>)> = starts.into_iter().collect();
-            for (place, series, version, details, whole) in rows {
+            for (place, series, version, details, whole, is_copy) in rows {
                 let Some((number, starts)) = starts.get(index(place)) else {
                     continue;
                 };
@@ -469,11 +481,18 @@ impl Answer for Events {
                 let Some(shown) = calendars.get(&one.calendar) else {
                     continue;
                 };
-                let stored = opened(&state, &one.calendar, &one.event, &details)?;
+                let mut stored = opened(&state, &one.calendar, &one.event, &details)?;
+                stored.meeting = stored.meeting.filter(|_| is_copy);
                 let incomplete = unknown.contains(number);
+                let of = (
+                    one.calendar.clone(),
+                    series.clone().unwrap_or_else(|| one.event.clone()),
+                );
+                let mark = marks.get(&of);
                 let mut event = shown.event(&one.event, series, version, stored, incomplete);
-                event.series_version = whole;
+                event.series_version = whole.map(|whole| with_mark(&whole, mark));
                 if one.kind == Kind::Series {
+                    event.version = with_mark(&event.version, mark);
                     events.extend(each_time(event, &shown.zone, starts));
                 } else {
                     events.extend(starts.first().map(|at| (*at, event)));

@@ -12,7 +12,7 @@ mod source;
 mod store;
 mod token;
 
-pub(crate) use holders::{let_in, shared, wait};
+pub(crate) use holders::{held_by, holders_of, let_in, shared, waiting};
 pub(crate) use import::token as imported_token;
 pub(crate) use manage::name;
 
@@ -25,6 +25,7 @@ use crate::{
 use aulora_api::{
     Id,
     bots::{self as api, BotChange, BotsSnapshot},
+    people::MAX_LOOKUP,
 };
 use aulora_crypto::scope;
 use axum::{
@@ -35,6 +36,7 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use holders::Why;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -82,6 +84,11 @@ pub fn module() -> Module {
             "bot rights",
             include_str!("../../migrations/1704_bot_rights.sql"),
         )
+        .migration(
+            1705,
+            "bots at the door",
+            include_str!("../../migrations/1705_bots_at_the_door.sql"),
+        )
         .sealed("bot_files", "content", scope::BOT_FILE, "bot_id")
         .sealed("bot_revisions", "env", scope::BOT_ENV, "bot_id")
         .sealed("bot_logs", "line", scope::BOT_LOG, "bot_id")
@@ -106,6 +113,7 @@ pub fn module() -> Module {
         .command::<api::CreateMcpToken>()
         .command::<api::RevokeMcpToken>()
         .query::<api::Bots>()
+        .query::<api::GetGrants>()
         .query::<api::Revisions>()
         .query::<api::GetSource>()
         .query::<api::Logs>()
@@ -177,13 +185,26 @@ pub(crate) async fn belongs(db: &mut PgConnection, user: &Id, now: i64) -> Resul
     }
 }
 
+/// Refuses to look for the names of too many at once.
+pub(crate) fn few(users: &[Id]) -> Result<()> {
+    if users.len() > MAX_LOOKUP {
+        return Err(Error::invalid("Ask for fewer names at once."));
+    }
+    Ok(())
+}
+
 fn changed(ctx: &mut Ctx, bot: &Id) {
     ctx.emit(STREAM, "bot", json!({"id": bot}));
 }
 
 /// A new channel doesn't change what anybody has, but a bot can read it at once.
 pub(crate) async fn channel_made(ctx: &mut Ctx) -> Result<()> {
-    holders::look_again(ctx, None, false).await
+    holders::look_again(ctx, Why::Made(None)).await
+}
+
+/// The same for a category, which a bot with `ManageChannels` can change at once.
+pub(crate) async fn category_made(ctx: &mut Ctx, category: &Id) -> Result<()> {
+    holders::look_again(ctx, Why::Made(Some(category))).await
 }
 
 /// How many programs ran on the old server and nowhere since the move, without the bots
@@ -309,7 +330,7 @@ impl Cleanup for Personal {
     }
 
     async fn access(ctx: &mut Ctx, user: Option<&Id>) -> Result<()> {
-        holders::look_again(ctx, user, false).await
+        holders::look_again(ctx, Why::Changed(user)).await
     }
 }
 
@@ -343,7 +364,7 @@ impl Job for Prune {
         if unseen {
             let mut ctx = run.begin().await?;
             change(ctx.db()).await?;
-            holders::look_again(&mut ctx, None, true).await?;
+            holders::look_again(&mut ctx, Why::Unseen).await?;
             webhooks::look_again(&mut ctx, None, true).await?;
             ctx.commit().await?;
         }

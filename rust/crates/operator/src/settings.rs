@@ -1103,7 +1103,7 @@ pub const SETTINGS: &[Setting] = &[
         "BACKUP_S3_ENDPOINT_URL",
         "",
         SAVES,
-        "An S3 store somewhere else, for a second copy of each backup.",
+        "An S3 store somewhere else, for a second copy of each backup. Never the bucket with the uploaded files.",
     ),
     set(
         BACKUPS,
@@ -1590,6 +1590,23 @@ mod tests {
                 } else if setting.secret {
                     assert!(!gets.contains(name), "{service} must not get {name}");
                 }
+            }
+        }
+    }
+
+    /// Without auloractl nobody else looks before the first backup.
+    #[test]
+    fn setup_learns_where_the_second_copy_goes() {
+        for file in [COMPOSE, COOLIFY] {
+            let services = services(file);
+            let setup = used(&services["setup"]);
+            for name in [
+                "S3_ENDPOINT_URL",
+                "S3_BUCKET",
+                "BACKUP_S3_ENDPOINT_URL",
+                "BACKUP_BUCKET",
+            ] {
+                assert!(setup.contains(name), "{name}");
             }
         }
     }

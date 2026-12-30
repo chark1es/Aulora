@@ -449,19 +449,22 @@ impl Boards {
         self.finish(now)
     }
 
-    /// Throws away what someone wrote here. What the server has stays.
+    /// Throws away what someone wrote here. What the server has stays. If an earlier start left
+    /// another text, that one is here then.
     pub fn discard(&mut self, card: &Id, spot: &Spot, now: Now) -> Out {
         if let Some(sheet) = self.cards.get_mut(card) {
             sheet.forms.remove(spot, now.ticks);
+            sheet.meet(now.ticks);
             self.out.say(Say::Card(card.clone()));
         }
         self.finish(now)
     }
 
-    /// For a text that is contested: saves it in place of what somebody else wrote. They
-    /// have to have seen that.
+    /// For a text that is contested: saves it in place of what somebody else wrote, or of what an
+    /// earlier start left. They have to have seen that.
     pub fn replace(&mut self, card: &Id, spot: &Spot, now: Now) -> Out {
         if let Some(sheet) = self.cards.get_mut(card)
+            && !sheet.forms.chooses(spot, now.ticks)
             && let Some(theirs) = sheet.saved(spot).map(str::to_owned)
         {
             sheet.forms.accept(spot, &theirs, now.ticks);
@@ -488,8 +491,7 @@ impl Boards {
         let Some(form) = sheet.forms.get(spot) else {
             return Ok(());
         };
-        // One that is contested needs a decision first.
-        if matches!(form.state, FormState::Saving | FormState::Contested) {
+        if form.waits() {
             return Ok(());
         }
         // Against the card from before, there can seem to be nothing to do.
@@ -497,6 +499,7 @@ impl Boards {
             return Ok(());
         }
         let writing = form.writing.clone();
+        let tried = sheet.forms.tried(spot, writing.text.trim());
         let text = writing.text.clone();
         let trimmed = Writing {
             base: writing.base.clone(),
@@ -516,10 +519,14 @@ impl Boards {
             }),
             Spot::NewItem if trimmed.text.is_empty() => return Ok(()),
             Spot::NewItem => {
-                let id = self.fresh_id()?.to_string();
+                let id = self.new_or(tried)?;
                 let text = trimmed.text;
                 Change::Item(ItemChange::Add { id, text })
             }
+        };
+        let adds = match &change {
+            Change::Item(ItemChange::Add { id, text }) => Some((id.clone(), text.clone())),
+            _ => None,
         };
         self.edit(card, change, Some((spot.clone(), text)), now)?;
         // Unless it is over already, because the card was that way.
@@ -528,13 +535,20 @@ impl Boards {
             queue.any(|one| one.from.as_ref().is_some_and(|(own, _)| own == spot))
         });
         if waits && let Some(sheet) = self.cards.get_mut(card) {
-            if *spot == Spot::NewItem {
-                sheet.forms.set(spot, FormState::Saving, now.ticks);
-            } else {
-                sheet.forms.sends(spot, now.ticks);
+            match adds {
+                Some((id, text)) => sheet.forms.tries(spot, &id, &text, now.ticks),
+                None => sheet.forms.sends(spot, now.ticks),
             }
         }
         Ok(())
+    }
+
+    /// The ID for something new: the one that it was sent with before, or a fresh one.
+    fn new_or(&mut self, tried: Option<String>) -> Result<String, String> {
+        match tried {
+            Some(id) => Ok(id),
+            None => Ok(self.fresh_id()?.to_string()),
+        }
     }
 
     // Comments.
@@ -788,10 +802,11 @@ impl Boards {
         let before = open.changing.iter();
         let seen = before.fold(live.board().clone(), |board, own| own.setting.after(board));
         if let Some(spot) = &spot {
-            if matches!(spot, BoardSpot::NewColumn | BoardSpot::NewLabel) {
-                open.forms.set(spot, FormState::Saving, now.ticks);
-            } else {
-                open.forms.sends(spot, now.ticks);
+            match &setting {
+                Setting::AddColumn { id, name } | Setting::AddLabel { id, name, .. } => {
+                    open.forms.tries(spot, id, name, now.ticks);
+                }
+                _ => open.forms.sends(spot, now.ticks),
             }
         }
         open.changing.push_back(Changing {
@@ -927,6 +942,7 @@ impl Boards {
     pub fn discard_board(&mut self, board: &Id, spot: &BoardSpot, now: Now) -> Out {
         if let Some(open) = self.boards.get_mut(board) {
             open.forms.remove(spot, now.ticks);
+            open.meet(now.ticks);
             self.out.say(Say::Board(board.clone()));
         }
         self.finish(now)
@@ -935,6 +951,7 @@ impl Boards {
     /// As [`Boards::replace`], for a text of the board.
     pub fn replace_board(&mut self, board: &Id, spot: &BoardSpot, now: Now) -> Out {
         if let Some(open) = self.boards.get_mut(board)
+            && !open.forms.chooses(spot, now.ticks)
             && let Some(theirs) = open.saved(spot).map(str::to_owned)
         {
             open.forms.accept(spot, &theirs, now.ticks);
@@ -962,7 +979,7 @@ impl Boards {
         let Some(form) = open.form(spot) else {
             return Ok(());
         };
-        if matches!(form.state, FormState::Saving | FormState::Contested) {
+        if form.waits() {
             return Ok(());
         }
         if open.forms.is_open(spot) && open.fresh != Fresh::Now {
@@ -972,6 +989,7 @@ impl Boards {
             base: form.writing.base.clone(),
             text: form.writing.text.trim().to_owned(),
         };
+        let tried = open.forms.tried(spot, &writing.text);
         if writing.text.is_empty() && *spot != BoardSpot::Description {
             return Err(NO_NAME.to_owned());
         }
@@ -984,7 +1002,7 @@ impl Boards {
                 name: writing,
             },
             BoardSpot::NewColumn => Setting::AddColumn {
-                id: self.fresh_id()?.to_string(),
+                id: self.new_or(tried)?,
                 name: writing.text,
             },
             BoardSpot::Label(id) => Setting::RenameLabel {
@@ -992,7 +1010,7 @@ impl Boards {
                 name: writing,
             },
             BoardSpot::NewLabel => Setting::AddLabel {
-                id: self.fresh_id()?.to_string(),
+                id: self.new_or(tried)?,
                 name: writing.text,
                 color: None,
             },

@@ -132,6 +132,9 @@ pub enum GuestStatus {
     Left,
     /// An invite-only meeting took the call over.
     Displaced,
+    /// Whoever had let them in lost their own place in the call. That says nothing about the guest,
+    /// so they may ask again.
+    PutOut,
     Expired,
 }
 
@@ -221,6 +224,9 @@ pub struct GuestLink {
 #[serde(rename_all = "camelCase")]
 pub struct LobbyGuest {
     pub guest: Id,
+    /// Who made the link that they came with.
+    #[serde(default)]
+    pub link_by: Option<Id>,
     /// What they typed. Nobody has checked it.
     pub name: String,
     pub affiliation: Option<String>,
@@ -300,8 +306,9 @@ requests! { Command:
 }
 
 requests! { Query:
-    /// The links of a live call or of a meeting, newest first. Whoever isn't in
-    /// charge of a meeting's guests sees only their own.
+    /// The links of a live call or of a meeting: all that work, and then the
+    /// newest of the others. Each part has the newest first. Whoever isn't in
+    /// charge of a meeting's guests, or may not join it, sees only their own.
     GuestLinks("guests.links") -> Vec<GuestLink> {
         #[serde(default)]
         call: Option<Id>,

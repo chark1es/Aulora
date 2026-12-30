@@ -9,6 +9,7 @@ use aulora_api::{
     access::{Audit, AuditEntry, Ban, Bans, ChannelMembers, Cursor, Invite, Invites},
     identity::{Methods, path},
     people::{After, Directory, Person},
+    webhooks::{Webhook, Webhooks},
 };
 use aulora_api_client::sign_in::{Method, Request};
 use serde::de::DeserializeOwned;
@@ -76,6 +77,23 @@ impl Paged for Invites {
     fn people(invite: &Invite) -> Vec<Id> {
         let redeemed = invite.redemptions.iter().map(|one| one.user.clone());
         redeemed.chain([invite.created_by.clone()]).collect()
+    }
+}
+
+impl Paged for Webhooks {
+    type Item = Webhook;
+    type Cursor = Cursor;
+    fn starting(&self, before: Option<Cursor>) -> Self {
+        Self { before }
+    }
+    fn split(page: Self::Output) -> (Vec<Webhook>, Option<Cursor>) {
+        (page.items, page.next)
+    }
+    fn id(webhook: &Webhook) -> &str {
+        webhook.id.as_str()
+    }
+    fn people(webhook: &Webhook) -> Vec<Id> {
+        vec![webhook.created_by.clone()]
     }
 }
 

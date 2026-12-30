@@ -818,9 +818,13 @@ requests! { Command:
         #[serde(default)]
         before: Option<Permissions>,
     }
-    /// Every role below the caller's highest, highest first.
+    /// Every role below the caller's highest, highest first. `before` is their order when somebody
+    /// changed it. Clients always send it: an old order would undo what somebody else has just
+    /// done, and with it who stands above whom.
     ArrangeRoles("access.arrange_roles") -> () {
         roles: Vec<Id>,
+        #[serde(default)]
+        before: Option<Vec<Id>>,
     }
     DeleteRole("access.delete_role") -> () {
         role: Id,
@@ -965,10 +969,13 @@ requests! { Command:
     LeaveChannel("access.leave_channel") -> () {
         channel: Id,
     }
-    /// Replaces the list of people who can't see the channel.
+    /// Keeps these people out of the channel, whatever their roles allow, and lets the others in
+    /// again. It says only what changes: with a whole list, two managers at once would let somebody
+    /// in again whom the other one has just kept out.
     BlockUsers("access.block_users") -> () {
         channel: Id,
-        users: Vec<Id>,
+        block: Vec<Id>,
+        unblock: Vec<Id>,
     }
     /// Opens the conversation of exactly these people and the caller. The same
     /// people always get the same one.

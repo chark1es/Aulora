@@ -89,7 +89,9 @@ async fn tokens_and_addresses_go_on_and_no_program_starts() {
     assert_eq!(still(&bots), ["b1"]);
     assert_eq!((helper.revision, helper.status), (7, Status::Stopped));
     assert_eq!(helper.token_hint.as_deref(), Some("kkkk"));
-    assert_eq!(helper.channels, Some(vec![id("c1")]));
+    let question = GetGrants { bot: id("b1") };
+    let granted = ask(&server, "owner", question).await;
+    assert_eq!(granted.channels, Some(vec![id("c1")]));
     let runner = "Bearer synthetic-runner-token";
     let desired = reqwest::Client::new()
         .get(format!("http://{}/bots/runner/desired", server.address))
@@ -150,9 +152,9 @@ async fn tokens_and_addresses_go_on_and_no_program_starts() {
     assert_eq!(posted.0, 200, "{posted:?}");
     let author = "messages WHERE author_id = 'webhook_w1' AND deleted_at IS NULL";
     assert_eq!(world.count(author).await, 2);
-    let names = ask(&server, "mira", WebhookNames {}).await;
-    let hook = names.iter().find(|name| name.user == id("webhook_w2"));
-    assert_eq!(hook.unwrap().name, "Hook w2");
+    let users = vec![id("webhook_w2")];
+    let names = ask(&server, "mira", WebhookNames { users }).await;
+    assert_eq!(names[0].name, "Hook w2");
 
     let client = format!("Bearer {}", secret("amt_"));
     let tool = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",

@@ -191,7 +191,8 @@ auloractl rollback
 ```
 
 The installation's folder has to be on a disk of this machine. Some network disks can't promise to keep what is written
-if the power fails, and there no update, restore or rollback begins.
+if the power fails, and there no update, restore or rollback begins. One that was interrupted isn't taken up again
+there either.
 
 1. The release's signature and the images' digests are checked, and the images are fetched.
 2. The proxy tells visitors to wait, the server stops, and a backup is made.
@@ -257,7 +258,9 @@ auloractl go-live
 - **The backup service lists every stored file in memory.** Its 512 MB are enough for about 480,000 files.
   With more, a backup says how much it needs before it begins, and `BACKUP_MEMORY_LIMIT` gives it that.
 - By default all copies are on the disk that also holds the data, and `check` and `doctor` say so. Set
-  `BACKUP_S3_ENDPOINT_URL` for a second copy somewhere else. Each backup compares the sizes there and reads
+  `BACKUP_S3_ENDPOINT_URL` for a second copy somewhere else. It needs a bucket of its own: a backup copies the whole
+  bucket with the files, so in the same one each would contain all the ones before. `auloractl`, `setup` and the backup
+  itself refuse that. Each backup compares the sizes there and reads
   a thirtieth of the files back, so that damage is found within a month and repaired. Some providers
   charge for that.
 - A restored server sends **no mail, push, webhook or licence report** until `go-live`. The same is true
@@ -274,7 +277,8 @@ auloractl go-live
   file is deleted from it, also not after the usual 30 days**. `doctor` and the owners' overview say so
   from the first day, and owners get a mail after 14 days and then each week. What a failed update left
   behind holds up nothing, and `--forget` removes it too. A restore works in a database `aulora_restore_<time>`, with a
-  comment that says so. What only has such a name is never removed.
+  comment that says so, and one that is kept has another. What only has such a name is never removed, and `--undo` never
+  goes back to it. If the first previews kept it, both commands say how to tell Aulora so.
 - **Files that are lost are named, and stop a restore.** The server keeps the data that it had. `--force`
   goes on without them, for good: their versions then say that they are lost, and older ones can be
   brought back. The same goes for `--undo` and for `auloractl rollback --restore-backup`. Both read every file whole,
@@ -428,7 +432,8 @@ restart or another server goes on where it stopped. Two things take time:
   half of what is stored if that is more. Expect weeks for a large bucket.
 
 **The old key can go** once the server has looked through the whole database and found nothing of it.
-`auloractl key remove 1` then says which backups still need the key, saves it to `old-key-1.json`, and takes
+`auloractl key remove 1` then says which backups still need the key. If the public address changed since, it also names
+those under the earlier one, which it can't tell from the backups of another server. Then it saves the key to `old-key-1.json`, and takes
 it out of `.env`. Before that the server tries whether the key in `.env` is really the one that this version sealed
 with. The file has that key in it and no other secret, unless the old key was in a key manager: then it
 also has what opens that. If a file with this name is there and has something else in it, nothing is changed. With Coolify, run `aulora remove-key 1` in the server and take it out of the variables by
@@ -449,7 +454,8 @@ the old key stays [until nothing needs it](#changing-the-root-key). Move
 the key.
 
 **What a new machine needs, if this one is lost:** `.env`, `vault-unseal.json`, and a backup from the second store. `.env` has the root key only wrapped, and what unwraps it is in Vault's storage alone. So every backup has a copy of
-that storage, closed as it is on the disk. The service `vault-copy` makes it, and it is always from after the dump.
+that storage, closed as it is on the disk. The service `vault-copy` makes it, and it is always from after the dump. It
+unpacks each new copy once and compares it with the storage, and makes a new one if the copy changed since.
 Backups from before `vault setup`, and those of the first previews, don't have it. So run `auloractl backup` after the setup. `auloractl check` warns if the newest backup lacks it. If one from after the setup does, owners also read so in the server settings and get mail.
 Such a backup pushes no other out, and the last ones that have the storage stay.
 `auloractl restore <name> --replace` puts it back first, opens Vault, and only then goes on with the data. It never

@@ -138,10 +138,33 @@ fn find(place: &str, got: Got<'_>) -> io::Result<Option<(File, PathBuf)>> {
     Ok(is_own.then_some((file, path)))
 }
 
+/// The disk can't give a finished file its name without a danger for others. All of it is there.
+fn unnamed(error: io::Error, path: &Path) -> io::Error {
+    if error.kind() != ErrorKind::Unsupported {
+        return error;
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let words = format!(
+        "This disk can’t give a finished file its name safely. All of it is there as “{name}”. \
+         Rename that before you remove the download here, or save it in another folder."
+    );
+    io::Error::new(ErrorKind::Unsupported, words)
+}
+
+/// What to say to people about an error of [`write`], if it knows more than that it didn't work.
+pub fn told(error: &io::Error) -> Option<String> {
+    // The system's own have no words of ours.
+    let own = error
+        .get_ref()
+        .filter(|_| error.kind() == ErrorKind::Unsupported);
+    own.map(ToString::to_string)
+}
+
 /// Writes the part behind `got` into the `place` that [`reserve`] gave. The same part twice does no
 /// harm, and a gap is an error, as is a place that isn't this download's any more. With the last one
 /// the file gets the name of its `target`, and this says where it is: a file that is there stays,
-/// and this one gets a number.
+/// and this one gets a number. If the disk can't do that, the unfinished file stays, with all that is in
+/// it, and [`told`] says so.
 pub fn write(
     place: &str,
     target: &Path,
@@ -168,7 +191,7 @@ pub fn write(
     let numbered = names(&name.to_string_lossy()).skip(1);
     let numbered = numbered.map(|name| target.with_file_name(name));
     for own in std::iter::once(target.to_owned()).chain(numbered) {
-        if publish(&path, &own)? {
+        if publish(&path, &own).map_err(|error| unnamed(error, &path))? {
             let there = Some(own);
             return Ok(Written { sum, there });
         }
@@ -369,6 +392,17 @@ mod tests {
         assert_ne!(there, path(&part));
         write(&part, &map, NONE, b"tiles", false).unwrap();
         assert_eq!(fs::read(there).unwrap(), b"slate");
+    }
+
+    #[test]
+    fn whoever_has_to_rename_a_file_is_told_which() {
+        let path = Path::new("/trip/plan.pdf.1f.aulora-part");
+        let error = unnamed(ErrorKind::Unsupported.into(), path);
+        assert!(told(&error).unwrap().contains("“plan.pdf.1f.aulora-part”"));
+        let other = unnamed(ErrorKind::StorageFull.into(), path);
+        assert_eq!(other.kind(), ErrorKind::StorageFull);
+        assert_eq!(told(&other), None);
+        assert_eq!(told(&ErrorKind::Unsupported.into()), None);
     }
 
     #[test]

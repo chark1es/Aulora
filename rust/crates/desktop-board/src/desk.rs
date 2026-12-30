@@ -341,6 +341,13 @@ pub(crate) fn form<V: 'static>(
             let words = format!("Someone else changed this {what} meanwhile. Theirs is below.");
             Some((words, true))
         }
+        Some(FormState::Earlier) => {
+            let words = format!(
+                "You wrote another text for this {what} before, and Aulora could only read it now. \
+                 It is below."
+            );
+            Some((words, true))
+        }
         Some(FormState::Refused(why)) => Some((why.clone(), true)),
         Some(FormState::Unsure) => {
             let words = "Aulora ended while this was on its way, so it may be there already.";
@@ -363,7 +370,17 @@ pub(crate) fn form<V: 'static>(
             })
     };
     let discards = form.is_some() && state != Some(&FormState::Saving);
-    let theirs = theirs.filter(|_| contested).map(|theirs| {
+    // What the person has to choose from: somebody else's text, or an earlier one of their own.
+    let is_earlier = state == Some(&FormState::Earlier);
+    let earlier = form.filter(|_| is_earlier);
+    let earlier = earlier.and_then(|form| Some(form.earlier.first()?.text.as_str()));
+    let (mine, other) = if is_earlier {
+        ("Save this one", "Take the earlier one")
+    } else {
+        ("Replace it with mine", "Take theirs")
+    };
+    let chooses = contested || is_earlier;
+    let theirs = earlier.or(theirs.filter(|_| contested)).map(|theirs| {
         kit::paragraph(name("theirs"), theirs.to_owned())
             .p_3()
             .rounded(kit::space(1))
@@ -379,22 +396,12 @@ pub(crate) fn form<V: 'static>(
             row()
                 .flex_wrap()
                 .gap_2()
-                .when(contested, |x| {
+                .when(chooses, |x| {
                     // None of them stands out: either way, somebody's words go.
-                    x.child(button(
-                        Verb::Replace,
-                        "Replace it with mine",
-                        Kind::Other,
-                        true,
-                    ))
-                    .child(button(
-                        Verb::Discard,
-                        "Take theirs",
-                        Kind::Other,
-                        true,
-                    ))
+                    x.child(button(Verb::Replace, mine, Kind::Other, true))
+                        .child(button(Verb::Discard, other, Kind::Other, true))
                 })
-                .when(!contested, |x| {
+                .when(!chooses, |x| {
                     x.child(button(Verb::Save, action, Kind::Main, ready))
                         .when(discards, |x| {
                             x.child(button(

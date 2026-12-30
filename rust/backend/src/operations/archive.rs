@@ -37,6 +37,9 @@ pub(super) struct Manifest {
     pub workspace: Option<String>,
     /// The newest migration of the database.
     pub migration: i64,
+    /// A digest of all its migrations, see `installation::fingerprint`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
     pub dump: File,
     /// The storage of the bundled Vault, from after the dump. It is closed, and holds the root
     /// key that the data needs.
@@ -573,6 +576,7 @@ mod tests {
             origin: "https://team.example".into(),
             workspace: Some("ours".into()),
             migration: 1601,
+            shape: None,
             dump: digest_file(&dump).await.unwrap().into(),
             vault: None,
             without_vault: false,

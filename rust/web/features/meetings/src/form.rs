@@ -1,7 +1,8 @@
 //! Planning a meeting, and changing one. It is a part of its own, for whoever opens it.
 use crate::{
-    Hosted, has,
+    has,
     model::{Book, Draft},
+    plan::NewMeeting,
     time::{offset, zone},
 };
 use aulora_api::{
@@ -14,7 +15,6 @@ use aulora_client_connections::{
     meeting::Form,
     words::length,
 };
-use aulora_web_shell::Route;
 use aulora_web_ui::{Choice, For, Show, TextArea, TextField, Toggle, merged};
 use aulora_web_workspace::{choose_people, workspace};
 use leptos::{prelude::*, task::spawn_local};
@@ -112,7 +112,7 @@ fn set(ids: &[Id]) -> BTreeSet<Id> {
 }
 
 impl Fields {
-    fn new(form: &Form) -> Self {
+    fn new(form: &Form, guests: bool) -> Self {
         let place = form.channel.as_ref().map(ToString::to_string);
         let [title, description, date, time, minutes, lead] =
             written(form).map(|(_, text)| RwSignal::new(text));
@@ -127,7 +127,7 @@ impl Fields {
             invite_only: RwSignal::new(form.invite_only),
             people: RwSignal::new(set(&form.people)),
             roles: RwSignal::new(set(&form.roles)),
-            guests: RwSignal::new(false),
+            guests: RwSignal::new(guests),
         }
     }
 
@@ -196,11 +196,19 @@ pub fn form(book: Book) -> AnyView {
     let Some(draft) = book.draft.get_untracked() else {
         return ().into_any();
     };
+    let mut guests = false;
     let (form, meeting) = match draft {
-        Draft::New(starts_at, minutes) => (new(book, starts_at, minutes), None),
+        Draft::New(starts_at, minutes) => {
+            // One that is still on its way, or that came back, comes first.
+            let sent = book.new.get_untracked();
+            let sent = sent.and_then(|new| new.rough.get_untracked());
+            guests = sent.as_ref().is_some_and(|sent| sent.guests);
+            let form = sent.map(|sent| sent.form);
+            (form.unwrap_or_else(|| new(book, starts_at, minutes)), None)
+        }
         Draft::Change(meeting) => (Form::of(&meeting, &offset), Some(*meeting)),
     };
-    let fields = Fields::new(&form);
+    let fields = Fields::new(&form, guests);
     let changes = meeting.is_some();
     let open_end = !changes || form.minutes.is_none();
     let lengths = with_own(&LENGTHS, form.minutes);
@@ -224,18 +232,28 @@ pub fn form(book: Book) -> AnyView {
     let names = move || own_room() || fields.invite_only.get();
     let shifted = move || fields.read().is_ok_and(|form| form.is_shifted(&offset));
     let (busy, problem) = (RwSignal::new(false), RwSignal::new(None::<String>));
+    // What becomes of a new one goes on without this form.
+    let leaves = book.new.get_untracked().filter(|_| !changes);
+    if let Some(new) = leaves {
+        on_cleanup(move || new.closed());
+    }
+    let locked = move || busy.get() || leaves.is_some_and(NewMeeting::is_leaving);
+    let said = move || {
+        let theirs = || leaves?.problem.try_get().flatten();
+        problem.get().or_else(theirs)
+    };
     let place = form.channel.clone();
     let meeting = StoredValue::new(meeting);
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        if !busy.get_untracked() {
+        if !untrack(locked) {
             save(book, fields, meeting, busy, problem);
         }
     };
     view! {
         <form on:submit=submit>
             // What is typed now wouldn't be saved any more.
-            <fieldset class="whole" disabled=move || busy.get()>
+            <fieldset class="whole" disabled=locked>
                 <TextField label="Title" value=fields.title />
                 <TextArea label="Description (optional)" value=fields.description />
                 <div class="side-by-side">
@@ -302,9 +320,9 @@ pub fn form(book: Book) -> AnyView {
                 </Show>
             </fieldset>
             <p class="problem" role="alert">
-                {move || problem.get()}
+                {said}
             </p>
-            <button class="button primary" type="submit" disabled=move || busy.get()>
+            <button class="button primary" type="submit" disabled=locked>
                 {if changes { "Save" } else { "Plan the meeting" }}
             </button>
         </form>
@@ -369,7 +387,6 @@ fn save(
 ) {
     let live = book.shell.live();
     let now = live.server_time();
-    let from = book.shell.route().get_untracked();
     problem.set(None);
     let refuse = move |message: String| {
         busy.try_set(false);
@@ -422,23 +439,8 @@ fn save(
         Ok(create) => create,
         Err(message) => return refuse(message.into()),
     };
-    busy.set(true);
-    spawn_local(async move {
-        match live.run(&create).await {
-            Ok(meeting) => {
-                // Another form can be open by now, and that one stays.
-                let is_open = !fields.title.is_disposed();
-                let guests = fields.guests.try_get_untracked() == Some(true);
-                if is_open {
-                    book.draft.set(None);
-                }
-                if guests {
-                    let hosted = Hosted::Meeting(meeting.clone());
-                    book.known.guests.set(Some(hosted));
-                }
-                book.shell.follow(from.as_ref(), &Route::Meeting(meeting));
-            }
-            Err(failure) => refuse(failure.message),
-        }
-    });
+    match book.new.get_untracked() {
+        Some(new) => new.send(form, fields.guests.get_untracked(), &create),
+        None => refuse("Meetings are switched off in this workspace.".into()),
+    }
 }

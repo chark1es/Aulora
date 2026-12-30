@@ -191,12 +191,13 @@ impl Settings {
     }
 
     /// This revision of a bot beside the one that runs now, for [`Page::Revision`]. Nothing
-    /// until all of it is here, so nobody approves something that they only see a part of.
+    /// until all of it is here, so nobody approves something that they only see a part of. The one
+    /// that runs stands alone, for whoever takes it over and has to read all of it.
     pub fn comparison(&self, bot: &Id, revision: i64) -> Option<Comparison<'_>> {
         let source = |revision| self.answer(&source_of(bot, revision)).value;
         let runs = match deployed(&self.slots, bot)? {
-            Some(runs) => Some(source(runs)?),
-            None => None,
+            Some(runs) if runs != revision => Some(source(runs)?),
+            _ => None,
         };
         let next = source(revision)?;
         Some(Comparison { next, runs })
@@ -353,7 +354,9 @@ impl Settings {
         // Rights are put together when they are saved, one by one, and nobody has to read both
         // sides of a choice again.
         let merges = !field.is_words();
-        let theirs = now.filter(|now| draft.base.as_ref() != Some(now));
+        // An empty field that came after they had begun has nothing to lose.
+        let is_nothing = |now: &String| draft.base.is_none() && now.trim().is_empty();
+        let theirs = now.filter(|now| draft.base.as_ref() != Some(now) && !is_nothing(now));
         Written {
             text: draft.text.clone(),
             changed,

@@ -16,6 +16,31 @@ fn choices(list: &'static [(&'static str, &'static str)]) -> Signal<Vec<(String,
     })
 }
 
+/// Stands in a page until the server has said what is set. Otherwise it would look as if nothing
+/// were.
+fn waits(
+    known: Signal<bool>,
+    problem: RwSignal<Option<String>>,
+    ask: impl Fn() + Copy + Send + Sync + 'static,
+) -> AnyView {
+    let failed = move || problem.with(Option::is_some);
+    view! {
+        <Show when=move || !known.get()>
+            <Show when=move || !failed()>
+                <p class="hint" role="status">
+                    "Loading what is set now…"
+                </p>
+            </Show>
+            <Show when=failed>
+                <button class="button" type="button" on:click=move |_| ask()>
+                    "Try again"
+                </button>
+            </Show>
+        </Show>
+    }
+    .into_any()
+}
+
 /// The relay for mail. Nobody but the first owner can have an account until
 /// one has accepted a test.
 #[component]
@@ -88,11 +113,13 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
                 .zip(&taken)
                 .map(|(text, taken)| text.ready_as(taken))
                 .collect();
-            if ready.iter().any(Option::is_none) {
+            // Of a field that nobody had touched before the answer, what the server has.
+            let ready: Option<Vec<String>> = ready.into_iter().collect();
+            let sent = ready.and_then(|all| <[String; 6]>::try_from(all).ok());
+            let Some(sent) = sent else {
                 problem.set(Some("Choose first which of both to keep.".into()));
                 return;
-            }
-            let sent = taken.map(|taken| taken.text);
+            };
             let [sender, host, port, username, provider, tls] = sent.clone();
             let Ok(number) = port.trim().parse::<u16>() else {
                 problem.set(Some("The port is a number, usually 587 or 465.".into()));
@@ -168,6 +195,16 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
                 "The server's environment sets this now. What you save here replaces it."
             </p>
         </Show>
+        {waits(
+            Signal::derive(move || held.with(Option::is_some)),
+            problem,
+            move || {
+                problem.set(None);
+                spawn_local(async move {
+                    look().await;
+                });
+            },
+        )}
         <form on:submit=save>
             <Choice
                 label="Send with"
@@ -250,9 +287,21 @@ pub fn SignInPage(shell: Shell) -> impl IntoView {
     let held = RwSignal::new(None::<SignInSettings>);
     let problem = RwSignal::new(None::<String>);
     let done = RwSignal::new(None::<String>);
+    // The answer to an older question says nothing about the last change.
+    let turn = StoredValue::new(0_u32);
     let load = move || {
+        let Some(own) = turn.try_update_value(|turn| {
+            *turn += 1;
+            *turn
+        }) else {
+            return;
+        };
         spawn_local(async move {
-            match shell.http().ask(&GetSignInSettings {}).await {
+            let found = shell.http().ask(&GetSignInSettings {}).await;
+            if turn.try_get_value() != Some(own) {
+                return;
+            }
+            match found {
                 Ok(found) => {
                     held.try_set(Some(found));
                 }
@@ -447,6 +496,14 @@ pub fn SignInPage(shell: Shell) -> impl IntoView {
         <p class="problem" role="alert">
             {move || problem.get()}
         </p>
+        {waits(
+            Signal::derive(move || held.with(Option::is_some)),
+            problem,
+            move || {
+                problem.set(None);
+                load();
+            },
+        )}
         {shown}
     }
 }

@@ -40,8 +40,16 @@ previews hear of it.
    done
    ```
 
-10. **Publish:** `gh workflow run rust-release.yml --ref aulora-2.0.0-rc.1 -f publish=aulora-2.0.0-rc.1`. Look at the files of
-   the run, and then agree.
+10. **Publish,** look at the files of the run, and then agree:
+
+   ```sh
+   gh workflow run rust-release.yml --ref aulora-2.0.0-rc.1 -f publish=aulora-2.0.0-rc.1 \
+     -f new-packages='proxy push server speech tools'
+   ```
+
+   The last line is only for this first time. ghcr.io refuses to talk about a package that was never there, just as it
+   does about one that can't be read for a moment. So you say which ones are new. Look at your profile under *Packages*
+   first: **none of the five may be there.**
 11. **The first time it stops after the push of the images,** because GitHub makes new packages private. Make
    all five public: `aulora-server`, `aulora-tools`, `aulora-proxy`, `aulora-push` and `aulora-speech`. Then run the failed
    job again. It doesn't ask once more.
@@ -109,7 +117,9 @@ It ends before `sign` and keeps `release-files` and `release-images` for 30 days
 
 What is approved is what goes out. The digests of the images are known before anything is pushed, and
 `publish` compares every file with what GitHub gives back, before the draft becomes public. It never uploads to a
-version that is public, and never pushes over another image. If the registry doesn't say what is there, it stops.
+version that is public, and never pushes over another image. If the registry doesn't say clearly that a tag is free,
+it stops. Only for a package that `new-packages` names does it take a refusal for "not there yet". An image that joins
+later needs that once too.
 
 **The keys that servers trust are only in [`keys.txt`](../../rust/deploy/release/keys.txt),** and in no setting on GitHub,
 where nobody would see one more. `plan` hands them to every job, and its summary shows them, with a mark on each that is

@@ -23,6 +23,8 @@ fn stream(board: &Id) -> String {
 /// [`Services::close_making`](crate::Services::close_making).
 pub struct Making {
     url: String,
+    /// How many views show it.
+    views: usize,
     preview: Loaded<Preview>,
     /// Those that can take a card, by name.
     boards: Option<Vec<BoardSummary>>,
@@ -95,6 +97,7 @@ impl Making {
         ctx.changed(Part::GitHub);
         Self {
             url: url.into(),
+            views: 1,
             preview,
             boards: None,
             board: None,
@@ -104,6 +107,24 @@ impl Making {
             list,
             one: None,
         }
+    }
+
+    /// Another view shows it too.
+    pub(crate) fn join(&mut self, ctx: &mut Ctx<'_>) {
+        self.views += 1;
+        if self.preview.problem().is_some() {
+            let question = GetPreview {
+                url: self.url.clone(),
+            };
+            self.preview.asks(ctx.read(&question));
+        }
+        ctx.changed(Part::GitHub);
+    }
+
+    /// One view is gone. Says whether that was the last.
+    pub(crate) fn is_last(&mut self) -> bool {
+        self.views = self.views.saturating_sub(1);
+        self.views == 0
     }
 
     pub(crate) fn close(self, ctx: &mut Ctx<'_>) {

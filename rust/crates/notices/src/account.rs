@@ -139,8 +139,8 @@ enum Question {
     Status,
     /// What is new in a channel, to announce it, and what is here of it.
     News(Id, Burst),
-    /// What waits in a channel, for the list.
-    Waiting(Id),
+    /// What waits in a channel, for the list, with the counts that it is for.
+    Waiting(Id, Seen),
     /// Whether these messages are still there.
     Still(Vec<Id>),
     Threads,
@@ -148,7 +148,7 @@ enum Question {
     Older(ThreadCursor),
     /// What was replied after this time. The flag says whether someone named this person
     /// and they haven't seen it.
-    Thread(Id, i64, bool, Burst),
+    Thread(Id, i64, bool, Replied, Burst),
     /// Replies in the threads of a channel that this person has nothing to do with.
     Loose(Id),
     /// What these are called.
@@ -286,9 +286,9 @@ pub(crate) struct One {
     /// Those of them that may have new ones.
     loose_due: Table<Id, ()>,
     /// The last thing that was said to this person in a thread.
-    pub(crate) said: Table<Id, Message>,
+    pub(crate) said: Table<Id, LastSaid>,
     /// For the list: what waits in a channel, and the counts that it belongs to.
-    pub(crate) words: Table<Id, (Seen, Vec<Message>)>,
+    pub(crate) words: Table<Id, Words>,
     pub(crate) calls: Table<Id, Call>,
     /// Since when a call rings, or rang, for this person.
     rung: Table<Id, i64>,
@@ -329,8 +329,57 @@ pub(crate) struct One {
     pub(crate) heard: Option<i64>,
 }
 
-/// The counts that an answer belongs to: read, unread, mentions and the last message.
-pub(crate) type Seen = (i64, u32, u32, Option<i64>);
+/// The counts that an answer belongs to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Seen {
+    read: i64,
+    pub unread: u32,
+    pub mentions: u32,
+    pub last_at: Option<i64>,
+    last_seq: Option<i64>,
+}
+
+/// What waits in a channel, for the list.
+#[derive(Debug)]
+pub(crate) struct Words {
+    /// The channel's counts now.
+    pub seen: Seen,
+    is_asked: bool,
+    /// The messages are the answer for these counts.
+    is_here: bool,
+    /// The first that they haven't read. Until the answer is here, those from before.
+    pub messages: Vec<Message>,
+}
+
+impl Words {
+    fn new(seen: Seen, messages: Vec<Message>) -> Self {
+        Self {
+            seen,
+            is_asked: false,
+            is_here: false,
+            messages,
+        }
+    }
+
+    /// Up to where the channel is read once all of this is seen, also what comes after the
+    /// messages here.
+    pub fn until(&self) -> Option<i64> {
+        let last = self.messages.last().map(|message| message.seq);
+        self.seen.last_seq.or(last)
+    }
+}
+
+/// How many replies a thread has, and when the last one came.
+type Replied = (u32, i64);
+
+/// The last thing that was said to this person in a thread.
+#[derive(Debug)]
+pub(crate) struct LastSaid {
+    /// How the thread was when somebody asked for this. Nothing if it is another one by now and
+    /// nobody has asked since.
+    of: Option<Replied>,
+    pub message: Option<Message>,
+}
 
 pub(crate) fn has(account: &dyn Known, section: Section) -> bool {
     let me = account.lists().me();
@@ -1046,25 +1095,41 @@ impl One {
             .filter_map(|channel| {
                 let counts = account.unread(&channel.id)?;
                 let direct = channel.kind.is_direct() && counts.unread > 0;
-                let seen = (counts.read, counts.unread, counts.mentions, counts.last_at);
+                let seen = Seen {
+                    read: counts.read,
+                    unread: counts.unread,
+                    mentions: counts.mentions,
+                    last_at: counts.last_at,
+                    last_seq: counts.last_seq,
+                };
                 (counts.mentions > 0 || direct).then(|| (channel.id.clone(), seen))
             })
             .collect();
-        sort(&mut waits, |(_, a), (_, b)| a.3 > b.3);
+        sort(&mut waits, |(_, a), (_, b)| a.last_at > b.last_at);
         waits.truncate(WORDS);
         self.words
             .retain(|channel, _| waits.iter().any(|(own, _)| own == channel));
+        let mut asks = vec![];
         for (channel, seen) in waits {
-            let known = self.words.get(&channel).map(|(own, _)| *own);
-            if known != Some(seen) {
-                // Marked at once, so that nobody asks twice for the same.
-                let old = self.words.remove(&channel);
-                let messages = old.map(|(_, messages)| messages).unwrap_or_default();
-                self.words.insert(channel.clone(), (seen, messages));
-                if self.listed {
-                    self.want(Question::Waiting(channel));
-                }
+            let new = || Words::new(seen, vec![]);
+            let own = self.words.get_or(channel.clone(), new);
+            if own.seen != seen {
+                let mut messages = mem::take(&mut own.messages);
+                // Any of them can be deleted. While nobody looks, nobody asks which.
+                messages.retain(|message| self.listed && message.seq > seen.read);
+                *own = Words::new(seen, messages);
             }
+            if self.listed && !own.is_asked {
+                own.is_asked = true;
+                asks.push((channel, seen));
+            }
+        }
+        for (channel, seen) in asks {
+            // One for older counts that hasn't left is of no use any more.
+            let older =
+                |one: &Question| matches!(one, Question::Waiting(own, _) if *own == channel);
+            self.todo.retain(|one| !older(one));
+            self.want(Question::Waiting(channel, seen));
         }
         let mut who = self.people();
         who.extend(self.unnamed(&*cx.accounts));
@@ -1143,7 +1208,7 @@ impl One {
                 };
                 accounts.ask(number, &history)
             }
-            Question::Waiting(channel) => {
+            Question::Waiting(channel, _) => {
                 let read = accounts.account(number)?.unread(channel)?.read;
                 let history = History {
                     channel: channel.clone(),
@@ -1161,7 +1226,7 @@ impl One {
                 let before = Some(from.clone());
                 accounts.ask(number, &Threads { before })
             }
-            Question::Thread(thread, _, _, burst) => {
+            Question::Thread(thread, .., burst) => {
                 let (from, limit) = burst.next();
                 let thread = GetThread {
                     thread: thread.clone(),
@@ -1263,12 +1328,15 @@ impl One {
             Question::News(channel, burst) => {
                 self.news(channel, burst.clone(), read::<Window>(text)?, cx);
             }
-            Question::Waiting(channel) => {
+            Question::Waiting(channel, seen) => {
                 let window = read::<Window>(text)?;
                 let me = &self.me;
-                if let Some((_, messages)) = self.words.get_mut(channel) {
+                // With other counts by now, another question is on its way, or comes with the list.
+                let own = self.words.get_mut(channel);
+                if let Some(own) = own.filter(|own| own.seen == *seen) {
                     let all = window.messages.into_iter();
-                    *messages = all.filter(|message| is_news(message, me)).collect();
+                    own.messages = all.filter(|message| is_news(message, me)).collect();
+                    own.is_here = true;
                 }
             }
             Question::Still(messages) => {
@@ -1289,9 +1357,9 @@ impl One {
             }
             Question::Threads => self.all_threads(read::<ThreadPage>(text)?, cx),
             Question::Older(_) => self.older_threads(read::<ThreadPage>(text)?),
-            Question::Thread(_, from, mentioned, burst) => {
+            Question::Thread(_, from, mentioned, of, burst) => {
                 let view = read::<ThreadView>(text)?;
-                self.thread(view, burst.clone(), *from, *mentioned, cx);
+                self.thread(view, burst.clone(), (*from, *mentioned, *of), cx);
             }
             Question::Loose(channel) => {
                 self.loose_replies(channel, read::<LooseReplies>(text)?, cx);
@@ -1329,7 +1397,9 @@ impl One {
     pub fn listed(&mut self, cx: &mut Cx<'_>) {
         if self.listed {
             self.look_at_threads(0, cx);
-            self.words.retain(|_, (_, messages)| !messages.is_empty());
+            // What isn't here is asked for now.
+            self.words.retain(|_, own| own.is_here);
+            self.said.retain(|_, said| said.message.is_some());
         } else {
             self.older = None;
             self.next.clone_from(&self.second);
@@ -1418,7 +1488,9 @@ impl One {
         if let Some(waits) = &mut self.waits {
             waits.retain(|one| one.channel.as_ref() != Some(channel));
         }
-        self.said.retain(|_, message| message.channel != *channel);
+        let elsewhere = |message: &Message| message.channel != *channel;
+        self.said
+            .retain(|_, said| said.message.as_ref().is_none_or(elsewhere));
         let own = |place: &Place| place.channel() == Some(channel);
         for saying in self.sayings.extract_if(.., |one| own(&one.place)) {
             done(&saying, Outcome::Nothing, cx.step);

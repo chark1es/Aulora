@@ -7,17 +7,15 @@ use aulora_api::{
 };
 use aulora_client_chat::{
     ById,
-    unread::{Total, Turns, total},
+    unread::{Total, Turns, followed, total},
 };
 use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_shell::Shared;
-use aulora_web_workspace::{Workspace, workspace};
+use aulora_web_workspace::{MISSED, Workspace, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use std::{cell::Cell, collections::BTreeSet, time::Duration};
 
-/// The server allows 256 streams on one connection, and open channels need
-/// some too. Channels beyond this many are asked for now and then.
-const FOLLOWED: usize = 180;
+/// Not every channel can have a stream. The others are asked for this often.
 const ASK_AGAIN: Duration = Duration::from_secs(60);
 const SOON: Duration = Duration::from_millis(300);
 
@@ -31,6 +29,8 @@ pub struct Counts {
     threads: Shared<u32>,
     following: StoredValue<ById<Subscription>, LocalStorage>,
     asking: StoredValue<bool>,
+    /// The last question about all channels got no answer.
+    stale: StoredValue<bool>,
 }
 
 thread_local! {
@@ -50,6 +50,7 @@ pub(crate) fn begin() {
         threads: Shared::new(0),
         following: StoredValue::new_local(ById::new()),
         asking: StoredValue::new(false),
+        stale: StoredValue::new(false),
     };
     COUNTS.set(Some(counts));
     aulora_web_notices::feed(counts.unread());
@@ -76,7 +77,7 @@ pub(crate) fn begin() {
                 counts.ask(vec![mark.id]);
             }
         }
-        "threads" => {
+        "threads" | MISSED => {
             counts.threads.update(|n| *n = n.wrapping_add(1));
             counts.ask_all_soon();
         }
@@ -159,51 +160,77 @@ impl Counts {
     /// Asks for the counts, then follows each channel from there on.
     fn ask(&self, channels: Vec<Id>) {
         let counts = *self;
-        let user = self.workspace.shell().user();
-        let own = user.get_untracked();
         spawn_local(async move {
-            for some in channels.chunks(MAX_CHANNELS) {
-                let question = UnreadCounts {
-                    channels: some.to_vec(),
-                };
-                let http = counts.workspace.shell().http();
-                let turn = counts.turns.try_update_value(Turns::ask);
-                let turn = turn.unwrap_or_default();
-                // The next connection asks again.
-                let Ok(found) = http.ask(&question).await else {
-                    return;
-                };
-                if user.with_untracked(|now| *now != own) {
-                    // These are the counts of whoever was signed in before.
-                    return;
-                }
-                for one in &found {
-                    counts.subscribe(one);
-                }
-                let visible = counts.workspace.channels();
-                counts.unread.update(|unread| {
-                    for one in found {
-                        // It can be gone since the question.
-                        if visible.with_untracked(|c| c.contains_key(&one.channel)) {
-                            counts.take(unread, one, turn);
-                        }
-                    }
-                });
-            }
+            counts.answer(channels).await;
         });
     }
 
-    fn subscribe(&self, from: &Unread) {
-        let known = self
-            .following
-            .with_value(|f| f.contains_key(&from.channel) || f.len() >= FOLLOWED);
-        if known {
-            return;
+    /// Whether all of it was answered.
+    async fn answer(self, channels: Vec<Id>) -> bool {
+        let user = self.workspace.shell().user();
+        let own = user.get_untracked();
+        for some in channels.chunks(MAX_CHANNELS) {
+            let question = UnreadCounts {
+                channels: some.to_vec(),
+            };
+            let http = self.workspace.shell().http();
+            let turn = self.turns.try_update_value(Turns::ask);
+            let turn = turn.unwrap_or_default();
+            // The next connection asks again.
+            let Ok(found) = http.ask(&question).await else {
+                self.subscribe();
+                return false;
+            };
+            if user.with_untracked(|now| *now != own) {
+                // These are the counts of whoever was signed in before.
+                return true;
+            }
+            let visible = self.workspace.channels();
+            self.unread.update(|unread| {
+                for one in found {
+                    // It can be gone since the question.
+                    if visible.with_untracked(|c| c.contains_key(&one.channel)) {
+                        self.take(unread, one, turn);
+                    }
+                }
+            });
         }
+        self.subscribe();
+        true
+    }
+
+    /// Follows the channels that need it most, each from its counts on.
+    fn subscribe(&self) {
+        let first = self.workspace.channels().with_untracked(|channels| {
+            let is_own = |id: &Id| {
+                let channel = channels.get(id);
+                channel.is_some_and(|channel| channel.joined || channel.kind.is_direct())
+            };
+            self.unread
+                .with_untracked(|unread| followed(unread.values(), is_own))
+        });
+        let gone = self.following.try_update_value(|following| {
+            let gone = following.keys().filter(|id| !first.contains_key(id));
+            let gone: Vec<Id> = gone.cloned().collect();
+            let gone = gone.iter().filter_map(|id| following.remove(id));
+            gone.collect::<Vec<Subscription>>()
+        });
+        // Before the new ones, or the server could have no room for them.
+        for old in gone.unwrap_or_default() {
+            old.end();
+        }
+        for (channel, cursor) in first.iter() {
+            if !self.following.with_value(|f| f.contains_key(channel)) {
+                self.subscribe_to(channel, *cursor);
+            }
+        }
+    }
+
+    fn subscribe_to(&self, channel: &Id, cursor: i64) {
         let counts = *self;
-        let stream = format!("activity:{}", from.channel);
+        let stream = format!("activity:{channel}");
         let live = self.workspace.shell().live();
-        let subscription = live.subscribe_from(&stream, Some(from.cursor), move |update| {
+        let subscription = live.subscribe_from(&stream, Some(cursor), move |update| {
             let data = match update {
                 StreamUpdate::Snapshot { data, .. } => data,
                 StreamUpdate::Event {
@@ -218,7 +245,7 @@ impl Counts {
             }
         });
         self.following.update_value(|following| {
-            following.insert(from.channel.clone(), subscription);
+            following.insert(channel.clone(), subscription);
         });
     }
 
@@ -231,11 +258,13 @@ impl Counts {
         set_timeout(
             move || {
                 counts.asking.set_value(false);
-                counts.ask(
-                    counts
-                        .unread
-                        .with_untracked(|u| u.keys().cloned().collect()),
-                );
+                let all = counts
+                    .unread
+                    .with_untracked(|u| u.keys().cloned().collect());
+                spawn_local(async move {
+                    // A channel with a stream of its own is asked for only here.
+                    counts.stale.set_value(!counts.answer(all).await);
+                });
             },
             SOON,
         );
@@ -243,6 +272,9 @@ impl Counts {
 
     /// The channels that have no stream of their own.
     fn ask_rest(&self) {
+        if self.stale.get_value() && self.workspace.online() {
+            self.ask_all_soon();
+        }
         let rest: Vec<Id> = self.workspace.channels().with_untracked(|channels| {
             self.following.with_value(|following| {
                 let own = channels.values().filter(|c| {

@@ -8,7 +8,7 @@ use crate::{
     time::{moment, zone},
 };
 use aulora_api::{
-    Id,
+    Code, Id,
     access::{Addon, Permission},
     calendar::COPY_NOTICE,
     connections::{Access, Connections, Service, State},
@@ -22,7 +22,7 @@ use aulora_client_connections::{
     words::length,
 };
 use aulora_web_identity::{act, run};
-use aulora_web_shell::{Place, Route};
+use aulora_web_shell::{Place, Route, failed};
 use aulora_web_ui::{Confirm, Show, Toggle};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
@@ -34,6 +34,8 @@ pub fn page(place: Place, id: Id) -> AnyView {
     // The stream has those that aren't over. The server knows the others.
     let other = RwSignal::new(None::<Meeting>);
     let refused = RwSignal::new(None::<String>);
+    // The server couldn't say it now. It can in a moment.
+    let unread = RwSignal::new(None::<String>);
     let live = move || id.with_value(|id| book.meeting(id));
     let meeting = Memo::new(move |was: Option<&Option<Meeting>>| {
         let known = live().or_else(|| other.get());
@@ -48,24 +50,35 @@ pub fn page(place: Place, id: Id) -> AnyView {
         let known = book.read(|_| ()).is_some() || book.closed.with(Option::is_some);
         known && live().is_none()
     });
+    let ask = move || {
+        let question = GetMeeting {
+            meeting: id.get_value(),
+        };
+        spawn_local(async move {
+            let answer = book.shell.http().ask(&question).await;
+            if unread.is_disposed() {
+                return;
+            }
+            unread.set(None);
+            match answer {
+                Ok(found) => {
+                    refused.set(None);
+                    other.set(Some(found));
+                }
+                Err(failure) if matches!(failure.code, Code::Unavailable | Code::RateLimited) => {
+                    unread.set(Some(failure.message));
+                }
+                Err(failure) => {
+                    other.set(None);
+                    refused.set(Some(failure.message));
+                }
+            }
+        });
+    };
     on_change(move || {
         // Also when it ends while someone looks at it.
         if missing.get() {
-            let question = GetMeeting {
-                meeting: id.get_value(),
-            };
-            spawn_local(async move {
-                match book.shell.http().ask(&question).await {
-                    Ok(found) => {
-                        refused.try_set(None);
-                        other.try_set(Some(found));
-                    }
-                    Err(failure) => {
-                        other.try_set(None);
-                        refused.try_set(Some(failure.message));
-                    }
-                }
-            });
+            ask();
         }
     });
     // After a new start of the page too.
@@ -94,13 +107,14 @@ pub fn page(place: Place, id: Id) -> AnyView {
                 <a href=Route::Meetings.to_string()>"All meetings"</a>
             </p>
             <h1>{move || title.get()}</h1>
+            // Also over one that has just ended: what stands here is from before.
+            {failed(book.shell, move || unread.get(), ask)}
             <Show
                 when=move || here.get()
                 fallback=move || {
+                    let waits = move || unread.with(Option::is_none).then(|| "Loading…".to_owned());
                     view! {
-                        <p role="status">
-                            {move || refused.get().unwrap_or_else(|| "Loading…".into())}
-                        </p>
+                        <p role="status">{move || refused.get().or_else(waits)}</p>
                     }
                 }
             >

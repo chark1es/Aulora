@@ -54,14 +54,12 @@ pub fn unsaved_mark(account: u64, cx: &App) -> Option<u64> {
     model.read(cx).unsaved_mark()
 }
 
-/// What of a server is lost if the app ends now: a note that this computer couldn't keep. The
-/// others are there again after a restart.
-pub(crate) fn unkept(server: &str, cx: &App) -> Option<SharedString> {
-    let access = aulora_feature::account(server, cx)?;
+/// The same for those that only the memory has. Ask after [`aulora_feature::rest`], and once the
+/// store is done with it.
+pub fn unwritten_mark(account: u64, cx: &App) -> Option<u64> {
+    let access = aulora_feature::numbered(account, cx)?;
     let model = access.shared::<Model>(model::SHARED, cx)?;
-    let is_lost = model.read(cx).is_refused();
-    is_lost
-        .then(|| "This computer couldn’t keep a note about someone, and it isn’t saved yet.".into())
+    model.read(cx).unwritten_mark()
 }
 
 /// Everybody.
@@ -133,10 +131,6 @@ impl Feature for People {
 
     fn look_up(&self, server: &str, phrase: &str, cx: &mut App) {
         self.0.look(server, phrase, cx);
-    }
-
-    fn busy(&self, server: &str, cx: &App) -> Option<SharedString> {
-        unkept(server, cx)
     }
 
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {

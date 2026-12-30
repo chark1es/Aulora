@@ -236,6 +236,17 @@ fn current(column: &Column, room: (f32, f32), top: f32, zoom: f32) -> usize {
     column.len().saturating_sub(1)
 }
 
+/// What is selected of a page, and where. Without the places of its letters it is all of it.
+fn taken(chosen: Chosen, page: usize, words: &Words) -> (String, Vec<Area>) {
+    match words {
+        Words::Placed(text) => {
+            let letters = chosen.on(page, text);
+            (select::words(text, &letters), select::lines(text, letters))
+        }
+        Words::Bare { text, lines, .. } => (text.to_string(), lines.to_vec()),
+    }
+}
+
 /// The next larger or smaller step.
 fn zoomed(now: f32, larger: bool) -> f32 {
     let mut steps = ZOOMS.into_iter();
@@ -413,8 +424,8 @@ impl PdfView {
 
     fn cover(&self, cx: &App) -> Cover {
         let pages = self.pages.read(cx);
-        select::cover(self.chosen, |page| match pages.text(page) {
-            Some(text) => Known::Text(text),
+        select::cover(self.chosen, |page| match pages.selected(page) {
+            Some(words) => Known::Here(words.is_complete()),
             None if pages.is_unread(page) => Known::Failed,
             None => Known::Waits,
         })
@@ -431,10 +442,8 @@ impl PdfView {
         let pages = self.pages.read(cx);
         let (mut texts, mut parts) = (vec![], vec![]);
         for page in chosen.pages() {
-            let text = pages.text(page)?;
-            let letters = chosen.on(page, text);
-            texts.push(select::words(text, &letters));
-            let lines = select::lines(text, letters);
+            let (text, lines) = taken(chosen, page, pages.selected(page)?);
+            texts.push(text);
             if let (false, Ok(page)) = (lines.is_empty(), u32::try_from(page)) {
                 parts.push(Part { page, lines });
             }
@@ -1127,7 +1136,7 @@ impl Render for PdfView {
 
 #[cfg(test)]
 mod tests {
-    use aulora_api::files::Pages as Sizes;
+    use aulora_api::files::{PageText, Pages as Sizes};
     use aulora_feature::fixtures::id;
 
     use super::*;
@@ -1163,6 +1172,27 @@ mod tests {
         assert_eq!(at(980.), 2);
         // In the space between two pages it is the next one, and below all of them the last.
         assert_eq!((at(330.), at(5_000.)), (1, 2));
+    }
+
+    #[test]
+    fn a_page_in_the_middle_is_taken_the_same_without_the_places_of_its_letters() {
+        let place = |at: usize| [at as f32, if at < 6 { 0. } else { 12. }, at as f32 + 1., 0.];
+        let mut boxes: Vec<Area> = (0..12).map(place).collect();
+        boxes.iter_mut().for_each(|area| area[3] = area[1] + 10.);
+        boxes[5] = [0.; 4];
+        let text = PageText {
+            text: "Tiles\nand oak".chars().take(12).collect(),
+            boxes,
+            complete: true,
+            missing: false,
+        };
+        let chosen = Chosen {
+            from: Spot { page: 0, at: 3 },
+            to: Spot { page: 2, at: 1 },
+        };
+        let bare = taken(chosen, 1, &Words::bare(&text));
+        assert_eq!((bare.0.as_str(), bare.1.len()), ("Tiles\nand oa", 2));
+        assert_eq!(bare, taken(chosen, 1, &Words::Placed(Arc::new(text))));
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! What a letter is about, if that can be over before the letter goes out. With a relay that is
 //! down it waits for hours, and by then a code was replaced or an invite revoked.
 //!
-//! Right before each try the mail job asks whoever wrote the letter whether it still counts, and
-//! tells them afterwards what became of it. News, such as a changed password, stays true, so
+//! Right before each try the mail job asks whoever wrote the letter whether it still counts and what
+//! it has to say by now, and tells them afterwards what became of it. News, such as a changed password, stays true, so
 //! it is about nothing here.
 use crate::{Ctx, Result, State, access, administration::Alarm, bots, identity};
 use aulora_api::{Id, access::InviteMail};
@@ -31,6 +31,29 @@ pub(crate) enum About {
     Bots(Vec<Id>),
 }
 
+/// What there is to say at the moment when a letter goes out.
+pub(super) enum Still {
+    /// Nothing. It doesn't count any more.
+    Nothing,
+    AsWritten,
+    /// It is about something that changes, so it says how that is now.
+    Now(String),
+}
+
+impl Still {
+    fn counts(counts: bool) -> Self {
+        if counts {
+            Self::AsWritten
+        } else {
+            Self::Nothing
+        }
+    }
+
+    fn says(words: Option<String>) -> Self {
+        words.map_or(Self::Nothing, Self::Now)
+    }
+}
+
 /// What became of a letter. A `reason` is a sentence for people.
 pub(super) enum Fate {
     /// The relay has taken it.
@@ -54,14 +77,18 @@ impl About {
         }
     }
 
-    pub(super) async fn counts(&self, state: &State, db: &mut PgConnection) -> Result<bool> {
-        match self {
-            Self::Invite(invite) => access::invite_counts(db, invite, state.now()).await,
-            Self::Code { proof, number } => identity::code_counts(db, proof, *number).await,
-            Self::Reset(token) => identity::reset_counts(db, token).await,
-            Self::Alarm { alarm, owner } => alarm.counts(state, db, owner).await,
-            Self::Bots(waiting) => bots::wait(db, waiting).await,
-        }
+    pub(super) async fn still(&self, state: &State, db: &mut PgConnection) -> Result<Still> {
+        Ok(match self {
+            Self::Invite(invite) => {
+                Still::counts(access::invite_counts(db, invite, state.now()).await?)
+            }
+            Self::Code { proof, number } => {
+                Still::counts(identity::code_counts(db, proof, *number).await?)
+            }
+            Self::Reset(token) => Still::counts(identity::reset_counts(db, token).await?),
+            Self::Alarm { alarm, owner } => Still::says(alarm.words(state, db, owner).await?),
+            Self::Bots(waiting) => Still::says(bots::waiting(state, db, waiting).await?),
+        })
     }
 
     pub(super) async fn became(&self, ctx: &mut Ctx, fate: Fate) -> Result<()> {

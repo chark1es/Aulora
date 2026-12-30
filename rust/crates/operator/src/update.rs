@@ -296,11 +296,10 @@ impl Updater<'_> {
     }
 
     /// What it says has to survive a power cut before anything relies on it. So nothing begins on
-    /// a disk that can't promise that.
+    /// a disk that can't promise that, and nothing takes its next step there: the folder can have
+    /// been moved since it began.
     fn write(&self, journal: &Journal) -> anyhow::Result<()> {
-        if !self.journal_path().exists() {
-            env_file::lasts(&self.folder.state())?;
-        }
+        self.machine.lasts(&self.folder.state())?;
         write_private(&self.journal_path(), &serde_json::to_vec_pretty(journal)?)
     }
     fn note(&self, update: &Update) -> anyhow::Result<()> {
@@ -499,7 +498,9 @@ impl Updater<'_> {
 
     /// Opens the new version. Running it again is safe, and it never goes back.
     fn accept(&self, update: Update) -> anyhow::Result<()> {
-        let schema_changed = Some(self.operator(&["schema"])?) != update.schema;
+        let schema = self.operator(&["schema"])?;
+        let before = update.schema.as_deref();
+        let schema_changed = before.is_none_or(|before| !is_same_schema(before, &schema));
         self.step("The new version is well. Starting everything else");
         self.end_trial()?;
         self.up(&["--remove-orphans"])?;
@@ -698,7 +699,8 @@ impl Updater<'_> {
         // knows, and then this stops: an earlier version of this program could have let people
         // in already, with the same words in the journal.
         let schema = self.operator(&["schema"])?;
-        if Some(&schema) != update.schema.as_ref() {
+        let before = update.schema.as_deref();
+        if before.is_none_or(|before| !is_same_schema(before, &schema)) {
             self.step("Restoring the database");
             self.operator(&["restore", backup, "--rewind"])?;
         }
@@ -710,6 +712,18 @@ impl Updater<'_> {
         let Some(journal) = self.journal()? else {
             return Ok(false);
         };
+        // What still has to write down a step isn't taken up again on a disk that may forget it.
+        // The others only start what is there, and can do that twice.
+        let writes = match &journal {
+            Journal::Update(update) => {
+                matches!(update.stage, Stage::Switched | Stage::GoingBack)
+            }
+            Journal::Rollback(_) => true,
+            Journal::Away { .. } => false,
+        };
+        if writes {
+            self.machine.lasts(&self.folder.state())?;
+        }
         self.end_leftovers()?;
         match journal {
             Journal::Update(mut update) => match update.stage {
@@ -863,8 +877,10 @@ impl Updater<'_> {
             self.compose(&["rm", "--stop", "--force", "server", "backup"])?;
             rollback.old.put(self.folder)?;
             let mut refused = None;
-            let as_before =
-                |schema: &String| Ok::<_, anyhow::Error>(self.operator(&["schema"])? == *schema);
+            let as_before = |schema: &String| {
+                let now = self.operator(&["schema"])?;
+                Ok::<_, anyhow::Error>(is_same_schema(schema, &now))
+            };
             // After a power cut it may be in place already.
             if let Some(schema) = &rollback.schema
                 && as_before(schema)?
@@ -1016,6 +1032,13 @@ impl Updater<'_> {
         self.compose(&["restart", "server"])?;
         self.gate()
     }
+}
+
+/// Whether two answers of `aulora schema` are about the same migrations. The two can be from
+/// different versions, and a later one may say more at the end. What both say has to agree.
+fn is_same_schema(one: &str, other: &str) -> bool {
+    let mut parts = one.trim().split(':').zip(other.trim().split(':'));
+    parts.all(|(one, other)| one == other)
 }
 
 /// Where a server with these settings looks for new versions.
@@ -1390,6 +1413,17 @@ mod tests {
     }
 
     #[test]
+    fn a_migration_with_a_lower_number_is_another_schema() {
+        assert!(is_same_schema("1751:120:aa", "1751:120:aa"));
+        // One came between the others, or one took the place of another.
+        assert!(!is_same_schema("1751:120:aa", "1751:121:bb"));
+        assert!(!is_same_schema("1751:120:aa", "1751:120:bb"));
+        // The version before didn't say as much. That alone is no change.
+        assert!(is_same_schema("1751:120", "1751:120:aa"));
+        assert!(!is_same_schema("1751:119", "1751:120:aa") && !is_same_schema("", "1751:120"));
+    }
+
+    #[test]
     fn a_job_that_fails_is_quoted() {
         let place = Temporary::create();
         let fake = Fake::new(|call| {
@@ -1666,6 +1700,62 @@ mod tests {
             assert!(world.writes >= written, "{case:?}");
             assert!(!world.trial && !world.maintenance, "{case:?}");
             assert_eq!(world.running.as_deref(), Some(version.as_str()));
+        }
+    }
+
+    /// The folder was moved to a disk that can't promise to keep a name, after the update began.
+    #[test]
+    fn what_was_interrupted_goes_no_further_on_a_disk_that_forgets() {
+        let interrupted = |cut: Option<usize>, back: bool| {
+            let world = Rc::new(RefCell::new(World {
+                migrates: true,
+                ..World::default()
+            }));
+            let (place, fake) = stage(world.clone());
+            let updater = updater(&place, &fake);
+            updater.download(offer("2.1.0")).unwrap();
+            if back {
+                updater.install().unwrap();
+            }
+            let begin = fake.calls.borrow().len();
+            (world.borrow_mut().calls, world.borrow_mut().cut) = (0, cut.map(|at| (at, true)));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = if back {
+                    updater.rollback(true, false)
+                } else {
+                    updater.install()
+                };
+            }));
+            world.borrow_mut().cut = None;
+            let calls = fake.calls.borrow()[begin..].to_vec();
+            if cut.is_none() {
+                done.unwrap();
+                return calls;
+            }
+            assert!(done.is_err_and(|cause| cause.is::<PowerCut>()));
+            let journal = std::fs::read(updater.journal_path()).unwrap();
+            let before = fake.calls.borrow().len();
+            fake.forgets.set(true);
+            let refused = updater.resume().unwrap_err();
+            assert!(refused.to_string().contains("can't promise"), "{refused:#}");
+            assert_eq!(fake.calls.borrow().len(), before, "it touched something");
+            // The next word isn't written either, if the disk changes under a running update.
+            let said = updater.journal().unwrap().unwrap();
+            assert!(updater.write(&said).is_err());
+            assert_eq!(std::fs::read(updater.journal_path()).unwrap(), journal);
+            // On a disk that keeps it, everything goes on.
+            fake.forgets.set(false);
+            assert!(updater.resume().unwrap());
+            assert!(updater.journal().unwrap().is_none());
+            calls
+        };
+        for (back, call) in [
+            (false, "up -d server"),
+            (true, "rm --stop --force server backup"),
+        ] {
+            let calls = interrupted(None, back);
+            let at = calls.iter().position(|said| said.contains(call));
+            interrupted(Some(at.unwrap() + 1), back);
         }
     }
 

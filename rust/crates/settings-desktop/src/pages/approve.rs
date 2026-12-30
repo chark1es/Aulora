@@ -9,13 +9,13 @@ use aulora_client_notes::{Kind, Part, folded, lines};
 use aulora_settings::{
     Page,
     bot::{FileChange, changes, plain, variables},
-    words::RIGHTS,
+    words::{self, RIGHTS},
 };
 use aulora_ui_gpui::kit;
 use gpui::{Role, SharedString, div, prelude::*};
 use std::rc::Rc;
 
-use super::{account::change, bots::runner, called, may};
+use super::{about, account::change, bots::runner, called, may};
 use crate::{form::Form, view::View, when::moment};
 
 /// Drawing a large file all at once takes too long. The rest comes with a button.
@@ -167,16 +167,13 @@ pub fn revision(view: &mut View, id: &Id, revision: i64, form: &mut Form) {
         "Revision {revision} of {}, made by {by}, {at}.",
         bot.name
     ));
-    if bot.deployed == Some(revision) {
-        form.status("compared", "It is deployed now.", false);
-    } else {
-        differences(view, form, &found);
-    }
+    differences(view, form, &found, bot.deployed == Some(revision));
     approve(view, form, &bot, revision);
 }
 
-fn differences(view: &View, form: &mut Form, found: &Compared) {
+fn differences(view: &View, form: &mut Form, found: &Compared, runs: bool) {
     let words = match &found.runs {
+        _ if runs => "It is deployed now. This is all of its code.".into(),
         Some(runs) => format!("Compared with revision {}, which runs now.", runs.revision),
         None => "Nothing of this bot is deployed, so all of it is new.".into(),
     };
@@ -289,16 +286,29 @@ fn approve(view: &mut View, form: &mut Form, bot: &Bot, revision: i64) {
         return;
     };
     runner(form, &found);
-    if !found.hosting || bot.deployed == Some(revision) {
+    if !found.hosting {
         return;
     }
-    if !bot.enabled {
-        form.text("It is switched off, and starts once somebody switches it on.");
-    }
-    form.text("This exact code runs then, with all of the bot’s variables and rights.");
+    let action = if bot.deployed == Some(revision) {
+        if let Some(by) = &bot.deployed_by {
+            let me = about(view, form.cx, |account, _| account.kept.user.clone()).ok();
+            if me.as_ref() == Some(by) {
+                return form.text("You deployed it.");
+            }
+            form.text(format!("{} deployed it.", called(view, by, form.cx)));
+        }
+        form.text(words::TAKE_OVER);
+        "Take it over"
+    } else {
+        if !bot.enabled {
+            form.text("It is switched off, and starts once somebody switches it on.");
+        }
+        form.text("This exact code runs then, with all of the bot’s variables and rights.");
+        "Deploy this revision"
+    };
     let can = may(view, form.cx, |rights| rights.bot(bot));
     let id = bot.id.clone();
-    form.guarded("deploy", "Deploy this revision", can, move |view, _, cx| {
+    form.guarded("deploy", action, can, move |view, _, cx| {
         let command = Deploy {
             bot: id.clone(),
             revision,

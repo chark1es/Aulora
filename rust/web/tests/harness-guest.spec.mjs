@@ -328,6 +328,7 @@ test("each end of a visit has its own words", async ({ page, server }) => {
     ["expired", "Your request expired", true],
     ["removed", "You were removed from the call", false],
     ["displaced", "Another call has begun here", false],
+    ["putOut", "You were taken out of the call", true],
   ]) {
     await page.goto("about:blank");
     await ask(page, visit);
@@ -335,6 +336,26 @@ test("each end of a visit has its own words", async ({ page, server }) => {
     await expect(heading(page)).toHaveText(title);
     await expect(button(page, "Ask again")).toHaveCount(again ? 1 : 0);
   }
+});
+
+test("whoever was taken out can ask again while their link works", async ({ page, server }) => {
+  const visit = new Visit(server);
+  await ask(page, visit);
+  await visit.is("putOut");
+  await button(page, "Ask again").click();
+  await expect(heading(page)).toHaveText("Roof repairs");
+
+  await page.goto("about:blank");
+  await ask(page, visit);
+  // It ended together with the membership of whoever made it.
+  await visit.answer("preview", null, gone);
+  const asked = async () => (await visit.sent("preview")).length;
+  const before = await asked();
+  await visit.is("putOut");
+  await expect(heading(page)).toHaveText("You were taken out of the call");
+  await expect(page.getByText("if your link still works")).toBeVisible();
+  await expect.poll(asked).toBeGreaterThan(before);
+  await expect(button(page, "Ask again")).toHaveCount(0);
 });
 
 test("whoever wasn't let in can ask again, as somebody new", async ({ page, server }) => {

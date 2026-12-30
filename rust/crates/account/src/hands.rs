@@ -12,7 +12,7 @@ use aulora_storage::SecretVault;
 use rustls::crypto::CryptoProvider;
 
 use crate::{
-    Do, Event, Saved, Unopened, left,
+    Do, Event, Left, Notes, Saved, Unopened, left,
     net::Trust,
     thread::{self, Net},
     vault::Vault,
@@ -29,6 +29,10 @@ pub(crate) enum Hands {
     Threads {
         network: Net,
         keys: mpsc::Sender<Order>,
+        /// The key store can be busy for a while, and the app can end before that. So who has left is
+        /// written down ahead of it.
+        notes: Notes,
+        left: Option<Left>,
     },
     /// Nothing is carried out. A test takes the orders and says what came of them.
     #[cfg(any(test, feature = "fixtures"))]
@@ -63,6 +67,7 @@ impl Hands {
         agent: String,
         trust: fn(&CryptoProvider) -> T,
         vault: Vault<V>,
+        notes: Notes,
         tell: Arc<dyn Fn(Source) + Send + Sync>,
     ) -> io::Result<Self> {
         let wake = tell.clone();
@@ -76,27 +81,21 @@ impl Hands {
         Builder::new()
             .name("sign-ins".into())
             .spawn(move || serve(vault, orders, &*tell))?;
-        // The key store can be busy for a while, and the app can end before that. So who has left is
-        // written down ahead of it, and not by the interface, because a disk can be slow too.
-        let (notes, noted) = mpsc::channel::<Order>();
-        Builder::new().name("signed-out".into()).spawn(move || {
-            for order in noted {
-                if let (Some(left), Order::Do(order)) = (&left, &order) {
-                    left.note_order(order);
-                }
-                drop(keys.send(order));
-            }
-        })?;
         Ok(Self::Threads {
             network,
-            keys: notes,
+            keys,
+            notes,
+            left,
         })
     }
 
     /// Drops `guard` once the key store has done everything that was asked of it until now.
     pub fn finish(&self, guard: impl Send + 'static) {
         match self {
-            Self::Threads { keys, .. } => drop(keys.send(Order::Done(Box::new(guard)))),
+            Self::Threads { keys, notes, .. } => {
+                let keys = keys.clone();
+                notes.run(move || drop(keys.send(Order::Done(Box::new(guard)))));
+            }
             #[cfg(any(test, feature = "fixtures"))]
             Self::Played(_) => drop(guard),
         }
@@ -106,12 +105,38 @@ impl Hands {
     pub fn carry_out(&self, order: Do) {
         match (self, order) {
             // The thread lives as long as this does.
-            (Self::Threads { keys, .. }, order @ (Do::Recall | Do::Keep { .. })) => {
-                drop(keys.send(Order::Do(order)));
+            (
+                Self::Threads {
+                    keys, notes, left, ..
+                },
+                order @ (Do::Recall | Do::Keep { .. }),
+            ) => {
+                let (keys, left) = (keys.clone(), left.clone());
+                notes.run(move || {
+                    if let Some(left) = left {
+                        left.note_order(&order);
+                    }
+                    drop(keys.send(Order::Do(order)));
+                });
             }
             (Self::Threads { network, .. }, order) => network.order(order),
             #[cfg(any(test, feature = "fixtures"))]
             (Self::Played(orders), order) => orders.borrow_mut().push(order),
+        }
+    }
+
+    /// What a test's key store says to this, if somebody leaves with it: nothing is there any more.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn plays(&self, order: &Do) -> Option<Event> {
+        match (self, order) {
+            (Self::Played(_), Do::Keep { ticket, gone, .. }) if !gone.is_empty() => {
+                Some(Event::Saved {
+                    ticket: *ticket,
+                    kept: true,
+                    gone: crate::Departed::Gone,
+                })
+            }
+            _ => None,
         }
     }
 

@@ -1,5 +1,9 @@
 //! One category: its name, its exceptions, and deleting it.
-use crate::{channels::Overrides, workspace};
+use crate::{
+    asked::{GOES_ON, Turn, closes},
+    channels::Overrides,
+    workspace,
+};
 use aulora_api::{
     Id,
     access::{DeleteCategory, RenameCategory, Scope},
@@ -36,17 +40,25 @@ pub fn CategorySettings(
         is_open
     });
     shell.protect(Signal::derive(move || open.get() && title.is_changed()));
+    let turn = Turn::of(open);
+    let under_way = RwSignal::new(false);
     let rename = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         // Both names stand there while somebody has to choose.
         let Some(name) = title.ready() else { return };
         let command = RenameCategory {
             category: id.get_value(),
-            name,
+            name: name.clone(),
             before: Some(title.seen()),
         };
+        let begun = turn.now().unwrap_or_default();
+        let close = closes(open, turn, move || title.value.try_get_untracked());
         run(shell, command, move |()| {
-            open.try_set(false);
+            let stays = under_way.try_get_untracked() == Some(true) || !close();
+            if stays && turn.is(begun) {
+                title.saved(name);
+                shell.say(GOES_ON);
+            }
         });
     };
     view! {
@@ -58,7 +70,7 @@ pub fn CategorySettings(
                 </button>
             </form>
             {title.meanwhile()}
-            <Overrides scope=Scope::Category(id.get_value()) />
+            <Overrides scope=Scope::Category(id.get_value()) under_way />
             <button class="button danger" type="button" on:click=move |_| deleting.set(true)>
                 "Delete this category"
             </button>
@@ -70,8 +82,10 @@ pub fn CategorySettings(
             action="Delete"
             on_yes=Callback::new(move |()| {
                 let category = id.get_value();
+                // Another one can be in the dialog by then.
+                let close = closes(open, turn, || Some(()));
                 run(shell, DeleteCategory { category }, move |()| {
-                    open.try_set(false);
+                    close();
                 });
             })
         />

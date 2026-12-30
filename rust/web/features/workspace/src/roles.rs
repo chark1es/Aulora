@@ -1,10 +1,18 @@
 //! Roles: their order, their looks and what they allow.
-use crate::{channels::merged, permissions::RightsEditor, workspace};
-use aulora_api::access::{
-    ArrangeRoles, CreateRole, DeleteRole, EVERYONE, Permission, Permissions, Role,
-    SetRolePermissions, UpdateRole,
+use crate::{
+    asked::{GOES_ON, Turn, closes},
+    channels::merged,
+    permissions::RightsEditor,
+    workspace,
 };
-use aulora_client_settings::words::right;
+use aulora_api::{
+    Id,
+    access::{
+        ArrangeRoles, CreateRole, DeleteRole, EVERYONE, Permission, Permissions, Role,
+        SetRolePermissions, UpdateRole,
+    },
+};
+use aulora_client_settings::{Rights, Why, words::right};
 use aulora_web_identity::{act, run};
 use aulora_web_shell::Shell;
 use aulora_web_ui::{Confirm, Dialog, Flag, Show, Text, TextField, Toggle, empties};
@@ -28,20 +36,33 @@ pub(crate) fn Roles(shell: Shell) -> impl IntoView {
         let empty = empties(name);
         run(shell, command, move |_| empty());
     };
-    // Only roles below one's own can move, and the server knows which.
+    // Only roles below one's own can move, and the server wants exactly those.
     let raise = move |role: &Role| {
-        let mut order: Vec<_> = workspace()
-            .roles()
-            .get_untracked()
-            .into_iter()
-            .filter(|r| r.id.as_str() != EVERYONE)
-            .map(|r| r.id)
-            .collect();
-        if let Some(at) = order.iter().position(|id| *id == role.id)
-            && at > 0
-        {
+        let roles = workspace().roles().get_untracked();
+        let before: Vec<Id> = workspace().me().with_untracked(|me| {
+            let rights = me.as_ref().map(|me| Rights {
+                me,
+                roles: &roles,
+                now: shell.live().server_time(),
+            });
+            let may = |one: &&Role| {
+                rights
+                    .as_ref()
+                    .is_some_and(|rights| rights.delete_role(one).is_ok())
+            };
+            roles.iter().filter(may).map(|one| one.id.clone()).collect()
+        });
+        let Some(at) = before.iter().position(|id| *id == role.id) else {
+            return shell.tell(Why::RoleRank.message());
+        };
+        if at > 0 {
+            let mut order = before.clone();
             order.swap(at, at - 1);
-            run(shell, ArrangeRoles { roles: order }, |()| {});
+            let command = ArrangeRoles {
+                roles: order,
+                before: Some(before),
+            };
+            run(shell, command, |()| {});
         }
     };
     let row = move |role: Role| {
@@ -159,12 +180,25 @@ fn RoleEditor(shell: Shell, role: Role, open: RwSignal<bool>) -> impl IntoView {
         let flags = hoisted.is_changed() || mentionable.is_changed();
         looks || flags || rights.get() != before.get()
     }));
+    let turn = Turn::of(open);
+    let now = move || {
+        let texts = (
+            name.value.try_get_untracked()?,
+            color.value.try_get_untracked()?,
+        );
+        let flags = (
+            hoisted.on.try_get_untracked()?,
+            mentionable.on.try_get_untracked()?,
+        );
+        Some((texts, flags, rights.try_get_untracked()?))
+    };
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         // Both stand there while somebody has to choose.
         if name.ready().is_none() || color.ready().is_none() {
             return;
         }
+        let begun = turn.now().unwrap_or_default();
         let (new_name, before_name) = name.sends();
         let (new_color, before_color) = color.sends();
         let look = UpdateRole {
@@ -185,17 +219,23 @@ fn RoleEditor(shell: Shell, role: Role, open: RwSignal<bool>) -> impl IntoView {
         let allows = permissions != seen;
         // Before anything is waited for: the dialog can be closed by then.
         let role = id.get_value();
+        let (called, painted) = (name.value.get_untracked(), color.value.get_untracked());
+        let close = closes(open, turn, now);
         spawn_local(async move {
-            if !everyone && looks && act(shell, &look).await.is_none() {
-                return;
+            if !everyone && looks {
+                if act(shell, &look).await.is_none() {
+                    return;
+                }
+                name.saved(called);
+                color.saved(painted);
             }
             let command = SetRolePermissions {
                 role,
                 permissions,
                 before: Some(seen),
             };
-            if !allows || act(shell, &command).await.is_some() {
-                open.try_set(false);
+            if (!allows || act(shell, &command).await.is_some()) && !close() && turn.is(begun) {
+                shell.say(GOES_ON);
             }
         });
     };
@@ -265,7 +305,11 @@ fn RoleEditor(shell: Shell, role: Role, open: RwSignal<bool>) -> impl IntoView {
             action="Delete"
             on_yes=Callback::new(move |()| {
                 let command = DeleteRole { role: id.get_value() };
-                run(shell, command, move |()| { let _ = open.try_set(false); });
+                // Another role can be in the dialog by then.
+                let close = closes(open, turn, || Some(()));
+                run(shell, command, move |()| {
+                    close();
+                });
             })
         />
     }

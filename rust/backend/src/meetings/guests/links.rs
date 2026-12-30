@@ -23,7 +23,7 @@ const MAX_LINKS: i64 = 20;
 const MAX_LINKS_EACH: i64 = 5;
 /// A link outlives its meeting by this much.
 const GRACE_MS: i64 = 10 * 60 * 1000;
-/// Links in one answer.
+/// Links that don't work any more, in one answer.
 const PAGE: i64 = 20;
 
 #[derive(Clone, Debug)]
@@ -208,7 +208,8 @@ impl Handle for CreateGuestLink {
             .await?;
         let (all, own): (i64, i64) = sqlx::query_as(
             "SELECT count(*), count(*) FILTER (WHERE created_by = $3) FROM guest_links
-             WHERE (channel_id = $1 OR meeting_id = $2) AND revoked_at IS NULL AND expires_at > $4",
+             WHERE (channel_id = $1 OR meeting_id = $2) AND revoked_at IS NULL AND expires_at > $4
+                AND uses < max_uses",
         )
         .bind(channel.map(Id::as_str))
         .bind(meeting.map(Id::as_str))
@@ -324,28 +325,39 @@ impl Answer for GuestLinks {
                 let meeting = meetings::find(db, &meeting).await?;
                 let meeting = meeting.ok_or_else(Error::not_found)?;
                 meetings::sees(&state, db, &viewer, &meeting, now).await?;
-                let everyone = viewer.has(Permission::ManageGuestAccess)
+                let manages = viewer.has(Permission::ManageGuestAccess)
                     || viewer.has(Permission::ManageScheduledCalls)
                     || meeting.created_by == user;
+                // A label often names the guest, so seeing the meeting isn't enough.
+                let everyone = manages && meetings::may_join(db, &user, &meeting, now).await?;
                 (None, Some(meeting.id), everyone)
             }
             _ => return Err(Error::invalid("Choose a call or a meeting.")),
         };
         let rows = sqlx::query(AssertSqlSafe(format!(
             "{LINK} WHERE (l.channel_id = $1 OR l.meeting_id = $2) AND ($3 OR l.created_by = $4)
-             ORDER BY l.created_at DESC, l.id DESC LIMIT $5"
+             ORDER BY (l.revoked_at IS NULL AND l.expires_at > $5 AND l.uses < l.max_uses) DESC,
+                l.created_at DESC, l.id DESC LIMIT $6"
         )))
         .bind(channel.as_ref().map(Id::as_str))
         .bind(meeting.as_ref().map(Id::as_str))
         .bind(everyone)
         .bind(user.as_str())
-        .bind(PAGE)
+        .bind(now)
+        // The call and its meeting each have their own.
+        .bind(2 * MAX_LINKS + PAGE)
         .fetch_all(&mut *db)
         .await?;
         let mut links = Vec::with_capacity(rows.len());
+        let mut over = 0;
         for raw in rows {
             let one = link(raw)?;
-            let paused = one.works(now) && !is_backed(db, &one, now).await?;
+            let works = one.works(now);
+            over += i64::from(!works);
+            if over > PAGE {
+                break;
+            }
+            let paused = works && !is_backed(db, &one, now).await?;
             links.push(one.wire(paused));
         }
         Ok(links)

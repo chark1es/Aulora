@@ -276,6 +276,13 @@ impl Open {
 
     /// What was written over something that has another text now, or that is gone.
     pub(crate) fn meet(&mut self, now: u64) {
+        if let Some(live) = &self.live {
+            let board = live.board();
+            let column = |id: &str| board.columns.iter().any(|own| own.id == id);
+            self.forms.meet_new(&BoardSpot::NewColumn, column, now);
+            let label = |id: &str| board.labels.iter().any(|own| own.id == id);
+            self.forms.meet_new(&BoardSpot::NewLabel, label, now);
+        }
         let is_fresh = self.fresh == Fresh::Now;
         let spots: Vec<BoardSpot> = self.forms.iter().map(|(spot, _)| spot.clone()).collect();
         for spot in spots {

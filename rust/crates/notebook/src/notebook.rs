@@ -12,7 +12,7 @@ use aulora_api::{
     notes::{GetNote, Library, ListNotes, Note, NoteSummary, SearchNotes, Tag},
 };
 use aulora_api_client::{Again, Link, News};
-use aulora_client_chat::merge::both;
+use aulora_client_chat::merge::joined;
 use aulora_client_notes::{Branch, Editing, Order, Shelves, Text, Which, edit::PAUSE_MS};
 
 use crate::{
@@ -119,6 +119,21 @@ pub struct Notebook {
     last: u64,
     pub(crate) search: Search,
     resting: bool,
+}
+
+/// What is written in a note now, and what an earlier start left there, as one text if that can be.
+/// It keeps what the older one began from: if the note is another one by now, a person decides. If
+/// the two exclude each other, both stay, and the person chooses.
+fn together(mut own: Editing, mut left: Editing) -> Editing {
+    let (base, new) = (&own.base, &own.text);
+    let title = joined(&base.title, &new.title, &left.text.title);
+    let body = joined(&base.body, &new.body, &left.text.body);
+    if let (Some(title), Some(body), None) = (title, body, own.earlier()) {
+        left.text = Text { title, body };
+        return left;
+    }
+    own.keeps_beside(left);
+    own
 }
 
 impl Notebook {
@@ -555,19 +570,15 @@ impl Notebook {
     /// An earlier start left this.
     fn found(&mut self, unsaved: Vec<(Id, Editing)>, now: Now, out: &mut Out) {
         let is_first = !std::mem::replace(&mut self.opened, true);
-        for (note, mut editing) in unsaved {
+        for (note, editing) in unsaved {
             self.taken.insert(note.clone());
             let page = self.pages.entry(note.clone()).or_default();
-            if let Some(own) = page.editing.as_ref().filter(|_| page.is_unsaved()) {
-                // Someone has written in it already, without knowing of this. It keeps what the
-                // older text began from: if the note is another one by now, a person decides.
-                let (base, new) = (&own.base, &own.text);
-                let left = &editing.text;
-                editing.text = Text {
-                    title: both(&base.title, &new.title, &left.title),
-                    body: both(&base.body, &new.body, &left.body),
-                };
-                page.editing = Some(editing);
+            let is_unsaved = page.is_unsaved();
+            if let Some(own) = page.editing.take_if(|_| is_unsaved) {
+                // Someone has written in it already, without knowing of this.
+                page.editing = Some(together(own, editing));
+                // That is more than a ticked box now.
+                page.quick = false;
                 page.version += 1;
                 page.save_at = Some(now.ticks + PAUSE_MS);
                 page.write_at = Some(now.ticks);
@@ -712,6 +723,18 @@ impl Notebook {
         let mut mark = DefaultHasher::new();
         let mut is_there = false;
         for (note, page) in self.unsaved() {
+            (note, page.version()).hash(&mut mark);
+            is_there = true;
+        }
+        is_there.then(|| mark.finish())
+    }
+
+    /// The same for what this device hasn't confirmed, for whatever reason. Ask after
+    /// [`Notebook::pause`], once the device has answered.
+    pub fn unwritten_mark(&self) -> Option<u64> {
+        let mut mark = DefaultHasher::new();
+        let mut is_there = false;
+        for (note, page) in self.unsaved().filter(|(_, page)| !page.is_kept()) {
             (note, page.version()).hash(&mut mark);
             is_there = true;
         }

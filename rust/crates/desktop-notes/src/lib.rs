@@ -74,6 +74,13 @@ pub fn unsaved_mark(account: u64, cx: &App) -> Option<u64> {
     Model::known(&access, cx)?.read(cx).book()?.unsaved_mark()
 }
 
+/// The same for what only the memory has. Ask after [`aulora_feature::rest`], and once the store is
+/// done with it.
+pub fn unwritten_mark(account: u64, cx: &App) -> Option<u64> {
+    let access = aulora_feature::numbered(account, cx)?;
+    Model::known(&access, cx)?.read(cx).book()?.unwritten_mark()
+}
+
 impl Feature for Notes {
     fn manifest(&self) -> Manifest {
         Manifest {
@@ -126,21 +133,15 @@ impl Feature for Notes {
         }
     }
 
-    /// Only what this computer couldn't keep. Everything else is there again after a restart, and
-    /// a tab says it by itself.
+    /// Only what this computer couldn't delete. For what it couldn't keep, see [`unwritten_mark`].
     fn busy(&self, server: &str, cx: &App) -> Option<SharedString> {
         let model = Model::known(&account(server, cx)?, cx)?;
         let book = model.read(cx).book()?;
-        if book.has_undeleted() {
-            return Some(
-                "This computer can’t delete the change to a note that you took back. After the \
-                 next start it is saved."
-                    .into(),
-            );
-        }
-        let mut unsaved = book.unsaved();
-        let is_lost = unsaved.any(|(_, page)| page.is_refused_here() && !page.is_shown());
-        is_lost.then(|| "This computer couldn’t keep a note, and it isn’t saved yet.".into())
+        book.has_undeleted().then(|| {
+            "This computer can’t delete the change to a note that you took back. After the next \
+             start it is saved."
+                .into()
+        })
     }
 
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {

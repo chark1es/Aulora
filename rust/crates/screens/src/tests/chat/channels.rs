@@ -352,7 +352,10 @@ fn someone_is_blocked_from_a_channel() {
     phone.answer(DIRECTORY, found);
     phone.press("Theo Park");
     let args = phone.args("access.block_users");
-    assert_eq!(args, json!({"channel": "general", "users": ["theo"]}));
+    assert_eq!(
+        args,
+        json!({"channel": "general", "block": ["theo"], "unblock": []})
+    );
 }
 
 #[test]

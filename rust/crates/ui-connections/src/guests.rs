@@ -1,13 +1,15 @@
 //! Guests of a meeting or of a channel's call: who waits, who is there, and the links that
 //! bring them. The page of a meeting shows it, and so can the screen of a call.
 
+use std::collections::BTreeSet;
+
 use aulora_api::{
     Id,
     access::{Addon, Permission},
     guests::{DEFAULT_USES, GuestLink, LobbyGuest},
     meetings::Meeting,
 };
-use aulora_client_calls::invite::{Stand, is_too_short, lifetimes, stand, uses, waiting};
+use aulora_client_calls::invite::{Stand, is_too_short, lifetimes, made_by, stand, uses, waiting};
 use aulora_client_connections::day::{Offset, clock as show_clock, local};
 use aulora_connections::{Hosted, NewLink, Services};
 use aulora_feature::HostAccount as _;
@@ -39,6 +41,8 @@ pub struct GuestsView {
     /// How long the next link works, by its place among the choices.
     life: usize,
     problem: Option<&'static str>,
+    /// Whose names were asked for.
+    met: BTreeSet<Id>,
     _follows: Subscription,
 }
 
@@ -67,8 +71,11 @@ impl GuestsView {
                 });
             }
         });
-        Self {
-            _follows: cx.observe(&model, |_, _, cx| cx.notify()),
+        let mut this = Self {
+            _follows: cx.observe(&model, |this, _, cx| {
+                this.meet(cx);
+                cx.notify();
+            }),
             model,
             host,
             hosted,
@@ -76,7 +83,32 @@ impl GuestsView {
             label,
             life: 0,
             problem: None,
+            met: BTreeSet::new(),
+        };
+        this.meet(cx);
+        this
+    }
+
+    /// Finds out what those are called who made the links of whoever waits, once.
+    fn meet(&mut self, cx: &mut Context<Self>) {
+        let (_, now) = clock(&self.model, cx);
+        let read = self.model.read(cx);
+        let access = read.access().clone();
+        let Some(services) = read.services(cx) else {
+            return;
+        };
+        let Some(call) = self.call(services) else {
+            return;
+        };
+        let waits = services.guests().lobbies().pending(&call, now);
+        let makers = waits.filter_map(|guest| guest.link_by.clone());
+        let new: Vec<Id> = makers.filter(|id| !self.met.contains(id)).collect();
+        if new.is_empty() {
+            return;
         }
+        self.met.extend(new.iter().cloned());
+        // The accounts can be what is speaking right now.
+        cx.defer(move |cx| access.meet(new, cx));
     }
 
     fn meeting<'a>(&self, services: &'a Services) -> Option<&'a Meeting> {
@@ -124,7 +156,13 @@ impl GuestsView {
     }
 
     /// Who waits, with the answers.
-    fn lobby(&self, look: &Look, services: &Services, now: i64) -> Option<Div> {
+    fn lobby(
+        &self,
+        look: &Look,
+        services: &Services,
+        now: i64,
+        called: impl Fn(&Id) -> String,
+    ) -> Option<Div> {
         let call = self.call(services)?;
         let waits: Vec<_> = services.guests().lobbies().pending(&call, now).collect();
         if waits.is_empty() {
@@ -140,7 +178,10 @@ impl GuestsView {
                 })
             };
             let id = format!("waits.{}", guest.guest);
-            line()
+            // Whoever lets them in vouches for them, and may want to ask this person first.
+            let link = guest.link_by.as_ref();
+            let link = link.map(|by| look.note(&format!("{id}.link"), made_by(&called(by))));
+            let answers = line()
                 .child(look.text(&id, name.clone()).flex_1())
                 .child(
                     look.button(&format!("{id}.admit"), "Let in", Kind::Other, answer(true))
@@ -154,7 +195,8 @@ impl GuestsView {
                         answer(false),
                     )
                     .aria_label(format!("Turn away {name}")),
-                )
+                );
+            stack().child(answers).children(link)
         });
         let rows: Vec<_> = rows.collect();
         Some(
@@ -408,9 +450,14 @@ impl Render for GuestsView {
         };
         let (offset, now) = clock(&self.model, cx);
         let invites = may_invite(read, cx);
+        let account = read.access().workspace(cx);
+        let called = |id: &Id| {
+            let name = account.map_or("…", |account| account.lists.called(id));
+            name.to_owned()
+        };
         stack()
             .gap_4()
-            .children(self.lobby(&look, services, now))
+            .children(self.lobby(&look, services, now, called))
             .children(self.present(&look, services, now))
             .when(invites, |x| {
                 x.child(self.new_link(&look, services, now, w, cx))

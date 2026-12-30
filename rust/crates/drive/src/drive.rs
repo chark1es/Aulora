@@ -21,6 +21,7 @@ use aulora_client_files::{
     steps::Go,
     viewer::Can,
 };
+use aulora_storage::MAX_DRAFT;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -56,6 +57,13 @@ const LEFT: &str = "You aren’t in this workspace any more.";
 const NOT_KNOWN: &str = "This file isn’t here yet. Try again in a moment.";
 const GONE: &str = "This file is gone, or you can’t use it any more.";
 
+/// So many bytes of steps a decision can have, see [`Drive::decide`]. A record on the disk has a bit
+/// more than that.
+pub const MOST_DECIDED: usize = MAX_DRAFT - 16 * 1024;
+/// The same for all of what is sent. The record has a few numbers besides.
+const MOST_WORK: usize = MAX_DRAFT - 4 * 1024;
+const TOO_LARGE: &str =
+    "This is too large to be saved this way. Keep one version as a whole, or both as two files.";
 const DAMAGED: &str = "Something that was on its way before can’t be read on this device any more. Look whether \
                        everything has arrived.";
 
@@ -476,6 +484,13 @@ impl Drive {
         self.finish(now)
     }
 
+    /// Reads the version that [`Sheet::content`] is of, for a view that has nothing of it. Asking
+    /// again while it is on its way, or after it couldn't be read, changes nothing.
+    pub fn read_current(&mut self, file: &Id, now: Now) -> Out {
+        self.sheets.read_current(&mut self.hub, file);
+        self.finish(now)
+    }
+
     /// Reads a version, such as one of the history. [`Sheet::content_of`] has what is there.
     pub fn read_version(&mut self, file: &Id, revision: i64, now: Now) -> Out {
         self.sheets.read_version(&mut self.hub, file, revision);
@@ -591,7 +606,8 @@ impl Drive {
         Some((act, out))
     }
 
-    /// Ends a conflict. `compared` is what the person has seen, from [`Sheet::compare`].
+    /// Ends a conflict. `compared` is what the person has seen, from [`Sheet::compare`]. One with more
+    /// than [`MOST_DECIDED`] is refused.
     pub fn decide(&mut self, compared: &Compared, decision: Decision, now: Now) -> (u64, Out) {
         let once = google::once(&self.hub);
         let work = once.map(|once| {
@@ -1563,7 +1579,15 @@ impl Drive {
     }
 
     fn save(&mut self, work: Result<Work, String>, now: Now) -> (u64, Out) {
-        let result = work.map(|work| self.saves.start(&mut self.hub, work));
+        // Nothing leaves before its record is on the disk, and one that is too large never gets there.
+        let fits = |work: &Work| {
+            let text = serde_json::to_string(work);
+            text.is_ok_and(|text| text.len() <= MOST_WORK)
+        };
+        let result = work.and_then(|work| {
+            let work = Some(work).filter(fits).ok_or(TOO_LARGE)?;
+            Ok(self.saves.start(&mut self.hub, work))
+        });
         let act = self.act(result);
         (act, self.finish(now))
     }

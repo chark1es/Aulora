@@ -46,10 +46,14 @@ Backups, restores, updates and what an operator asks at the machine. The
   without that comment is named and stays. Names are cut to the 63 bytes of Postgres in one place, `beside` in
   `replaced.rs`.
 - **The history of a restored server says of its backup what the manifest says** (`end_own_run`): how old it is and what
-  it lacks. In the dump that run is still going on.
+  it lacks. In the dump that run is still going on. A restore isn't a passed trial if Vault's storage isn't in the
+  backup: only this machine has the key then.
+- **The doctor says about backups what the administration says** (`administration::backup_checks`).
 - **An owner approves one version.** The request has its name, the server drops it if another one is offered by the time
   the host asks, and the host compares it once more with what it has.
-- **Two databases change places in one transaction.** So a power cut leaves both names or neither, and
+- **Whether two databases have the same migrations says a digest of all of them** (`installation::fingerprint`), and never
+  the highest number: a version can bring one with a lower number.
+- **Two databases change places in one transaction,** with the comment that says which of them is kept. So a power cut leaves both names or neither, and
   `setup-database` creates no empty database while one from before a restore is there.
 - **After a restore every stream begins behind the current time.** A client keeps its cursors, and an old
   number would fit events that it never saw.

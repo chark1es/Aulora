@@ -146,6 +146,8 @@ pub struct Store {
     /// The drafts whose last save failed, and all drafts of a store that is only in memory, each
     /// once for either reason. See [`Store::risks`].
     pub(crate) risky: Vec<Risk>,
+    /// See [`Store::typed`].
+    pub(crate) typed: BTreeMap<(String, String), u64>,
     /// The latest denial or sign-out, and the change that completed it.
     cleared: Option<(Cleared, u64)>,
 }
@@ -206,6 +208,7 @@ impl Store {
             unpurged: BTreeSet::new(),
             carried: vec![],
             risky: vec![],
+            typed: BTreeMap::new(),
             cleared: None,
         };
         if store.backend.blocked() {
@@ -411,6 +414,18 @@ impl Store {
             Some(disk) => disk.written(number),
             None => self.backend.written(number),
         }
+    }
+
+    /// The number of the latest change, for [`Store::is_written`]. Ask right after the call that
+    /// made it.
+    pub fn latest_write(&self) -> u64 {
+        self.disk().latest()
+    }
+
+    /// Whether this change and all before it are durable, whatever became of later ones. Always so
+    /// with a backend whose `Ok` already means that.
+    pub fn is_written(&self, number: u64) -> bool {
+        self.disk().confirmed() >= number
     }
 
     /// Call when the app returns to the foreground and at least hourly, so

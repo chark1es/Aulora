@@ -27,9 +27,14 @@ pub mod path {
     pub const MCP: &str = "/api/mcp";
 }
 
+/// Whoever lets somebody into a call vouches for them, and a program can't. Bots of 1.x could have
+/// these.
+pub const AT_THE_DOOR: Permissions =
+    Permissions::of(&[Permission::CreateGuestLinks, Permission::ManageGuestAccess]);
+
 /// No bot ever gets these. They would let whoever controls its code reach
 /// further than what the owner looked at.
-pub const BLOCKED: Permissions = Permissions::of(&[
+pub const BLOCKED: Permissions = AT_THE_DOOR.with(Permissions::of(&[
     Permission::Administrator,
     Permission::ManageRoles,
     Permission::ManageWorkspace,
@@ -38,7 +43,7 @@ pub const BLOCKED: Permissions = Permissions::of(&[
     Permission::CreateInvites,
     Permission::DeleteInvites,
     Permission::ViewAuditLog,
-]);
+]));
 
 pub const MAX_BOTS: usize = 25;
 pub const MAX_FILES: usize = 50;
@@ -122,8 +127,9 @@ pub struct Bot {
     /// While it is off, no token of it works.
     pub enabled: bool,
     pub grants: Permissions,
-    /// `None` is every channel that the grants reach.
-    pub channels: Option<Vec<Id>>,
+    /// How many channels it is limited to. `None` is every channel that the grants reach.
+    /// [`GetGrants`] says which, because all of them for every bot wouldn't fit into one answer.
+    pub limited_to: Option<u32>,
     /// The last characters of the API token, if there is one.
     pub token_hint: Option<String>,
     pub created_by: Id,
@@ -132,6 +138,10 @@ pub struct Bot {
     pub revision: i64,
     /// What the server runs. `None` if the bot isn't hosted here.
     pub deployed: Option<i64>,
+    /// Whoever deployed it. It stops with them, unless somebody else deploys the same revision
+    /// before: then it goes on, and is theirs.
+    #[serde(default)]
+    pub deployed_by: Option<Id>,
     pub status: Status,
     pub status_message: Option<String>,
     pub status_at: i64,
@@ -474,6 +484,10 @@ pub struct Setting {
 
 requests! { Query:
     Bots("bots.list") -> Vec<Bot> {}
+    /// What one bot may do, and where.
+    GetGrants("bots.grants") -> Granted {
+        bot: Id,
+    }
     /// The newest first. The server keeps the last fifty and the deployed one.
     Revisions("bots.revisions") -> Vec<Revision> {
         bot: Id,
@@ -495,8 +509,11 @@ requests! { Query:
     }
     GetRunner("bots.runner") -> Runner {}
     McpTokens("bots.mcp_tokens") -> Vec<McpToken> {}
-    /// Any member may ask, to label messages. Deleted bots are among them.
-    BotNames("bots.names") -> Vec<Author> {}
+    /// What up to [`MAX_LOOKUP`](crate::people::MAX_LOOKUP) accounts of bots are called, also of
+    /// deleted ones. Any member may ask, to label messages.
+    BotNames("bots.names") -> Vec<Author> {
+        users: Vec<Id>,
+    }
 }
 
 #[cfg(test)]
@@ -504,7 +521,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_blocked_rights_are_those_of_1x() {
+    fn the_blocked_rights_are_those_of_1x_and_the_door() {
         // `packages/core/src/bots.ts` is the original.
         let source = include_str!("../../../../packages/core/src/bots.ts");
         let list = source.split("BOT_BLOCKED_PERMISSIONS: bigint =").nth(1);
@@ -516,7 +533,7 @@ mod tests {
         names.sort();
         let mut ours: Vec<String> = Permission::ALL
             .iter()
-            .filter(|permission| BLOCKED.contains(**permission))
+            .filter(|permission| BLOCKED.without(AT_THE_DOOR).contains(**permission))
             .map(|permission| format!("{permission:?}"))
             .collect();
         ours.sort();

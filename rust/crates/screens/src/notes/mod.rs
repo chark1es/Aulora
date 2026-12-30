@@ -45,8 +45,12 @@ pub enum Sure {
     /// Throws away what someone wrote in a note that is gone.
     Discard(Id),
     TakeTheirs(Id),
-    /// Brings back the version of a note that someone looks at, over this revision of the note.
-    Restore(Id, i64),
+    /// An earlier start left another text of a note, and the one that is written there now stays.
+    KeepThis(Id),
+    /// The same, and the earlier one stays.
+    TakeEarlier(Id),
+    /// Brings back this version of a note, over this revision of the note.
+    Restore(Id, i64, i64),
 }
 
 /// What can be open of notes, on top of a workspace's first screen.
@@ -277,6 +281,16 @@ impl Seen<'_> {
                 "Take their version?".into(),
                 "What you wrote here since the last save is lost.",
                 "Take theirs",
+            ),
+            Sure::KeepThis(_) => (
+                "Keep what is written here now?".into(),
+                "The text that you wrote before is lost.",
+                "Keep this one",
+            ),
+            Sure::TakeEarlier(_) => (
+                "Take the earlier text?".into(),
+                "What is written here now is lost.",
+                "Take the earlier one",
             ),
             Sure::Restore(..) => (
                 "Bring this version back?".into(),

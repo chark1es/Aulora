@@ -140,9 +140,12 @@ test("what is typed while a note is being saved can be saved right after it", as
     await field(page, "Your private note").fill(words);
     await press(page, "Save the note");
   }
+  // They go on writing, and haven't saved that.
+  await field(page, "Your private note").fill("Has a boat and");
   await stage(owner.context, "slow");
   await expect.poll(kept, { timeout: 20_000 }).toBe("Has a boat");
   await expect(view(page).getByText(/^Your saved note says this/)).toHaveCount(0);
+  await expect(field(page, "Your private note")).toHaveValue("Has a boat and");
 });
 
 test("someone is banned for a week with a reason, and the log says so", async ({
@@ -231,7 +234,8 @@ test("someone is kept out of a channel, and let in again", async ({ owner, membe
   const channel = await newChannel("workshop");
   const [theo, nina] = [await member(unique("Theo")), await member(unique("Nina"))];
   const names = await owner.ask("people.by_id", { users: [theo.user, nina.user] });
-  const name = names.find((one) => one.user === theo.user).name;
+  const called = (user) => names.find((one) => one.user === user).name;
+  const name = called(theo.user);
   const theirs = await theo.open(`/chat/${channel}`);
   await expect(heading(theirs)).toHaveText(/^workshop/);
 
@@ -240,7 +244,7 @@ test("someone is kept out of a channel, and let in again", async ({ owner, membe
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "Channel settings" }).click();
   // Meanwhile somebody else keeps another person out. Both stay out.
-  await owner.run("access.block_users", { channel, users: [nina.user] });
+  await owner.run("access.block_users", { channel, block: [nina.user], unblock: [] });
   await dialog.getByRole("textbox", { name: "Keep someone out" }).fill(name);
   await dialog.getByRole("button", { name, exact: true }).click();
   await expect(heading(theirs)).not.toHaveText(/^workshop/);
@@ -250,8 +254,11 @@ test("someone is kept out of a channel, and let in again", async ({ owner, membe
     return all.length;
   };
   await expect.poll(out).toBe(2);
-  await dialog.getByRole("button", { name: `Let them in again: ${name}` }).click();
-  await expect.poll(out).toBe(1);
+  // Two quick clicks: the second one doesn't undo the first.
+  for (const user of [theo.user, nina.user]) {
+    await dialog.getByRole("button", { name: `Let them in again: ${called(user)}` }).click();
+  }
+  await expect.poll(out).toBe(0);
 });
 
 test("the reason for a right is a role or an exception", async ({ owner, member, newChannel }) => {
@@ -272,7 +279,7 @@ test("the reason for a right is a role or an exception", async ({ owner, member,
   // It is gone while they look.
   await owner.run("access.unassign_role", { user: theo.user, role });
   await expect(pins).toContainText("Pin messages: No");
-  await owner.run("access.block_users", { channel, users: [theo.user] });
+  await owner.run("access.block_users", { channel, block: [theo.user], unblock: [] });
   const { name } = await owner.ask("access.channel", { channel });
   await dialog.getByRole("combobox", { name: "Where" }).selectOption({ label: name });
   await expect(dialog.getByText(/^They can't see this channel/)).toBeVisible();

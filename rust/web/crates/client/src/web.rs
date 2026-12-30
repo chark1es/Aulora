@@ -797,6 +797,16 @@ fn document() -> Document {
     window().document().expect("a page has a document")
 }
 
+impl Subscription {
+    /// Makes room for another one. A stream that is only dropped goes on for a while, and the
+    /// server counts it until then.
+    pub fn end(mut self) {
+        if let (Some(live), Some(reader)) = (self.live.upgrade(), self.reader.take()) {
+            Live(live).act(|c, _| c.end(reader));
+        }
+    }
+}
+
 impl Drop for Subscription {
     fn drop(&mut self) {
         let Some(inner) = self.live.upgrade() else {

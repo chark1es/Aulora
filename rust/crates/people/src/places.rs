@@ -18,7 +18,8 @@ use crate::{Choosing, People, Say, Step, people::OFFLINE};
 pub(crate) enum Doing {
     Start(Vec<Id>),
     Do(Id, Offer),
-    Block(Id),
+    /// This person, in this channel.
+    Block(Id, Id),
     /// The note about this person, with this text.
     Note(Id, String),
 }
@@ -251,25 +252,22 @@ impl People {
     pub fn is_acting(&self, channel: &Id) -> bool {
         let mut all = self.under_way();
         all.any(|doing| match doing {
-            Doing::Do(own, _) | Doing::Block(own) => own == channel,
+            Doing::Do(own, _) | Doing::Block(own, _) => own == channel,
             Doing::Start(_) | Doing::Note(..) => false,
         })
     }
 
-    /// Takes the sight of a channel from someone, or gives it back. `overrides` is what the
-    /// server said last about this channel. It keeps everyone else as they are there.
+    /// Takes the sight of a channel from someone, or gives it back. Everyone else stays as they are.
     pub fn block(
         &mut self,
         accounts: &mut Accounts,
         channel: &Id,
-        overrides: &[Override],
         user: &Id,
         blocks: bool,
         now: Now,
     ) -> Step {
         let mut step = Step::default();
-        let doing = Doing::Block(channel.clone());
-        // The whole list goes out, so a second one has to know what became of the first.
+        let doing = Doing::Block(channel.clone(), user.clone());
         if self.is_under_way(&doing) {
             return self.finish(accounts, step, now);
         }
@@ -277,19 +275,16 @@ impl People {
             step.says.push(Say::Tell(OFFLINE.to_owned()));
             return self.finish(accounts, step, now);
         }
-        let mut users = blocked(overrides);
-        users.retain(|other| other != user);
-        if blocks {
-            users.push(user.clone());
-        }
-        let channel = channel.clone();
-        self.send(
-            accounts,
-            &BlockUsers { channel, users },
-            doing,
-            now,
-            &mut step,
-        );
+        let (block, unblock) = match blocks {
+            true => (vec![user.clone()], vec![]),
+            false => (vec![], vec![user.clone()]),
+        };
+        let command = BlockUsers {
+            channel: channel.clone(),
+            block,
+            unblock,
+        };
+        self.send(accounts, &command, doing, now, &mut step);
         self.finish(accounts, step, now)
     }
 }

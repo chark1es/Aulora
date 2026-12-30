@@ -101,18 +101,41 @@ async fn whoever_goes_takes_no_bot_along() {
     server.close().await;
 }
 
+/// Whoever goes can hand a bot over before, and it doesn't stop for a moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn somebody_else_takes_over_what_runs() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    manager(&server, "nora").await;
+    let bot = talking(&server, "Helper").await;
+    let deploy = |revision| Deploy {
+        bot: bot.id.clone(),
+        revision,
+    };
+    let runs = async || runner(&server, "GET", "desired", None).await.1;
+    assert_eq!(look(&server, &bot.id).await.deployed_by, None);
+    run(&server, "nora", deploy(1)).await.unwrap();
+    assert_eq!(look(&server, &bot.id).await.deployed_by, Some(id("nora")));
+    let before = runs().await;
+    run(&server, "admin", deploy(1)).await.unwrap();
+    assert_eq!(look(&server, &bot.id).await.deployed_by, Some(id("admin")));
+    run(&server, "owner", Kick { user: id("nora") })
+        .await
+        .unwrap();
+    assert_eq!(runs().await, before);
+    assert!(look(&server, &bot.id).await.lost.is_empty());
+    server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn whoever_loses_a_channel_loses_the_bot_that_reads_it() {
     let Some(server) = workspace().await else {
         return;
     };
     let bot = talking(&server, "Helper").await;
-    let keep_out = |channel: &str, users: Vec<Id>| BlockUsers {
-        channel: id(channel),
-        users,
-    };
     let own = token_of(&server, "admin", &bot.id).await;
-    run(&server, "owner", keep_out("random", vec![id("admin")]))
+    run(&server, "owner", keep_out("random", &["admin"], &[]))
         .await
         .unwrap();
     assert_eq!(answers(&server, &own).await, OVER);
@@ -120,14 +143,14 @@ async fn whoever_loses_a_channel_loses_the_bot_that_reads_it() {
 
     // One that somebody else made goes on, whatever `admin` loses.
     let owners = token_of(&server, "owner", &bot.id).await;
-    run(&server, "owner", keep_out("random", vec![]))
+    run(&server, "owner", keep_out("random", &[], &["admin"]))
         .await
         .unwrap();
-    run(&server, "owner", keep_out("random", vec![id("admin")]))
+    run(&server, "owner", keep_out("random", &["admin"], &[]))
         .await
         .unwrap();
     assert_eq!(answers(&server, &owners).await, WORKS);
-    run(&server, "owner", keep_out("random", vec![]))
+    run(&server, "owner", keep_out("random", &[], &["admin"]))
         .await
         .unwrap();
 
@@ -147,7 +170,7 @@ async fn whoever_loses_a_channel_loses_the_bot_that_reads_it() {
         user: bot.user.clone(),
     };
     run(&server, "owner", join).await.unwrap();
-    run(&server, "owner", keep_out("general", vec![id("mira")]))
+    run(&server, "owner", keep_out("general", &["mira"], &[]))
         .await
         .unwrap();
     assert_eq!(answers(&server, &own).await, WORKS);
@@ -183,16 +206,10 @@ async fn whoever_loses_a_channel_loses_the_bot_that_only_sees_it() {
     grant(&server, "admin", &bot.id, blind, None).await.unwrap();
 
     let own = token_of(&server, "admin", &bot.id).await;
-    let block = BlockUsers {
-        channel: id("random"),
-        users: vec![id("admin")],
-    };
+    let block = keep_out("random", &["admin"], &[]);
     run(&server, "owner", block).await.unwrap();
     assert_eq!(answers(&server, &own).await, OVER);
-    let open = BlockUsers {
-        channel: id("random"),
-        users: vec![],
-    };
+    let open = keep_out("random", &[], &["admin"]);
     run(&server, "owner", open).await.unwrap();
 
     // They still see this one, and may not join its calls any more.
@@ -244,6 +261,53 @@ async fn whoever_loses_a_right_in_one_channel_loses_the_bot_that_has_it() {
     run(&server, "owner", deny).await.unwrap();
     assert_eq!(answers(&server, &strong).await, OVER);
     assert_eq!(answers(&server, &weak).await, WORKS);
+    server.close().await;
+}
+
+/// Somebody can hold a right in one channel only. What the bot was given over their head elsewhere
+/// doesn't let them keep it there.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_had_a_right_in_one_channel_only_loses_the_bot_with_it() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let manage = Permissions::of(&[Permission::ManageChannels]);
+    let exception = format!(
+        "INSERT INTO overrides VALUES (NULL, 'random', NULL, 'admin', {}, 0)",
+        manage.bits()
+    );
+    sql(&server, &exception).await;
+    let bot = talking(&server, "Helper").await;
+    let (token, session) = token_of(&server, "admin", &bot.id).await;
+    let works = async || {
+        let hi = text("random", "hi");
+        (
+            exchange(&server, &token).await.0,
+            order(&server, &session, &hi).await.0,
+        )
+    };
+    // `admin` may do that in this channel, and nowhere else.
+    let rights = TALKS.with(manage);
+    grant(&server, "owner", &bot.id, rights, Some(&["random"]))
+        .await
+        .unwrap();
+    assert_eq!(works().await, WORKS);
+    // Nobody loses anything by a new category, also when the server looks again.
+    let new = CreateCategory {
+        name: "News".into(),
+    };
+    run(&server, "owner", new).await.unwrap();
+    assert_eq!(works().await, WORKS);
+    let nobody = keep_out("general", &[], &[]);
+    run(&server, "owner", nobody).await.unwrap();
+    assert_eq!(works().await, WORKS);
+
+    let clear = ClearOverride {
+        scope: Scope::Channel(id("random")),
+        target: Target::Member(id("admin")),
+    };
+    run(&server, "owner", clear).await.unwrap();
+    assert_eq!(works().await, OVER);
     server.close().await;
 }
 

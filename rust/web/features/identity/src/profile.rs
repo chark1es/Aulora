@@ -12,7 +12,7 @@ use leptos::{prelude::*, task::spawn_local};
 /// Someone who isn't a member yet has no text. An error is why nobody knows what it is now.
 async fn look(shell: Shell, user: Id, bio: Text) -> Result<(), Failure> {
     let found = shell.http().ask(&GetProfile { user }).await?;
-    bio.follow(found.bio.unwrap_or_default());
+    bio.follow_beside(found.bio.unwrap_or_default());
     Ok(())
 }
 
@@ -23,6 +23,17 @@ pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
         name.is_changed() || bio.is_changed()
     }));
     let asked = StoredValue::new(false);
+    // Nobody knows what the text is now.
+    let lost = RwSignal::new(false);
+    let load = move || {
+        let Some(user) = shell.user().get_untracked() else {
+            return;
+        };
+        spawn_local(async move {
+            let found = look(shell, user, bio).await;
+            lost.try_set(found.is_err());
+        });
+    };
     Effect::new(move |_| {
         let Some(me) = account().me().get() else {
             return;
@@ -32,11 +43,7 @@ pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
             return;
         }
         asked.set_value(true);
-        let user = me.user;
-        spawn_local(async move {
-            // Saving asks again.
-            let _ = look(shell, user, bio).await;
-        });
+        load();
     });
     let saved = move || shell.say("Saved");
     let rename = move |event: leptos::ev::SubmitEvent| {
@@ -69,6 +76,11 @@ pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
             if let Err(failure) = found {
                 return shell.tell(failure.message);
             }
+            lost.set(false);
+            if taken.is_untouched() {
+                // The field has only now what is saved.
+                return saved();
+            }
             // Or both texts stand there now.
             let Some(typed) = bio.ready_as(&taken) else {
                 return;
@@ -92,6 +104,14 @@ pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
             {name.meanwhile()}
             <form on:submit=describe>
                 <TextArea label="About you" value=bio.value />
+                <Show when=move || lost.get()>
+                    <p class="problem" role="alert">
+                        "Your saved text couldn't be loaded."
+                    </p>
+                    <button class="button" type="button" on:click=move |_| load()>
+                        "Load it again"
+                    </button>
+                </Show>
                 {bio.meanwhile()}
                 <button class="button" type="submit">
                     "Save the text"

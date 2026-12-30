@@ -7,7 +7,7 @@ mod vault;
 
 use std::path::Path;
 
-use aulora_account::{shelf::Place, thread::Net};
+use aulora_account::{Notes, shelf::Place, thread::Net};
 use aulora_screens::stores::Stores;
 use jni::{
     Env, JavaVM,
@@ -25,7 +25,7 @@ pub use self::{
 use crate::{android::*, app::VERSION};
 
 /// `folder` is private to the app and left out of backups. Without one, nothing is kept.
-pub fn start(env: &mut Env, folder: Option<&Path>) -> Result<Net> {
+pub fn start(env: &mut Env, folder: Option<&Path>, notes: Notes) -> Result<Net> {
     load_bindings(env)?;
     let wake = waker(env, NEWS)?;
     let file = folder.map(|folder| folder.join("accounts"));
@@ -39,16 +39,16 @@ pub fn start(env: &mut Env, folder: Option<&Path>) -> Result<Net> {
     );
     let net = net.map_err(|_| Error::NullPtr("network thread"))?;
     Ok(match left {
-        Some(left) => net.noting(left),
+        Some(left) => net.noting(left, notes),
         None => net,
     })
 }
 
 /// The accounts' stores, beside the sign-ins. Each has a thread of its own, which wakes the
 /// main one in the same way.
-pub fn stores(env: &mut Env, folder: Option<&Path>) -> Result<Stores<PhoneKeys>> {
+pub fn stores(env: &mut Env, folder: Option<&Path>, notes: Notes) -> Result<Stores<PhoneKeys>> {
     let place = folder.map(|folder| Place::new(folder.join("stores"), || PhoneKeys));
-    Ok(Stores::new(place, waker(env, NEWS)?))
+    Ok(Stores::new(place, waker(env, NEWS)?).noting(notes))
 }
 
 /// What the main thread is woken for: something from the network or a store, or from a call.

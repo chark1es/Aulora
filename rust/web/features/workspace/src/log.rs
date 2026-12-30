@@ -152,21 +152,27 @@ fn keeping(shell: Shell) -> AnyView {
             shell.say("Saved");
         });
     };
+    // Empty says something here, so nobody may see it before it is known.
     view! {
-        <form on:submit=save>
+        <section aria-label="How long it is kept">
             <h2>"How long it is kept"</h2>
-            {days
-                .field(
-                    "Days",
-                    "0 keeps it for ever. Empty means that nobody has decided, and nothing is deleted.",
-                )}
-            <p class="problem" role="alert">
-                {move || problem.get()}
-            </p>
-            <button class="button" type="submit">
-                "Save"
-            </button>
-        </form>
+            {found.state()}
+            <Show when=move || found.with(|_| ()).is_some()>
+                <form on:submit=save>
+                    {days
+                        .field(
+                            "Days",
+                            "0 keeps it for ever. Empty means that nobody has decided, and nothing is deleted.",
+                        )}
+                    <p class="problem" role="alert">
+                        {move || problem.get()}
+                    </p>
+                    <button class="button" type="submit">
+                        "Save"
+                    </button>
+                </form>
+            </Show>
+        </section>
     }
     .into_any()
 }
@@ -190,7 +196,7 @@ pub(crate) fn page(shell: Shell) -> AnyView {
         filter.from.track();
         filter.until.track();
         if before.is_some() {
-            list.load();
+            list.restart();
         }
     });
     view! {

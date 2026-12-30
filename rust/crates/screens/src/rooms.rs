@@ -25,6 +25,9 @@ pub enum Errand {
     },
     /// The server ended the session. What is stored stays, for when they are back.
     Close(u64),
+    /// Someone signs out. Before the sign-in is forgotten, the store has to say that it goes, since
+    /// nobody looks for it after that.
+    Mark(u64),
     /// Someone signed out. Nothing of the account may stay.
     Clear(u64),
 }

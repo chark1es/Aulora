@@ -1,6 +1,6 @@
 //! What people who manage bots can do with them.
 use super::{
-    Actor, belongs, changed, digest, hint,
+    Actor, belongs, changed, digest, few, hint,
     holders::{self, Held},
     hosting, managing,
     reach::{Beyond, Change},
@@ -18,9 +18,9 @@ use crate::{
 use aulora_api::{
     Code, Id,
     bots::{
-        Author, BLOCKED, Bot, BotNames, Bots, CreateBot, DeleteBot, Deploy, Language, MAX_BOTS,
-        MAX_DESCRIPTION, MAX_NAME, RestartBot, RevokeToken, SetGrants, SetToken, SwitchBot,
-        TOKEN_PREFIX, Template, Undeploy, UpdateBot, is_secret,
+        Author, BLOCKED, Bot, BotNames, Bots, CreateBot, DeleteBot, Deploy, GetGrants, Granted,
+        Language, MAX_BOTS, MAX_DESCRIPTION, MAX_NAME, RestartBot, RevokeToken, SetGrants,
+        SetToken, SwitchBot, TOKEN_PREFIX, Template, Undeploy, UpdateBot, is_secret,
     },
 };
 use serde_json::json;
@@ -228,13 +228,14 @@ impl Handle for SetGrants {
         let actor = Actor::caller(ctx)?;
         let member = actor.changes(ctx).await?;
         let bot = store::lock(ctx.db(), &self.bot).await?;
+        let has = store::channels(ctx.db(), &bot).await?;
         if let Some(seen) = &self.before {
             check_seen(Some(&seen.grants), &bot.grants, &self.grants)?;
             // Everywhere, or in a list whose order says nothing.
             let set = |channels: &Option<Vec<Id>>| -> Option<BTreeSet<Id>> {
                 channels.as_ref().map(|all| all.iter().cloned().collect())
             };
-            let (now, wanted) = (set(&bot.channels), set(&self.channels));
+            let (now, wanted) = (set(&has), set(&self.channels));
             check_seen(Some(&set(&seen.channels)), &now, &wanted)?;
         }
         if !self.grants.both(BLOCKED).is_empty() {
@@ -248,7 +249,7 @@ impl Handle for SetGrants {
             let seen = visible_channels(ctx.db(), &actor.user, now).await?;
             let mut known: HashSet<Id> = seen.into_iter().map(|(channel, _)| channel).collect();
             // One that is already there can stay, also if the caller can't see it.
-            known.extend(bot.channels.iter().flatten().cloned());
+            known.extend(has.iter().flatten().cloned());
             if !channels.iter().all(|channel| known.contains(channel)) {
                 return Err(Error::not_found());
             }
@@ -304,6 +305,8 @@ impl Handle for Deploy {
             .await?;
         holders::hold(ctx, &bot.id, Held::Code, &actor.user).await?;
         beyond.leave(ctx, &bot, &actor.user, Change::Code).await?;
+        // It goes on with its session, also in a call. A moderator can have put this person out.
+        ctx.access_changed(Some(&bot.user));
         changed(ctx, &bot.id);
         let metadata = json!({"revision": self.revision});
         actor.note(ctx, "bot.deploy", &bot.id, metadata).await
@@ -470,11 +473,23 @@ impl Answer for Bots {
     }
 }
 
+impl Answer for GetGrants {
+    async fn run(self, view: &mut View) -> Result<Granted> {
+        managing(view).await?;
+        let bot = store::find(view.db(), &self.bot).await?;
+        Ok(Granted {
+            grants: bot.grants,
+            channels: store::channels(view.db(), &bot).await?,
+        })
+    }
+}
+
 impl Answer for BotNames {
     async fn run(self, view: &mut View) -> Result<Vec<Author>> {
         let (user, now) = (view.caller.user.clone(), view.now);
         belongs(view.db(), &user, now).await?;
-        store::names(view.db()).await
+        few(&self.users)?;
+        store::names(view.db(), &self.users).await
     }
 }
 

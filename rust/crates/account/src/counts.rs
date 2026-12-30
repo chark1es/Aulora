@@ -5,12 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_api::{Id, chat::Unread};
 use aulora_api_client::Reader;
-use aulora_client_chat::unread::Turns;
+use aulora_client_chat::unread::{FOLLOWED, Turns, followed};
 
-/// The server allows 256 streams on one connection, and open channels need some too.
-/// Channels beyond this many are asked for now and then.
-const FOLLOWED: usize = 180;
-/// How often that is, in milliseconds.
+/// How often the channels without a stream are asked for, in milliseconds.
 pub(crate) const ASK_AGAIN: u64 = 60_000;
 /// Several threads are often seen at once.
 pub(crate) const SOON: u64 = 300;
@@ -86,35 +83,51 @@ impl Counts {
         }
     }
 
-    /// The answer. Returns the channels to follow, each from its own event on.
-    pub fn answered(&mut self, wanted: &[Id], turn: u64, found: Vec<Unread>) -> Vec<(Id, i64)> {
+    /// The answer. Returns the channels to follow, each from its own event on, and the streams
+    /// that make room for them. Those have to end first.
+    pub fn answered(
+        &mut self,
+        wanted: &[Id],
+        turn: u64,
+        found: Vec<Unread>,
+        is_own: impl Fn(&Id) -> bool,
+    ) -> (Vec<(Id, i64)>, Vec<Reader>) {
         self.unanswered(wanted);
-        let mut free = FOLLOWED.saturating_sub(self.following.len());
-        let mut follow = vec![];
         for one in found {
-            let (id, cursor) = (one.channel.clone(), one.cursor);
-            if self.take(one, turn) && !self.following.contains_key(&id) && free > 0 {
-                free -= 1;
-                follow.push((id, cursor));
+            self.take(one, turn);
+        }
+        // Each answer would choose others, so this waits for the last one.
+        if self.channels.len() > FOLLOWED && !self.asked.is_empty() {
+            return (vec![], vec![]);
+        }
+        let first = followed(self.unread.values(), is_own);
+        let mut gone = vec![];
+        for (id, reader) in std::mem::take(&mut self.following) {
+            if first.contains_key(&id) {
+                self.following.insert(id, reader);
+            } else {
+                gone.push(reader);
             }
         }
-        follow
+        let new = first.iter();
+        let new = new.filter(|(id, _)| !self.following.contains_key(*id));
+        let follow = new.map(|(id, cursor)| (id.clone(), *cursor)).collect();
+        (follow, gone)
     }
 
     pub fn follows(&mut self, channel: Id, reader: Reader) {
         self.following.insert(channel, reader);
     }
 
-    /// What the server counted. False if the channel doesn't count any more.
-    pub fn take(&mut self, one: Unread, turn: u64) -> bool {
+    /// What the server counted, unless the channel doesn't count any more.
+    pub fn take(&mut self, one: Unread, turn: u64) {
         if !self.channels.contains(&one.channel) {
-            return false;
+            return;
         }
         let known = self.unread.get(&one.channel);
         if self.turns.takes(&one, turn, known) {
             self.unread.insert(one.channel.clone(), one);
         }
-        true
     }
 
     /// The server ended a channel's stream, such as after someone lost the right to read it.

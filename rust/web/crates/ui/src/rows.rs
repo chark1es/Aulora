@@ -270,6 +270,13 @@ impl Rows {
         self.draw();
     }
 
+    /// Whether they have a place in the page now. Something else can have taken it, as a thread
+    /// does with its channel on a narrow page.
+    pub fn is_drawn(&self) -> bool {
+        let frame = self.frame.try_get_untracked().flatten();
+        frame.is_some_and(|frame| frame.client_height() > 0)
+    }
+
     fn draw(&self) {
         let Some(frame) = self.frame.get_untracked() else {
             return;

@@ -4,7 +4,10 @@
 //! It is told what happened and answers with a [`Step`]. Like everything here it has no
 //! thread, clock, file or view.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use aulora_account::{Accounts, Bytes, Do, Now as Clock, Standing, Told};
 use aulora_api::{
@@ -88,7 +91,7 @@ pub enum Say {
     },
     /// Go to the end of the list.
     End { channel: Id, place: Place },
-    /// Read it out.
+    /// Read it out. It is a reply if [`Message::thread`] says so.
     Speak(Box<Message>),
     /// Say why something didn't work.
     Tell(String),
@@ -359,6 +362,45 @@ impl Talks {
             _ => None,
         });
         texts.filter(|text| !text.trim().is_empty())
+    }
+
+    /// Stands for the words that only the memory has: the store couldn't take them, or hasn't been
+    /// given them, because it can't say yet what is there. Another number after each change, and
+    /// nothing if there are none.
+    pub fn unwritten_mark(&self) -> Option<u64> {
+        let mut all = BTreeSet::new();
+        let mut add = |channel: &Id, name: String, text: &str| {
+            if !text.trim().is_empty() {
+                all.insert((channel.clone(), name, text.to_owned()));
+            }
+        };
+        for ((channel, name), keep) in &self.unkept {
+            match keep {
+                Keep::Draft { text, .. } => add(channel, name.clone(), text),
+                Keep::Unfinished(unfinished) => {
+                    for (message, text) in &unfinished.edits {
+                        add(channel, message.to_string(), text);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (channel, waiting) in &self.late {
+            for (slot, text) in waiting {
+                add(channel, slot.name(), text);
+            }
+        }
+        for (channel, talk) in &self.talks {
+            for (slot, text) in talk.talk.waiting_words() {
+                add(channel, slot.name(), text);
+            }
+        }
+        if all.is_empty() {
+            return None;
+        }
+        let mut mark = DefaultHasher::new();
+        all.hash(&mut mark);
+        Some(mark.finish())
     }
 
     /// The last view of a conversation is gone. What someone wrote in it is kept.

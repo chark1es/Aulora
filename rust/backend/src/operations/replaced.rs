@@ -35,6 +35,22 @@ pub(super) fn beside(live: &str, what: &str) -> String {
     format!("{}_{digest}{what}", &live[..end])
 }
 
+/// What an exchange writes on the database that it keeps. A name and an owner say nothing about
+/// who made a database, and somebody may keep one of their own under such a name.
+pub(super) fn kept_mark(live: &str) -> String {
+    format!("Aulora has replaced this database of {live}, and keeps it until somebody gives it up.")
+}
+
+pub(super) async fn comment_on(admin: &PgPool, database: &str) -> sqlx::Result<Option<String>> {
+    let text: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = $1",
+    )
+    .bind(database)
+    .fetch_optional(admin)
+    .await?;
+    Ok(text.flatten())
+}
+
 /// The same for the database of this connection.
 async fn beside_this(db: &mut PgConnection, what: &str) -> sqlx::Result<String> {
     let live: String = sqlx::query_scalar("SELECT current_database()::text")

@@ -428,7 +428,7 @@ impl Meanwhile {
                         is_base: false,
                         mine: holds.yours.clone(),
                         number: None,
-                        under: None,
+                        under: holds.number.clone(),
                     });
                     continue;
                 }
@@ -1335,6 +1335,46 @@ mod tests {
         assert_eq!(own(20., DOLLARS).len(), 0);
     }
 
+    /// The save has arrived, and right after it somebody has made euros of the cell.
+    #[test]
+    fn an_amount_that_others_wrote_over_comes_back_in_its_own_currency() {
+        const DOLLARS: &str = "\"$\"0";
+        const EUROS: &str = "\"€\"0";
+        let number = CellContent::Number;
+        let area = Area::new(0..200, 0..26);
+        let own = |now: f64, format| {
+            let review = Review {
+                yours: "20".into(),
+                at: Some(files::Place::Cell {
+                    sheet: "Costs".into(),
+                    cell: "A1".into(),
+                }),
+                now: Some(now.to_string()),
+                cell: Some(ReviewedCell {
+                    yours: number(20.),
+                    number: Some(DOLLARS.into()),
+                    now: Some(number(now)),
+                }),
+            };
+            let there = showing(costs(&[("A1", number(now))]), format);
+            Meanwhile::new(None, &[review], &there, Some(("Costs", &area))).unwrap()
+        };
+        // Also if the number is the same: 20 euros aren't 20 dollars.
+        for now in [30., 20.] {
+            let other = own(now, EUROS);
+            assert_eq!((other.len(), other.first_picks()), (1, vec![None]));
+            assert!(other.who(0).contains("the format that it was typed in"));
+            let wanted = vec![
+                set("A1", number(now), number(20.)),
+                numbered("Costs", "A1", Some(DOLLARS)),
+            ];
+            assert_eq!(other.steps(&[MINE]), Ok(Some(Edits::Workbook(wanted))));
+        }
+        let same = own(30., DOLLARS);
+        let wanted = vec![under(set("A1", number(30.), number(20.)), DOLLARS)];
+        assert_eq!(same.steps(&[MINE]), Ok(Some(Edits::Workbook(wanted))));
+    }
+
     #[test]
     fn a_text_that_others_wrote_over_does_not_become_a_formula() {
         let text = |text: &str| CellContent::Text(text.into());
@@ -1347,6 +1387,7 @@ mod tests {
             now: Some("25%".into()),
             cell: Some(ReviewedCell {
                 yours,
+                number: None,
                 now: Some(text("25%")),
             }),
         };

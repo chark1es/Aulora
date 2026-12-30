@@ -8,7 +8,7 @@ use aulora_client_connections::{
 use aulora_web_client::page_of;
 use aulora_web_connections::offset;
 use aulora_web_identity::run;
-use aulora_web_shell::{Route, Shell};
+use aulora_web_shell::{Route, Shell, failed};
 use aulora_web_ui::{For, Show, TextField, empty, icon, icons};
 use aulora_web_workspace::copy;
 use leptos::prelude::*;
@@ -217,11 +217,10 @@ fn refused(shell: Shell) -> Option<AnyView> {
 pub fn home(shell: Shell) -> AnyView {
     let hub = hub();
     let age = move || {
-        if let Some(problem) = hub.queue_problem.get() {
-            return problem;
-        }
         let now = shell.live().server_time();
         hub.queue.with(|kept| match kept {
+            // It says below why there is nothing.
+            None if hub.queue_problem.with(Option::is_some) => String::new(),
             None => "Loading…".into(),
             Some(kept) => as_of(kept.synced_at, now, &offset),
         })
@@ -268,6 +267,7 @@ pub fn home(shell: Shell) -> AnyView {
             <p class="hint" role="status">
                 {age}
             </p>
+            {failed(shell, move || hub.queue_problem.get(), move || hub.refresh())}
             {move || refused(shell)}
             {groups}
             <div class="narrow">{list(shell)}</div>

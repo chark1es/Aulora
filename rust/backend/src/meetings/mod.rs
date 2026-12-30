@@ -12,6 +12,7 @@ mod transcripts;
 mod turn;
 mod watch;
 
+pub(crate) use guests::end_guests_of;
 pub(crate) use plan::{copies_ended, without_note};
 pub(crate) use stream::seen;
 pub use transcripts::{TranscriberHealth, transcriber_health};
@@ -48,6 +49,11 @@ pub fn module() -> Module {
             803,
             "transcript silences",
             include_str!("../../migrations/0803_transcript_silences.sql"),
+        )
+        .migration(
+            804,
+            "guests put out",
+            include_str!("../../migrations/0804_guests_put_out.sql"),
         )
         .migration(
             1010,

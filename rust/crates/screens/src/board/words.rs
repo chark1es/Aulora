@@ -104,6 +104,10 @@ pub fn state(form: Option<&Form>) -> Option<(String, bool)> {
         FormState::Writing => ("Not saved yet".into(), false),
         FormState::Saving => ("Saving…".into(), false),
         FormState::Contested => ("Someone else changed this while you wrote.".into(), true),
+        FormState::Earlier => (
+            "You wrote another text here before, and Aulora could only read it now.".into(),
+            true,
+        ),
         FormState::Refused(why) => (why.clone(), true),
         FormState::Unsure => (
             "Aulora was closed while this was being saved, so it may be there already.".into(),
@@ -147,10 +151,12 @@ mod tests {
         let form = |state| Form {
             writing: Writing::new(""),
             state,
+            earlier: vec![],
         };
         let needs = |state| super::state(Some(&form(state))).unwrap().1;
         assert!(!needs(FormState::Writing) && !needs(FormState::Saving));
         assert!(needs(FormState::Contested) && needs(FormState::Unsure));
+        assert!(needs(FormState::Earlier));
         assert!(needs(FormState::Refused("Too long.".into())));
         assert_eq!(super::state(None), None);
     }

@@ -1,6 +1,12 @@
 //! What waits for the reader, in numbers and in words.
 use crate::ById;
-use aulora_api::chat::{MAX_COUNT, Unread};
+use aulora_api::{
+    Id,
+    chat::{MAX_COUNT, Unread},
+};
+
+/// The server allows 256 streams on one connection, and open channels need some too.
+pub const FOLLOWED: usize = 180;
 
 /// For the feature's own badge.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -16,6 +22,32 @@ pub fn total<'a>(counts: impl IntoIterator<Item = &'a Unread>) -> Total {
         for_you: sum.for_you + one.mentions + one.threads,
         activity: sum.activity || one.unread > 0,
     })
+}
+
+/// The channels whose counts come in a stream of their own, each with the event to go on from. The
+/// others are asked for now and then, so a mention there is heard of late. Those that this person
+/// is in go first, and then those where something happened last. A new channel has no messages
+/// yet, but its first ones are about to come, so it counts from when it was made.
+pub fn followed<'a>(
+    counts: impl IntoIterator<Item = &'a Unread>,
+    is_own: impl Fn(&Id) -> bool,
+) -> ById<i64> {
+    let counts = counts.into_iter().map(|one| {
+        let id = &one.channel;
+        (is_own(id), one.last_at.max(made_at(id)), id, one.cursor)
+    });
+    let mut counts: Vec<_> = counts.collect();
+    counts.sort_unstable();
+    let first = counts.into_iter().rev().take(FOLLOWED);
+    first.map(|(.., id, cursor)| (id.clone(), cursor)).collect()
+}
+
+/// The server's own IDs begin with the time. One that came from 1.x doesn't say it.
+fn made_at(id: &Id) -> Option<i64> {
+    let id = id.as_str();
+    let says_it = id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    let time = id.get(..12).filter(|_| says_it)?;
+    i64::from_str_radix(time, 16).ok()
 }
 
 /// Which count of a channel is the newer one, however late it comes. Most say it themselves: an
@@ -82,7 +114,6 @@ pub fn describe(counts: &Unread) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aulora_api::Id;
 
     fn unread(unread: u32, mentions: u32, threads: u32) -> Unread {
         Unread {
@@ -118,6 +149,39 @@ mod tests {
         let third = turns.ask();
         assert!(turns.takes(&at(5, 4), third, Some(&at(5, 4))));
         assert!(turns.takes(&at(6, 4), Turns::EVENT, Some(&at(5, 4))));
+    }
+
+    #[test]
+    fn a_new_channel_has_a_stream_also_when_there_are_too_many() {
+        let id = |id: String| Id::new(id).unwrap();
+        let of = |channel: Id, last_at| Unread {
+            channel,
+            last_at,
+            cursor: 7,
+            ..unread(0, 0, 0)
+        };
+        let full = i64::try_from(FOLLOWED).unwrap();
+        let mut all: Vec<Unread> = (1..=full)
+            .map(|at| of(id(format!("c{at}")), Some(at)))
+            .collect();
+        let quiet = id("c1".into());
+        let first = followed(&all, |_| true);
+        assert_eq!((first.len(), first.get(&quiet)), (FOLLOWED, Some(&7)));
+
+        // Nobody has written there yet. Its ID says that it was made after the last message.
+        let new = id(format!("{:012x}{:020x}", full + 1, 9));
+        all.push(of(new.clone(), None));
+        let then = followed(&all, |_| true);
+        assert_eq!(then.len(), FOLLOWED);
+        assert!(then.contains_key(&new) && !then.contains_key(&quiet));
+
+        // What this person is in goes first, however quiet it is.
+        let then = followed(&all, |id| *id == quiet);
+        assert!(then.contains_key(&quiet) && then.contains_key(&new));
+        assert!(!then.contains_key(&id("c2".into())));
+
+        // An ID from 1.x says nothing of a time.
+        assert_eq!(made_at(&id("k17".repeat(10) + "ab")), None);
     }
 
     #[test]

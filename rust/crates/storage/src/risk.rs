@@ -54,6 +54,10 @@ impl Store {
             Ok(DraftSave::Conflict(_)) => return,
             Ok(DraftSave::Saved(_)) => {
                 self.forget_risk(stream, slot);
+                if !is_empty {
+                    let place = (stream.to_owned(), slot.to_owned());
+                    self.typed.insert(place, mark(text.as_bytes()));
+                }
                 if is_empty || self.is_durable() {
                     return;
                 }
@@ -79,10 +83,20 @@ impl Store {
     /// Nothing is left in this slot, or an empty draft, whatever was before.
     pub(crate) fn forget_risk(&mut self, stream: &str, slot: &str) {
         self.risky.retain(|risk| !risk.is_at(stream, slot));
+        self.typed.remove(&(stream.to_owned(), slot.to_owned()));
     }
 
     pub(crate) fn forget_risks(&mut self, stream: &str) {
         self.risky.retain(|risk| risk.stream != stream);
+        self.typed.retain(|(of, _), _| of != stream);
+    }
+
+    /// Every draft that was saved since this store was opened and is still there: its stream, its slot,
+    /// and what stands for its text. If somebody has agreed to lose all of it, whatever is in here
+    /// then and wasn't before was written after that.
+    pub fn typed(&self) -> impl Iterator<Item = (&str, &str, u64)> {
+        let all = self.typed.iter();
+        all.map(|((stream, slot), mark)| (stream.as_str(), slot.as_str(), *mark))
     }
 
     fn is_durable(&self) -> bool {

@@ -228,8 +228,8 @@ pub fn lasts(folder: &Path) -> anyhow::Result<()> {
         .with_context(|| {
             format!(
                 "the disk with {} can't promise to keep what is written there if the power fails, \
-                 as some network disks can't. Nothing was changed. Move the installation to a disk \
-                 of this machine",
+                 as some network disks can't. So this goes no further. Move the installation to a \
+                 disk of this machine",
                 folder.display()
             )
         })?;

@@ -39,6 +39,10 @@ fn letters(text: &str) -> Option<u32> {
     (number > 0).then_some(number)
 }
 
+const DAYS: &str = "the file counts its days from another year now, so a date would be another one";
+/// What any formula counts as where rows are compared.
+const FORMULA: &str = "=";
+
 /// The cells of one row or column that hold something, in order.
 type Line = Vec<(u32, String)>;
 
@@ -52,7 +56,7 @@ fn lines(sheet: &Sheet, rows: bool) -> BTreeMap<u32, Line> {
         };
         let holds = match &cell.content {
             CellContent::Empty => continue,
-            CellContent::Formula(_) | CellContent::Unreadable => "=".to_owned(),
+            CellContent::Formula(_) | CellContent::Unreadable => FORMULA.to_owned(),
             other => format!("{other:?}"),
         };
         let (line, across) = if rows { (row, column) } else { (column, row) };
@@ -63,8 +67,20 @@ fn lines(sheet: &Sheet, rows: bool) -> BTreeMap<u32, Line> {
 
 /// Whether every row and column is certainly where it was, and it is the sheet that it was:
 /// other programs give the number of a removed one to the next.
+///
+/// If others hold something than before, only the last one shows that none came in between. Any
+/// formula looks like any other, and one that was filled down reads the same in the next row. So the
+/// last one has to be the very same, and hold something besides formulas.
 fn stands(own: &Sheet, theirs: &Sheet) -> bool {
-    let still = |rows| in_place(&lines(own, rows), &lines(theirs, rows));
+    let still = |rows: bool| {
+        let (old, new) = (lines(own, rows), lines(theirs, rows));
+        let is_told = |(at, line): (&u32, &Line)| {
+            let is_in = |row: u32, column: u32| *at == if rows { row } else { column };
+            line.iter().any(|(_, holds)| holds != FORMULA) && alike(own, theirs, is_in)
+        };
+        in_place(&old, &new)
+            && (old.keys().eq(new.keys()) || old.last_key_value().is_none_or(is_told))
+    };
     still(true) && still(false) && is_same(own, theirs)
 }
 
@@ -120,6 +136,8 @@ struct Book<'a> {
     sheets: Vec<Sheet>,
     /// Its looks, read if they are asked for.
     model: OnceCell<BookModel>,
+    /// The looks inside of texts, for each sheet by the address.
+    dressed: OnceCell<Vec<HashMap<String, String>>>,
 }
 
 impl<'a> Book<'a> {
@@ -132,6 +150,7 @@ impl<'a> Book<'a> {
             file,
             sheets,
             model: OnceCell::new(),
+            dressed: OnceCell::new(),
         })
     }
 
@@ -164,6 +183,17 @@ impl<'a> Book<'a> {
         let style = found.map_or(0, |own| own.style as usize);
         let format = self.model()?.formats.get(style);
         Ok(format.and_then(|format| format.number.as_deref()))
+    }
+
+    /// How the text in a cell says that it looks, such as with one bold word.
+    fn dress(&self, cell: &CellEdit) -> Result<Option<&str>, Refusal> {
+        if self.dressed.get().is_none() {
+            let _ = self.dressed.set(self.file.dressed()?);
+        }
+        let sheet = self.called(&cell.sheet);
+        let own = sheet.and_then(|sheet| self.dressed.get()?.get(sheet));
+        let address = cell.cell.to_uppercase().replace('$', "");
+        Ok(own.and_then(|own| own.get(&address)).map(String::as_str))
     }
 
     /// How the cells of a range look in what `wanted` says, but for those that look as a cell
@@ -426,12 +456,21 @@ pub(super) fn fit(
         match edit {
             Edit::Cell(cell) => {
                 books.stood(&cell.sheet)?;
+                // A new text has one look. Whoever made it hasn't seen another.
+                let is_text = matches!(cell.seen, CellContent::Text(_));
+                if is_text && books.own.dress(cell)? != books.theirs.dress(cell)? {
+                    return moved(LOOK);
+                }
                 // What a number means depends on how the cell shows it, whether the app says so or
                 // not.
                 let counts = matches!(cell.content, CellContent::Number(_))
                     || read.get(at).is_some_and(Option::is_some);
                 if counts && books.own.number(cell)? != books.theirs.number(cell)? {
                     return moved(NUMBER);
+                }
+                // A day is a number, too, and nobody says which of them is one.
+                if counts && books.own.model()?.from_1904 != books.theirs.model()?.from_1904 {
+                    return moved(DAYS);
                 }
             }
             Edit::SheetStructure(change) => books.fit(change)?,

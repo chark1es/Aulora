@@ -1,6 +1,6 @@
 //! Writing in a note while others may do the same. Nothing that was typed is
 //! lost: it is a draft until the server has it.
-use crate::diff::{Kind, lines};
+use crate::diff::added;
 use aulora_api::{
     Id, decode,
     notes::{Note, UpdateNote},
@@ -49,6 +49,10 @@ pub struct Editing {
     pub text: Text,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sent: Option<Sent>,
+    /// What an earlier start left of the same note, if it and this text exclude each other.
+    /// Nothing is sent before the person has chosen one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    earlier: Option<Box<Editing>>,
 }
 
 /// What to do about it now.
@@ -60,7 +64,8 @@ pub enum Next {
     /// The title can't be empty.
     Unnamed,
     /// Somebody else changed the same part to something else. Show theirs
-    /// beside what was typed, and let the person decide.
+    /// beside what was typed, and let the person decide. Or it is
+    /// [`Editing::earlier`] that they have to decide about.
     Contested,
 }
 
@@ -75,11 +80,9 @@ fn same_body(one: &str, other: &str) -> bool {
 
 /// A stored edit with the words that belong to its author: see [`Editing::stored_with_words`].
 #[derive(Serialize)]
-struct WithWords<'a> {
-    base: &'a Text,
-    text: &'a Text,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sent: Option<&'a Sent>,
+struct WithWords {
+    #[serde(flatten)]
+    edit: Editing,
     words: String,
 }
 
@@ -129,7 +132,43 @@ impl Editing {
             base: text.clone(),
             text,
             sent: None,
+            earlier: None,
         }
+    }
+
+    /// An earlier start left this, and it can't be one text with what is written here.
+    pub fn keeps_beside(&mut self, other: Self) {
+        match &mut self.earlier {
+            Some(earlier) => earlier.keeps_beside(other),
+            None => self.earlier = Some(Box::new(other)),
+        }
+    }
+
+    /// What to choose from beside this text, if there is something.
+    pub fn earlier(&self) -> Option<&Text> {
+        self.earlier.as_ref().map(|earlier| &earlier.text)
+    }
+
+    /// The person has seen both and keeps what is written here. True if there was something to
+    /// choose. There can be yet another one after that.
+    pub fn keep_this(&mut self) -> bool {
+        let Some(earlier) = self.earlier.take() else {
+            return false;
+        };
+        self.earlier = earlier.earlier;
+        true
+    }
+
+    /// The same, and they go on with the earlier text. `now` is the note as it is here.
+    pub fn take_earlier(&mut self, now: Option<&Note>) -> bool {
+        let Some(earlier) = self.earlier.take() else {
+            return false;
+        };
+        *self = *earlier;
+        if let Some(now) = now {
+            self.follow(now);
+        }
+        true
     }
 
     fn title(&self) -> Part<'_> {
@@ -153,7 +192,16 @@ impl Editing {
     }
 
     pub fn is_changed(&self) -> bool {
-        self.title().is_changed() || self.body().is_changed()
+        self.title().is_changed() || self.body().is_changed() || self.earlier.is_some()
+    }
+
+    fn kept(&self) -> Self {
+        let mut kept = self.clone();
+        if !self.is_newer() {
+            // The text says it already.
+            kept.sent = None;
+        }
+        kept
     }
 
     /// For the draft in the store. Empty if there is nothing to keep.
@@ -161,12 +209,7 @@ impl Editing {
         if !self.is_changed() {
             return String::new();
         }
-        let mut kept = self.clone();
-        if !self.is_newer() {
-            // The text says it already.
-            kept.sent = None;
-        }
-        serde_json::to_string(&kept).unwrap_or_default()
+        serde_json::to_string(&self.kept()).unwrap_or_default()
     }
 
     /// The same with [`Editing::own_words`] in the field `words`, for a client that gives them back
@@ -177,10 +220,7 @@ impl Editing {
             return stored;
         }
         let whole = WithWords {
-            base: &self.base,
-            text: &self.text,
-            // The text says it already otherwise.
-            sent: self.sent.as_ref().filter(|_| self.is_newer()),
+            edit: self.kept(),
             words: self.own_words(),
         };
         let whole = serde_json::to_string(&whole).unwrap_or_default();
@@ -209,16 +249,20 @@ impl Editing {
         if !same_title(&self.text.title, &self.base.title) {
             own.push(self.text.title.trim());
         }
-        let changes = lines(&self.base.body, &self.text.body);
-        let added = changes.iter().filter(|line| line.kind == Kind::Added);
-        own.extend(added.map(|line| line.text));
-        own.join("\n").trim().to_owned()
+        own.extend(added(&self.base.body, &self.text.body));
+        let own = own.join("\n").trim().to_owned();
+        let earlier = self.earlier.as_ref().map(|earlier| earlier.own_words());
+        let all = [own, earlier.unwrap_or_default()];
+        let all = all.into_iter().filter(|words| !words.is_empty());
+        all.collect::<Vec<_>>().join("\n")
     }
 
     pub fn restored(draft: &str) -> Option<Self> {
         decode(draft.as_bytes())
     }
 
+    /// Whether somebody else has changed the same part since. [`Editing::earlier`] is another
+    /// question.
     pub fn is_contested(&self, now: &Note) -> bool {
         self.title().is_contested(&now.summary.title) || self.body().is_contested(&now.body)
     }
@@ -234,6 +278,9 @@ impl Editing {
     /// Takes over what others changed in the parts that this person hasn't
     /// touched. True if the text is another one now.
     pub fn follow(&mut self, now: &Note) -> bool {
+        if let Some(earlier) = &mut self.earlier {
+            earlier.follow(now);
+        }
         let before = self.text.clone();
         let own = (
             self.title().is_own(&now.summary.title),
@@ -274,7 +321,7 @@ impl Editing {
 
     /// The command that saves this over the note as it is `now`.
     pub fn next(&self, now: &Note) -> Next {
-        if self.is_contested(now) {
+        if self.earlier.is_some() || self.is_contested(now) {
             return Next::Contested;
         }
         let mut next = UpdateNote::new(now.summary.id.clone(), now.summary.revision);
@@ -406,6 +453,60 @@ pub(crate) mod tests {
         less.text.body = "one".into();
         assert_eq!(less.own_words(), "");
         assert!(!less.stored_with_words().is_empty());
+    }
+
+    /// The first line and the last one, so that everything between them is in the change.
+    #[test]
+    fn in_a_long_note_only_the_lines_of_its_author_are_theirs() {
+        let middle: String = (0..500).map(|n| format!("line {n}\n")).collect();
+        let before = note("Trip", &format!("first\n{middle}last"), 1);
+        let mut own = Editing::new(&before);
+        own.text.body = format!("my first\n{middle}my last");
+        assert_eq!(own.own_words(), "my first\nmy last");
+        let whole: serde_json::Value = serde_json::from_str(&own.stored_with_words()).unwrap();
+        assert_eq!(whole["words"], "my first\nmy last");
+    }
+
+    #[test]
+    fn an_earlier_text_waits_for_a_choice() {
+        let before = note("Room 10", "Bring a map", 1);
+        let write = |title: &str, body: &str| {
+            let mut own = Editing::new(&before);
+            own.text.title = title.into();
+            own.text.body = body.into();
+            own
+        };
+        let mut own = write("Room 13", "Bring a map");
+        own.keeps_beside(write("Room 12", "Bring a map\nand a rope"));
+        own.keeps_beside(write("Room 14", "Bring a map"));
+        let title = |own: &Editing| own.earlier().map(|text| text.title.clone());
+        assert_eq!(title(&own).as_deref(), Some("Room 12"));
+        assert_eq!(own.next(&before), Next::Contested);
+        assert_eq!(own.own_words(), "Room 13\nRoom 12\nand a rope\nRoom 14");
+        // Also after another start, and if what is written here is what everybody has.
+        own.text.title = "Room 10".into();
+        assert!(own.is_changed());
+        for draft in [own.stored(), own.stored_with_words()] {
+            assert_eq!(Editing::restored(&draft).as_ref(), Some(&own));
+        }
+
+        let mut this = own.clone();
+        assert!(this.keep_this());
+        assert_eq!(
+            (title(&this).as_deref(), this.next(&before)),
+            (Some("Room 14"), Next::Contested)
+        );
+        assert!(this.keep_this() && !this.keep_this());
+        assert!(!this.is_changed());
+        // The part that nobody changed there is as others have it now.
+        let now = note("Room 10", "Bring a tent", 2);
+        let mut other = write("Room 13", "Bring a map");
+        other.keeps_beside(write("Room 12", "Bring a map"));
+        assert!(other.take_earlier(Some(&now)) && !other.take_earlier(Some(&now)));
+        let command = sent(other.next(&now));
+        assert_eq!((command.revision, command.body), (2, None));
+        assert_eq!(command.title.as_deref(), Some("Room 12"));
+        assert_eq!(other.text.body, "Bring a tent");
     }
 
     #[test]

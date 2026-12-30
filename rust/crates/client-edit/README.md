@@ -42,6 +42,10 @@ number loses what it was. So a cell takes something for a number, money, a day o
   part for amounts below nought.
 - **A number says by which format it was read.** `20` is something else in a cell for dollars, for percentages and for
   days. If others have given the cell another format meanwhile, the server doesn't take the number.
+- **A percent sign counts only where it means that.** `25` is 25% in a cell with the format `0%`, and stays 25 with
+  `0"%"`, where the sign is only a word. Each part of a format says it for the numbers that it shows.
+- **Two versions of a workbook are compared by the number and by what it is of.** If one has another amount and the other
+  another currency, somebody has to choose, and sees both with their money.
 - **Whatever has more than a hundred bytes is a text** and isn't looked at any further, so a whole report can be pasted.
 - **The field shows words that are read as the same thing again,** so that changing nothing changes nothing. A cell with
   several lines has a field with several lines, and every break stays as the file has it.

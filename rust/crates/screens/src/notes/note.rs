@@ -172,7 +172,11 @@ impl Seen<'_> {
         } else if page.is_contested() {
             let words = "See what differs, and choose. Until then your version isn’t saved.";
             let conflict = self.open(Pane::Conflict(id.clone()));
-            let title = "Someone else has changed the same text";
+            let title = if page.has_earlier() {
+                "You wrote another text here before"
+            } else {
+                "Someone else has changed the same text"
+            };
             list.tap("conflict", title, words, conflict, "Open");
         }
         let shows = there && (!page.is_gone() || page.is_unsaved());
@@ -421,7 +425,8 @@ impl Seen<'_> {
             .extend(rows.map(|(at, piece)| compared(at, piece)));
     }
 
-    /// Somebody changed the same part. Nothing is lost whatever someone chooses.
+    /// Somebody changed the same part, or an earlier start left another text. Nothing is lost before
+    /// someone has chosen.
     pub(super) fn conflict(&self, mut list: List<'_>, id: &Id) -> View {
         let title = "Two versions";
         let Some(page) = self.page(id) else {
@@ -430,21 +435,51 @@ impl Seen<'_> {
         let Some(conflict) = page.conflict() else {
             return listed(title, vec!["Both are one text again.".into()], vec![]);
         };
-        let keep = self.act(Act::KeepMine(id.clone()));
-        let detail = "Theirs stays in the history of the note.";
-        list.tap("mine", "Keep mine", detail, keep, "Choose");
-        let take = self.ask(Sure::TakeTheirs(id.clone()));
-        let detail = "What you wrote since the last save is lost.";
-        list.tap("theirs", "Take theirs", detail, take, "Choose")
-            .is_danger = true;
+        let is_earlier = page.has_earlier();
+        if is_earlier {
+            let keep = self.ask(Sure::KeepThis(id.clone()));
+            let detail = "The earlier text is lost.";
+            list.tap("mine", "Keep this one", detail, keep, "Choose")
+                .is_danger = true;
+            let take = self.ask(Sure::TakeEarlier(id.clone()));
+            let detail = "What is written here now is lost.";
+            list.tap("theirs", "Take the earlier one", detail, take, "Choose")
+                .is_danger = true;
+        } else {
+            let keep = self.act(Act::KeepMine(id.clone()));
+            let detail = "Theirs stays in the history of the note.";
+            list.tap("mine", "Keep mine", detail, keep, "Choose");
+            let take = self.ask(Sure::TakeTheirs(id.clone()));
+            let detail = "What you wrote since the last save is lost.";
+            list.tap("theirs", "Take theirs", detail, take, "Choose")
+                .is_danger = true;
+        }
         if self.may(Doing::Create) {
             let new = self.act(Act::AsNew(id.clone()));
-            let detail = "This one stays as they wrote it.";
-            list.tap("both", "Make a new note of mine", detail, new, "Make");
+            let (title, detail) = if is_earlier {
+                (
+                    "Make a new note of this one",
+                    "The earlier text stays here.",
+                )
+            } else {
+                (
+                    "Make a new note of mine",
+                    "This one stays as they wrote it.",
+                )
+            };
+            list.tap("both", title, detail, new, "Make");
         }
-        list.heading("What would change with their version");
+        list.heading(if is_earlier {
+            "What would change with the earlier text"
+        } else {
+            "What would change with their version"
+        });
         self.differences(&mut list, &conflict);
-        let words = "Someone else has changed the same text while you wrote.";
+        let words = if is_earlier {
+            "You wrote another text here before, and Aulora could only read it now."
+        } else {
+            "Someone else has changed the same text while you wrote."
+        };
         listed(title, vec![words.into()], list.rows)
     }
 
@@ -506,9 +541,9 @@ impl Seen<'_> {
         let act = self.act(Act::Turn(id.clone(), version));
         list.tap("turn", turn, "", act, "Compare");
         let now = self.page(id).and_then(Page::note);
-        let now = now.filter(|_| self.may(Doing::Edit) && history.version().is_some());
+        let now = now.filter(|_| self.may(Doing::Edit) && history.version(version).is_some());
         if let Some(now) = now {
-            let ask = self.ask(Sure::Restore(id.clone(), now.summary.revision));
+            let ask = self.ask(Sure::Restore(id.clone(), version, now.summary.revision));
             let detail = "The note gets this title and text again.";
             list.tap("restore", "Bring this version back", detail, ask, "Choose");
         }

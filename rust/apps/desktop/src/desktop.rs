@@ -8,7 +8,7 @@ use crate::{
     lapsed::Lapsed,
     licences::LicencesFeature,
     motion, notices, open,
-    people::{Heard, People, Unsaved, id_of},
+    people::{Heard, People, Unsaved, id_of, turn},
     saving::{Saving, Waits},
     session::{self, Ends},
     sign_in::SignIn,
@@ -18,7 +18,7 @@ use crate::{
     workspace::{self, WorkspaceFeature},
 };
 use async_channel::Sender;
-use aulora_account::{Accounts, Standing};
+use aulora_account::{Account, Accounts, Standing};
 use aulora_api::meetings::Meeting;
 use aulora_client_notices::Badge;
 use aulora_client_update::{Done, Phase};
@@ -115,6 +115,9 @@ pub struct Desktop {
     leaving: Cell<bool>,
     /// The app is about to end, and nobody can begin anything in the windows.
     saving: Cell<Option<Waits>>,
+    /// The stores were given all that there is, and have answered. What only the memory has now stays
+    /// there. Before that it means nothing, because most of it is on its way.
+    settled: Cell<bool>,
     /// Ends that waiting.
     gives_up: RefCell<Option<Sender<()>>>,
     events: Sender<Event>,
@@ -151,6 +154,9 @@ struct Stake {
     texts: BTreeSet<u64>,
     /// What only the memory has of each account, by its number.
     risks: BTreeSet<(u64, Risk)>,
+    /// What was written in an account that is left, also where no window shows it any more. See
+    /// [`People::typed`].
+    typed: BTreeSet<u64>,
     /// What features have on its way, in their words.
     busy: Vec<SharedString>,
 }
@@ -197,6 +203,7 @@ impl Stake {
             && now.work.iter().all(|work| self.work.contains(work))
             && now.texts.is_subset(&self.texts)
             && now.risks.is_subset(&self.risks)
+            && now.typed.is_subset(&self.typed)
     }
 }
 
@@ -382,6 +389,7 @@ impl Desktop {
             agreed: RefCell::default(),
             leaving: Cell::default(),
             saving: Cell::default(),
+            settled: Cell::default(),
             wanted: RefCell::default(),
             gives_up: RefCell::default(),
             events,
@@ -427,6 +435,9 @@ impl Desktop {
             // Whoever waits for an answer of a store can still have the next words for it.
             let answered = people.is_none_or(|people| people.read(cx).is_answered());
             aulora_ui_gpui::end_word(cx);
+            if let Some(people) = people {
+                people.update(cx, |people, cx| people.write_again(cx));
+            }
             aulora_feature::rest(cx, |_| {});
             Some(answered)
         });
@@ -439,7 +450,7 @@ impl Desktop {
             if loses(cx) {
                 // The disk didn't take it.
                 Ends::Asks
-            } else if saved && disk::is_quiet(cx) {
+            } else if saved && disk::is_quiet(cx) && self.unwritten(cx).is_empty() {
                 Ends::Now
             } else {
                 Ends::AfterSaving
@@ -688,7 +699,6 @@ impl Desktop {
     }
 
     pub(crate) fn connect(self: &Rc<Self>, people: Entity<People>, cx: &mut App) {
-        aulora_settings_desktop::register();
         features::register(LicencesFeature);
         features::register(WorkspaceFeature(people.clone()));
         let calling = Calling::new(people.clone(), cx);
@@ -728,6 +738,7 @@ impl Desktop {
                 desktop.go_on(cx);
             }
         };
+        aulora_settings_desktop::register(rescue.clone(), cx);
         aulora_desktop_people::register(rescue.clone(), cx);
         aulora_desktop_notes::register(rescue, cx);
         let desktop = Rc::downgrade(self);
@@ -862,6 +873,7 @@ impl Desktop {
         }
         self.wanted.replace(version);
         self.restarting.set(true);
+        self.settled.set(false);
         self.leave(cx);
     }
 
@@ -1064,13 +1076,15 @@ impl Desktop {
         shell.update(cx, |shell, cx| shell.set_cover(page, window, cx));
     }
 
-    /// Shows the way back in the place of what belongs to an account whose session is over.
+    /// Shows the way back in the place of what belongs to an account whose session is over, and that
+    /// somebody is signing out.
     fn stand_in(&self, shell: &Entity<Shell>, window: &Window, cx: &mut App) {
         let Some(people) = self.people.get() else {
             return;
         };
         let all = people.read(cx).accounts().all().iter();
-        let all = all.filter_map(|own| Some((id_of(own)?, own.lapse().is_some())));
+        let is_over = |own: &Account| own.lapse().is_some() || own.is_leaving();
+        let all = all.filter_map(|own| Some((id_of(own)?, is_over(own))));
         for (server, lapsed) in all.collect::<Vec<_>>() {
             if lapsed == shell.read(cx).has_stand_in(&server) {
                 continue;
@@ -1099,6 +1113,7 @@ impl Desktop {
             && let Some(account) = people.account(server)
         {
             stake.texts.extend(people.unsent_mark(account.number));
+            stake.typed = people.typed(account.number);
         }
         let shared = shared(&self.shells(), true, Some(server), cx);
         stake.work.extend(shared);
@@ -1236,24 +1251,50 @@ impl Desktop {
                 return cx.update(|cx| desktop.go_on(cx));
             }
             cx.update(|cx| {
-                if asked.covers(&desktop.lost_with(&server, cx)) {
-                    if deletes {
-                        // The server can want a password first. Its page asks for that.
-                        return aulora_settings_desktop::delete_account(&server, cx);
+                let again = {
+                    let (desktop, server) = (Rc::downgrade(&desktop), server.clone());
+                    move |cx: &mut App| {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            if let Some((desktop, shell)) = desktop.upgrade().zip(shell.upgrade())
+                                && shell.read(cx).shown_server(cx).as_ref() == Some(&server)
+                            {
+                                desktop.ask_to_leave(&shell, leaves, window, cx);
+                            }
+                        });
                     }
+                };
+                if deletes {
+                    return desktop.delete(server, asked, Rc::new(again), cx);
+                }
+                if asked.covers(&desktop.lost_with(&server, cx)) {
                     return people.update(cx, |people, cx| people.sign_out(number, cx));
                 }
                 // Someone went on writing meanwhile.
-                let _ = handle.update(cx, |_, window, cx| {
-                    if let Some(shell) = shell.upgrade()
-                        && shell.read(cx).shown_server(cx).as_ref() == Some(&server)
-                    {
-                        desktop.ask_to_leave(&shell, leaves, window, cx);
-                    }
-                });
+                again(cx);
             });
         })
         .detach();
+    }
+
+    /// Deletes the account if that costs no more than somebody has agreed to, or else asks `again`.
+    /// The server can want a password first. Its page asks for that, and then this looks once more.
+    fn delete(
+        self: &Rc<Self>,
+        server: SharedString,
+        asked: Stake,
+        again: Rc<dyn Fn(&mut App)>,
+        cx: &mut App,
+    ) {
+        if !asked.covers(&self.lost_with(&server, cx)) {
+            return again(cx);
+        }
+        let (desktop, name) = (Rc::downgrade(self), server.clone());
+        let looks = move |cx: &mut App| {
+            if let Some(desktop) = desktop.upgrade() {
+                desktop.delete(name.clone(), asked.clone(), again.clone(), cx);
+            }
+        };
+        aulora_settings_desktop::delete_account(&server, Rc::new(looks), cx);
     }
 
     /// Whether the window may close now. If not, a question is on screen.
@@ -1265,6 +1306,7 @@ impl Desktop {
     ) -> bool {
         // A question can take the keyboard.
         shell.update(cx, |shell, cx| shell.rest(window, cx));
+        self.settled.set(false);
         // The last look can be a few seconds old. Never vanish into a tray
         // that has gone since.
         #[cfg(target_os = "windows")]
@@ -1350,6 +1392,14 @@ impl Desktop {
         // These belong to no window. They only go with the app.
         if ends {
             self.add_risks(&mut stake, cx);
+            // Until then most of it is only on its way. But whoever hears already that something is
+            // lost isn't asked about the same words twice.
+            let is_settled = self.settled.get();
+            if is_settled || !stake.risks.is_empty() {
+                let unwritten = self.unwritten(cx);
+                stake.loss.refused |= is_settled && !unwritten.is_empty();
+                stake.texts.extend(unwritten);
+            }
             for text in &*self.refused.borrow() {
                 let mut mark = DefaultHasher::new();
                 text.hash(&mut mark);
@@ -1377,6 +1427,14 @@ impl Desktop {
                 stake.risks.insert((account.number, risk));
             }
         }
+    }
+
+    /// Stands for the words of everyone here that only the memory has.
+    fn unwritten(&self, cx: &App) -> Vec<u64> {
+        let accounts = self.people.get().map(|people| people.read(cx).accounts());
+        let accounts = accounts.into_iter().flat_map(Accounts::all);
+        let all = accounts.flat_map(|account| unsaved::unwritten(account.number, cx));
+        all.collect()
     }
 
     /// What features still have on its way, for everyone who is signed in.
@@ -1530,11 +1588,15 @@ impl Desktop {
         let desktop = self.clone();
         let writes = cx.spawn(async move |cx| {
             // What a store answers can bring the next words to it, such as those that somebody typed
-            // while the ones before were on their way. The windows are held, so twice is enough.
-            for _ in 0..2 {
+            // while the ones before were on their way, or both of the old ones and the new ones. The
+            // windows are held, so this is enough.
+            for _ in 0..3 {
                 // First what the models still have, and then the disk.
                 let (rested, rests) = async_channel::bounded::<()>(1);
-                cx.update(|cx| aulora_feature::rest(cx, move |_| drop(rested)));
+                cx.update(|cx| {
+                    people.update(cx, |people, cx| people.write_again(cx));
+                    aulora_feature::rest(cx, move |_| drop(rested));
+                });
                 let _ = rests.recv().await;
                 loop {
                     let saved = cx.update(|cx| people.read(cx).saved());
@@ -1543,6 +1605,16 @@ impl Desktop {
                     if !cx.update(|cx| people.read(cx).is_leaving()) {
                         break;
                     }
+                }
+                // The models hear of it a little later, and each has something else to do first.
+                for _ in 0..200 {
+                    if cx.update(|cx| people.read(cx).is_answered()) {
+                        break;
+                    }
+                    turn().await;
+                }
+                for _ in 0..50 {
+                    turn().await;
                 }
             }
             // GPUI only waits a moment for what the app itself keeps.
@@ -1566,6 +1638,7 @@ impl Desktop {
             drop((tells, writes));
             cx.update(|cx| {
                 desktop.gives_up.take();
+                desktop.settled.set(true);
                 then(cx);
             });
         })
@@ -1628,6 +1701,7 @@ impl Desktop {
             // It has begun, and somebody has agreed to what goes with it.
             return;
         }
+        self.settled.set(false);
         self.restarting.set(false);
         self.leave(cx);
     }

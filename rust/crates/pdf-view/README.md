@@ -15,7 +15,7 @@ Save and Close, stands around it. Drop it when access to the place ends: it hear
 
 | Part | What it does |
 | --- | --- |
-| [`pages`](src/pages.rs) | The sizes, the pictures and the text of the pages. It asks for a new address when the old one has ended, once, and loads only what is near. The places of a million letters stay, and beyond that only the words of pages far away |
+| [`pages`](src/pages.rs) | The sizes, the pictures and the text of the pages. It asks for a new address when the old one has ended, once, and loads only what is near. The places of a million letters stay, and beyond that only the words and the lines of pages far away |
 | [`select`](src/select.rs) | Which letter is at a place, which lines a selection covers, and where words are |
 | [`view`](src/view.rs) | One long column that fits into the window, with sizes from half to four times that |
 
@@ -26,6 +26,8 @@ makes a selection longer or shorter by a word.
 **A selection is whole or nothing.** Somebody can jump from the first page to the last and go on there with Shift. The
 pages in between are read first then, and nothing can be copied or marked before all of them are here. The bar says which
 one is missing, or that one can't be read. `selection` gives nothing until then, and `has_selection` says whether it would.
+Of the pages in between it keeps only the words and one area for each line, however many there are. Only on its first and
+its last page does it need the place of each letter.
 
 **A page whose text didn't come** says so, and "Try again" asks for it once more. That also happens by itself when the
 connection is back. If the server gave only a part of a page's text, the bar says that before somebody copies it.

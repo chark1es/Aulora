@@ -365,9 +365,15 @@ requests! { Command:
         #[serde(default)]
         before: Option<Summary>,
     }
-    /// Sends the text to [`TranscriptDetail::summaries_go_to`].
+    /// Sends the text to [`TranscriptDetail::summaries_go_to`]. The new summary takes the place of
+    /// the one that is there.
     Summarize("transcripts.summarize") -> () {
         transcript: Id,
+        /// [`TranscriptDetail::summary_edited_at`] of what the person saw when they decided. If
+        /// somebody has corrected the summary since, it is a [`Conflict`](crate::Code::Conflict),
+        /// so that nobody's correction is lost unseen.
+        #[serde(default)]
+        edited_at: Option<i64>,
     }
     /// Needs `ManageTranscription`.
     DeleteTranscript("transcripts.delete") -> () {

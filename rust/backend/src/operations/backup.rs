@@ -6,7 +6,7 @@ use super::{
     store::{Digested, Store, digest_file},
     vault,
 };
-use crate::{Clock, Env, import, new_id};
+use crate::{Clock, Env, import, installation, new_id};
 use anyhow::{Context, bail, ensure};
 use sqlx::{AssertSqlSafe, Connection as _, PgConnection, PgPool};
 use std::{
@@ -109,6 +109,11 @@ impl Reference {
         !self.given_up && !there.is_some_and(|(sha256, bytes)| self.matches(sha256, bytes))
     }
 
+    /// Somebody went on without it, and what is there is something else.
+    pub fn is_still_lost(&self, sha256: &str, bytes: u64) -> bool {
+        self.given_up && !self.matches(sha256, bytes)
+    }
+
     pub fn matches(&self, sha256: &str, bytes: u64) -> bool {
         self.sha256.as_deref().is_none_or(|want| want == sha256)
             && self
@@ -205,8 +210,9 @@ fn copied_before<'a>(
 
 struct Done {
     name: String,
-    /// The newest migration in the dump.
+    /// The newest migration in the dump, and a digest of all.
     schema: i64,
+    shape: Option<String>,
     bytes: i64,
     /// Files that the backup doesn't have either.
     lost: usize,
@@ -371,10 +377,10 @@ impl Runner {
              SELECT name FROM accepted
              UNION
              SELECT name FROM (
-                SELECT DISTINCT ON (update_to, dump_schema) name FROM backup_runs
+                SELECT DISTINCT ON (update_to, dump_shape) name FROM backup_runs
                 WHERE trigger = 'update' AND name IS NOT NULL
                     AND requested_at > coalesce((SELECT requested_at FROM accepted), -1)
-                ORDER BY update_to, dump_schema, requested_at DESC) AS attempts",
+                ORDER BY update_to, dump_shape, requested_at DESC) AS attempts",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -524,8 +530,8 @@ impl Runner {
         sqlx::query(
             "UPDATE backup_runs SET state = $2, finished_at = $3, bytes = $4, name = $5,
                 one_disk = $6, message = $7, lost_files = $8, kept_bytes = $9, free_bytes = $10,
-                growing_bytes = $11, without_vault = $12, newly_lost = $13, dump_schema = $14
-             WHERE id = $1",
+                growing_bytes = $11, without_vault = $12, newly_lost = $13, dump_schema = $14,
+                dump_shape = $15 WHERE id = $1",
         )
         .bind(id)
         .bind(state)
@@ -541,6 +547,7 @@ impl Runner {
         .bind(done.is_some_and(|done| done.without_vault.is_some()))
         .bind(done.map(|done| done.new as i64))
         .bind(done.map(|done| done.schema))
+        .bind(done.and_then(|done| done.shape.as_deref()))
         .execute(&self.pool)
         .await?;
         result
@@ -653,7 +660,12 @@ impl Runner {
         let stays = self.stays().await?;
         if let Some(off_site) = self.off_site.as_ref().filter(|_| stays.is_none()) {
             OffSite::new(off_site, &self.site, manifest.workspace.as_deref())
-                .upload(&self.archive, &manifest, self.settings.keep)
+                .upload_apart(
+                    self.store.as_ref(),
+                    &self.archive,
+                    &manifest,
+                    self.settings.keep,
+                )
                 .await
                 .with_context(|| format!("backup {name} is here, but its second copy failed"))?;
         }
@@ -665,6 +677,7 @@ impl Runner {
         Ok(Done {
             name,
             schema: manifest.migration,
+            shape: manifest.shape.clone(),
             bytes: manifest.bytes().try_into().unwrap_or(i64::MAX),
             kept,
             free,
@@ -728,6 +741,7 @@ impl Runner {
         let migration: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
             .fetch_one(&mut *tx)
             .await?;
+        let shape = installation::fingerprint(&mut tx).await?;
         let origin: Option<String> = sqlx::query_scalar("SELECT origin FROM installation")
             .fetch_one(&mut *tx)
             .await?;
@@ -751,6 +765,7 @@ impl Runner {
             origin: origin.unwrap_or_default(),
             workspace,
             migration,
+            shape: Some(shape),
             dump: digest_file(&file).await?.into(),
             vault: None,
             without_vault: false,
@@ -807,6 +822,11 @@ impl Runner {
             let Some(copied) = copied else { continue };
             let reference = wanted.get(&key);
             let is = (copied.sha256.as_str(), copied.bytes);
+            // These bytes are no copy of it. In the backup, a restore could put them over the right
+            // ones, once somebody has those again.
+            if reference.is_some_and(|r| r.is_still_lost(is.0, is.1)) {
+                continue;
+            }
             if reference.is_some_and(|r| r.wrong(Some(is))) {
                 manifest.altered.push(key.clone());
             }
@@ -991,6 +1011,7 @@ mod tests {
             origin: String::new(),
             workspace: Some("ours".into()),
             migration: 0,
+            shape: None,
             dump: archive::File {
                 sha256: sha(0),
                 bytes: 0,
@@ -1072,6 +1093,7 @@ mod tests {
             origin: String::new(),
             workspace: None,
             migration: 0,
+            shape: None,
             dump: archive::File {
                 sha256: sha("00"),
                 bytes: 0,
@@ -1120,6 +1142,7 @@ mod tests {
             let done = Done {
                 name: "20261228T030000Z".into(),
                 schema: 1,
+                shape: None,
                 bytes: 1,
                 lost,
                 new: 0,

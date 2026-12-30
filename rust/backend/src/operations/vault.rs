@@ -13,6 +13,9 @@ use std::{
 
 /// Beside the dump of a run.
 pub(super) const FILE: &str = "vault.tar";
+/// The digest of the copy from when it was made and compared with the storage. Whoever takes the
+/// copy compares it once more, because one that was damaged since opens nothing.
+const DIGEST: &str = "vault.tar.sha256";
 
 pub(super) struct Copies {
     folder: PathBuf,
@@ -35,12 +38,31 @@ impl Copies {
     /// every key that it needs is in there.
     pub async fn take(&self, since: i64, to: &Path) -> anyhow::Result<Digested> {
         let until = tokio::time::Instant::now() + self.patience;
-        while !self.seen().await.is_some_and(|at| at >= since) {
+        loop {
+            let is_new = self.seen().await.is_some_and(|at| at >= since);
+            if is_new {
+                let taken = self.copy(to).await?;
+                // The service puts a new one in place of a damaged one, and may be doing it now.
+                if self
+                    .digest()
+                    .await
+                    .is_some_and(|digest| digest == taken.sha256)
+                {
+                    return Ok(taken);
+                }
+            }
             if tokio::time::Instant::now() >= until {
+                if is_new {
+                    tokio::fs::remove_file(to).await?;
+                    bail!("its copy is damaged. See: docker compose logs vault-copy");
+                }
                 bail!("nothing copies it. See: docker compose logs vault-copy");
             }
             tokio::time::sleep(Duration::from_millis(500).min(self.patience)).await;
         }
+    }
+
+    async fn copy(&self, to: &Path) -> anyhow::Result<Digested> {
         tokio::fs::copy(self.folder.join(FILE), to)
             .await
             .context("the copy can't be read")?;
@@ -50,6 +72,11 @@ impl Copies {
         let copy = open.read(true).write(cfg!(windows)).open(to).await?;
         copy.sync_all().await?;
         digest_file(to).await
+    }
+
+    async fn digest(&self) -> Option<String> {
+        let text = tokio::fs::read_to_string(self.folder.join(DIGEST)).await;
+        Some(text.ok()?.trim().to_owned())
     }
 
     /// When the copy was last compared with the storage.
@@ -86,6 +113,17 @@ mod tests {
         std::fs::write(folder.join("seen"), "1700\n").unwrap();
         assert!(copies.take(1_700_001, &to).await.is_err());
         assert!(!to.exists());
+        // Nobody has said yet that it is whole, and then it is damaged, or empty.
+        assert!(copies.take(1_700_000, &to).await.is_err());
+        let sha256 = digest_file(&folder.join(FILE)).await.unwrap().sha256;
+        std::fs::write(folder.join(DIGEST), sha256 + "\n").unwrap();
+        for damaged in ["synthetiC", "synth", ""] {
+            std::fs::write(folder.join(FILE), damaged).unwrap();
+            let error = copies.take(1_700_000, &to).await.unwrap_err().to_string();
+            assert!(error.contains("damaged"), "{error}");
+            assert!(!to.exists(), "a backup would have it");
+        }
+        std::fs::write(folder.join(FILE), "synthetic").unwrap();
         let taken = copies.take(1_700_000, &to).await.unwrap();
         assert_eq!(taken.bytes, 9);
         assert_eq!(std::fs::read(&to).unwrap(), b"synthetic");

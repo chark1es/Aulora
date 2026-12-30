@@ -121,7 +121,7 @@ impl Before {
     fn person<'a>(&'a self, id: &'a str) -> Option<Person<'a>> {
         let member = self.members.get(id);
         if let Some(bot) = self.bots.get(id) {
-            let grants = bot.grants.0 as u64;
+            let grants = bot.grants() as u64;
             return (bot.enabled && member.is_some()).then(|| Person {
                 id,
                 owner: false,
@@ -181,7 +181,7 @@ impl Before {
             mask = if elsewhere {
                 0
             } else {
-                mask & bot.grants.0 as u64
+                mask & bot.grants() as u64
             };
         }
         mask & ALL

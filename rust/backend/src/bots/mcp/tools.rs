@@ -78,7 +78,9 @@ fn tools(scope: McpScope) -> Vec<Tool> {
         ),
         tool(
             "read_logs",
-            "Read the newest stdout, stderr and system lines of a hosted bot, oldest first.",
+            "Read the newest stdout, stderr and system lines of a hosted bot, oldest first. They \
+             can quote everything that the bot reads, also from conversations, private boards and \
+             files that the person you work for isn't in.",
             schema(
                 json!({
                     "botId": bot,
@@ -326,7 +328,7 @@ async fn look(
                 .map(|(path, bytes)| json!({"path": path, "bytes": bytes}))
                 .collect();
             shown["envNames"] = json!(env.keys().collect::<Vec<_>>());
-            shown["allowedChannelIds"] = json!(bot.channels);
+            shown["allowedChannelIds"] = json!(store::channels(db, &bot).await?);
             Ok(shown)
         }
         "read_file" => {

@@ -14,7 +14,7 @@ use aulora_client_chat::unread::Total;
 
 use crate::{
     Back, Choices, Cue, Edit, Host, Inbox, Notice, Outcome, Place, Settings, Step, View,
-    account::{Cx, One, Shared, prefix},
+    account::{Cx, One, Shared, Words, prefix},
     book::Came,
     choices::{One as Single, split},
     table::Table,
@@ -363,20 +363,23 @@ impl Notices {
             return self.finish(accounts, step, now);
         };
         if let Some(message) = id.strip_prefix("message:") {
-            let all = one.words.iter().find_map(|(channel, (_, all))| {
-                let found = all.iter().find(|own| own.id.as_str() == message)?;
+            let all = one.words.iter().find_map(|(channel, words)| {
+                let mut all = words.messages.iter();
+                let found = all.find(|own| own.id.as_str() == message)?;
                 Some((channel.clone(), found.seq))
             });
             if let Some((channel, seq)) = all {
                 mark(accounts, one, &MarkRead { channel, seq }, now, &mut step);
             }
         } else if let Some(channel) = id.strip_prefix("channel:").and_then(Id::new) {
-            let last = one.words.get(&channel).and_then(|(_, all)| all.last());
-            if let Some(seq) = last.map(|message| message.seq) {
+            // It stands for all that waits there, also for what isn't here.
+            if let Some(seq) = one.words.get(&channel).and_then(Words::until) {
                 mark(accounts, one, &MarkRead { channel, seq }, now, &mut step);
             }
         } else if let Some(thread) = id.strip_prefix("thread:").and_then(Id::new) {
-            if let Some(seq) = one.said.get(&thread).map(|message| message.seq) {
+            let said = one.said.get(&thread);
+            let said = said.and_then(|said| said.message.as_ref());
+            if let Some(seq) = said.map(|message| message.seq) {
                 mark(accounts, one, &SeeThread { thread, seq }, now, &mut step);
             }
         } else {
@@ -396,7 +399,7 @@ impl Notices {
         };
         let words = one.words.iter();
         let read: Vec<(Id, i64)> = words
-            .filter_map(|(channel, (_, all))| Some((channel.clone(), all.last()?.seq)))
+            .filter_map(|(channel, words)| Some((channel.clone(), words.until()?)))
             .collect();
         let threads = one.threads.iter().chain(one.older.iter().flatten());
         let threads = threads.filter(|one| one.mentioned);

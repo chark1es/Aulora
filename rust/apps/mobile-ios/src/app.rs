@@ -9,7 +9,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use aulora_account::{Do, Now, shelf, thread::Net};
+use aulora_account::{Do, Notes, Now, shelf, thread::Net};
 use aulora_api::{Id, board::MAX_FILES, chat::MAX_ATTACHMENTS, identity::Device};
 use aulora_api_client::{is_authenticator, is_link};
 use aulora_from_1x_phone::Store as OldStore;
@@ -273,6 +273,8 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         None => left,
     };
     let own = left.clone();
+    // Without this thread the main one writes them, as before.
+    let notes = Notes::start().unwrap_or_else(|_| Notes::at_once());
     let net = Net::start(
         VERSION,
         format!("Aulora/{VERSION} (iOS)"),
@@ -285,7 +287,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     )
     // Without this thread the app can do nothing, so a crash that iOS reports is better.
     .expect("the network's thread starts")
-    .noting(left);
+    .noting(left, notes.clone());
     let messages = folder.join("stores");
     without_backup(&messages);
     let files = folder.join("files");
@@ -295,7 +297,8 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
     let stores = Stores::new(Some(place), || {
         turn::wake(news);
         true
-    });
+    })
+    .noting(notes);
     let device = Device {
         // iOS only tells the kind of device. People see it in the list of their sessions.
         name: UIDevice::currentDevice(mtm).model().to_string(),

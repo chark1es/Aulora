@@ -597,14 +597,20 @@ impl Session {
         effect.into_iter().collect()
     }
 
-    /// What the server said to an [`Effect::Share`] that began one, or `None` if it refused. An
-    /// answer about another share says nothing about the present one.
+    /// What the server said to an [`Effect::Share`] that began one, or `None` if it refused or
+    /// never answered. An answer about another share says nothing about the present one.
     pub fn share_told(&mut self, share: &Id, state: Option<ShareState>) -> Vec<Effect> {
         let is_present = |seat: &Seat| seat.share.as_ref() == Some(share);
         if state == Some(ShareState::Shares) || !self.seat.as_ref().is_some_and(is_present) {
             return vec![];
         }
-        self.lose_share()
+        // Without an answer it can run there all the same, and everybody would see it.
+        let mut effects = match state {
+            None => self.share(false),
+            Some(_) => vec![],
+        };
+        effects.extend(self.lose_share());
+        effects
     }
 
     /// The server knows already that it is over.

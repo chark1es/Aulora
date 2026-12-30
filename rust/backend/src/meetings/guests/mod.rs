@@ -39,6 +39,8 @@ fn hash(secret: &str) -> Vec<u8> {
 struct Guest {
     id: Id,
     link: Id,
+    /// Who made that link.
+    link_by: Id,
     name: String,
     affiliation: Option<String>,
     client: Option<String>,
@@ -52,13 +54,15 @@ struct Guest {
 
 const GUEST: &str =
     "SELECT g.id, g.link_id, g.name, g.affiliation, g.client, g.decodes, g.status, g.call_id,
-    g.requested_at, g.admitted_at, g.expires_at FROM guests g";
+    g.requested_at, g.admitted_at, g.expires_at,
+    (SELECT l.created_by FROM guest_links l WHERE l.id = g.link_id) AS link_by FROM guests g";
 
 fn guest(raw: PgRow) -> Result<Guest> {
     let call: Option<String> = raw.try_get("call_id")?;
     Ok(Guest {
         id: stored_id(raw.try_get("id")?)?,
         link: stored_id(raw.try_get("link_id")?)?,
+        link_by: stored_id(raw.try_get("link_by")?)?,
         name: raw.try_get("name")?,
         affiliation: raw.try_get("affiliation")?,
         client: raw.try_get("client")?,
@@ -70,6 +74,7 @@ fn guest(raw: PgRow) -> Result<Guest> {
             "removed" => GuestStatus::Removed,
             "left" => GuestStatus::Left,
             "displaced" => GuestStatus::Displaced,
+            "put_out" => GuestStatus::PutOut,
             _ => GuestStatus::Expired,
         },
         call: call.map(stored_id).transpose()?,
@@ -228,14 +233,47 @@ pub(super) async fn put_out_with(
         let Some(running) = calls::live_call(ctx.db(), &call).await? else {
             continue;
         };
-        if host::may_be_in(ctx.db(), &by, &running, now).await? {
-            continue;
+        if !host::may_be_in(ctx.db(), &by, &running, now).await? {
+            put_out(ctx, &call, &by, &id, "hostLostPlace").await?;
         }
-        calls::unseat_guest(ctx, &id, true).await?;
-        // Without a seat, nothing else would say so.
-        left(ctx, &id).await?;
-        let about = json!({"call": call, "because": "hostLostPlace", "admittedBy": by});
-        access::audit(ctx, "guestCall.remove", Some(&id), about).await?;
+    }
+    Ok(())
+}
+
+async fn put_out(ctx: &mut Ctx, call: &Id, by: &Id, guest: &Id, because: &str) -> Result<()> {
+    calls::unseat_guest(ctx, guest, true).await?;
+    // Without a seat, nothing else would say so.
+    left(ctx, guest).await?;
+    // Why it is over, for the guest. They aren't told about whom.
+    sqlx::query("UPDATE guests SET status = 'put_out' WHERE id = $1 AND status = 'left'")
+        .bind(guest.as_str())
+        .execute(ctx.db())
+        .await?;
+    let about = json!({"call": call, "because": because, "admittedBy": by});
+    access::audit(ctx, "guestCall.remove", Some(guest), about).await
+}
+
+/// A bot has stopped, because somebody who held it lost their place somewhere. Its links end, and
+/// the guests whom it let in go, wherever the bot itself may still be.
+pub(crate) async fn end_guests_of(ctx: &mut Ctx, bot: &Id) -> Result<()> {
+    let now = ctx.now;
+    sqlx::query(
+        "UPDATE guest_links SET revoked_at = $2 WHERE created_by = $1 AND revoked_at IS NULL",
+    )
+    .bind(bot.as_str())
+    .bind(now)
+    .execute(ctx.db())
+    .await?;
+    let inside: Vec<(String, String)> = sqlx::query_as(
+        "SELECT call_id, id FROM guests WHERE status = 'admitted' AND admitted_by = $1
+            AND call_id IS NOT NULL ORDER BY call_id, id",
+    )
+    .bind(bot.as_str())
+    .fetch_all(ctx.db())
+    .await?;
+    for (call, guest) in inside {
+        let (call, guest) = (stored_id(call)?, stored_id(guest)?);
+        put_out(ctx, &call, bot, &guest, "botStopped").await?;
     }
     Ok(())
 }

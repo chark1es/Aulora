@@ -72,6 +72,8 @@ struct Draft {
     unknown: bool,
     /// How many writes are on their way.
     writing: usize,
+    /// The last write didn't work, so nobody can say what the device has.
+    lost: bool,
     /// Only one at a time. What is typed meanwhile is the next draft, and is stored like any other:
     /// the store does everything in its order, so the outbox has taken the words before that.
     sending: Option<Sending>,
@@ -140,6 +142,20 @@ impl Drafts {
         self.changes
     }
 
+    /// The words that the device hasn't confirmed, with their slots.
+    pub fn unwritten(&self) -> impl Iterator<Item = (&str, &str)> {
+        let all = self.all.iter().flat_map(|(slot, draft)| {
+            let is_open = draft.writing > 0 || draft.lost || draft.early;
+            let own = draft.text.as_deref().filter(|_| is_open);
+            // The outbox hasn't said that it has these.
+            let going = draft.sending.as_ref().map(|sending| sending.text.as_str());
+            own.into_iter()
+                .chain(going)
+                .map(move |text| (slot.as_str(), text))
+        });
+        all.filter(|(_, text)| !text.is_empty())
+    }
+
     /// The list has a draft for at least as long as it is there. Nobody writes over one that
     /// wasn't read yet.
     fn keep_list(&self, ctx: &mut Ctx<'_>) {
@@ -172,6 +188,21 @@ impl Drafts {
     pub fn is_saved(&self, name: &str) -> bool {
         let draft = self.all.get(&format!("{PREFIX}{name}"));
         draft.is_none_or(|draft| draft.writing == 0 && draft.sending.is_none())
+    }
+
+    /// Whether the device surely has it as it is now, so that it is there after any end of the app.
+    pub fn is_stored(&self, name: &str) -> bool {
+        let draft = self.all.get(&format!("{PREFIX}{name}"));
+        self.is_saved(name) && draft.is_none_or(|draft| !draft.lost)
+    }
+
+    /// Writes it once more, if that didn't work the last time.
+    pub fn retry(&mut self, ctx: &mut Ctx<'_>, name: &str) {
+        let slot = format!("{PREFIX}{name}");
+        let is_lost = |draft: &Draft| draft.lost && draft.writing == 0;
+        if self.all.get(&slot).is_some_and(is_lost) {
+            self.write(ctx, &slot);
+        }
     }
 
     /// Whether the device was asked, and hasn't said yet what is there.
@@ -354,15 +385,16 @@ impl Drafts {
             Came::Unread { .. } => draft.unknown = draft.text.is_none(),
             Came::Kept => {
                 draft.writing = draft.writing.saturating_sub(1);
-                draft.early = false;
+                (draft.early, draft.lost) = (false, false);
             }
             Came::Other(text) => {
                 draft.writing = draft.writing.saturating_sub(1);
-                draft.early = false;
+                (draft.early, draft.lost) = (false, false);
                 self.both(ctx, slot, &text);
             }
             Came::Lost => {
                 draft.writing = draft.writing.saturating_sub(1);
+                draft.lost = true;
                 if !self.said {
                     self.said = true;
                     ctx.tell(UNKEPT);

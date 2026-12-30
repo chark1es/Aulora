@@ -12,12 +12,11 @@ use aulora_feature::{
     fixtures::{Played, SERVER, id, workspace},
 };
 use aulora_notebook::{Notebook, State};
-use aulora_ui_gpui::features::Feature as _;
 use gpui::{App, Context, Entity, TestAppContext};
 use serde_json::json;
 
 use crate::{
-    Notes, attend,
+    attend,
     list::rows,
     model::{Model, Rescue},
 };
@@ -162,14 +161,17 @@ fn whoever_quits_hears_of_a_closed_note_that_the_disk_did_not_take(cx: &mut Test
     let asks = |cx: &mut TestAppContext| {
         cx.update(|cx| aulora_feature::rest(cx, |_| {}));
         cx.run_until_parked();
-        cx.update(|cx| Notes.busy(SERVER, cx)).is_some()
+        cx.update(|cx| {
+            let book = stage.model.read(cx).book();
+            book.is_some_and(|book| book.unwritten_mark().is_some())
+        })
     };
-    assert!(!asks(cx), "its tab says so by itself");
+    assert!(asks(cx));
     let own = id("a");
     stage.model(cx, |model, cx| {
         model.with(cx, |book, now| book.close(&own, now))
     });
-    assert!(asks(cx));
+    assert!(asks(cx), "its tab is gone, and it isn't");
     is_full.store(false, Relaxed);
     assert!(!asks(cx), "it is there again after the start");
     assert_eq!(stage.unsaved(cx), 1);

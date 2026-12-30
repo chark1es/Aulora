@@ -14,7 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use aulora_account::shelf::{Place, Shelf};
+use aulora_account::{
+    Notes,
+    shelf::{Place, Shelf},
+};
 use aulora_api::Id;
 use aulora_connections::Cabinet;
 use aulora_conversation::{Back, Drawer, Job};
@@ -243,6 +246,7 @@ pub struct Stores<K> {
     desk: Arc<Desk<Stored>>,
     events: Receiver<Stored>,
     load: Arc<Load>,
+    notes: Notes,
 }
 
 impl<K: KeyProvider + 'static> Stores<K> {
@@ -269,7 +273,15 @@ impl<K: KeyProvider + 'static> Stores<K> {
             desk,
             events,
             load: Arc::new(load),
+            notes: Notes::at_once(),
         }
+    }
+
+    /// Writes small notes there, so that the main thread never waits for the disk. The network's
+    /// thread needs the same: then a store is marked before its sign-in is forgotten.
+    #[must_use]
+    pub fn noting(self, notes: Notes) -> Self {
+        Self { notes, ..self }
     }
 
     /// What happened since the last call, in order.
@@ -357,19 +369,39 @@ impl<K: KeyProvider + 'static> Stores<K> {
                 );
             }
             Errand::Close(account) => drop(self.leave(account)),
+            Errand::Mark(account) => {
+                let own = self.owners.get(&account).map(|(owner, _)| owner);
+                let others = self.owners.iter().filter(|(number, _)| **number != account);
+                if let Some(own) = own
+                    && others.into_iter().all(|(_, (owner, _))| owner != own)
+                {
+                    drop(self.mark(own));
+                }
+            }
             Errand::Clear(account) => self.clear(account),
         }
     }
 
-    /// Someone signed out. The mark is on the disk when this returns, however long the store has
-    /// other work: the app can end at any moment, and nobody looks for the store after that.
+    /// The mark is written however long the store has other work. Whoever waits for this hears
+    /// nothing but the end of it.
+    fn mark(&self, owner: &Owner) -> Receiver<()> {
+        let (done, marked) = channel();
+        if let Some(place) = self.place.clone() {
+            let owner = owner.clone();
+            self.notes.run(move || {
+                place.mark(&owner);
+                drop(done);
+            });
+        }
+        marked
+    }
+
+    /// Someone signed out. The app can end at any moment, and nobody looks for the store after that.
     fn clear(&mut self, account: u64) {
         let Some((owner, shelf)) = self.leave(account) else {
             return;
         };
-        if let Some(place) = &self.place {
-            place.mark(&owner);
-        }
+        let marked = self.mark(&owner);
         let desk = self.desk.clone();
         let done = move |cleared: bool| {
             if !cleared {
@@ -378,12 +410,22 @@ impl<K: KeyProvider + 'static> Stores<K> {
         };
         match (shelf, self.place.clone()) {
             // The server hears of it from the network thread. Waiting for that would only keep
-            // the data here for longer.
-            (Some(shelf), _) => shelf.sign_out(|| true, done),
+            // the data here for longer. But a mark that came after the end would be there for the next
+            // sign-in.
+            (Some(shelf), _) => {
+                let ends = move || {
+                    let _ = marked.recv();
+                    true
+                };
+                shelf.sign_out(ends, done);
+            }
             // There was no thread for the store. What is on the disk has to go all the same.
             // If there is none for this either, the next start does it.
             (None, Some(place)) => {
-                let work = move || done(place.finish());
+                let work = move || {
+                    let _ = marked.recv();
+                    done(place.finish());
+                };
                 let _ = thread::Builder::new().name("store".into()).spawn(work);
             }
             (None, None) => {}

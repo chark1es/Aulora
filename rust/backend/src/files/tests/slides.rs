@@ -723,6 +723,50 @@ async fn others_who_change_a_presentation_lose_nothing() {
     rig.close().await;
 }
 
+/// Letters that are typed over go with their look, and the text says nothing of that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_that_somebody_has_just_given_is_not_typed_over() {
+    let Some(rig) = Rig::three().await else {
+        return;
+    };
+    let bold = |shape: &str| {
+        let range = json!({"type": "FIXED_RANGE", "startIndex": 0, "endIndex": 3});
+        json!({"updateTextStyle": {"objectId": shape, "textRange": range,
+            "style": {"bold": true}, "fields": "bold"}})
+    };
+    let moved = |answer: Result<EditedGoogle, Failure>| {
+        let answer = answer.unwrap();
+        assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+    };
+    let merged = |answer: Result<EditedGoogle, Failure>| match answer.unwrap() {
+        EditedGoogle::Saved { merged: true, .. } => {}
+        other => panic!("{other:?}"),
+    };
+    let seen = rig.revision().await;
+    rig.theirs(bold("slide_three_0"));
+    let writes = rig.writes();
+    for (save, new) in [("a", "drei"), ("b", "")] {
+        let edit = rig.edit(save, &seen, vec![typed(2, 0, "three", (0, 5), new)]);
+        moved(rig.send(&edit).await);
+    }
+    assert_eq!(rig.writes(), writes);
+    // Others of the same text, and new ones, take nothing away.
+    let steps = vec![
+        typed(2, 0, "three", (3, 5), "e"),
+        typed(2, 0, "thre", (4, 4), "!"),
+    ];
+    merged(rig.send(&rig.edit("c", &seen, steps)).await);
+    assert_eq!(rig.text("slide_three_0"), "thre!");
+
+    // Right after a save. What waits behind it goes on from there, so the person hears of it.
+    let seen = rig.revision().await;
+    rig.google
+        .in_deck("talk", |deck| deck.after = vec![bold("slide_two_0")]);
+    let edit = rig.edit("d", &seen, vec![typed(0, 0, "one", (0, 3), "eins")]);
+    merged(rig.send(&edit).await);
+    rig.close().await;
+}
+
 /// A client is told only that a slide has notes, or that a picture is there. What they are
 /// goes with the slide all the same.
 #[tokio::test(flavor = "multi_thread")]

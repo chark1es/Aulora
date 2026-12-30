@@ -114,6 +114,12 @@ pub fn waiting(count: usize) -> String {
     }
 }
 
+/// Beside a guest who waits, with the name of whoever made their link.
+#[must_use]
+pub fn made_by(name: &str) -> String {
+    format!("Link made by: {name}")
+}
+
 /// The guests of each call that this person answers for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lobbies(BTreeMap<Id, Lobby>);
@@ -224,6 +230,7 @@ mod tests {
     fn guest(name: &str, expires_at: i64) -> LobbyGuest {
         LobbyGuest {
             guest: id(name),
+            link_by: None,
             name: name.into(),
             affiliation: None,
             requested_at: 0,

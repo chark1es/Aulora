@@ -61,6 +61,7 @@ async fn detail(hall: &Hall, transcript: &Id) -> TranscriptDetail {
 fn summarize(transcript: &Id) -> Summarize {
     Summarize {
         transcript: transcript.clone(),
+        edited_at: None,
     }
 }
 
@@ -445,6 +446,10 @@ async fn an_answer_without_a_summary_replaces_nothing() {
     };
     hall.run(&mira, &edit).await.unwrap();
     let corrected = hall.now();
+    let again = Summarize {
+        edited_at: Some(corrected),
+        ..summarize(&transcript)
+    };
     // Each of these is a good answer of HTTP, and none says anything about the call.
     for nothing in [
         "",
@@ -453,7 +458,7 @@ async fn an_answer_without_a_summary_replaces_nothing() {
         r#"{"title":"Plan","keyPoints":[" "],"notes":"a"}"#,
     ] {
         hall.outside.say(nothing);
-        hall.run(&mira, &summarize(&transcript)).await.unwrap();
+        hall.run(&mira, &again).await.unwrap();
         hall.both().await;
         let read = detail(&hall, &transcript).await;
         assert_eq!(read.transcript.summary, SummaryStatus::Failed, "{nothing}");
@@ -463,10 +468,60 @@ async fn an_answer_without_a_summary_replaces_nothing() {
         assert!(error.contains("without a summary"), "{error}");
     }
     hall.outside.say(PLAN);
-    hall.run(&mira, &summarize(&transcript)).await.unwrap();
+    hall.run(&mira, &again).await.unwrap();
     hall.both().await;
     let read = detail(&hall, &transcript).await;
     assert_eq!(read.summary.unwrap().overview, "We met.");
     assert_eq!(read.summary_edited_at, None);
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_summary_takes_no_correction_away_that_nobody_saw() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
+    set_up(&hall).await;
+    hall.outside.say(PLAN);
+    let transcript = finished(&hall, &[(1, 0, 10, "Hello.")]).await;
+    hall.outside.asked();
+    let edit = |overview: &str| EditSummary {
+        transcript: transcript.clone(),
+        before: None,
+        summary: Summary {
+            overview: overview.into(),
+            ..Summary::default()
+        },
+    };
+    // Theo decides about what he sees, and Mira is quicker each time.
+    for overview in ["Corrected.", "Corrected twice."] {
+        let edited_at = detail(&hall, &transcript).await.summary_edited_at;
+        hall.server.advance(1_000);
+        hall.run(&mira, &edit(overview)).await.unwrap();
+        let late = Summarize {
+            edited_at,
+            ..summarize(&transcript)
+        };
+        assert_eq!(code(hall.run(&theo, &late).await), Code::Conflict);
+        hall.both().await;
+        let read = detail(&hall, &transcript).await;
+        assert_eq!(read.summary.unwrap().overview, overview);
+    }
+    assert!(hall.outside.asked().is_empty());
+
+    // Theo has read it now, and is the quicker one.
+    let edited_at = detail(&hall, &transcript).await.summary_edited_at;
+    let knows = Summarize {
+        edited_at,
+        ..summarize(&transcript)
+    };
+    hall.run(&theo, &knows).await.unwrap();
+    let late = hall.run(&mira, &edit("Too late.")).await;
+    assert_eq!(code(late), Code::Conflict);
+    hall.outside.say(PLAN);
+    hall.both().await;
+    let read = detail(&hall, &transcript).await;
+    assert_eq!(read.summary.unwrap().overview, "We met.");
     hall.close().await;
 }

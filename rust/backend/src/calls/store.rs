@@ -11,7 +11,7 @@ use super::{
 use crate::{
     Ctx, Env, Error, Result, State,
     access::{self, Member, Permission, Scope},
-    administration, stored_id,
+    administration, bots, stored_id,
 };
 use aulora_api::{
     Code, Id,
@@ -495,6 +495,26 @@ pub(super) async fn limits(db: &mut PgConnection, call: &Id, user: &Id) -> Resul
     Ok(row.unwrap_or_default())
 }
 
+/// Whether a moderator has put this account out of a call. With somebody who holds a bot goes the
+/// bot, or they would hear everything through it.
+pub(super) async fn is_out(db: &mut PgConnection, call: &Id, user: &Id) -> Result<bool> {
+    let mut all = bots::holders_of(&mut *db, user).await?;
+    all.push(user.clone());
+    let all: Vec<&str> = all.iter().map(Id::as_str).collect();
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM call_limits
+            WHERE call_id = $1 AND user_id = ANY($2) AND removed)",
+    )
+    .bind(call.as_str())
+    .bind(all)
+    .fetch_one(db)
+    .await?)
+}
+
+pub(super) fn put_out() -> Error {
+    Error::new(Code::Denied, "A moderator removed you from this call.")
+}
+
 /// Whether this server can carry such a call and the workspace wants it to.
 pub(super) fn available(state: &State, settings: &Settings, kind: CallKind) -> bool {
     livekit::configured(state.env())
@@ -528,11 +548,9 @@ pub(super) async fn rights(
         return Err(Error::denied());
     }
     let (silenced, removed) = limits(db, &call.id, user).await?;
-    if removed {
-        return Err(Error::new(
-            Code::Denied,
-            "A moderator removed you from this call.",
-        ));
+    let is_bot = member.as_ref().is_some_and(Member::is_bot);
+    if removed || (is_bot && is_out(db, &call.id, user).await?) {
+        return Err(put_out());
     }
     let Some(member) = member else {
         watch::guest_admitted(state, db, call, user, now).await?;

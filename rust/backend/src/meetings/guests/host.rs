@@ -79,11 +79,13 @@ pub(super) async fn may_be_in(
     }
 }
 
-/// Whether this member made a link to a call that nobody has revoked.
+/// Whether this member made a link to a call that nobody has revoked. A bot answers for nobody, also
+/// if it brought a link from 1.x.
 async fn has_linked(db: &mut PgConnection, user: &Id, call: &Id) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM guest_links l WHERE l.created_by = $1
             AND l.revoked_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM bots b WHERE b.user_id = l.created_by)
             AND (l.channel_id = (SELECT channel_id FROM calls WHERE id = $2)
                 OR l.meeting_id = (SELECT id FROM meetings WHERE call_id = $2)))",
     )
@@ -117,6 +119,7 @@ pub(in crate::meetings) async fn lobby(
     for raw in rows {
         let Guest {
             id,
+            link_by,
             name,
             affiliation,
             status,
@@ -133,6 +136,7 @@ pub(in crate::meetings) async fn lobby(
             name: open(state, &id, &name),
             affiliation: affiliation.map(|text| open(state, &id, &text)),
             guest: id,
+            link_by: Some(link_by),
             requested_at,
             admitted_at,
             expires_at,

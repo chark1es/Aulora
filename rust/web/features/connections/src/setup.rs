@@ -7,6 +7,7 @@ use aulora_api::connections::{GetSetup, RemoveGithubApp, Service, Setup, SetupLe
 use aulora_client_connections::connect::name;
 use aulora_web_client::page_of;
 use aulora_web_identity::run;
+use aulora_web_shell::failed;
 use aulora_web_ui::{Confirm, Show, TextField};
 use leptos::{prelude::*, task::spawn_local};
 
@@ -51,16 +52,22 @@ pub fn Setups(visit: Visit) -> impl IntoView {
     let problem = RwSignal::new(None::<String>);
     let forget = RwSignal::new(false);
     let organization = RwSignal::new(String::new());
+    // Each change asks again, and an answer to an older question comes too late.
+    let round = StoredValue::new(0_u32);
     let read = move || {
+        round.update_value(|round| *round += 1);
+        let own = round.get_value();
         spawn_local(async move {
-            match shell.http().ask(&GetSetup {}).await {
+            let answer = shell.http().ask(&GetSetup {}).await;
+            if round.try_get_value() != Some(own) {
+                return;
+            }
+            match answer {
                 Ok(found) => {
-                    problem.try_set(None);
-                    all.try_set(Some(found));
+                    problem.set(None);
+                    all.set(Some(found));
                 }
-                Err(failure) => {
-                    problem.try_set(Some(failure.message));
-                }
+                Err(failure) => problem.set(Some(failure.message)),
             }
         });
     };
@@ -95,9 +102,7 @@ pub fn Setups(visit: Visit) -> impl IntoView {
     view! {
         <section aria-labelledby="setup-title">
             <h2 id="setup-title">"For owners: this server"</h2>
-            <p class="problem" role="alert">
-                {move || problem.get()}
-            </p>
+            {failed(shell, move || problem.get(), read)}
             <ul role="list" class="rows">
                 {rows}
             </ul>

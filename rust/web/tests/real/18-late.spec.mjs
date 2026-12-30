@@ -1,5 +1,5 @@
 // Whoever types is quicker than the server. What comes late fills only what nobody has touched.
-import { OWNER, expect, test, view } from "./people.mjs";
+import { OWNER, expect, slow, test, view } from "./people.mjs";
 
 const field = (scope, name) => scope.getByRole("textbox", { name, exact: true });
 const unique = (name) => `${name}-${Date.now().toString(36)}`;
@@ -73,6 +73,38 @@ test("a profile leaves alone what is typed before it is here", async ({ member }
   status();
   await expect(field(view(page), "Status text")).toHaveValue("On the ridge");
   await expect(field(view(page), "About you")).toHaveValue("Keeps the maps");
+});
+
+test("saving what isn't here yet empties nothing", async ({ member }) => {
+  const theo = await member("Theo Park");
+  await theo.run("people.set_bio", { bio: "Keeps the huts" });
+  await theo.run("people.set_status_text", { text: "On the ridge", until: null });
+  const bio = async () => (await theo.ask("people.profile", { user: theo.user })).bio;
+  const profile = await hold(theo, "people.profile");
+  const status = await hold(theo, "people.status");
+  const page = await theo.open("/settings");
+  const press = (name) => view(page).getByRole("button", { name, exact: true }).click();
+  await press("Save the text");
+  await press("Save the status");
+  profile();
+  status();
+  await expect(field(view(page), "About you")).toHaveValue("Keeps the huts");
+  await expect(field(view(page), "Status text")).toHaveValue("On the ridge");
+  await expect(page.locator("body > .quiet")).toContainText("Saved");
+  expect(await bio()).toBe("Keeps the huts");
+  expect((await theo.ask("people.status")).presence.text.text).toBe("On the ridge");
+  // Whoever has typed by then reads what they would replace.
+  const late = await hold(theo, "people.profile");
+  await page.reload();
+  await field(view(page), "About you").fill("Keeps the maps");
+  await press("Save the text");
+  late();
+  await expect(view(page).getByText("Keeps the huts", { exact: true })).toBeVisible();
+  await expect(field(view(page), "About you")).toHaveValue("Keeps the maps");
+  expect(await bio()).toBe("Keeps the huts");
+  await press("Keep mine");
+  await press("Save the text");
+  await expect.poll(bio).toBe("Keeps the maps");
 });
 
 test("a page asks before it closes over a profile or a note that isn't saved", async ({ member }) => {
@@ -232,4 +264,60 @@ test("an exception never takes the place of those that aren't here yet", async (
   const of = (role) => now.find((one) => one.target.id === role);
   expect(of(roles.guest).deny).toBe(react);
   expect(BigInt(of(roles.cook).deny)).toBe(BigInt(react) | BigInt(pin));
+});
+
+test.describe("lists, without a service worker", () => {
+  // The browser may keep what goes through the worker from the test.
+  test.use({ serviceWorkers: "block" });
+
+  test("a list that can't be read never looks like an empty one", async ({ owner }) => {
+    const refusal = { code: "invalid", message: "Not today." };
+    const refuse = (route) => route.fulfill({ status: 400, json: refusal });
+    for (const [path, question, none] of [
+      ["/admin/bans", "access.bans", "Nobody is banned."],
+      ["/admin/invites", "access.allowlist", "Nobody."],
+      ["/admin/audit", "access.audit", "Nothing like that is in the log."],
+    ]) {
+      await owner.context.route(`**/v2/query/${question}`, refuse);
+      const page = await owner.open(path);
+      await expect(view(page).getByRole("alert").filter({ hasText: "Not today." })).toBeVisible();
+      await expect(view(page).getByText(none, { exact: true })).toHaveCount(0);
+      await owner.context.unroute(`**/v2/query/${question}`, refuse);
+      await view(page).getByRole("button", { name: "Try again" }).click();
+      await expect(view(page).getByText("Not today.")).toHaveCount(0);
+      await expect(view(page).getByRole("button", { name: "Try again" })).toHaveCount(0);
+      await page.close();
+    }
+  });
+});
+
+test("a late answer closes no editor that somebody goes on with", async ({ owner }) => {
+  const names = [unique("Lake"), unique("Ridge")];
+  for (const name of names) await owner.run("access.create_category", { name });
+  const { held, hold: keep, release } = await slow(owner);
+  const page = await owner.open("/admin/channels");
+  const change = (name) => view(page).getByRole("button", { name: `Change ${name}`, exact: true });
+  const dialog = page.getByRole("dialog", { name: "Category" });
+  const called = dialog.getByRole("textbox", { name: "Name", exact: true });
+  const save = () => dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await change(names[0]).click();
+  await called.fill(`${names[0]} one`);
+  keep();
+  await save();
+  await expect.poll(() => held.length).toBe(1);
+  await called.fill(`${names[0]} two`);
+  release();
+  await expect(page.locator("body > .quiet")).toContainText("Saved. What you have changed since");
+  await expect(called).toHaveValue(`${names[0]} two`);
+  // Nor one that is about something else by then.
+  keep();
+  await save();
+  await expect.poll(() => held.length).toBe(1);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await change(names[1]).click();
+  await called.fill("Half a name");
+  release();
+  await expect(change(`${names[0]} two`)).toHaveCount(1);
+  await expect(called).toHaveValue("Half a name");
+  await expect(dialog).toBeVisible();
 });

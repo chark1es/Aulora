@@ -11,7 +11,7 @@ use aulora_api::{
         Viewed,
     },
 };
-use aulora_client_chat::merge::carry;
+use aulora_client_chat::merge::joined;
 use aulora_client_edit::{
     look::{text_change, with_steps, without_steps},
     structure::{is_structure, waits},
@@ -370,12 +370,27 @@ impl Sheet {
             return same.then(|| (Some(unsaved), whole.to_owned()));
         }
         let there = self.text_of(self.current?)?;
-        let text = match stop {
-            // The server has put others' changes into it already, and they stay.
-            Stop::Read { .. } => carry(&without_steps(whole, &unsaved)?, whole, &there),
-            _ => whole.to_owned(),
-        };
+        let text = self.with_the_rest().unwrap_or_else(|| whole.to_owned());
         Some((text_change(&there, &text), text))
+    }
+
+    /// The server has put others' changes into what was saved first. This is that version with the
+    /// rest of this person's changes too. Nothing if they were about the same lines: then only the
+    /// person can say what stands there.
+    fn with_the_rest(&self) -> Option<String> {
+        let session = self.session.as_ref().filter(|_| self.apart)?;
+        if !matches!(session.stop(), Some(Stop::Read { .. })) {
+            return None;
+        }
+        let whole = session.whole()?;
+        let before = without_steps(whole, &session.unsaved()?)?;
+        joined(&before, whole, &self.text_of(self.current?)?)
+    }
+
+    /// Whether [`Drive::put_over`](crate::Drive::put_over) keeps what others have changed, and only
+    /// adds to it. Otherwise it puts this person's whole text in its place.
+    pub fn can_add(&self) -> bool {
+        self.with_the_rest().is_some()
     }
 
     /// Whether [`Drive::put_over`](crate::Drive::put_over) can be offered.
@@ -774,6 +789,18 @@ impl Sheets {
         if let (Some(sheet), Ok(conflicts)) = (self.open.get_mut(id), answer) {
             sheet.conflicts = conflicts;
             hub.say(Say::File(id.clone()));
+        }
+    }
+
+    /// A view has nothing of the current version, such as after an older one. Whoever typed had it
+    /// on screen, so nobody may have read it.
+    pub fn read_current(&mut self, hub: &mut Hub, id: &Id) {
+        if let Some(sheet) = self.open.get_mut(id)
+            && let Some(current) = sheet.current
+            && sheet.has_content()
+            && !sheet.problems.contains_key(&current)
+        {
+            sheet.read(hub, current);
         }
     }
 

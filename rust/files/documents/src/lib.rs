@@ -46,7 +46,7 @@ pub use wordml::{
 };
 
 use parts::Parts;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use write::{Change, Changes};
 
 /// Why something was not done. The message can be shown to a user: it is one
@@ -256,7 +256,28 @@ impl<'a> Document<'a> {
         if self.format != Format::Xlsx {
             return Err(Refusal("not a workbook"));
         }
-        sheet::parted(&self.parts, self.main)
+        let all = sheet::dressed(&self.parts, self.main)?.into_iter();
+        let parted = all.map(|own| {
+            let own = own.into_iter().filter(|(_, dress)| dress.differs);
+            own.map(|(address, _)| address).collect::<HashSet<_>>()
+        });
+        Ok(parted.collect())
+    }
+
+    /// The looks that a workbook's texts have themselves, apart from their cells: by the address,
+    /// for each sheet in order. Setting such a cell drops them.
+    pub fn dressed(&self) -> Result<Vec<HashMap<String, String>>, Refusal> {
+        self.parts.reset();
+        if self.format != Format::Xlsx {
+            return Err(Refusal("not a workbook"));
+        }
+        let all = sheet::dressed(&self.parts, self.main)?.into_iter();
+        let looks = all.map(|own| {
+            let own = own.into_iter();
+            own.map(|(address, dress)| (address, dress.parts))
+                .collect::<HashMap<_, _>>()
+        });
+        Ok(looks.collect())
     }
 
     /// What a workbook's formulas give, for a client to show before a save.

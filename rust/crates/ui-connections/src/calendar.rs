@@ -8,7 +8,10 @@ use aulora_api::{
     meetings::Meeting,
 };
 use aulora_client_connections::{
-    calendar::{Change, Entry, Key, Piece, Plan, REMINDERS, Span, View, missing, plan, writable},
+    calendar::{
+        Asked, CHANGED, Change, Entry, Key, Piece, Plan, REMINDERS, Span, View, missing, plan,
+        writable,
+    },
     day::{Date, FULL, clock as show_clock, local},
     event::soon,
     invite::{self, Invite},
@@ -51,8 +54,8 @@ enum Side {
     None,
     Entry(Key),
     /// Someone wants to delete this event, or these times of its series, until they have
-    /// confirmed it.
-    Delete(Key, Reach),
+    /// confirmed it. The question is about the one that was there then.
+    Delete(Key, Reach, Asked),
     /// Someone answers an invitation.
     Reply(Box<Reply>),
     Form(Box<EventForm>),
@@ -699,7 +702,7 @@ impl CalendarView {
         };
         let color = entry.color.as_deref().and_then(hex);
         let chosen = match &self.side {
-            Side::Entry(key) | Side::Delete(key, _) => *key == entry.key,
+            Side::Entry(key) | Side::Delete(key, ..) => *key == entry.key,
             _ => false,
         };
         // Also while someone answers it.
@@ -990,9 +993,17 @@ impl CalendarView {
             Side::Form(form) => self.form(look, model, services, form, w, cx),
             // It can be gone by now, or on other days.
             Side::Entry(key) => self.details(look, model, services, find(key)?, &Doing::Look, cx),
-            Side::Delete(key, reach) => {
-                let doing = Doing::Delete(*reach);
-                self.details(look, model, services, find(key)?, &doing, cx)
+            Side::Delete(key, reach, asked) => {
+                let entry = find(key)?;
+                if entry.event.as_ref().map(Asked::of).as_ref() == Some(asked) {
+                    let doing = Doing::Delete(*reach);
+                    self.details(look, model, services, entry, &doing, cx)
+                } else {
+                    // What is under the pointer now may delete nothing that they weren't asked about.
+                    stack()
+                        .child(look.problem("delete.changed", CHANGED))
+                        .child(self.details(look, model, services, entry, &Doing::Look, cx))
+                }
             }
             Side::Reply(reply) => {
                 let doing = Doing::Reply(reply, w);
@@ -1109,10 +1120,10 @@ impl CalendarView {
                 })
         });
         let buttons = (change == Change::Yes).then(|| {
-            let (own, key) = (event.clone(), Key::of(event));
+            let (own, key, asked) = (event.clone(), Key::of(event), Asked::of(event));
             let edit = cx.listener(move |this: &mut Self, _, w, cx| this.change(&own, w, cx));
             let gone = cx.listener(move |this: &mut Self, _, _, cx| {
-                this.pick(Side::Delete(key.clone(), Reach::One), cx);
+                this.pick(Side::Delete(key.clone(), Reach::One, asked.clone()), cx);
             });
             line()
                 .child(look.button("change", "Change", Kind::Main, edit))
@@ -1178,11 +1189,16 @@ impl CalendarView {
         });
         let own = event.clone();
         let send = cx.listener(move |this: &mut Self, _, w, cx| this.respond(&own, w, cx));
-        let back = cx.listener(|this: &mut Self, _, _, cx| this.drop_reply(cx));
+        // They are two buttons, because a note can come while the pointer is down on the first one.
         let away = if reply.has_words() {
-            "Discard"
+            let drop = cx.listener(|this: &mut Self, _, _, cx| this.drop_reply(cx));
+            look.button("reply.discard", "Discard", Kind::Other, drop)
         } else {
-            "Cancel"
+            let key = reply.key.clone();
+            let back = cx.listener(move |this: &mut Self, _, _, cx| {
+                this.pick(Side::Entry(key.clone()), cx);
+            });
+            look.button("reply.no", "Cancel", Kind::Other, back)
         };
         stack()
             .child(kit::section(look.id("invited"), "Do you come?"))
@@ -1200,7 +1216,7 @@ impl CalendarView {
             .child(
                 line()
                     .child(look.button("reply.send", "Send the answer", Kind::Main, send))
-                    .child(look.button("reply.no", away, Kind::Other, back)),
+                    .child(away),
             )
     }
 
@@ -1208,9 +1224,9 @@ impl CalendarView {
         let guests = invite::has_guests(event);
         let reaches = event.reaches.iter().map(|one| {
             let one = *one;
-            let key = Key::of(event);
+            let (key, asked) = (Key::of(event), Asked::of(event));
             let choose = cx.listener(move |this: &mut Self, _, _, cx| {
-                this.pick(Side::Delete(key.clone(), one), cx);
+                this.pick(Side::Delete(key.clone(), one, asked.clone()), cx);
             });
             let words = invite::reach(one);
             look.choice(&format!("delete.{words}"), words, one == reach, choose)

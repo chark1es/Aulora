@@ -1,10 +1,10 @@
 //! Restores a backup next to the live database, checks all of it, and then
 //! either throws the copy away or puts it in place of the live one.
 use super::{
-    archive::{self, Archive, Manifest},
+    archive::{self, Archive, Manifest, Object},
     backup::{self, Reference, archive_of, references},
     database::{Accounts, database_exists, quoted, quoted_in},
-    replaced::{BEFORE, COPY, FAILED, beside, set_aside},
+    replaced::{BEFORE, COPY, FAILED, beside, comment_on, kept_mark, set_aside},
     store::Store,
 };
 use crate::{
@@ -83,6 +83,12 @@ fn compare(wanted: &BTreeMap<String, Reference>, manifest: &Manifest, report: &m
             "{surplus} stored files belong to nothing in the database, such as unfinished uploads"
         ));
     }
+}
+
+/// Whether the backup's copy is what the database recorded, also if somebody gave that up and the
+/// manifest says nothing. What the database doesn't know can't be wrong.
+fn is_right(object: &Object, reference: Option<&Reference>) -> bool {
+    reference.is_none_or(|reference| reference.matches(&object.sha256, object.bytes))
 }
 
 /// Every key version that some sealed value in the database names. It looks at
@@ -196,12 +202,14 @@ fn lost(loss: &Loss) -> String {
 
 /// Ends the run that made this backup. The dump is from the middle of it, so the restored history
 /// has it as running. What became of it is in the manifest: it is as old as that says, and lacks
-/// what that says. `is_whole` is what a restore has just seen of all its files.
+/// what that says. `is_whole` is what a restore has just seen of all its files. Without Vault's
+/// storage that is no proof: a trial would fail, and only this machine has the key.
 pub(super) async fn end_own_run(
     pool: &PgPool,
     manifest: &Manifest,
     is_whole: Option<bool>,
 ) -> anyhow::Result<()> {
+    let is_whole = is_whole.filter(|whole| !(*whole && manifest.without_vault));
     let lost = manifest.lost().len();
     let files = (lost > 0).then(|| format!("{lost} stored files were already missing or altered."));
     let vault = manifest.without_vault.then(|| {
@@ -213,7 +221,8 @@ pub(super) async fn end_own_run(
         "UPDATE backup_runs SET state = CASE WHEN $3 > 0 THEN 'incomplete' ELSE 'succeeded' END,
             finished_at = $1, name = $2, lost_files = $3, without_vault = $4, bytes = $5,
             message = $6, check_passed = $7::boolean,
-            checked_at = CASE WHEN $7::boolean IS NOT NULL THEN $8::bigint END, dump_schema = $9
+            checked_at = CASE WHEN $7::boolean IS NOT NULL THEN $8::bigint END, dump_schema = $9,
+            dump_shape = $10
          WHERE state = 'running'",
     )
     .bind(manifest.created_at)
@@ -225,6 +234,7 @@ pub(super) async fn end_own_run(
     .bind(is_whole)
     .bind(Clock::System.now())
     .bind(manifest.migration)
+    .bind(manifest.shape.as_deref())
     .execute(pool)
     .await?;
     Ok(())
@@ -380,8 +390,13 @@ async fn try_exchange(admin: &PgPool, live: &str, copy: &str, kept: &str) -> any
     let rename = "ALTER DATABASE %I RENAME TO %I";
     if there {
         quoted_in(&mut tx, rename, &[live, kept]).await?;
+        // With the name, so that there is never one without the other.
+        let mark = kept_mark(live);
+        quoted_in(&mut tx, "COMMENT ON DATABASE %I IS %L", &[kept, &mark]).await?;
     }
     quoted_in(&mut tx, rename, &[copy, live]).await?;
+    // It is no copy any more, and none that is kept.
+    quoted_in(&mut tx, "COMMENT ON DATABASE %I IS NULL", &[live]).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -454,7 +469,8 @@ impl<'a> Restore<'a> {
             if let Some(copy) = self.claim(name).await? {
                 if !database_exists(&self.admin, &copy.name).await? {
                     self.accounts.create(&self.admin, &copy.name).await?;
-                    self.comment(&copy.name, Some(&self.mark())).await?;
+                    let sql = "COMMENT ON DATABASE %I IS %L";
+                    quoted(&self.admin, sql, &[&copy.name, &self.mark()]).await?;
                     return Ok(copy);
                 }
                 let _ = copy.lock.close().await;
@@ -468,31 +484,6 @@ impl<'a> Restore<'a> {
     fn mark(&self) -> String {
         let live = &self.accounts.server.database;
         format!("Aulora restores a backup of {live} in here, and removes it afterwards.")
-    }
-
-    async fn comment(&self, database: &str, text: Option<&str>) -> anyhow::Result<()> {
-        // Without a text `%L` becomes NULL, which takes the comment away.
-        let sql: String =
-            sqlx::query_scalar("SELECT format('COMMENT ON DATABASE %I IS %L', $1::text, $2::text)")
-                .bind(database)
-                .bind(text)
-                .fetch_one(&self.admin)
-                .await?;
-        // Postgres quoted both.
-        sqlx::raw_sql(AssertSqlSafe(sql))
-            .execute(&self.admin)
-            .await?;
-        Ok(())
-    }
-
-    async fn is_marked(&self, database: &str) -> anyhow::Result<bool> {
-        let text: Option<Option<String>> = sqlx::query_scalar(
-            "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = $1",
-        )
-        .bind(database)
-        .fetch_optional(&self.admin)
-        .await?;
-        Ok(text.flatten().is_some_and(|text| text == self.mark()))
     }
 
     /// `None` if another restore works on it now.
@@ -524,7 +515,7 @@ impl<'a> Restore<'a> {
             let Some(copy) = self.claim(name.clone()).await? else {
                 continue;
             };
-            if self.is_marked(&name).await? {
+            if comment_on(&self.admin, &name).await? == Some(self.mark()) {
                 self.discard(copy).await?;
                 gone.push(name);
             } else {
@@ -635,11 +626,16 @@ impl<'a> Restore<'a> {
         if !report.passed() && !force {
             return Ok(report);
         }
+        let pool = self.accounts.owner.with_database(copy).pool().await?;
         let read = match mode {
             Mode::Rewind => Bucket::default(),
-            _ => self.objects(manifest, &mut report).await?,
+            _ => {
+                let mut db = pool.acquire().await?;
+                let wanted = references(&mut db).await?;
+                drop(db);
+                self.objects(manifest, &wanted, &mut report).await?
+            }
         };
-        let pool = self.accounts.owner.with_database(copy).pool().await?;
         end_own_run(&pool, manifest, is_whole).await?;
         // Nobody wrote since the backup before a failed update, so that needs none
         // of this.
@@ -756,8 +752,14 @@ impl<'a> Restore<'a> {
         Ok(())
     }
 
-    /// Puts back what the bucket lost. It overwrites only altered objects.
-    async fn objects(&self, manifest: &Manifest, report: &mut Report) -> anyhow::Result<Bucket> {
+    /// Puts back what the bucket lost. It overwrites only altered objects, and only with what the
+    /// database of the backup knows as right.
+    async fn objects(
+        &self,
+        manifest: &Manifest,
+        wanted: &BTreeMap<String, Reference>,
+        report: &mut Report,
+    ) -> anyhow::Result<Bucket> {
         let mut read = Bucket::default();
         if manifest.objects.is_empty() {
             return Ok(read);
@@ -767,18 +769,21 @@ impl<'a> Restore<'a> {
         store.create().await?;
         let mut returned = 0;
         for (key, object) in &manifest.objects {
+            let reference = wanted.get(key);
+            let is_right = !altered.contains(key) && is_right(object, reference);
             let there = store.digest(key).await?;
             if there
                 .as_ref()
                 .is_some_and(|there| there.sha256 == object.sha256)
             {
-                if !altered.contains(key) {
+                if is_right {
                     read.whole.insert(key.clone());
                 }
                 continue;
             }
-            if altered.contains(key) && there.is_some() {
-                // The backup's copy isn't the right one, so this can only be better.
+            if !is_right && (there.is_some() || reference.is_some_and(|r| r.given_up)) {
+                // The backup's copy isn't the right one, so what is there can only be better. And
+                // nobody waits any more for what was given up.
                 continue;
             }
             let file = self.archive.object(&object.sha256);
@@ -793,7 +798,7 @@ impl<'a> Restore<'a> {
                 sent.is_some_and(|sent| sent.sha256 == object.sha256),
                 "the stored file {key} didn't arrive whole"
             );
-            if !altered.contains(key) {
+            if is_right {
                 read.whole.insert(key.clone());
             }
             returned += 1;
@@ -918,21 +923,16 @@ impl<'a> Restore<'a> {
         let prefix = if mode == Mode::Rewind { FAILED } else { BEFORE };
         let kept = beside(live, prefix) + &stamp;
         exchange(&self.admin, live, copy, &kept).await?;
-        // Now nobody may take it for a copy any more, whatever name it gets one day. Before the
-        // exchange a power cut would leave a copy that nobody dares to remove.
-        if let Err(e) = self.comment(live, None).await {
-            eprintln!("the comment on the database {live} is still there: {e:#}");
-        }
         Ok(kept)
     }
 
     /// Goes back to the database from before the last restore. What was written
     /// since is kept the same way, so this can be undone too.
     pub async fn undo(&self, force: bool) -> anyhow::Result<Report> {
-        let mut name = self.kept(BEFORE).await?.pop();
+        let mut name = self.replaced(BEFORE).await?.pop();
         if name.is_none() && !database_exists(&self.admin, &self.accounts.server.database).await? {
             // An earlier version could lose its power between the two renames.
-            name = self.kept(FAILED).await?.pop();
+            name = self.replaced(FAILED).await?.pop();
         }
         let name = name.context("there is no database from before a restore any more")?;
         let pool = self.accounts.owner.with_database(&name).pool().await?;
@@ -974,11 +974,33 @@ impl<'a> Restore<'a> {
         Ok(set_aside(&self.admin, &prefix, owner).await?)
     }
 
+    /// Those of them that an exchange has kept. What only has such a name is named, and nothing
+    /// goes back to it or removes it.
+    async fn replaced(&self, what: &str) -> anyhow::Result<Vec<String>> {
+        let mark = kept_mark(&self.accounts.server.database);
+        let mut ours = Vec::new();
+        for name in self.kept(what).await? {
+            if comment_on(&self.admin, &name).await?.as_ref() == Some(&mark) {
+                ours.push(name);
+                continue;
+            }
+            eprintln!(
+                "the database {name} has a name like one that a restore keeps, and nothing says \
+                 that Aulora kept it. So it stays as it is. As long as it has this name, files \
+                 that people delete stay in the storage. If a preview of Aulora 2 kept it, say so \
+                 as the administrator of Postgres, and try again:\n  \
+                 COMMENT ON DATABASE \"{name}\" IS '{}'",
+                mark.replace('\'', "''")
+            );
+        }
+        Ok(ours)
+    }
+
     /// Removes the databases that earlier restores and failed updates replaced, and the copies
     /// of restores that were interrupted.
     pub async fn forget(&self) -> anyhow::Result<Vec<String>> {
-        let mut old = self.kept(BEFORE).await?;
-        old.extend(self.kept(FAILED).await?);
+        let mut old = self.replaced(BEFORE).await?;
+        old.extend(self.replaced(FAILED).await?);
         for name in &old {
             self.remove(name).await?;
         }
@@ -1003,7 +1025,7 @@ pub(super) async fn note(env: &Env, report: &Report) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::operations::archive::{FORMAT, File, Object};
+    use crate::operations::archive::{FORMAT, File};
 
     #[test]
     fn a_lost_version_is_named_by_its_ids() {
@@ -1039,6 +1061,7 @@ mod tests {
             origin: String::new(),
             workspace: None,
             migration: 1,
+            shape: None,
             dump: File {
                 sha256: String::new(),
                 bytes: 0,
@@ -1063,6 +1086,14 @@ mod tests {
         };
         // Nothing is wrong with these, but the second one counts again if it is right.
         assert!(!given_up("aa").wrong(None) && !given_up("aa").wrong(Some(("bb", 3))));
+        // But other bytes are no copy of it, neither for a backup nor for a restore.
+        assert!(given_up("aa").is_still_lost("bb", 3) && !given_up("aa").is_still_lost("aa", 3));
+        assert!(
+            !reference("aa").is_still_lost("bb", 3),
+            "that one is altered"
+        );
+        assert!(!is_right(&object("bb"), Some(&given_up("aa"))));
+        assert!(is_right(&object("aa"), Some(&given_up("aa"))) && is_right(&object("bb"), None));
         assert!(reference("aa").wrong(None) && !reference("aa").wrong(Some(("aa", 3))));
         let wanted = [
             ("good".to_owned(), reference("aa")),

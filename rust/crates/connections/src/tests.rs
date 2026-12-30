@@ -95,6 +95,8 @@ struct App {
     locked: bool,
     /// Nobody can read this draft until somebody gives it up.
     damaged: Option<String>,
+    /// The device takes no other words for this draft.
+    refuses: Option<String>,
 }
 
 fn at(ticks: u64) -> Now {
@@ -158,6 +160,7 @@ impl App {
             full: None,
             locked: false,
             damaged: None,
+            refuses: None,
         };
         this.carry(first);
         this.take(step);
@@ -342,7 +345,14 @@ impl App {
             if is_damaged && job.gives_up() {
                 self.damaged = None;
             }
-            let back = if is_damaged && self.damaged.is_some() && job.is_read() {
+            let is_refused = |name: &String| !job.is_read() && job.slot().ends_with(name.as_str());
+            let back = if self.refuses.as_ref().is_some_and(is_refused) {
+                Back {
+                    slot: job.slot().to_owned(),
+                    came: Came::Lost,
+                    place: job.place,
+                }
+            } else if is_damaged && self.damaged.is_some() && job.is_read() {
                 Back {
                     slot: job.slot().to_owned(),
                     came: Came::Unread { damaged: true },
@@ -1719,7 +1729,7 @@ fn a_card_is_made_after_reading_what_others_will_see() {
     let make = |app: &mut App| {
         let mut sent = None;
         app.call(|services, accounts, now| {
-            let (op, step) = services.make_card(accounts, " Faster maps ", now);
+            let (op, step) = services.make_card(accounts, PULL, " Faster maps ", now);
             sent = op;
             step
         });
@@ -1733,7 +1743,7 @@ fn a_card_is_made_after_reading_what_others_will_see() {
     assert_eq!(making.title(), Some("Faster maps"));
     let question = making.question().unwrap();
     assert!(question.starts_with("Everyone who can see the board will see “Faster maps”"));
-    app.call(|services, accounts, now| services.choose_column(accounts, "done", now));
+    app.call(|services, accounts, now| services.choose_column(accounts, PULL, "done", now));
     let op = make(&mut app).unwrap();
     let args = json!({"board": "b", "column": "done", "title": "Faster maps", "githubLink": PULL});
     assert_eq!(app.left("board.create_card")[0]["args"], args);
@@ -1741,13 +1751,24 @@ fn a_card_is_made_after_reading_what_others_will_see() {
     assert_eq!(app.services.ended(&op), Some(Ok(json!("c7"))));
 
     // Another board has other columns.
-    app.call(|services, accounts, now| services.choose_board(accounts, &id("z"), now));
+    app.call(|services, accounts, now| services.choose_board(accounts, PULL, &id("z"), now));
     assert!(app.services.making(PULL).unwrap().columns().is_empty());
     assert_eq!(make(&mut app), None);
-    // The form of another tab is gone. This one stays.
+    // Another tab makes one from something else, and a third one from the same. This one stays as it is.
     let other = "https://github.com/ridgeline/maps/issues/12";
-    app.call(|services, accounts, now| services.close_making(accounts, other, now));
-    assert!(app.services.making(PULL).is_some());
+    for url in [other, PULL] {
+        app.call(|services, accounts, now| services.open_making(accounts, url, now));
+    }
+    assert!(app.services.making(other).unwrap().title().is_none());
+    let making = app.services.making(PULL).unwrap();
+    assert_eq!(
+        (making.title(), making.board()),
+        (Some("Faster maps"), Some(&id("z")))
+    );
+    for url in [other, PULL] {
+        app.call(|services, accounts, now| services.close_making(accounts, url, now));
+    }
+    assert!(app.services.making(other).is_none() && app.services.making(PULL).is_some());
     app.close("workspace");
     assert!(app.services.making(PULL).is_none());
 }
@@ -2062,19 +2083,52 @@ fn what_is_changed_while_a_meeting_is_saved_stays() {
     form.title = "Roadmap".into();
     form.people = vec![id("eli")];
     let create = form.create(START, &|_| 0).unwrap();
-    write(&mut app, "meeting", "{}");
+    write(&mut app, "meeting", &begun("Roadmap", None));
     app.call(|services, accounts, now| services.plan(accounts, &create, now).1);
     assert!(app.services.is_sending("meeting"));
-    write(&mut app, "meeting", "{\"newer\":1,\"of\":null}");
+    let sent = app.services.sent_text("meeting");
+    assert_eq!(sent, Some(begun("Roadmap", None).as_str()));
+    write(&mut app, "meeting", &begun("Roof", None));
     app.done("meetings.create", json!("m1"));
     assert!(!app.services.is_sending("meeting"));
     // Nobody has the form open any more. Whoever saves this changes the meeting that is there, and
     // makes no second one. That is on the device too.
-    let kept = "{\"newer\":1,\"of\":\"m1\"}";
-    assert_eq!(app.services.draft("meeting"), Some(kept));
+    assert_eq!(changes(&app), (json!("m1"), json!("Roadmap")));
     app.restart();
     app.call(|services, accounts, now| services.open_draft(accounts, "meeting", now));
-    assert_eq!(app.services.draft("meeting"), Some(kept));
+    assert_eq!(changes(&app), (json!("m1"), json!("Roadmap")));
+}
+
+/// It was sent for a channel that is open to everybody there. What is written after that is for a
+/// few people, and has to stay out of it.
+#[test]
+fn what_is_written_for_another_place_never_changes_the_meeting_that_was_sent() {
+    let mut app = App::online();
+    write(&mut app, "meeting", &begun("Roadmap", Some("hall")));
+    let op = plan(&mut app, "Roadmap");
+    app.unanswered("meetings.create");
+    let secret = begun("Who has to go", None);
+    write(&mut app, "meeting", &secret);
+    assert_eq!(plan(&mut app, "Who has to go"), op);
+    app.done("meetings.create", json!("m1"));
+    assert_eq!(app.services.draft("meeting"), Some(secret.as_str()));
+    // The next one is another.
+    assert_ne!(plan(&mut app, "Who has to go"), op);
+}
+
+/// The draft of a new meeting, as the forms of all clients keep it.
+fn begun(title: &str, channel: Option<&str>) -> String {
+    let mut form = Form::new(local(START + DAY, &|_| 0).0, 600);
+    form.title = title.into();
+    form.channel = channel.map(id);
+    form.people = vec![id("eli")];
+    json!({"form": form, "of": null}).to_string()
+}
+
+/// Which meeting the draft changes, and the title of that one when it was sent.
+fn changes(app: &App) -> (Value, Value) {
+    let draft: Value = serde_json::from_str(app.services.draft("meeting").unwrap()).unwrap();
+    (draft["of"].clone(), draft["was"]["title"].clone())
 }
 
 /// Sends what the form has, and returns its operation.
@@ -2132,10 +2186,76 @@ fn a_meeting_that_was_sent_right_before_the_end_is_planned_once() {
     assert_eq!(has_unsaved(&app.store, &id("mira")), Ok(false));
 }
 
+/// Otherwise the next start knows only the form, and somebody plans it a second time.
+#[test]
+fn a_meeting_does_not_leave_before_the_device_has_its_record() {
+    let mut app = App::online();
+    write(&mut app, "meeting", "{}");
+    app.locked = true;
+    let op = plan(&mut app, "Roadmap");
+    assert!(planned(&app).is_empty() && app.services.is_sending("meeting"));
+    // Nobody says that it wasn't sent, and it is tried again.
+    let words = "Your meeting hasn’t left yet";
+    let told = |app: &App| {
+        app.told()
+            .iter()
+            .filter(|own| own.starts_with(words))
+            .count()
+    };
+    app.pass(1000);
+    assert!(planned(&app).is_empty() && told(&app) == 1);
+    app.locked = false;
+    app.pass(5000);
+    assert_eq!(planned(&app), [(op.to_string(), "Roadmap".to_owned())]);
+    app.done("meetings.create", json!("m1"));
+
+    // The app ends while it waits. Nothing has left, and the form is still there.
+    write(&mut app, "meeting", "{}");
+    app.locked = true;
+    let lost = plan(&mut app, "Roof");
+    app.locked = false;
+    app.restart();
+    app.reconnect();
+    assert!(!app.services.is_sending("meeting"));
+    assert_eq!(app.services.draft("meeting"), Some("{}"));
+    assert!(planned(&app).iter().all(|(op, _)| *op != lost.to_string()));
+}
+
+/// Each of the two can fail alone: the draft, and the record of what has left from it.
+#[test]
+fn the_record_of_a_meeting_stays_until_its_draft_is_settled() {
+    let mut app = App::online();
+    write(&mut app, "meeting", "{}");
+    let op = plan(&mut app, "Roadmap");
+    let first = (op.to_string(), "Roadmap".to_owned());
+    // It is there, and the device still has the form as one for a new meeting.
+    app.refuses = Some("draft.meeting".into());
+    app.done("meetings.create", json!("m1"));
+    assert_eq!(app.services.draft("meeting"), Some(""));
+    app.refuses = None;
+    // The next start can't read the form at first. Until then nothing goes again.
+    app.damaged = Some("draft.meeting".into());
+    app.restart();
+    app.frames.clear();
+    app.reconnect();
+    assert!(planned(&app).is_empty());
+    app.damaged = None;
+    app.pass(60_000);
+    // The same one, so the server makes no second meeting.
+    assert_eq!(planned(&app), [first]);
+    app.done("meetings.create", json!("m1"));
+    assert_eq!(app.services.draft("meeting"), Some(""));
+    app.restart();
+    app.frames.clear();
+    app.reconnect();
+    assert!(planned(&app).is_empty());
+    assert_eq!(has_unsaved(&app.store, &id("mira")), Ok(false));
+}
+
 #[test]
 fn a_meeting_without_an_answer_goes_again_as_it_was() {
     let mut app = App::online();
-    write(&mut app, "meeting", "{}");
+    write(&mut app, "meeting", &begun("Roadmap", None));
     let op = plan(&mut app, "Roadmap");
     app.unanswered("meetings.create");
     let why = app.services.ended(&op).unwrap().unwrap_err();
@@ -2143,13 +2263,12 @@ fn a_meeting_without_an_answer_goes_again_as_it_was() {
     assert!(!app.services.is_sending("meeting"));
 
     // What is different by now is a change of it.
-    write(&mut app, "meeting", "{\"newer\":1,\"of\":null}");
+    write(&mut app, "meeting", &begun("Roof", None));
     assert_eq!(plan(&mut app, "Roof"), op);
     let first = (op.to_string(), "Roadmap".to_owned());
     assert_eq!(planned(&app), [first.clone(), first]);
     app.done("meetings.create", json!("m1"));
-    let kept = "{\"newer\":1,\"of\":\"m1\"}";
-    assert_eq!(app.services.draft("meeting"), Some(kept));
+    assert_eq!(changes(&app), (json!("m1"), json!("Roadmap")));
     // The next one is another.
     assert_ne!(plan(&mut app, "Roof"), op);
 }
@@ -2506,6 +2625,26 @@ fn a_transcript_is_read_to_its_beginning_and_by_two_tabs_at_once() {
 }
 
 #[test]
+fn a_correction_stays_when_an_older_page_comes_after_it() {
+    let mut app = App::online();
+    let roof = id("roof");
+    app.call(|services, accounts, now| services.open_transcript(accounts, &roof, now));
+    app.snapshot("transcript:roof", live("roof", &[said("late", 9_000)]));
+    // The server has read this page before somebody corrected it.
+    let (ticket, _) = app.request("transcripts.lines");
+    let mut fixed = said("first", 0);
+    fixed["text"] = json!("the first");
+    app.event("transcript:roof", "line", fixed);
+    let next = json!({"startMs": 0, "place": 1});
+    let page = json!({"lines": [said("first", 0)], "next": next});
+    app.reply(ticket, 200, page.to_string());
+    assert_eq!(words(&app, "roof"), ["the first", "late"]);
+    let rest = json!({"lines": [said("late", 9_000)], "next": null});
+    app.answer("transcripts.lines", rest);
+    assert_eq!(words(&app, "roof"), ["the first", "late"]);
+}
+
+#[test]
 fn a_break_in_the_connection_leaves_no_gap_in_a_transcript() {
     let mut app = App::online();
     let roof = id("roof");
@@ -2597,7 +2736,9 @@ fn a_summary_that_never_comes_can_be_asked_for_again() {
     app.call(|services, accounts, now| services.open_transcript(accounts, &roof, now));
     app.snapshot("transcript:roof", live("roof", &[]));
     app.answer("transcripts.get", detail_of("roof", "none"));
-    app.call(|services, accounts, now| services.summarize(accounts, roof.clone(), now));
+    app.call(|services, accounts, now| services.summarize(accounts, roof.clone(), Some(5), now));
+    // The server hears which correction they knew.
+    assert_eq!(app.left("transcripts.summarize")[0]["args"]["editedAt"], 5);
     app.done("transcripts.summarize", json!(null));
     app.answer("transcripts.get", detail_of("roof", "pending"));
     let button = |app: &App| {

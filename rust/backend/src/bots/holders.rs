@@ -10,16 +10,16 @@
 //! bot has to say so with [`let_in`] or [`shared`].
 use super::{changed, hosting, reach::Beyond};
 use crate::{
-    Ctx, Error, Result,
+    Ctx, Error, Result, State,
     access::{ENTERS, Permission, Permissions, audit},
     identity::end_for_bot,
     mail::{self, About, Letter},
-    stored_id,
+    meetings, stored_id,
 };
 use aulora_api::{Code, Id, access::EVERYONE, bots::Bot};
 use serde_json::json;
 use sqlx::PgConnection;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 /// Whoever hears that a bot needs somebody. The owners come first.
 const TOLD: i64 = 20;
@@ -201,19 +201,51 @@ async fn holdings(db: &mut PgConnection, user: Option<&Id>, unseen: bool) -> Res
     .collect()
 }
 
-/// Private channels that this transaction has made. Whoever made one chose who is in it.
-async fn made_now(db: &mut PgConnection, new: &Beyond, now: i64) -> Result<HashSet<Id>> {
+/// Takes out what nobody can have lost, because this transaction has made the channel or the
+/// category. Whoever made a private channel chose who is in it. Everywhere else the rights that
+/// somebody has `given` to the bot over its holder's head count from the start.
+async fn without_new_places(
+    db: &mut PgConnection,
+    new: &mut Beyond,
+    given: Permissions,
+    category: Option<&Id>,
+    now: i64,
+) -> Result<()> {
+    if let Some(category) = category
+        && given.contains(Permission::ManageChannels)
+    {
+        new.categories.remove(category);
+    }
+    if new.channels.is_empty() {
+        return Ok(());
+    }
     let ids: Vec<&str> = new.channels.keys().map(Id::as_str).collect();
-    sqlx::query_scalar::<_, String>(
-        "SELECT id FROM channels WHERE id = ANY($1) AND private AND created_at = $2",
-    )
-    .bind(ids)
-    .bind(now)
-    .fetch_all(db)
-    .await?
-    .into_iter()
-    .map(stored_id)
-    .collect()
+    let made: Vec<(String, bool)> =
+        sqlx::query_as("SELECT id, private FROM channels WHERE id = ANY($1) AND created_at = $2")
+            .bind(ids)
+            .bind(now)
+            .fetch_all(db)
+            .await?;
+    for (channel, private) in made {
+        let channel = stored_id(channel)?;
+        if private {
+            new.channels.remove(&channel);
+        } else {
+            new.except_in(&channel, given);
+        }
+    }
+    Ok(())
+}
+
+/// Why the server compares again.
+#[derive(Clone, Copy)]
+pub(super) enum Why<'a> {
+    /// Rights have changed: those of one account, or with `None` maybe everybody's.
+    Changed(Option<&'a Id>),
+    /// There is a new channel, or this new category.
+    Made(Option<&'a Id>),
+    /// An update or a move from 1.x. It is only about what nobody has looked at yet.
+    Unseen,
 }
 
 /// This person isn't a member any more. Everything that they hold stops.
@@ -223,11 +255,15 @@ pub(super) async fn left(ctx: &mut Ctx, user: &Id) -> Result<()> {
     stop(ctx, held).await
 }
 
-/// Rights have changed: those of one account, or with `None` maybe everybody's. What a person
-/// holds stops if they have lost something that the bot still has. With `unseen` it only looks
-/// at what nobody has looked at yet, such as after an update.
-pub(super) async fn look_again(ctx: &mut Ctx, user: Option<&Id>, unseen: bool) -> Result<()> {
+/// What a person holds stops if they have lost something that the bot still has.
+pub(super) async fn look_again(ctx: &mut Ctx, why: Why<'_>) -> Result<()> {
     let now = ctx.now;
+    let (user, category) = match why {
+        Why::Changed(user) => (user, None),
+        Why::Made(category) => (None, category),
+        Why::Unseen => (None, None),
+    };
+    let unseen = matches!(why, Why::Unseen);
     let mut known: HashMap<(Id, Id), Beyond> = HashMap::new();
     let mut over = Vec::new();
     for one in holdings(ctx.db(), user, unseen).await? {
@@ -249,13 +285,15 @@ pub(super) async fn look_again(ctx: &mut Ctx, user: Option<&Id>, unseen: bool) -
         let is_own = user == Some(&one.account) && one.looked;
         if let Some(before) = one.beyond.as_ref().filter(|_| !is_own) {
             let mut new = found.clone().since(before);
-            // Somebody gave the bot this right although its holder has it nowhere, so it counts in
-            // every channel, also in a new one. That lets nobody into one.
-            new.except(one.above.without(ENTERS));
-            if !new.channels.is_empty() {
-                let made = made_now(ctx.db(), &new, now).await?;
-                new.channels.retain(|channel, _| !made.contains(channel));
+            // Somebody gave the bot these rights although its holder doesn't have them in the
+            // workspace. They can still have one in a channel, and lose it there. So this counts
+            // only where they can't have had it, and it lets nobody into a channel.
+            let given = one.above.without(ENTERS);
+            if !one.looked {
+                // What was noted before an update doesn't say where they had it.
+                new.except(given);
             }
+            without_new_places(ctx.db(), &mut new, given, category, now).await?;
             if new.is_more() || !found.rights.without(one.above).is_empty() {
                 over.push(one);
                 continue;
@@ -334,12 +372,42 @@ pub(crate) async fn shared(ctx: &mut Ctx, before: &[Id], after: &[Id]) -> Result
     .fetch_all(ctx.db())
     .await?;
     for holder in holders {
-        look_again(ctx, Some(&stored_id(holder)?), false).await?;
+        look_again(ctx, Why::Changed(Some(&stored_id(holder)?))).await?;
     }
     Ok(())
 }
 
-/// The token stops, or the server stops running the code, and every session of the bot ends.
+/// The bots that somebody holds, by their accounts.
+pub(crate) async fn held_by(db: &mut PgConnection, user: &Id) -> Result<Vec<Id>> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT b.user_id FROM bot_holders h JOIN bots b ON b.id = h.bot_id
+         WHERE h.user_id = $1 AND h.lost_at IS NULL AND b.deleted_at IS NULL ORDER BY b.user_id",
+    )
+    .bind(user.as_str())
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .map(stored_id)
+    .collect()
+}
+
+/// Whoever holds the bot with this account. Nobody, if it is a person's.
+pub(crate) async fn holders_of(db: &mut PgConnection, account: &Id) -> Result<Vec<Id>> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT h.user_id FROM bot_holders h JOIN bots b ON b.id = h.bot_id
+         WHERE b.user_id = $1 AND h.lost_at IS NULL ORDER BY h.user_id",
+    )
+    .bind(account.as_str())
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .map(stored_id)
+    .collect()
+}
+
+/// The token stops, or the server stops running the code, and every session of the bot ends. So do
+/// its links for guests, and the guests whom it let in go: one of them can be this person. No bot
+/// gets either any more, but one can have brought them from 1.x.
 async fn stop(ctx: &mut Ctx, over: Vec<Holding>) -> Result<()> {
     if over.is_empty() {
         return Ok(());
@@ -368,6 +436,7 @@ async fn stop(ctx: &mut Ctx, over: Vec<Holding>) -> Result<()> {
             .execute(ctx.db())
             .await?;
         end_for_bot(ctx, &one.account).await?;
+        meetings::end_guests_of(ctx, &one.account).await?;
         changed(ctx, &one.bot);
         audit(ctx, action, Some(&one.bot), json!({"user": one.user})).await?;
         bots.insert(one.bot, one.name);
@@ -392,13 +461,7 @@ async fn tell(ctx: &mut Ctx, bots: BTreeMap<Id, String>) -> Result<()> {
     .fetch_all(ctx.db())
     .await?;
     let (ids, names): (Vec<Id>, Vec<String>) = bots.into_iter().unzip();
-    let text = format!(
-        "These bots stopped working:\n\n{}\n\nWhoever made their token or deployed their code has \
-         left the workspace, or can't do or open everything any more that the bot does. Make a \
-         new token, or look at the code and deploy it again:\n\n{}/admin/bots",
-        names.join("\n"),
-        ctx.state.settings().origin
-    );
+    let text = letter(&ctx.state, &names);
     for email in emails {
         let letter = Letter::new(&email, "Bots of your workspace need you", &text);
         mail::notify(ctx, &letter.about(About::Bots(ids.clone()))).await?;
@@ -406,13 +469,31 @@ async fn tell(ctx: &mut Ctx, bots: BTreeMap<Id, String>) -> Result<()> {
     Ok(())
 }
 
-/// Whether one of these still waits for somebody.
-pub(crate) async fn wait(db: &mut PgConnection, bots: &[Id]) -> Result<bool> {
+fn letter(state: &State, names: &[String]) -> String {
+    format!(
+        "These bots stopped working:\n\n{}\n\nWhoever made their token or deployed their code has \
+         left the workspace, or can't do or open everything any more that the bot does. Make a \
+         new token, or look at the code and deploy it again:\n\n{}/admin/bots",
+        names.join("\n"),
+        state.settings().origin
+    )
+}
+
+/// What a letter about these bots has to say now: which of them still wait for somebody. Nothing if
+/// none does.
+pub(crate) async fn waiting(
+    state: &State,
+    db: &mut PgConnection,
+    bots: &[Id],
+) -> Result<Option<String>> {
     let bots: Vec<&str> = bots.iter().map(Id::as_str).collect();
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM bot_holders WHERE bot_id = ANY($1) AND lost_at IS NOT NULL)",
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM bots b WHERE id = ANY($1) AND deleted_at IS NULL
+            AND EXISTS (SELECT 1 FROM bot_holders h WHERE h.bot_id = b.id AND h.lost_at IS NOT NULL)
+         ORDER BY id",
     )
     .bind(bots)
-    .fetch_one(db)
-    .await?)
+    .fetch_all(db)
+    .await?;
+    Ok((!names.is_empty()).then(|| letter(state, &names)))
 }

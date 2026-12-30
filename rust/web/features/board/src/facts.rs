@@ -24,7 +24,7 @@ use aulora_web_connections::Picks;
 use aulora_web_identity::run;
 use aulora_web_shell::{Part, Route, Shell, piece};
 use aulora_web_ui::{Choice, Dialog, For, Show, TextField, Toggle, decimal, empties, fresh_id};
-use aulora_web_workspace::{choose_people, workspace};
+use aulora_web_workspace::{Chosen, choose_people, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use std::{collections::BTreeSet, time::Duration};
 use web_sys::HtmlInputElement;
@@ -295,18 +295,14 @@ fn Chooser(whole: Whole, on_it: Memo<Vec<Id>>) -> impl IntoView {
             </ul>
         }
     };
-    // The picker keeps a choice. What differs from the card is a change.
-    let now = on_it.with_untracked(|all| all.iter().cloned().collect::<BTreeSet<Id>>());
-    let chosen = RwSignal::new(now);
-    Effect::new(move |before: Option<BTreeSet<Id>>| {
-        let now = chosen.get();
-        if let Some(before) = before {
-            for user in now.symmetric_difference(&before) {
-                whole.apply(Change::Person(user.clone(), now.contains(user)));
-            }
-        }
-        now
-    });
+    // The picker keeps nothing by itself: others change the card meanwhile, and the server can
+    // refuse a change.
+    let people =
+        Memo::new(move |_| on_it.with(|all| all.iter().cloned().collect::<BTreeSet<Id>>()));
+    let chosen = Chosen {
+        people: people.into(),
+        change: Callback::new(move |(user, on)| whole.apply(Change::Person(user, on))),
+    };
     move || match members.get() {
         Some(people) => list(people).into_any(),
         None => choose_people(chosen, true),

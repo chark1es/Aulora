@@ -16,7 +16,7 @@ use aulora_client_files::{
     save::Work,
 };
 use aulora_web_identity::moment;
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Shell, failed};
 use aulora_web_ui::{For, Show};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
@@ -224,9 +224,7 @@ fn history(past: Past, saves: Memo<bool>, changes: Changes) -> AnyView {
         }
     };
     view! {
-        <p class="problem" role="alert">
-            {move || past.problem.get()}
-        </p>
+        {failed(shell, move || past.problem.get(), move || past.load())}
         <ol role="list" class="rows" aria-label="Versions of this file">
             <For
                 each=move || all.get()

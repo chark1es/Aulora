@@ -428,7 +428,8 @@ pub struct Row {
     pub badge: Option<Badge>,
     /// What a tap does, and what a screen reader calls it.
     pub tap: Option<(Action, &'static str)>,
-    /// What a long press does, and a button at the end of the row.
+    /// What a long press does, and a button at the end of the row. Both apps only call it “More”,
+    /// so it opens a menu or a question, and never does anything by itself.
     pub more: Option<Action>,
     /// Whether it is chosen, or ticked, if that can be said of it. The app draws it, and says
     /// it to a screen reader as the system does.

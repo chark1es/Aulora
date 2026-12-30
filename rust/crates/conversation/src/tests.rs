@@ -413,6 +413,36 @@ fn only_what_arrives_while_someone_looks_is_read_out() {
 }
 
 #[test]
+fn a_reply_is_read_out_to_whoever_looks_at_its_thread() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    let reply = |seq: i64, author: &str| Message {
+        thread: Some(id("m1")),
+        ..message(seq, author)
+    };
+    screen.run(|talk| talk.open_thread(id("m1"), at(0)));
+    let (ask, _) = screen.asked();
+    let found = json!({"root": message(1, "theo"), "following": false,
+        "replies": {"messages": [], "older": false, "newer": false}});
+    screen.answer(ask, &found);
+    // It is open, and behind something else.
+    screen.look(3, 0);
+    screen.hear(&event(101, &reply(4, "theo")), 0);
+    assert!(screen.spoken().is_empty());
+    // Both beside each other, as on a computer. Nobody needs to hear their own words.
+    let thread = Place::Thread(id("m1"));
+    screen.run(|talk| talk.look(2, thread, Some(4), at(0)));
+    screen.hear(&event(102, &reply(5, "theo")), 0);
+    screen.hear(&event(103, &reply(6, "mira")), 0);
+    screen.hear(&event(104, &message(7, "theo")), 0);
+    assert_eq!(screen.spoken(), [5_i64, 7]);
+    // The thread in front of its channel, as on a phone.
+    screen.run(|talk| talk.hide(1, at(0)));
+    screen.hear(&event(105, &message(8, "theo")), 0);
+    screen.hear(&event(106, &reply(9, "theo")), 0);
+    assert_eq!(screen.spoken(), [5_i64, 7, 9]);
+}
+
+#[test]
 fn the_line_doesnt_run_ahead_of_someone_who_reads_along() {
     let mut screen = Screen::with(window(1..=3, false, false), 3);
     screen.look(3, 0);
@@ -1147,6 +1177,111 @@ fn a_late_page_of_pins_doesnt_undo_what_happened_meanwhile() {
     assert!(matches!(question, Question::Pins(_)));
     screen.answer(ask, &json!({"items": [pinned(2, 20)], "next": null}));
     assert_eq!(ids(&screen), [2_i64]);
+}
+
+#[test]
+fn the_first_pins_from_before_a_snapshot_are_asked_for_again() {
+    let mut screen = Screen::with(window(1..=9, false, false), 9);
+    let pinned = |seq: i64| Message {
+        pinned_at: Some(seq),
+        ..message(seq, "theo")
+    };
+    let ids = |screen: &Screen| -> Vec<i64> {
+        let pins = &screen.talk.pinned().messages;
+        pins.iter().map(|one| one.seq).collect()
+    };
+    screen.run(|talk| talk.pins(false, at(0)));
+    let (late, _) = screen.asked();
+    screen.hear(&snapshot(200, window(1..=9, false, false), 9), 0);
+    let (ask, question) = screen.asked();
+    assert!(ask != late && matches!(question, Question::Pins(_)));
+    screen.answer(
+        late,
+        &json!({"items": [pinned(3), pinned(2)], "next": null}),
+    );
+    assert!(!screen.talk.pinned().is_loaded);
+    screen.answer(ask, &json!({"items": [pinned(2)], "next": null}));
+    assert_eq!(ids(&screen), [2_i64]);
+
+    // The same if they lose the channel meanwhile, and have it back.
+    let mut screen = Screen::with(window(1..=9, false, false), 9);
+    screen.run(|talk| talk.pins(false, at(0)));
+    let closed = News::Closed {
+        stream: "chat:c".into(),
+        error: failure(Code::Denied),
+    };
+    screen.hear(&closed, 0);
+    screen.run(Conversation::ask_again);
+    screen.hear(&snapshot(200, window(1..=9, false, false), 9), 0);
+    assert!(matches!(screen.asked().1, Question::Pins(_)));
+}
+
+#[test]
+fn an_answer_about_a_thread_doesnt_undo_what_was_chosen_since() {
+    let answer = |following: bool| {
+        json!({"root": message(1, "theo"), "following": following,
+            "replies": {"messages": [], "older": false, "newer": false}})
+    };
+    let following = |screen: &Screen| screen.talk.thread(&id("m1")).unwrap().following;
+    let opened = || {
+        let mut screen = Screen::with(window(1..=3, false, false), 3);
+        screen.run(|talk| talk.open_thread(id("m1"), at(0)));
+        let (ask, _) = screen.asked();
+        (screen, ask)
+    };
+    // They reply on another device, and follow it from then on.
+    let (mut screen, ask) = opened();
+    let reply = Message {
+        thread: Some(id("m1")),
+        ..message(4, "mira")
+    };
+    screen.hear(&event(101, &reply), 0);
+    screen.answer(ask, &answer(false));
+    assert!(following(&screen));
+
+    // They leave it here.
+    let (mut screen, ask) = opened();
+    screen.run(|talk| talk.follow_thread(id("m1"), false, at(0)));
+    let (act, _) = screen.act();
+    screen.run(|talk| talk.done(act, Ok(()), at(0)));
+    screen.answer(ask, &answer(true));
+    assert!(!following(&screen));
+
+    // Without either, the server says it.
+    let (mut screen, ask) = opened();
+    screen.answer(ask, &answer(true));
+    assert!(following(&screen));
+}
+
+#[test]
+fn a_message_that_a_draft_replies_to_stays_as_it_is_now() {
+    let quotes = || std::iter::once((Slot::Channel, id("m1")));
+    let mut screen = Screen::with(window(5..=9, true, false), 9);
+    let found = Unfinished::new(vec![], quotes());
+    screen.run(|talk| talk.found_unfinished(&found, at(0)));
+    let (ask, question) = screen.asked();
+    assert!(matches!(question, Question::MessagesById(_)));
+    let changed = Message {
+        body: Some("changed".into()),
+        edited_at: Some(9),
+        ..message(1, "theo")
+    };
+    screen.hear(&event(101, &changed), 0);
+    screen.answer(ask, &json!([message(1, "theo")]));
+    assert_eq!(screen.talk.quoted(&Slot::Channel), Some(&changed));
+
+    // Too much was missed, so the answer from before says nothing.
+    let mut screen = Screen::with(window(5..=9, true, false), 9);
+    screen.run(|talk| talk.found_unfinished(&found, at(0)));
+    let (late, _) = screen.asked();
+    screen.hear(&snapshot(200, window(5..=9, true, false), 9), 0);
+    screen.answer(late, &json!([message(1, "theo")]));
+    assert_eq!(screen.talk.quoted(&Slot::Channel), None);
+    screen.hear(&ready(), 0);
+    let (ask, _) = screen.asked();
+    assert_ne!(ask, late);
+    screen.answer(ask, &json!([changed]));
+    assert_eq!(screen.talk.quoted(&Slot::Channel), Some(&changed));
 }
 
 #[test]

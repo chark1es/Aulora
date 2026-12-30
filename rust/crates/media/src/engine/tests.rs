@@ -51,6 +51,8 @@ struct Server {
     blind: Mutex<u32>,
     /// What it says to our shares, if it doesn't take them.
     rival: Mutex<Option<Result<bool, Refusal>>>,
+    /// It takes the next one, and answers only after this.
+    late: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     log: Mutex<Vec<String>>,
     events: Mutex<Option<UnboundedSender<ServerEvent>>>,
 }
@@ -217,7 +219,13 @@ impl CallControl for Control {
         }
         self.0.note(format!("{share} {on}"));
         let rival = self.0.rival.lock().unwrap().clone();
-        Box::pin(async move { rival.unwrap_or(Ok(on)) })
+        let late = self.0.late.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(late) = late {
+                let _ = late.await;
+            }
+            rival.unwrap_or(Ok(on))
+        })
     }
     fn audio_ticket(
         &self,
@@ -1304,6 +1312,38 @@ fn a_share_that_the_server_never_heard_of_hides_nothing_about_the_next() {
         // Somebody else replaces it at once.
         server.tell(shared(&server, 2, Some("share-3"), Some("ana")));
         rig.until("the end", is_replaced).await;
+    });
+}
+
+#[test]
+fn the_end_of_a_share_is_said_even_if_the_next_one_came_and_went_meanwhile() {
+    limited(Clock::Real, || async {
+        let mut rig = Rig::new(plain());
+        rig.join().await;
+        let server = Arc::clone(&rig.server);
+        let (answer, late) = tokio::sync::oneshot::channel();
+        *server.late.lock().unwrap() = Some(late);
+        rig.engine.send(Command::Share(SourceId::Screen(1)));
+        rig.seen("the first one", || server.count("share-1 true") == 1)
+            .await;
+        // The server has it, and its answer is still on the way.
+        rig.engine.send(Command::StopSharing);
+        rig.engine.send(Command::Share(SourceId::Screen(1)));
+        rig.engine.send(Command::StopSharing);
+        rig.engine.send(Command::Mute(true));
+        rig.until("all of that", |view| view.media.muted).await;
+        answer.send(()).unwrap();
+        // Everybody would see the first one for as long as the call lasts.
+        rig.seen("its end", || server.count("share-1 false") == 1)
+            .await;
+        assert_eq!(server.count("share-3 true"), 0);
+        // The next one has an end of its own.
+        rig.engine.send(Command::Share(SourceId::Screen(1)));
+        rig.seen("another one", || server.count("share-5 true") == 1)
+            .await;
+        rig.engine.send(Command::StopSharing);
+        rig.seen("the end of that", || server.count("share-5 false") == 1)
+            .await;
     });
 }
 

@@ -1,6 +1,9 @@
 //! Everything of one account together.
 
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use aulora_account::{Accounts, Now, Once, Standing, Told, is_unclear};
 use aulora_api::{
@@ -16,7 +19,11 @@ use aulora_api::{
 };
 use aulora_api_client::{Link, News};
 use aulora_client_chat::outbox::Posted;
-use aulora_client_connections::{calendar::Key, github::check, meeting::STREAM};
+use aulora_client_connections::{
+    calendar::Key,
+    github::check,
+    meeting::{Form, STREAM},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -37,6 +44,8 @@ const NO_CALENDAR: &str =
     "There is no calendar to put it in. Connect Google Calendar and allow changes first.";
 /// The name of the draft for a meeting, in every client.
 const MEETING: &str = "meeting";
+const UNSTORED: &str = "Your meeting hasn’t left yet, because this device can’t store it right now. It \
+                        leaves by itself once that works.";
 const UNANSWERED: &str = "The server didn’t answer. Try again. The meeting won’t be planned twice.";
 const TOO_OLD: &str = "Aulora doesn’t know whether your meeting was planned. Look at the meetings \
                        before you plan it again. What you wrote is still in the form.";
@@ -82,17 +91,23 @@ struct Written {
     stays: bool,
 }
 
-/// The draft of a new meeting that is there by now, with its ID. The form of every client has it
-/// under this name, so that saving it once more changes that meeting and makes no second one.
-fn made(text: &str, id: &Value) -> Option<String> {
+/// The draft of a new meeting that is there by now, with its ID and what it was made of. The draft of
+/// every client has all three under these names, so that saving it once more changes that meeting and
+/// makes no second one. Nothing if the draft is for another place by now: then it is another meeting,
+/// and what was written for it may not go into this one.
+fn made(text: &str, sent: &str, id: &Value) -> Option<String> {
     const MEETING: &str = "of";
-    let mut form: Map<String, Value> = serde_json::from_str(text).ok()?;
-    let is_known = form.get(MEETING).is_some_and(|of| !of.is_null());
+    let read = |text| serde_json::from_str::<Map<String, Value>>(text).ok();
+    let form = |draft: &Map<String, Value>| Form::deserialize(draft.get("form")?).ok();
+    let (mut draft, sent) = (read(text)?, read(sent)?);
+    let is_known = draft.get(MEETING).is_some_and(|of| !of.is_null());
     if is_known || !id.is_string() {
         return None;
     }
-    form.insert(MEETING.to_owned(), id.clone());
-    serde_json::to_string(&form).ok()
+    let was = form(&draft)?.since(&form(&sent)?)?;
+    draft.insert(MEETING.to_owned(), id.clone());
+    draft.insert("was".to_owned(), serde_json::to_value(was).ok()?);
+    serde_json::to_string(&draft).ok()
 }
 
 #[derive(PartialEq)]
@@ -127,8 +142,8 @@ pub struct Services {
     links: Links,
     github: GitHub,
     linked: Linked,
-    /// One at a time. Another tab takes it over.
-    making: Option<Making>,
+    /// The forms for cards, one for each link.
+    making: Vec<Making>,
     agenda: Agenda,
     meetings: Meetings,
     pub(crate) guests: Guests,
@@ -141,6 +156,11 @@ pub struct Services {
     reread: Option<i64>,
     tries: u32,
     acts: Vec<Act>,
+    /// The new meeting that is there, while the device doesn't surely have what that means for its
+    /// draft. Until then its record stays, or the next start takes the draft for another one.
+    over: Option<Id>,
+    /// The one of which somebody has heard that it waits for the device.
+    stuck: Option<Id>,
     /// How changes of meetings ended, until their form has looked.
     ended: Vec<(Id, Result<Value, Failure>)>,
 }
@@ -163,7 +183,7 @@ impl Services {
             links: Links::new(back),
             github: GitHub::default(),
             linked: Linked::default(),
-            making: None,
+            making: vec![],
             agenda: Agenda::new(now.unix),
             meetings: Meetings::default(),
             guests: Guests::default(),
@@ -174,6 +194,8 @@ impl Services {
             reread: None,
             tries: 0,
             acts: vec![],
+            over: None,
+            stuck: None,
             ended: vec![],
         };
         let step = this.act(accounts, now, |this, ctx| {
@@ -212,7 +234,7 @@ impl Services {
     /// The form for a card from this link, after [`Services::open_making`]. Nothing once
     /// another tab has begun one for something else.
     pub fn making(&self, url: &str) -> Option<&Making> {
-        self.making.as_ref().filter(|making| making.url() == url)
+        self.making.iter().find(|making| making.url() == url)
     }
 
     pub fn calendar(&self) -> &Agenda {
@@ -325,11 +347,11 @@ impl Services {
             | News::Delayed { stream, .. }
             | News::Closed { stream, .. } => {
                 let own = stream.strip_prefix("user:");
-                let making = self.making.as_ref();
+                let mut making = self.making.iter();
                 let ours = stream == WORKSPACE
                     || stream == STREAM
                     || Transcripts::hears(stream)
-                    || making.is_some_and(|making| making.hears(stream));
+                    || making.any(|making| making.hears(stream));
                 ours || own == Some(self.me.as_str())
             }
             News::Done { op, .. } | News::Failed { op, .. } => {
@@ -370,6 +392,7 @@ impl Services {
             self.drafts.forget(ctx);
             self.letters.forget(ctx);
             self.acts.retain(|act| act.waits.is_none());
+            self.over = None;
         }
     }
 
@@ -430,7 +453,7 @@ impl Services {
         }
         self.meetings.hear(ctx, news);
         self.transcripts.hear(ctx, news);
-        if let Some(making) = &mut self.making {
+        for making in &mut self.making {
             making.hear(ctx, news);
         }
         match news {
@@ -510,7 +533,7 @@ impl Services {
         let next = if now == draft.text {
             Some(String::new())
         } else if draft.is_new {
-            made(now, output)
+            made(now, &draft.text, output)
         } else {
             None
         };
@@ -544,14 +567,14 @@ impl Services {
         self.leave(ctx);
     }
 
-    /// Sends what waited for the device. If it can't write anything down, it has said so, and
-    /// sending it is still better than nothing.
+    /// Sends what waited for the device, once that surely has it. Nobody says before that it wasn't
+    /// sent: a write that didn't work can still be there after the next start, and is sent then.
     fn leave(&mut self, ctx: &mut Ctx<'_>) {
         for act in &mut self.acts {
             let (Some(once), Some(draft)) = (&act.waits, &act.draft) else {
                 continue;
             };
-            if !self.drafts.is_saved(&leaving_draft(&draft.name)) {
+            if !self.drafts.is_stored(&leaving_draft(&draft.name)) {
                 continue;
             }
             if let Some(dos) = ctx.accounts.run(ctx.number, once, ctx.now) {
@@ -561,13 +584,34 @@ impl Services {
         }
     }
 
+    /// What became of a meeting that waits for the device.
+    fn wait_for_device(&mut self, ctx: &mut Ctx<'_>) {
+        let waits = self.acts.iter().find(|act| act.waits.is_some());
+        let op = waits.map(|act| act.op.clone());
+        if op.is_none() && self.over.is_none() {
+            return;
+        }
+        if op.is_some() && op != self.stuck {
+            ctx.tell(UNSTORED);
+            self.stuck = op;
+        }
+        self.later(ctx);
+    }
+
     /// Sends a meeting again that had no clear answer, such as because the app ended before it
     /// came. Somebody wanted it, and the server makes it only once.
+    ///
+    /// Not before its draft was read: the answer says what becomes of that.
     fn resume(&mut self, ctx: &mut Ctx<'_>) {
         let Some(leaving) = self.leaving(MEETING).filter(|_| self.online) else {
             return;
         };
-        if self.acts.iter().any(|act| act.op == leaving.once.op) {
+        let is_over = self.over.as_ref() == Some(&leaving.once.op);
+        if is_over || self.acts.iter().any(|act| act.op == leaving.once.op) {
+            return;
+        }
+        self.drafts.open(ctx, MEETING);
+        if self.drafts.get(MEETING).is_none() {
             return;
         }
         if leaving.once.is_old(ctx.server) {
@@ -593,12 +637,26 @@ impl Services {
         {
             return;
         }
-        if !result.as_ref().is_err_and(is_unclear) {
-            self.drafts.typed(ctx, &leaving_draft(draft), String::new());
-        } else if let Err(failure) = result
-            && failure.code == Code::Unavailable
-        {
-            failure.message = UNANSWERED.to_owned();
+        match result {
+            Ok(_) => {
+                self.over = Some(op.clone());
+                self.settle(ctx);
+            }
+            Err(failure) if is_unclear(failure) => {
+                if failure.code == Code::Unavailable {
+                    failure.message = UNANSWERED.to_owned();
+                }
+            }
+            Err(_) => self.drafts.typed(ctx, &leaving_draft(draft), String::new()),
+        }
+    }
+
+    /// Forgets the record of a meeting that is there, once the device has the draft without it.
+    fn settle(&mut self, ctx: &mut Ctx<'_>) {
+        if self.over.is_some() && self.drafts.is_stored(MEETING) {
+            self.over = None;
+            self.drafts
+                .typed(ctx, &leaving_draft(MEETING), String::new());
         }
     }
 
@@ -623,7 +681,7 @@ impl Services {
         // Nobody else has asked, or nobody waits for it any more.
         let _ = self.github.answered(ctx, ticket, answer)
             || self.linked.answered(ctx, ticket, answer)
-            || (self.making.as_mut()).is_some_and(|making| making.answered(ctx, ticket, answer))
+            || (self.making.iter_mut()).any(|making| making.answered(ctx, ticket, answer))
             || self.agenda.answered(ctx, ticket, answer)
             || self.meetings.answered(ctx, ticket, answer)
             || self.guests.answered(ctx, ticket, answer)
@@ -649,8 +707,13 @@ impl Services {
                 }
                 if Drafts::is_own(&slot) {
                     let is_found = matches!(came, Came::Found(_));
+                    let is_lost = matches!(came, Came::Lost);
                     this.drafts.came(ctx, &slot, came);
                     this.leave(ctx);
+                    this.settle(ctx);
+                    if is_lost {
+                        this.wait_for_device(ctx);
+                    }
                     if is_found {
                         this.resume(ctx);
                     }
@@ -875,40 +938,58 @@ impl Services {
         self.simple(accounts, now, &hide, Part::Cards, then)
     }
 
-    /// Begins a card from an issue or pull request. [`Services::making`] has what to show.
+    /// Begins a card from an issue or pull request. [`Services::making`] has what to show. Several
+    /// views can have a form for the same link, and share what they chose.
     pub fn open_making(&mut self, accounts: &mut Accounts, url: &str, now: Now) -> Step {
         self.act(accounts, now, |this, ctx| {
-            this.end_making(ctx);
-            this.making = Some(Making::open(ctx, url));
+            match this.making.iter_mut().find(|making| making.url() == url) {
+                Some(making) => making.join(ctx),
+                None => this.making.push(Making::open(ctx, url)),
+            }
         })
     }
 
-    /// The form for this link is gone. One for another link stays.
+    /// A view has closed the form for this link.
     pub fn close_making(&mut self, accounts: &mut Accounts, url: &str, now: Now) -> Step {
         self.act(accounts, now, |this, ctx| {
-            if this.making(url).is_some() {
-                this.end_making(ctx);
+            let own = this.making.iter().position(|making| making.url() == url);
+            if let Some(own) = own
+                && this.making[own].is_last()
+            {
+                this.making.remove(own).close(ctx);
             }
         })
     }
 
     fn end_making(&mut self, ctx: &mut Ctx<'_>) {
-        if let Some(making) = self.making.take() {
+        for making in std::mem::take(&mut self.making) {
             making.close(ctx);
         }
     }
 
-    pub fn choose_board(&mut self, accounts: &mut Accounts, board: &Id, now: Now) -> Step {
+    pub fn choose_board(
+        &mut self,
+        accounts: &mut Accounts,
+        url: &str,
+        board: &Id,
+        now: Now,
+    ) -> Step {
         self.act(accounts, now, |this, ctx| {
-            if let Some(making) = &mut this.making {
+            if let Some(making) = this.making.iter_mut().find(|making| making.url() == url) {
                 making.choose(ctx, Some(board));
             }
         })
     }
 
-    pub fn choose_column(&mut self, accounts: &mut Accounts, column: &str, now: Now) -> Step {
+    pub fn choose_column(
+        &mut self,
+        accounts: &mut Accounts,
+        url: &str,
+        column: &str,
+        now: Now,
+    ) -> Step {
         self.act(accounts, now, |this, ctx| {
-            if let Some(making) = &mut this.making {
+            if let Some(making) = this.making.iter_mut().find(|making| making.url() == url) {
                 making.choose_column(ctx, column);
             }
         })
@@ -919,10 +1000,11 @@ impl Services {
     pub fn make_card(
         &mut self,
         accounts: &mut Accounts,
+        url: &str,
         title: &str,
         now: Now,
     ) -> (Option<Id>, Step) {
-        let making = self.making.as_ref();
+        let making = self.making(url);
         match making.and_then(|making| making.command(title)) {
             Some(command) => self.fill_in(accounts, now, &command, Part::GitHub, ""),
             None => (None, self.nothing(accounts, now)),
@@ -1050,9 +1132,13 @@ impl Services {
         }
     }
 
-    /// Asks the device once more what it couldn't say.
+    /// Asks the device once more what it couldn't say, and for what it couldn't store.
     fn read_again(&mut self, ctx: &mut Ctx<'_>) {
         self.reread = None;
+        if self.over.is_some() || self.acts.iter().any(|act| act.waits.is_some()) {
+            self.drafts.retry(ctx, MEETING);
+            self.drafts.retry(ctx, &leaving_draft(MEETING));
+        }
         for slot in std::mem::take(&mut self.unread) {
             ctx.step.jobs.push(match slot.as_str() {
                 LETTERS => Job::letters(),
@@ -1126,7 +1212,8 @@ impl Services {
     ///
     /// The device writes it down before it leaves. If there is no clear answer, also because the
     /// app ends, the same one goes again: with the next connection, or with the next call of this.
-    /// What was typed since then is a change of that meeting, and stays in the draft.
+    /// What was typed since then is a change of that meeting, and stays in the draft. If it is for
+    /// another place by then, it stays the draft of a new one.
     pub fn plan(
         &mut self,
         accounts: &mut Accounts,
@@ -1135,7 +1222,11 @@ impl Services {
     ) -> (Option<Id>, Step) {
         let mut sent = None;
         let step = self.act(accounts, now, |this, ctx| {
-            let leaving = this.leaving(MEETING).or_else(|| {
+            // One that is there already is no answer to somebody who plans the next.
+            let over = this.over.take();
+            let last = this.leaving(MEETING);
+            let last = last.filter(|last| over.as_ref() != Some(&last.once.op));
+            let leaving = last.or_else(|| {
                 let text = this.drafts.get(MEETING).unwrap_or_default().to_owned();
                 let once = ctx.accounts.once(ctx.number, meeting, ctx.now)?;
                 Some(Leaving { once, text })
@@ -1381,6 +1472,17 @@ impl Services {
         (self.has_drafts() == Some(true)).then_some(changes)
     }
 
+    /// The same for what only the memory has: the device hasn't confirmed it, or couldn't take it.
+    /// Ask once the device is done with all that it was given.
+    pub fn unwritten_mark(&self) -> Option<u64> {
+        let all: Vec<_> = self.drafts.unwritten().collect();
+        (!all.is_empty()).then(|| {
+            let mut mark = DefaultHasher::new();
+            all.hash(&mut mark);
+            mark.finish()
+        })
+    }
+
     /// Whether what was written there is on its way, such as from another window. Then nobody may
     /// send it a second time.
     pub fn is_sending(&self, name: &str) -> bool {
@@ -1393,6 +1495,13 @@ impl Services {
     pub fn sending(&self, name: &str) -> Option<&Id> {
         let of = |act: &&Act| act.draft.as_ref().is_some_and(|draft| draft.name == name);
         self.acts.iter().find(of).map(|act| &act.op)
+    }
+
+    /// What was in this draft when that was sent.
+    pub fn sent_text(&self, name: &str) -> Option<&str> {
+        let mut drafts = self.acts.iter().filter_map(|act| act.draft.as_ref());
+        let own = drafts.find(|draft| draft.name == name);
+        own.map(|draft| draft.text.as_str())
     }
 
     /// Whether everything of it is written down.

@@ -6,6 +6,7 @@ use std::{ops::Range, rc::Rc};
 
 use aulora_api::files::PageSource;
 use aulora_client_edit::compare::{By, Comparison, Missing, NO_CHANGES, Row, WORDS_ONLY};
+use aulora_drive::MOST_DECIDED;
 use aulora_pdf_view::PdfView;
 use gpui::{ObjectFit, UniformListScrollHandle, img, relative};
 
@@ -282,7 +283,9 @@ impl FileView {
 
     fn save_both(&mut self, cx: &mut Context<Self>) {
         let Some(both) = &self.both else { return };
-        let decision = both.words().map(|words| words.decision(&both.picks));
+        let decision = both
+            .words()
+            .map(|words| words.decision_within(&both.picks, MOST_DECIDED));
         let Some(Ok(decision)) = decision else { return };
         let compared = both.compared.clone();
         self.act(cx, |drive, now| drive.decide(&compared, decision, now));
@@ -631,7 +634,7 @@ impl FileView {
         cx: &Context<Self>,
     ) -> Div {
         let colors = self.host.colors(cx);
-        let decision = words.decision(&both.picks);
+        let decision = words.decision_within(&both.picks, MOST_DECIDED);
         let open = both.picks.iter().filter(|pick| pick.is_none()).count();
         let (state, problem) = match &decision {
             Ok(Decision::Keep {
@@ -655,6 +658,11 @@ impl FileView {
                     "Change {}: {why} Choose the other side there, or keep one version as a whole.",
                     at + 1
                 ),
+                true,
+            ),
+            Err(Missing::Room) => (
+                "This is too much to make one version of. Keep one version as a whole, or both as two files."
+                    .into(),
                 true,
             ),
         };

@@ -1,5 +1,11 @@
 //! Making and changing channels, and who is in them.
-use crate::{blocked::Blocked, permissions::OverrideEditor, picker::PeoplePicker, workspace};
+use crate::{
+    asked::{Asked, GOES_ON, Turn, closes, trouble},
+    blocked::Blocked,
+    permissions::OverrideEditor,
+    picker::PeoplePicker,
+    workspace,
+};
 use aulora_api::{
     Failure, Id,
     access::{
@@ -63,6 +69,13 @@ pub fn NewChannel(
         .map(|(id, text)| (id.to_owned(), text.to_owned()))
         .to_vec()
     });
+    let written = move || {
+        Some((
+            name.try_get_untracked()?,
+            topic.try_get_untracked()?,
+            members.try_get_untracked()?,
+        ))
+    };
     let create = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let command = CreateChannel {
@@ -84,14 +97,21 @@ pub fn NewChannel(
             overrides: vec![],
         };
         let from = shell.route().get_untracked();
+        let sent = written();
         spawn_local(async move {
-            if let Some(channel) = act(shell, &command).await {
-                open.try_set(false);
-                name.try_set(String::new());
-                topic.try_set(String::new());
-                members.try_set(BTreeSet::new());
-                shell.follow(from.as_ref(), &Route::Channel(channel));
+            let Some(channel) = act(shell, &command).await else {
+                return;
+            };
+            if written() != sent {
+                // They write about the next one already.
+                return shell
+                    .say("The channel is made. What you have written since is still here.");
             }
+            open.try_set(false);
+            name.try_set(String::new());
+            topic.try_set(String::new());
+            members.try_set(BTreeSet::new());
+            shell.follow(from.as_ref(), &Route::Channel(channel));
         });
     };
     view! {
@@ -134,21 +154,27 @@ pub fn ChannelPeople(open: RwSignal<bool>, channel: Id) -> impl IntoView {
     let shell = workspace().shell();
     let id = StoredValue::new(channel);
     let place = Memo::new(move |_| id.with_value(|id| workspace().channel(id)));
-    let people = RwSignal::new(Vec::<Id>::new());
+    // Nothing until the server has said it.
+    let people = RwSignal::new(None::<Vec<Id>>);
     let problem = RwSignal::new(None::<String>);
+    let turn = Turn::default();
     let (adding, added) = (RwSignal::new(false), RwSignal::new(BTreeSet::<Id>::new()));
     let load = move || {
         let channel = id.get_value();
         let private = place.with_untracked(|c| c.as_ref().is_some_and(|c| c.private));
+        let own = turn.begin();
         spawn_local(async move {
             let found = if private {
                 everyone_in(channel).await
             } else {
                 shell.http().ask(&Readers { channel }).await
             };
+            if !turn.is(own) {
+                return;
+            }
             match found {
                 Ok(found) => {
-                    people.try_set(found);
+                    people.try_set(Some(found));
                     problem.try_set(None);
                 }
                 Err(failure) => {
@@ -173,16 +199,17 @@ pub fn ChannelPeople(open: RwSignal<bool>, channel: Id) -> impl IntoView {
         let (channel, users) = (id.get_value(), added.get_untracked());
         spawn_local(async move {
             for user in users {
-                let channel = channel.clone();
-                if act(shell, &AddChannelMember { channel, user })
-                    .await
-                    .is_none()
-                {
+                let (channel, one) = (channel.clone(), user.clone());
+                let command = AddChannelMember { channel, user };
+                if act(shell, &command).await.is_none() {
                     break;
                 }
+                // Whoever was chosen since, or was refused, is still chosen.
+                added.try_update(|added| added.remove(&one));
             }
-            added.try_set(BTreeSet::new());
-            adding.try_set(false);
+            if added.try_with_untracked(BTreeSet::is_empty) == Some(true) {
+                adding.try_set(false);
+            }
             load();
         });
     };
@@ -211,12 +238,19 @@ pub fn ChannelPeople(open: RwSignal<bool>, channel: Id) -> impl IntoView {
     };
     view! {
         <Dialog open title="People in this channel">
-            <p class="problem" role="alert">
-                {move || problem.get()}
+            {trouble(problem, Signal::derive(move || problem.with(Option::is_some)), load)}
+            <p role="status">
+                {move || {
+                    let count = people.with(|people| people.as_ref().map(Vec::len));
+                    match count {
+                        Some(count) => Some(format!("{count} people")),
+                        None if problem.with(Option::is_some) => None,
+                        None => Some("Loading…".to_owned()),
+                    }
+                }}
             </p>
-            <p>{move || format!("{} people", people.with(Vec::len))}</p>
             <ul role="list" class="rows">
-                {move || people.get().into_iter().map(row).collect_view()}
+                {move || people.get().unwrap_or_default().into_iter().map(row).collect_view()}
             </ul>
             <Show when=move || manages.get()>
                 <Show
@@ -266,6 +300,7 @@ fn Closing(open: RwSignal<bool>, channel: Id, on_yes: Callback<()>) -> impl Into
     let id = StoredValue::new(channel);
     let people = RwSignal::new(Vec::<Id>::new());
     let state = RwSignal::new(String::new());
+    let turn = Turn::default();
     let known = move || people.with(|people| !people.is_empty());
     Effect::new(move |_| {
         if !open.get() {
@@ -274,8 +309,13 @@ fn Closing(open: RwSignal<bool>, channel: Id, on_yes: Callback<()>) -> impl Into
         people.set(vec![]);
         state.set("Looking who would stay in it…".into());
         let channel = id.get_value();
+        let own = turn.begin();
         spawn_local(async move {
-            match shell.http().ask(&Staying { channel }).await {
+            let found = shell.http().ask(&Staying { channel }).await;
+            if !turn.is(own) {
+                return;
+            }
+            match found {
                 Ok(found) => {
                     let who = match found.len() {
                         1 => "Only you stay in it.".to_owned(),
@@ -344,8 +384,10 @@ pub fn ChannelSettings(open: RwSignal<bool>, channel: Id) -> impl IntoView {
     shell.protect(Signal::derive(move || {
         open.get() && (name.is_changed() || topic.is_changed())
     }));
+    let turn = Turn::of(open);
     // They are read again when someone is kept out, which is one of them.
     let exceptions = Trigger::new();
+    let under_way = RwSignal::new(false);
     let read = move |part: fn(&Channel) -> bool| {
         Signal::derive(move || place.with(|c| c.as_ref().is_some_and(part)))
     };
@@ -374,8 +416,24 @@ pub fn ChannelSettings(open: RwSignal<bool>, channel: Id) -> impl IntoView {
         if command.name.is_none() && command.topic.is_none() {
             return open.set(false);
         }
+        let now = move || {
+            Some((
+                name.value.try_get_untracked()?,
+                topic.value.try_get_untracked()?,
+            ))
+        };
+        let (sent, begun) = (now(), turn.now().unwrap_or_default());
+        let close = closes(open, turn, now);
         run(shell, command, move |()| {
-            let _ = open.try_set(false);
+            let stays = under_way.try_get_untracked() == Some(true) || !close();
+            if let Some((called, about)) = sent
+                && stays
+                && turn.is(begun)
+            {
+                name.saved(called);
+                topic.saved(about);
+                shell.say(GOES_ON);
+            }
         });
     };
     let move_to = move |category: Option<Id>, before: Option<Id>| {
@@ -458,8 +516,11 @@ pub fn ChannelSettings(open: RwSignal<bool>, channel: Id) -> impl IntoView {
                     run(shell, ArchiveChannel { channel, archived }, |()| {});
                 })
             />
-            <Blocked channel=id.get_value() changed=Callback::new(move |()| exceptions.notify()) />
-            <Overrides scope=Scope::Channel(id.get_value()) again=exceptions />
+            <Blocked
+                channel=id.get_value()
+                changed=Callback::new(move |()| exceptions.notify())
+            />
+            <Overrides scope=Scope::Channel(id.get_value()) again=exceptions under_way />
         </Dialog>
     }
 }
@@ -481,35 +542,38 @@ pub(crate) fn merged(theirs: Exception, before: Exception, ours: Exception) -> E
 pub(crate) type Exception = (Permissions, Permissions);
 
 /// Exceptions for a role or a person, in a channel or a whole category. `again` says that
-/// something else has changed them.
+/// something else has changed them. `under_way` is true while somebody changes one, so that
+/// nothing else closes the dialog around it.
 #[component]
-pub fn Overrides(scope: Scope, #[prop(optional)] again: Option<Trigger>) -> impl IntoView {
+pub fn Overrides(
+    scope: Scope,
+    #[prop(optional)] again: Option<Trigger>,
+    under_way: RwSignal<bool>,
+) -> impl IntoView {
     let shell = workspace().shell();
+    let question = GetOverrides {
+        scope: scope.clone(),
+    };
+    let list = Asked::new(shell, question);
     let scope = StoredValue::new(scope);
-    let list = RwSignal::new(None::<Vec<Override>>);
     let problem = RwSignal::new(None::<String>);
     let editing = RwSignal::new(None::<Target>);
+    Effect::new(move |_| under_way.set(editing.with(Option::is_some)));
     let (allow, deny) = (
         RwSignal::new(Permissions::NONE),
         RwSignal::new(Permissions::NONE),
     );
     let before = StoredValue::new(Exception::default());
-    Effect::new(move |_| {
-        if let Some(again) = again {
+    // One can go back to the same role while the first change of it is on its way.
+    let turn = Turn::default();
+    if let Some(again) = again {
+        Effect::new(move |first: Option<()>| {
             again.track();
-        }
-        let scope = scope.get_value();
-        spawn_local(async move {
-            match exceptions_of(shell, scope).await {
-                Ok(found) => {
-                    let _ = list.try_set(Some(found));
-                }
-                Err(failure) => {
-                    let _ = problem.try_set(Some(failure.message));
-                }
+            if first.is_some() {
+                list.load();
             }
         });
-    });
+    }
     let name = |target: &Target| match target {
         Target::Member(user) => workspace().name(user),
         Target::Role(role) => workspace().roles().with(|roles| {
@@ -518,12 +582,12 @@ pub fn Overrides(scope: Scope, #[prop(optional)] again: Option<Trigger>) -> impl
         }),
     };
     let edit = move |target: Target| {
-        let held = list.with_untracked(|list| {
-            let list = list.as_ref()?;
+        let held = list.now(|list| {
             let own = list.iter().find(|o| o.target == target)?;
             Some((own.allow, own.deny))
         });
-        let (allowed, denied) = held.unwrap_or_default();
+        let (allowed, denied) = held.flatten().unwrap_or_default();
+        turn.begin();
         before.set_value((allowed, denied));
         allow.set(allowed);
         deny.set(denied);
@@ -534,7 +598,10 @@ pub fn Overrides(scope: Scope, #[prop(optional)] again: Option<Trigger>) -> impl
             return;
         };
         let ours = (allow.get_untracked(), deny.get_untracked());
+        let begun = turn.now().unwrap_or_default();
+        let base = before;
         let (before, scope) = (before.get_value(), scope.get_value());
+        let written = move || Some((allow.try_get_untracked()?, deny.try_get_untracked()?));
         spawn_local(async move {
             // The server takes the whole list. So it is read again first, or somebody else's
             // change of the last minutes would be lost.
@@ -560,13 +627,23 @@ pub fn Overrides(scope: Scope, #[prop(optional)] again: Option<Trigger>) -> impl
             }
             let command = SetOverrides {
                 scope,
-                overrides: next.clone(),
+                overrides: next,
                 before: Some(seen),
             };
             if act(shell, &command).await.is_some() {
                 problem.try_set(None);
-                list.try_set(Some(next));
-                editing.try_set(None);
+                list.load();
+                if !turn.is(begun) {
+                    return;
+                }
+                if written() == Some(ours) {
+                    editing.try_set(None);
+                } else {
+                    // The rest is a change of what they sent. What others did to the same one isn't in
+                    // their editor, so it doesn't count as taken away.
+                    base.try_set_value(ours);
+                    shell.say(GOES_ON);
+                }
             }
         });
     };
@@ -580,7 +657,10 @@ pub fn Overrides(scope: Scope, #[prop(optional)] again: Option<Trigger>) -> impl
     view! {
         <section aria-label="Exceptions">
             <h3>"Exceptions for roles and people"</h3>
-            <p class="problem">{move || problem.get()}</p>
+            {list.state()}
+            <p class="problem" role="alert">
+                {move || problem.get()}
+            </p>
             <ul role="list" class="rows">
                 {move || {
                     list.get()
@@ -609,7 +689,7 @@ pub fn Overrides(scope: Scope, #[prop(optional)] again: Option<Trigger>) -> impl
                 fallback=move || {
                     // Without the list nobody knows what the role has already.
                     view! {
-                        <Show when=move || list.with(Option::is_some)>
+                        <Show when=move || list.with(|_| ()).is_some()>
                             <Choice
                                 label="Add an exception for a role"
                                 options=roles
@@ -632,7 +712,14 @@ pub fn Overrides(scope: Scope, #[prop(optional)] again: Option<Trigger>) -> impl
                     <button class="button primary" type="button" on:click=save>
                         "Save this exception"
                     </button>
-                    <button class="button" type="button" on:click=move |_| editing.set(None)>
+                    <button
+                        class="button"
+                        type="button"
+                        on:click=move |_| {
+                            turn.begin();
+                            editing.set(None);
+                        }
+                    >
                         "Cancel"
                     </button>
                 </div>

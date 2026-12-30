@@ -137,11 +137,14 @@ impl Page {
             let bot = self.bot.get()?;
             let deployed = bot.deployed.map(|revision| {
                 let name = format!("Revision {revision} is deployed");
-                let detail = if revision == bot.revision {
+                let mut detail = if revision == bot.revision {
                     "It is the newest.".to_owned()
                 } else {
                     format!("The newest is {}.", bot.revision)
                 };
+                if let Some(by) = &bot.deployed_by {
+                    detail = format!("By {}. {detail}", workspace().name(by));
+                }
                 let restart = button("Start again", bot.name.clone(), move || {
                     self.all.run(RestartBot { bot: self.id() });
                 });
@@ -173,6 +176,8 @@ impl Page {
             Some(list("Revisions", rows.collect()))
         };
         let content = view! {
+            // Without it nobody can deploy, and nothing would say why.
+            {self.runner.trouble()}
             {overview::warning(self.runner)}
             {runs}
             {revisions.state()}

@@ -25,9 +25,13 @@ The measurements above still decide whether it is enough.
   parts. How it plays, and how it goes to a place that isn't here yet, needs the three real computers. If a player can't
   begin with the parts, it begins once all of it is here, as before.
 
+- **On the web, a screen can stay marked as shared** if the server gives no answer to several tries of the message that it
+  ended. The page says that the server didn't answer, and the mark goes with the next share or the end of the call. The
+  desktop and the phones go on trying (`report_share`). The web needs a pause between tries and an end to them for that.
 - **On the web, a channel, a role or a board can be there twice** if the server gave no answer to several tries and
   somebody presses the button again. The page says that the server didn't answer, and sends another operation. The desktop
-  and the phones send the same one (`Accounts::change`), and so does the web for meetings and events (`Once`). The web's
+  and the phones send the same one (`Accounts::change`), and so does the web for new meetings and events (`Once`), also
+  after the page was loaded again. The web's
   other commands all go through `act` in `features/identity`, so it can be done there once. It isn't yet, because the
   first download would grow by `aulora-account`, and it needs the list of commands that make something.
 
@@ -266,6 +270,11 @@ run of `ordinary.rs` has to say how long those last.
 - After a takeover, the tests' Drive forgives an upload that is sent again without asking what arrived, if both sends
   have the same millisecond. It can't tell it from the first worker's late bytes there, and would accuse a right engine.
   Without a takeover it notices.
+- Somebody formats the same cells twice, or changes the same width twice, before the first save is back. If others have
+  changed the spreadsheet meanwhile, wherever that was, the second time asks, although nobody else was there. The server
+  keeps what they have typed since they looked, and not which looks they have set. Values just go in.
+- `disk::Save::beside` holds a free name with an empty file until all of a file is there, so that can stay if the app ends.
+  Nothing calls it any more: downloads have `download`. Whoever needs it has to do it like that.
 - In a Google spreadsheet, old marks are known by the entry in their value, and not by the journal as in a Doc. They carry
   random IDs under a key of our own, so only somebody who copies one on purpose could lose their copy. The journal forgets
   after a month, and up to 130 marks could then stay in a spreadsheet for good.
@@ -472,6 +481,16 @@ camera of someone who hid their room elsewhere stays off until they have agreed 
 `crates/person` a phone could do it too. First measure its time and warmth on real ones, and leave out every other
 picture as computers do.
 
+## A meeting that another host opens to everybody
+
+Somebody writes the description of a meeting for invited people, and another host opens it to its whole channel
+meanwhile. The form takes that over when it is saved, and doesn't say so.
+
+**Why it stays:** the other host wanted it, and may do it a moment later too. The clients all behave the same.
+
+**Proposal:** let `Form::follow` in `client-connections` name it among what a person has to look at, and give the web,
+which has its own, the same sentence.
+
 ## Files that a bot owns
 
 Whoever gives a bot a new token takes over what the bot made itself. If somebody has shared their work with a bot by
@@ -483,15 +502,52 @@ it with each new token, and the bot's page can't show today which files those ar
 
 **Proposal:** once the apps list what a bot owns, let whoever makes the token choose what goes along.
 
+## Web client: the form for one's status after a failure
+
+If the request for one's status fails, the form stands there as if the status followed the devices, until the page or
+the dialog is opened again (`identity/src/status.rs`). Saving the text asks again first, so nothing is lost. An account
+that isn't a member yet has no status, which has to stay silent, so this needs a look at the reason of the failure.
+
+## What a page of a PDF says on a phone, after a failure
+
+A screen reader hears the number of a page and the words on it. If the request for the words fails, it hears only the
+number until the app asks for the picture of that page again (`screens/src/drive/paging.rs`). The web says that the
+words are missing, and asks again. A phone would need a time for that, which its pages of a PDF don't have yet.
+
+## Search results after a long break
+
+An open search follows every message that is changed or deleted. If a device missed so many events that the server sends
+a new snapshot of a channel, that has only the newest messages. An older result that was deleted in the meantime stays on
+screen until somebody searches again.
+
+**Why it stays:** nothing in a snapshot says so, and while the search still fills its index, one comes for each channel.
+Asking the server about the results each time would cost far more than it helps.
+
+**Proposal:** ask once for the results that are shown, after the connection has been gone and the snapshots are over.
+
+## What is said to one person while another view joins
+
+If a second view begins to follow the person's own stream, the connection asks for a snapshot, and takes no event of that
+stream until it comes. An event in those milliseconds is in no snapshot. Rights, conversations and counts are asked for again
+then, and so are notices. A connected account, an event at Google or a comment on its way is read again with the next event
+or the next connection.
+
+**Proposal:** let `Connection::subscribe` go on with the events that it has a place for, also while it waits for a snapshot
+that only the new view needs. Every view already skips what it has.
+
 ## What a device can't read of its own words
 
-A store that can't be read for a while counts as unread. Nothing is written over what it has, and it is read again. Five
+A store that can't be read for a while counts as unread. Nothing is written over what it has, and it is read again. Some
 small things are left as they are:
 
 - **A draft of a board or a note that is damaged for good keeps its message.** The app says that it tries again, and
   nobody can throw the draft away. In Drive somebody can (`Drive::start_without_draft`). Boards and notes need such a
   choice too. Until then, what somebody writes in that place is only in memory and is lost when the app ends, also on a
   phone for its unsaved settings, notes about people and new names of files (`screens/src/keeping.rs`).
+- **"Discard changes" can take older words along that came in the same moment.** Settings, notes about people and cards
+  join words from an earlier start with what is typed, once the store can be read again. If somebody holds the button
+  just then, both go. They wanted to discard something there, and it takes a store that couldn't be read at first. Only
+  a question would help, with every "Discard changes".
 - **Drive's list of files with unsaved words can be damaged itself.** Then a new one takes its place, and the person is
   told. The drafts are still there, but each is only found when somebody opens its file.
 - **If somebody has left a workspace and that list can't be read, erasing waits until it can.** Nothing of the workspace
@@ -503,3 +559,33 @@ small things are left as they are:
 - **Drafts of comments and forms for Google and GitHub:** if two changes wait for the store when it finds older words,
   the second one is written over them there. The app has them in memory by then and writes both a moment later, so they
   are lost only if it ends in between. Refusing the second write would join the older words twice.
+
+## What waits at GitHub, past a thousand
+
+GitHub gives at most a thousand results of one search. The queue reads all of those. If somebody has more reviews or
+assigned issues than that, the rest isn't shown and nothing says so, but nothing that was known goes away either.
+**Why it stays:** nobody works through a thousand reviews in a list, and saying it needs a new field in `GetQueue` and
+words in all clients.
+
+## A comment that isn't stored yet, after GitHub was disconnected
+
+If a browser can't store a comment, the page of its issue shows the words until that works. Without a connection to
+GitHub that page only asks for one, so the words aren't shown until somebody connects again. They aren't lost while the
+page stays open. **Why it stays:** it takes a full disk and a disconnected account within the same moment, and the page
+says already that the browser can't store anything.
+
+## Words written while an account is being deleted
+
+The desktop asks before it deletes an account, and looks once more after the password: whatever was written since the
+question is asked about again. Between the request and the server's answer, which is mostly less than a second, somebody
+can still write in another window, and those words go with the account. While somebody signs out, the windows show that
+and take nothing. For a deletion that isn't so, because the server can refuse it or not answer, and then the account
+goes on. A cover that goes away again after such an answer would solve it.
+
+## A mention in one of more than 180 channels
+
+An app follows the counts of 180 channels. Those that somebody is in go first, and of those the ones where something
+happened last, so also a new one. It asks for the others once a minute, and a mention in one of them is announced that
+much later. It isn't lost, and the phones' pushes don't depend on it. **Why it stays:** to be told at once, the server
+would have to write to the person's own stream for each mention and each direct message. That is one more event for
+everybody whom a message calls, so it needs a measurement first.

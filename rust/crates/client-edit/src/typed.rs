@@ -8,7 +8,7 @@ use aulora_api::documents::{CellContent, CellFormat, SheetEdit};
 
 use crate::{
     dates,
-    numbers::parts_for,
+    numbers::{self, Beside, is_percent, parts_for, unit},
     region::{Order, Region},
 };
 
@@ -62,7 +62,6 @@ enum Kind {
     Bare,
     Text,
     Number,
-    Percent,
     Moment,
 }
 
@@ -76,11 +75,15 @@ fn kind(format: Option<&str>) -> Kind {
         Kind::Text
     } else if dates::is_moment(format) {
         Kind::Moment
-    } else if format.contains('%') {
-        Kind::Percent
     } else {
         Kind::Number
     }
+}
+
+/// Whether the cell shows this number as so many of a hundred.
+fn in_percent(value: f64, format: Option<&str>) -> bool {
+    let format = format.filter(|_| kind(format) == Kind::Number);
+    format.is_some_and(|own| is_percent(value, own))
 }
 
 /// What a format writes around the digits, with everything else that isn't a condition or a
@@ -259,7 +262,7 @@ fn number(text: &str, around: Around) -> Option<(f64, Option<String>)> {
     if let Some(digits) = digits(text, around) {
         let value = digits.value(0)?;
         // As in Excel, `30` means 30% where the cell shows percentages.
-        if kind(around.format) == Kind::Percent && value.abs() >= 1. {
+        if value.abs() >= 1. && in_percent(value, around.format) {
             return Some((digits.value(-2)?, None));
         }
         let zeros = "0".repeat(digits.decimals);
@@ -271,9 +274,10 @@ fn number(text: &str, around: Around) -> Option<(f64, Option<String>)> {
         let digits = digits(rest.trim_end(), around)?;
         let zeros = "0".repeat(digits.decimals);
         let point = if zeros.is_empty() { "" } else { "." };
-        let is_new = kind(around.format) != Kind::Percent;
+        let value = digits.value(-2)?;
+        let is_new = !in_percent(value, around.format);
         let format = is_new.then(|| format!("0{point}{zeros}%"));
-        return Some((digits.value(-2)?, format));
+        return Some((value, format));
     }
     money(text, around)
 }
@@ -529,12 +533,58 @@ fn shown_moment(value: f64, around: Around) -> Option<String> {
     })
 }
 
-/// What a cell holds, for whoever compares it with another: a number as its format says, and a text
-/// that could be something else with a `'` in front, as in the field for it.
+/// What a cell holds, for whoever compares it with another: a number as its format says, with its
+/// money or whatever else it is of, and a text that could be something else with a `'` in front, as in
+/// the field for it.
 pub(crate) fn said(content: &CellContent, around: Around) -> String {
     match content {
-        CellContent::Number(_) | CellContent::Text(_) => field(content, around),
+        CellContent::Number(value) => {
+            let own = field(content, around);
+            match around.format {
+                Some(format) if kind(around.format) == Kind::Number => of(&own, *value, format),
+                _ => own,
+            }
+        }
+        CellContent::Text(_) => field(content, around),
         _ => crate::look::words(content),
+    }
+}
+
+/// A number with what its format writes beside it.
+fn of(number: &str, value: f64, format: &str) -> String {
+    let mut parts = parts_for(value, format);
+    // Where a condition decides, nobody knows here which part it is.
+    if parts.len() > 1 {
+        let unit = unit(format);
+        return match unit.is_empty() {
+            true => number.to_owned(),
+            false => format!("{number}, in {unit}"),
+        };
+    }
+    let own = parts.pop().map(|own| numbers::beside(&own));
+    let Beside { front, behind, .. } = own.unwrap_or_default();
+    let (sign, digits) = match number.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", number),
+    };
+    let first = if front.chars().count() > 1 { " " } else { "" };
+    let last = if behind.is_empty() { "" } else { " " };
+    format!("{sign}{front}{first}{digits}{last}{behind}")
+}
+
+/// What a format makes of a number: a day, a time, or an amount of something. Two with the same say
+/// the same of it, only in another way.
+pub(crate) fn meaning(format: Option<&str>) -> String {
+    let format = usual(format);
+    if !dates::is_moment(format) {
+        return unit(format);
+    }
+    let own = format.to_lowercase();
+    let has = |letters: [char; 2]| own.contains(letters);
+    match (has(['d', 'y']), has(['h', 's'])) {
+        (false, true) => "a time".into(),
+        (true, true) => "a day and a time".into(),
+        _ => "a day".into(),
     }
 }
 
@@ -569,7 +619,7 @@ pub fn told(text: &str, read: &Read, around: Around) -> Option<String> {
         Kind::Moment if value >= 1. && value.fract() == 0. => shown("d mmmm yyyy")?,
         Kind::Moment if value >= 1. => shown("d mmmm yyyy, hh:mm:ss")?,
         Kind::Moment => shown("hh:mm:ss")?,
-        Kind::Percent => format!("{}%, which is the number {bare}", {
+        _ if in_percent(value, format) => format!("{}%, which is the number {bare}", {
             let own = shifted(value, 2)?;
             own.replace('.', around.region.decimal.encode_utf8(&mut [0; 4]))
         }),
@@ -587,7 +637,7 @@ pub fn field(content: &CellContent, around: Around) -> String {
         CellContent::Number(value) => {
             let own = match kind(around.format) {
                 Kind::Moment => shown_moment(*value, around),
-                Kind::Percent => shifted(*value, 2).map(|own| {
+                _ if in_percent(*value, around.format) => shifted(*value, 2).map(|own| {
                     let own = own.replace('.', around.region.decimal.encode_utf8(&mut [0; 4]));
                     format!("{own}%")
                 }),
@@ -763,6 +813,16 @@ mod tests {
         assert_eq!(number("0.0%", "30"), (CellContent::Number(0.3), None));
         assert_eq!(number("0.0%", "0.3"), (CellContent::Number(0.3), None));
         assert_eq!(number("0%", "12.5%"), (CellContent::Number(0.125), None));
+        // Not one that only writes such a sign behind it, or shows them only below nought.
+        for format in ["0.00\"%\"", "0.00\\%", "0.00;0.00%"] {
+            assert_eq!(number(format, "25"), (CellContent::Number(25.), None));
+            let percent = Some("0%".to_owned());
+            assert_eq!(number(format, "25%"), (CellContent::Number(0.25), percent));
+        }
+        assert_eq!(
+            number("0.00;0.00%", "-25"),
+            (CellContent::Number(-0.25), None)
+        );
         // Its own format stays if it shows what was typed.
         let day = CellContent::Number(46_115.);
         assert_eq!(number("d mmm yy", "2026-04-03"), (day.clone(), None));
@@ -859,6 +919,9 @@ mod tests {
             ),
             ("en_US", "0%", CellContent::Number(0.07), "7%"),
             ("de_DE", "0%", CellContent::Number(0.287), "28,7%"),
+            ("en_US", "0.00\"%\"", CellContent::Number(25.), "25"),
+            ("en_US", "0.00;0.00%", CellContent::Number(0.5), "0.5"),
+            ("en_US", "0.00;0.00%", CellContent::Number(-0.5), "-50%"),
             (
                 "en_US",
                 "dd.mm.yyyy",
@@ -903,6 +966,25 @@ mod tests {
         let bare = |value: f64, format| field(&CellContent::Number(value), at("", format));
         assert_eq!(bare(1.5, "[h]:mm"), "1.5");
         assert_eq!(bare(12., "yyyy-mm-dd"), "12");
+    }
+
+    #[test]
+    fn a_number_that_is_compared_says_what_it_is_of() {
+        for (value, format, wanted) in [
+            (20., "\"$\"#,##0.00", "$20"),
+            (-20., "\"$\"#,##0.00", "-$20"),
+            (20., "#,##0 \"€\"", "20 €"),
+            (20., "[$CHF] #,##0", "CHF 20"),
+            (20., "0.00\"%\"", "20 %"),
+            (0.2, "0%", "20%"),
+            (20., "[<100]\"€\"0;\"$\"0", "20, in € $"),
+            (20., "0.00", "20"),
+            (20., "", "20"),
+            (46_115., "dd.mm.yyyy", "2026-04-03"),
+        ] {
+            let shown = said(&CellContent::Number(value), at("en_US", format));
+            assert_eq!(shown, wanted, "{format}");
+        }
     }
 
     #[test]

@@ -224,6 +224,34 @@ test("a transcript with a gap says so, and closes it", async ({ page, server }) 
   );
 });
 
+test("a page that comes after a correction doesn't undo it", async ({ page, server }) => {
+  const hall = new Library(server);
+  await hall.opens();
+  const ended = transcript({ status: "ended", endedAt: YESTERDAY + 12 * 60_000 });
+  await hall.has(ended, LINES);
+  const last = line("l4", "user:mira", "Mira Solen", 9_000, "See you then.");
+  await hall.answer("transcripts.lines", { lines: [...LINES, last], next: null });
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  let isRead;
+  const read = new Promise((resolve) => (isRead = resolve));
+  await page.route(/\/transcripts\.lines$/, async (route) => {
+    const response = await route.fetch();
+    isRead();
+    await held;
+    await route.fulfill({ response });
+  });
+  await start(page, "/transcripts/t1");
+  await expect(turns(page).first()).toContainText("new tyles.");
+  await read;
+  const corrected = { ...LINES[1], text: "We need new tiles.", edited: true };
+  await hall.says([LINES[0], corrected, LINES[2]], corrected);
+  await expect(turns(page).first()).toContainText("new tiles.");
+  release();
+  await expect(turns(page).last()).toContainText("See you then.");
+  await expect(turns(page).first()).toContainText("new tiles.");
+});
+
 test("a summary is asked for with the name of the host that gets the text", async ({
   page,
   server,
@@ -240,7 +268,9 @@ test("a summary is asked for with the name of the host that gets the text", asyn
   await expect(sure).toContainText("sends the whole transcript to summaries.example");
   expect(await hall.sent("transcripts.summarize")).toEqual([]);
   await button(sure, "Send it").click();
-  await expect.poll(() => hall.sent("transcripts.summarize")).toEqual([{ transcript: "t1" }]);
+  await expect
+    .poll(() => hall.sent("transcripts.summarize"))
+    .toEqual([{ transcript: "t1", editedAt: null }]);
   await hall.has({ ...ended, summary: "pending" }, LINES);
   await expect(view(page).getByText("The summary is being written.")).toBeVisible();
   await hall.has({ ...ended, summary: "ready" }, LINES, { summary });
@@ -315,6 +345,35 @@ test("a transcript is found by what was said, saved as a file, and deleted", asy
   await button(dialog(page, "Delete this transcript?"), "Delete").click();
   await expect(heading(page)).toHaveText("Meetings");
   expect(await hall.sent("transcripts.delete")).toEqual([{ transcript: "t1" }]);
+});
+
+test("older hits are about what was looked for, whatever is typed since", async ({
+  page,
+  server,
+}) => {
+  const hall = new Library(server);
+  await hall.opens();
+  const ended = transcript({ status: "ended", endedAt: YESTERDAY + 12 * 60_000 });
+  await hall.library(ended);
+  const next = { startedAt: 1, transcript: "t1", after: null };
+  const search = { name: "transcripts.search", once: true };
+  const hit = (one) => ({ transcript: ended, line: one });
+  await server("answer", { ...search, output: { hits: [hit(LINES[0])], next } });
+  await server("answer", { ...search, output: { hits: [hit(LINES[1])], next: null } });
+  const asked = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/transcripts.search")) asked.push(request.postDataJSON().text);
+  });
+  await start(page, "/meetings");
+  const field = view(page).getByRole("textbox", { name: "Search what was said" });
+  await field.fill("e");
+  await field.press("Enter");
+  const found = view(page).getByRole("list", { name: "Found" });
+  await expect(found).toContainText("The north side leaks.");
+  await field.fill("friday");
+  await button(view(page), "Look through older ones").click();
+  await expect(found).toContainText("We need new tyles.");
+  expect(asked).toEqual(["e", "e"]);
 });
 
 test("the settings show a download, and send only what was changed", async ({ page, server }) => {

@@ -435,6 +435,9 @@ impl FileView {
             Some((revision, sheet.content_of(revision).filter(shown)?))
         });
         let known = self.paper.held.as_ref().map(|held| held.version.clone());
+        // Nothing is on screen, and nothing may be on its way.
+        let misses = known.is_none() && content.is_none() && self.looking.is_none();
+        let misses = misses && sheet.content().is_none() && sheet.can_read();
         // Whoever types has more on screen than the server. That comes with a later version.
         let types = sheet.unsaved().is_some() && sheet.stop().is_none() && known.is_some();
         // What was typed before a restart can come after the text, which is the same version then.
@@ -490,6 +493,10 @@ impl FileView {
         }
         if waits && let Some(writing) = &mut self.writing {
             writing.waits = true;
+        }
+        if misses {
+            let id = self.id.clone();
+            self.call(cx, |drive, now| drive.read_current(&id, now));
         }
         self.look_at_slide(cx);
         self.follow_frame(cx);
@@ -1086,10 +1093,12 @@ impl FileView {
         let again = unsaved.filter(fits_anywhere);
         let ways = [
             sheet.can_put_over().then(|| {
-                let words = match stop {
-                    Stop::Read { .. } => "Add my text to it",
-                    _ if sheet.is_apart() => "Put my text over it",
-                    _ => "Try again",
+                let words = if sheet.can_add() {
+                    "Add my text to it"
+                } else if sheet.is_apart() {
+                    "Put my text over it"
+                } else {
+                    "Try again"
                 };
                 self.button("mine", words, true, cx, |this, cx| this.put_over(cx))
             }),
@@ -1122,8 +1131,9 @@ impl FileView {
                     cx.notify();
                 })
             }),
+            // Two buttons, so that a pointer that is down on the first one never drops anything.
             Some(self.button(
-                "theirs",
+                if saved { "go-on" } else { "drop-mine" },
                 if saved { "Go on" } else { "Drop mine" },
                 true,
                 cx,

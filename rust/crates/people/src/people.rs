@@ -416,7 +416,7 @@ impl People {
                 step.says.push(Say::Saved(about));
             }
             // The streams bring what became of it.
-            Some(Doing::Do(..) | Doing::Block(_)) | None => {}
+            Some(Doing::Do(..) | Doing::Block(..)) | None => {}
         }
     }
 

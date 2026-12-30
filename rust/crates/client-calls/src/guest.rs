@@ -99,6 +99,8 @@ pub enum End {
     Displaced,
     /// Nobody answered.
     Expired,
+    /// Whoever had let them in lost their own place.
+    PutOut,
 }
 
 /// `was_admitted` is whether this guest was in the call before: then their time is
@@ -111,6 +113,7 @@ pub fn end(status: GuestStatus, was_admitted: bool) -> Option<End> {
         GuestStatus::Removed => Some(End::Removed),
         GuestStatus::Left => Some(End::Left),
         GuestStatus::Displaced => Some(End::Displaced),
+        GuestStatus::PutOut => Some(End::PutOut),
         GuestStatus::Expired if was_admitted => Some(End::Left),
         GuestStatus::Expired => Some(End::Expired),
     }
@@ -127,6 +130,7 @@ impl End {
             Self::Left => "The call has ended for you",
             Self::Displaced => "Another call has begun here",
             Self::Expired => "Your request expired",
+            Self::PutOut => "You were taken out of the call",
         }
     }
 
@@ -144,13 +148,17 @@ impl End {
                 "A planned call needed this place, so yours is over. Ask the person who invited you for a new link."
             }
             Self::Expired => "Nobody let you in in time. You can ask again.",
+            Self::PutOut => {
+                "You can ask to be let in again if your link still works. Otherwise ask the person who invited you for a new one."
+            }
         }
     }
 
-    /// Whether the same link can still lead into the call.
+    /// Whether the same link can still lead into the call. After [`Self::PutOut`] it may have ended
+    /// too, so look at it first.
     #[must_use]
     pub fn can_ask_again(self) -> bool {
-        matches!(self, Self::Denied | Self::Expired)
+        matches!(self, Self::Denied | Self::Expired | Self::PutOut)
     }
 }
 
@@ -341,6 +349,7 @@ mod tests {
             End::Left,
             End::Displaced,
             End::Expired,
+            End::PutOut,
         ];
         for (at, one) in all.iter().enumerate() {
             let others = &all[at + 1..];
@@ -351,6 +360,8 @@ mod tests {
         assert_eq!(end(GuestStatus::Expired, false), Some(End::Expired));
         assert_eq!(end(GuestStatus::Pending, false), None);
         assert!(!End::Removed.can_ask_again());
+        assert_eq!(end(GuestStatus::PutOut, true), Some(End::PutOut));
+        assert!(End::PutOut.can_ask_again());
     }
 
     #[test]

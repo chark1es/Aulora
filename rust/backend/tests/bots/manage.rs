@@ -74,12 +74,12 @@ async fn nothing_works_without_the_right_for_it() {
         assert!(matches!(socket.next().await, Some(Server::Closed { .. })));
     }
     // Every member can label a message.
-    let names = ask(&server, "mira", BotNames {}).await.unwrap();
-    assert_eq!(names[0].name, "Helper");
-    assert_eq!(
-        code(ask(&server, "stranger", BotNames {}).await),
-        Code::Denied
-    );
+    let users = vec![look(&server, &bot).await.user, id("mira")];
+    let names = BotNames { users };
+    let found = ask(&server, "mira", names.clone()).await.unwrap();
+    assert_eq!((found.len(), found[0].name.as_str()), (1, "Helper"));
+    let refused = ask(&server, "stranger", names).await;
+    assert_eq!(code(refused), Code::Denied);
     let unchanged = look(&server, &bot).await;
     assert_eq!((unchanged.revision, unchanged.enabled), (1, false));
     server.close().await;
@@ -103,7 +103,7 @@ async fn a_new_bot_can_do_nothing() {
     assert_eq!(bot.name, "Helper");
     assert_eq!(bot.user.as_str(), format!("bot_{made}"));
     assert!(!bot.enabled && bot.grants.is_empty() && bot.deployed.is_none());
-    assert!(bot.token_hint.is_none() && bot.channels.is_none());
+    assert!(bot.token_hint.is_none() && bot.limited_to.is_none());
     let members = ask(&server, "mira", Members { after: None }).await.unwrap();
     let member = members.items.iter().find(|m| m.user == bot.user).unwrap();
     assert!(member.bot && member.roles.is_empty());
@@ -339,7 +339,45 @@ async fn the_longest_lists_of_channels_fit_into_one_command() {
     let bearer = format!("Bearer {token}");
     let answer = http(&server, "POST", COMMAND, &bearer, Some(command)).await;
     assert_eq!(answer, (200, Value::Null));
-    assert_eq!(look(&server, &bot).await.channels.unwrap().len(), 4999);
+    assert_eq!(places(&server, &bot).await.unwrap().len(), 4999);
+    assert_eq!(look(&server, &bot).await.limited_to, Some(4999));
+    server.close().await;
+}
+
+/// Somebody has to see the list to take rights away again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_of_bots_fits_into_an_answer_however_many_channels_they_have() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    for n in 0..MAX_BOTS {
+        let bot = run(&server, "admin", new_bot(&format!("Bot {n}"))).await;
+        bot.unwrap();
+    }
+    sql(
+        &server,
+        "INSERT INTO channels (id, kind, private, created_at)
+            SELECT md5(n::text), 'text', false, 1 FROM generate_series(1, 4900) n;
+         INSERT INTO bot_channels
+            SELECT m.user_id, c.id FROM members m, channels c
+            WHERE m.bot_grants IS NOT NULL AND length(c.id) = 32;
+         UPDATE members SET bot_scoped = true WHERE bot_grants IS NOT NULL",
+    )
+    .await;
+    let bots = ask(&server, "admin", Bots {}).await.unwrap();
+    assert_eq!(bots.len(), MAX_BOTS);
+    assert!(bots.iter().all(|bot| bot.limited_to == Some(4900)));
+    let (_, token) = server.sign_in("admin").await;
+    let mut socket = server.connect(&token).await;
+    let stream = open(&mut socket, "bots").await.to_string().len();
+    let answer = serde_json::to_string(&bots).unwrap().len();
+    // The smallest limit that anything has here.
+    assert!(
+        answer.max(stream) < MAX_CLIENT_FRAME,
+        "{answer} and {stream}"
+    );
+    let all = places(&server, &bots[0].id).await.unwrap();
+    assert_eq!(all.len(), 4900);
     server.close().await;
 }
 
@@ -419,20 +457,18 @@ async fn nobody_reads_a_channel_through_a_bot() {
         "DELETE FROM channel_members WHERE channel_id = 'secret'",
     )
     .await;
-    let keep_out = |users: Vec<Id>| BlockUsers {
-        channel: id("random"),
-        users,
-    };
-    run(&server, "owner", keep_out(vec![id("admin")]))
+    run(&server, "owner", keep_out("random", &["admin"], &[]))
         .await
         .unwrap();
     refused("admin").await;
     // One that is off is as good as on, because anybody can switch it on again.
     switch(&server, &bot.id, false).await;
     refused("admin").await;
-    run(&server, "owner", keep_out(vec![])).await.unwrap();
+    run(&server, "owner", keep_out("random", &[], &["admin"]))
+        .await
+        .unwrap();
     run(&server, "admin", new_token()).await.unwrap();
-    run(&server, "owner", keep_out(vec![id("admin")]))
+    run(&server, "owner", keep_out("random", &["admin"], &[]))
         .await
         .unwrap();
 
@@ -473,10 +509,7 @@ async fn nobody_gives_a_bot_eyes_where_they_have_none() {
         .unwrap();
     let refused = grant(&server, "admin", &bot.id, TALKS, None).await;
     assert_eq!(code(refused), Code::Denied);
-    assert_eq!(
-        look(&server, &bot.id).await.channels,
-        Some(vec![id("general")])
-    );
+    assert_eq!(places(&server, &bot.id).await, Some(vec![id("general")]));
     // Without its messages, a channel still has files, and it says who is in there.
     let refused = grant(&server, "admin", &bot.id, blind, None).await;
     assert_eq!(code(refused), Code::Denied);
@@ -553,6 +586,8 @@ async fn nobody_uses_a_right_through_a_bot_where_they_lack_it() {
         (Permission::ManageChannels, false),
         (Permission::PinMessages, false),
         (Permission::MuteMembers, false),
+        // Owners hold this one only by a role, and may still give it to anybody.
+        (Permission::ModerateAudio, false),
     ];
     let all: Vec<Permission> = compared.iter().map(|(right, _)| *right).collect();
     let all = Permissions::of(&all);
@@ -590,6 +625,7 @@ async fn nobody_uses_a_right_through_a_bot_where_they_lack_it() {
         };
         let log = ask(&server, "admin", logs).await;
         assert_eq!(log.is_err(), shows, "{right:?}");
+        run(&server, "owner", new_token()).await.unwrap();
         grant(&server, "admin", &bot, rights, Some(&["general"]))
             .await
             .unwrap();
@@ -994,9 +1030,9 @@ async fn a_bot_that_is_switched_off_or_deleted_stops_at_once() {
     };
     let found = ask(&server, "mira", found).await.unwrap();
     assert_eq!(found[0].body.as_deref(), Some("I was here"));
-    let names = ask(&server, "mira", BotNames {}).await.unwrap();
-    let author = names.iter().find(|name| name.user == found[0].author);
-    assert_eq!(author.unwrap().name, "Helper");
+    let users = vec![found[0].author.clone()];
+    let names = ask(&server, "mira", BotNames { users }).await.unwrap();
+    assert_eq!(names[0].name, "Helper");
     run(&server, "admin", new_bot("Helper")).await.unwrap();
     server.close().await;
 }

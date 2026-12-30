@@ -1,14 +1,14 @@
 //! What people who manage webhooks can do with them.
 use crate::{
     Answer, Ctx, Error, Handle, Result, View,
-    access::{Permission, Scope, audit, require, visible_channels},
-    bots::{belongs, digest, hint, name},
+    access::{PAGE, Permission, Scope, audit, page, position, require, visible_channels},
+    bots::{belongs, digest, few, hint, name},
     seen::{check_seen, check_text},
     stored_id,
 };
 use aulora_api::{
     Id,
-    access::ChannelKind,
+    access::{ChannelKind, Page},
     bots::{Author, is_secret},
     webhooks::{
         CreateWebhook, DeleteWebhook, MAX_NAME, MAX_PER_CHANNEL, SetWebhookToken, TOKEN_PREFIX,
@@ -233,7 +233,7 @@ type Row = (
 );
 
 impl Answer for Webhooks {
-    async fn run(self, view: &mut View) -> Result<Vec<Webhook>> {
+    async fn run(self, view: &mut View) -> Result<Page<Webhook>> {
         let (user, now) = (view.caller.user.clone(), view.now);
         let mine: HashSet<Id> = visible_channels(view.db(), &user, now)
             .await?
@@ -245,13 +245,18 @@ impl Answer for Webhooks {
             return Err(Error::denied());
         }
         let mine: Vec<String> = mine.into_iter().map(String::from).collect();
-        sqlx::query_as::<_, Row>(
+        let (at, id) = position(self.before);
+        let webhooks = sqlx::query_as::<_, Row>(
             "SELECT id, user_id, channel_id, name, token_hint, created_by, created_at,
                 last_used_at, token_lost_at IS NOT NULL
              FROM webhooks WHERE deleted_at IS NULL AND channel_id = ANY($1)
-             ORDER BY created_at DESC, id DESC",
+                AND ($2::bigint IS NULL OR (created_at, id) < ($2, $3))
+             ORDER BY created_at DESC, id DESC LIMIT $4",
         )
         .bind(mine)
+        .bind(at)
+        .bind(id)
+        .bind(PAGE + 1)
         .fetch_all(view.db())
         .await?
         .into_iter()
@@ -270,7 +275,8 @@ impl Answer for Webhooks {
                 })
             },
         )
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+        Ok(page(webhooks, |one| (one.created_at, one.id.to_string())))
     }
 }
 
@@ -278,13 +284,14 @@ impl Answer for WebhookNames {
     async fn run(self, view: &mut View) -> Result<Vec<Author>> {
         let (user, now) = (view.caller.user.clone(), view.now);
         belongs(view.db(), &user, now).await?;
+        few(&self.users)?;
         // A name can tell what a private channel is about.
         let seen = visible_channels(view.db(), &user, now).await?;
         let seen: Vec<String> = seen.into_iter().map(|(id, _)| id.into()).collect();
         sqlx::query_as::<_, (String, String)>(
-            "SELECT user_id, name FROM webhooks WHERE channel_id = ANY($1)
-             ORDER BY created_at DESC, id LIMIT 5000",
+            "SELECT user_id, name FROM webhooks WHERE user_id = ANY($1) AND channel_id = ANY($2)",
         )
+        .bind(self.users.iter().map(Id::as_str).collect::<Vec<_>>())
         .bind(seen)
         .fetch_all(view.db())
         .await?

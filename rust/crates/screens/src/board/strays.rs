@@ -2,9 +2,9 @@
 //! server refused. The board says how many there are, and its menu leads to them.
 
 use aulora_api::{Id, board::Board};
-use aulora_boards::{Stray, StrayKey};
+use aulora_boards::{Open, Stray, StrayKey};
 
-use super::{Act, List, Pane, Seen, listed, words::many};
+use super::{Act, Ask, List, Pane, Seen, listed, words::many};
 use crate::view::View;
 
 /// The first line, for a row.
@@ -72,6 +72,26 @@ impl Seen<'_> {
         }
     }
 
+    /// What someone can do with a new card that stands in its column, because the server didn't take
+    /// it.
+    pub(super) fn unmade(&self, mut list: List<'_>, open: &Open, number: u64) -> View {
+        let title = "New card";
+        let new = open.new_card(number);
+        let Some((new, why)) = new.and_then(|new| Some((new, new.problem.as_ref()?))) else {
+            let gone = Some("This isn’t here any more.".into());
+            return listed(title, gone, list.rows());
+        };
+        list.row("text", "What you wrote", new.title.as_str());
+        list.tap("again", "Try again", "", Act::Retry(number), "Try again");
+        list.tap("copy", "Copy", "", Act::Copy(new.title.clone()), "Copy");
+        if let Some(board) = open.board() {
+            let ask = Ask::Drop(board.id.clone(), StrayKey::Mail(number));
+            let act = Act::Open(Pane::Ask(ask));
+            list.tap("drop", "Discard", "", act, "Discard").is_danger = true;
+        }
+        listed(title, Some(format!("Not saved: {why}")), list.rows())
+    }
+
     /// What someone can do with one of them.
     pub(super) fn stray(&self, mut list: List<'_>, board: &Board, key: &StrayKey) -> View {
         let id = &board.id;
@@ -92,7 +112,7 @@ impl Seen<'_> {
             }
         }
         list.tap("copy", "Copy", "", Act::Copy(stray.text), "Copy");
-        let act = Act::DropStray(id.clone(), key.clone());
+        let act = Act::Open(Pane::Ask(Ask::Drop(id.clone(), key.clone())));
         list.tap("drop", "Throw it away", "", act, "Throw it away")
             .is_danger = true;
         listed("What didn’t get in", Some(stray.why), list.rows())

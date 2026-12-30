@@ -138,7 +138,7 @@ pub fn stored_id(value: String) -> Result<Id> {
 }
 
 /// A new ID. The first 12 digits are the time, so that new rows sit together
-/// in an index. The other 80 bits are random.
+/// in an index, and clients can tell which channel is new. The other 80 bits are random.
 pub fn new_id(now: i64) -> Id {
     let random = rand::random::<u128>() >> 48;
     Id::new(format!("{:012x}{random:020x}", now.max(0))).expect("hexadecimal is a valid ID")

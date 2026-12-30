@@ -1,6 +1,6 @@
 // Webhooks, bots, and the tokens with which AI clients work on bots.
 import { randomBytes } from "node:crypto";
-import { SITE, expect, heading, messages, phone, row, stage, test, view } from "./people.mjs";
+import { SITE, expect, heading, messages, phone, row, slow, stage, test, view } from "./people.mjs";
 
 const part = (page, name) => view(page).getByRole("region", { name, exact: true });
 const field = (page, name) => view(page).getByRole("textbox", { name, exact: true });
@@ -63,7 +63,8 @@ test("two people who change a webhook don't undo each other", async ({ owner, ne
   const token = `awh_${randomBytes(32).toString("base64url")}`;
   const webhook = await owner.run("webhooks.create", { channel: here, name, token });
   const now = async () => {
-    const own = (await owner.ask("webhooks.list")).find((one) => one.id === webhook);
+    const { items } = await owner.ask("webhooks.list");
+    const own = items.find((one) => one.id === webhook);
     return [own.name, own.channel];
   };
   const page = await owner.open("/admin/webhooks");
@@ -171,28 +172,6 @@ test("a bot is made, written, looked at and deployed", async ({ owner }) => {
   await expect(view(page).getByRole("link", { name })).toHaveCount(0);
 });
 
-/** Keeps the server's answers to commands from the page until `release`. */
-async function slow(owner) {
-  const held = [];
-  let holds = false;
-  await owner.context.routeWebSocket(/\/v2\/sync$/, (page) => {
-    page.connectToServer().onMessage((message) => {
-      if (holds && JSON.parse(message).type === "done") held.push(() => page.send(message));
-      else page.send(message);
-    });
-  });
-  return {
-    held,
-    hold: () => {
-      holds = true;
-    },
-    release: () => {
-      holds = false;
-      for (const send of held.splice(0)) send();
-    },
-  };
-}
-
 test("what is typed on the page of a bot stays when others change it", async ({ owner }) => {
   const bot = await newBot(owner, "Shared");
   const page = await owner.open(`/admin/bots/${bot}`);
@@ -246,12 +225,12 @@ test("a late answer closes nothing twice, and takes no new words away", async ({
   await expect.poll(() => held.length).toBe(1);
   // Whoever looks at it again meanwhile isn't interrupted by the answer.
   await running.getByRole("button", { name: "Look at it: Revision 1" }).click();
-  await expect(dialog.getByText("The code is the same.")).toBeVisible();
+  await expect(dialog.getByText("You deployed it.")).toBeVisible();
   // The page asks once more after each answer, so then it has dealt with it.
   const after = page.waitForRequest((one) => one.url().endsWith("/v2/query/bots.list"));
   release();
   await after;
-  await expect(dialog.getByText("The code is the same.")).toBeVisible();
+  await expect(dialog.getByText("You deployed it.")).toBeVisible();
   await close(page);
 
   const name = field(page, "Name of the variable");
@@ -268,6 +247,61 @@ test("a late answer closes nothing twice, and takes no new words away", async ({
   await expect(value).toHaveValue("");
   await expect(name).toHaveValue("SECOND_KEY");
   await owner.run("bots.delete", { bot });
+});
+
+test("somebody else takes over what runs, after reading it", async ({ owner, member }) => {
+  await runner(owner, "desired");
+  const bot = await newBot(owner, "Handed over");
+  await owner.run("bots.deploy", { bot, revision: 1 });
+  const theo = await member("Theo Park");
+  const permissions = String(2n ** 40n);
+  const role = await owner.run("access.create_role", { name: unique("keeper"), permissions });
+  await owner.run("access.assign_role", { user: theo.user, role });
+  const page = await theo.open(`/admin/bots/${bot}`);
+  const running = part(page, "Running it here");
+  const dialog = page.getByRole("dialog");
+  await running.getByRole("button", { name: "Look at it: Revision 1" }).click();
+  await expect(dialog.getByText("It is deployed now. This is all of its code.")).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "main.ts, new" })).toBeVisible();
+  await expect(dialog.getByText(/^Mira Solen deployed it/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Take it over" }).click();
+  await expect(dialog).toHaveCount(0);
+  const now = async () => {
+    const { deployed, deployedBy } = (await owner.ask("bots.list")).find((one) => one.id === bot);
+    return { deployed, deployedBy };
+  };
+  await expect.poll(now).toEqual({ deployed: 1, deployedBy: theo.user });
+  await expect(running.getByText(/^By Theo Park/)).toBeVisible();
+  // It is theirs, so there is nothing left to take over.
+  await running.getByRole("button", { name: "Look at it: Revision 1" }).click();
+  await expect(dialog.getByText("You deployed it.")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Take it over" })).toHaveCount(0);
+  await owner.run("bots.delete", { bot });
+});
+
+test("a webhook that somebody goes on changing stays open", async ({ owner, newChannel }) => {
+  const channel = await newChannel("gauge");
+  const name = unique("Gauge");
+  const token = `awh_${randomBytes(32).toString("base64url")}`;
+  const webhook = await owner.run("webhooks.create", { channel, name, token });
+  const { held, hold, release } = await slow(owner);
+  const page = await owner.open("/admin/webhooks");
+  await press(page, `Change: ${name}`);
+  const dialog = page.getByRole("dialog", { name: "Change the webhook" });
+  const called = dialog.getByRole("textbox", { name: "Name", exact: true });
+  const save = () => dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await called.fill(`${name} one`);
+  hold();
+  await save();
+  await expect.poll(() => held.length).toBe(1);
+  await called.fill(`${name} two`);
+  release();
+  await expect(page.locator("body > .quiet")).toContainText("Saved. What you have changed since");
+  await expect(called).toHaveValue(`${name} two`);
+  await save();
+  await expect(dialog).toHaveCount(0);
+  await expect(view(page).getByText(`${name} two`, { exact: true })).toBeVisible();
+  await owner.run("webhooks.delete", { webhook });
 });
 
 test("a bot that stands still since the move says so and what to do", async ({ owner }) => {
@@ -465,7 +499,7 @@ test("rights of a bot are given by whoever has them", async ({ owner, member, ne
   await rights.getByRole("checkbox", { name: called, exact: true }).click();
   await press(page, "Save the rights");
   const now = async () => {
-    const { grants, channels } = (await owner.ask("bots.list")).find((one) => one.id === bot);
+    const { grants, channels } = await owner.ask("bots.grants", { bot });
     return { grants, channels };
   };
   await expect.poll(now).toEqual({ grants: String((1 << 21) | (1 << 12)), channels: [channel] });

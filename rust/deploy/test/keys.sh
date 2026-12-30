@@ -146,9 +146,19 @@ print(json.dumps(json.load(sys.stdin) | json.load(open(sys.argv[1]))))' "$site/o
 compose run --rm -T -e AULORA_RETIRED_KEYS="$both" operator restore "$first" > "$work/report" 2>&1 ||
   { cat "$work/report"; fail 'the saved key does not open it'; }
 
-step 'without the copies of Vault, the last backup that has one stays'
+step 'a copy of Vault that went bad is made anew before a backup takes it'
 echo BACKUP_RETENTION=1 >> "$site/.env"
 compose up -d backup
+# Vault itself is well, and has nothing new. Only one backup may stay, and it has to open.
+for damage in 'printf broken > /copy/vault.tar' ': > /copy/vault.tar'; do
+  compose exec -T vault-copy sh -c "$damage"
+  good=$(backup)
+  operator backup vault "$good" | base64 -d > "$work/vault.tar" || fail 'it has no copy of Vault'
+  tar -tf "$work/vault.tar" | has 'core/_seal-config' || fail 'the only backup has a copy that opens nothing'
+  [ "$(here_are)" = "$good " ] || { ctl backup list; fail 'retention kept others'; }
+done
+
+step 'without the copies of Vault, the last backup that has one stays'
 compose stop vault-copy
 # It waits a minute and a half for a copy.
 closed=$(backup)

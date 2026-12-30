@@ -171,6 +171,9 @@ services:
     command: ["setup-database"]
     environment:
       <<: [*owner, *serving, *reading, *storage]
+      # It refuses to begin if these name the bucket of the files.
+      BACKUP_S3_ENDPOINT_URL: ${BACKUP_S3_ENDPOINT_URL:-}
+      BACKUP_BUCKET: ${BACKUP_BUCKET:-aulora-backups}
     # The database and the storage can be somewhere else.
     networks: [data, out]
     depends_on:
@@ -596,19 +599,27 @@ services:
       - /bin/sh
       - -c
       - |
-        look() { (cd /vault/file && find . -type f -exec sha256sum {} + | sort); }
+        look() { (cd "$$1" && find . -type f -exec sha256sum {} + | sort); }
+        digest() { sha256sum < "$$1" | cut -d' ' -f1; }
+        # A new copy, unpacked once to see that everything is in it. Then its digest stands for it.
+        make() {
+          rm -rf unpacked && mkdir unpacked &&
+            tar -c -f new.tar -C /vault/file . && digest new.tar > new.sha256 &&
+            tar -x -o -f new.tar -C unpacked &&
+            [ "$$1" = "$$(look unpacked)" ] && [ "$$1" = "$$(look /vault/file)" ] &&
+            mv new.tar vault.tar && mv new.sha256 vault.tar.sha256 && printf '%s' "$$1" > list
+        }
         cd /copy || exit 1
         while :; do
           at=$$(date +%s)
           # Nothing is in there before `auloractl vault setup`.
           if [ -e /vault/file/core/_seal-config ]; then
-            before=$$(look)
-            if [ ! -e vault.tar ] || [ "$$before" != "$$(cat list 2>/dev/null)" ]; then
-              if tar -c -f new.tar -C /vault/file . && [ "$$before" = "$$(look)" ]; then
-                mv new.tar vault.tar && printf '%s' "$$before" > list || at=
-              else
-                at=
-              fi
+            before=$$(look /vault/file)
+            # The copy can go bad too, and then every backup would have a bad one.
+            if [ ! -e vault.tar ] || [ "$$before" != "$$(cat list 2>/dev/null)" ] ||
+              [ "$$(digest vault.tar)" != "$$(cat vault.tar.sha256 2>/dev/null)" ]; then
+              make "$$before" || at=
+              rm -rf unpacked
             fi
             if [ -n "$$at" ]; then echo "$$at" > seen.new && mv seen.new seen; fi
           fi

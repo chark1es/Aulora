@@ -160,9 +160,16 @@ fn whoever_loses_a_right_keeps_only_their_own_words(cx: &mut TestAppContext) {
         data: Some(access),
     };
     stage.hear(gone, cx);
+    // Whoever leaves the page or quits doesn't lose them either.
+    stage.go("administration/page/channels", cx);
+    stage.wait("her words", cx, |_, cx| cx.has_pending_prompt());
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(detail.contains("Ridgeline Ltd"), "{detail}");
+    cx.simulate_prompt_answer("Discard");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    stage.go("administration/page/workspace", cx);
     let page = stage.page(cx);
-    assert!(page.contains("Copy what you still need."), "{page}");
-    assert!(page.contains("Ridgeline Ltd"), "{page}");
     assert!(page.contains("Your roles don’t allow this."), "{page}");
     assert!(!page.contains("Email domains"), "{page}");
 }
@@ -171,7 +178,7 @@ fn whoever_loses_a_right_keeps_only_their_own_words(cx: &mut TestAppContext) {
 fn bot() -> Value {
     json!({
         "id": "b1", "user": "bot-user", "name": "Weather", "description": null,
-        "language": "python", "enabled": true, "grants": "0", "channels": null,
+        "language": "python", "enabled": true, "grants": "0", "limitedTo": null,
         "tokenHint": null, "createdBy": "mira", "createdAt": 1, "revision": 2, "deployed": 1,
         "status": "running", "statusMessage": null, "statusAt": 1,
     })
@@ -370,6 +377,122 @@ fn signing_out_names_a_note_that_no_tab_shows(cx: &mut TestAppContext) {
     let detail = before_signing_out(&mut stage, cx);
     assert!(!stage.page(cx).contains("Not saved yet."));
     assert!(detail.starts_with(NOTES), "{detail}");
+}
+
+/// The disk doesn't answer, so nobody gives the store anything, and it can't know what would be lost.
+fn quits_without_a_store(cx: &mut TestAppContext, writes: fn(&mut Stage, &mut TestAppContext)) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    cx.update(|cx| {
+        let number = stage.people.read(cx).accounts().all()[0].number;
+        let access = aulora_feature::numbered(number, cx).unwrap();
+        let stops = |store: &mut Store| {
+            let _ = store.deny();
+        };
+        access.store(stops, cx).detach();
+    });
+    writes(&mut stage, cx);
+    cx.update(|cx| stage.desktop.request_quit(cx));
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    assert!(!crate::session::has_agreed());
+    let (question, _) = cx.pending_prompt().unwrap();
+    assert_eq!(question, "Quit Aulora without saving your changes?");
+    // Nobody is asked about the same words twice.
+    cx.simulate_prompt_answer("Discard and quit");
+    stage.wait("the end", cx, |_, _| crate::session::has_agreed());
+}
+
+#[gpui::test]
+fn quitting_asks_about_a_message_that_no_store_was_given(cx: &mut TestAppContext) {
+    quits_without_a_store(cx, |stage, cx| type_in(stage.window, "Half a thought", cx));
+}
+
+#[gpui::test]
+fn quitting_asks_about_a_note_that_no_store_was_given(cx: &mut TestAppContext) {
+    quits_without_a_store(cx, note_about_theo);
+}
+
+/// Mira answers the question, and has written something in another window since.
+#[gpui::test]
+fn an_answer_about_an_account_covers_nothing_that_was_written_after_it(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    // No tab shows the conversation any more.
+    stage.go("account/page/profile", cx);
+    stage.page(cx);
+    let asks = |_: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+        cx.emit(AccountRequest::SignOut);
+    };
+    stage.window.update(cx, asks).unwrap();
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(!detail.contains("Unsent messages"), "{detail}");
+    // Its last tab is closed again, so only the store has it.
+    let (number, general) = (
+        cx.update(|cx| stage.people.read(cx).accounts().all()[0].number),
+        fixtures::id("general"),
+    );
+    cx.update(|cx| {
+        stage.people.update(cx, |people, cx| {
+            people.add_text(number, &general, Slot::Channel, "Half a thought".into(), cx);
+        });
+    });
+    stage.wait("the store", cx, |stage, cx| {
+        cx.update(|cx| !stage.people.read(cx).typed(number).is_empty())
+    });
+    cx.simulate_prompt_answer("Sign out");
+    stage.wait("the question again", cx, |_, cx| cx.has_pending_prompt());
+    assert!(is_signed_in(&stage, cx));
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(
+        detail.starts_with("Unsent messages will be lost."),
+        "{detail}"
+    );
+    cx.simulate_prompt_answer("Sign out");
+    stage.wait("the way out", cx, |stage, cx| !is_signed_in(stage, cx));
+}
+
+/// The server wants to know first that it's really her, and she writes something meanwhile.
+#[gpui::test]
+fn whoever_confirms_a_deletion_is_asked_about_what_they_wrote_since(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let op = deletes(&mut stage, cx);
+    let error = Failure {
+        code: Code::ConfirmRequired,
+        message: "Confirm that it’s you.".into(),
+        retry_after_ms: None,
+    };
+    stage.hear(Server::Failed { op, error }, cx);
+    stage.wait("the dialog", cx, |this, cx| {
+        this.page(cx).contains("Confirm that it’s you")
+    });
+    stage.page(cx);
+    assert_eq!(stage.focused(cx), "Password");
+    let number = cx.update(|cx| stage.people.read(cx).accounts().all()[0].number);
+    let typed = |stage: &Stage, cx: &mut TestAppContext| {
+        cx.update(|cx| stage.people.read(cx).typed(number))
+    };
+    let before = typed(&stage, cx);
+    cx.update(|cx| {
+        stage.people.update(cx, |people, cx| {
+            let general = fixtures::id("general");
+            people.add_text(number, &general, Slot::Channel, "and more".into(), cx);
+        });
+    });
+    stage.wait("the store", cx, |stage, cx| typed(stage, cx) != before);
+    type_in(stage.window, "owner-owner", cx);
+    stage.press("enter", cx);
+    stage.answer("auth/confirm", &Value::Null, cx);
+    stage.wait("the question again", cx, |_, cx| cx.has_pending_prompt());
+    let (question, _) = cx.pending_prompt().unwrap();
+    assert!(
+        question.starts_with("Delete your account in "),
+        "{question}"
+    );
+    let name = "identity.delete_account";
+    assert_eq!(stage.left(name).len(), 1, "nothing goes by itself");
+    cx.simulate_prompt_answer("Delete account");
+    stage.wait("the wish", cx, |this, _| this.left(name).len() == 2);
 }
 
 #[gpui::test]
@@ -993,12 +1116,13 @@ fn someone_is_let_into_a_channel_again_with_the_keyboard(cx: &mut TestAppContext
     assert!(page.contains(words), "{page}");
     stage.tab_to("Let them in again: Theo", cx);
     stage.press("enter", cx);
-    // First how it is at this moment.
-    stage.answer("access.overrides", &theo, cx);
     let name = "access.block_users";
     stage.wait("the wish", cx, |this, _| !this.left(name).is_empty());
     let command = stage.left(name)[0].clone();
-    assert_eq!(command["args"], json!({"channel": "general", "users": []}));
+    assert_eq!(
+        command["args"],
+        json!({"channel": "general", "block": [], "unblock": ["theo"]})
+    );
     let op = fixtures::id(command["op"].as_str().unwrap());
     let output = Value::Null;
     stage.hear(Server::Done { op, output }, cx);
@@ -1161,6 +1285,12 @@ fn a_file_of_a_bot_gets_another_name_with_the_keyboard(cx: &mut TestAppContext) 
     let page = stage.page(cx);
     let words = "Whoever has a bot’s token or writes its code can do what the";
     assert!(page.contains(words), "{page}");
+    // Before it is known where it may be, nobody reads that it is everywhere or nowhere.
+    assert!(!page.contains("In every channel"), "{page}");
+    let granted = json!({"grants": "0", "channels": null});
+    stage.answer("bots.grants", &granted, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("In every channel"), "{page}");
     // It can't run like this, and the page says so before anybody deploys it.
     let words = "It starts with main.py, and there is no such file.";
     assert!(page.contains(words), "{page}");

@@ -50,9 +50,10 @@ test("a meeting is planned in the form, and an invited person waits at its door"
   await dialog.getByLabel("Day", { exact: true }).fill(tomorrow);
   await dialog.getByLabel("Start", { exact: true }).fill("14:30");
   await dialog.getByRole("combobox", { name: "Length" }).selectOption("45 min");
-  // Nobody is invited to a room of its own yet, and the form says so.
+  // Nobody is invited to a room of its own yet, and the form says so at its end. The list of people
+  // has a place of its own for what goes wrong there.
   await button(dialog, "Plan the meeting").click();
-  await expect(dialog.getByRole("alert")).toHaveText("Invite at least one person or role.");
+  await expect(dialog.getByRole("alert").last()).toHaveText("Invite at least one person or role.");
   await dialog.getByRole("textbox", { name: "Find by name" }).fill(name);
   await dialog.getByRole("checkbox", { name }).check();
   await button(dialog, "Plan the meeting").click();
@@ -194,7 +195,7 @@ test("two hosts who change a meeting don't undo each other", async ({ owner, mem
   });
   await expect(heading(page)).toHaveText("Boat check");
   await button(dialog, "Save").click();
-  await expect(dialog.getByRole("alert")).toContainText("The title is “Boat check” now.");
+  await expect(dialog.getByRole("alert").last()).toContainText("The title is “Boat check” now.");
   await expect(dialog.getByRole("textbox", { name: /^Description/ })).toHaveValue("At the lake");
   await button(dialog, "Save").click();
   await expect(dialog).toHaveCount(0);

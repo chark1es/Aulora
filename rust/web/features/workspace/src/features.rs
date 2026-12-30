@@ -177,6 +177,9 @@ pub(crate) fn FeaturesPage(shell: Shell) -> impl IntoView {
         </p>
         <p class="hint">"Nothing is deleted when you switch one off. It is there again later."</p>
         {page.found.state()}
+        // Without them nothing says that the server lacks something.
+        {page.setups.map(Asked::trouble)}
+        {page.transcripts.map(Asked::trouble)}
         <Show when=move || page.found.with(|_| ()).is_some()>
             <ul role="list" class="rows" aria-label="Features">
                 {ADDONS.map(|addon| page.part(addon)).into_iter().collect_view()}

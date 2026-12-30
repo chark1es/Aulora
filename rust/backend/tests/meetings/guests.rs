@@ -331,7 +331,11 @@ async fn whoever_lost_a_channel_lets_nobody_into_its_call() {
     let anna = Guest::new("Anna");
     assert_eq!(anna.knock(&hall, &link).await.0, 200);
     let change: LobbyChange = event(&mut screen, "lobby").await;
-    assert_eq!(change.lobby.unwrap().pending[0].name, "Anna");
+    let there = change.lobby.unwrap().pending.remove(0);
+    assert_eq!(
+        (there.name.as_str(), there.link_by),
+        ("Anna", Some(id("mira")))
+    );
     let waiting = hall.lobby(&mira, &call).await.pop().unwrap().guest;
     let lobby = GetLobby { call: call.clone() };
     // An owner holds every right and isn't in this channel.
@@ -439,7 +443,7 @@ async fn a_guest_goes_with_whoever_let_them_in() {
                 hall.run(&boss, &remove).await.unwrap();
             }
         }
-        assert_eq!(own.look(&hall).await.status, GuestStatus::Left, "{way}");
+        assert_eq!(own.look(&hall).await.status, GuestStatus::PutOut, "{way}");
         assert_eq!(
             other.look(&hall).await.status,
             GuestStatus::Admitted,
@@ -460,6 +464,44 @@ async fn a_guest_goes_with_whoever_let_them_in() {
         assert_eq!(Guest::new("Anna").knock(&hall, &link).await.0, 200, "{way}");
         hall.close().await;
     }
+}
+
+/// No bot lets guests in any more, and one can have brought some from 1.x.
+#[tokio::test(flavor = "multi_thread")]
+async fn guests_of_a_bot_go_when_its_holder_does() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let (boss, theo) = (hall.person("boss").await, hall.person("theo").await);
+    let (call, _, _) = hall.arrive(&theo, "voice").await;
+    hall.arrive(&boss, "voice").await;
+    let link = hall.link(&boss, |_| {}).await;
+    let (own, other) = (Guest::new("Anna"), Guest::new("Kim"));
+    let anna = hall.receive(&boss, &call, &link, &own).await;
+    hall.receive(&boss, &call, &link, &other).await;
+    let rights = Permissions::of(&[Permission::ViewChannel, Permission::Connect]);
+    hall.sql(&format!(
+        "INSERT INTO users (id, created_at) VALUES ('bot_b', 8);
+         INSERT INTO members (user_id, joined_at, bot_grants) VALUES ('bot_b', 8, {});
+         INSERT INTO bots (id, user_id, name, created_by, created_at, revision, status_at)
+            VALUES ('b', 'bot_b', 'Helper', 'mira', 8, 1, 8);
+         INSERT INTO bot_holders (bot_id, held, user_id, beyond, above)
+            VALUES ('b', 'token', 'mira', '{{}}', 0);
+         UPDATE guest_links SET created_by = 'bot_b';
+         UPDATE guests SET admitted_by = 'bot_b' WHERE id = '{anna}'",
+        rights.bits()
+    ))
+    .await;
+    let kick = |user: &str| Kick { user: id(user) };
+    // The bot itself could still be there, whoever goes.
+    hall.run(&boss, &kick("sam")).await.unwrap();
+    assert_eq!(own.look(&hall).await.status, GuestStatus::Admitted);
+    hall.run(&boss, &kick("mira")).await.unwrap();
+    assert_eq!(own.look(&hall).await.status, GuestStatus::PutOut);
+    assert_eq!(other.look(&hall).await.status, GuestStatus::Admitted);
+    let answer = hall.post(path::PREVIEW, "", &json!({"code": link})).await;
+    assert_ne!(answer.0, 200);
+    hall.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -486,6 +528,10 @@ async fn guests_of_a_meeting_concern_only_whoever_may_join_it() {
             max_uses: None,
         };
         assert_eq!(code(hall.run(&ears, &own).await), refused);
+        let of_meeting = GuestLinks {
+            call: None,
+            meeting: Some(meeting.clone()),
+        };
         let (call, generation) = hall.enter(&mira, &meeting).await;
         hall.connect(&mira, &call.id, generation).await;
         let link = hall
@@ -504,6 +550,11 @@ async fn guests_of_a_meeting_concern_only_whoever_may_join_it() {
         };
         assert_eq!(hall.ask(&ears, &lobby).await.unwrap(), None);
         assert_eq!(code(hall.run(&ears, &admit).await), Code::NotFound);
+        // In a channel they see the meeting, and still no link of somebody else.
+        match hall.ask(&ears, &of_meeting).await {
+            Ok(links) => assert!(refused == Code::Denied && links.is_empty()),
+            Err(e) => assert_eq!((refused, e.code()), (Code::NotFound, Code::NotFound)),
+        }
 
         // On the list, and off it again.
         let mut screen = hall.server.connect(&ears.token).await;
@@ -516,6 +567,7 @@ async fn guests_of_a_meeting_concern_only_whoever_may_join_it() {
         let there: LobbyChange = event(&mut screen, "lobby").await;
         let there = there.lobby.unwrap();
         assert_eq!((there.pending.len(), there.admitted.len()), (1, 1));
+        let made = hall.ask(&ears, &of_meeting).await.unwrap().remove(0);
         hall.run(&mira, &invite(&["theo"])).await.unwrap();
         let gone: LobbyChange = event(&mut screen, "lobby").await;
         assert_eq!((gone.call, gone.lobby), (call.id.clone(), None));
@@ -537,6 +589,10 @@ async fn guests_of_a_meeting_concern_only_whoever_may_join_it() {
         hall.run(&mira, &leave).await.unwrap();
         let gone: LobbyChange = event(&mut screen, "lobby").await;
         assert_eq!(gone.lobby, None);
+        // Whoever manages guests and knows its ID ends a link that they can't list.
+        hall.run(&ears, &revoke(&made.id)).await.unwrap();
+        let ended = hall.ask(&mira, &of_meeting).await.unwrap();
+        assert!(ended[0].revoked);
         hall.close().await;
     }
 }
@@ -619,6 +675,33 @@ async fn links_have_limits_and_an_owner() {
     assert_eq!(code(hall.run(&mira, &make(|_| {})).await), Code::Conflict);
     hall.run(&mira, &revoke(&link.id)).await.unwrap();
     hall.run(&mira, &make(|_| {})).await.unwrap();
+    // Those that let nobody in any more take nobody's place.
+    hall.sql("UPDATE guest_links SET uses = max_uses").await;
+    hall.run(&mira, &make(|_| {})).await.unwrap();
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_link_that_works_is_listed_before_newer_ones_that_do_not() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let mira = hall.person("mira").await;
+    let (call, _, _) = hall.arrive(&mira, "voice").await;
+    hall.link(&mira, |link| link.label = Some("Roofers".into()))
+        .await;
+    for _ in 0..21 {
+        hall.server.advance(1);
+        hall.link(&mira, |_| {}).await;
+        let newest = links(&hall, &mira, &call).await.remove(0);
+        assert_eq!(newest.label, None);
+        hall.run(&mira, &revoke(&newest.id)).await.unwrap();
+    }
+    let all = links(&hall, &mira, &call).await;
+    assert_eq!(all[0].label.as_deref(), Some("Roofers"));
+    assert!(!all[0].revoked);
+    // And not more of the others than before.
+    assert_eq!(all.iter().filter(|link| link.revoked).count(), 20);
     hall.close().await;
 }
 

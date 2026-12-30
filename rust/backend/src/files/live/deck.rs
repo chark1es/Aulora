@@ -602,6 +602,7 @@ impl Reader {
                     look: 0,
                     link: None,
                     lock: Some(NUMBER),
+                    fresh: false,
                 });
                 continue;
             };
@@ -614,6 +615,7 @@ impl Reader {
                 look,
                 link: None,
                 lock: None,
+                fresh: false,
             }));
         }
         exact &= pars.iter().all(|(par, size)| par.size() == *size);

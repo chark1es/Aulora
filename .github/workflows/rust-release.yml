@@ -20,6 +20,10 @@ on:
         description: Sign the desktop apps with the identities of 1.x in a dry run too. The environment release-signing has to allow it
         type: boolean
         default: false
+      new-packages:
+        description: The images whose package has never been on ghcr.io, with spaces between them. Only when each is published for the first time
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -64,6 +68,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CONFIRMED: ${{ inputs.publish }}
           SIGNED: ${{ inputs.signed }}
+          NEW_PACKAGES: ${{ inputs.new-packages }}
           AULORA_ANDROID_PAGE: ${{ vars.AULORA_ANDROID_PAGE }}
           AULORA_ANDROID_TRACK: ${{ vars.AULORA_ANDROID_TRACK }}
           AULORA_IOS_PAGE: ${{ vars.AULORA_IOS_PAGE }}
@@ -608,22 +613,27 @@ jobs:
       - name: Push the images
         if: steps.before.outputs.out != 'true'
         id: push
+        env:
+          NEW_PACKAGES: ${{ inputs.new-packages }}
         run: |
           skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
           owner=$(tr '[:upper:]' '[:lower:]' <<< "$GITHUB_REPOSITORY_OWNER")
-          # The digest that a tag has now, or nothing if there is none. It fails if nobody knows.
+          # The digest that the tag of an image has now, or nothing if there is none. It fails if
+          # nobody knows: only a registry that says so clearly has no such tag.
           there() {
+            local refused=0
             for _ in 1 2 3 4 5; do
-              if skopeo inspect --raw "docker://$1" > "$RUNNER_TEMP/there" 2> "$RUNNER_TEMP/why"; then
+              if skopeo inspect --raw "docker://$2" > "$RUNNER_TEMP/there" 2> "$RUNNER_TEMP/why"; then
                 echo "sha256:$(sha256sum < "$RUNNER_TEMP/there" | cut -d' ' -f1)"
                 return 0
               fi
-              if grep -qE 'manifest unknown|name unknown' "$RUNNER_TEMP/why"; then return 0; fi
+              if grep -q 'manifest unknown' "$RUNNER_TEMP/why"; then return 0; fi
+              if grep -qE 'name unknown|denied|403 \(Forbidden\)' "$RUNNER_TEMP/why"; then refused=$((refused + 1)); fi
               sleep 5
             done
-            # Said again and again, this is about a package that isn't there yet. If it were there
-            # and not ours, the push would be denied too, so nothing can be replaced.
-            if grep -qE 'denied|403 \(Forbidden\)' "$RUNNER_TEMP/why"; then return 0; fi
+            # A package that was never there is refused like one that can't be read just now. Only a
+            # person knows which it is, and has named it. Every answer has to have been a refusal.
+            if [ "$refused" = 5 ] && [[ " $NEW_PACKAGES " == *" $1 "* ]]; then return 0; fi
             cat "$RUNNER_TEMP/why" >&2
             return 1
           }
@@ -631,8 +641,8 @@ jobs:
           for image in proxy push server speech tools; do
             to=ghcr.io/$owner/aulora-$image
             want=$(jq -r ".$image" "$RUNNER_TEMP/images/digests.json")
-            now=$(there "$to:$VERSION") || {
-              echo "::error::ghcr.io doesn't say whether $to:$VERSION is there. Run this job again later"
+            now=$(there "$image" "$to:$VERSION") || {
+              echo "::error::ghcr.io doesn't say whether $to:$VERSION is there. Run this job again later. If aulora-$image was never published, start the workflow with new-packages"
               exit 1
             }
             if [ -n "$now" ] && [ "$now" != "$want" ]; then

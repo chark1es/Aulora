@@ -14,7 +14,7 @@ use aulora_feature::account;
 use aulora_settings::{Area, Page};
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register as add};
 use aulora_workspace::{Restore, Route};
-use gpui::{App, AppContext as _, SharedString};
+use gpui::{App, AppContext as _, Global, SharedString};
 
 use crate::{
     model::Model,
@@ -24,8 +24,23 @@ use crate::{
 const ACCOUNT: &str = "account";
 const ADMINISTRATION: &str = "administration";
 
-/// Adds both features. Call it once, before the first window opens.
-pub fn register() {
+type Rescues = Rc<dyn Fn(Vec<String>, &mut App)>;
+
+/// Offers words for copying whose place is gone.
+struct Rescue(Rescues);
+impl Global for Rescue {}
+
+pub(crate) fn rescue(words: Vec<String>, cx: &mut App) {
+    let rescue = cx.try_global::<Rescue>().map(|rescue| rescue.0.clone());
+    if let Some(rescue) = rescue.filter(|_| !words.is_empty()) {
+        rescue(words, cx);
+    }
+}
+
+/// Adds both features. Call it once, before the first window opens. `rescue` gets words that
+/// somebody has typed and nobody can save any more.
+pub fn register(rescue: impl Fn(Vec<String>, &mut App) + 'static, cx: &mut App) {
+    cx.set_global(Rescue(Rc::new(rescue)));
     add(Pages {
         id: ACCOUNT,
         name: "Account",
@@ -63,11 +78,15 @@ fn allowed(server: &str, page: &Page, cx: &App) -> Option<Route> {
 /// Deletes the account at this server of the shell. The app asks before, since only it knows
 /// what isn't saved in all windows. The page with the button says what came of it, and asks for
 /// a password if the server wants one.
-pub fn delete_account(server: &str, cx: &mut App) {
+///
+/// The server can want to know first that it's really them. `again` is called once they have said so,
+/// and nothing is deleted then unless it calls this once more: people go on writing meanwhile.
+pub fn delete_account(server: &str, again: Rc<dyn Fn(&mut App)>, cx: &mut App) {
     let Some(access) = account(server, cx) else {
         return;
     };
     Model::of(&access, cx).update(cx, |model, cx| {
+        model.again = Some(again);
         model.drive(cx, |settings, accounts, now| {
             settings.change(accounts, &Page::Security, DeleteAccount {}, now)
         });

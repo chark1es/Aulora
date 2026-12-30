@@ -273,7 +273,7 @@ async function checkWebhook(state, { owner }, server) {
   must(response.ok, `the webhook answered ${response.status}: ${answer}`);
   const { id } = JSON.parse(answer);
   const [message] = await owner.query("chat.messages", { messages: [id] });
-  const [hook] = await owner.query("webhooks.list");
+  const [hook] = (await owner.query("webhooks.list")).items;
   must(message?.body === content && message.channel === state.general, "its message is wrong");
   must(hook?.name === "Hook" && hook.user === message.author, "somebody else wrote its message");
   const last = state.webhook.endsWith("A") ? "B" : "A";

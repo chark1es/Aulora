@@ -1532,6 +1532,134 @@ fn an_old_formula_stays_out_of_rows_that_look_alike() {
     assert!(is_moved(&made(Format::Xlsx, &base, Some(&head), mine)));
 }
 
+/// The council's: the row in front looks like the old last one, which has got a note.
+#[test]
+fn an_old_formula_does_not_take_the_formula_in_front_for_its_own() {
+    let word = |text: &str| CellContent::Text(text.into());
+    let columns = SheetEdit::InsertColumns {
+        sheet: "Costs".into(),
+        columns: "B".into(),
+    };
+    for (heads, amount, inserted, note) in [
+        (["B1", "C1"], "A2", rows_in_costs("2"), "B3"),
+        (["A2", "A3"], "B1", columns, "C2"),
+    ] {
+        let base = with_costs(vec![
+            ("A1", word("Costs")),
+            (heads[0], word("Notes")),
+            (heads[1], word("Sentinel")),
+            (amount, formula("10*1")),
+        ]);
+        let theirs = vec![
+            inserted,
+            costs(amount, CellContent::Empty, formula("5*1")),
+            costs(note, CellContent::Empty, word("Original purchase")),
+        ];
+        let head = made(Format::Xlsx, &base, None, Edits::Workbook(theirs)).unwrap();
+        let reads = formula(&format!("Costs!{amount}"));
+        let mine = Edits::Workbook(vec![set("A1", CellContent::Empty, reads)]);
+        let stale = made(Format::Xlsx, &base, Some(&head), mine.clone());
+        assert!(is_moved(&stale), "{amount}: {stale:?}");
+        // Her version with something of his: her formula stays there.
+        let own = made(Format::Xlsx, &base, None, mine).unwrap();
+        let taken = Edits::Workbook(vec![costs(note, CellContent::Empty, word("Purchase"))]);
+        let both = change::mixed(Format::Xlsx, &own, &head, &taken);
+        assert!(matches!(both, Err(Refusal::Moved(_))), "{amount}: {both:?}");
+    }
+    // A formula that was filled down reads the same in the row that came in front.
+    let base = with_costs(vec![
+        ("A1", word("Sum")),
+        ("C1", word("Note")),
+        ("B2", formula("A2*2")),
+    ]);
+    let theirs = vec![
+        rows_in_costs("2"),
+        costs("B2", CellContent::Empty, formula("A2*2")),
+        costs("C3", CellContent::Empty, word("Original")),
+    ];
+    let head = made(Format::Xlsx, &base, None, Edits::Workbook(theirs)).unwrap();
+    let mine = || Edits::Workbook(vec![set("A1", CellContent::Empty, formula("Costs!B2"))]);
+    assert!(is_moved(&made(Format::Xlsx, &base, Some(&head), mine())));
+    // With a word beside it, the last row is known, and another one can come behind it.
+    let base = with_costs(vec![("A1", word("Sum")), ("B1", formula("2*2"))]);
+    let theirs = Edits::Workbook(vec![costs("A2", CellContent::Empty, word("More"))]);
+    let head = made(Format::Xlsx, &base, None, theirs).unwrap();
+    let mine = Edits::Workbook(vec![set("A1", CellContent::Empty, formula("Costs!B1"))]);
+    made(Format::Xlsx, &base, Some(&head), mine).unwrap();
+}
+
+/// A day is a number that counts from 1900 or from 1904, as the file says.
+#[test]
+fn an_old_number_stays_out_of_a_file_that_counts_its_days_from_another_year() {
+    let from = |year: &str| {
+        let kind = "<c r=\"A1\" t=\"inlineStr\"><is><t>Day</t></is></c>";
+        let rows = format!("<sheetData><row r=\"1\">{kind}</row></sheetData>");
+        let change = |name: &str, text: String| match name {
+            "xl/workbook.xml" => text.replacen("<sheets>", &format!("{year}<sheets>"), 1),
+            _ => text.replace("<sheetData/>", &rows),
+        };
+        rewritten(Format::Xlsx, change, None)
+    };
+    let (base, head) = (from("<workbookPr date1904=\"1\"/>"), from(""));
+    let first = |file: &[u8]| match seen(Format::Xlsx, TextKind::Text, file) {
+        Content::Workbook(book) => book.from_1904,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((first(&base), first(&head)), (true, false));
+    let mine = |head: Option<&[u8]>, content| {
+        let steps = vec![set("A2", CellContent::Empty, content)];
+        made(Format::Xlsx, &base, head, Edits::Workbook(steps))
+    };
+    assert!(is_moved(&mine(Some(&head), number(44_922.0))));
+    // Words mean the same in both, and so does a number in a file that counts as before.
+    let word = CellContent::Text("later".into());
+    assert!(mine(Some(&head), word.clone()).is_ok());
+    let other = mine(None, word).unwrap();
+    let steps = vec![set("B1", CellContent::Empty, number(44_922.0))];
+    made(Format::Xlsx, &base, Some(&other), Edits::Workbook(steps)).unwrap();
+}
+
+/// Another program can give one word of a cell a look of its own. A new text drops that.
+#[test]
+fn an_old_text_does_not_take_the_look_of_a_word_away() {
+    let with = |bold: &str, slanted: &str| {
+        let words = format!(
+            "<r><rPr>{bold}</rPr><t xml:space=\"preserve\">high </t></r>\
+             <r><rPr>{slanted}</rPr><t>tide</t></r>"
+        );
+        let words = words.replace("<rPr></rPr>", "");
+        let rows = format!(
+            "<sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is>{words}</is></c>\
+             <c r=\"B1\" t=\"inlineStr\"><is><t>June</t></is></c></row></sheetData>"
+        );
+        let change = |_: &str, text: String| text.replace("<sheetData/>", &rows);
+        rewritten(Format::Xlsx, change, None)
+    };
+    let word = |text: &str| CellContent::Text(text.into());
+    let (plain, bold) = (with("", ""), with("<b/>", ""));
+    let mine = |base: &[u8], head: &[u8], cell: &str, was: &str| {
+        let steps = Edits::Workbook(vec![set(cell, word(was), word("low"))]);
+        made(Format::Xlsx, base, Some(head), steps)
+    };
+    assert!(is_moved(&mine(&plain, &bold, "A1", "high tide")));
+    // Both versions have a word with a look, but not the same, or all of the text has it.
+    assert!(is_moved(&mine(
+        &bold,
+        &with("<b/>", "<i/>"),
+        "A1",
+        "high tide"
+    )));
+    assert!(is_moved(&mine(
+        &plain,
+        &with("<b/>", "<b/>"),
+        "A1",
+        "high tide"
+    )));
+    // It is nothing new for whoever saw it, and another cell has nothing to do with it.
+    assert!(mine(&bold, &bold, "A1", "high tide").is_ok());
+    assert!(mine(&plain, &bold, "B1", "June").is_ok());
+}
+
 /// Both add a sheet, and each file gives it a number by chance. The steps after that still know
 /// which one is meant.
 #[test]
