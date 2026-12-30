@@ -223,8 +223,9 @@ the message that quotes it.
   changed it, their text stands beside it. A change to a comment or a message is a draft too. So is a
   [new card](features/board/src/adding.rs), also half a title in the field. If its column is gone, it stands above the
   others under ["What didn't get in"](features/board/src/strays.rs), where it can be put into another one, copied or
-  thrown away. And so is a [line for the checklist](features/board/src/checklist.rs) until the server has it: after a reload it stands there
-  with "Try again", and its ID keeps it from being added twice.
+  thrown away. And so is a [line for the checklist](features/board/src/checklist.rs) until the server has it: after a
+  reload it stands there with "Try again", and its ID keeps it from being added twice. What is still in the field, or
+  back in it because the server refused it, is there again too once the card is opened.
 
 ## Notes
 

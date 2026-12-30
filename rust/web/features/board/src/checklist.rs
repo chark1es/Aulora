@@ -101,10 +101,19 @@ struct Line {
     why: Option<String>,
 }
 
-/// All of them as a draft of the card, so that none is lost with the page.
+/// What the field has: the next line, or one that the server refused.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Typed {
+    text: String,
+    why: Option<String>,
+}
+
+/// All of them as a draft of the card, so that none is lost with the page or the card.
 #[derive(Default, Serialize, Deserialize)]
 struct Lines {
     lines: Vec<Line>,
+    #[serde(default)]
+    typed: Typed,
     /// For whoever loses the card: see `Draft::named`.
     words: String,
 }
@@ -112,37 +121,47 @@ struct Lines {
 const UNSURE: &str = "The page was closed before the server had this.";
 
 impl Lines {
-    fn stored(lines: &[Line]) -> String {
-        if lines.is_empty() {
+    fn stored(lines: &[Line], typed: Typed) -> String {
+        let is_typed = !typed.text.trim().is_empty();
+        if lines.is_empty() && !is_typed {
             return String::new();
         }
-        let words: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+        let words = lines.iter().map(|line| line.text.as_str());
+        let words = words.chain(is_typed.then_some(typed.text.as_str()));
         let all = Self {
-            words: words.join("\n"),
+            words: words.collect::<Vec<_>>().join("\n"),
             lines: lines.to_vec(),
+            typed,
         };
         serde_json::to_string(&all).unwrap_or_default()
     }
 
-    /// Those that an earlier page left. Nobody waits for an answer about them any more.
-    fn restored(draft: &str) -> Vec<Line> {
-        let mut lines = decode::<Self>(draft.as_bytes()).unwrap_or_default().lines;
+    /// What an earlier page left, or this card before it was closed. Nobody waits for an answer
+    /// about the lines any more.
+    fn restored(draft: &str) -> (Vec<Line>, Typed) {
+        let Self {
+            mut lines, typed, ..
+        } = decode(draft.as_bytes()).unwrap_or_default();
         for line in &mut lines {
             line.why.get_or_insert_with(|| UNSURE.into());
         }
-        lines
+        (lines, typed)
     }
 }
 
 /// The field is free at once for the next line. One that the server refuses comes back.
 #[component]
 fn NewItem(whole: Whole, items: Memo<Vec<ChecklistItem>>) -> impl IntoView {
-    let text = RwSignal::new(String::new());
-    let problem = RwSignal::new(None::<String>);
     let draft = whole.draft("lines", "Checklist of", Some("words"));
-    let lines = RwSignal::new(Lines::restored(&draft.text.get_untracked()));
+    let (left, typed) = Lines::restored(&draft.text.get_untracked());
+    let (text, problem) = (RwSignal::new(typed.text), RwSignal::new(typed.why));
+    let lines = RwSignal::new(left);
     Effect::new(move |_| {
-        let kept = lines.with(|lines| Lines::stored(lines));
+        let typed = Typed {
+            text: text.get(),
+            why: problem.get(),
+        };
+        let kept = lines.with(|lines| Lines::stored(lines, typed));
         if draft.text.with_untracked(|text| *text != kept) {
             draft.text.set(kept);
         }
