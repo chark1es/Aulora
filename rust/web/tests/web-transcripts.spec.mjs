@@ -297,6 +297,34 @@ test("a summary is asked for with the name of the host that gets the text", asyn
   expect(sent).toEqual({ ...summary, decisions: ["Ada repairs it", "Eli pays"] });
 });
 
+test("a new summary is asked for with the correction that somebody has read", async ({
+  page,
+  server,
+}) => {
+  const hall = new Library(server);
+  await hall.opens();
+  const ended = transcript({ status: "ended", endedAt: YESTERDAY + 60_000, summary: "ready" });
+  await hall.has(ended, LINES, { summary, summaryEditedAt: 5 });
+  const message = "Somebody has corrected this summary meanwhile.";
+  await server("answer", { name: "transcripts.summarize", failure: { code: "conflict", message } });
+  await start(page, "/transcripts/t1");
+  await button(view(page), "Write a new summary").click();
+  const sure = dialog(page, "Write a summary?");
+  await expect(sure).toContainText("corrections are lost");
+  // Another correction arrives while the question is open, and its words are the same.
+  const theirs = "Everybody agrees about the roof.";
+  const newer = { summary: { ...summary, overview: theirs }, summaryEditedAt: 9 };
+  await hall.has(ended, LINES, newer);
+  await expect(page.getByText(theirs)).toBeVisible();
+  await button(sure, "Send it").click();
+  await expect(page.getByText(message).first()).toBeVisible();
+  // Whoever has read that one can ask again.
+  await button(view(page), "Write a new summary").click();
+  await button(sure, "Send it").click();
+  const sent = async () => (await hall.sent("transcripts.summarize")).map((one) => one.editedAt);
+  await expect.poll(sent).toEqual([5, 9]);
+});
+
 test("a transcript is found by what was said, saved as a file, and deleted", async ({
   page,
   server,

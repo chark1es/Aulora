@@ -130,6 +130,7 @@ test("the page is a program of its own and keeps the code to itself", async ({ p
 
 test("a link that can't be used says so", async ({ page, server }) => {
   for (const address of ["/call/guest", "/call/guest#agu_short"]) {
+    await page.goto("about:blank");
     await page.goto(address);
     await page.reload();
     await expect(heading(page)).toHaveText("This link isn't complete");
@@ -166,7 +167,15 @@ test("an invitation isn't lost while the server can't be reached", async ({ page
   await button(page, "Ask to join").click();
   await expect(heading(page)).toHaveText("Waiting to be let in");
   const kept = await page.evaluate(() => Object.keys(sessionStorage).sort());
-  expect(kept).toEqual(["aulora.guest", "aulora.guest.background", "aulora.guest.browser"]);
+  expect(kept).toEqual([
+    "aulora.guest",
+    "aulora.guest.background",
+    "aulora.guest.browser",
+    "aulora.guest.link",
+  ]);
+  // Only enough of it to know the same link again.
+  const link = await page.evaluate(() => sessionStorage.getItem("aulora.guest.link"));
+  expect(link).toHaveLength(8);
 });
 
 test("the pages for a guest have names, an outline, room, and a way through by keys", async ({
@@ -275,6 +284,45 @@ test("a visit survives a reload, and is forgotten at its end", async ({ page, se
   await expect(heading(page)).toHaveText("The call has ended for you");
   const kept = await page.evaluate(() => Object.keys(sessionStorage));
   expect(kept).toEqual(["aulora.guest.browser"]);
+});
+
+test("another invitation in the same tab asks before it takes the place of the first", async ({
+  page,
+  server,
+}) => {
+  const visit = new Visit(server);
+  const other = `agu_${"b".repeat(64)}`;
+  const asks = "You opened another invitation";
+  await ask(page, visit);
+  await visit.opens({ title: "Garden plans" });
+  // In the address bar, where the page stays.
+  await page.goto(`/call/guest#${other}`);
+  await expect(heading(page)).toHaveText(asks);
+  expect(page.url()).not.toContain("agu_");
+  await button(page, "Stay with the one before").click();
+  await expect(heading(page)).toHaveText("Waiting to be let in");
+  expect(await visit.sent("leave")).toEqual([]);
+
+  // From a mail that was open in this tab.
+  await page.goto("about:blank");
+  await page.goto(`/call/guest#${other}`);
+  await expect(heading(page)).toHaveText(asks);
+  await button(page, "Open the new one").click();
+  await expect(heading(page)).toHaveText("Garden plans");
+  expect(await visit.sent("leave")).toHaveLength(1);
+  await field(page, "Your name").fill("Ada");
+  await button(page, "Ask to join").click();
+  await expect(heading(page)).toHaveText("Waiting to be let in");
+  expect((await visit.sent("knock")).map(({ args }) => args.code)).toEqual([code, other]);
+
+  // The same one again goes on with the visit, and one that is over is in nobody's way.
+  await page.goto("about:blank");
+  await page.goto(`/call/guest#${other}`);
+  await expect(heading(page)).toHaveText("Waiting to be let in");
+  await page.goto("about:blank");
+  await visit.is("left");
+  await page.goto(`/call/guest#${code}`);
+  await expect(heading(page)).toHaveText("Garden plans");
 });
 
 test("nobody is heard or seen again only because the page was loaded again", async ({

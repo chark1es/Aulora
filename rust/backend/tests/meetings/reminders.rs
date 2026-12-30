@@ -93,6 +93,9 @@ async fn a_reminder_wakes_each_phone_once() {
         invite_only: None,
         before_title: None,
         before_description: None,
+        before_starts_at: None,
+        before_duration_minutes: None,
+        before_lead_minutes: None,
         before_people: None,
         before_roles: None,
     };

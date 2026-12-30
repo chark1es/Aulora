@@ -207,6 +207,60 @@ test("two hosts who change a meeting don't undo each other", async ({ owner, mem
   await expect(dialog.getByRole("textbox", { name: /^Description/ })).toHaveValue("At the lake");
 });
 
+test("two hosts who move a meeting never make a third start of it", async ({ owner }) => {
+  const day = 24 * HOUR;
+  const noon = new Date();
+  noon.setDate(noon.getDate() + 1);
+  noon.setHours(12, 0, 0, 0);
+  const meeting = await planned(owner, "Rope check", { startsAt: noon.getTime() });
+  const page = await owner.open(`/meetings/${meeting}`);
+  await button(view(page), "Change").click();
+  const dialog = page.getByRole("dialog", { name: "Change the meeting" });
+  const start = dialog.getByLabel("Start", { exact: true });
+  await expect(start).toHaveValue("12:00");
+  await start.fill("13:00");
+  // The other one keeps the time, and moves it to the day after.
+  await owner.run("meetings.update", { meeting, startsAt: noon.getTime() + day });
+  await expect(view(page).getByText("Tomorrow, 12:00 (45 min)")).toHaveCount(0);
+  await button(dialog, "Save").click();
+  await expect(dialog.getByRole("alert").last()).toContainText("at 12:00 now.");
+  await expect(start).toHaveValue("13:00");
+  await button(dialog, "Save").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(view(page).getByText("Tomorrow, 13:00 (45 min)")).toBeVisible();
+});
+
+test("whoever changes a meeting sees that everybody is invited, and can take it back", async ({
+  owner,
+  member,
+}) => {
+  const nell = await member("Nell Ortiz");
+  // As from another client, which offers this role too.
+  const meeting = await owner.run("meetings.create", {
+    title: "Open planning",
+    startsAt: Date.now() + 3 * HOUR,
+    people: [nell.user],
+    roles: ["everyone"],
+  });
+  const page = await owner.open(`/meetings/${meeting}`);
+  await expect(view(page).getByText(/everyone with the role/)).toBeVisible();
+  await button(view(page), "Change").click();
+  const dialog = page.getByRole("dialog", { name: "Change the meeting" });
+  const all = dialog.getByRole("checkbox", { name: "Everyone in the workspace" });
+  await expect(all).toBeChecked();
+  await all.uncheck();
+  // It can be put back until it is saved.
+  await expect(all).toBeVisible();
+  await button(dialog, "Save").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(view(page).getByText(/everyone with the role/)).toHaveCount(0);
+  await expect(view(page).getByText("Nell Ortiz").first()).toBeVisible();
+  // Nobody invites everybody by mistake here.
+  await button(view(page), "Change").click();
+  await expect(dialog.getByText("Invited: Nell Ortiz")).toBeVisible();
+  await expect(all).toHaveCount(0);
+});
+
 test("a guest link is shown once, leads to the meeting, and can be revoked", async ({
   owner,
   browser,
@@ -230,6 +284,12 @@ test("a guest link is shown once, leads to the meeting, and can be revoked", asy
   const links = dialog.getByRole("list", { name: "Links" });
   await expect(links).toContainText("For the roofers");
   await expect(links).toContainText("0 of 2 let in, works until");
+  // It isn't there to be copied for the next one, when no second link was made.
+  const count = dialog.getByRole("spinbutton", { name: "How many guests it lets in" });
+  await count.fill("99");
+  await button(dialog, "Make a link").click();
+  await expect(dialog.getByText("Enter a number from 1 to 25.")).toBeVisible();
+  await expect(dialog.locator("code")).toHaveCount(0);
 
   // Someone who has no account here.
   const context = await browser.newContext(contextOptions);

@@ -71,6 +71,10 @@ people would come into a channel where others read it. Say `meeting::ELSEWHERE`,
 `Form::follow` takes over what others have changed since, and says what was changed on both sides. Without that, an old
 form would invite somebody again who was taken out on another device.
 
+**A form also keeps which moment its start is.** Whoever writes it in one time zone and sends it in another means the same
+moment. Call `Form::keep_up` when the form is opened or shown again, after each change of the start, and before it is
+sent. After a trip it shows that moment by the clocks there, and says so with `true`.
+
 **The note of an answer** is a draft with the name `reply_draft`. `invite::keep` of `aulora-client-connections` says
 what is in it: a note that somebody emptied isn't the same as no draft. Nobody discards one or sends an answer before
 `draft` has said what was there.

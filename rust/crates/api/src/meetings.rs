@@ -246,10 +246,19 @@ requests! { Command:
         before_description: Option<String>,
         #[serde(default)]
         starts_at: Option<i64>,
+        /// A change can wait for a connection for hours. Somebody else can have moved the meeting by
+        /// then, and everyone was told.
+        #[serde(default)]
+        before_starts_at: Option<i64>,
         #[serde(default)]
         duration_minutes: Option<i64>,
+        /// Zero if it had no fixed end.
+        #[serde(default)]
+        before_duration_minutes: Option<i64>,
         #[serde(default)]
         lead_minutes: Option<i64>,
+        #[serde(default)]
+        before_lead_minutes: Option<i64>,
         #[serde(default)]
         people: Option<Vec<Id>>,
         #[serde(default)]

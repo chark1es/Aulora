@@ -178,6 +178,9 @@ async fn whoever_was_let_in_can_come_back_until_the_new_end() {
         invite_only: None,
         before_title: None,
         before_description: None,
+        before_starts_at: None,
+        before_duration_minutes: None,
+        before_lead_minutes: None,
         before_people: None,
         before_roles: None,
     };
@@ -236,6 +239,9 @@ async fn whoever_waits_early_waits_for_the_new_opening() {
             invite_only: None,
             before_title: None,
             before_description: None,
+            before_starts_at: None,
+            before_duration_minutes: None,
+            before_lead_minutes: None,
             before_people: None,
             before_roles: None,
         };

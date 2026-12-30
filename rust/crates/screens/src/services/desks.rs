@@ -921,6 +921,10 @@ impl Desks {
             }));
             desk.adopt();
         }
+        // After each change, and also when the phone is in another time zone by now.
+        if let Some(plan) = desk.plan.as_mut().filter(|plan| plan.sent.is_none()) {
+            plan.form.keep_up(offset);
+        }
         if !open.contains(&Pane::EventForm) {
             desk.event.take_if(|own| !own.is_touched);
         } else if desk.event.is_none()
