@@ -146,8 +146,27 @@ pub struct Account {
     shared: Vec<Reader>,
     /// Questions to ask again.
     again: Vec<Need>,
+    /// When that is, and when the counts are asked for again.
+    again_at: Due,
+    count_at: Due,
     /// What the connection said, for the app.
     pub(crate) news: Vec<News>,
+}
+
+/// When a timer ends. The one that runs is replaced by the next of its name, so only an earlier one
+/// may be set. Otherwise whoever sets it again all the time puts it off for ever.
+#[derive(Default)]
+struct Due(Option<u64>);
+
+impl Due {
+    fn wake(&mut self, timer: Timer, after: u64, now: u64) -> Option<Do> {
+        let at = now.saturating_add(after);
+        if self.0.is_some_and(|set| set <= at) {
+            return None;
+        }
+        self.0 = Some(at);
+        Some(Do::Wake { timer, after })
+    }
 }
 
 impl Account {
@@ -182,6 +201,8 @@ impl Account {
             own_at: None,
             shared: vec![],
             again: vec![],
+            again_at: Due::default(),
+            count_at: Due::default(),
             news: vec![],
         }
     }
@@ -429,13 +450,13 @@ impl Account {
                     after,
                 }),
                 Effect::Tell(news) => {
-                    let gone = self.count(&news, tickets, &mut out);
+                    let gone = self.count(&news, now, tickets, &mut out);
                     let changes_lists = self.changes_lists(&news);
                     let has_missed = self.has_missed(&news);
                     let mut needs = self.hear(news);
                     if has_missed {
                         needs.extend(self.lists.renew());
-                        self.count_all(&mut out);
+                        self.count_all(now, &mut out);
                     }
                     for need in needs {
                         effects.extend(self.provide(need, now, tickets, &mut out));
@@ -463,7 +484,13 @@ impl Account {
     }
 
     /// Takes what is about unread messages. Returns the stream that ended, if one did.
-    fn count(&mut self, news: &News, tickets: &mut Tickets, out: &mut Vec<Do>) -> Option<Reader> {
+    fn count(
+        &mut self,
+        news: &News,
+        now: u64,
+        tickets: &mut Tickets,
+        out: &mut Vec<Do>,
+    ) -> Option<Reader> {
         match news {
             News::Link(Link::Online) => out.extend(self.recount(tickets)),
             News::Snapshot { stream, data, .. }
@@ -495,7 +522,7 @@ impl Account {
                         out.extend(self.ask_counts(vec![mark.id], tickets));
                     }
                 }
-                "threads" => self.count_all(out),
+                "threads" => self.count_all(now, out),
                 _ => {}
             },
             _ => {}
@@ -522,18 +549,21 @@ impl Account {
 
     /// Asks for all channels once, and soon. Also for those with a stream of their own: that says
     /// nothing of what was read elsewhere.
-    fn count_all(&mut self, out: &mut Vec<Do>) {
+    fn count_all(&mut self, now: u64, out: &mut Vec<Do>) {
         if !self.counts.stale {
             self.counts.stale = true;
-            out.push(self.wake_counts(counts::SOON));
+            out.extend(self.wake_counts(counts::SOON, now));
         }
     }
 
-    fn wake_counts(&self, after: u64) -> Do {
-        Do::Wake {
-            timer: Timer::Counts(self.number),
-            after,
-        }
+    fn wake_counts(&mut self, after: u64, now: u64) -> Option<Do> {
+        self.count_at.wake(Timer::Counts(self.number), after, now)
+    }
+
+    /// The timer for the counts has ended.
+    pub(crate) fn count_again(&mut self, tickets: &mut Tickets) -> Vec<Do> {
+        self.count_at = Due::default();
+        self.recount(tickets)
     }
 
     /// Counts for the channels that this person has now.
@@ -559,7 +589,7 @@ impl Account {
 
     /// Asks for the counts that no stream brings. Not while nobody looks: the next window
     /// does it.
-    pub(crate) fn recount(&mut self, tickets: &mut Tickets) -> Vec<Do> {
+    fn recount(&mut self, tickets: &mut Tickets) -> Vec<Do> {
         if !self.awake || !self.is_online() {
             return vec![];
         }
@@ -665,10 +695,9 @@ impl Account {
             }
             Err(failure) if matches!(failure.code, Code::Unavailable | Code::RateLimited) => {
                 self.again.push(need);
-                return vec![Do::Wake {
-                    timer: Timer::Again(self.number),
-                    after: failure.retry_after_ms.unwrap_or(0).max(AGAIN),
-                }];
+                let after = failure.retry_after_ms.unwrap_or(0).max(AGAIN);
+                let wake = self.again_at.wake(Timer::Again(self.number), after, now);
+                return wake.into_iter().collect();
             }
             // Such as after losing the workspace meanwhile. The stream says so too.
             Err(_) => {
@@ -737,15 +766,15 @@ impl Account {
             effects.extend(more);
         }
         let mut out = self.carry_out(effects, now, tickets);
-        // The same timer may already run for something sooner.
-        if self.counts.has_rest() && !self.counts.stale {
-            out.push(self.wake_counts(counts::ASK_AGAIN));
+        if self.counts.has_rest() {
+            out.extend(self.wake_counts(counts::ASK_AGAIN, now));
         }
         out
     }
 
     /// Asks what couldn't be answered before.
     pub(crate) fn retry(&mut self, tickets: &mut Tickets) -> Vec<Do> {
+        self.again_at = Due::default();
         let again = std::mem::take(&mut self.again);
         again
             .into_iter()
