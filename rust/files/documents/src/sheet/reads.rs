@@ -54,7 +54,7 @@ pub(crate) fn reads(
     let place = |sheet: usize, area: &Rect| format!("{}!{}", named(sheet), area.name());
     let each = formulas.iter().map(|(sheet, at, formula)| {
         let sheet = resolver.sheet(sheet)?;
-        resolver.by_name = false;
+        resolver.is_named = false;
         let Some(found) = resolver.resolve(formula, Some((sheet, at.0, at.1))) else {
             return Some(Reads {
                 sheets: (0..book.sheets.len()).map(named).collect(),
@@ -71,7 +71,7 @@ pub(crate) fn reads(
             sheets,
             places: places.collect(),
             is_told: true,
-            by_name: resolver.by_name,
+            by_name: resolver.is_named,
         })
     });
     Ok(each.collect())
