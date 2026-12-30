@@ -432,7 +432,7 @@ impl BoardView {
 
 /// Asks before a card goes for good.
 pub(crate) fn delete(desk: &crate::desk::Desk, card: &Id, w: &mut Window, cx: &mut App) {
-    let Some(seen) = desk.boards(cx).and_then(|boards| boards.revision_of(card)) else {
+    let Some(seen) = desk.boards(cx).and_then(|boards| boards.card_seen(card)) else {
         return;
     };
     let words = (

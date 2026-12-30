@@ -49,18 +49,21 @@ impl Handle for StartTimer {
         }
         let now = ctx.now;
         // The index holds everyone to one timer, also when two start at once.
-        sqlx::query("UPDATE cards SET timer_user = $2, timer_since = $3 WHERE id = $1")
-            .bind(card.id.as_str())
-            .bind(member.user().as_str())
-            .bind(now)
-            .execute(ctx.db())
-            .await
-            .map_err(|e| match &e {
-                sqlx::Error::Database(cause) if cause.constraint() == Some("cards_timer") => {
-                    Error::conflict("Stop your other timer first.")
-                }
-                _ => e.into(),
-            })?;
+        sqlx::query(
+            "UPDATE cards SET timer_user = $2, timer_since = $3, changes = changes + 1
+             WHERE id = $1",
+        )
+        .bind(card.id.as_str())
+        .bind(member.user().as_str())
+        .bind(now)
+        .execute(ctx.db())
+        .await
+        .map_err(|e| match &e {
+            sqlx::Error::Database(cause) if cause.constraint() == Some("cards_timer") => {
+                Error::conflict("Stop your other timer first.")
+            }
+            _ => e.into(),
+        })?;
         card_changed(ctx, &board.id, &card.id);
         activity(ctx, &card.id, "Started work timer").await
     }

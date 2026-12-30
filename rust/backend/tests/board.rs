@@ -1187,6 +1187,7 @@ async fn a_board_is_followed_and_resumed_without_a_gap() {
         DeleteCard {
             card: two,
             revision: None,
+            changes: None,
         },
     )
     .await
@@ -1262,6 +1263,7 @@ async fn whoever_is_taken_off_a_board_hears_nothing_more() {
         DeleteBoard {
             board,
             revision: None,
+            cards: None,
         },
     )
     .await
@@ -1310,10 +1312,12 @@ async fn nothing_is_deleted_that_was_changed_since_the_question() {
         let card = DeleteCard {
             card: card.clone(),
             revision,
+            changes: None,
         };
         let board = DeleteBoard {
             board: board.clone(),
             revision,
+            cards: None,
         };
         for done in [
             run(&server, "mira", comment).await,
@@ -1326,6 +1330,103 @@ async fn nothing_is_deleted_that_was_changed_since_the_question() {
             }
         }
     }
+    server.close().await;
+}
+
+/// What somebody adds inside a card or a board changes no revision of it. The yes of whoever was
+/// asked before that isn't about it.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_deleted_with_what_came_into_it_since_the_question() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let board = board(&server, false, &[]).await;
+    let old = card(&server, &board, "todo", "Old").await;
+    sql(
+        &server,
+        &format!(
+            "UPDATE roles SET permissions = {} WHERE id = 'editors';
+             INSERT INTO board_files VALUES ('plan', '{board}', 'mira', 1);",
+            Permissions::of(&[Permission::EditKanban, Permission::AttachFiles]).bits()
+        ),
+    )
+    .await;
+    let seen = async |cards: &[&Id]| {
+        let mut all = vec![];
+        for card in cards {
+            all.push(read(&server, card).await.summary);
+        }
+        let of_board = DeleteBoard {
+            board: board.clone(),
+            revision: Some(0),
+            cards: Some(
+                all.iter()
+                    .map(|own| (own.id.clone(), own.changes))
+                    .collect(),
+            ),
+        };
+        (DeleteCard::seen(&all[0]), of_board)
+    };
+
+    let (_, before) = seen(&[&old]).await;
+    let new = card(&server, &board, "todo", "New").await;
+    let late = run(&server, "boss", before).await;
+    assert_eq!(code(late), Code::Conflict, "a new card");
+
+    for step in 0..5 {
+        let (of_card, of_board) = seen(&[&old, &new]).await;
+        let what = match step {
+            0 => {
+                run(&server, "mira", say(&old, "Bring nails"))
+                    .await
+                    .unwrap();
+                "a comment"
+            }
+            1 => {
+                let comment = sqlx::query_scalar::<_, String>("SELECT id FROM card_comments");
+                let comment = comment.fetch_one(server.state.pool()).await.unwrap();
+                let edit = EditComment {
+                    comment: id(&comment),
+                    revision: 0,
+                    body: "Bring tar".into(),
+                };
+                run(&server, "mira", edit).await.unwrap();
+                "other words of a comment"
+            }
+            2 => {
+                let attach = AttachFile {
+                    card: old.clone(),
+                    file: id("plan"),
+                };
+                run(&server, "mira", attach).await.unwrap();
+                "a file"
+            }
+            3 => {
+                run(&server, "mira", start(&old)).await.unwrap();
+                "somebody's time"
+            }
+            _ => {
+                let notes = UpdateCard {
+                    notes: Some("At the north gate".into()),
+                    ..UpdateCard::new(old.clone(), 0)
+                };
+                run(&server, "mira", notes).await.unwrap();
+                "a description"
+            }
+        };
+        let late = run(&server, "boss", of_board).await;
+        assert_eq!(code(late), Code::Conflict, "{what} on the board");
+        let late = run(&server, "boss", of_card).await;
+        assert_eq!(code(late), Code::Conflict, "{what} in the card");
+    }
+
+    // Where a card stands, and one less, is no reason to ask again.
+    let (_, of_board) = seen(&[&old, &new]).await;
+    run(&server, "mira", to(&old, "done", None)).await.unwrap();
+    let (of_card, _) = seen(&[&new]).await;
+    run(&server, "mira", archive(&new, true)).await.unwrap();
+    run(&server, "boss", of_card).await.unwrap();
+    run(&server, "boss", of_board).await.unwrap();
     server.close().await;
 }
 
@@ -1354,7 +1455,8 @@ async fn a_deleted_board_goes_at_once_and_its_rest_survives_a_dead_worker() {
                 "mira",
                 DeleteCard {
                     card: gone.clone(),
-                    revision: None
+                    revision: None,
+                    changes: None
                 }
             )
             .await
@@ -1369,6 +1471,7 @@ async fn a_deleted_board_goes_at_once_and_its_rest_survives_a_dead_worker() {
         &DeleteCard {
             card: gone.clone(),
             revision: None,
+            changes: None,
         },
     );
     let (a, b) = tokio::join!(
@@ -1395,6 +1498,7 @@ async fn a_deleted_board_goes_at_once_and_its_rest_survives_a_dead_worker() {
         DeleteBoard {
             board: board.clone(),
             revision: None,
+            cards: None,
         },
     )
     .await
@@ -1410,7 +1514,8 @@ async fn a_deleted_board_goes_at_once_and_its_rest_survives_a_dead_worker() {
                 "boss",
                 DeleteBoard {
                     board,
-                    revision: None
+                    revision: None,
+                    cards: None
                 }
             )
             .await

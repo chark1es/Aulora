@@ -63,6 +63,7 @@ pub(super) struct Card {
     created_at: i64,
     updated_at: i64,
     revision: i64,
+    changes: i64,
     files: Vec<Id>,
 }
 
@@ -70,6 +71,7 @@ pub(super) struct Card {
 pub(super) const SELECT: &str = "SELECT c.id, c.board_id, c.content, c.column_id, c.position,
     c.label_ids, c.assignees, c.priority, c.start_at, c.due_at, c.estimate_minutes, c.creator,
     c.archived, c.tracked_ms, c.timer_user, c.timer_since, c.created_at, c.updated_at, c.revision,
+    c.changes,
     ARRAY(SELECT f.file_id FROM card_files f WHERE f.card_id = c.id ORDER BY f.place) AS files
     FROM cards c";
 
@@ -108,6 +110,7 @@ impl FromRow<'_, PgRow> for Card {
             created_at: row.try_get("created_at")?,
             updated_at: row.try_get("updated_at")?,
             revision: row.try_get("revision")?,
+            changes: row.try_get("changes")?,
             files: list("files")?,
         })
     }
@@ -194,6 +197,7 @@ pub(super) fn summary(card: Card, texts: Option<&Texts>) -> CardSummary {
         created_at: card.created_at,
         updated_at: card.updated_at,
         revision: card.revision,
+        changes: card.changes,
         damaged,
     }
 }
@@ -377,6 +381,16 @@ pub(super) async fn touched(ctx: &mut Ctx, card: &Card) -> Result<()> {
         .await?;
     card_changed(ctx, &card.board, &card.id);
     Ok(())
+}
+
+/// The same for something that would be lost with the card, such as a comment. Whoever was asked
+/// before that whether to delete the card or its board hasn't agreed to lose this.
+pub(super) async fn added(ctx: &mut Ctx, card: &Card) -> Result<()> {
+    sqlx::query("UPDATE cards SET changes = changes + 1 WHERE id = $1")
+        .bind(card.id.as_str())
+        .execute(ctx.db())
+        .await?;
+    touched(ctx, card).await
 }
 
 impl Handle for CreateCard {
@@ -566,7 +580,8 @@ impl Handle for UpdateCard {
         let revision: i64 = sqlx::query_scalar(
             "UPDATE cards SET content = $2, label_ids = $3, assignees = $4, priority = $5,
                 start_at = $6, due_at = $7, estimate_minutes = $8,
-                updated_at = greatest(updated_at, $9), revision = revision + 1
+                updated_at = greatest(updated_at, $9), revision = revision + 1,
+                changes = changes + 1
              WHERE id = $1 RETURNING revision",
         )
         .bind(card.id.as_str())
@@ -682,6 +697,7 @@ impl Handle for DeleteCard {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let (_, board, card) = enter(ctx, &self.card, Permission::ManageKanban).await?;
         content::as_seen(self.revision, card.revision)?;
+        content::as_seen(self.changes, card.changes)?;
         let files = texts_of(&card.files);
         sqlx::query("DELETE FROM cards WHERE id = $1")
             .bind(card.id.as_str())
@@ -778,6 +794,7 @@ mod tests {
             created_at: i64::MAX,
             updated_at: i64::MAX,
             revision: i64::MAX,
+            changes: i64::MAX,
             damaged: false,
         };
         let snapshot = BoardSnapshot {

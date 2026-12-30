@@ -32,9 +32,14 @@ pub(crate) fn as_seen(seen: Option<i64>, now: i64) -> Result<()> {
     if seen.is_none_or(|seen| seen == now) {
         return Ok(());
     }
-    Err(Error::conflict(
+    Err(unseen())
+}
+
+/// Somebody has been asked whether to delete something, and has not seen all that is in it now.
+pub(crate) fn unseen() -> Error {
+    Error::conflict(
         "Someone else has changed this meanwhile. Look at it again before you delete it.",
-    ))
+    )
 }
 
 /// Seals a text for the record that it belongs to, as 1.x did.

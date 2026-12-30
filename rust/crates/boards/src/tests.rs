@@ -90,6 +90,7 @@ pub(crate) fn summary(name: &str, column: &str) -> CardSummary {
         created_at: 1,
         updated_at: 1,
         revision: 1,
+        changes: 0,
         damaged: false,
     }
 }
@@ -744,10 +745,55 @@ fn without_the_right_nothing_moves_and_the_reason_is_told() {
     rig.call(|boards, now| boards.step(&id("c1"), Step::Right, now));
     rig.change(Change::Priority(Priority::High));
     rig.call(|boards, now| boards.archive_card(&id("c1"), true, now));
-    rig.call(|boards, now| boards.delete_board(&id("b"), 1, now));
+    let seen = rig.boards.board_seen(&id("b")).unwrap();
+    rig.call(|boards, now| boards.delete_board(&id("b"), seen, now));
     rig.sends_nothing();
     assert_eq!(rig.told(), ["Your roles don’t allow this."; 4]);
     assert_eq!(rig.column("todo"), ["c1", "c2"]);
+}
+
+/// Somebody else puts a card on the board, and a comment on another card, before the yes.
+#[test]
+fn a_yes_deletes_only_what_was_there_at_the_question() {
+    let mut rig = Rig::ready();
+    let change = |changes: i64, name: &str| CardChange {
+        id: id(name),
+        card: Some(CardSummary {
+            changes,
+            ..summary(name, "todo")
+        }),
+    };
+    for (seq, theirs) in [(2, change(0, "c9")), (3, change(1, "c1"))] {
+        let board = rig.boards.board_seen(&id("b")).unwrap();
+        let card = rig.boards.card_seen(&id("c1")).unwrap();
+        rig.event("board:b", seq, "card", theirs.clone());
+        rig.call(|boards, now| boards.delete_board(&id("b"), board, now));
+        rig.sends_nothing();
+        assert_eq!(rig.told(), [aulora_client_chat::seen::CHANGED]);
+        rig.quiet();
+        // Another card doesn't matter for the question about this one.
+        if theirs.id == id("c1") {
+            rig.call(|boards, now| boards.delete_card(&id("c1"), card, now));
+            rig.sends_nothing();
+            assert_eq!(rig.told(), [aulora_client_chat::seen::CHANGED]);
+            rig.quiet();
+        }
+    }
+    // The server hears what they saw, because more can have come to it by then.
+    let card = rig.boards.card_seen(&id("c1")).unwrap();
+    rig.call(|boards, now| boards.delete_card(&id("c1"), card, now));
+    let Act::DeleteCard(sent) = rig.sent().1 else {
+        panic!();
+    };
+    assert_eq!((sent.revision, sent.changes), (Some(1), Some(1)));
+    let board = rig.boards.board_seen(&id("b")).unwrap();
+    rig.call(|boards, now| boards.delete_board(&id("b"), board, now));
+    let Act::DeleteBoard(sent) = rig.sent().1 else {
+        panic!();
+    };
+    let cards = sent.cards.unwrap();
+    assert_eq!(sent.revision, Some(1));
+    assert_eq!((cards[&id("c1")], cards[&id("c9")]), (1, 0));
 }
 
 // Changes of a card.
@@ -925,22 +971,33 @@ fn a_new_line_of_the_checklist_leaves_an_empty_field() {
     assert_eq!(rig.sheet().text(&Spot::Item("rope".into())), "Long rope");
 }
 
-/// The app ends before the answer, and nobody knows whether the server has the line.
+/// The app ends before the answer, and nobody knows whether the server has the line. If the device
+/// was full by then, it has the text, but not that it was sent.
 #[test]
 fn a_line_that_was_sent_before_a_restart_is_there_once() {
-    for got_there in [true, false] {
+    for (got_there, is_full) in [(true, false), (false, false), (true, true), (false, true)] {
         let mut rig = Rig::ready();
         rig.open_card();
         rig.write(Spot::NewItem, "Ladder ");
+        rig.waits(500);
+        rig.broken = is_full;
         rig.save(Spot::NewItem);
         let (_, sent) = rig.sent();
         let lines = updated(&sent).checklist.clone().unwrap();
+        rig.broken = false;
         rig.restart();
         rig.enter();
         rig.open();
         rig.hears_board(9, snapshot());
         rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
-        assert_eq!(rig.state(&Spot::NewItem), Some(&FormState::Unsure));
+        if is_full {
+            // The old copy of the card doesn't say whether the line got there.
+            rig.save(Spot::NewItem);
+            let mut wants = rig.wants.iter();
+            assert!(!wants.any(|want| matches!(want, Want::Change { .. })));
+        } else {
+            assert_eq!(rig.state(&Spot::NewItem), Some(&FormState::Unsure));
+        }
         let mut now = card();
         if got_there {
             now.checklist.clone_from(&lines);
@@ -2108,11 +2165,14 @@ fn a_setting_waits_for_the_board_that_was_newer() {
 
 #[test]
 fn a_column_or_label_that_was_sent_before_a_restart_is_there_once() {
-    for (spot, got_there) in [
-        (BoardSpot::NewColumn, true),
-        (BoardSpot::NewColumn, false),
-        (BoardSpot::NewLabel, true),
-        (BoardSpot::NewLabel, false),
+    // If the device is full when it is sent, it has the text, but not that it was sent.
+    for (spot, got_there, is_full) in [
+        (BoardSpot::NewColumn, true, false),
+        (BoardSpot::NewColumn, false, true),
+        (BoardSpot::NewColumn, true, true),
+        (BoardSpot::NewLabel, true, true),
+        (BoardSpot::NewLabel, false, false),
+        (BoardSpot::NewLabel, false, true),
     ] {
         let mut rig = Rig::ready();
         let save = |rig: &mut Rig| {
@@ -2123,7 +2183,10 @@ fn a_column_or_label_that_was_sent_before_a_restart_is_there_once() {
             }
         };
         rig.call(|boards, now| boards.write_board(&id("b"), &spot, "Later".into(), now));
+        rig.waits(500);
+        rig.broken = is_full;
         let sent = save(&mut rig);
+        rig.broken = false;
         rig.restart();
         rig.enter();
         rig.open();

@@ -95,6 +95,7 @@ fn summary(name: &str, column: &str) -> CardSummary {
         created_at: 1,
         updated_at: 1,
         revision: 1,
+        changes: 0,
         damaged: false,
     }
 }
@@ -1169,12 +1170,33 @@ fn nothing_is_deleted_without_a_question() {
     assert!(phone.left("board.delete_card").is_empty());
     phone.act(&Action::Back);
     assert_eq!(view(&mut phone.client).shape.title, "Trail");
-    let ask = Ask::DeleteCard(id("c1"), 1);
-    phone.opens(Pane::Ask(ask.clone()));
-    phone.does_board(Act::Sure(ask));
+    // Somebody else writes a comment while the question is there.
+    phone.tap("Delete…");
+    let yes = view(&mut phone.client).shape.buttons[0].action.clone();
+    let mut theirs = whole(1, "Card c1");
+    theirs.summary.changes = 1;
+    let change = json!({"id": "c1", "card": value(&theirs.summary)});
+    phone.changes("board:b", 2, "card", change);
+    phone.changes("card:c1", 2, "card", value(theirs));
+    phone.act(&yes);
+    assert!(phone.left("board.delete_card").is_empty());
+    let said = status(&mut phone.client);
+    assert!(
+        said.contains("This has changed since you were asked"),
+        "{said}"
+    );
+
+    phone.opens(Pane::Choices(id("c1")));
+    phone.tap("Delete…");
+    let yes = view(&mut phone.client).shape.buttons[0].action.clone();
+    phone.act(&yes);
     let sent = phone.left("board.delete_card");
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0]["args"]["revision"], 1);
+    let args = &sent[0]["args"];
+    assert_eq!(
+        (&args["revision"], &args["changes"]),
+        (&json!(1), &json!(1))
+    );
     // On the board, where the card goes once the server says so.
     assert!(view(&mut phone.client).shape.wall.is_some());
 }

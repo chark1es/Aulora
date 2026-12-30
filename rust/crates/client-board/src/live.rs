@@ -6,7 +6,8 @@
 use aulora_api::{
     Id,
     board::{
-        Board, BoardSnapshot, CardChange, CardSummary, Column, ColumnOrder, MoveCard, UpdateBoard,
+        Board, BoardSnapshot, CardChange, CardSummary, Column, ColumnOrder, DeleteBoard, MoveCard,
+        UpdateBoard,
     },
 };
 use std::collections::BTreeMap;
@@ -97,6 +98,12 @@ impl Live {
 
     pub fn card(&self, id: &Id) -> Option<&CardSummary> {
         self.cards.get(id)
+    }
+
+    /// Deletes the board with no more on it than is here now. Take it when the question about that
+    /// appears, and not when it is answered.
+    pub fn deletion(&self) -> DeleteBoard {
+        DeleteBoard::seen(&self.board, self.cards.values())
     }
 
     pub fn board_changed(&mut self, board: Board) {
@@ -350,6 +357,7 @@ pub(crate) mod tests {
             created_at: 1,
             updated_at: 1,
             revision: 1,
+            changes: 0,
             damaged: false,
         }
     }

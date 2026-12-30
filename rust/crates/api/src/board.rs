@@ -6,6 +6,7 @@
 //! a client subscribes to `boards` again without a cursor.
 use crate::{Command, Id, Query, access::Cursor};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const MAX_BOARDS: usize = 200;
 /// Archived cards count too.
@@ -139,6 +140,11 @@ pub struct CardSummary {
     /// Goes up when a field of [`UpdateCard`] changes. Moves, comments, files
     /// and the timer don't get in the way of someone who is editing.
     pub revision: i64,
+    /// Goes up with everything that would be lost with the card: a field of [`UpdateCard`], a
+    /// comment, a file, the start of the timer. What a device kept from before there was one has
+    /// none. See [`DeleteCard`].
+    #[serde(default)]
+    pub changes: i64,
     /// What is stored can't be opened, so the texts are empty.
     pub damaged: bool,
 }
@@ -398,6 +404,11 @@ requests! { Command:
         /// nothing is deleted and the answer is a conflict. An older client doesn't say it.
         #[serde(default)]
         revision: Option<i64>,
+        /// Every card that was on the board then, also the archived ones, with its
+        /// [`changes`](CardSummary::changes). If there is another card by now, or something new in
+        /// one of these, it is a conflict too. One that is gone doesn't matter.
+        #[serde(default)]
+        cards: Option<BTreeMap<Id, i64>>,
     }
     /// At the end of the column.
     CreateCard("board.create_card") -> Id {
@@ -456,6 +467,10 @@ requests! { Command:
         /// As with [`DeleteBoard`].
         #[serde(default)]
         revision: Option<i64>,
+        /// The [`changes`](CardSummary::changes) of the card then. A comment doesn't make a new
+        /// revision, and nobody deletes one that they haven't seen.
+        #[serde(default)]
+        changes: Option<i64>,
     }
     /// One for each card, and one for each person in all boards.
     StartTimer("board.start_timer") -> () {
@@ -496,6 +511,29 @@ requests! { Command:
         /// As with [`DeleteBoard`].
         #[serde(default)]
         revision: Option<i64>,
+    }
+}
+
+impl DeleteBoard {
+    /// Deletes no more than this board with these cards, as somebody sees them.
+    pub fn seen<'a>(board: &Board, cards: impl IntoIterator<Item = &'a CardSummary>) -> Self {
+        let cards = cards.into_iter();
+        Self {
+            board: board.id.clone(),
+            revision: Some(board.revision),
+            cards: Some(cards.map(|card| (card.id.clone(), card.changes)).collect()),
+        }
+    }
+}
+
+impl DeleteCard {
+    /// Deletes no more than this card as somebody sees it.
+    pub fn seen(card: &CardSummary) -> Self {
+        Self {
+            card: card.id.clone(),
+            revision: Some(card.revision),
+            changes: Some(card.changes),
+        }
     }
 }
 

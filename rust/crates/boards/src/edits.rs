@@ -17,6 +17,7 @@ use aulora_api::{
 use aulora_client_board::{
     Change, Detail, ItemChange, Live, Next, Refusal, Rights, Slot, Step, Writing,
 };
+use aulora_client_chat::seen::{self, Seen};
 use aulora_client_files::Trouble;
 use aulora_conversation::Picked;
 use serde_json::Value;
@@ -153,6 +154,23 @@ fn any_card(live: &Live, has: impl Fn(&CardSummary) -> bool) -> bool {
     cards.any(&has) || live.archived().into_iter().any(has)
 }
 
+fn of_card(own: &DeleteCard) -> Seen {
+    Seen::of(&(own.revision, own.changes))
+}
+
+fn of_board(own: &DeleteBoard) -> Seen {
+    Seen::of(&(own.revision, &own.cards))
+}
+
+/// Whether a question was about what is there now. The server compares it again.
+fn same(asked: Seen, now: Seen) -> Result<(), &'static str> {
+    if asked == now {
+        Ok(())
+    } else {
+        Err(seen::CHANGED)
+    }
+}
+
 impl Boards {
     fn act(&mut self, doing: Doing, act: impl Into<Act>) {
         self.send(doing, Box::new(act.into()));
@@ -183,9 +201,23 @@ impl Boards {
         boards.find_map(|open| Some(outline(&open.id, open.card(card)?)))
     }
 
-    /// The revision of a card as the person sees it, for a question about it.
-    pub fn revision_of(&self, card: &Id) -> Option<i64> {
-        self.seen_card(card).map(|card| card.summary.revision)
+    fn card_deletion(&self, card: &Id) -> Option<DeleteCard> {
+        let card = self.seen_card(card)?;
+        Some(DeleteCard::seen(&card.summary))
+    }
+
+    fn board_deletion(&self, board: &Id) -> Option<DeleteBoard> {
+        self.boards.get(board)?.live().map(Live::deletion)
+    }
+
+    /// A card with all that is in it now, for the question whether to delete it.
+    pub fn card_seen(&self, card: &Id) -> Option<Seen> {
+        self.card_deletion(card).as_ref().map(of_card)
+    }
+
+    /// The same for a board with every card on it.
+    pub fn board_seen(&self, board: &Id) -> Option<Seen> {
+        self.board_deletion(board).as_ref().map(of_board)
     }
 
     /// Whether this person may do something with a card that is here.
@@ -518,6 +550,8 @@ impl Boards {
         }
         let writing = form.writing.clone();
         let tried = sheet.forms.tried(spot, writing.text.trim());
+        // An older copy of the card doesn't say whether the server has this line already.
+        let waits = sheet.forms.is_left(spot) && sheet.fresh != Fresh::Now;
         let text = writing.text.clone();
         let trimmed = Writing {
             base: writing.base.clone(),
@@ -538,6 +572,9 @@ impl Boards {
             Spot::NewItem if trimmed.text.is_empty() => return Ok(()),
             Spot::NewItem => {
                 self.may_card(card, now, |rights, card| rights.edit(card))?;
+                if waits {
+                    return Ok(());
+                }
                 let id = self.new_or(tried)?;
                 if let Some(sheet) = self.cards.get_mut(card) {
                     sheet.forms.tries(spot, &id, &trimmed.text, now.ticks);
@@ -559,7 +596,31 @@ impl Boards {
         Ok(())
     }
 
-    /// Whether the store has all that was written there, or can't take it.
+    /// Gives a text that makes something new its ID before it is written down for the first time.
+    /// Then the store never has such a text without one.
+    pub(crate) fn name_new(&mut self) {
+        let open = self.cards.iter().filter(|(_, own)| own.loaded);
+        let open = open.filter(|(_, own)| own.forms.lacks_id(&Spot::NewItem));
+        for card in open.map(|(card, _)| card.clone()).collect::<Vec<_>>() {
+            let Ok(id) = self.fresh_id() else { return };
+            if let Some(sheet) = self.cards.get_mut(&card) {
+                sheet.forms.names(&Spot::NewItem, id.to_string());
+            }
+        }
+        for spot in [BoardSpot::NewColumn, BoardSpot::NewLabel] {
+            let open = self.boards.iter().filter(|(_, own)| own.loaded);
+            let open = open.filter(|(_, own)| own.forms.lacks_id(&spot));
+            for board in open.map(|(board, _)| board.clone()).collect::<Vec<_>>() {
+                let Ok(id) = self.fresh_id() else { return };
+                if let Some(open) = self.boards.get_mut(&board) {
+                    open.forms.names(&spot, id.to_string());
+                }
+            }
+        }
+    }
+
+    /// Whether the store has all that was written there, or can't take it. Then it can still have an
+    /// older text, but with the same ID.
     fn is_stored(&self, board: &Id, of: Words) -> bool {
         let unkept = self.unkept.get(&(board.clone(), of));
         unkept.is_none_or(Unkept::is_refused)
@@ -765,14 +826,15 @@ impl Boards {
         self.simple(card, may, command, now)
     }
 
-    /// For good, with its comments and files. Ask first. `revision` is the one that the card had
-    /// then: if somebody else changes it before the yes, the server refuses.
-    pub fn delete_card(&mut self, card: &Id, revision: i64, now: Now) -> Out {
+    /// For good, with its comments and files. Ask first. `seen` is from [`Boards::card_seen`] then.
+    /// If anything has come to the card since, also a comment, nothing is deleted.
+    pub fn delete_card(&mut self, card: &Id, seen: Seen, now: Now) -> Out {
         let may = self.may_card(card, now, |rights, _| rights.manage());
-        let command = DeleteCard {
-            card: card.clone(),
-            revision: Some(revision),
+        let Some(command) = self.card_deletion(card) else {
+            self.out.tell(words::NOT_HERE);
+            return self.finish(now);
         };
+        let may = may.and_then(|()| same(seen, of_card(&command)));
         self.simple(card, may, command, now)
     }
 
@@ -824,21 +886,31 @@ impl Boards {
             board: own,
             archived,
         };
-        self.end_board(board, command, now)
+        let may = self.may(board, now, |rights| rights.manage());
+        self.end_board(board, may, command, now)
     }
 
-    /// For good, with everything on it. Ask first. `revision` is the one that the board had then.
-    pub fn delete_board(&mut self, board: &Id, revision: i64, now: Now) -> Out {
-        let command = DeleteBoard {
-            board: board.clone(),
-            revision: Some(revision),
+    /// For good, with everything on it. Ask first. `seen` is from [`Boards::board_seen`] then. If
+    /// anything has come to the board since, also a comment, nothing is deleted.
+    pub fn delete_board(&mut self, board: &Id, seen: Seen, now: Now) -> Out {
+        let Some(command) = self.board_deletion(board) else {
+            self.out.tell(words::NOT_HERE);
+            return self.finish(now);
         };
-        self.end_board(board, command, now)
+        let may = self.may(board, now, |rights| rights.manage());
+        let may = may.and_then(|()| same(seen, of_board(&command)));
+        self.end_board(board, may, command, now)
     }
 
-    fn end_board(&mut self, board: &Id, act: impl Into<Act>, now: Now) -> Out {
+    fn end_board(
+        &mut self,
+        board: &Id,
+        may: Result<(), &'static str>,
+        act: impl Into<Act>,
+        now: Now,
+    ) -> Out {
         let act = Box::new(act.into());
-        if let Err(why) = self.may(board, now, |rights| rights.manage()) {
+        if let Err(why) = may {
             self.out.tell(why);
         } else if self.acts.values().all(|(_, own)| *own != act) {
             let (board, card) = (board.clone(), None);
@@ -1092,6 +1164,11 @@ impl Boards {
             text: form.writing.text.trim().to_owned(),
         };
         let tried = open.forms.tried(spot, &writing.text);
+        // An older copy of the board doesn't say whether the server has it already.
+        if open.forms.is_left(spot) && open.fresh != Fresh::Now {
+            self.may(board, now, |rights| rights.change_board())?;
+            return Ok(());
+        }
         if writing.text.is_empty() && *spot != BoardSpot::Description {
             return Err(NO_NAME.to_owned());
         }
