@@ -85,7 +85,10 @@ impl Panel {
                 };
                 let found = self.shell.http().ask(&question).await;
                 found.map(|found| {
-                    self.few.try_set(Some(found));
+                    // Another one can have been asked for since, and be here already.
+                    if self.round.try_get_value() == Some(round) {
+                        self.few.set(Some(found));
+                    }
                 })
             };
             if self.round.try_get_value() == Some(round) {

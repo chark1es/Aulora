@@ -41,6 +41,8 @@ pub struct Thread {
     pub problem: Option<String>,
     /// An event brought the first message, which is as new as any answer or newer.
     heard: bool,
+    /// The same for whether it is followed: what was heard of that since the question.
+    followed: Option<bool>,
     seen: i64,
 }
 
@@ -708,7 +710,7 @@ impl Conversation {
         }
         // What is on its way was read before this, and nothing says what came in between.
         self.asks
-            .retain(|_, purpose| !matches!(purpose, Purpose::Quotes(_)));
+            .retain(|_, purpose| !matches!(purpose, Purpose::Quotes(_) | Purpose::Quoted));
         let awaited = self.main.awaited();
         let awaited = awaited.and_then(|ask| self.asks.remove(&ask));
         if let Some(Purpose::Locate(message)) = awaited {
@@ -719,7 +721,7 @@ impl Conversation {
         for root in self.threads.keys().cloned().collect::<Vec<_>>() {
             self.load_thread(root, None, out);
         }
-        if self.pinned.is_loaded {
+        if self.shows_pins() {
             self.ask_pins(None, out);
         }
     }
@@ -745,7 +747,7 @@ impl Conversation {
             // Whoever replies, or is named in a reply, follows it from then on. The server does
             // that by itself, also if they had left it.
             if is_next && (message.author == self.me || message.mentions_me) {
-                thread.following = true;
+                (thread.following, thread.followed) = (true, Some(true));
             }
             let place = Place::Thread(root.clone());
             out.rows
@@ -759,6 +761,13 @@ impl Conversation {
             if quoted.id == message.id {
                 quoted.clone_from(&message);
             }
+        }
+        // The answer about one that was asked for can be older than this.
+        let here = self.awaited.extract_if(.., |_, id| *id == message.id);
+        let here: Vec<Slot> = here.map(|(slot, _)| slot).collect();
+        if message.deleted_at.is_none() {
+            let quotes = here.into_iter().map(|slot| (slot, message.clone()));
+            self.quoting.extend(quotes);
         }
         self.pinned.receive(&message);
         self.typists.wrote(&message.author);
@@ -795,7 +804,7 @@ impl Conversation {
             self.left_threads.insert(root.clone());
             self.rows(&Place::Thread(root), changes, out);
         }
-        self.left_pins = self.pinned.is_loaded;
+        self.left_pins = self.shows_pins();
         self.pinned = Pinned::default();
         self.typists = Typists::default();
         self.readers = None;
@@ -917,7 +926,7 @@ impl Conversation {
                 };
                 match found {
                     Ok(found) => {
-                        thread.following = found.following;
+                        thread.following = thread.followed.unwrap_or(found.following);
                         thread.problem = None;
                         if !thread.heard {
                             thread.root = Some(found.root);
@@ -1227,6 +1236,7 @@ impl Conversation {
                 following: false,
                 problem: None,
                 heard: false,
+                followed: None,
                 seen: 0,
             };
             self.threads.insert(root.clone(), thread);
@@ -1249,7 +1259,7 @@ impl Conversation {
         let Some(thread) = self.threads.get_mut(&root) else {
             return;
         };
-        thread.heard = false;
+        (thread.heard, thread.followed) = (false, None);
         // This takes the place of the same question from before, and leads to the same reply.
         let mut target: Option<Target> = target.map(|message| (message.id, message.seq));
         self.asks.retain(|_, own| match own {
@@ -1440,6 +1450,7 @@ impl Conversation {
             (Some(Act::FollowThread(follow)), Ok(())) => {
                 if let Some(thread) = self.threads.get_mut(&follow.thread) {
                     thread.following = follow.following;
+                    thread.followed = Some(follow.following);
                 }
             }
             (None | Some(Act::MarkRead(_) | Act::SeeThread(_)), _) | (_, Ok(())) => {}
@@ -1456,6 +1467,12 @@ impl Conversation {
             self.ask_pins(before, &mut out);
         }
         self.finish(out, now)
+    }
+
+    /// Whether somebody looks at them, or waits for the first ones.
+    fn shows_pins(&self) -> bool {
+        let mut asks = self.asks.values();
+        self.pinned.is_loaded || asks.any(|purpose| matches!(purpose, Purpose::Pins(_)))
     }
 
     /// The first page, or the one that begins at `before`.

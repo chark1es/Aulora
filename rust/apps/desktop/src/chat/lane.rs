@@ -132,9 +132,9 @@ struct Choosing {
 /// Who has reacted to a message.
 struct Reacted {
     message: Id,
-    /// For each emoji, how many had chosen it when the server was asked, and who. A message
-    /// itself only has the first few.
-    found: BTreeMap<String, (u32, Vec<Id>)>,
+    /// For each emoji, what the message said of it when the server was asked, and who has chosen
+    /// it. A message itself only has the first few.
+    found: BTreeMap<String, (Reaction, Vec<Id>)>,
     _asks: Vec<Task<()>>,
 }
 
@@ -1044,7 +1044,7 @@ impl Lane {
                 let _ = this.update(cx, |this, cx| {
                     this.ask_for(page.items.clone(), cx);
                     if let Some(shown) = &mut this.reacted {
-                        shown.found.insert(one.emoji, (one.count, page.items));
+                        shown.found.insert(one.emoji.clone(), (one, page.items));
                     }
                     cx.notify();
                 });
@@ -1060,8 +1060,8 @@ impl Lane {
     /// Who has chosen this emoji, as far as that is known.
     fn who(&self, shown: &Reacted, one: &Reaction, cx: &App) -> String {
         let found = shown.found.get(&one.emoji);
-        // Somebody else can have reacted since.
-        let found = found.filter(|(count, _)| *count == one.count);
+        // Others can have reacted since, or taken theirs back.
+        let found = found.filter(|(before, _)| before == one);
         let users = found.map_or(&one.users, |(_, users)| users);
         let mut names: Vec<String> = users
             .iter()

@@ -30,9 +30,12 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
     room.thread.set(Some(line));
     let target = StoredValue::new(room.target.try_update_value(Option::take).flatten());
     let last = StoredValue::new(0_u32);
+    // Somebody has chosen it since the question, so the answer can be older.
+    let has_chosen = StoredValue::new(false);
     let load = move || {
         let ask = line.expect();
         last.set_value(ask);
+        has_chosen.set_value(false);
         room.root_heard.set_value(false);
         let reply = target.get_value();
         let from = match (&reply, line.first()) {
@@ -57,7 +60,9 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
             match found {
                 Ok(found) => {
                     target.set_value(None);
-                    following.set(found.following);
+                    if !has_chosen.get_value() {
+                        following.set(found.following);
+                    }
                     // One from an event is as new or newer.
                     if !room.root_heard.get_value() {
                         room.root.set(Some(found.root));
@@ -147,6 +152,7 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
                 following: now,
             };
             if act(shell, &command).await.is_some() {
+                has_chosen.try_set_value(true);
                 following.try_set(now);
             }
         });

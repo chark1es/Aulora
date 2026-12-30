@@ -2043,6 +2043,36 @@ fn an_upload_that_the_server_gave_up_begins_again_by_itself() {
 }
 
 #[test]
+fn an_answer_from_before_a_loss_says_nothing_of_a_file() {
+    let url = "/v2/attachments/content/t1";
+    // Without access the server leaves it out, and with access it is there.
+    for old in [json!([]), about(url)] {
+        let mut app = App::in_c();
+        let asks = |app: &mut App| {
+            let ids = vec![id("a1")];
+            app.call(|talks, accounts, now| talks.describe(accounts, &id("c"), ids, now));
+        };
+        asks(&mut app);
+        let (late, path) = app.asked.pop().unwrap();
+        assert!(path.ends_with("attachments.get"));
+        app.denies("chat:c");
+        // They have the channel back by now.
+        asks(&mut app);
+        app.happens(Event::Replied {
+            ticket: late,
+            reply: Some(Reply {
+                status: 200,
+                body: old.to_string(),
+            }),
+            refused: None,
+        });
+        assert_eq!(app.talks.file(&id("a1")), About::Unknown);
+        app.answer("attachments.get", &about(url));
+        assert!(matches!(app.talks.file(&id("a1")), About::Here(_)));
+    }
+}
+
+#[test]
 fn a_download_comes_in_parts_and_asks_for_a_new_address() {
     let mut app = App::in_c();
     let ids = || vec![id("a1"), id("a9")];
