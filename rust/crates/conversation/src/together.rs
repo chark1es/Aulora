@@ -1397,6 +1397,37 @@ fn a_damaged_draft_is_said_once_and_a_new_one_can_be_saved() {
     assert_eq!(app.tells("is damaged"), 0);
 }
 
+/// The connection is replaced every half day, although it works, and only a welcome renews the
+/// lease of the store. That is shorter than its two weeks.
+#[test]
+fn whoever_stays_online_for_weeks_can_read_and_save_all_the_time() {
+    let mut app = App::online();
+    app.open("c");
+    for half_day in 1..=30 {
+        app.time.0.fetch_add(DAY / 2, Relaxed);
+        // The server answers all the time.
+        app.hear(Server::Pong);
+        let old = app.socket;
+        let timer = app.retry.take().unwrap();
+        app.happens(Event::Woke(timer));
+        assert_ne!(app.socket, old);
+        app.welcome(START + half_day);
+    }
+    app.write("c", "a thought");
+    assert_eq!(app.talks.trouble(), None);
+
+    // The computer sleeps for longer than that. When it wakes up, the old connection is still
+    // there, as far as anybody here knows, and that alone opens nothing.
+    app.time.0.fetch_add(15 * DAY, Relaxed);
+    app.restart();
+    assert_eq!(app.draft("c"), "");
+    let timer = app.retry.take().unwrap();
+    app.happens(Event::Woke(timer));
+    assert_eq!(app.draft("c"), "");
+    app.reconnect(START + 31);
+    assert_eq!(app.draft("c"), "a thought");
+}
+
 #[test]
 fn a_change_of_another_feature_survives_a_restart_too() {
     let mut app = App::new();
