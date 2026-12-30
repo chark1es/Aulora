@@ -1859,6 +1859,16 @@ fn the_title_of_a_card_outlasts_its_form_until_the_card_is_there() {
 }
 
 #[test]
+fn a_title_that_is_only_a_number_can_be_copied_too() {
+    let mut app = App::connected();
+    let name = card_draft(PULL);
+    app.call(|services, accounts, now| services.open_making(accounts, PULL, now));
+    app.slow = true;
+    app.call(|services, accounts, now| services.typed(accounts, &name, "404".into(), now));
+    assert_eq!(app.services.unwritten_words(), ["404"]);
+}
+
+#[test]
 fn a_calendar_without_a_connection_shows_what_it_knows_and_reminds_once() {
     let mut app = App::connected();
     let from = START + 2 * HOUR;

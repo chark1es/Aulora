@@ -172,7 +172,8 @@ impl Drafts {
     pub fn unwritten_words(&self) -> Vec<String> {
         let all = self.unwritten().map(|(slot, text)| {
             let form = (!is_text(slot)).then(|| serde_json::from_str(text).ok());
-            match form.flatten() {
+            // The title of a card is no form, and can be a number.
+            match form.flatten().filter(serde_json::Value::is_object) {
                 Some(form) => {
                     let mut lines = vec![];
                     read_out(&form, &mut lines);
