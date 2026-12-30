@@ -275,13 +275,16 @@ pub(super) async fn begin(ctx: &mut Ctx, action: UpdateAction, row: &UpdateRow) 
 }
 
 /// This version runs, so the backup from before it was installed is the way back from it. The
-/// one from the update before may go.
+/// one from the update before may go. After several attempts it is the newest whose dump lacks a
+/// migration of this version: a later one can be from after an earlier attempt had landed. If the
+/// version brought no migration, nobody needs a dump to go back.
 pub(super) async fn proved(db: &mut PgConnection, version: &str, now: i64) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE backup_runs SET accepted_at = $2 WHERE accepted_at IS NULL AND id = (
             SELECT id FROM backup_runs WHERE update_to = $1
                 AND state IN ('succeeded', 'incomplete')
-            ORDER BY requested_at DESC LIMIT 1)",
+            ORDER BY coalesce(dump_schema < (SELECT max(version) FROM _sqlx_migrations), false)
+                DESC, requested_at DESC LIMIT 1)",
     )
     .bind(version)
     .bind(now)
