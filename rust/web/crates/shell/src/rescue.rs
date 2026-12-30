@@ -6,7 +6,7 @@
 //! are in the same stream, so they go with it.
 use aulora_storage::{Error, Result, Store};
 use aulora_web_client::decode;
-use std::collections::BTreeMap;
+use serde_json::{Map, Value};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Rescued {
@@ -15,15 +15,32 @@ pub(crate) struct Rescued {
     pub text: String,
 }
 
-/// The names by slot. Second is the field with the words, if the draft is JSON.
-type Places = BTreeMap<String, (String, Option<String>)>;
+/// The name of a draft. They are in a list, because a map of them would bring one more copy of the
+/// code for maps into the first screen.
+struct Named {
+    slot: String,
+    place: String,
+    /// The one with the words, if the draft is JSON.
+    field: Option<String>,
+}
 
 /// The slot of the names. No other one begins with a colon.
 const PLACES: &str = ":places";
 
-fn places(store: &Store, stream: &str) -> Places {
+/// In the order of their slots. Each is stored as `"slot": ["place", "field"]`.
+fn places(store: &Store, stream: &str) -> Vec<Named> {
     let kept = store.draft(stream, PLACES).unwrap_or_default();
-    decode(kept.text.as_bytes()).unwrap_or_default()
+    let Some(Value::Object(all)) = decode(kept.text.as_bytes()) else {
+        return vec![];
+    };
+    let named = |(slot, own): (&String, &Value)| {
+        Some(Named {
+            slot: slot.clone(),
+            place: own.get(0)?.as_str()?.to_owned(),
+            field: own.get(1)?.as_str().map(str::to_owned),
+        })
+    };
+    all.iter().filter_map(named).collect()
 }
 
 fn write(store: &mut Store, stream: &str, slot: &str, text: &str) {
@@ -34,11 +51,17 @@ fn write(store: &mut Store, stream: &str, slot: &str, text: &str) {
     }
 }
 
-fn keep(store: &mut Store, stream: &str, places: &Places) {
+fn keep(store: &mut Store, stream: &str, places: &[Named]) {
     let text = if places.is_empty() {
         String::new()
     } else {
-        serde_json::to_string(places).unwrap_or_default()
+        let mut all = Map::new();
+        for Named { slot, place, field } in places {
+            let field = field.as_deref().map_or(Value::Null, Value::from);
+            let own = vec![Value::from(place.as_str()), field];
+            all.insert(slot.clone(), Value::Array(own));
+        }
+        serde_json::to_string(&Value::Object(all)).unwrap_or_default()
     };
     write(store, stream, PLACES, &text);
 }
@@ -51,10 +74,11 @@ pub(crate) fn name(
     place: Option<(String, Option<String>)>,
 ) {
     let mut all = places(store, stream);
-    match place {
-        Some(place) => all.insert(slot.to_owned(), place),
-        None => all.remove(slot),
-    };
+    all.retain(|own| own.slot != slot);
+    if let Some((place, field)) = place {
+        let slot = slot.to_owned();
+        all.push(Named { slot, place, field });
+    }
     keep(store, stream, &all);
 }
 
@@ -76,12 +100,12 @@ fn has_words(text: &str) -> bool {
 
 /// The words of all drafts that have a name. Second is whether one of them has no field for its
 /// words, such as a note that was too long for that.
-fn named(store: &Store, stream: &str, places: &Places) -> (Vec<Rescued>, bool) {
+fn named(store: &Store, stream: &str, places: &[Named]) -> (Vec<Rescued>, bool) {
     let mut is_damaged = false;
-    let words = |(slot, (place, field)): (&String, &(String, Option<String>))| {
+    let words = |Named { slot, place, field }: &Named| {
         let mut text = store.draft(stream, slot).ok()?.text;
         if let Some(field) = field.as_ref().filter(|_| has_words(&text)) {
-            let whole: Option<serde_json::Value> = decode(text.as_bytes());
+            let whole: Option<Value> = decode(text.as_bytes());
             let own = whole.and_then(|whole| Some(whole[field.as_str()].as_str()?.to_owned()));
             is_damaged |= own.is_none();
             text = own?;
@@ -133,7 +157,7 @@ pub(crate) fn unsent(store: &Store, streams: &[&str]) -> Unsent {
         if !streams.contains(&one.stream.as_str()) {
             continue;
         }
-        let saved: Option<serde_json::Value> = decode(&one.payload);
+        let saved: Option<Value> = decode(&one.payload);
         let body = saved.and_then(|saved| Some(saved["args"]["body"].as_str()?.to_owned()));
         if let Some(body) = body.filter(|body| has_words(body)) {
             messages.push((one.id, unnamed(body)));
@@ -149,14 +173,14 @@ pub(crate) fn unsent(store: &Store, streams: &[&str]) -> Unsent {
 /// Takes the drafts with a name whose slots begin with this. Second is whether one of them, or
 /// the names, can't be read.
 pub(crate) fn take(store: &mut Store, stream: &str, prefix: &str) -> (Vec<Rescued>, bool) {
-    let (own, others): (Places, Places) = places(store, stream)
+    let (own, others): (Vec<Named>, Vec<Named>) = places(store, stream)
         .into_iter()
-        .partition(|(slot, _)| slot.starts_with(prefix));
-    let mut slots = own.keys().map(String::as_str).chain([PLACES]);
+        .partition(|own| own.slot.starts_with(prefix));
+    let mut slots = own.iter().map(|own| own.slot.as_str()).chain([PLACES]);
     let is_damaged = slots.any(|slot| is_unread(&store.draft(stream, slot)));
     let (words, is_wordless) = named(store, stream, &own);
     if !own.is_empty() {
-        for slot in own.keys() {
+        for Named { slot, .. } in &own {
             clear_draft(store, stream, slot);
         }
         keep(store, stream, &others);

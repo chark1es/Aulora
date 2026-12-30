@@ -24,10 +24,7 @@ use leptos::{
     prelude::*,
     tachys::view::{Mountable, Render, any_view::AnyViewState},
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::time::Duration;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{
     Element, FocusOptions, HtmlElement, ResizeObserver, ResizeObserverEntry, ScrollIntoViewOptions,
@@ -95,7 +92,9 @@ pub struct Rows {
     inner: StoredValue<Inner, LocalStorage>,
     /// What should be drawn, in order.
     shown: RwSignal<Vec<i64>>,
-    drawn: StoredValue<BTreeMap<i64, Drawn>, LocalStorage>,
+    /// Those that are drawn, by their numbers and in that order. There are few, so this is a list: a
+    /// map would be a copy of all of its code for them.
+    drawn: StoredValue<Vec<(i64, Drawn)>, LocalStorage>,
     /// Counts changes of position that `shown` doesn't tell.
     moved: RwSignal<u32>,
     /// The one row that Tab reaches. It stays drawn wherever the list scrolls.
@@ -125,7 +124,7 @@ impl Rows {
                 observer: None,
             }),
             shown: RwSignal::new(vec![]),
-            drawn: StoredValue::new_local(BTreeMap::new()),
+            drawn: StoredValue::new_local(vec![]),
             moved: RwSignal::new(0),
             active: RwSignal::new(None),
             early: RwSignal::new(false),
@@ -299,14 +298,14 @@ impl Rows {
             }
             let from = inner.first + inner.heights.at(top - OVERSCAN) as i64;
             let to = inner.first + inner.heights.at(bottom + OVERSCAN) as i64;
-            let mut rows: BTreeSet<i64> = (from..=to).collect();
-            let kept = [self.active.get_untracked(), inner.focused];
-            rows.extend(
-                kept.into_iter()
-                    .flatten()
-                    .filter(|r| inner.index(*r).is_some()),
-            );
-            rows.into_iter().collect()
+            let mut rows: Vec<i64> = (from..=to).collect();
+            let kept = [self.active.get_untracked(), inner.focused].into_iter();
+            for row in kept.flatten().filter(|row| inner.index(*row).is_some()) {
+                if let Err(at) = rows.binary_search(&row) {
+                    rows.insert(at, row);
+                }
+            }
+            rows
         });
         let early = top < 2. * f64::from(frame.client_height());
         if self.early.get_untracked() != early {
@@ -349,33 +348,38 @@ impl Rows {
         };
         let list: &Element = &list;
         // Taken out, because drawing a row runs code that can use the store.
-        let mut drawn = self
-            .drawn
-            .try_update_value(std::mem::take)
-            .unwrap_or_default();
-        let gone = |number: &i64| rows.binary_search(number).is_err();
-        for (_, mut row) in drawn.extract_if(.., |number, _| gone(number)) {
-            row.state.unmount();
-            row.owner.cleanup();
+        let before = self.drawn.try_update_value(std::mem::take);
+        let mut drawn = Vec::with_capacity(rows.len());
+        for (number, mut row) in before.unwrap_or_default() {
+            if rows.binary_search(&number).is_ok() {
+                drawn.push((number, row));
+            } else {
+                row.state.unmount();
+                row.owner.cleanup();
+            }
         }
         let mut next: Option<Element> = None;
         for number in rows.iter().rev() {
-            if !drawn.contains_key(number) {
-                let owner = parent.child();
-                let mut state = owner.with(|| item(*number).build());
-                state.mount(list, next.as_ref().map(AsRef::as_ref));
-                let Some(element) = state.elements().into_iter().next() else {
-                    continue;
-                };
-                self.watch(&element);
-                let row = Drawn {
-                    element,
-                    state,
-                    owner,
-                };
-                drawn.insert(*number, row);
-            }
-            next = drawn.get(number).map(|row| row.element.clone());
+            let at = match drawn.binary_search_by_key(number, |(own, _)| *own) {
+                Ok(at) => at,
+                Err(at) => {
+                    let owner = parent.child();
+                    let mut state = owner.with(|| item(*number).build());
+                    state.mount(list, next.as_ref().map(AsRef::as_ref));
+                    let Some(element) = state.elements().into_iter().next() else {
+                        continue;
+                    };
+                    self.watch(&element);
+                    let row = Drawn {
+                        element,
+                        state,
+                        owner,
+                    };
+                    drawn.insert(at, (*number, row));
+                    at
+                }
+            };
+            next = Some(drawn[at].1.element.clone());
         }
         self.drawn.try_set_value(drawn);
     }
@@ -553,7 +557,7 @@ impl Rows {
                 pause.clear();
             }
         });
-        self.drawn.try_set_value(BTreeMap::new());
+        self.drawn.try_set_value(vec![]);
     }
 
     fn tab_stop(&self) -> Option<i64> {
