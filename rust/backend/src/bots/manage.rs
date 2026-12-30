@@ -304,6 +304,8 @@ impl Handle for Deploy {
             .await?;
         holders::hold(ctx, &bot.id, Held::Code, &actor.user).await?;
         beyond.leave(ctx, &bot, &actor.user, Change::Code).await?;
+        // It goes on with its session, also in a call. A moderator can have put this person out.
+        ctx.access_changed(Some(&bot.user));
         changed(ctx, &bot.id);
         let metadata = json!({"revision": self.revision});
         actor.note(ctx, "bot.deploy", &bot.id, metadata).await

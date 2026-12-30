@@ -359,6 +359,7 @@ impl Handle for CreateCategory {
         .bind(&name)
         .execute(ctx.db())
         .await?;
+        bots::category_made(ctx, &id).await?;
         categories_changed(ctx);
         audit(ctx, "category.create", Some(&id), json!({"name": name})).await?;
         Ok(id)

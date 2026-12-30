@@ -10,6 +10,7 @@ use crate::{Module, Result, access::CodeKey};
 use aulora_api::{
     Id,
     access::{Addon, EVERYONE, Settings},
+    bots::AT_THE_DOOR,
 };
 use aulora_crypto::{Context, scope};
 use serde::Deserialize;
@@ -807,6 +808,13 @@ pub(super) struct GrantRow {
     pub allowed_channel_ids: Option<Vec<String>>,
 }
 
+impl GrantRow {
+    /// No bot lets guests into calls any more.
+    pub fn grants(&self) -> i64 {
+        self.grants.0 & !(AT_THE_DOOR.bits() as i64)
+    }
+}
+
 impl Import for BotGrants {
     const FEATURE: &'static str = FEATURE;
     const TABLE: &'static str = "bots";
@@ -822,7 +830,7 @@ impl Import for BotGrants {
                  WHERE user_id = $1 AND bot_grants IS NOT NULL",
             )
             .bind(&row.user_id)
-            .bind(row.grants.0)
+            .bind(row.grants())
             .bind(row.allowed_channel_ids.is_some())
             .execute(to.db())
             .await?;
@@ -856,7 +864,7 @@ impl Import for BotGrants {
                 let expected: BTreeSet<&String> =
                     row.allowed_channel_ids.iter().flatten().collect();
                 let channels: BTreeSet<&String> = channels.iter().collect();
-                grants == Some(row.grants.0)
+                grants == Some(row.grants())
                     && scoped == row.allowed_channel_ids.is_some()
                     && channels == expected
             });

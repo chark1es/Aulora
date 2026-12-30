@@ -27,9 +27,14 @@ pub mod path {
     pub const MCP: &str = "/api/mcp";
 }
 
+/// Whoever lets somebody into a call vouches for them, and a program can't. Bots of 1.x could have
+/// these.
+pub const AT_THE_DOOR: Permissions =
+    Permissions::of(&[Permission::CreateGuestLinks, Permission::ManageGuestAccess]);
+
 /// No bot ever gets these. They would let whoever controls its code reach
 /// further than what the owner looked at.
-pub const BLOCKED: Permissions = Permissions::of(&[
+pub const BLOCKED: Permissions = AT_THE_DOOR.with(Permissions::of(&[
     Permission::Administrator,
     Permission::ManageRoles,
     Permission::ManageWorkspace,
@@ -38,7 +43,7 @@ pub const BLOCKED: Permissions = Permissions::of(&[
     Permission::CreateInvites,
     Permission::DeleteInvites,
     Permission::ViewAuditLog,
-]);
+]));
 
 pub const MAX_BOTS: usize = 25;
 pub const MAX_FILES: usize = 50;
@@ -504,7 +509,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_blocked_rights_are_those_of_1x() {
+    fn the_blocked_rights_are_those_of_1x_and_the_door() {
         // `packages/core/src/bots.ts` is the original.
         let source = include_str!("../../../../packages/core/src/bots.ts");
         let list = source.split("BOT_BLOCKED_PERMISSIONS: bigint =").nth(1);
@@ -516,7 +521,7 @@ mod tests {
         names.sort();
         let mut ours: Vec<String> = Permission::ALL
             .iter()
-            .filter(|permission| BLOCKED.contains(**permission))
+            .filter(|permission| BLOCKED.without(AT_THE_DOOR).contains(**permission))
             .map(|permission| format!("{permission:?}"))
             .collect();
         ours.sort();

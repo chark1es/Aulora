@@ -190,7 +190,7 @@ pub fn part(page: Page) -> AnyView {
     let groups: Vec<AnyView> = groups.collect();
     let content = view! {
         <p class="hint">
-            "You can give only what you have yourself. No bot can manage the workspace, its roles, invites, bots or webhooks, or read the audit log."
+            "You can give only what you have yourself. No bot can manage the workspace, its roles, invites, bots or webhooks, read the audit log, or let guests into calls."
         </p>
         {groups}
         <fieldset class="rights">

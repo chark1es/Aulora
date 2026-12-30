@@ -228,14 +228,42 @@ pub(super) async fn put_out_with(
         let Some(running) = calls::live_call(ctx.db(), &call).await? else {
             continue;
         };
-        if host::may_be_in(ctx.db(), &by, &running, now).await? {
-            continue;
+        if !host::may_be_in(ctx.db(), &by, &running, now).await? {
+            put_out(ctx, &call, &by, &id, "hostLostPlace").await?;
         }
-        calls::unseat_guest(ctx, &id, true).await?;
-        // Without a seat, nothing else would say so.
-        left(ctx, &id).await?;
-        let about = json!({"call": call, "because": "hostLostPlace", "admittedBy": by});
-        access::audit(ctx, "guestCall.remove", Some(&id), about).await?;
+    }
+    Ok(())
+}
+
+async fn put_out(ctx: &mut Ctx, call: &Id, by: &Id, guest: &Id, because: &str) -> Result<()> {
+    calls::unseat_guest(ctx, guest, true).await?;
+    // Without a seat, nothing else would say so.
+    left(ctx, guest).await?;
+    let about = json!({"call": call, "because": because, "admittedBy": by});
+    access::audit(ctx, "guestCall.remove", Some(guest), about).await
+}
+
+/// A bot has stopped, because somebody who held it lost their place somewhere. Its links end, and
+/// the guests whom it let in go, wherever the bot itself may still be.
+pub(crate) async fn end_guests_of(ctx: &mut Ctx, bot: &Id) -> Result<()> {
+    let now = ctx.now;
+    sqlx::query(
+        "UPDATE guest_links SET revoked_at = $2 WHERE created_by = $1 AND revoked_at IS NULL",
+    )
+    .bind(bot.as_str())
+    .bind(now)
+    .execute(ctx.db())
+    .await?;
+    let inside: Vec<(String, String)> = sqlx::query_as(
+        "SELECT call_id, id FROM guests WHERE status = 'admitted' AND admitted_by = $1
+            AND call_id IS NOT NULL ORDER BY call_id, id",
+    )
+    .bind(bot.as_str())
+    .fetch_all(ctx.db())
+    .await?;
+    for (call, guest) in inside {
+        let (call, guest) = (stored_id(call)?, stored_id(guest)?);
+        put_out(ctx, &call, bot, &guest, "botStopped").await?;
     }
     Ok(())
 }

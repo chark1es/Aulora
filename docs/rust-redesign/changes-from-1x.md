@@ -475,6 +475,8 @@ a /48, of 16 in all.
 | Every member could ask for the names of all webhooks. | They get those of channels that they see. | Nobody who only reads messages. A webhook that moved to a hidden channel has no name in its old one. | Nothing. |
 | A bot's list of channels had their overrides and people. | It hasn't. | Bots that read them. | Nothing. |
 | Logs showed what a program printed. | Values of its variables and Aulora's tokens are blacked out. | People who print secrets to look at them. | Nothing. |
+| A bot could have the rights to invite guests into calls and let them in. | It can't. The move takes them away. | Bots that did that. No method of the SDKs did. | Let a person do it. |
+| Whoever was put out of a call could come back through a bot that they ran. | The bot goes out of that call too, until a moderator lets them in again. | People who run a bot that joins calls. | Nothing. |
 | A bot's log stayed, whoever ran it. | It is emptied when somebody makes its token or deploys its code who did neither before. | People who take over a bot. | Copy the log before that, if it is still needed. |
 
 ### More forgiving

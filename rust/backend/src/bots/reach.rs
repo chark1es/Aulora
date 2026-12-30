@@ -47,7 +47,7 @@ pub(super) struct Beyond {
     pub channels: HashMap<Id, Permissions>,
     conversations: HashMap<Id, Permissions>,
     /// Those that only the bot may change.
-    categories: HashSet<Id>,
+    pub categories: HashSet<Id>,
     /// Private boards and files that name the bot. One that the bot owns isn't among them: it
     /// comes with the bot, like its code.
     pub boards: HashSet<Id>,
@@ -113,6 +113,16 @@ impl Beyond {
         self.boards.retain(|id| !before.boards.contains(id));
         self.files.retain(|id| !before.files.contains(id));
         self
+    }
+
+    /// Without these rights in one channel.
+    pub fn except_in(&mut self, channel: &Id, given: Permissions) {
+        if let Some(more) = self.channels.get_mut(channel) {
+            *more = more.without(given);
+            if more.is_empty() {
+                self.channels.remove(channel);
+            }
+        }
     }
 
     /// Without these rights, wherever they are.
@@ -315,7 +325,12 @@ mod tests {
         assert!(new.is_more() && new.boards.is_empty() && new.files.is_empty());
         assert!(!before.clone().since(&before).is_more());
 
-        // A right that the bot was given on purpose counts everywhere, and nothing beside it.
+        // A right that the bot was given on purpose, and nothing beside it.
+        let mut now = before.clone();
+        now.except_in(&id("b"), read);
+        assert_eq!(now, before);
+        now.except_in(&id("a"), read);
+        assert!(now.channels.is_empty() && now.categories == before.categories);
         let mut now = before;
         now.except(Permissions::of(&[Permission::ManageChannels]));
         assert!(now.categories.is_empty() && now.channels[&id("a")] == read);

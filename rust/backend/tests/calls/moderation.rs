@@ -1,6 +1,10 @@
 //! What moderators do to others.
 use crate::world::{World, code, enter, id, media, users};
-use aulora_api::{Code, access::Permission, calls::*};
+use aulora_api::{
+    Code,
+    access::{Permission, Permissions},
+    calls::*,
+};
 use serde_json::json;
 
 fn silence(call: &Call, user: &str, silenced: bool) -> Silence {
@@ -31,7 +35,7 @@ async fn only_someone_named_for_it_can_take_a_microphone_away() {
     let token = world.connect(&mira, &call.id, generation).await;
     // Bit 50 isn't part of being an owner or an administrator, and `chair` holds
     // the old permission, which only ends calls.
-    assert!(!aulora_api::access::Permissions::ALL.has(Permission::ModerateAudio));
+    assert!(!Permissions::ALL.has(Permission::ModerateAudio));
     for name in ["owner", "boss", "chair", "sam"] {
         let person = world.person(name).await;
         let refused = world.run(&person, &silence(&call, "mira", true)).await;
@@ -148,6 +152,78 @@ async fn whoever_was_removed_stays_out_of_this_call() {
     assert_eq!(ended.ended_because, Some(EndedBecause::Finished));
     let question = GetRemoved { call: other.id };
     assert!(world.ask(&chair, &question).await.unwrap().is_empty());
+    world.close().await;
+}
+
+/// Taking a removal back needs no rank.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moderator_who_was_put_out_does_not_let_themselves_in() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let (theo, chair) = (world.person("theo").await, world.person("chair").await);
+    let boss = world.person("boss").await;
+    let (call, _) = world.start(&theo, "voice").await;
+    world.join(&chair, &call.id).await;
+    world
+        .run(&boss, &remove(&call, "chair", true))
+        .await
+        .unwrap();
+    let refused = world.run(&chair, &remove(&call, "chair", false)).await;
+    assert_eq!(code(refused), Code::Denied);
+    let refused = world.run(&chair, &enter(&chair, &call.id)).await;
+    assert_eq!(code(refused), Code::Denied);
+    world
+        .run(&boss, &remove(&call, "chair", false))
+        .await
+        .unwrap();
+    world.join(&chair, &call.id).await;
+    world.close().await;
+}
+
+/// They would hear everything through it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_goes_out_with_whoever_holds_it() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let (mira, theo) = (world.person("mira").await, world.person("theo").await);
+    let boss = world.person("boss").await;
+    let bot = world.person("bot_b").await;
+    let rights = Permissions::of(&[
+        Permission::ViewChannel,
+        Permission::Connect,
+        Permission::MuteMembers,
+    ]);
+    // `theo` may end calls too, and made its token.
+    world
+        .sql(&format!(
+            "INSERT INTO member_roles VALUES ('theo', 'chairs');
+             INSERT INTO members (user_id, joined_at, bot_grants) VALUES ('bot_b', 8, {});
+             INSERT INTO bots (id, user_id, name, created_by, created_at, revision, status_at)
+                VALUES ('b', 'bot_b', 'Helper', 'theo', 8, 1, 8);
+             INSERT INTO bot_holders (bot_id, held, user_id, beyond, above)
+                VALUES ('b', 'token', 'theo', '{{}}', 0)",
+            rights.bits()
+        ))
+        .await;
+    let (call, _) = world.start(&mira, "voice").await;
+    world.join(&theo, &call.id).await;
+    world.join(&bot, &call.id).await;
+    world
+        .run(&boss, &remove(&call, "theo", true))
+        .await
+        .unwrap();
+    assert_eq!(users(&world.see(&mira, &call.id).await), ["mira"]);
+    let refused = world.run(&bot, &enter(&bot, &call.id)).await;
+    assert_eq!(code(refused), Code::Denied);
+    let refused = world.run(&bot, &remove(&call, "theo", false)).await;
+    assert_eq!(code(refused), Code::Denied);
+    world
+        .run(&boss, &remove(&call, "theo", false))
+        .await
+        .unwrap();
+    world.join(&bot, &call.id).await;
     world.close().await;
 }
 

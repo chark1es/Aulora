@@ -55,6 +55,7 @@ to join that call themselves.
   someone who may be there has vouched for them. It doesn't matter who made the link, or whether that person was in the
   call, and leaving a call loses nothing. `guests::put_out_with` does it in the same transaction, and the log has
   `guestCall.remove` with `because: hostLostPlace`. The guest can knock again if their link still works.
+- **A bot answers for no guest.** It gets neither `CreateGuestLinks` nor `ManageGuestAccess`.
 - **A meeting has its own guests.** Once an invite-only meeting has the call of a channel, a link to the channel
   leads nowhere, and nobody lets its guests in. While the door of a meeting is closed, only its hosts let guests in.
 - **The client makes the code and the token,** and the server stores only hashes. A lost answer can

@@ -462,6 +462,44 @@ async fn a_guest_goes_with_whoever_let_them_in() {
     }
 }
 
+/// No bot lets guests in any more, and one can have brought some from 1.x.
+#[tokio::test(flavor = "multi_thread")]
+async fn guests_of_a_bot_go_when_its_holder_does() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let (boss, theo) = (hall.person("boss").await, hall.person("theo").await);
+    let (call, _, _) = hall.arrive(&theo, "voice").await;
+    hall.arrive(&boss, "voice").await;
+    let link = hall.link(&boss, |_| {}).await;
+    let (own, other) = (Guest::new("Anna"), Guest::new("Kim"));
+    let anna = hall.receive(&boss, &call, &link, &own).await;
+    hall.receive(&boss, &call, &link, &other).await;
+    let rights = Permissions::of(&[Permission::ViewChannel, Permission::Connect]);
+    hall.sql(&format!(
+        "INSERT INTO users (id, created_at) VALUES ('bot_b', 8);
+         INSERT INTO members (user_id, joined_at, bot_grants) VALUES ('bot_b', 8, {});
+         INSERT INTO bots (id, user_id, name, created_by, created_at, revision, status_at)
+            VALUES ('b', 'bot_b', 'Helper', 'mira', 8, 1, 8);
+         INSERT INTO bot_holders (bot_id, held, user_id, beyond, above)
+            VALUES ('b', 'token', 'mira', '{{}}', 0);
+         UPDATE guest_links SET created_by = 'bot_b';
+         UPDATE guests SET admitted_by = 'bot_b' WHERE id = '{anna}'",
+        rights.bits()
+    ))
+    .await;
+    let kick = |user: &str| Kick { user: id(user) };
+    // The bot itself could still be there, whoever goes.
+    hall.run(&boss, &kick("sam")).await.unwrap();
+    assert_eq!(own.look(&hall).await.status, GuestStatus::Admitted);
+    hall.run(&boss, &kick("mira")).await.unwrap();
+    assert_eq!(own.look(&hall).await.status, GuestStatus::Left);
+    assert_eq!(other.look(&hall).await.status, GuestStatus::Admitted);
+    let answer = hall.post(path::PREVIEW, "", &json!({"code": link})).await;
+    assert_ne!(answer.0, 200);
+    hall.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn guests_of_a_meeting_concern_only_whoever_may_join_it() {
     for (channel, refused) in [(None, Code::NotFound), (Some(id("voice")), Code::Denied)] {

@@ -78,7 +78,9 @@ fn tools(scope: McpScope) -> Vec<Tool> {
         ),
         tool(
             "read_logs",
-            "Read the newest stdout, stderr and system lines of a hosted bot, oldest first.",
+            "Read the newest stdout, stderr and system lines of a hosted bot, oldest first. They \
+             can quote everything that the bot reads, also from conversations, private boards and \
+             files that the person you work for isn't in.",
             schema(
                 json!({
                     "botId": bot,

@@ -247,6 +247,56 @@ async fn whoever_loses_a_right_in_one_channel_loses_the_bot_that_has_it() {
     server.close().await;
 }
 
+/// Somebody can hold a right in one channel only. What the bot was given over their head elsewhere
+/// doesn't let them keep it there.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_had_a_right_in_one_channel_only_loses_the_bot_with_it() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let manage = Permissions::of(&[Permission::ManageChannels]);
+    let exception = format!(
+        "INSERT INTO overrides VALUES (NULL, 'random', NULL, 'admin', {}, 0)",
+        manage.bits()
+    );
+    sql(&server, &exception).await;
+    let bot = talking(&server, "Helper").await;
+    let (token, session) = token_of(&server, "admin", &bot.id).await;
+    let works = async || {
+        let hi = text("random", "hi");
+        (
+            exchange(&server, &token).await.0,
+            order(&server, &session, &hi).await.0,
+        )
+    };
+    // `admin` may do that in this channel, and nowhere else.
+    let rights = TALKS.with(manage);
+    grant(&server, "owner", &bot.id, rights, Some(&["random"]))
+        .await
+        .unwrap();
+    assert_eq!(works().await, WORKS);
+    // Nobody loses anything by a new category, also when the server looks again.
+    let new = CreateCategory {
+        name: "News".into(),
+    };
+    run(&server, "owner", new).await.unwrap();
+    assert_eq!(works().await, WORKS);
+    let nobody = BlockUsers {
+        channel: id("general"),
+        users: vec![],
+    };
+    run(&server, "owner", nobody).await.unwrap();
+    assert_eq!(works().await, WORKS);
+
+    let clear = ClearOverride {
+        scope: Scope::Channel(id("random")),
+        target: Target::Member(id("admin")),
+    };
+    run(&server, "owner", clear).await.unwrap();
+    assert_eq!(works().await, OVER);
+    server.close().await;
+}
+
 /// The server began to compare more rights. What was noted until then says nothing about them.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_update_that_compares_more_stops_no_bot_that_was_let_in() {
