@@ -11,14 +11,15 @@ use leptos::{prelude::*, task::spawn_local};
 
 /// Someone who isn't a member yet has no text. An error is why nobody knows what it is now.
 async fn look(shell: Shell, user: Id, bio: Text) -> Result<(), Failure> {
+    let asked = bio.ask();
     let found = shell.http().ask(&GetProfile { user }).await?;
-    bio.follow_beside(found.bio.unwrap_or_default());
+    bio.answer(asked, found.bio.unwrap_or_default());
     Ok(())
 }
 
 #[component]
 pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
-    let (name, bio) = (Text::new(""), Text::new(""));
+    let (name, bio) = (Text::new(""), Text::long());
     shell.protect(Signal::derive(move || {
         name.is_changed() || bio.is_changed()
     }));
