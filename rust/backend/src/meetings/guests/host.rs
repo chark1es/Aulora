@@ -117,6 +117,7 @@ pub(in crate::meetings) async fn lobby(
     for raw in rows {
         let Guest {
             id,
+            link_by,
             name,
             affiliation,
             status,
@@ -133,6 +134,7 @@ pub(in crate::meetings) async fn lobby(
             name: open(state, &id, &name),
             affiliation: affiliation.map(|text| open(state, &id, &text)),
             guest: id,
+            link_by: Some(link_by),
             requested_at,
             admitted_at,
             expires_at,

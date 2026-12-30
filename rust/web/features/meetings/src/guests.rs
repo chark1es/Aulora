@@ -8,10 +8,11 @@ use aulora_api::{
     access::Addon,
     guests::{AdmitGuest, DenyGuest, LobbyGuest},
 };
-use aulora_client_calls::invite::{Lobbies, waiting};
+use aulora_client_calls::invite::{Lobbies, made_by, waiting};
 use aulora_web_calls::present;
 use aulora_web_identity::run;
 use aulora_web_ui::{For, Show};
+use aulora_web_workspace::workspace;
 use leptos::prelude::*;
 
 /// Reads the guests of a call that this person answers for. Tracks them.
@@ -42,9 +43,16 @@ pub fn who(guest: &LobbyGuest) -> String {
 fn asks(book: Book, guest: LobbyGuest) -> AnyView {
     let name = who(&guest);
     let id = StoredValue::new(guest.guest);
+    // Whoever lets them in vouches for them, and may want to ask this person first.
+    let link = guest.link_by.map(|by| {
+        view! { <span class="hint">{move || made_by(&workspace().name(&by))}</span> }
+    });
     view! {
         <li class="row">
-            <span>{name.clone()}</span>
+            <span class="meeting">
+                <span>{name.clone()}</span>
+                {link}
+            </span>
             <span class="answers">
                 <button
                     class="button primary"

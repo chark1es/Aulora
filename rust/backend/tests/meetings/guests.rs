@@ -331,7 +331,11 @@ async fn whoever_lost_a_channel_lets_nobody_into_its_call() {
     let anna = Guest::new("Anna");
     assert_eq!(anna.knock(&hall, &link).await.0, 200);
     let change: LobbyChange = event(&mut screen, "lobby").await;
-    assert_eq!(change.lobby.unwrap().pending[0].name, "Anna");
+    let there = change.lobby.unwrap().pending.remove(0);
+    assert_eq!(
+        (there.name.as_str(), there.link_by),
+        ("Anna", Some(id("mira")))
+    );
     let waiting = hall.lobby(&mira, &call).await.pop().unwrap().guest;
     let lobby = GetLobby { call: call.clone() };
     // An owner holds every right and isn't in this channel.
@@ -439,7 +443,7 @@ async fn a_guest_goes_with_whoever_let_them_in() {
                 hall.run(&boss, &remove).await.unwrap();
             }
         }
-        assert_eq!(own.look(&hall).await.status, GuestStatus::Left, "{way}");
+        assert_eq!(own.look(&hall).await.status, GuestStatus::PutOut, "{way}");
         assert_eq!(
             other.look(&hall).await.status,
             GuestStatus::Admitted,
@@ -486,6 +490,10 @@ async fn guests_of_a_meeting_concern_only_whoever_may_join_it() {
             max_uses: None,
         };
         assert_eq!(code(hall.run(&ears, &own).await), refused);
+        let of_meeting = GuestLinks {
+            call: None,
+            meeting: Some(meeting.clone()),
+        };
         let (call, generation) = hall.enter(&mira, &meeting).await;
         hall.connect(&mira, &call.id, generation).await;
         let link = hall
@@ -504,6 +512,11 @@ async fn guests_of_a_meeting_concern_only_whoever_may_join_it() {
         };
         assert_eq!(hall.ask(&ears, &lobby).await.unwrap(), None);
         assert_eq!(code(hall.run(&ears, &admit).await), Code::NotFound);
+        // In a channel they see the meeting, and still no link of somebody else.
+        match hall.ask(&ears, &of_meeting).await {
+            Ok(links) => assert!(refused == Code::Denied && links.is_empty()),
+            Err(e) => assert_eq!((refused, e.code()), (Code::NotFound, Code::NotFound)),
+        }
 
         // On the list, and off it again.
         let mut screen = hall.server.connect(&ears.token).await;
@@ -516,6 +529,7 @@ async fn guests_of_a_meeting_concern_only_whoever_may_join_it() {
         let there: LobbyChange = event(&mut screen, "lobby").await;
         let there = there.lobby.unwrap();
         assert_eq!((there.pending.len(), there.admitted.len()), (1, 1));
+        let made = hall.ask(&ears, &of_meeting).await.unwrap().remove(0);
         hall.run(&mira, &invite(&["theo"])).await.unwrap();
         let gone: LobbyChange = event(&mut screen, "lobby").await;
         assert_eq!((gone.call, gone.lobby), (call.id.clone(), None));
@@ -537,6 +551,10 @@ async fn guests_of_a_meeting_concern_only_whoever_may_join_it() {
         hall.run(&mira, &leave).await.unwrap();
         let gone: LobbyChange = event(&mut screen, "lobby").await;
         assert_eq!(gone.lobby, None);
+        // Whoever manages guests and knows its ID ends a link that they can't list.
+        hall.run(&ears, &revoke(&made.id)).await.unwrap();
+        let ended = hall.ask(&mira, &of_meeting).await.unwrap();
+        assert!(ended[0].revoked);
         hall.close().await;
     }
 }

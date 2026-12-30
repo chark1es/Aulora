@@ -39,6 +39,8 @@ fn hash(secret: &str) -> Vec<u8> {
 struct Guest {
     id: Id,
     link: Id,
+    /// Who made that link.
+    link_by: Id,
     name: String,
     affiliation: Option<String>,
     client: Option<String>,
@@ -52,13 +54,15 @@ struct Guest {
 
 const GUEST: &str =
     "SELECT g.id, g.link_id, g.name, g.affiliation, g.client, g.decodes, g.status, g.call_id,
-    g.requested_at, g.admitted_at, g.expires_at FROM guests g";
+    g.requested_at, g.admitted_at, g.expires_at,
+    (SELECT l.created_by FROM guest_links l WHERE l.id = g.link_id) AS link_by FROM guests g";
 
 fn guest(raw: PgRow) -> Result<Guest> {
     let call: Option<String> = raw.try_get("call_id")?;
     Ok(Guest {
         id: stored_id(raw.try_get("id")?)?,
         link: stored_id(raw.try_get("link_id")?)?,
+        link_by: stored_id(raw.try_get("link_by")?)?,
         name: raw.try_get("name")?,
         affiliation: raw.try_get("affiliation")?,
         client: raw.try_get("client")?,
@@ -70,6 +74,7 @@ fn guest(raw: PgRow) -> Result<Guest> {
             "removed" => GuestStatus::Removed,
             "left" => GuestStatus::Left,
             "displaced" => GuestStatus::Displaced,
+            "put_out" => GuestStatus::PutOut,
             _ => GuestStatus::Expired,
         },
         call: call.map(stored_id).transpose()?,
@@ -234,6 +239,11 @@ pub(super) async fn put_out_with(
         calls::unseat_guest(ctx, &id, true).await?;
         // Without a seat, nothing else would say so.
         left(ctx, &id).await?;
+        // Why it is over, for the guest. They aren't told about whom.
+        sqlx::query("UPDATE guests SET status = 'put_out' WHERE id = $1 AND status = 'left'")
+            .bind(id.as_str())
+            .execute(ctx.db())
+            .await?;
         let about = json!({"call": call, "because": "hostLostPlace", "admittedBy": by});
         access::audit(ctx, "guestCall.remove", Some(&id), about).await?;
     }

@@ -647,7 +647,7 @@ fn lobby(stage: &Stage, seq: i64, pending: &[&str], admitted: &[&str], cx: &mut 
     let guests = |names: &[&str]| -> Value {
         let guest = |name: &&str| {
             json!({"guest": name.to_lowercase(), "name": name, "affiliation": null,
-                "requestedAt": 0, "expiresAt": 9_000_000_000_000_i64})
+                "linkBy": "mira", "requestedAt": 0, "expiresAt": 9_000_000_000_000_i64})
         };
         names.iter().map(guest).collect()
     };
@@ -670,6 +670,7 @@ fn guests_of_a_channel_are_let_in_and_put_out_with_the_keyboard(cx: &mut TestApp
     stage.sees("2 guests are waiting to be let in.", cx);
     stage.choose("Show guests", cx);
     stage.sees("Let in Ada", cx);
+    stage.sees("Link made by: You", cx);
     // The panel says it now, so the notice above the stage is gone.
     assert!(!stage.page(cx).contains("Show guests"));
     stage.choose("Let in Ada", cx);

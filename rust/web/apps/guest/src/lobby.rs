@@ -103,6 +103,12 @@ async fn preview(http: Http, code: &str) -> Result<Preview, Failure> {
     http.call(path::PREVIEW, &LinkCode { code }).await
 }
 
+/// Whether a link still leads somewhere. Without an answer it may.
+pub async fn still_works(http: Http, code: &str) -> bool {
+    let answer = preview(http, code).await;
+    !answer.is_err_and(|failure| is_gone(&failure))
+}
+
 fn random() -> [u8; 32] {
     let mut random = [0; 32];
     let crypto = dom::window().crypto().expect("a browser of our time");

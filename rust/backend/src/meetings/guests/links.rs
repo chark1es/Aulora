@@ -324,9 +324,11 @@ impl Answer for GuestLinks {
                 let meeting = meetings::find(db, &meeting).await?;
                 let meeting = meeting.ok_or_else(Error::not_found)?;
                 meetings::sees(&state, db, &viewer, &meeting, now).await?;
-                let everyone = viewer.has(Permission::ManageGuestAccess)
+                let manages = viewer.has(Permission::ManageGuestAccess)
                     || viewer.has(Permission::ManageScheduledCalls)
                     || meeting.created_by == user;
+                // A label often names the guest, so seeing the meeting isn't enough.
+                let everyone = manages && meetings::may_join(db, &user, &meeting, now).await?;
                 (None, Some(meeting.id), everyone)
             }
             _ => return Err(Error::invalid("Choose a call or a meeting.")),
