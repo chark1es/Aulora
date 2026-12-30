@@ -23,7 +23,6 @@ use aulora_media_kind::{Coming, Kind};
 pub use aulora_settings::Picture;
 
 use crate::{
-    Client,
     copies::{self, Copies, Kept},
     crew::{Crew, Piece, Pulse},
     drive::{self, Copied, Copying},
@@ -147,11 +146,6 @@ pub fn is_original(file: u64) -> bool {
     drive::is_file(file)
 }
 
-/// Whether somebody can choose very many of these at once. Then a few are done at a time.
-fn has_many(file: u64) -> bool {
-    is_original(file) || Client::is_for_card(file)
-}
-
 pub struct Helper {
     orders: Sender<Order>,
     copies: Arc<Copies>,
@@ -159,12 +153,11 @@ pub struct Helper {
     originals: Arc<Copies>,
     desk: Arc<Desk<Done>>,
     events: Receiver<Done>,
-    /// For the files that go to Drive or to a card.
+    /// For all the files that somebody chooses.
     crew: Crew,
 }
 
-/// So many files for Drive and for cards are opened and copied at the same time. An app can have all
-/// of a picture in memory meanwhile.
+/// So many files that somebody chose are opened and copied at the same time.
 const AT_ONCE: usize = 4;
 /// If nothing of a file has come for so long, the app that has it hangs.
 const PATIENCE: Duration = Duration::from_secs(120);
@@ -271,10 +264,9 @@ impl Helper {
     }
 
     /// Does something for a file in another thread. `tell` gets what came of it there, or nothing
-    /// if it broke off, hangs, or could never begin. Files for Drive and for cards wait for each
-    /// other, because somebody can pick any number of them, so say its number if it is for one.
-    /// Everything else has a thread of its own: a message takes only a few files, and another app can
-    /// take its time.
+    /// if it broke off, hangs, or could never begin. Files that somebody chose wait for each
+    /// other, because they can be many and large, so say its number if it is for one. Those for
+    /// messages and cards go ahead of those for Drive. Everything else has a thread of its own.
     pub fn apart<T: 'static>(
         &self,
         file: Option<u64>,
@@ -285,10 +277,10 @@ impl Helper {
     }
 
     fn begin(&self, file: Option<u64>, piece: Piece) {
-        if file.is_some_and(has_many) {
-            self.crew.give(piece);
-        } else {
-            piece.run();
+        match file {
+            Some(file) if is_original(file) => self.crew.give(piece),
+            Some(_) => self.crew.give_first(piece),
+            None => piece.run(),
         }
     }
 
@@ -456,7 +448,8 @@ fn take_file(
     copy
 }
 
-fn lost(error: &io::Error) -> Lost {
+/// Why there is no copy, for somebody to read.
+pub fn lost(error: &io::Error) -> Lost {
     match error.kind() {
         ErrorKind::FileTooLarge => Lost::TooLarge,
         ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Lost::Full,
@@ -1065,8 +1058,8 @@ mod tests {
                 self.0.fetch_sub(1, SeqCst);
             }
         }
-        // Those for Drive, and those for a card.
-        for (name, first) in [("many", 1 << 62), ("card", (1 << 40) + 1)] {
+        // Those for Drive, for a card, and for messages.
+        for (name, first) in [("many", 1 << 62), ("card", (1 << 40) + 1), ("chat", 1)] {
             let phone = Phone::new(name);
             let helper = phone.helper();
             let (open, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -1088,10 +1081,9 @@ mod tests {
                 assert!(Instant::now() < end, "only {done} are copied");
                 thread::sleep(Duration::from_millis(2));
                 for one in helper.events() {
-                    // An empty one may be no file that a card can have. Here it only counts how many
-                    // there are at once.
+                    // Only Drive has to take an empty one. Here it counts how many there are at once.
                     let is_copied = matches!(one, Done::Taken { copy: Ok(_), .. });
-                    assert!(is_copied || name == "card", "{one:?}");
+                    assert!(is_copied || name != "many", "{one:?}");
                     done += 1;
                 }
             }
