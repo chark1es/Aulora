@@ -1598,8 +1598,8 @@ mod tests {
     #[test]
     fn setup_learns_where_the_second_copy_goes() {
         for file in [COMPOSE, COOLIFY] {
-            let setup = used(&services(file)["setup"]).into_iter();
-            let setup: BTreeSet<String> = setup.map(str::to_owned).collect();
+            let services = services(file);
+            let setup = used(&services["setup"]);
             for name in [
                 "S3_ENDPOINT_URL",
                 "S3_BUCKET",
