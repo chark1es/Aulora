@@ -539,6 +539,44 @@ fn a_change_that_could_not_be_thrown_away_says_so_before_the_app_ends() {
     }
 }
 
+/// After a long time without a connection the store hides everything until the server has
+/// accepted the account again. The app starts before that, and somebody writes.
+#[test]
+fn an_older_draft_that_could_not_be_read_is_not_written_over() {
+    let mut app = opened();
+    app.open("b");
+    app.answer("note", &note("b", 2, "two"));
+    app.cut();
+    app.write("a", "one two");
+    app.write("b", "two and more");
+    app.pass(1000);
+    app.time.0.fetch_add(15 * 24 * 60 * 60 * 1000, Relaxed);
+    app.restart();
+    assert!(has_unsaved(&app.store).is_err() && !app.book().knows_unsaved());
+    assert_eq!(app.book().unsaved().count(), 0);
+    app.open("a");
+    app.reconnect(START + 1);
+    app.belongs(true);
+    app.has(20, &library(vec![summary("a", 1), summary("b", 2)]));
+    app.answer("note", &note("a", 1, "one"));
+    app.cut();
+    app.write("a", "one three");
+    app.pass(5_000);
+    assert_eq!(app.saving("a"), Saving::Unkept);
+    assert_eq!(app.book().trouble(), Some(words::UNREAD));
+
+    // It is read again by itself, and nothing of either is lost.
+    app.store.authorize().unwrap();
+    app.pass(330_000);
+    assert!(app.book().knows_unsaved() && app.book().trouble().is_none());
+    let body = app.page("a").body().to_owned();
+    assert!(body.contains("two") && body.contains("three"), "{body}");
+    assert_eq!(app.page("b").body(), "two and more");
+    app.restart();
+    assert_eq!(app.book().unsaved().count(), 2);
+    assert_eq!(app.page("a").body(), body);
+}
+
 #[test]
 fn the_device_remembers_the_order_of_the_lists() {
     let mut app = opened();

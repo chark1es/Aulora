@@ -79,6 +79,7 @@ fn opened(unsaved: Vec<(Id, aulora_client_notes::Editing)>) -> Came {
     Came::Opened {
         unsaved,
         order: None,
+        whole: true,
     }
 }
 
