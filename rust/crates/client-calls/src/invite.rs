@@ -293,7 +293,7 @@ mod tests {
             let pending = lobbies.pending(&call, now);
             pending.map(|guest| guest.name.as_str()).collect()
         };
-        assert_eq!(lobbies.calls(), [call.clone()]);
+        assert_eq!(lobbies.calls(), std::slice::from_ref(&call));
         assert_eq!(names(9), ["ada", "bo"]);
         assert_eq!(names(10), ["bo"]);
         assert_eq!(lobbies.wake(10), Some(20));
