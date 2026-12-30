@@ -8,7 +8,7 @@ use aulora_api::documents::{CellContent, CellFormat, SheetEdit};
 
 use crate::{
     dates,
-    numbers::{Beside, beside, is_percent, parts_for, unit},
+    numbers::{self, Beside, is_percent, parts_for, unit},
     region::{Order, Region},
 };
 
@@ -561,7 +561,7 @@ fn of(number: &str, value: f64, format: &str) -> String {
             false => format!("{number}, in {unit}"),
         };
     }
-    let own = parts.pop().map(|own| beside(&own));
+    let own = parts.pop().map(|own| numbers::beside(&own));
     let Beside { front, behind, .. } = own.unwrap_or_default();
     let (sign, digits) = match number.strip_prefix('-') {
         Some(rest) => ("-", rest),
