@@ -54,6 +54,9 @@ const INPUTS: [(&str, &[&str]); 5] = [
     ),
 ];
 
+/// What `aulora backup list` says of a backup in the place of another server.
+pub const OF_ANOTHER: &str = "of another server";
+
 fn server(machine: &dyn Machine, args: &[&str]) -> anyhow::Result<String> {
     let exec = ["compose", "exec", "-T", "server", "/aulora"];
     machine.docker(&[&exec[..], args].concat(), None)
@@ -65,16 +68,21 @@ pub fn status(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The backups here and off site from before that moment, which need the old key. It is
-/// written like the name of a backup, and names sort by time.
-fn older_backups(machine: &dyn Machine, since: &str) -> anyhow::Result<Vec<String>> {
+/// The backups here and off site from before that moment: first those of this server, which need
+/// the old key, and then those in the places of others. One of these can be this server at an
+/// earlier address, and nobody can tell from its name. The moment is written like the name of a
+/// backup, and names sort by time. Both only have seconds, so the same second counts.
+fn older_backups(machine: &dyn Machine, since: &str) -> anyhow::Result<(Vec<String>, Vec<String>)> {
     let run = ["compose", "run", "--rm", "-T", "operator", "backup", "list"];
     let list = machine.docker(&run, None)?;
     let names = list.lines().map(str::trim).filter(|line| !line.is_empty());
-    Ok(names
-        .filter(|line| line.split_whitespace().next() < Some(since))
-        .map(str::to_owned)
-        .collect())
+    let older = names.filter(|line| {
+        // `<place>/<name>` if it is in the place of another server.
+        let called = line.split_whitespace().next().unwrap_or_default();
+        called.rsplit('/').next() <= Some(since)
+    });
+    let is_ours = |line: &String| !line.contains(OF_ANOTHER);
+    Ok(older.map(str::to_owned).partition(is_ours))
 }
 
 /// What the server says about its keys: which one is active, and the older ones.
@@ -254,12 +262,25 @@ pub fn remove(
     ));
     if let Some(since) = since {
         match older_backups(machine, since) {
-            Ok(list) if list.is_empty() => {
-                machine.say("There is no such backup here or off site. Think of copies elsewhere.");
+            Ok((ours, others)) => {
+                if !ours.is_empty() {
+                    machine.say(&format!("These need it:\n  {}", ours.join("\n  ")));
+                }
+                if !others.is_empty() {
+                    machine.say(&format!(
+                        "These are in the place of another server. If this one had another address \
+                         before, that is its old place, and then they need it too:\n  {}",
+                        others.join("\n  ")
+                    ));
+                }
+                if ours.is_empty() && others.is_empty() {
+                    machine.say(
+                        "There is no such backup here or off site. Think of copies elsewhere.",
+                    );
+                }
             }
-            Ok(list) => machine.say(&format!("These need it:\n  {}", list.join("\n  "))),
             Err(e) => machine.say(&format!(
-                "The backups can't be listed ({e:#}). Every one with a name before {since} needs it."
+                "The backups can't be listed ({e:#}). Every one with a name up to {since} needs it."
             )),
         }
     }
@@ -337,6 +358,54 @@ mod tests {
         env.save(&place.0.env()).unwrap();
         std::fs::write(place.0.compose(), "").unwrap();
         place
+    }
+
+    /// What it says about the backups if this is the list.
+    fn told_of(list: &'static str) -> String {
+        let place = place(&[
+            (VERSION, "2"),
+            ("AULORA_ENCRYPTION_KEY", "new-key"),
+            (RETIRED, r#"{"1":{"AULORA_ENCRYPTION_KEY":"old-key"}}"#),
+        ]);
+        let fake = Fake::new(move |call| {
+            Ok(if call.contains("keys --json") {
+                KEYS.into()
+            } else if call.contains("backup list") {
+                list.into()
+            } else {
+                String::new()
+            })
+        });
+        assert!(remove(&fake, &place.0, "1", &|| Ok(false)).is_err());
+        fake.said.borrow().join("\n")
+    }
+
+    /// The server had another address, and its backups from then are in the place of that.
+    #[test]
+    fn a_backup_under_an_earlier_address_is_named_before_the_key_goes() {
+        let old =
+            "team.example.com-0123456789abcdef/20261220T030000Z (off site, of another server)";
+        let said = told_of(
+            "20270116T030000Z\n\
+             team.example.com-0123456789abcdef/20261220T030000Z (off site, of another server)\n\
+             team.example.com-0123456789abcdef/20270116T030000Z (off site, of another server)",
+        );
+        assert!(said.contains(old), "{said}");
+        assert!(said.contains("had another address"), "{said}");
+        assert!(!said.contains("There is no such backup") && !said.contains("These need it"));
+        assert!(!said.contains("20270116T030000Z"), "{said}");
+    }
+
+    #[test]
+    fn a_backup_from_the_same_second_counts() {
+        let said = told_of("20270115T080000Z\n20270115T080001Z");
+        assert!(
+            said.contains("These need it:\n  20270115T080000Z"),
+            "{said}"
+        );
+        assert!(!said.contains("20270115T080001Z"), "{said}");
+        let said = told_of("20270115T080001Z");
+        assert!(said.contains("There is no such backup"), "{said}");
     }
 
     fn saved(place: &Temporary) -> Value {

@@ -31,6 +31,10 @@ pub trait Machine {
     fn owns(&self, address: Ipv4Addr) -> bool;
     /// Free bytes on the disk of this folder, where the system can tell.
     fn free(&self, folder: &Path) -> Option<u64>;
+    /// Fails if the disk of this folder can't promise that what is written survives a power cut.
+    fn lasts(&self, folder: &Path) -> anyhow::Result<()> {
+        crate::env_file::lasts(folder)
+    }
     fn say(&self, text: &str);
     fn pause(&self, time: Duration);
     /// Milliseconds since 1970.
@@ -457,6 +461,8 @@ pub mod fake {
         pub names: RefCell<std::collections::BTreeMap<String, Vec<IpAddr>>>,
         pub own: Cell<Option<Ipv4Addr>>,
         pub free: Cell<Option<u64>>,
+        /// The disk promises nothing.
+        pub forgets: Cell<bool>,
     }
 
     impl Fake {
@@ -473,6 +479,7 @@ pub mod fake {
                 names: RefCell::default(),
                 own: Cell::new(Some(Ipv4Addr::new(203, 0, 113, 7))),
                 free: Cell::new(None),
+                forgets: Cell::new(false),
             }
         }
         pub fn count(&self, part: &str) -> usize {
@@ -521,6 +528,10 @@ pub mod fake {
         }
         fn free(&self, _: &Path) -> Option<u64> {
             self.free.get()
+        }
+        fn lasts(&self, _: &Path) -> anyhow::Result<()> {
+            anyhow::ensure!(!self.forgets.get(), "the disk can't promise anything");
+            Ok(())
         }
         fn say(&self, text: &str) {
             self.said.borrow_mut().push(text.into());

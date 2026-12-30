@@ -171,6 +171,9 @@ services:
     command: ["setup-database"]
     environment:
       <<: [*owner, *serving, *reading, *storage]
+      # It refuses to begin if these name the bucket of the files.
+      BACKUP_S3_ENDPOINT_URL: ${BACKUP_S3_ENDPOINT_URL:-}
+      BACKUP_BUCKET: ${BACKUP_BUCKET:-aulora-backups}
     # The database and the storage can be somewhere else.
     networks: [data, out]
     depends_on:

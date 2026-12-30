@@ -660,7 +660,12 @@ impl Runner {
         let stays = self.stays().await?;
         if let Some(off_site) = self.off_site.as_ref().filter(|_| stays.is_none()) {
             OffSite::new(off_site, &self.site, manifest.workspace.as_deref())
-                .upload(&self.archive, &manifest, self.settings.keep)
+                .upload_apart(
+                    self.store.as_ref(),
+                    &self.archive,
+                    &manifest,
+                    self.settings.keep,
+                )
                 .await
                 .with_context(|| format!("backup {name} is here, but its second copy failed"))?;
         }

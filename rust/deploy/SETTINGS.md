@@ -221,7 +221,7 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `BACKUP_RETENTION` | 7 | How many whole backups to keep, here and off site. The last one of each day counts for itself, so with 7 there can be up to 13. Each has a dump of the database of its own, and stored files are there only once. `auloractl check` says how much they take. |
 | `BACKUP_PATH` | a Docker volume | A folder for backups. User 999 must be able to write there. |
 | `BACKUP_SEPARATE_DISK` | false | `true` if `BACKUP_PATH` is on another disk than Docker's data. It silences the warning. |
-| `BACKUP_S3_ENDPOINT_URL` |  | An S3 store somewhere else, for a second copy of each backup. |
+| `BACKUP_S3_ENDPOINT_URL` |  | An S3 store somewhere else, for a second copy of each backup. Never the bucket with the uploaded files. |
 | `BACKUP_BUCKET` | aulora-backups | The bucket there. |
 | `BACKUP_S3_REGION` | us-east-1 | The bucket's region. |
 | `BACKUP_S3_ACCESS_KEY` 🔒 |  | The account there. |

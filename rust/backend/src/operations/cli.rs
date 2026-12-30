@@ -1,7 +1,9 @@
 //! `aulora <command>`: what an operator does at the machine. In the containers
 //! it runs with `docker compose exec server /aulora …` or, for what needs the
 //! owner of the database, `docker compose run --rm operator …`.
-use super::{archive, backup, database, doctor, host, jobs, restore, restore::Mode, store::Store};
+use super::{
+    archive, backup, database, doctor, host, jobs, restore, restore::Mode, store, store::Store,
+};
 use crate::{Clock, Env, State, installation, mail, reseal, stopping};
 use anyhow::{Context as _, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -83,6 +85,7 @@ pub async fn alone(args: &[&str]) -> Option<anyhow::Result<()>> {
 }
 
 async fn setup(env: &Env) -> anyhow::Result<()> {
+    store::check(env)?;
     database::setup(env).await?;
     if let Some(store) = Store::of_server(env)? {
         let mut tries = 0;
@@ -147,7 +150,11 @@ async fn backups(env: &Env, args: &[&str]) -> anyhow::Result<()> {
                 println!("{name}");
             }
             for copy in backup::copies(env).await? {
-                let whose = if copy.ours { "" } else { ", of another server" };
+                let whose = if copy.ours {
+                    String::new()
+                } else {
+                    format!(", {}", aulora_operator::key::OF_ANOTHER)
+                };
                 println!("{} (off site{whose})", copy.called());
             }
             Ok(())
