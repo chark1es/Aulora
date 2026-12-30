@@ -523,9 +523,12 @@ fn what_the_device_has_not_confirmed_is_only_in_memory() {
     app.write("a", "one two three");
     app.call(Notebook::pause);
     assert!(app.book().unwritten_mark().is_some());
+    let words = app.book().unwritten_words().join("\n");
+    assert!(words.contains("three"), "{words}");
     app.broken = false;
     app.call(Notebook::pause);
     assert_eq!(app.book().unwritten_mark(), None);
+    assert!(app.book().unwritten_words().is_empty());
 }
 
 /// The disk is full in the moment in which the draft has to go. The next start would save it.

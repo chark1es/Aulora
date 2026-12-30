@@ -159,6 +159,8 @@ fn a_note_that_is_not_kept_yet_outlives_the_last_view(cx: &mut TestAppContext) {
         let mark = cx.update(|cx| crate::unsaved_mark(access.number(), cx));
         assert!(mark.is_some());
         assert!(!is_kept(&access, cx));
+        let words = cx.update(|cx| crate::unwritten_words(access.number(), cx));
+        assert_eq!(words, ["Knows the boat house"]);
         // And so is whoever quits.
         assert!(
             cx.update(|cx| crate::unwritten_mark(access.number(), cx))
