@@ -6,7 +6,7 @@ use aulora_api::{
     people::{GetProfile, SetBio, SetName},
 };
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Show, Text, TextArea, TextField};
+use aulora_web_ui::{Saves, Show, Taken, Text, TextArea, TextField};
 use leptos::{prelude::*, task::spawn_local};
 
 /// Someone who isn't a member yet has no text. An error is why nobody knows what it is now.
@@ -61,37 +61,37 @@ pub(crate) fn ProfileForm(shell: Shell) -> impl IntoView {
             saved();
         });
     };
-    let describe = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
-        let Some(user) = shell.user().get_untracked() else {
-            return;
-        };
-        let taken = bio.take();
-        spawn_local(async move {
-            // Nothing says that another device has changed it, so this asks before.
-            let found = look(shell, user, bio).await;
-            if bio.value.is_disposed() {
-                return;
-            }
-            // Without that answer, it could replace a text that they haven't seen.
-            if let Err(failure) = found {
-                return shell.tell(failure.message);
-            }
-            lost.set(false);
-            if taken.is_untouched() {
-                // The field has only now what is saved.
-                return saved();
-            }
-            // Or both texts stand there now.
-            let Some(typed) = bio.ready_as(&taken) else {
-                return;
-            };
+    let save = move |(user, taken): (Id, Taken)| async move {
+        // Nothing says that another device has changed it, so this asks before.
+        let found = look(shell, user, bio).await;
+        if bio.value.is_disposed() {
+            return false;
+        }
+        // Without that answer, it could replace a text that they haven't seen.
+        if let Err(failure) = found {
+            shell.tell(failure.message);
+            return true;
+        }
+        lost.set(false);
+        if taken.is_untouched() {
+            // The field has only now what is saved.
+            saved();
+        } else if let Some(typed) = bio.ready_as(&taken) {
             let command = SetBio { bio: typed.clone() };
             if act(shell, &command).await.is_some() {
                 bio.saved(typed);
                 saved();
             }
-        });
+        }
+        // Otherwise both texts stand there now.
+        true
+    };
+    let saves = Saves::default();
+    let describe = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        if let Some(user) = shell.user().get_untracked() {
+            saves.run((user, bio.take()), save);
+        }
     };
     view! {
         <section aria-labelledby="profile-title">
