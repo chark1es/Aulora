@@ -71,6 +71,77 @@ pub(crate) fn parts_for(value: f64, format: &str) -> Vec<String> {
     own.into_iter().collect()
 }
 
+/// What a section writes beside the digits, and whether it shows percent. Unlike a [`Shape`] it is
+/// known of every section, as signs that aren't understood here are left out.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Beside {
+    pub front: String,
+    pub behind: String,
+    pub percent: bool,
+}
+
+pub(crate) fn beside(section: &str) -> Beside {
+    let mut own = Beside::default();
+    let (mut letters, mut is_behind) = (section.chars(), false);
+    while let Some(letter) = letters.next() {
+        let mut text = String::new();
+        match letter {
+            '0' | '#' | '?' => is_behind = true,
+            '%' => own.percent = true,
+            '"' => text.extend(letters.by_ref().take_while(|own| *own != '"')),
+            '\\' => text.extend(letters.next()),
+            '_' | '*' => {
+                letters.next();
+            }
+            '[' => {
+                let inside: String = letters.by_ref().take_while(|own| *own != ']').collect();
+                if let Some(money) = inside.strip_prefix('$') {
+                    text.push_str(money.split('-').next().unwrap_or_default());
+                }
+            }
+            ' ' => text.push(' '),
+            letter if letter == '$' || !letter.is_ascii() => text.push(letter),
+            _ => {}
+        }
+        match is_behind {
+            true => own.behind.push_str(&text),
+            false => own.front.push_str(&text),
+        }
+    }
+    for side in [&mut own.front, &mut own.behind] {
+        // How a number below nought is written is no word.
+        let words = side.trim_matches(|own: char| own.is_whitespace() || "-()".contains(own));
+        *side = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    own
+}
+
+/// Whether a number is shown as so many of a hundred. A sign in quotes is only a word, and each part
+/// of a format says it for itself.
+pub(crate) fn is_percent(value: f64, format: &str) -> bool {
+    let parts = parts_for(value, format);
+    !parts.is_empty() && parts.iter().all(|own| beside(own).percent)
+}
+
+/// All words and signs that a format can write beside a number, such as its money.
+pub(crate) fn unit(format: &str) -> String {
+    let mut all: Vec<String> = vec![];
+    for section in sections(format) {
+        let Beside {
+            front,
+            behind,
+            percent,
+        } = beside(&section);
+        let percent = if percent { "%" } else { "" };
+        for own in [front.as_str(), behind.as_str(), percent] {
+            if !own.is_empty() && all.iter().all(|known| known != own) {
+                all.push(own.to_owned());
+            }
+        }
+    }
+    all.join(" ")
+}
+
 /// `None` if there is something in it that isn't understood, such as a condition or a fraction.
 fn shape(section: &str) -> Option<Shape> {
     let mut own = Shape::default();
@@ -271,6 +342,54 @@ mod tests {
         ] {
             let shown = number(value, format, Region::default());
             assert_eq!(shown.as_deref(), Some(wanted), "{format}");
+        }
+    }
+
+    #[test]
+    fn a_percent_sign_counts_only_where_it_means_that() {
+        for (value, format, wanted) in [
+            (25., "0%", true),
+            (25., "0.00\" \"%", true),
+            (25., "0.00\"%\"", false),
+            (25., "0.00\\%", false),
+            (25., "0_%", false),
+            (25., "0*%", false),
+            (25., "[$%-409]0", false),
+            // Each part for its own numbers.
+            (25., "0.00;0.00%", false),
+            (-25., "0.00;0.00%", true),
+            (0., "0%;-0%;0", false),
+            (-25., "0%", true),
+            // Nobody works out a condition here.
+            (25., "[<1]0%;0", false),
+            (25., "[<1]0%;0.0%", true),
+        ] {
+            assert_eq!(is_percent(value, format), wanted, "{value} as {format}");
+            // The cell shows a hundred times as much if, and only if, it is one.
+            if let Some(shown) = number(value, format, Region::default()) {
+                assert_eq!(shown.contains("2500"), wanted, "{shown} as {format}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_format_says_what_its_numbers_are_of() {
+        for (format, wanted) in [
+            ("General", ""),
+            ("#,##0.00", ""),
+            ("0.00;[Red]-0.00", ""),
+            ("\"$\"#,##0.00", "$"),
+            ("[$€-407] #,##0", "€"),
+            ("#,##0.00\\ \"€\"", "€"),
+            (
+                "_(\"$\"* #,##0.00_);_(\"$\"* (#,##0.00);_(\"$\"* \"-\"??_);_(@_)",
+                "$",
+            ),
+            ("\"$\"0;\"€\"0", "$ €"),
+            ("0 \"kg of  tea\"", "kg of tea"),
+            ("0.0%", "%"),
+        ] {
+            assert_eq!(unit(format), wanted, "{format}");
         }
     }
 
