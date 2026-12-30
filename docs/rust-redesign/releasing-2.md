@@ -114,6 +114,8 @@ version that is public, and never pushes over another image. If the registry doe
 **The keys that servers trust are only in [`keys.txt`](../../rust/deploy/release/keys.txt),** and in no setting on GitHub,
 where nobody would see one more. `plan` hands them to every job, and its summary shows them, with a mark on each that is
 new or gone since the last version. **Look at that before you agree.** While the file has no key, nothing is published.
+Since the keys live there, `main` should take a change only after a review: *Rules → Rulesets → New branch ruleset*, with
+*Require a pull request before merging* and one approval.
 
 A version such as `2.0.0-rc.1` is a preview. It may lack platforms, and no app finds it by itself. **Every server
 with `AULORA_UPDATE_CHANNEL=beta` is offered it**, also one that took this setting along from 1.x. The first version
