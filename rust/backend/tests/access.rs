@@ -255,7 +255,7 @@ async fn nothing_works_without_the_right_for_it() {
         ),
         (
             "access.block_users",
-            json!({"channel": channel, "users": ["theo"]}),
+            json!({"channel": channel, "block": ["theo"], "unblock": []}),
         ),
         (
             "access.create_invite",
@@ -515,7 +515,10 @@ async fn roles_keep_their_order_and_leave_cleanly() {
         ("everyone", 0),
     ];
     assert_eq!(positions(&server).await, expected(&order));
-    let arrange = |roles: &[&str]| ArrangeRoles { roles: ids(roles) };
+    let arrange = |roles: &[&str]| ArrangeRoles {
+        roles: ids(roles),
+        before: None,
+    };
     for (names, refused) in [
         (vec!["low"], Code::Conflict),
         (vec!["low", new, "mods"], Code::Conflict),
@@ -571,6 +574,85 @@ async fn roles_keep_their_order_and_leave_cleanly() {
     run(&server, "owner", delete).await.unwrap();
     let left = "SELECT (SELECT count(*) FROM overrides) + (SELECT count(*) FROM member_roles)";
     assert_eq!(count(&server, left).await, 2);
+    server.close().await;
+}
+
+/// Both have looked at the same list before.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_managers_at_once_let_nobody_back_in() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let channel = run(&server, "mod", text("general")).await.unwrap();
+    let change = |block: &[&str], unblock: &[&str]| BlockUsers {
+        channel: channel.clone(),
+        block: ids(block),
+        unblock: ids(unblock),
+    };
+    let out = async || {
+        let scope = Scope::Channel(channel.clone());
+        let all = ask(&server, "mod", GetOverrides { scope }).await.unwrap();
+        let out = all.into_iter().filter_map(|one| match one.target {
+            Target::Member(user) if one.deny.has(Permission::ViewChannel) => Some(user),
+            _ => None,
+        });
+        let mut out: Vec<Id> = out.collect();
+        out.sort();
+        out
+    };
+    let (one, other) = tokio::join!(
+        run(&server, "mod", change(&["mira"], &[])),
+        run(&server, "owner", change(&["theo"], &[])),
+    );
+    one.unwrap();
+    other.unwrap();
+    assert_eq!(out().await, ids(&["mira", "theo"]));
+    let (one, other) = tokio::join!(
+        run(&server, "mod", change(&["boss2"], &["mira"])),
+        run(&server, "owner", change(&[], &["mira"])),
+    );
+    // Somebody who isn't there changes nothing else, and both may want the same.
+    assert_eq!(code(one), Code::NotFound);
+    other.unwrap();
+    assert_eq!(out().await, ids(&["theo"]));
+    let both = run(&server, "mod", change(&["theo"], &["theo"])).await;
+    assert_eq!(code(both), Code::Invalid);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_managers_at_once_do_not_undo_each_others_order_of_roles() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    for name in ["one", "two", "three"] {
+        let new = role(name, Permissions::NONE);
+        run(&server, "owner", new).await.unwrap();
+    }
+    let before = positions(&server).await.into_iter().map(|(role, _)| role);
+    let before: Vec<Id> = before
+        .filter(|role| role != EVERYONE)
+        .map(|role| id(&role))
+        .collect();
+    let raise = |at: usize| {
+        let mut roles = before.clone();
+        roles.swap(at, at - 1);
+        ArrangeRoles {
+            roles,
+            before: Some(before.clone()),
+        }
+    };
+    let last = before.len() - 1;
+    let (one, other) = tokio::join!(
+        run(&server, "owner", raise(1)),
+        run(&server, "owner", raise(last)),
+    );
+    // One of them has to look again.
+    let refused = match (one, other) {
+        (Ok(()), refused) | (refused, Ok(())) => refused,
+        both => panic!("{both:?}"),
+    };
+    assert_eq!(code(refused), Code::Conflict);
     server.close().await;
 }
 
@@ -741,7 +823,8 @@ async fn overrides_for_people_follow_their_ranks() {
     };
     let block = |names: &[&str]| BlockUsers {
         channel: channel.clone(),
-        users: ids(names),
+        block: ids(names),
+        unblock: vec![],
     };
     let own = [quiet("mod"), quiet("boss")];
     run(&server, "owner", set(&own)).await.unwrap();
@@ -1462,13 +1545,14 @@ async fn a_private_channel_belongs_to_its_people() {
     );
     run(&server, "mod", add("theo")).await.unwrap();
     // Blocking puts someone out, and unblocking brings them back.
-    let block = |users: &[&str]| BlockUsers {
+    let block = |block: &[&str], unblock: &[&str]| BlockUsers {
         channel: channel.clone(),
-        users: ids(users),
+        block: ids(block),
+        unblock: ids(unblock),
     };
-    run(&server, "mod", block(&["theo"])).await.unwrap();
+    run(&server, "mod", block(&["theo"], &[])).await.unwrap();
     assert_eq!(readers().await, ids(&["boss", "mira", "mod"]));
-    run(&server, "mod", block(&[])).await.unwrap();
+    run(&server, "mod", block(&[], &["theo"])).await.unwrap();
     assert_eq!(readers().await, ids(&["boss", "mira", "mod", "theo"]));
     let remove = RemoveChannelMember {
         channel: channel.clone(),
@@ -1548,7 +1632,8 @@ async fn a_channel_that_becomes_private_keeps_its_people_and_nobody_else() {
     // Theo joined, and can't see it any more. Being in it would be enough once it is private.
     let block = BlockUsers {
         channel: channel.clone(),
-        users: ids(&["theo"]),
+        block: ids(&["theo"]),
+        unblock: vec![],
     };
     run(&server, "mod", block).await.unwrap();
     let staying = || Staying {

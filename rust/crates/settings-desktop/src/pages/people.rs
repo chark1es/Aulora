@@ -64,9 +64,13 @@ pub fn roles(view: &mut View, form: &mut Form) {
                 let mut roles = below.clone();
                 roles.swap(at, to);
                 let id = format!("{words}.{}", role.id);
+                let before = below.clone();
                 buttons.push(button(id, words, can, move |view, _, cx| {
-                    let roles = roles.clone();
-                    change(view, ArrangeRoles { roles }, cx);
+                    let command = ArrangeRoles {
+                        roles: roles.clone(),
+                        before: Some(before.clone()),
+                    };
+                    change(view, command, cx);
                 }));
             }
         }

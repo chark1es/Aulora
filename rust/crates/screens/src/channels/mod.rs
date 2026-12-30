@@ -892,15 +892,8 @@ impl Client {
                 })
             }
             Act::Block(channel, user, blocks) => {
-                let page = Page::Channel(channel.clone());
-                let settings = self.sections.setting.of(account);
-                let known = settings.and_then(|settings| settings.overrides(&page).cloned());
-                // The list as a whole goes out, so it has to be here.
-                let Some(known) = known else {
-                    return vec![];
-                };
                 self.with_people(account, now, |people, accounts, now| {
-                    people.block(accounts, channel, &known, user, *blocks, now)
+                    people.block(accounts, channel, user, *blocks, now)
                 })
             }
             Act::DeleteCategory(category) => {

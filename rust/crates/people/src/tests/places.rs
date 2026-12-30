@@ -192,19 +192,22 @@ fn blocking_someone_keeps_the_others_as_they_are() {
     assert_eq!(blocked(&list), [id("sam")]);
     let block = |app: &mut App, user: &str, blocks: bool| {
         app.call(|people, accounts, now| {
-            people.block(accounts, &id("general"), &list, &id(user), blocks, now)
+            people.block(accounts, &id("general"), &id(user), blocks, now)
         });
         app.last("access.block_users").1
     };
     let args = block(&mut app, "theo", true);
     assert_eq!(
         args,
-        json!({"channel": "general", "users": ["sam", "theo"]})
+        json!({"channel": "general", "block": ["theo"], "unblock": []})
     );
-    // The next one waits until the server has said what became of the first.
-    block(&mut app, "sam", false);
+    // The same again waits until the server has said what became of it, and nobody else does.
+    block(&mut app, "theo", false);
     assert_eq!(app.sent.len(), 1);
-    app.done("access.block_users", Value::Null);
     let args = block(&mut app, "sam", false);
-    assert_eq!(args, json!({"channel": "general", "users": []}));
+    assert_eq!(
+        args,
+        json!({"channel": "general", "block": [], "unblock": ["sam"]})
+    );
+    assert_eq!(app.sent.len(), 2);
 }

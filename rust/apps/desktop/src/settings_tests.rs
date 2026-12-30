@@ -993,12 +993,13 @@ fn someone_is_let_into_a_channel_again_with_the_keyboard(cx: &mut TestAppContext
     assert!(page.contains(words), "{page}");
     stage.tab_to("Let them in again: Theo", cx);
     stage.press("enter", cx);
-    // First how it is at this moment.
-    stage.answer("access.overrides", &theo, cx);
     let name = "access.block_users";
     stage.wait("the wish", cx, |this, _| !this.left(name).is_empty());
     let command = stage.left(name)[0].clone();
-    assert_eq!(command["args"], json!({"channel": "general", "users": []}));
+    assert_eq!(
+        command["args"],
+        json!({"channel": "general", "block": [], "unblock": ["theo"]})
+    );
     let op = fixtures::id(command["op"].as_str().unwrap());
     let output = Value::Null;
     stage.hear(Server::Done { op, output }, cx);

@@ -1715,7 +1715,8 @@ async fn a_bot_shows_a_file_to_nobody_who_does_not_have_it() {
     world.open(&account, 1).await.unwrap();
     let look_again = BlockUsers {
         channel: id("open"),
-        users: vec![],
+        block: vec![],
+        unblock: vec![],
     };
     world.run("owner", look_again).await.unwrap();
     assert_eq!(world.count(works).await, 1);

@@ -523,7 +523,8 @@ async fn an_address_stops_with_whoever_made_it() {
 
     let block = BlockUsers {
         channel: id("news"),
-        users: vec![id("admin")],
+        block: vec![id("admin")],
+        unblock: vec![],
     };
     run(&server, "owner", block).await.unwrap();
     assert_eq!(say(&server, &news_path, "x").await.0, 404);

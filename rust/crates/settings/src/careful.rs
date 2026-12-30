@@ -1,10 +1,10 @@
-//! Changes that replace more than what somebody chose, such as a whole list. They ask the
-//! server first how things are now, or somebody else's change of the last minutes would be lost.
+//! Changes that must take nothing away from what somebody else did in the last minutes. They say
+//! only what is different, or ask the server first how things are now.
 
 use aulora_account::{Accounts, Now};
 use aulora_api::{
     Command, Id, Query,
-    access::{BlockUsers, GetOverrides, Scope},
+    access::BlockUsers,
     bots::{File, GetSource, SaveFiles},
 };
 
@@ -12,7 +12,6 @@ use crate::{
     Field, Page, Settings, Step,
     acts::Act,
     bot::{BAD_PATH, is_path},
-    kept_out,
     making::UNREADABLE,
 };
 
@@ -32,33 +31,16 @@ impl Settings {
         now: Now,
     ) -> Step {
         let page = Page::Channel(channel.clone());
-        if self.is_doing(&page, BlockUsers::NAME) {
-            return self.refuse(accounts, &page, WAIT, now);
-        }
-        let scope = Scope::Channel(channel.clone());
-        let (channel, user) = (channel.clone(), user.clone());
-        let same = format!("{user} {out}");
-        let act = Act::after(
-            &page,
-            BlockUsers::NAME,
-            same,
-            GetOverrides { scope },
-            move |page, came| {
-                let overrides: <GetOverrides as Query>::Output = came.read().ok_or(UNREADABLE)?;
-                let mut users = kept_out(&overrides);
-                if users.contains(&user) == out {
-                    return Ok(None);
-                }
-                if out {
-                    users.push(user.clone());
-                } else {
-                    users.retain(|other| *other != user);
-                }
-                let channel = channel.clone();
-                Ok(Some(Act::command(page, BlockUsers { channel, users })))
-            },
-        );
-        self.start(accounts, vec![act], now)
+        let (block, unblock) = match out {
+            true => (vec![user.clone()], vec![]),
+            false => (vec![], vec![user.clone()]),
+        };
+        let command = BlockUsers {
+            channel: channel.clone(),
+            block,
+            unblock,
+        };
+        self.start(accounts, vec![Act::command(&page, command)], now)
     }
 
     /// A new and empty file of a bot.

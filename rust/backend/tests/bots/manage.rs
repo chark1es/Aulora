@@ -457,20 +457,18 @@ async fn nobody_reads_a_channel_through_a_bot() {
         "DELETE FROM channel_members WHERE channel_id = 'secret'",
     )
     .await;
-    let keep_out = |users: Vec<Id>| BlockUsers {
-        channel: id("random"),
-        users,
-    };
-    run(&server, "owner", keep_out(vec![id("admin")]))
+    run(&server, "owner", keep_out("random", &["admin"], &[]))
         .await
         .unwrap();
     refused("admin").await;
     // One that is off is as good as on, because anybody can switch it on again.
     switch(&server, &bot.id, false).await;
     refused("admin").await;
-    run(&server, "owner", keep_out(vec![])).await.unwrap();
+    run(&server, "owner", keep_out("random", &[], &["admin"]))
+        .await
+        .unwrap();
     run(&server, "admin", new_token()).await.unwrap();
-    run(&server, "owner", keep_out(vec![id("admin")]))
+    run(&server, "owner", keep_out("random", &["admin"], &[]))
         .await
         .unwrap();
 
