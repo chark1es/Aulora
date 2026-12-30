@@ -25,13 +25,18 @@ use wasm_bindgen::{JsValue, prelude::*};
 #[wasm_bindgen(start)]
 pub fn start() {
     aulora_web_client::notice_crashes();
+    // Another link in the address bar changes only what is behind the `#`, and the page stays.
+    dom::on(&window(), "hashchange", |_| {
+        let _ = window().location().reload();
+    });
     wasm_bindgen_futures::spawn_local(visit());
 }
 
 /// The code of the link, which leaves the address bar, the history and any
 /// screenshot at once. Browsers never send what stands behind the `#`. The tab
-/// keeps it until it was used, or a reload would lose the invitation.
-fn code() -> Option<String> {
+/// keeps it until it was used, or a reload would lose the invitation. Second is whether somebody
+/// has opened it just now.
+fn code() -> (Option<String>, bool) {
     let window = window();
     let place = window.location();
     let fragment = place.hash().unwrap_or_default();
@@ -39,16 +44,39 @@ fn code() -> Option<String> {
         let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
     }
     if fragment.trim_start_matches('#').is_empty() {
-        return store::code();
+        return (store::code(), false);
     }
     store::forget_code();
-    let code = guest::code(&fragment)?;
-    store::keep_code(code);
-    Some(code.to_owned())
+    let code = guest::code(&fragment);
+    if let Some(code) = code {
+        store::keep_code(code);
+    }
+    (code.map(str::to_owned), true)
+}
+
+/// Somebody has opened this link while the tab still has a visit with another one. Whether they
+/// stay with that one.
+async fn stays(http: Http, code: &str) -> bool {
+    let Some(before) = store::token().filter(|_| !store::began_with(code)) else {
+        return false;
+    };
+    if lobby::goes_on(http, &before).await {
+        let screen = Screen::new("You opened another invitation").say(
+            "You still wait to be let in with the one before, or are in its call. You can only do one at a time here.",
+        );
+        if !screen
+            .choose("Open the new one", "Stay with the one before")
+            .await
+        {
+            return true;
+        }
+    }
+    lobby::give_up(http, &before).await;
+    false
 }
 
 async fn visit() {
-    let code = code();
+    let (mut code, is_new) = code();
     // After a reload the visit goes on, although the address has no code any more.
     if code.is_none() && store::token().is_none() {
         return over(End::NoCode);
@@ -74,6 +102,13 @@ async fn visit() {
                 screen.ask("Try again").await;
             }
         }
+    }
+    let other = code.as_deref().filter(|_| is_new);
+    if let Some(other) = other
+        && stays(http, other).await
+    {
+        store::forget_code();
+        code = None;
     }
     loop {
         let token = match (store::token(), &code) {

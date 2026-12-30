@@ -461,8 +461,9 @@ fn a_host_changes_a_meeting_and_answers_its_door() {
     let args = phone.args("meetings.update");
     let sent = args.as_object().unwrap().iter();
     let sent: Vec<_> = sent.filter(|(_, value)| !value.is_null()).collect();
-    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent.len(), 3, "{sent:?}");
     assert_eq!(args["durationMinutes"], 45);
+    assert_eq!(args["beforeDurationMinutes"], 30);
     phone.finish("meetings.update", Value::Null);
     assert_eq!(phone.title(), "roadmap");
 

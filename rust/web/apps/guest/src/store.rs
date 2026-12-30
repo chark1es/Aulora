@@ -11,6 +11,8 @@ use web_sys::Storage;
 const TOKEN: &str = "aulora.guest";
 /// Only until somebody has asked to be let in with it.
 const CODE: &str = "aulora.guest.code";
+/// Which link the visit began with. It is a small part of the code, so it opens nothing.
+const LINK: &str = "aulora.guest.link";
 /// What is behind them, or a reload would show their room.
 const BACKGROUND: &str = "aulora.guest.background";
 const BROWSER: &str = "aulora.guest.browser";
@@ -53,8 +55,21 @@ pub fn token() -> Option<String> {
     get(TOKEN).filter(|token| well_formed(token, TOKEN_PREFIX))
 }
 
-pub fn keep_token(token: &str) {
+/// `code` is the link that it was made with.
+pub fn keep_token(token: &str, code: &str) {
     set(TOKEN, token);
+    set(LINK, mark(code));
+}
+
+/// Enough to tell two links from each other, and nothing that helps to guess one.
+fn mark(code: &str) -> &str {
+    let code = code.strip_prefix(LINK_PREFIX).unwrap_or(code);
+    code.get(..8).unwrap_or_default()
+}
+
+/// Whether the visit that goes on began with this link.
+pub fn began_with(code: &str) -> bool {
+    get(LINK).as_deref() == Some(mark(code))
 }
 
 pub fn background() -> Option<String> {
@@ -68,6 +83,7 @@ pub fn keep_background(background: &str) {
 /// With everything that was only for this visit.
 pub fn forget_token() {
     forget(TOKEN);
+    forget(LINK);
     forget(BACKGROUND);
 }
 

@@ -201,6 +201,8 @@ fn new_link(book: Book, hosted: StoredValue<Hosted>, made: Callback<()>) -> AnyV
         if busy.get_untracked() {
             return;
         }
+        // It was for somebody else, and must not be copied for this one if this fails.
+        link.set(None);
         let max_uses = match uses(&count.get_untracked()) {
             Ok(max_uses) => max_uses,
             Err(message) => return problem.set(Some(message.into())),

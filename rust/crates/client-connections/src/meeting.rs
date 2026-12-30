@@ -510,12 +510,13 @@ impl Form {
                 both.push(format!("{what} is “{now}” now."));
             }
         }
-        if follow(&mut self.first, &was.first, &now.first) {
-            both.push(format!("The day is {} now.", now.first));
+        // A day and a time are one start. One of each would be a start that nobody has chosen.
+        let mut start = (self.first, self.from);
+        if follow(&mut start, &(was.first, was.from), &(now.first, now.from)) {
+            let (day, time) = (now.first, clock(now.from));
+            both.push(format!("It starts on {day} at {time} now."));
         }
-        if follow(&mut self.from, &was.from, &now.from) {
-            both.push(format!("The start is {} now.", clock(now.from)));
-        }
+        (self.first, self.from) = start;
         if follow(&mut self.minutes, &was.minutes, &now.minutes) {
             both.push(match now.minutes {
                 Some(minutes) => format!("The length is {minutes} min now."),
@@ -659,6 +660,9 @@ impl Form {
             invite_only: only.then_some(self.invite_only),
             before_title: None,
             before_description: None,
+            before_starts_at: None,
+            before_duration_minutes: None,
+            before_lead_minutes: None,
             before_people: None,
             before_roles: None,
         };
@@ -666,6 +670,12 @@ impl Form {
         let update = UpdateMeeting {
             before_title: update.title.is_some().then_some(was.title),
             before_description: update.description.is_some().then_some(was.description),
+            before_starts_at: update.starts_at.is_some().then_some(meeting.starts_at),
+            before_duration_minutes: update
+                .duration_minutes
+                .is_some()
+                .then(|| was.minutes.unwrap_or_default()),
+            before_lead_minutes: update.lead_minutes.is_some().then_some(was.lead),
             before_people: update.people.is_some().then_some(was.people),
             before_roles: update.roles.is_some().then_some(was.roles),
             ..update
@@ -682,6 +692,9 @@ impl Form {
             invite_only: None,
             before_title: None,
             before_description: None,
+            before_starts_at: None,
+            before_duration_minutes: None,
+            before_lead_minutes: None,
             before_people: None,
             before_roles: None,
         };
@@ -908,6 +921,52 @@ mod tests {
         assert!(words.contains("The title is “Trail” now."), "{words}");
         assert_eq!(form.title, "Plan");
         assert_eq!(form.follow(&latest, &latest), None);
+    }
+
+    #[test]
+    fn a_day_and_a_time_are_one_start() {
+        let was = Form::of(&meeting("Roadmap", at("2027-06-24", 600), 30), &utc);
+        let hour = Form {
+            from: 660,
+            ..was.clone()
+        };
+        let day = Form {
+            first: date("2027-06-25"),
+            ..was.clone()
+        };
+        // Whoever comes second is asked, whichever half they have changed.
+        for (mine, theirs, words) in [
+            (&hour, &day, "It starts on 2027-06-25 at 10:00 now."),
+            (&day, &hour, "It starts on 2027-06-24 at 11:00 now."),
+        ] {
+            let mut form = mine.clone();
+            let both = form.follow(&was, theirs).unwrap();
+            assert!(both.contains(words), "{both}");
+            assert_eq!((form.first, form.from), (mine.first, mine.from));
+        }
+        // What was changed on one side alone comes as a whole.
+        let mut form = was.clone();
+        assert_eq!(form.follow(&was, &day), None);
+        assert_eq!((form.first, form.from), (day.first, day.from));
+        let mut form = hour.clone();
+        assert_eq!(form.follow(&was, &hour), None);
+        assert_eq!(form.from, 660);
+    }
+
+    #[test]
+    fn a_change_of_time_says_what_it_goes_over() {
+        let start = at("2027-06-24", 600);
+        let mut meeting = meeting("Roadmap", start, 30);
+        let mut form = Form::of(&meeting, &utc);
+        (form.from, form.minutes, form.lead) = (660, Some(45), 15);
+        let update = form.update(&meeting, start - MINUTE, &utc);
+        let update = update.unwrap().unwrap();
+        assert_eq!(update.before_starts_at, Some(start));
+        assert_eq!(update.before_duration_minutes, Some(30));
+        assert_eq!(update.before_lead_minutes, Some(meeting.lead_minutes));
+        meeting.duration_minutes = None;
+        let update = form.update(&meeting, start - MINUTE, &utc);
+        assert_eq!(update.unwrap().unwrap().before_duration_minutes, Some(0));
     }
 
     #[test]
