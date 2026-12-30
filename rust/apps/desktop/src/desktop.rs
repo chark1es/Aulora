@@ -39,7 +39,7 @@ use aulora_ui_gpui::{
 use aulora_workspace::Link;
 use gpui::{
     AnyWindowHandle, App, AppContext, AsyncApp, ClipboardItem, Entity, EntityId, Focusable,
-    PromptButton, PromptLevel, SharedString, Subscription, Window, WindowHandle,
+    PromptButton, PromptLevel, SharedString, Subscription, Window, WindowHandle, WindowId,
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -52,6 +52,9 @@ use std::{
 
 /// How long the app waits for the disk, before it ends, without a word about it.
 const SLOW: Duration = Duration::from_secs(1);
+/// How long the system waits for its answer while the disk takes the last words. It needs a few
+/// milliseconds for that, and the portal on Linux waits for 700.
+const SOON: Duration = Duration::from_millis(400);
 /// Whatever it was that somebody wrote.
 const REFUSED: &str =
     "This computer couldn’t save everything that you wrote, and that will be lost.";
@@ -114,9 +117,6 @@ pub struct Desktop {
     saving: Cell<Option<Waits>>,
     /// Ends that waiting.
     gives_up: RefCell<Option<Sender<()>>>,
-    /// What quitting would mean, as of the last change without a window. The system can ask when
-    /// nothing else can be read.
-    ends: Cell<Ends>,
     events: Sender<Event>,
 }
 
@@ -303,6 +303,14 @@ fn show_servers(shell: &mut Shell, profile: Profile, cx: &mut gpui::Context<Shel
     }
 }
 
+/// Whether nobody is using the app right now, further up in the same thread. A system can ask in the
+/// middle of anything, and GPUI only says this for a window. There is none with this ID.
+fn is_free(app: &AsyncApp) -> bool {
+    let nobody = WindowHandle::<Shell>::new(WindowId::from(0));
+    let looked = app.clone().update_window(nobody.into(), |_, _, _| ());
+    looked.is_err_and(|error| error.to_string() == "window not found")
+}
+
 impl Desktop {
     pub fn new(windows: Rc<Windows<Shell>>, events: Sender<Event>, cx: &mut App) -> Rc<Self> {
         let desktop = Self::idle(windows, events, diagnostic_run());
@@ -376,7 +384,6 @@ impl Desktop {
             saving: Cell::default(),
             wanted: RefCell::default(),
             gives_up: RefCell::default(),
-            ends: Cell::new(Ends::Now),
             events,
         });
         let this = Rc::downgrade(&desktop);
@@ -398,26 +405,46 @@ impl Desktop {
             if desktop.leaving.get() {
                 return Ends::AfterSaving;
             }
-            let Some(window) = desktop.windows.handles().into_iter().next() else {
-                return desktop.ends.get();
-            };
             // While the app is busy this can't be known. Then it looks a moment later, and asks if
             // there is anything to ask.
-            window
-                .update(&mut app.clone(), |_, _, cx| desktop.how_it_ends(cx))
-                .unwrap_or(Ends::AfterSaving)
+            if !is_free(&app) {
+                return Ends::AfterSaving;
+            }
+            desktop.how_it_ends(&app)
         };
         session::watch(ends, self.events.clone());
     }
 
-    fn how_it_ends(&self, cx: &App) -> Ends {
-        if self.losing(None, cx).1.loss != Loss::default() {
-            Ends::Asks
-        } else if self.writes(cx) {
-            Ends::AfterSaving
-        } else {
-            Ends::Now
-        }
+    /// Hands the disk what it doesn't have yet, and gives it a moment for that. So a system that
+    /// ends an app where nothing is left to save never waits.
+    fn how_it_ends(&self, app: &AsyncApp) -> Ends {
+        let loses = |cx: &App| self.losing(None, cx).1.loss != Loss::default();
+        let people = self.people.get();
+        let answered = app.update(|cx| {
+            if loses(cx) {
+                return None;
+            }
+            // Whoever waits for an answer of a store can still have the next words for it.
+            let answered = people.is_none_or(|people| people.read(cx).is_answered());
+            aulora_ui_gpui::end_word(cx);
+            aulora_feature::rest(cx, |_| {});
+            Some(answered)
+        });
+        let Some(answered) = answered else {
+            return Ends::Asks;
+        };
+        // By now every model has handed over what it had.
+        app.update(|cx| {
+            let saved = answered && people.is_none_or(|people| people.read(cx).is_saved(SOON));
+            if loses(cx) {
+                // The disk didn't take it.
+                Ends::Asks
+            } else if saved && disk::is_quiet(cx) {
+                Ends::Now
+            } else {
+                Ends::AfterSaving
+            }
+        })
     }
 
     /// Whether there can be anything that the disk doesn't have yet. Without an account there isn't.
@@ -1548,6 +1575,9 @@ impl Desktop {
     /// Says in every window that the app waits for the disk, or that this is `late`.
     fn tell_saving(self: &Rc<Self>, late: bool, cx: &mut App) {
         self.say_waits(if late { Waits::Late } else { Waits::Slow }, cx);
+        if late {
+            session::takes_long();
+        }
         if self.windows.handles().is_empty() {
             if late {
                 // Nobody can be asked, so nobody waits for ever.
@@ -1613,6 +1643,7 @@ impl Desktop {
             self.end(cx);
             return;
         }
+        session::asks();
         let desktop = self.clone();
         // The Dock and the system ask an app that is behind others or hidden.
         cx.activate(true);
@@ -2064,7 +2095,10 @@ impl Desktop {
                 }
             }
             #[cfg(target_os = "linux")]
-            Event::SessionEnds => session::answer(),
+            Event::SessionEnds => {
+                // It has to look at the app, which is busy with this event until here.
+                cx.spawn(async move |_| session::answer()).detach();
+            }
             Event::ReducedMotion(reduce_motion) => {
                 let system = Settings::get(cx).system();
                 Settings::set_system(
@@ -2149,9 +2183,6 @@ impl Desktop {
     /// Brings the tray and the native menus up to date. Shells change with
     /// every frame, so do nothing unless something they show has changed.
     fn refresh(&self, cx: &mut App) {
-        if self.windows.handles().is_empty() {
-            self.ends.set(self.how_it_ends(cx));
-        }
         let tab_open = self
             .front(cx)
             .and_then(|window| Some(window.read(cx).ok()?.menu_state(cx).tab_open))

@@ -37,11 +37,13 @@ use aulora_ui_gpui::{
 };
 use gpui::{App, AppContext, Context, Entity, EventEmitter, SharedString, Task, WindowId};
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, mpsc},
+    task::Poll,
     time::Duration,
 };
 use zeroize::Zeroizing;
@@ -183,7 +185,40 @@ pub struct People {
     /// What waits in each account, from whoever knows more than its lists do.
     waiting: BTreeMap<u64, Total>,
     /// What came of work on a store, in its order.
-    backs: async_channel::Sender<(u64, Vec<Back>)>,
+    backs: async_channel::Sender<(u64, Vec<Back>, Answer)>,
+    /// How many answers of the stores nobody has heard yet. See [`Self::is_answered`].
+    unheard: Rc<Cell<usize>>,
+    heard: async_channel::Sender<()>,
+}
+
+/// Goes along with work on a store and what comes back of it. Once it is dropped, the answer has
+/// arrived, or none comes.
+struct Answer(async_channel::Sender<()>);
+
+impl Answer {
+    fn to(unheard: &Cell<usize>, heard: &async_channel::Sender<()>) -> Self {
+        unheard.set(unheard.get() + 1);
+        Self(heard.clone())
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        let _ = self.0.try_send(());
+    }
+}
+
+/// Lets whatever waits for its turn go first.
+async fn turn() {
+    let mut waited = false;
+    std::future::poll_fn(|cx| {
+        if std::mem::replace(&mut waited, true) {
+            return Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
 }
 
 /// The open conversations of one account.
@@ -406,6 +441,8 @@ impl People {
         // Films and sounds of Drive go there too, and what is left is cleared with the others.
         aulora_player::keep_in(copies.clone(), cx);
         let (backs, came) = async_channel::unbounded();
+        let (heard, hears) = async_channel::unbounded();
+        let unheard = Rc::new(Cell::new(0));
         // One is enough, however often the engine calls.
         let (wake, woken) = async_channel::bounded(1);
         let calls = Calls::new(client, hosts, move || {
@@ -438,6 +475,8 @@ impl People {
             copies,
             waiting: BTreeMap::new(),
             backs,
+            unheard: unheard.clone(),
+            heard,
         });
         aulora_feature::install(features::Behind(people.downgrade()), cx);
         cx.observe(&people, |_, cx| aulora_feature::touch(cx))
@@ -464,9 +503,24 @@ impl People {
             }
         })
         .detach();
+        cx.spawn(async move |_| {
+            while hears.recv().await.is_ok() {
+                let mut count = 1;
+                while hears.try_recv().is_ok() {
+                    count += 1;
+                }
+                // The store tells a feature's task, and that one tells whoever has asked. Both are
+                // in line before this.
+                for _ in 0..3 {
+                    turn().await;
+                }
+                unheard.set(unheard.get() - count);
+            }
+        })
+        .detach();
         let this = people.downgrade();
         cx.spawn(async move |cx| {
-            while let Ok((number, backs)) = came.recv().await {
+            while let Ok((number, backs, _answer)) = came.recv().await {
                 let taken = this.update(cx, |this, cx| {
                     this.talk(number, cx, |talks, accounts, now| {
                         talks.back(accounts, backs, now)
@@ -681,6 +735,7 @@ impl People {
         if !jobs.is_empty() {
             let (drawer, backs) = (talking.drawer.clone(), self.backs.clone());
             let risks = self.risks.clone();
+            let answer = Answer::to(&self.unheard, &self.heard);
             self.desk.store(
                 number,
                 move |store| {
@@ -694,7 +749,7 @@ impl People {
                 },
                 move |came| {
                     if !came.is_empty() {
-                        let _ = backs.try_send((number, came));
+                        let _ = backs.try_send((number, came, answer));
                     }
                 },
             );
@@ -1037,6 +1092,25 @@ impl People {
             // Nobody sends anything. It fails once all of them are done.
             let _ = waits.recv().await;
         }
+    }
+
+    /// Whether everybody has heard what the stores answered. Until then a model can hold words back
+    /// that belong to what it has just asked for.
+    pub fn is_answered(&self) -> bool {
+        self.unheard.get() == 0
+    }
+
+    /// Whether the disk has everything that was written until now. **It keeps the interface waiting
+    /// for that**, but not for longer than this, so it is only for a system that ends the app.
+    pub fn is_saved(&self, within: Duration) -> bool {
+        if self.is_leaving() {
+            // That can take as long as a server does.
+            return false;
+        }
+        let (sender, waits) = mpsc::channel::<()>();
+        self.desk.finish(sender);
+        // Nobody sends anything. It ends once all of them are done.
+        waits.recv_timeout(within) == Err(mpsc::RecvTimeoutError::Disconnected)
     }
 
     /// Whether somebody is still being signed out: their data goes, and the server hears of it.
