@@ -48,7 +48,7 @@ pub use self::{
     asks::{Act, Order, Question},
     changes::Change,
     docs::{Cells, Doc},
-    drive::Drive,
+    drive::{Drive, MOST_DECIDED},
     file::{Sheet, UNREADABLE},
     google::Google,
     keeper::{Back, Job, Keeper},

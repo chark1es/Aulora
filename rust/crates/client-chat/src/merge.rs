@@ -40,9 +40,145 @@ pub fn follow(old: &str, new: &str, chosen: Range<usize>) -> Range<usize> {
     whole(start.min(end))..whole(end)
 }
 
+/// Two lists of lines with up to so many pairs are compared exactly.
+const EXACT: usize = 1_000_000;
+
+/// Lines of the old text, and what stands there now.
+type Hunk = (Range<usize>, Range<usize>);
+
+/// Where two texts differ, line by line.
+fn hunks(old: &[&str], new: &[&str]) -> Vec<Hunk> {
+    let front = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let (a, b) = (&old[front..], &new[front..]);
+    let back = a.iter().rev().zip(b.iter().rev());
+    let back = back.take_while(|(a, b)| a == b).count();
+    let (a, b) = (&a[..a.len() - back], &b[..b.len() - back]);
+    if a.is_empty() && b.is_empty() {
+        return vec![];
+    }
+    if a.len().saturating_mul(b.len()) > EXACT {
+        return vec![(front..front + a.len(), front..front + b.len())];
+    }
+    // The longest part that both have, from each place to the end.
+    let wide = b.len() + 1;
+    let mut longest = vec![0_u32; (a.len() + 1) * wide];
+    for row in (0..a.len()).rev() {
+        for column in (0..b.len()).rev() {
+            longest[row * wide + column] = if a[row] == b[column] {
+                longest[(row + 1) * wide + column + 1] + 1
+            } else {
+                longest[(row + 1) * wide + column].max(longest[row * wide + column + 1])
+            };
+        }
+    }
+    let (mut row, mut column) = (0, 0);
+    let (mut from, mut to) = (0, 0);
+    let mut all = vec![];
+    let mut add = |rows: Range<usize>, columns: Range<usize>| {
+        if !rows.is_empty() || !columns.is_empty() {
+            all.push((
+                front + rows.start..front + rows.end,
+                front + columns.start..front + columns.end,
+            ));
+        }
+    };
+    while row < a.len() && column < b.len() {
+        if a[row] == b[column] {
+            add(from..row, to..column);
+            (row, column) = (row + 1, column + 1);
+            (from, to) = (row, column);
+        } else if longest[(row + 1) * wide + column] >= longest[row * wide + column + 1] {
+            row += 1;
+        } else {
+            column += 1;
+        }
+    }
+    add(from..a.len(), to..b.len());
+    all
+}
+
+/// Whether two changes are about the same lines, or put something at the same place.
+fn meet(one: &Range<usize>, other: &Range<usize>) -> bool {
+    if one.is_empty() && other.is_empty() {
+        return one.start == other.start;
+    }
+    one.start < other.end && other.start < one.end
+}
+
+/// Goes through both changes of `base`, line by line. Where they meet, `decide` gets the lines of
+/// `base`, of `mine` and of `theirs`, and says what stands there.
+fn merged(
+    base: &str,
+    mine: &str,
+    theirs: &str,
+    mut decide: impl FnMut([&[&str]; 3]) -> Option<Vec<String>>,
+) -> Option<String> {
+    let lines = |text| str::split(text, '\n').collect::<Vec<_>>();
+    let (base, mine, theirs) = (lines(base), lines(mine), lines(theirs));
+    let (own, others) = (hunks(&base, &mine), hunks(&base, &theirs));
+    let (mut own, mut others) = (own.into_iter().peekable(), others.into_iter().peekable());
+    let mut all: Vec<String> = vec![];
+    let put = |all: &mut Vec<String>, lines: &[&str]| {
+        all.extend(lines.iter().map(|line| (*line).to_owned()));
+    };
+    // The next line of each text that isn't dealt with.
+    let (mut at, mut here, mut there) = (0, 0, 0);
+    loop {
+        // What stands before a place comes first, and of two at one place mine does.
+        let order = |hunk: &Hunk| (hunk.0.start, hunk.0.end);
+        let next = [own.peek(), others.peek()].map(|hunk| hunk.map(order));
+        let is_mine = match next {
+            [None, None] => break,
+            [Some(mine), Some(theirs)] => mine <= theirs,
+            [mine, _] => mine.is_some(),
+        };
+        let first = if is_mine { own.next() } else { others.next() };
+        let Some((mut range, _)) = first.clone() else {
+            break;
+        };
+        let (mut mine_to, mut theirs_to) = if is_mine {
+            (first, None)
+        } else {
+            (None, first)
+        };
+        loop {
+            if let Some(hunk) = own.next_if(|hunk| meet(&hunk.0, &range)) {
+                range.end = range.end.max(hunk.0.end);
+                mine_to = Some(hunk);
+            } else if let Some(hunk) = others.next_if(|hunk| meet(&hunk.0, &range)) {
+                range.end = range.end.max(hunk.0.end);
+                theirs_to = Some(hunk);
+            } else {
+                break;
+            }
+        }
+        let same = range.start - at;
+        put(&mut all, &base[at..range.start]);
+        (here, there) = (here + same, there + same);
+        // Behind the last change of a side, its lines are those of the old text again.
+        let end = |to: &Option<Hunk>, from: usize| match to {
+            Some((old, new)) => new.end + (range.end - old.end),
+            None => from + range.len(),
+        };
+        let (here_to, there_to) = (end(&mine_to, here), end(&theirs_to, there));
+        let (ours, other) = (&mine[here..here_to], &theirs[there..there_to]);
+        match (mine_to.is_some(), theirs_to.is_some()) {
+            (true, true) if ours != other => {
+                all.extend(decide([&base[range.clone()], ours, other])?);
+            }
+            (true, _) => put(&mut all, ours),
+            _ => put(&mut all, other),
+        }
+        (at, here, there) = (range.end, here_to, there_to);
+    }
+    put(&mut all, &base[at..]);
+    Some(all.join("\n"))
+}
+
 /// Both had the text `base`. Somebody made `theirs` of it, and this person `mine`, such as
 /// while they were composing a word. This is the text with both changes. If they are about the
-/// same part, theirs stays and what this person wrote stands beside it.
+/// same part, theirs stays and what this person wrote stands beside it. So it is only for whoever
+/// sees it at once and goes on with it: use [`joined`] for anything that is sent by itself.
 pub fn carry(base: &str, mine: &str, theirs: &str) -> String {
     if mine == base || mine == theirs {
         return theirs.to_owned();
@@ -50,6 +186,22 @@ pub fn carry(base: &str, mine: &str, theirs: &str) -> String {
     if theirs == base {
         return mine.to_owned();
     }
+    let both = merged(base, mine, theirs, |[base, mine, theirs]| {
+        if base.is_empty() {
+            // Each has put something there.
+            let all = mine.iter().chain(theirs);
+            return Some(all.map(|line| (*line).to_owned()).collect());
+        }
+        let text = beside(&base.join("\n"), &mine.join("\n"), &theirs.join("\n"));
+        let is_gone = theirs.is_empty() && text.is_empty();
+        Some(if is_gone { vec![] } else { vec![text] })
+    });
+    // It never says that there is none.
+    both.unwrap_or_else(|| beside(base, mine, theirs))
+}
+
+/// The same within a few lines, where each side has one change from its first letter to its last.
+fn beside(base: &str, mine: &str, theirs: &str) -> String {
     let (before, after) = common(base, mine);
     let gone = before..base.len() - after;
     let written = &mine[before..mine.len() - after];
@@ -70,18 +222,45 @@ pub fn carry(base: &str, mine: &str, theirs: &str) -> String {
     )
 }
 
+/// `now` and `left` were both made of `base`, and neither knew of the other. This is the text with
+/// both changes, or nothing if they exclude each other: then somebody has to choose. They do if they
+/// changed the same line, each in its own way, or put something else at the same place. That they
+/// are about other words of the line isn't enough: of `10 June`, one can have made `12 June` and the
+/// other `10 July`, and nobody meant `12 July`.
+pub fn joined(base: &str, now: &str, left: &str) -> Option<String> {
+    if now == base || now == left {
+        return Some(left.to_owned());
+    }
+    if left == base {
+        return Some(now.to_owned());
+    }
+    merged(base, now, left, |_| None)
+}
+
+/// Whether these words stand in the text, and aren't only a part of others.
+fn has(text: &str, words: &str) -> bool {
+    let is_word = |letter: Option<char>| letter.is_some_and(char::is_alphanumeric);
+    let (first, last) = (words.chars().next(), words.chars().next_back());
+    text.match_indices(words).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + words.len()..].chars().next();
+        !(is_word(before) && is_word(first) || is_word(last) && is_word(after))
+    })
+}
+
 /// What an earlier start `left` in a field, and what somebody has typed there `now` without knowing
 /// of it, because it couldn't be read. `base` is the text that they began from. Nothing of either
-/// is lost, and what both have is there once.
+/// is lost: if they can't be [`joined`], they stand one after the other. So it is only for a draft
+/// that somebody sees before it goes.
 pub fn both(base: &str, now: &str, left: &str) -> String {
-    if now == base || left.contains(now) {
+    if let Some(both) = joined(base, now, left) {
+        return both;
+    }
+    if has(left, now) {
         return left.to_owned();
     }
-    if left == base || now.contains(left) {
+    if has(now, left) {
         return now.to_owned();
-    }
-    if !base.is_empty() {
-        return carry(base, now, left);
     }
     let is_long = now.contains('\n') || left.contains('\n');
     let between = if is_long { "\n" } else { " " };
@@ -136,7 +315,12 @@ mod tests {
                 "I have a ladder Bring tar",
             ),
             ("", "Bring tar", "one\ntwo", "one\ntwo\nBring tar"),
-            ("one", "one two", "zero one", "zero one two"),
+            // Changes in two lines are one text, and in one line nobody guesses.
+            ("one\ntwo", "one\ntwo 2", "1 one\ntwo", "1 one\ntwo 2"),
+            ("Room 10", "Room 12", "Room 13", "Room 13 Room 12"),
+            // A part of a word isn't that word.
+            ("", "no", "not today", "not today no"),
+            ("", "Room 1", "Room 12", "Room 12 Room 1"),
             // Nobody typed, or it is there already.
             ("one", "one", "zero one", "zero one"),
             ("", "", "Bring tar", "Bring tar"),
@@ -150,6 +334,74 @@ mod tests {
         ] {
             assert_eq!(both(base, now, left), wanted, "{now} and {left}");
         }
+    }
+
+    #[test]
+    fn two_changes_are_joined_only_if_they_do_not_exclude_each_other() {
+        let base = "ONE\ntwo\nthree\nfour";
+        for (now, left, wanted) in [
+            // Several changes on one side, with one of the other side between them.
+            (
+                "ONE\nXtwo\nthree\nfourY",
+                "ONE\ntwo\nTHREE\nfour",
+                Some("ONE\nXtwo\nTHREE\nfourY"),
+            ),
+            (
+                "ONE\nnew\ntwo\nthree\nfour",
+                "ONE\ntwo\nfour\nfive",
+                Some("ONE\nnew\ntwo\nfour\nfive"),
+            ),
+            // The same line, right beside it, and all of it.
+            ("ONE\n2\nthree\nfour", "ONE\nTWO\nthree\nfour", None),
+            ("ONE\n2\nthree\nfour", "ONE\nthree\nfour", None),
+            ("ONE\n2\nthree\nfour", "", None),
+            // The same place, and the same words there.
+            ("ONE\na\ntwo\nthree\nfour", "ONE\nb\ntwo\nthree\nfour", None),
+            (
+                "ONE\na\ntwo\nthree\nfour",
+                "ONE\na\ntwo\nthree\n4",
+                Some("ONE\na\ntwo\nthree\n4"),
+            ),
+            (base, "ONE", Some("ONE")),
+            ("ONE", base, Some("ONE")),
+            ("ONE", "ONE", Some("ONE")),
+        ] {
+            assert_eq!(joined(base, now, left).as_deref(), wanted, "{now} {left}");
+            assert_eq!(joined(base, left, now).as_deref(), wanted, "{left} {now}");
+        }
+        for (base, now, left) in [
+            ("Room 10", "Room 12", "Room 13"),
+            ("Room 10", "Room 1", "Room 12"),
+            ("Room 1", "Room 12", "Room 13"),
+            ("10 June", "12 June", "10 July"),
+            ("", "Bring tar", "Bring nails"),
+        ] {
+            assert_eq!(joined(base, now, left), None, "{now} and {left}");
+        }
+        assert_eq!(joined("", "", "Bring tar").as_deref(), Some("Bring tar"));
+        assert_eq!(
+            joined("a\r\nb", "1\r\nb", "a\r\n2").as_deref(),
+            Some("1\r\n2")
+        );
+    }
+
+    #[test]
+    fn a_word_stays_in_its_line_when_others_write_above_and_below() {
+        let base = "one\ntwo\nthree\nfour";
+        let theirs = "1\ntwo\nthree\n4";
+        assert_eq!(
+            carry(base, "one\ntwo\n3\nfour", theirs),
+            "1\ntwo\n3\n4",
+            "and the old word is gone"
+        );
+        // Several of mine, and one of theirs between them.
+        let mine = "one!\ntwo\nthree\nfour!";
+        let theirs = "one\n2\nthree\nfour";
+        assert_eq!(carry(base, mine, theirs), "one!\n2\nthree\nfour!");
+        // Both have put a line there, and one is about a line that is gone.
+        assert_eq!(carry("a\nb", "a\nx\nb", "a\ny\nb"), "a\nx\ny\nb");
+        assert_eq!(carry("a\nb\nc", "a\nb地\nc", "a\nc"), "a\n地\nc");
+        assert_eq!(carry("a\nb\nc", "a\nc", "a\nb\nc\nd"), "a\nc\nd");
     }
 
     #[test]
