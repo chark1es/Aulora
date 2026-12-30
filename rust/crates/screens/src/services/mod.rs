@@ -29,6 +29,7 @@ use aulora_client_connections::{
     calendar::{Asked, View as Days},
     day::{Date, local},
     meeting::Door,
+    words::DRAFTED,
 };
 use aulora_connections::{Order, Services, Shown, Stage, Step, Subject};
 use aulora_conversation::Talks;
@@ -56,7 +57,6 @@ use crate::{
 
 const NO_BROWSER: &str = "No browser opened. Try again.";
 const NO_CALLS: &str = "This phone can’t make calls right now.";
-const DRAFTED: &str = "This is a draft that you began before. Save or discard it first.";
 const NO_CHANCE: &str = "This phone can’t do that right now. Try again.";
 
 /// What can be open of these.

@@ -575,6 +575,30 @@ withHall("a change of a series says which times it is for", async ({ page, hall 
     .toMatchObject({ reach: "all", notify: false });
 });
 
+withHall("a draft for one time of a series isn't taken for another", async ({ page, hall }) => {
+  await hall.opens();
+  const of = (from, to) =>
+    event("e1", "Standup", at(from), at(to), { series: "e1", reaches: ["one", "later", "all"] });
+  await hall.events([of("09:00", "09:15"), of("13:00", "13:15")]);
+  await start(page, `/calendar/day/${DAY}`);
+  const entry = (clock) =>
+    view(page).getByRole("button", { name: new RegExp(`^Standup, .*${clock} to`) });
+  const change = () => dialog(page, "Standup").getByRole("button", { name: "Change" }).click();
+  await entry("09:00").click();
+  await change();
+  const form = dialog(page, "Change event");
+  await expect(form).toContainText(/This changes “Standup” · .*09:00 to 09:15\./);
+  await form.getByRole("textbox", { name: "Title" }).fill("Sit-down");
+  await form.getByRole("button", { name: "Close" }).click();
+  await expect(form).toHaveCount(0);
+
+  await entry("13:00").click();
+  await change();
+  await expect(form.getByRole("alert")).toContainText("This is a draft that you began before.");
+  await expect(form).toContainText("09:00 to 09:15.");
+  await expect(form.getByRole("textbox", { name: "Title" })).toHaveValue("Sit-down");
+});
+
 withHall("a calendar can only say when somebody is busy", async ({ page, hall }) => {
   await hall.opens();
   const boss = { ...work, id: "boss", name: "Boss", role: "freeBusy", primary: false };

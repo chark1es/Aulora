@@ -31,6 +31,14 @@ The visit to the browser that connects an account is in
 
 `EventList::more` and `since` mean that something is missing. Say so.
 
+**The form for an event keeps moments, and not only clock times.** Whoever travels with an unfinished form moves nothing.
+Call `Form::keep_up` when a form begins or is opened again, and after every change of its times: then it shows the same
+moments as the clocks do there.
+
+**All times of a series share the ID of their event.** `invite::is_one` says whether a draft is about this very one, and
+`invite::concerns` whether a change on its way is. Show `Form::before` in the form, and `words::DRAFTED` if somebody
+wanted to change another one than the draft that opens.
+
 ## A meeting
 
 `door` says what someone can do now. When it changes from waiting to `Join`, as `Door::opened` tells, the

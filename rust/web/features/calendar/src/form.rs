@@ -13,6 +13,7 @@ use aulora_client_connections::{
     day::{Date, clock, local, read_clock},
     event::{Form, Times, soon},
     invite,
+    words::DRAFTED,
 };
 use aulora_web_connections::offset;
 use aulora_web_identity::{End, Once, act};
@@ -71,6 +72,13 @@ impl Rough {
     /// Whether anything would be lost with it.
     fn is_worth(&self) -> bool {
         self.is_leaving() || self.form.is_changed(&offset)
+    }
+
+    /// Whether it changes this very event, and not another time of its series.
+    fn is_about(&self, event: &Event) -> bool {
+        self.of
+            .as_ref()
+            .is_some_and(|(id, _)| invite::is_one(event, (&self.calendar, id), self.at.as_ref()))
     }
 
     /// Nobody may change it now, or send it a second time.
@@ -181,6 +189,8 @@ impl Desk {
     fn go_on(self) -> bool {
         let there = self.is_worth_untracked();
         if there {
+            // It can be from another time zone.
+            self.edit(|_| {});
             self.look();
             self.open.set(true);
         }
@@ -206,8 +216,10 @@ impl Desk {
                 (on, 9 * 60)
             }
         });
+        let mut form = Form::new(day, from, &zone());
+        form.keep_up(&offset);
         self.begin(Rough {
-            form: Form::new(day, from, &zone()),
+            form,
             calendar,
             of: None,
             series_version: None,
@@ -223,6 +235,13 @@ impl Desk {
 
     pub fn change(self, event: &Event) {
         if self.go_on() {
+            let is_other = self.rough.with_untracked(|rough| {
+                let rough = rough.as_ref().filter(|rough| !rough.is_leaving());
+                rough.is_some_and(|rough| !rough.is_about(event))
+            });
+            if is_other {
+                self.problem.set(Some(DRAFTED.into()));
+            }
             return;
         }
         let Some(form) = Form::of(event, &zone(), &offset) else {
@@ -288,6 +307,22 @@ impl Desk {
         FRESH.set(Some(once.op.clone()));
         self.mark(|rough| rough.once = Some(once));
         self.leave();
+    }
+
+    /// Changes what is in the form, unless it is on its way. Its times stand for the same moments
+    /// before and after that, wherever this browser is by now.
+    fn edit(self, change: impl FnOnce(&mut Rough)) {
+        if self
+            .rough
+            .with_untracked(|rough| rough.as_ref().is_none_or(Rough::is_leaving))
+        {
+            return;
+        }
+        self.mark(|rough| {
+            rough.form.keep_up(&offset);
+            change(rough);
+            rough.form.keep_up(&offset);
+        });
     }
 
     fn mark(self, change: impl FnOnce(&mut Rough)) {
@@ -753,13 +788,7 @@ fn form(desk: Desk) -> AnyView {
     let title = RwSignal::new(first.form.title.clone());
     let place = RwSignal::new(first.form.place.clone());
     let text = RwSignal::new(first.form.description.clone());
-    let edit = move |change: &dyn Fn(&mut Rough)| {
-        rough.update(|rough| {
-            if let Some(rough) = rough {
-                change(rough);
-            }
-        });
-    };
+    let edit = move |change: &dyn Fn(&mut Rough)| desk.edit(|rough| change(rough));
     Effect::new(move |before: Option<()>| {
         let (title, place, text) = (title.get(), place.get(), text.get());
         if before.is_some() {
@@ -812,6 +841,10 @@ fn form(desk: Desk) -> AnyView {
         })
     });
     let new = first.of.is_none();
+    let before = first
+        .form
+        .before(desk.face.today.get_untracked(), &offset)
+        .map(|words| view! { <p class="hint">{format!("This changes {words}.")}</p> });
     let guests = first.guests;
     let reach = Memo::new(move |_| {
         rough.with(|rough| rough.as_ref().map(|rough| rough.reach).unwrap_or_default())
@@ -829,6 +862,7 @@ fn form(desk: Desk) -> AnyView {
     view! {
         <form on:submit=save>
             <fieldset disabled=busy>
+                {before}
                 {reaches(
                     &first.reaches,
                     move || reach.get(),

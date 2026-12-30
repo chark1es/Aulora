@@ -1,6 +1,7 @@
 //! Answering an invitation, and which times of a series a change is for.
 
 use aulora_api::{
+    Id,
     calendar::{Answer, Event, Guest, MAX_NOTE, Reach, When},
     connections::Access,
 };
@@ -129,6 +130,44 @@ pub fn at(event: &Event) -> Option<When> {
     event.series.is_some().then(|| event.start.clone())
 }
 
+/// Whether both are at the same time. The name of a zone changes nothing about that.
+fn is_same(one: &When, other: &When) -> bool {
+    match (one, other) {
+        (When::Day { date: one }, When::Day { date: other }) => one == other,
+        (When::Time { at: one, .. }, When::Time { at: other, .. }) => one == other,
+        _ => false,
+    }
+}
+
+/// Whether this is the very event that something is about, with what [`at`] said of that one. All
+/// times of a series share the ID of their event.
+pub fn is_one(event: &Event, (calendar, id): (&Id, &str), when: Option<&When>) -> bool {
+    let is_there = event.calendar == *calendar && event.event == id;
+    is_there
+        && match (at(event), when) {
+            (Some(own), Some(when)) => is_same(&own, when),
+            (own, when) => own.is_none() && when.is_none(),
+        }
+}
+
+/// Whether a change for these times is also about this one.
+pub fn concerns(event: &Event, of: (&Id, &str), when: Option<&When>, reach: Reach) -> bool {
+    let is_there = event.calendar == *of.0 && event.event == of.1;
+    match (reach, when) {
+        (Reach::One, _) => is_one(event, of, when),
+        (Reach::All, _) | (Reach::Later, None) => is_there,
+        (Reach::Later, Some(from)) => {
+            is_there
+                && match (from, &event.start) {
+                    // Days are written so that the later one comes later.
+                    (When::Day { date: from }, When::Day { date: own }) => from <= own,
+                    (When::Time { at: from, .. }, When::Time { at: own, .. }) => from <= own,
+                    _ => true,
+                }
+        }
+    }
+}
+
 /// A note as it is sent, or nothing if it is too long.
 pub fn note(text: &str) -> Option<String> {
     let text = text.trim();
@@ -171,6 +210,28 @@ mod tests {
         one.own = true;
         one.answer = Answer::NeedsAction;
         assert_eq!(guest(&one), "liv@example.org (you): Hasn’t answered");
+    }
+
+    #[test]
+    fn a_change_of_one_time_is_about_no_other_time_of_its_series() {
+        let day = |date: &str| {
+            let from = moment(date, 600);
+            let mut event = timed("Standup", from, from + 1);
+            event.series = Some("Standup".into());
+            event
+        };
+        let (monday, tuesday) = (day("2027-06-21"), day("2027-06-22"));
+        let work = monday.calendar.clone();
+        let of = (&work, "Standup");
+        let when = at(&tuesday);
+        let is = |event: &Event, reach| concerns(event, of, when.as_ref(), reach);
+        assert!(is(&tuesday, Reach::One) && !is(&monday, Reach::One));
+        assert!(is(&day("2027-06-23"), Reach::Later) && !is(&monday, Reach::Later));
+        assert!(is(&monday, Reach::All));
+        assert!(!is_one(&tuesday, (&work, "Other"), when.as_ref()));
+        // A single event has no time to say.
+        let alone = timed("Standup", 0, 1);
+        assert!(is_one(&alone, of, None) && !is_one(&tuesday, of, None));
     }
 
     #[test]

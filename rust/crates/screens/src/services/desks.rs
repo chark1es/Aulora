@@ -510,12 +510,12 @@ impl Desk {
             self.services.draft(EVENT)?;
         }
         if self.has_event() {
-            let kept = || Writing::read(self.services.draft(EVENT)?)?.rough.of;
-            let of = match &self.event {
-                Some(own) => own.rough.of.clone(),
-                None => kept(),
+            let kept = || Writing::read(self.services.draft(EVENT)?);
+            let is_this = match &self.event {
+                Some(own) => own.is_about(&event),
+                None => kept().is_some_and(|own| own.is_about(&event)),
             };
-            return Some(of.is_none_or(|(id, _)| id != event.event));
+            return Some(!is_this);
         }
         if Change::of(&event, access(&self.services)) != Change::Yes {
             return None;
@@ -928,6 +928,11 @@ impl Desks {
         {
             desk.leave_fields(&Text::Event);
             desk.event = Some(event);
+        }
+        // After every call, so also after each change of its times and once the phone is somewhere
+        // else.
+        if let Some(event) = &mut desk.event {
+            event.rough.form.keep_up(offset);
         }
         if !open.contains(&Pane::Reply) {
             desk.reply = None;
