@@ -150,9 +150,9 @@ async fn tokens_and_addresses_go_on_and_no_program_starts() {
     assert_eq!(posted.0, 200, "{posted:?}");
     let author = "messages WHERE author_id = 'webhook_w1' AND deleted_at IS NULL";
     assert_eq!(world.count(author).await, 2);
-    let names = ask(&server, "mira", WebhookNames {}).await;
-    let hook = names.iter().find(|name| name.user == id("webhook_w2"));
-    assert_eq!(hook.unwrap().name, "Hook w2");
+    let users = vec![id("webhook_w2")];
+    let names = ask(&server, "mira", WebhookNames { users }).await;
+    assert_eq!(names[0].name, "Hook w2");
 
     let client = format!("Bearer {}", secret("amt_"));
     let tool = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",

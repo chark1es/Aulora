@@ -134,18 +134,19 @@ pub(super) async fn by_user(db: &mut PgConnection, user: &Id) -> Result<Option<(
     row.map(|(id, name)| Ok((stored_id(id)?, name))).transpose()
 }
 
-pub(super) async fn names(db: &mut PgConnection) -> Result<Vec<Author>> {
-    sqlx::query_as::<_, (String, String)>(
-        "SELECT user_id, name FROM bots ORDER BY created_at DESC, id LIMIT 1000",
-    )
-    .fetch_all(db)
-    .await?
-    .into_iter()
-    .map(|(user, name)| {
-        Ok(Author {
-            user: stored_id(user)?,
-            name,
+/// What those of these accounts are called that are bots, or were.
+pub(super) async fn names(db: &mut PgConnection, users: &[Id]) -> Result<Vec<Author>> {
+    let users: Vec<&str> = users.iter().map(Id::as_str).collect();
+    sqlx::query_as::<_, (String, String)>("SELECT user_id, name FROM bots WHERE user_id = ANY($1)")
+        .bind(users)
+        .fetch_all(db)
+        .await?
+        .into_iter()
+        .map(|(user, name)| {
+            Ok(Author {
+                user: stored_id(user)?,
+                name,
+            })
         })
-    })
-    .collect()
+        .collect()
 }

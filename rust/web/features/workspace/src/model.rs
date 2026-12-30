@@ -46,6 +46,11 @@ pub enum Standing {
 
 type Listener = Rc<dyn Fn(&str, &Value)>;
 
+/// What [`Workspace::hear`] says instead of events that nobody heard. After a long time without a
+/// connection a snapshot takes their place, and it has nothing of other features. So whatever only
+/// they would have said has to be asked for.
+pub const MISSED: &str = "missed";
+
 #[derive(Clone, Copy)]
 pub struct Workspace {
     shell: Shell,
@@ -69,6 +74,8 @@ pub struct Workspace {
     /// Changes with the account, so that a late answer isn't used for another.
     round: StoredValue<u32>,
     personal: StoredValue<Option<Subscription>, LocalStorage>,
+    /// The last event of that stream that was heard, or that a snapshot knew of.
+    own_at: StoredValue<Option<i64>>,
     shared: StoredValue<Option<Subscription>, LocalStorage>,
     profiles: StoredValue<Option<Subscription>, LocalStorage>,
     coming: StoredValue<Coming>,
@@ -109,6 +116,7 @@ pub(crate) fn begin(shell: Shell, dialogs: Part, join: Part) {
         authored: RwSignal::new(0),
         round: StoredValue::new(0),
         personal: StoredValue::new_local(None),
+        own_at: StoredValue::new(None),
         shared: StoredValue::new_local(None),
         profiles: StoredValue::new_local(None),
         coming: StoredValue::new(Coming::default()),
@@ -377,7 +385,7 @@ impl Workspace {
         })
     }
 
-    /// Hears what other features send to this account on `user:<id>`.
+    /// Hears what other features send to this account on `user:<id>`, and [`MISSED`].
     pub fn hear(&self, listener: impl Fn(&str, &Value) + 'static) {
         self.listeners.update_value(|l| l.push(Rc::new(listener)));
     }
@@ -387,6 +395,7 @@ impl Workspace {
     fn clear(&self) {
         self.round.update_value(|round| *round += 1);
         self.personal.set_value(None);
+        self.own_at.set_value(None);
         self.shared.set_value(None);
         self.profiles.set_value(None);
         self.coming.update_value(Coming::leave);
@@ -433,12 +442,21 @@ impl Workspace {
     }
 
     fn personal(&self, update: &StreamUpdate) {
+        if let StreamUpdate::Event { seq, .. } = update {
+            self.own_at.update_value(|at| *at = (*at).max(Some(*seq)));
+        }
         match update {
-            StreamUpdate::Snapshot { data, .. } => {
+            StreamUpdate::Snapshot { head, data } => {
+                let before = self.own_at.get_value();
+                self.own_at.set_value(Some(*head));
                 let Some(found) = read::<UserSnapshot>(data) else {
                     return;
                 };
                 self.set_own(found);
+                // One that another view asked for has nothing new.
+                if before.is_some_and(|before| before != *head) {
+                    self.renew();
+                }
             }
             StreamUpdate::Event {
                 kind,
@@ -472,14 +490,34 @@ impl Workspace {
                         });
                     }
                 }
-                other => {
-                    for listener in self.listeners.with_value(Clone::clone) {
-                        listener(other, data);
-                    }
-                }
+                other => self.tell(other, data),
             },
             _ => {}
         }
+    }
+
+    fn tell(&self, kind: &str, data: &Value) {
+        for listener in self.listeners.with_value(Clone::clone) {
+            listener(kind, data);
+        }
+    }
+
+    /// Events for this person alone were missed, and one of them can have said that they have other
+    /// rights. No snapshot of their own stream says that, and the workspace has none if nothing else
+    /// happened there. So ask.
+    fn renew(&self) {
+        if self.standing.get_untracked() != Standing::Member {
+            return;
+        }
+        let (workspace, round) = (*self, self.round.get_value());
+        let turn = self.expect(List::Channels);
+        spawn_local(async move {
+            let question = Channels { after: None };
+            if let Some(access) = workspace.patiently(round, &question).await {
+                workspace.take_access(access, turn);
+            }
+        });
+        self.tell(MISSED, &Value::Null);
     }
 
     fn shared(&self, update: &StreamUpdate) {
@@ -639,15 +677,26 @@ impl Workspace {
     }
 
     fn set_access(&self, access: Access) {
-        let Some(me) = access.me else {
+        if access.me.is_none() {
             self.outside();
+            return;
+        }
+        self.take_access(access, self.expect(List::Channels));
+    }
+
+    /// `turn` is from before it was asked for. If the server has said it by itself since, that is
+    /// newer.
+    fn take_access(&self, access: Access, turn: u32) {
+        let awaited = self
+            .coming
+            .try_update_value(|coming| coming.is_awaited(List::Channels, turn));
+        let Some(me) = access.me.filter(|_| awaited == Some(true)) else {
             return;
         };
         let rights = me.permissions;
         self.me.set(Some(me));
         self.set_direct_rights(rights);
         self.standing.set(Standing::Member);
-        let turn = self.expect(List::Channels);
         if !access.more {
             self.settle(access.channels, false, turn);
             return;
@@ -934,17 +983,17 @@ impl Workspace {
     async fn ask_authors(&self) {
         let round = self.round.get_value();
         loop {
-            let kinds = self.authors.try_update_value(Authors::due);
-            let kinds = kinds.filter(|_| self.round.get_value() == round);
-            let Some(kinds) = kinds.filter(|kinds| !kinds.is_empty()) else {
+            let due = self.authors.try_update_value(Authors::due);
+            let due = due.filter(|_| self.round.get_value() == round);
+            let Some(due) = due.filter(|due| !due.is_empty()) else {
                 return;
             };
             let mut failed = false;
-            for kind in kinds {
+            for (kind, users) in due {
                 let http = self.shell.http();
                 let found = match kind {
-                    Kind::Bot => http.ask(&BotNames {}).await,
-                    Kind::Webhook => http.ask(&WebhookNames {}).await,
+                    Kind::Bot => http.ask(&BotNames { users }).await,
+                    Kind::Webhook => http.ask(&WebhookNames { users }).await,
                 };
                 if self.round.get_value() != round {
                     return;

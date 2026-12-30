@@ -2,7 +2,7 @@
 use crate::{
     Answer, Ctx, Error, Handle, Result, View,
     access::{Permission, Scope, audit, require, visible_channels},
-    bots::{belongs, digest, hint, name},
+    bots::{belongs, digest, few, hint, name},
     seen::{check_seen, check_text},
     stored_id,
 };
@@ -278,13 +278,14 @@ impl Answer for WebhookNames {
     async fn run(self, view: &mut View) -> Result<Vec<Author>> {
         let (user, now) = (view.caller.user.clone(), view.now);
         belongs(view.db(), &user, now).await?;
+        few(&self.users)?;
         // A name can tell what a private channel is about.
         let seen = visible_channels(view.db(), &user, now).await?;
         let seen: Vec<String> = seen.into_iter().map(|(id, _)| id.into()).collect();
         sqlx::query_as::<_, (String, String)>(
-            "SELECT user_id, name FROM webhooks WHERE channel_id = ANY($1)
-             ORDER BY created_at DESC, id LIMIT 5000",
+            "SELECT user_id, name FROM webhooks WHERE user_id = ANY($1) AND channel_id = ANY($2)",
         )
+        .bind(self.users.iter().map(Id::as_str).collect::<Vec<_>>())
         .bind(seen)
         .fetch_all(view.db())
         .await?

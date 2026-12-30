@@ -75,9 +75,12 @@ requests! { Command:
 requests! { Query:
     /// Those that the caller may manage, newest first.
     Webhooks("webhooks.list") -> Vec<Webhook> {}
-    /// Any member may ask, to label messages. Those of the channels that they see, also
-    /// deleted ones.
-    WebhookNames("webhooks.names") -> Vec<Author> {}
+    /// What up to [`MAX_LOOKUP`](crate::people::MAX_LOOKUP) webhooks are called, by the accounts
+    /// that they post with. Any member may ask, to label messages. Only those of the channels
+    /// that they see, also deleted ones.
+    WebhookNames("webhooks.names") -> Vec<Author> {
+        users: Vec<Id>,
+    }
 }
 
 #[cfg(test)]

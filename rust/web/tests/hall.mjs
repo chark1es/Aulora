@@ -1,5 +1,8 @@
 // What the released client sees of a workspace, played by the fake server.
 
+/** Bit 22 is `Administrator`. */
+export const ALL = String(1 << 22);
+
 /** The workspace of one owner, who is signed in. */
 export class Hall {
   constructor(server) {
@@ -15,7 +18,7 @@ export class Hall {
     return this.server("answer", { name, output });
   }
 
-  async opens({ sections = [], channels = [], ...more } = {}) {
+  async opens({ sections = [], channels = [], permissions = ALL, ...more } = {}) {
     await this.server("sign-in");
     const me = {
       user: "eli",
@@ -23,8 +26,7 @@ export class Hall {
       nickname: null,
       roles: [],
       timeoutUntil: null,
-      // Bit 22 is `Administrator`.
-      permissions: String(1 << 22),
+      permissions,
       sections,
     };
     const workspace = {

@@ -647,6 +647,23 @@ withHall("an author shows others a title, and takes it back", async ({ page, hal
   await expect(cards).toContainText("Only you see this, with your account");
 });
 
+withHall("what waits is asked for again after a long time away", async ({ page, hall, server }) => {
+  await hall.opens();
+  await start(page, "/github");
+  await expect(heading(page)).toHaveText("GitHub");
+  const waits = view(page).getByRole("list", { name: "Your review is wanted" });
+  await expect(waits).toHaveCount(0);
+  await server("outage", { on: true });
+  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+  const items = [{ reason: "reviewRequested", item: item() }];
+  await hall.answer("github.queue", { items, syncedAt: Date.now() });
+  // The page hears of this only as part of a new snapshot.
+  const eli = { member: true, directs: [], more: false, preferences: [] };
+  await hall.stream("user:eli", eli, "github.queue", {});
+  await server("outage", { on: false });
+  await expect(waits.getByRole("link")).toHaveText(["Faster maps"], { timeout: 30_000 });
+});
+
 withHall("without an account the page says how to connect one", async ({ page, hall }) => {
   await hall.opens({ connected: false });
   await start(page, "/github");

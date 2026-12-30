@@ -33,7 +33,7 @@ pub use emoji::{EmojiParts, EmojiPicker, emojis};
 pub use emoji_picker::{emoji_list, emoji_picker};
 pub use face::{emblem, face};
 pub use join::{Invitation, join};
-pub use model::{Standing, Workspace, chat_stream, workspace};
+pub use model::{MISSED, Standing, Workspace, chat_stream, workspace};
 pub use naming::{Naming, Suggestions};
 pub use order::LOOSE;
 pub use paint::paint;

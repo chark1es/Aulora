@@ -74,12 +74,12 @@ async fn nothing_works_without_the_right_for_it() {
         assert!(matches!(socket.next().await, Some(Server::Closed { .. })));
     }
     // Every member can label a message.
-    let names = ask(&server, "mira", BotNames {}).await.unwrap();
-    assert_eq!(names[0].name, "Helper");
-    assert_eq!(
-        code(ask(&server, "stranger", BotNames {}).await),
-        Code::Denied
-    );
+    let users = vec![look(&server, &bot).await.user, id("mira")];
+    let names = BotNames { users };
+    let found = ask(&server, "mira", names.clone()).await.unwrap();
+    assert_eq!((found.len(), found[0].name.as_str()), (1, "Helper"));
+    let refused = ask(&server, "stranger", names).await;
+    assert_eq!(code(refused), Code::Denied);
     let unchanged = look(&server, &bot).await;
     assert_eq!((unchanged.revision, unchanged.enabled), (1, false));
     server.close().await;
@@ -997,9 +997,9 @@ async fn a_bot_that_is_switched_off_or_deleted_stops_at_once() {
     };
     let found = ask(&server, "mira", found).await.unwrap();
     assert_eq!(found[0].body.as_deref(), Some("I was here"));
-    let names = ask(&server, "mira", BotNames {}).await.unwrap();
-    let author = names.iter().find(|name| name.user == found[0].author);
-    assert_eq!(author.unwrap().name, "Helper");
+    let users = vec![found[0].author.clone()];
+    let names = ask(&server, "mira", BotNames { users }).await.unwrap();
+    assert_eq!(names[0].name, "Helper");
     run(&server, "admin", new_bot("Helper")).await.unwrap();
     server.close().await;
 }
