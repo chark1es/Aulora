@@ -24,6 +24,11 @@ Accounts that a program acts through. The wire types and addresses are in
   a bot save new versions of files that others put there. The versions before stay as long
   as `FILE_RETENTION_DAYS` says, or without it for good.
 - **For the log, only what opens something is compared.** Nobody decides anything by reading it.
+- **A bot has no business at the door of a call.** It can't invite guests or let them in, because whoever lets somebody in
+  vouches for them. If a bot stops because somebody who held it lost their place, links and guests that it brought from
+  1.x go too.
+- **A bot goes out of a call with whoever holds it.** While a moderator has put one of them out, the bot can't be in
+  that call or moderate it. Muting counts only for the one who is muted.
 - **Whoever lets a bot into something of theirs lets in those who run it, and nobody who comes later.** With a new
   token, a deployment, or rights with which it opens more there, the bot leaves what the person who does it isn't in:
   - every **conversation**. A line of the kind `bot.token`, `bot.code` or `bot.rights` says so there. A conversation
@@ -44,8 +49,8 @@ Accounts that a program acts through. The wire types and addresses are in
 - **What others give to a bot later stops nothing,** such as a private channel, a board or a file that they let it
   into. That is noted in `beyond` and `above`, so that only a loss counts. `bots.set_grants` is refused if a holder
   would get further in a channel with the bot than by themselves. A right in `above`, which somebody gave the bot
-  although its holder has it nowhere, stops nothing in a new channel either, unless it is one to see it, read there or
-  join its calls.
+  although its holder doesn't have it in the workspace, stops nothing in a new channel or category either, unless it is
+  one to see it, read there or join its calls. In every other channel it does: they can have had it there and lost it.
 - **A new public channel that is closed to a holder** stops what they hold, because nobody let the bot in.
 - **A new feature that names people** has to answer three things, if a bot can be named there: what the bot opens and
   another account doesn't, for `Beyond`, how it leaves, and when somebody is named or taken off, with
@@ -64,15 +69,16 @@ Accounts that a program acts through. The wire types and addresses are in
 ## Which rights are compared in each channel
 
 `in_channel` in [`store.rs`](../access/store.rs) has every right in one of four groups. It doesn't compile without a new
-one, so whoever adds a right decides this.
+one, so whoever adds a right decides this. Owners and administrators count as having each of them, also
+`ModerateAudio`, because they may give it to anybody.
 
 | Rights | Compared | Why |
 | --- | --- | --- |
 | `ViewChannel`, `ReadHistory`, `Connect`, `ViewScheduledCalls`, `ManageMessages` | Yes, also for the log | They open something: the channel with its files, its messages, its calls, its planned calls, and the files that were deleted there. `ManageMessages` also deletes what others wrote |
 | `ManageChannels`, `PinMessages`, `MuteMembers`, `MoveMembers`, `ModerateAudio` | Yes | They decide about what others made or do there |
 | `SendMessages`, `SendInThreads`, `CreateThreads`, `AttachFiles`, `AddReactions`, `MentionEveryone`, `Speak`, `Stream`, `UseVideo` | No | They only add something, in the bot's name. They open nothing |
-| Everything about boards, notes, transcripts, guests, planning calls, people, nicknames and invites, and `ViewAuditLog` | No | The server asks for them in the whole workspace. An exception in a channel does nothing, and in the workspace nobody gives a bot more than they hold |
-| `Administrator`, `ManageRoles`, `ManageWorkspace`, `ManageBots`, `ManageWebhooks` | No | No bot can have them (`BLOCKED`) |
+| Everything about boards, notes, transcripts, planning calls, people and nicknames | No | The server asks for them in the whole workspace. An exception in a channel does nothing, and in the workspace nobody gives a bot more than they hold |
+| `Administrator`, `ManageRoles`, `ManageWorkspace`, `ManageBots`, `ManageWebhooks`, `CreateInvites`, `DeleteInvites`, `ViewAuditLog`, `CreateGuestLinks`, `ManageGuestAccess` | No | No bot can have them (`BLOCKED`) |
 | `ManageEmoji`, `EmbedLinks`, `DeafenMembers` | No | Retired. They do nothing |
 
 ## What a program does

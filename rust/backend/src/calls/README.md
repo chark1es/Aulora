@@ -143,6 +143,8 @@ transcribed. `admit_guest` and `hosts` belong to it. A guest is in a call only w
 - **Muting** takes the microphone away with `UpdateParticipant` until a moderator gives it back. Then it
   is still muted, and only its owner turns it on. It lasts for the call, also if the person leaves and
   comes back.
+- **Whoever was put out of a call has no power in it,** also as a moderator or host. Letting somebody in again needs no
+  rank, so they would let themselves in. The bots that they hold go out with them, see [bots](../bots/README.md).
 - **Conversations have no moderators.** Neither muting nor removing works there.
 - **Narrower rights** reach a running connection within about a second, and its sound isn't cut. Only
   `RemoveParticipant` takes a time for the revocation, and it also disconnects. `UpdateParticipant` refuses

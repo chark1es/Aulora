@@ -553,6 +553,8 @@ async fn nobody_uses_a_right_through_a_bot_where_they_lack_it() {
         (Permission::ManageChannels, false),
         (Permission::PinMessages, false),
         (Permission::MuteMembers, false),
+        // Owners hold this one only by a role, and may still give it to anybody.
+        (Permission::ModerateAudio, false),
     ];
     let all: Vec<Permission> = compared.iter().map(|(right, _)| *right).collect();
     let all = Permissions::of(&all);
@@ -590,6 +592,7 @@ async fn nobody_uses_a_right_through_a_bot_where_they_lack_it() {
         };
         let log = ask(&server, "admin", logs).await;
         assert_eq!(log.is_err(), shows, "{right:?}");
+        run(&server, "owner", new_token()).await.unwrap();
         grant(&server, "admin", &bot, rights, Some(&["general"]))
             .await
             .unwrap();

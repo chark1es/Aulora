@@ -798,9 +798,11 @@ pub(crate) const ENTERS: Permissions = Permissions::of(&[
     Permission::Connect,
 ]);
 
+/// Administrators may give anybody each of these, also `ModerateAudio`, which they don't hold
+/// themselves until a role names it. So a bot gets no further than they do.
 fn compared(permissions: Permissions) -> Permissions {
     let held = match permissions.contains(Permission::Administrator) {
-        true => permissions.with(Permissions::ALL),
+        true => permissions.with(Permissions::KNOWN),
         false => permissions,
     };
     held.both(COMPARED)
