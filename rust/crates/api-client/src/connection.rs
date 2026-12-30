@@ -28,7 +28,8 @@ const PATIENCE: u64 = 30_000;
 const GONE: u64 = 75_000;
 /// A connection is replaced after this long, although it works. The server
 /// refuses new operations under an epoch of two weeks, and only a new
-/// connection brings a new one.
+/// connection brings a new one. A device's store also closes two weeks after
+/// the last [`News::Welcome`], so this keeps it open for whoever stays online.
 const REFRESH: u64 = 12 * 60 * 60 * 1000;
 /// How long a stream stays open after its last reader, for a quick return.
 const GRACE: u64 = 20_000;
