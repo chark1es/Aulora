@@ -18,6 +18,12 @@ export class Hall {
     return this.server("answer", { name, output });
   }
 
+  /** Until there is an answer. */
+  busy(name) {
+    const failure = { code: "unavailable", message: "Not now." };
+    return this.server("answer", { name, failure });
+  }
+
   async opens({ sections = [], channels = [], permissions = ALL, ...more } = {}) {
     await this.server("sign-in");
     const me = {
@@ -58,6 +64,11 @@ export class Hall {
   async read() {
     this.log.push(...(await this.server("log")).log);
     return this.log;
+  }
+
+  /** How often this was asked. */
+  async questions(name) {
+    return (await this.read()).filter(({ query }) => query === name).length;
   }
 
   /** What was sent, by the name of a command. */
