@@ -6,7 +6,7 @@ name: Rust release part (Desktop)
 #
 # The release workflow calls it. rust-tests.yml does so too, and then it builds the same
 # packages, but signs them with a key that is made up for the run, and lets a real 1.x app
-# take them.
+# take them. By hand it does the same: a release asks whether such a run has passed on its commit.
 #
 # Without the real identities, a system that fails stops no other: what is there is signed and
 # checked, and the run still fails. So one round shows everything.
@@ -24,6 +24,8 @@ on:
         description: With the identities of 1.x. Otherwise nobody can install it as an update
         type: boolean
         default: false
+  # Without a version, and so without any identity.
+  workflow_dispatch:
 
 permissions:
   contents: read

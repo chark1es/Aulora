@@ -46,21 +46,43 @@ PROGRAMS = (
 WORKFLOWS = (
     "ci.yml",
     "rust-android.yml",
+    "rust-android-calls.yml",
     "rust-crypto.yml",
     "rust-deploy.yml",
     "rust-files.yml",
     "rust-import.yml",
     "rust-ios.yml",
+    "rust-ios-calls.yml",
+    "rust-ios-server.yml",
     "rust-legacy.yml",
+    "rust-media.yml",
     # The server draws the pages of PDFs with what this tries.
     "rust-pdf-pages.yml",
+    # Only a run of its own lets an installed app become the next version. The one inside of a
+    # release builds the packages and leaves that out.
+    "rust-release-desktop.yml",
     "rust-shell.yml",
     "rust-storage-web.yml",
     "rust-web-call.yml",
     "rust-web.yml",
 )
-# To be required as soon as it has been green once: rust-ios-server.yml, the iPhone's app
-# against a real server. releasing-2.md says so too.
+# The others that begin with rust-, and why a release doesn't ask for them. A test wants each new
+# one in one of the two lists.
+NOT_ASKED_FOR = {
+    "rust-devices.yml": "it measures",
+    "rust-files-fuzz.yml": "it looks for the unknown by chance, twice a week",
+    "rust-frames.yml": "it measures",
+    "rust-import-scale.yml": "it measures",
+    "rust-pdf-deep.yml": "it looks for the unknown by chance, every week",
+    "rust-quick.yml": "its jobs are those of the workflows above",
+    "rust-recordings.yml": "it makes what rust-shell.yml compares with",
+    "rust-release-android.yml": "the release runs all of it",
+    "rust-release-ios.yml": "the release runs all of it",
+    "rust-release-packages.yml": "the release runs it with its own packages",
+    "rust-release.yml": "it is the release",
+    "rust-tests.yml": "its jobs are those of the workflows above, and it can leave some out",
+    "rust-typing.yml": "it measures",
+}
 ENVIRONMENT = "rust-release"
 # Its keys sign the apps. A signed dry run uses them too, before anybody agreed to a release.
 SIGNING = "release-signing"
