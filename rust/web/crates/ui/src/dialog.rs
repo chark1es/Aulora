@@ -104,6 +104,32 @@ pub fn Dialog(
     }
 }
 
+/// The same about something that others can change until the yes. `about` stands for what the person
+/// sees of it, such as its revision. It is asked when the question appears, and `on_yes` gets it. So
+/// hand it on to whoever compares it, and never act on what is there by then.
+#[component]
+pub fn Question<T: Clone + Send + Sync + 'static>(
+    open: RwSignal<bool>,
+    #[prop(into)] title: Signal<String>,
+    #[prop(into)] text: Signal<String>,
+    #[prop(into)] action: Signal<String>,
+    about: Callback<(), T>,
+    on_yes: Callback<T>,
+) -> impl IntoView {
+    let seen = StoredValue::new(None::<T>);
+    Effect::new(move |_| {
+        if open.get() {
+            seen.set_value(Some(untrack(move || about.run(()))));
+        }
+    });
+    let sure = Callback::new(move |()| {
+        if let Some(seen) = seen.get_value() {
+            on_yes.run(seen);
+        }
+    });
+    view! { <Confirm open title text action on_yes=sure /> }
+}
+
 /// Asks once more before something that can't be undone.
 #[component]
 pub fn Confirm(

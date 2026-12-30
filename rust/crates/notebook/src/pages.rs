@@ -5,7 +5,11 @@ use aulora_api::{
     Code, Failure, Id,
     notes::{CreateNote, GetNote, Note, NoteHistory},
 };
-use aulora_client_chat::document::{Tick, ticked};
+use aulora_client_chat::{
+    document::{Tick, ticked},
+    merge::joined,
+    seen::{self, Seen},
+};
 use aulora_client_notes::{
     Editing, Next, Text,
     edit::{COMPOSING_MS, PAUSE_MS, applied},
@@ -51,10 +55,16 @@ impl Page {
             && !self.is_unsure()
     }
 
-    /// A save has begun, perhaps in an earlier start, and nobody knows how it ended. The note has
-    /// to come from the server before anything else is decided.
+    /// A save has begun, perhaps in an earlier start, and nobody knows how it ended. Or somebody
+    /// began from another text than the one that this device has, which can be the older one. The
+    /// note has to come from the server before anything else is decided.
     fn is_unsure(&self) -> bool {
-        self.sending.is_none() && self.editing.as_ref().is_some_and(Editing::is_unsure)
+        let is_other = |editing: &Editing| {
+            let note = self.note.as_ref().filter(|_| self.recalled);
+            note.is_some_and(|note| editing.base != Text::of(note))
+        };
+        let unsure = |editing: &Editing| editing.is_unsure() || is_other(editing);
+        self.sending.is_none() && self.editing.as_ref().is_some_and(unsure)
     }
 
     /// The server has said what the note is now, so that is over.
@@ -101,6 +111,13 @@ impl Page {
         self.write_now(now);
         self.weigh();
         true
+    }
+
+    /// What is typed goes. An earlier text takes its place, if there is one.
+    pub(crate) fn give_up(&mut self, now: Now) {
+        if !self.choose(now, Editing::take_earlier) {
+            self.drop_words(now);
+        }
     }
 
     /// What is typed goes, and the note's own text shows again.
@@ -156,7 +173,12 @@ impl Notebook {
     }
 
     /// Lets a view use a page, and does what comes of that.
-    fn with(&mut self, note: &Id, now: Now, call: impl FnOnce(&mut Page, &mut Out)) -> Out {
+    pub(crate) fn with(
+        &mut self,
+        note: &Id,
+        now: Now,
+        call: impl FnOnce(&mut Page, &mut Out),
+    ) -> Out {
         let mut out = Out::default();
         if let Some(page) = self.pages.get_mut(note) {
             call(page, &mut out);
@@ -194,10 +216,12 @@ impl Notebook {
             }
             return self.finish(Out::default(), now);
         }
+        if self.pages.get(note).is_some_and(|page| page.views <= 1) {
+            self.drop_history(note);
+        }
         self.with(note, now, |page, _| {
             page.views = page.views.saturating_sub(1);
             if page.views == 0 {
-                page.history = None;
                 page.leave(now);
             }
         })
@@ -248,6 +272,25 @@ impl Notebook {
         })
     }
 
+    /// Someone has written `text` in a field that had `base`, and the page got another text
+    /// meanwhile, such as while they composed a word. If the two exclude each other, this is a
+    /// question for them, and nothing is saved before the answer.
+    pub fn typed_apart(&mut self, note: &Id, base: Text, text: Text, now: Now) -> Out {
+        self.with(note, now, |page, _| {
+            let begun = || page.note.as_ref().map(Editing::new);
+            let Some(own) = page.editing.take().or_else(begun) else {
+                return;
+            };
+            page.editing = Some(own.with(Editing::over(base, text), joined));
+            (page.finishing, page.quick) = (false, false);
+            page.version += 1;
+            page.problem = None;
+            page.save_at = Some(now.ticks + page.pause());
+            page.write_soon(now);
+            page.weigh();
+        })
+    }
+
     /// Whether the keyboard is in the middle of a word that it composes. Until it is done with
     /// that, what is typed stays on this device, as a draft. Say it before the text, and also when
     /// that ends without another text.
@@ -283,29 +326,38 @@ impl Notebook {
         self.with(note, now, |page, _| page.leave(now))
     }
 
-    /// Throws away what isn't saved. Ask first. If an earlier start left another text, that one is
-    /// here then.
-    pub fn discard(&mut self, note: &Id, now: Now) -> Out {
-        self.with(note, now, |page, _| {
-            if !page.choose(now, Editing::take_earlier) {
-                page.drop_words(now);
-            }
-        })
+    /// Throws away what isn't saved, if it still is what the person has `seen` ([`Page::seen`]) when
+    /// they were asked. If an earlier start left another text, that one is here then.
+    pub fn discard(&mut self, note: &Id, seen: Seen, now: Now) -> Out {
+        self.sure(note, seen, now, |page, now| page.give_up(now))
     }
 
-    /// An earlier start left another text ([`Page::has_earlier`]), and the person has seen both. The
-    /// one that is written here is saved, and the earlier one is gone. Does nothing if somebody has
-    /// decided that already, such as in another window. Ask first.
-    pub fn keep_this(&mut self, note: &Id, now: Now) -> Out {
-        self.with(note, now, |page, _| {
+    /// An earlier start left another text ([`Page::has_earlier`]), and the person has seen both and
+    /// was asked. The one that is written here is saved, and the earlier one is gone.
+    pub fn keep_this(&mut self, note: &Id, seen: Seen, now: Now) -> Out {
+        self.sure(note, seen, now, |page, now| {
             page.choose(now, |editing, _| editing.keep_this());
         })
     }
 
-    /// The same, but the earlier text goes on, and what is written here is gone. Ask first.
-    pub fn take_earlier(&mut self, note: &Id, now: Now) -> Out {
-        self.with(note, now, |page, _| {
+    /// The same, but the earlier text goes on, and what is written here is gone.
+    pub fn take_earlier(&mut self, note: &Id, seen: Seen, now: Now) -> Out {
+        self.sure(note, seen, now, |page, now| {
             page.choose(now, Editing::take_earlier);
+        })
+    }
+
+    /// Does something that can't be undone, after a yes. If the question was about other texts,
+    /// because someone has written on since or has decided already, such as in another window,
+    /// nothing happens but that they hear of it.
+    fn sure(&mut self, note: &Id, seen: Seen, now: Now, does: impl FnOnce(&mut Page, Now)) -> Out {
+        let id = note.clone();
+        self.with(note, now, |page, out| {
+            if page.seen() == seen {
+                does(page, now);
+            } else {
+                out.tell(id, seen::CHANGED);
+            }
         })
     }
 
@@ -323,10 +375,9 @@ impl Notebook {
         })
     }
 
-    /// The same, and theirs stays. What was written here is gone, so show it before. Does nothing if
-    /// that isn't the question any more, such as after a decision in another window.
-    pub fn take_theirs(&mut self, note: &Id, now: Now) -> Out {
-        self.with(note, now, |page, _| {
+    /// The same, and theirs stays. What was written here is gone, so show it before, and ask.
+    pub fn take_theirs(&mut self, note: &Id, seen: Seen, now: Now) -> Out {
+        self.sure(note, seen, now, |page, now| {
             if !page.contested || page.has_earlier() {
                 return;
             }
@@ -544,7 +595,7 @@ impl Notebook {
                 return;
             }
         };
-        (page.stale, page.missing) = (false, None);
+        (page.stale, page.missing, page.recalled) = (false, None, false);
         if newest.is_some_and(|newest| newest > note.summary.revision) {
             // The library was faster. Another moment helps.
             page.load_at = Some(now.ticks + 1000);

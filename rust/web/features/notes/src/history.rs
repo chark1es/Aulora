@@ -8,7 +8,7 @@ use aulora_api::{
 };
 use aulora_web_identity::moment;
 use aulora_web_shell::{Place, Route, Shell, failed};
-use aulora_web_ui::{Confirm, For, Show};
+use aulora_web_ui::{For, Question, Show};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
 
@@ -190,10 +190,10 @@ fn Entry(
     };
     // The version after this change, over the note as it was when they were asked. Whatever
     // somebody has written since then isn't replaced unseen.
-    let over = StoredValue::new(None::<i64>);
-    let restore = Callback::new(move |()| {
+    let over = Callback::new(move |()| newest.get());
+    let restore = Callback::new(move |over: Option<i64>| {
         let after = found.with_untracked(|found| found.as_ref()?.after.clone());
-        let (Some(after), Some(revision)) = (after, over.get_value()) else {
+        let (Some(after), Some(revision)) = (after, over) else {
             return;
         };
         if newest.get_untracked() != Some(revision) {
@@ -241,17 +241,15 @@ fn Entry(
                     <button
                         class="button"
                         type="button"
-                        on:click=move |_| {
-                            over.set_value(newest.get_untracked());
-                            asking.set(true);
-                        }
+                        on:click=move |_| asking.set(true)
                     >
                         "Bring this version back"
                     </button>
                 </Show>
             </Show>
-            <Confirm
+            <Question
                 open=asking
+                about=over
                 title="Bring this version back?"
                 text="The note gets this title and text again. What it has now stays in the history."
                 action="Bring it back"

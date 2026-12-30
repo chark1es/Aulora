@@ -22,7 +22,7 @@ use aulora_api::{
 };
 use aulora_api_client::{Link, News};
 use aulora_client_board::{Change, Filter, Slot, Step, Writing};
-use aulora_client_chat::outbox::Posted;
+use aulora_client_chat::{outbox::Posted, seen::Seen};
 use aulora_storage::{
     Account, Clock, KeyError, MemoryBackend, Options, SecretVault, Store, VaultKeys,
 };
@@ -744,7 +744,7 @@ fn without_the_right_nothing_moves_and_the_reason_is_told() {
     rig.call(|boards, now| boards.step(&id("c1"), Step::Right, now));
     rig.change(Change::Priority(Priority::High));
     rig.call(|boards, now| boards.archive_card(&id("c1"), true, now));
-    rig.call(|boards, now| boards.delete_board(&id("b"), now));
+    rig.call(|boards, now| boards.delete_board(&id("b"), 1, now));
     rig.sends_nothing();
     assert_eq!(rig.told(), ["Your roles don’t allow this."; 4]);
     assert_eq!(rig.column("todo"), ["c1", "c2"]);
@@ -963,6 +963,50 @@ fn a_line_that_was_sent_before_a_restart_is_there_once() {
         let again = updated(&sent).checklist.as_ref().unwrap();
         assert_eq!(again.len(), 3);
         assert_ne!(again[1].id, again[2].id, "whoever wants two gets two");
+    }
+}
+
+/// The app can end at any moment after the server has the line. If this device didn't have its ID by
+/// then, a retry would make a second one.
+#[test]
+fn a_line_leaves_only_once_this_device_has_its_id() {
+    let new = |wants: &[Want]| {
+        let changes = wants.iter();
+        changes
+            .filter(|want| matches!(want, Want::Change { .. }))
+            .count()
+    };
+    for (spot, breaks) in [
+        (None, false),
+        (None, true),
+        (Some(BoardSpot::NewColumn), false),
+        (Some(BoardSpot::NewLabel), true),
+    ] {
+        let mut rig = Rig::ready();
+        rig.open_card();
+        match &spot {
+            None => rig.write(Spot::NewItem, "Ladder"),
+            Some(spot) => {
+                let text = "Later".to_owned();
+                rig.call(|boards, now| boards.write_board(&id("b"), spot, text, now));
+            }
+        }
+        // The text alone is there already, from a pause in typing.
+        rig.waits(500);
+        rig.broken = breaks;
+        let now = rig.now();
+        let out = match &spot {
+            None => rig.boards.save(&id("c1"), &Spot::NewItem, now),
+            Some(spot) => rig.boards.save_board(&id("b"), spot, now),
+        };
+        assert_eq!(new(&out.wants), 0, "{spot:?}");
+        // The store has it, or says that it can't take it.
+        rig.take(out);
+        assert_eq!(new(&rig.wants), 1, "{spot:?}");
+        rig.sent();
+        // It isn't sent twice.
+        rig.waits(600_000);
+        assert_eq!(new(&rig.wants), 0, "{spot:?}");
     }
 }
 
@@ -1353,7 +1397,7 @@ fn only_ones_own_comments_can_be_changed_and_older_ones_can_be_loaded() {
     found.comments.next = Some(before.clone());
     rig.arrives("card:c1", 1, found);
     rig.quiet();
-    rig.call(|boards, now| boards.delete_comment(&id("c1"), &id("k1"), now));
+    rig.call(|boards, now| boards.delete_comment(&id("c1"), &id("k1"), 0, now));
     assert_eq!(rig.told(), ["Your roles don’t allow this."]);
     let spot = Spot::EditComment(id("k2"));
     rig.write(spot.clone(), "Mine, better");
@@ -1637,6 +1681,14 @@ impl Rig {
         self.boards.strays(&id("b")).remove(0).key
     }
 
+    /// Somebody throws it away as it is now.
+    fn drops(&mut self, key: &StrayKey) {
+        let all = self.boards.strays(&id("b")).into_iter();
+        let text = all.filter(|own| own.key == *key).map(|own| own.text).next();
+        let seen = Seen::of(&text.unwrap());
+        self.call(|boards, now| boards.drop_stray(&id("b"), key, seen, now));
+    }
+
     /// The app starts again, and somebody looks at the board, still without a connection.
     fn comes_back(&mut self) {
         self.restart();
@@ -1701,7 +1753,7 @@ fn a_refused_card_without_a_column_waits_until_somebody_decides() {
             assert_eq!(rig.outbox[0].args["column"], "todo");
         } else {
             let key = rig.key();
-            rig.call(|boards, now| boards.drop_stray(&id("b"), &key, now));
+            rig.drops(&key);
             rig.posts();
             assert!(rig.outbox.is_empty());
         }
@@ -1753,7 +1805,7 @@ fn a_draft_whose_place_is_gone_can_still_be_found() {
     assert_eq!(rig.strays().len(), 2);
     for spot in [line, comment] {
         let key = StrayKey::Card(id("c1"), spot);
-        rig.call(|boards, now| boards.drop_stray(&id("b"), &key, now));
+        rig.drops(&key);
     }
     assert!(rig.strays().is_empty());
     rig.waits(500);
@@ -1785,7 +1837,7 @@ fn what_someone_wrote_on_a_deleted_card_stays_until_they_have_seen_it() {
         assert_eq!(rig.strays(), there);
         if is_open {
             let key = rig.key();
-            rig.call(|boards, now| boards.drop_stray(&id("b"), &key, now));
+            rig.drops(&key);
             assert!(rig.strays().is_empty() && !has_unsaved(&rig.store).unwrap());
         } else {
             // If the board goes too, nothing of it may stay here.
@@ -2106,7 +2158,10 @@ fn a_conflict_about_the_board_itself_is_told_after_a_moment() {
 #[test]
 fn a_column_with_cards_stays_and_says_why() {
     let mut rig = Rig::ready();
-    let remove = Setting::RemoveColumn { id: "todo".into() };
+    let remove = Setting::RemoveColumn {
+        id: "todo".into(),
+        name: board().columns[0].name.clone(),
+    };
     rig.call(|boards, now| boards.set(&id("b"), remove, now));
     rig.sends_nothing();
     assert!(rig.told()[0].contains("still has cards"));

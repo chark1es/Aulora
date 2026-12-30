@@ -43,6 +43,9 @@ pub enum Setting {
     /// Not while it has cards, archived ones too.
     RemoveColumn {
         id: String,
+        /// What it was called when the person chose this, in a menu that they can have opened long
+        /// before.
+        name: String,
     },
     /// Without a color it gets one that no other label has.
     AddLabel {
@@ -62,6 +65,8 @@ pub enum Setting {
     /// Not while a card has it.
     RemoveLabel {
         id: String,
+        /// As with a column.
+        name: String,
     },
     /// Who can see it: whether it is private, and who joins or leaves its members. Say what it
     /// is for the first if only people change.
@@ -176,14 +181,12 @@ impl Setting {
                 Ok(())
             }
             // Whoever removes one means what it was called.
-            Self::RemoveColumn { id }
-                if columns.iter().any(|own| {
-                    own.id == *id && seen_column(id).is_some_and(|seen| seen.name != own.name)
-                }) =>
+            Self::RemoveColumn { id, name }
+                if columns.iter().any(|own| own.id == *id && own.name != *name) =>
             {
                 Err(())
             }
-            Self::RemoveColumn { id } => {
+            Self::RemoveColumn { id, .. } => {
                 let mut all = columns.clone();
                 all.retain(|own| own.id != *id);
                 next.columns = Some(all);
@@ -213,14 +216,12 @@ impl Setting {
                 pick(&mut own.color, was, color)
             })
             .map(|all| next.labels = all),
-            Self::RemoveLabel { id }
-                if labels.iter().any(|own| {
-                    own.id == *id && seen_label(id).is_some_and(|seen| seen.name != own.name)
-                }) =>
+            Self::RemoveLabel { id, name }
+                if labels.iter().any(|own| own.id == *id && own.name != *name) =>
             {
                 Err(())
             }
-            Self::RemoveLabel { id } => {
+            Self::RemoveLabel { id, .. } => {
                 let mut all = labels.clone();
                 all.retain(|own| own.id != *id);
                 next.labels = Some(all);
@@ -351,7 +352,10 @@ mod tests {
         // Twice the same is no change.
         let same = Setting::Name(writing("Trail", "Theirs"));
         assert_eq!(same.over(&now, &now), Next::Nothing);
-        let gone = Setting::RemoveColumn { id: "x".into() };
+        let gone = Setting::RemoveColumn {
+            id: "x".into(),
+            name: "x".into(),
+        };
         assert_eq!(gone.over(&now, &now), Next::Nothing);
     }
 
@@ -400,8 +404,17 @@ mod tests {
             id: "wood".into(),
             color: color.into(),
         };
-        let remove = Setting::RemoveColumn { id: "doing".into() };
-        for setting in [limit(Some(3)), color(COLORS[0]), remove.clone()] {
+        let old = |list: &[Column]| list[1].name.clone();
+        let remove = |name: String| Setting::RemoveColumn {
+            id: "doing".into(),
+            name,
+        };
+        // Also if the new name was here already when they chose, in a menu with the old one.
+        let late = remove(old(&seen.columns));
+        assert_eq!(late.over(&now, &now), Next::Contested);
+        let remove = remove(old(&now.columns));
+        assert!(matches!(remove.over(&seen, &now), Next::Send(_)));
+        for setting in [limit(Some(3)), color(COLORS[0])] {
             assert_eq!(setting.over(&seen, &now), Next::Contested, "{setting:?}");
             // Whoever has seen it means it.
             assert!(matches!(setting.over(&now, &now), Next::Send(_)));

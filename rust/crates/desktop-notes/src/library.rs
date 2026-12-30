@@ -18,8 +18,8 @@ use aulora_ui_gpui::{
     kit::{self, Kind},
 };
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, PromptButton,
-    PromptLevel, Role, SharedString, Stateful, Subscription, Window, div, prelude::*,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Role,
+    SharedString, Stateful, Subscription, Window, div, prelude::*,
 };
 
 use crate::{
@@ -332,7 +332,7 @@ impl Library {
         }
     }
 
-    /// Asks first, since nothing brings it back.
+    /// Asks first, since nothing brings it back. The act has the revision that the person sees.
     fn ask_to_delete(
         &self,
         question: &str,
@@ -341,14 +341,10 @@ impl Library {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let answers = [PromptButton::cancel("Cancel"), PromptButton::new("Delete")];
-        let answer = w.prompt(PromptLevel::Warning, question, Some(detail), &answers, cx);
-        cx.spawn(async move |this, cx| {
-            if matches!(answer.await, Ok(1)) {
-                let _ = this.update(cx, |this, cx| this.act(act, cx));
-            }
-        })
-        .detach();
+        let this = cx.weak_entity();
+        kit::ask((question, detail, "Delete"), act, w, cx, move |act, cx| {
+            let _ = this.update(cx, |this, cx| this.act(act, cx));
+        });
     }
 
     fn id(&self, name: &str) -> SharedString {
@@ -538,12 +534,12 @@ impl Library {
                     add("folder.move", "Move", Form::Move(folder.clone()));
                 }
                 let empty = book.shelves().is_some_and(|it| it.is_empty(id));
-                if deletes && empty {
-                    let folder = id.clone();
+                if let Some(seen) = folder.filter(|_| deletes && empty) {
+                    let (folder, revision) = (id.clone(), Some(seen.revision));
                     let button = self.button("folder.delete", "Delete", Kind::Other, cx);
                     let button = button.on_click(cx.listener(move |this, _, w, cx| {
                         let folder = folder.clone();
-                        let act = DeleteFolder { folder }.into();
+                        let act = DeleteFolder { folder, revision }.into();
                         this.ask_to_delete("Delete this folder?", "It is empty.", act, w, cx);
                     }));
                     all.push(button.into_any_element());
@@ -552,14 +548,16 @@ impl Library {
             Which::Tag(id) => {
                 let tags = book.shelves().map(|it| it.tags()).unwrap_or_default();
                 let tag = tags.into_iter().find(|tag| tag.id == *id);
+                let seen = tag.map(|tag| tag.revision);
                 if let Some(tag) = tag.filter(|_| edits) {
                     add("tag.edit", "Edit tag", Form::EditTag(tag.clone()));
                 }
-                if deletes {
+                if deletes && seen.is_some() {
                     let tag = id.clone();
                     let button = self.button("tag.delete", "Delete", Kind::Other, cx);
                     let button = button.on_click(cx.listener(move |this, _, w, cx| {
-                        let act = DeleteTag { tag: tag.clone() }.into();
+                        let (tag, revision) = (tag.clone(), seen);
+                        let act = DeleteTag { tag, revision }.into();
                         let detail = "Every note loses it. The notes stay.";
                         this.ask_to_delete("Delete this tag?", detail, act, w, cx);
                     }));

@@ -166,7 +166,7 @@ impl Seen<'_> {
                 self.act(Act::Copy(id.clone())),
                 "Copy",
             );
-            let ask = self.ask(Sure::Discard(id.clone()));
+            let ask = self.ask(Sure::Discard(id.clone(), page.seen()));
             list.tap("discard", "Discard it", "", ask, "Discard")
                 .is_danger = true;
         } else if page.is_contested() {
@@ -305,7 +305,10 @@ impl Seen<'_> {
             list.tap("archive", title, "", act, "Change");
         }
         if deletes {
-            let ask = self.ask(Sure::DeleteNote(id.clone()));
+            // The text that stands here can be older than what the library knows.
+            let own = page.note().map(|own| own.summary.revision);
+            let ask = Sure::DeleteNote(id.clone(), own.unwrap_or(note.revision));
+            let ask = self.ask(ask);
             list.tap("delete", "Delete", "", ask, "Delete").is_danger = true;
         }
         list.row("readers", "", words::READERS);
@@ -437,11 +440,11 @@ impl Seen<'_> {
         };
         let is_earlier = page.has_earlier();
         if is_earlier {
-            let keep = self.ask(Sure::KeepThis(id.clone()));
+            let keep = self.ask(Sure::KeepThis(id.clone(), page.seen()));
             let detail = "The earlier text is lost.";
             list.tap("mine", "Keep this one", detail, keep, "Choose")
                 .is_danger = true;
-            let take = self.ask(Sure::TakeEarlier(id.clone()));
+            let take = self.ask(Sure::TakeEarlier(id.clone(), page.seen()));
             let detail = "What is written here now is lost.";
             list.tap("theirs", "Take the earlier one", detail, take, "Choose")
                 .is_danger = true;
@@ -449,7 +452,7 @@ impl Seen<'_> {
             let keep = self.act(Act::KeepMine(id.clone()));
             let detail = "Theirs stays in the history of the note.";
             list.tap("mine", "Keep mine", detail, keep, "Choose");
-            let take = self.ask(Sure::TakeTheirs(id.clone()));
+            let take = self.ask(Sure::TakeTheirs(id.clone(), page.seen()));
             let detail = "What you wrote since the last save is lost.";
             list.tap("theirs", "Take theirs", detail, take, "Choose")
                 .is_danger = true;

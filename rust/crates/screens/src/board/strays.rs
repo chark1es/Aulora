@@ -3,6 +3,7 @@
 
 use aulora_api::{Id, board::Board};
 use aulora_boards::{Open, Stray, StrayKey};
+use aulora_client_chat::seen;
 
 use super::{Act, Ask, List, Pane, Seen, listed, words::many};
 use crate::view::View;
@@ -85,7 +86,11 @@ impl Seen<'_> {
         list.tap("again", "Try again", "", Act::Retry(number), "Try again");
         list.tap("copy", "Copy", "", Act::Copy(new.title.clone()), "Copy");
         if let Some(board) = open.board() {
-            let ask = Ask::Drop(board.id.clone(), StrayKey::Mail(number));
+            let ask = Ask::Drop(
+                board.id.clone(),
+                StrayKey::Mail(number),
+                seen::Seen::of(&new.title),
+            );
             let act = Act::Open(Pane::Ask(ask));
             list.tap("drop", "Discard", "", act, "Discard").is_danger = true;
         }
@@ -111,8 +116,9 @@ impl Seen<'_> {
                 list.tap(&format!("put {}", column.id), words, "", act, "Put");
             }
         }
+        let saw = seen::Seen::of(&stray.text);
         list.tap("copy", "Copy", "", Act::Copy(stray.text), "Copy");
-        let act = Act::Open(Pane::Ask(Ask::Drop(id.clone(), key.clone())));
+        let act = Act::Open(Pane::Ask(Ask::Drop(id.clone(), key.clone(), saw)));
         list.tap("drop", "Throw it away", "", act, "Throw it away")
             .is_danger = true;
         listed("What didn’t get in", Some(stray.why), list.rows())

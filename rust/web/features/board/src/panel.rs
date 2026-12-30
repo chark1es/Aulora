@@ -191,8 +191,16 @@ fn Ending(whole: Whole, board: StoredValue<Id>) -> impl IntoView {
     let archive = move |_| {
         archive(shell, whole.id.get_value(), !archived.get_untracked());
     };
-    let on_yes = Callback::new(move |()| {
-        delete(shell, board.get_value(), whole.id.get_value());
+    let revision = Callback::new(move |()| {
+        whole
+            .card
+            .with(|card| card.as_ref().map(|card| card.summary.revision))
+    });
+    let on_yes = Callback::new(move |revision: Option<i64>| {
+        // Without one, the card has gone meanwhile.
+        if let Some(revision) = revision {
+            delete(shell, board.get_value(), whole.id.get_value(), revision);
+        }
     });
     view! {
         <div class="actions">
@@ -214,6 +222,6 @@ fn Ending(whole: Whole, board: StoredValue<Id>) -> impl IntoView {
                 </button>
             </Show>
         </div>
-        <AskToDelete open=asking on_yes />
+        <AskToDelete open=asking revision on_yes />
     }
 }

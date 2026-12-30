@@ -185,7 +185,7 @@ impl Seen<'_> {
             let words = if board.archived { "Restore" } else { "Archive" };
             let act = Act::ArchiveBoard(id.clone(), !board.archived);
             list.tap("archive", words, "", act, words);
-            let ask = Pane::Ask(Ask::DeleteBoard(id.clone()));
+            let ask = Pane::Ask(Ask::DeleteBoard(id.clone(), board.revision));
             list.tap("delete", "Delete…", "", Act::Open(ask), "Delete")
                 .is_danger = true;
         }
@@ -271,7 +271,8 @@ impl Seen<'_> {
         if at + 1 < board.columns.len() {
             list.tap("right", "Move to the right", "", to(before(at + 2)), "Move");
         }
-        let act = Act::RemoveColumn(id.clone(), column.into());
+        let name = board.columns[at].name.clone();
+        let act = Act::RemoveColumn(id.clone(), column.into(), name);
         list.tap(
             "remove",
             "Remove",
@@ -336,7 +337,7 @@ impl Seen<'_> {
             one(row, own.color.eq_ignore_ascii_case(color));
         }
         list.heading("Label");
-        let act = Act::RemoveLabel(id.clone(), label.into());
+        let act = Act::RemoveLabel(id.clone(), label.into(), own.name.clone());
         list.tap(
             "remove",
             "Remove",

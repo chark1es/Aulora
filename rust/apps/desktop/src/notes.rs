@@ -296,6 +296,80 @@ fn a_word_goes_to_everybody_only_once_it_is_chosen(cx: &mut TestAppContext) {
     assert_eq!(sent["revision"], 3);
 }
 
+/// Somebody else puts something at the place where a word is still being composed. Nobody meant the
+/// two together, so they aren't saved like that.
+#[gpui::test]
+fn a_word_where_somebody_else_has_written_is_a_question(cx: &mut TestAppContext) {
+    let mut stage = library(&[summary("a", "Autumn trip", 2)], cx);
+    stage.press("down enter", cx);
+    let note = |revision, title: &str, body: &str| Note {
+        summary: summary("a", title, revision),
+        body: body.into(),
+    };
+    let first = note(2, "Autumn trip", "maps");
+    stage.answer("notes.note", &json!(first), cx);
+    stage.wait("the text", cx, |this, cx| this.page(cx).contains("maps"));
+    stage.tab_to("Edit", cx);
+    stage.press("enter", cx);
+    compose(stage.window, Some("ロープ"), cx);
+    let change = json!({"id": "a", "note": summary("a", "Autumn trip", 3)});
+    let event = Server::Event {
+        stream: "notes".into(),
+        seq: 11,
+        kind: "note".into(),
+        data: Some(change),
+    };
+    stage.hear(event, cx);
+    let second = note(3, "Autumn trip", "boots, maps");
+    stage.answer("notes.note", &json!(second), cx);
+    compose(stage.window, None, cx);
+    let page = stage.page(cx);
+    for words in [
+        "Someone else has changed this meanwhile.",
+        "Removed: ロープmaps",
+        "Added: boots, maps",
+    ] {
+        assert!(page.contains(words), "{words} in {page}");
+    }
+    let time = std::time::Duration::from_millis(1_700);
+    std::thread::sleep(time);
+    cx.executor().advance_clock(time);
+    cx.run_until_parked();
+    stage.wait("the store", cx, |_, _| true);
+    assert!(stage.left("notes.update").is_empty());
+}
+
+/// Two people rename one note, and its text is the same in both.
+#[gpui::test]
+fn whoever_chooses_between_two_titles_can_read_both(cx: &mut TestAppContext) {
+    let mut stage = library(&[summary("a", "Room 10", 2)], cx);
+    stage.press("down enter", cx);
+    let note = |revision, title: &str| Note {
+        summary: summary("a", title, revision),
+        body: "maps".into(),
+    };
+    stage.answer("notes.note", &json!(note(2, "Room 10")), cx);
+    stage.wait("the text", cx, |this, cx| this.page(cx).contains("maps"));
+    stage.tab_to("Edit", cx);
+    stage.press("enter", cx);
+    stage.tab_to("Title", cx);
+    type_in(stage.window, "Large ", cx);
+    let change = json!({"id": "a", "note": summary("a", "Room 12", 3)});
+    let event = Server::Event {
+        stream: "notes".into(),
+        seq: 11,
+        kind: "note".into(),
+        data: Some(change),
+    };
+    stage.hear(event, cx);
+    stage.answer("notes.note", &json!(note(3, "Room 12")), cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Take theirs"), "{page}");
+    assert!(page.contains("“Room 12” in their version"), "{page}");
+    // Nothing says that the text differs.
+    assert!(!page.contains("Removed: ") && !page.contains("Added: "));
+}
+
 #[gpui::test]
 fn a_note_that_someone_may_not_see_any_more_says_only_that(cx: &mut TestAppContext) {
     let mut stage = library(&[summary("a", "Autumn trip", 2)], cx);

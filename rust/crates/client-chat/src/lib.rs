@@ -15,6 +15,7 @@ pub mod outbox;
 pub mod pins;
 pub mod rights;
 pub mod rows;
+pub mod seen;
 pub mod text;
 pub mod track;
 pub mod typing;

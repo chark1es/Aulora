@@ -9,7 +9,7 @@ use aulora_web_client::new_id;
 use aulora_web_identity::run;
 use aulora_web_shell::{Part, Route, piece};
 use aulora_web_ui::{
-    Confirm, Dialog, For, Show, Text, TextArea, TextField, Toggle, empties, fresh_id, merged,
+    Dialog, For, Question, Show, Text, TextArea, TextField, Toggle, empties, fresh_id, merged,
 };
 use aulora_web_workspace::choose_people;
 use leptos::prelude::*;
@@ -541,10 +541,11 @@ fn Ending(open: Open, archived: Memo<bool>) -> impl IntoView {
             run(shell, ArchiveBoard { board, archived }, |()| {});
         }
     };
-    let delete = Callback::new(move |()| {
-        if let Some(board) = board.get_value() {
+    let revision = Callback::new(move |()| open.read(|live| live.board().revision));
+    let delete = Callback::new(move |revision: Option<i64>| {
+        if let (Some(board), Some(_)) = (board.get_value(), revision) {
             let from = shell.route().get_untracked();
-            run(shell, DeleteBoard { board }, move |()| {
+            run(shell, DeleteBoard { board, revision }, move |()| {
                 shell.follow(from.as_ref(), &Route::Boards);
             });
         }
@@ -558,8 +559,9 @@ fn Ending(open: Open, archived: Memo<bool>) -> impl IntoView {
                 "Delete the board"
             </button>
         </div>
-        <Confirm
+        <Question
             open=asking
+            about=revision
             title="Delete this board?"
             text="All its cards, comments and files go with it. It can't be brought back."
             action="Delete everything"

@@ -11,7 +11,7 @@ mod write;
 
 use aulora_account::Account;
 use aulora_api::Id;
-use aulora_client_chat::document::Tick;
+use aulora_client_chat::{document::Tick, seen};
 use aulora_client_notes::{Order, Which};
 use aulora_notebook::{Age, Doing, Notebook, Now, words};
 use serde::{Deserialize, Serialize};
@@ -36,19 +36,20 @@ pub enum Name {
     EditTag(Id),
 }
 
-/// Something that can't be undone, so someone is asked first.
+/// Something that can't be undone, so someone is asked first. Each one says what they saw then, by
+/// its revision or as a [`seen::Seen`]. Until the yes, others can change it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sure {
-    DeleteNote(Id),
-    DeleteFolder(Id),
-    DeleteTag(Id),
+    DeleteNote(Id, i64),
+    DeleteFolder(Id, i64),
+    DeleteTag(Id, i64),
     /// Throws away what someone wrote in a note that is gone.
-    Discard(Id),
-    TakeTheirs(Id),
+    Discard(Id, seen::Seen),
+    TakeTheirs(Id, seen::Seen),
     /// An earlier start left another text of a note, and the one that is written there now stays.
-    KeepThis(Id),
+    KeepThis(Id, seen::Seen),
     /// The same, and the earlier one stays.
-    TakeEarlier(Id),
+    TakeEarlier(Id, seen::Seen),
     /// Brings back this version of a note, over this revision of the note.
     Restore(Id, i64, i64),
 }
@@ -257,37 +258,37 @@ impl Seen<'_> {
         };
         let place = |which| words::place(self.book, &which);
         let (title, text, word) = match &sure {
-            Sure::DeleteNote(id) => (
+            Sure::DeleteNote(id, _) => (
                 format!("Delete “{}”?", note(id)),
                 "Its history goes with it. It can’t be brought back. An archived note can.",
                 "Delete",
             ),
-            Sure::DeleteFolder(id) => (
+            Sure::DeleteFolder(id, _) => (
                 format!("Delete “{}”?", place(Which::Folder(id.clone()))),
                 "The folder is empty.",
                 "Delete",
             ),
-            Sure::DeleteTag(id) => (
+            Sure::DeleteTag(id, _) => (
                 format!("Delete “{}”?", place(Which::Tag(id.clone()))),
                 "Every note loses this tag. The notes stay.",
                 "Delete",
             ),
-            Sure::Discard(_) => (
+            Sure::Discard(..) => (
                 "Discard what you wrote?".into(),
                 "Nothing brings it back.",
                 "Discard",
             ),
-            Sure::TakeTheirs(_) => (
+            Sure::TakeTheirs(..) => (
                 "Take their version?".into(),
                 "What you wrote here since the last save is lost.",
                 "Take theirs",
             ),
-            Sure::KeepThis(_) => (
+            Sure::KeepThis(..) => (
                 "Keep what is written here now?".into(),
                 "The text that you wrote before is lost.",
                 "Keep this one",
             ),
-            Sure::TakeEarlier(_) => (
+            Sure::TakeEarlier(..) => (
                 "Take the earlier text?".into(),
                 "What is written here now is lost.",
                 "Take the earlier one",

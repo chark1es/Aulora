@@ -17,7 +17,7 @@ mod text;
 pub use aulora_web_theme::icons::{self, Icon};
 pub use avatar::{Face, Paint, Painter, avatar, begin as begin_faces, for_good};
 pub use composer::{Assist, Composer, composes, sends};
-pub use dialog::{Confirm, Dialog};
+pub use dialog::{Confirm, Dialog, Question};
 pub use drag::{Drag, Point, scroll_near_edge};
 pub use field::{Choice, Field, TextArea, TextField, Toggle, empties, focus_when_drawn, set_back};
 pub use grid::{Grid, GridCell};

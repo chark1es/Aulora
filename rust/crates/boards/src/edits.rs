@@ -23,7 +23,8 @@ use serde_json::Value;
 
 use crate::{
     Act, BoardSpot, Boards, FormState, Fresh, Now, Out, Read, Say, Setting, Spot, Want,
-    boards::Asked,
+    boards::{Asked, Unkept},
+    cabinet::Words,
     open::{Changing, Open, Sent, outline},
     settings, uploads,
     uploads::Sending,
@@ -32,6 +33,16 @@ use crate::{
 
 /// How often others may be quicker before someone is told so.
 const TRIES: u8 = 5;
+/// A text that makes something new, and that waits for the store. It leaves only once this device
+/// has its ID, or a retry after an abrupt end could make a second one.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Held {
+    /// A line for the checklist of this card.
+    Line(Id),
+    /// A column or a label of this board.
+    Part(Id, BoardSpot),
+}
+
 /// How long the newer board may take to arrive that a conflict is about.
 const LATE: u64 = 1500;
 
@@ -170,6 +181,11 @@ impl Boards {
         }
         let mut boards = self.boards.values();
         boards.find_map(|open| Some(outline(&open.id, open.card(card)?)))
+    }
+
+    /// The revision of a card as the person sees it, for a question about it.
+    pub fn revision_of(&self, card: &Id) -> Option<i64> {
+        self.seen_card(card).map(|card| card.summary.revision)
     }
 
     /// Whether this person may do something with a card that is here.
@@ -494,8 +510,10 @@ impl Boards {
         if form.waits() {
             return Ok(());
         }
-        // Against the card from before, there can seem to be nothing to do.
-        if sheet.forms.is_open(spot) && sheet.fresh != Fresh::Now {
+        // Against the card from before, there can seem to be nothing to do. It can also be older
+        // than what this text goes over.
+        let is_other = sheet.saved(spot) != Some(form.writing.base.as_str());
+        if (is_other || sheet.forms.is_open(spot)) && sheet.fresh != Fresh::Now {
             return Ok(());
         }
         let writing = form.writing.clone();
@@ -519,14 +537,15 @@ impl Boards {
             }),
             Spot::NewItem if trimmed.text.is_empty() => return Ok(()),
             Spot::NewItem => {
+                self.may_card(card, now, |rights, card| rights.edit(card))?;
                 let id = self.new_or(tried)?;
-                let text = trimmed.text;
-                Change::Item(ItemChange::Add { id, text })
+                if let Some(sheet) = self.cards.get_mut(card) {
+                    sheet.forms.tries(spot, &id, &trimmed.text, now.ticks);
+                }
+                self.held.insert(Held::Line(card.clone()));
+                self.out.say(Say::Card(card.clone()));
+                return Ok(());
             }
-        };
-        let adds = match &change {
-            Change::Item(ItemChange::Add { id, text }) => Some((id.clone(), text.clone())),
-            _ => None,
         };
         self.edit(card, change, Some((spot.clone(), text)), now)?;
         // Unless it is over already, because the card was that way.
@@ -535,12 +554,68 @@ impl Boards {
             queue.any(|one| one.from.as_ref().is_some_and(|(own, _)| own == spot))
         });
         if waits && let Some(sheet) = self.cards.get_mut(card) {
-            match adds {
-                Some((id, text)) => sheet.forms.tries(spot, &id, &text, now.ticks),
-                None => sheet.forms.sends(spot, now.ticks),
-            }
+            sheet.forms.sends(spot, now.ticks);
         }
         Ok(())
+    }
+
+    /// Whether the store has all that was written there, or can't take it.
+    fn is_stored(&self, board: &Id, of: Words) -> bool {
+        let unkept = self.unkept.get(&(board.clone(), of));
+        unkept.is_none_or(Unkept::is_refused)
+    }
+
+    /// Sends what was held until the store has it.
+    pub(crate) fn go_held(&mut self, now: Now) {
+        for held in std::mem::take(&mut self.held) {
+            match &held {
+                Held::Line(card) => {
+                    let Some(sheet) = self.cards.get(card).filter(|sheet| !sheet.fresh.is_gone())
+                    else {
+                        continue;
+                    };
+                    let of = Words::Card(card.clone());
+                    let board = sheet.board.as_ref();
+                    let waits = board.is_some_and(|board| !self.is_stored(board, of));
+                    if waits || !sheet.loaded {
+                        self.held.insert(held);
+                        continue;
+                    }
+                    let Some((id, text, typed)) = sheet.forms.on_its_way(&Spot::NewItem) else {
+                        continue;
+                    };
+                    let change = Change::Item(ItemChange::Add { id, text });
+                    let from = Some((Spot::NewItem, typed));
+                    if let Err(why) = self.edit(card, change, from, now)
+                        && let Some(sheet) = self.cards.get_mut(card)
+                    {
+                        let why = FormState::Refused(why);
+                        sheet.forms.set(&Spot::NewItem, why, now.ticks);
+                        self.out.say(Say::Card(card.clone()));
+                    }
+                }
+                Held::Part(board, spot) => {
+                    let Some(open) = self.boards.get(board).filter(|open| !open.fresh.is_gone())
+                    else {
+                        continue;
+                    };
+                    if !open.loaded || !self.is_stored(board, Words::Board) {
+                        self.held.insert(held);
+                        continue;
+                    }
+                    let Some((id, name, _)) = open.forms.on_its_way(spot) else {
+                        continue;
+                    };
+                    let setting = if *spot == BoardSpot::NewColumn {
+                        Setting::AddColumn { id, name }
+                    } else {
+                        let color = None;
+                        Setting::AddLabel { id, name, color }
+                    };
+                    self.change_setting(board, setting, Some(spot.clone()), now);
+                }
+            }
+        }
     }
 
     /// The ID for something new: the one that it was sent with before, or a fresh one.
@@ -638,15 +713,19 @@ impl Boards {
         Ok(())
     }
 
-    pub fn delete_comment(&mut self, card: &Id, comment: &Id, now: Now) -> Out {
+    /// Ask first. `revision` is the one that the comment had then.
+    pub fn delete_comment(&mut self, card: &Id, comment: &Id, revision: i64, now: Now) -> Out {
         let all = self.cards.get(card).map(crate::Sheet::comments);
         let own = all.and_then(|all| all.iter().find(|one| one.id == *comment));
         let Some(own) = own.cloned() else {
             return self.finish(now);
         };
         let may = self.may_card(card, now, |rights, card| rights.change_comment(&own, card));
-        let comment = comment.clone();
-        self.simple(card, may, DeleteComment { comment }, now)
+        let command = DeleteComment {
+            comment: comment.clone(),
+            revision: Some(revision),
+        };
+        self.simple(card, may, command, now)
     }
 
     // What needs no more than a click.
@@ -686,10 +765,15 @@ impl Boards {
         self.simple(card, may, command, now)
     }
 
-    /// For good, with its comments and files. Ask first.
-    pub fn delete_card(&mut self, card: &Id, now: Now) -> Out {
+    /// For good, with its comments and files. Ask first. `revision` is the one that the card had
+    /// then: if somebody else changes it before the yes, the server refuses.
+    pub fn delete_card(&mut self, card: &Id, revision: i64, now: Now) -> Out {
         let may = self.may_card(card, now, |rights, _| rights.manage());
-        self.simple(card, may, DeleteCard { card: card.clone() }, now)
+        let command = DeleteCard {
+            card: card.clone(),
+            revision: Some(revision),
+        };
+        self.simple(card, may, command, now)
     }
 
     /// Starts the person's clock on this card.
@@ -743,10 +827,13 @@ impl Boards {
         self.end_board(board, command, now)
     }
 
-    /// For good, with everything on it. Ask first.
-    pub fn delete_board(&mut self, board: &Id, now: Now) -> Out {
-        let own = board.clone();
-        self.end_board(board, DeleteBoard { board: own }, now)
+    /// For good, with everything on it. Ask first. `revision` is the one that the board had then.
+    pub fn delete_board(&mut self, board: &Id, revision: i64, now: Now) -> Out {
+        let command = DeleteBoard {
+            board: board.clone(),
+            revision: Some(revision),
+        };
+        self.end_board(board, command, now)
     }
 
     fn end_board(&mut self, board: &Id, act: impl Into<Act>, now: Now) -> Out {
@@ -791,24 +878,39 @@ impl Boards {
         };
         // The server says so too, and this is faster.
         match &setting {
-            Setting::RemoveColumn { id } if any_card(live, |card| card.column == *id) => {
+            Setting::RemoveColumn { id, .. } if any_card(live, |card| card.column == *id) => {
                 return Err(COLUMN_USED.to_owned());
             }
-            Setting::RemoveLabel { id } if any_card(live, |card| card.labels.contains(id)) => {
+            Setting::RemoveLabel { id, .. } if any_card(live, |card| card.labels.contains(id)) => {
                 return Err(LABEL_USED.to_owned());
             }
             _ => {}
         }
-        let before = open.changing.iter();
-        let seen = before.fold(live.board().clone(), |board, own| own.setting.after(board));
         if let Some(spot) = &spot {
             match &setting {
                 Setting::AddColumn { id, name } | Setting::AddLabel { id, name, .. } => {
                     open.forms.tries(spot, id, name, now.ticks);
+                    self.held.insert(Held::Part(board.clone(), spot.clone()));
+                    self.out.say(Say::Board(board.clone()));
+                    return Ok(());
                 }
                 _ => open.forms.sends(spot, now.ticks),
             }
         }
+        self.change_setting(board, setting, spot, now);
+        Ok(())
+    }
+
+    /// The change goes after those that are on their way.
+    fn change_setting(&mut self, board: &Id, setting: Setting, spot: Option<BoardSpot>, now: Now) {
+        let Some(open) = self.boards.get_mut(board) else {
+            return;
+        };
+        let Some(live) = &open.live else {
+            return;
+        };
+        let before = open.changing.iter();
+        let seen = before.fold(live.board().clone(), |board, own| own.setting.after(board));
         open.changing.push_back(Changing {
             setting,
             seen,
@@ -817,7 +919,6 @@ impl Boards {
         });
         self.out.say(Say::Board(board.clone()));
         self.go_settings(board, now);
-        Ok(())
     }
 
     pub(crate) fn go_settings(&mut self, board: &Id, now: Now) {
@@ -982,7 +1083,8 @@ impl Boards {
         if form.waits() {
             return Ok(());
         }
-        if open.forms.is_open(spot) && open.fresh != Fresh::Now {
+        let is_other = open.saved(spot) != Some(form.writing.base.as_str());
+        if (is_other || open.forms.is_open(spot)) && open.fresh != Fresh::Now {
             return Ok(());
         }
         let writing = Writing {

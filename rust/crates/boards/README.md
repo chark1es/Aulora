@@ -96,6 +96,11 @@ Show them on the board for as long as there are some, with `put_stray` (a card i
 there is a number, copying, and `drop_stray`. None of them leaves the device before that. If access to the board ends,
 `Say::Rescue` has them.
 
+**Ask first** before `delete_card`, `delete_board`, `delete_comment` and `drop_stray`. They want what the person saw when
+the question appeared: the revision (`revision_of` for a card), or a `Seen` of a text that nobody else has. A line, a
+column and a label are removed with the words that stood there. If somebody has changed it since, it stays, and the
+person hears of it.
+
 ## What it holds to
 
 Each of these has a test:
@@ -119,7 +124,7 @@ Each of these has a test:
 - A new card or a comment is in the store until the outbox has it, and in the outbox until the server has it or the
   person throws it away.
 - A new line of a checklist, a new column and a new label keep their ID until the server has them. So the same text
-  sent again, also after a restart, makes no second one.
+  sent again, also after a restart, makes no second one. They leave only once the store has that ID, or can't take it.
 - An event that comes twice counts once, and the answer to an earlier search doesn't show.
 
 ## In the store

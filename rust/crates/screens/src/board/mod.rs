@@ -21,6 +21,7 @@ use aulora_api::{
 };
 use aulora_boards::{BoardSpot, Boards, Now, Open, Spot, StrayKey};
 use aulora_client_board::{Refusal, Rights, Step};
+use aulora_client_chat::seen;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use self::desks::Desks;
@@ -73,18 +74,19 @@ pub enum Text {
     NewBoard,
 }
 
-/// Something that can't be undone, so someone is asked first.
+/// Something that can't be undone, so someone is asked first. Each one says what they saw then: the
+/// revision, or something that nobody can change. Until the yes, others can.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ask {
-    DeleteCard(Id),
-    DeleteBoard(Id),
-    DeleteComment(Id, Id),
+    DeleteCard(Id, i64),
+    DeleteBoard(Id, i64),
+    DeleteComment(Id, Id, i64),
     /// Takes this file off the card.
     Detach(Id, Id),
     /// Takes this address off the card.
     Unlink(Id, String),
     /// Something that isn't on this board and that nobody else has.
-    Drop(Id, StrayKey),
+    Drop(Id, StrayKey, seen::Seen),
 }
 
 /// What someone adds to a card.
@@ -175,7 +177,7 @@ impl Pane {
             | Self::Strays(board)
             | Self::Stray(board, _)
             | Self::Unmade(board, _)
-            | Self::Ask(Ask::DeleteBoard(board) | Ask::Drop(board, _))
+            | Self::Ask(Ask::DeleteBoard(board, _) | Ask::Drop(board, ..))
             | Self::Write(Text::Board(board, _) | Text::Limit(board, _) | Text::Filter(board)) => {
                 Some(board)
             }
@@ -193,7 +195,7 @@ impl Pane {
             | Self::Links(card, _)
             | Self::Write(Text::Card(card, _) | Text::Link(card) | Text::Estimate(card))
             | Self::Ask(
-                Ask::DeleteComment(card, _) | Ask::Detach(card, _) | Ask::Unlink(card, _),
+                Ask::DeleteComment(card, ..) | Ask::Detach(card, _) | Ask::Unlink(card, _),
             ) => Some(card),
             _ => None,
         }
@@ -218,7 +220,8 @@ pub enum Act {
     Tick(Id, String, bool),
     /// In front of another line, or to the end.
     MoveItem(Id, String, Option<String>),
-    RemoveItem(Id, String),
+    /// With what the line said when they chose it.
+    RemoveItem(Id, String, String),
     Timer(Id, bool),
     Archive(Id, bool),
     /// Loads the comments before those that are here.
@@ -258,9 +261,11 @@ pub enum Act {
     NewPrivate(bool),
     ArchiveBoard(Id, bool),
     MoveColumn(Id, String, Option<String>),
-    RemoveColumn(Id, String),
+    /// With its name when they chose it.
+    RemoveColumn(Id, String, String),
     ColorLabel(Id, String, String),
-    RemoveLabel(Id, String),
+    /// The same.
+    RemoveLabel(Id, String, String),
     Private(Id, bool),
     Member(Id, Id, bool),
     /// Someone was asked, and is sure.
@@ -487,12 +492,13 @@ impl Seen<'_> {
                 view
             }
             Pane::Item(id, item) => {
-                self.item(&mut list, id, item);
-                listed("Checklist", None, list.rows())
+                // They can have opened this long ago, and it is about what the line says now.
+                let text = self.item(&mut list, id, item);
+                listed("Checklist", text, list.rows())
             }
             Pane::Comment(id, comment) => {
-                self.comment_choices(&mut list, id, comment);
-                listed("Comment", None, list.rows())
+                let text = self.comment_choices(&mut list, id, comment);
+                listed("Comment", text, list.rows())
             }
             Pane::Links(id, at) => {
                 self.addresses(&mut list, id, *at);
@@ -560,13 +566,13 @@ impl Seen<'_> {
 
     fn asks(&self, ask: &Ask) -> View {
         let (title, text, sure) = match ask {
-            Ask::DeleteCard(id) => (
+            Ask::DeleteCard(id, _) => (
                 format!("Delete {}?", self.title(id)),
                 "Its description, comments and files are gone for everyone. You can archive it \
                  instead.",
                 "Delete",
             ),
-            Ask::DeleteBoard(id) => {
+            Ask::DeleteBoard(id, _) => {
                 let board = self.boards.listed(id);
                 let name = board.map_or("this board", |board| board.name.as_str());
                 (

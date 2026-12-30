@@ -200,16 +200,19 @@ impl NoteView {
             all.push(button.into_any_element());
         }
         if deletes.is_ok() {
-            let button = self.button("delete", "Delete", Kind::Other, cx, |this, w, cx| {
+            // The text that stands here can be older than what the library knows.
+            let own = page.note().map(|own| own.summary.revision);
+            let seen = own.unwrap_or(note.revision);
+            let button = self.button("delete", "Delete", Kind::Other, cx, move |this, w, cx| {
                 let ask = (
                     "Delete this note?",
                     "Its history goes with it. It can’t be brought back. An archived note can.",
                     "Delete the note",
                 );
-                this.ask(ask, w, cx, |this, cx| {
+                this.ask(ask, seen, w, cx, |this, seen, cx| {
                     this.act(cx, |book, note, now| {
-                        let note = note.clone();
-                        book.act(Act::from(DeleteNote { note }), now)
+                        let (note, revision) = (note.clone(), Some(seen));
+                        book.act(Act::from(DeleteNote { note, revision }), now)
                     });
                 });
             });
@@ -241,7 +244,7 @@ impl NoteView {
                     Kind::Other,
                     cx,
                     |this, _, cx| {
-                        this.with(cx, |book, note, now| book.look_back(note, now));
+                        this.with(cx, |book, note, now| book.look_again(note, now));
                     },
                 );
                 all.push(again.into_any_element());

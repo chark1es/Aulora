@@ -5,6 +5,7 @@ use aulora_api::notes::{
     ArchiveNote, CreateFolder, CreateNote, CreateTag, DeleteFolder, DeleteNote, DeleteTag, Folder,
     MoveFolder, RenameFolder,
 };
+use aulora_client_chat::seen;
 use aulora_client_notes::{Retag, Shelves, Which};
 use aulora_notebook::{Act as Command, Against, Doing, Notebook, Now, Out, Page, words};
 
@@ -297,7 +298,7 @@ impl Client {
             }
             Act::More => self.with_notes(account, now, Notebook::look_further),
             Act::Again(note) => {
-                self.with_notes(account, now, |book, now| book.look_back(note, now))
+                self.with_notes(account, now, |book, now| book.look_again(note, now))
             }
             Act::Browse(address) => {
                 self.open_address(address);
@@ -319,37 +320,47 @@ impl Client {
 
     fn sure(&mut self, account: u64, sure: &Sure, now: Clock) -> Vec<Do> {
         match sure {
-            Sure::DeleteNote(note) => {
-                let note = note.clone();
-                self.command(account, DeleteNote { note }, After::Close(is_note), now)
+            Sure::DeleteNote(note, seen) => {
+                let (note, revision) = (note.clone(), Some(*seen));
+                self.command(
+                    account,
+                    DeleteNote { note, revision },
+                    After::Close(is_note),
+                    now,
+                )
             }
-            Sure::DeleteFolder(folder) => {
-                let folder = folder.clone();
+            Sure::DeleteFolder(folder, seen) => {
+                let (folder, revision) = (folder.clone(), Some(*seen));
                 // Its list has nothing to show any more.
                 self.close_notes(account, &Pane::List(Which::Folder(folder.clone())));
-                self.command(account, DeleteFolder { folder }, After::Nothing, now)
+                self.command(
+                    account,
+                    DeleteFolder { folder, revision },
+                    After::Nothing,
+                    now,
+                )
             }
-            Sure::DeleteTag(tag) => {
-                let tag = tag.clone();
+            Sure::DeleteTag(tag, seen) => {
+                let (tag, revision) = (tag.clone(), Some(*seen));
                 self.close_notes(account, &Pane::List(Which::Tag(tag.clone())));
-                self.command(account, DeleteTag { tag }, After::Nothing, now)
+                self.command(account, DeleteTag { tag, revision }, After::Nothing, now)
             }
-            Sure::Discard(note) => {
-                let out = self.with_notes(account, now, |book, now| book.discard(note, now));
-                self.panes.cut_in(&account, is_note);
+            Sure::Discard(note, seen) => {
+                let out = self.with_notes(account, now, |book, now| book.discard(note, *seen, now));
+                // There is still something to look at if they have written on since.
+                if !self.note_is(account, note, Page::is_unsaved) {
+                    self.panes.cut_in(&account, is_note);
+                }
                 out
             }
-            Sure::TakeTheirs(note) => {
-                self.close_notes(account, &Pane::Conflict(note.clone()));
-                self.with_notes(account, now, |book, now| book.take_theirs(note, now))
+            Sure::TakeTheirs(note, seen) => {
+                self.chose_text(account, note, *seen, now, Notebook::take_theirs)
             }
-            Sure::KeepThis(note) => {
-                self.close_notes(account, &Pane::Conflict(note.clone()));
-                self.with_notes(account, now, |book, now| book.keep_this(note, now))
+            Sure::KeepThis(note, seen) => {
+                self.chose_text(account, note, *seen, now, Notebook::keep_this)
             }
-            Sure::TakeEarlier(note) => {
-                self.close_notes(account, &Pane::Conflict(note.clone()));
-                self.with_notes(account, now, |book, now| book.take_earlier(note, now))
+            Sure::TakeEarlier(note, seen) => {
+                self.chose_text(account, note, *seen, now, Notebook::take_earlier)
             }
             Sure::Restore(note, version, seen) => {
                 self.ask_notes(account, now, After::Nothing, |book, now| {
@@ -359,6 +370,29 @@ impl Client {
                 })
             }
         }
+    }
+
+    fn note_is(&self, account: u64, note: &Id, is_so: impl FnOnce(&Page) -> bool) -> bool {
+        let desk = self.sections.notes.get(account);
+        desk.and_then(|desk| desk.book().page(note))
+            .is_some_and(is_so)
+    }
+
+    /// Someone has chosen between two texts of a note. If either isn't any more what they `seen`,
+    /// both still stand there.
+    fn chose_text(
+        &mut self,
+        account: u64,
+        note: &Id,
+        seen: seen::Seen,
+        now: Clock,
+        does: fn(&mut Notebook, &Id, seen::Seen, Now) -> Out,
+    ) -> Vec<Do> {
+        let out = self.with_notes(account, now, |book, now| does(book, note, seen, now));
+        if !self.note_is(account, note, Page::is_contested) {
+            self.close_notes(account, &Pane::Conflict(note.clone()));
+        }
+        out
     }
 
     /// Someone is done with a name. `over` also replaces what somebody else changed meanwhile.

@@ -687,13 +687,13 @@ impl Client {
                 }
                 return vec![];
             }
-            Act::Sure(Ask::DeleteCard(card)) => {
+            Act::Sure(Ask::DeleteCard(card, _)) => {
                 // Its own screen has nothing to show any more.
                 if self.board_top(account) == Some(&Pane::Card(card.clone())) {
                     self.panes.back_in(&account);
                 }
             }
-            Act::Sure(Ask::DeleteBoard(_)) => {
+            Act::Sure(Ask::DeleteBoard(..)) => {
                 self.panes.cut_in(&account, |pane| {
                     matches!(pane, crate::Pane::Board(Pane::Board(_) | Pane::Menu(_)))
                 });
@@ -1012,7 +1012,7 @@ fn changed(boards: &mut Boards, act: Act, now: Now) -> Out {
         }
         Act::Tick(card, id, done) => item(boards, card, ItemChange::Tick { id, done }),
         Act::MoveItem(card, id, before) => item(boards, card, ItemChange::Move { id, before }),
-        Act::RemoveItem(card, id) => item(boards, card, ItemChange::Remove { id }),
+        Act::RemoveItem(card, id, text) => item(boards, card, ItemChange::Remove { id, text }),
         Act::Timer(card, true) => boards.start_timer(&card, now),
         Act::Timer(card, false) => boards.stop_timer(&card, now),
         Act::Archive(card, archived) => boards.archive_card(&card, archived, now),
@@ -1029,11 +1029,15 @@ fn changed(boards: &mut Boards, act: Act, now: Now) -> Out {
         Act::MoveColumn(board, id, before) => {
             boards.set(&board, Setting::MoveColumn { id, before }, now)
         }
-        Act::RemoveColumn(board, id) => boards.set(&board, Setting::RemoveColumn { id }, now),
+        Act::RemoveColumn(board, id, name) => {
+            boards.set(&board, Setting::RemoveColumn { id, name }, now)
+        }
         Act::ColorLabel(board, id, color) => {
             boards.set(&board, Setting::ColorLabel { id, color }, now)
         }
-        Act::RemoveLabel(board, id) => boards.set(&board, Setting::RemoveLabel { id }, now),
+        Act::RemoveLabel(board, id, name) => {
+            boards.set(&board, Setting::RemoveLabel { id, name }, now)
+        }
         Act::Private(board, private) => {
             let people = BTreeMap::new();
             boards.set(&board, Setting::Share { private, people }, now)
@@ -1044,14 +1048,16 @@ fn changed(boards: &mut Boards, act: Act, now: Now) -> Out {
             let people = [(user, on)].into();
             boards.set(&board, Setting::Share { private, people }, now)
         }
-        Act::Sure(Ask::DeleteCard(card)) => boards.delete_card(&card, now),
-        Act::Sure(Ask::DeleteBoard(board)) => boards.delete_board(&board, now),
-        Act::Sure(Ask::DeleteComment(card, comment)) => boards.delete_comment(&card, &comment, now),
+        Act::Sure(Ask::DeleteCard(card, seen)) => boards.delete_card(&card, seen, now),
+        Act::Sure(Ask::DeleteBoard(board, seen)) => boards.delete_board(&board, seen, now),
+        Act::Sure(Ask::DeleteComment(card, comment, seen)) => {
+            boards.delete_comment(&card, &comment, seen, now)
+        }
         Act::Sure(Ask::Detach(card, file)) => boards.detach(&card, &file, now),
         Act::Sure(Ask::Unlink(card, url)) => {
             boards.change(&card, Change::GithubLink(url, false), now)
         }
-        Act::Sure(Ask::Drop(board, key)) => boards.drop_stray(&board, &key, now),
+        Act::Sure(Ask::Drop(board, key, seen)) => boards.drop_stray(&board, &key, seen, now),
         // The client itself does these.
         Act::Open(_)
         | Act::AddFile(..)
