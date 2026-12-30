@@ -917,6 +917,35 @@ fn a_photo_that_says_where_it_was_taken_waits_for_an_answer() {
     }
 }
 
+/// The app goes on with a file for a moment after someone has stopped it.
+#[test]
+fn a_file_that_was_stopped_while_it_was_prepared_leaves_nothing() {
+    let mut phone = Phone::at_card();
+    let account = phone.account;
+    let file = phone
+        .client
+        .attach_to_card(account, &id("c1"), "ladder.dng".into())
+        .unwrap();
+    phone.tap("ladder.dng");
+    assert!(!titles(&mut phone.client).contains(&"ladder.dng".to_owned()));
+    (phone.client.chores(), phone.client.hints());
+    let picked = Picked {
+        source: "copy1".into(),
+        name: "ladder.dng".into(),
+        mime: "image/x-adobe-dng".into(),
+        size: 5,
+        modified: None,
+        dimensions: None,
+        thumbnail_size: None,
+    };
+    phone.client.ask_about(account, file, picked);
+    let owner = phone.client.owner(account).unwrap().to_owned();
+    let source = "copy1".into();
+    assert_eq!(phone.client.chores(), [Chore::Free { owner, source }]);
+    // Nobody hears a question that can't be answered.
+    assert!(phone.client.hints().is_empty());
+}
+
 #[test]
 fn lost_access_takes_the_board_and_leaves_the_own_words() {
     let mut phone = Phone::at_card();

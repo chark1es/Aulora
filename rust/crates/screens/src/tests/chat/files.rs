@@ -285,8 +285,10 @@ fn a_question_that_comes_after_the_message_is_answered_there() {
     let file = phone.attach("Lake.dng");
     phone.call(|client, now| client.take_out(account, file, now));
     phone.client.chores();
+    phone.client.hints();
     phone.client.ask_about(account, file, raw());
     assert!(phone.frees_the_copy());
+    assert!(phone.client.hints().is_empty());
 }
 
 /// Picked, pasted and dropped files all come this way.
