@@ -1033,7 +1033,9 @@ mod tests {
         };
         run("tried", &format!("check_passed = true, checked_at = {now}")).await;
         let found = look().await;
-        assert_eq!((found.len(), found[0].0), (1, Level::Ok), "{found:?}");
+        // Here everything is on one disk, and that alone is a warning.
+        assert_eq!((found.len(), found[0].0), (1, Level::Warning), "{found:?}");
+        assert!(found[0].1.contains("on the disk"), "{found:?}");
         for (id, lacks, words) in [
             ("vault", "without_vault = true", "Vault's storage"),
             ("files", "state = 'incomplete', lost_files = 2", "lost 2"),
