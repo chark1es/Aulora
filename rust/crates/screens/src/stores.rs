@@ -68,7 +68,8 @@ impl Load {
         let guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         let is_busy = |_: &mut ()| self.left.load(SeqCst) > 0;
         let waited = self.is_over.wait_timeout_while(guard, most, is_busy);
-        let (_, how) = waited.unwrap_or_else(PoisonError::into_inner);
+        let (guard, how) = waited.unwrap_or_else(PoisonError::into_inner);
+        drop(guard);
         !how.timed_out()
     }
 }
