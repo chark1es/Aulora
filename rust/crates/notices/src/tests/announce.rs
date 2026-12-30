@@ -783,6 +783,36 @@ fn what_waits_for_another_github_account_is_no_news() {
     assert_eq!((app.shown.len(), app.rows().len()), (2, 2));
 }
 
+/// It was asked for before somebody connected another account, and is answered after that.
+#[test]
+fn a_late_answer_about_another_github_account_changes_nothing() {
+    let review = super::world::review;
+    let connected = |id: &str| {
+        let mut one = super::world::connection("active");
+        one["id"] = json!(id);
+        json!([one])
+    };
+    for late in [App::answer_all, App::too_busy] {
+        let mut app = App::world(|world| {
+            world.queue = json!([review(1), review(2)]);
+            world.connections = connected("g1");
+        });
+        app.slow.insert("github.queue");
+        app.emit("user:mira", "github.queue", json!({}));
+        app.slow.clear();
+        app.world.connections = connected("g2");
+        app.world.queue = json!([review(3)]);
+        app.emit("user:mira", "connection", json!({"service": "github"}));
+        assert_eq!((app.shown.len(), app.rows().len()), (0, 1));
+        late(&mut app);
+        app.pass(6_000);
+        assert_eq!((app.shown.len(), app.rows().len()), (0, 1));
+        app.world.queue = json!([review(3), review(4)]);
+        app.emit("user:mira", "github.queue", json!({}));
+        assert_eq!((app.shown.len(), app.rows().len()), (1, 2));
+    }
+}
+
 #[test]
 fn a_quiet_day_asks_the_server_nothing() {
     let mut app = App::start();

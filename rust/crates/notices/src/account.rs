@@ -164,8 +164,8 @@ enum Question {
     Cards(Vec<Id>),
     /// One of the list that isn't among those that still matter.
     Meeting(Id),
-    /// What waits at GitHub. The number is that of [`One::queues`].
-    Queue(u32),
+    /// What waits at GitHub.
+    Queue,
     Connections,
     Files,
     /// What the system may still show and is over.
@@ -333,8 +333,6 @@ pub(crate) struct One {
     pub(crate) queue: Option<Vec<Queued>>,
     /// The reviews that somebody asked for, by the last answer that GitHub had a part in.
     requested: Option<Vec<String>>,
-    /// Goes up when the queue can be that of another GitHub account. Earlier answers don't count then.
-    queues: u32,
     pub(crate) connections: Option<Vec<Connection>>,
     pub(crate) files: Vec<FileNotice>,
     /// Nothing is announced of a card without its title.
@@ -350,7 +348,8 @@ pub(crate) struct One {
     /// This run of the app has had the whole list.
     pub(crate) settled: bool,
     asks: Table<u64, Asked>,
-    /// The last question of each [`Question::whole`] that has its answer.
+    /// Of each [`Question::whole`], the first ticket whose answer still counts: that of the last
+    /// question with an answer, or a later one. See [`One::other_queue`].
     newest: [u64; 5],
     todo: VecDeque<Question>,
     /// No question before this.
@@ -507,7 +506,6 @@ impl One {
             knocks: Table::default(),
             queue: None,
             requested: None,
-            queues: 0,
             connections: None,
             files: vec![],
             cards: Table::default(),
@@ -823,7 +821,7 @@ impl One {
                     self.other_queue();
                 }
             }
-            "github.queue" => self.want(Question::Queue(self.queues)),
+            "github.queue" => self.want(Question::Queue),
             "file_notice" => self.want(Question::Files),
             _ => {}
         }
@@ -989,7 +987,7 @@ impl One {
         // Whose it is comes first, or all that waits for another account would be news.
         if queue && !self.asked_queue && !(self.requested.is_some() && self.asks_whose()) {
             self.asked_queue = true;
-            self.want(Question::Queue(self.queues));
+            self.want(Question::Queue);
         }
         if files && !self.asked_files {
             self.asked_files = true;
@@ -1319,7 +1317,7 @@ impl One {
                 let meeting = meeting.clone();
                 accounts.ask(number, &GetMeeting { meeting })
             }
-            Question::Queue(_) => accounts.ask(number, &github::GetQueue {}),
+            Question::Queue => accounts.ask(number, &github::GetQueue {}),
             Question::Connections => accounts.ask(number, &Connections {}),
             Question::Files => accounts.ask(number, &files::GetNotices {}),
             Question::Over => accounts.ask(number, &SeenNotices {}),
@@ -1421,7 +1419,7 @@ impl One {
                 }
             }
             Question::Meeting(meeting) => self.forget_subject(meeting),
-            Question::Queue(queues) if *queues == self.queues => self.queue = Some(vec![]),
+            Question::Queue => self.queue = Some(vec![]),
             _ => {}
         }
     }
@@ -1512,12 +1510,7 @@ impl One {
                 let found = read::<Meeting>(text)?;
                 self.past.insert(meeting.clone(), found);
             }
-            Question::Queue(queues) => {
-                let queue = read::<Queue>(text)?;
-                if *queues == self.queues {
-                    self.all_reviews(queue, cx);
-                }
-            }
+            Question::Queue => self.all_reviews(read::<Queue>(text)?, cx),
             Question::Connections => self.all_connections(read::<Vec<Connection>>(text)?, cx),
             Question::Files => self.files = read::<Vec<FileNotice>>(text)?,
             Question::Over => {

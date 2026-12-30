@@ -751,11 +751,16 @@ impl One {
     /// The queue can be that of another GitHub account from now on. What waits there already is no
     /// news.
     pub(super) fn other_queue(&mut self) {
-        self.queues += 1;
         self.requested = None;
-        self.todo.retain(|one| !matches!(one, Question::Queue(_)));
+        // What is on its way was asked for the account before.
+        let old = self.asks.iter().filter_map(|(ticket, asked)| {
+            matches!(asked, Asked::Own(Question::Queue)).then_some(*ticket)
+        });
+        if let (Some(last), Some(at)) = (old.max(), Question::Queue.whole()) {
+            self.newest[at] = last + 1;
+        }
         if self.asked_queue {
-            self.want(Question::Queue(self.queues));
+            self.want(Question::Queue);
         }
     }
 
