@@ -127,7 +127,10 @@ fn a_comment_goes_out_under_another_name_only_after_a_yes(cx: &mut TestAppContex
     };
     stage.hear(event, cx);
     stage.answer("connections.list", &other, cx);
-    stage.page(cx);
+    // What the first account could see is gone, and the page is read again with this one.
+    stage.answer("github/item", &detail, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("You write as mira-work."), "{page}");
     stage.tab_to("Comment", cx);
     stage.press("enter", cx);
     let page = stage.page(cx);
