@@ -132,6 +132,7 @@ with a `try_` form and return if there is nothing.
 
 [`Draft`](crates/shell/src/draft.rs) keeps what somebody writes. This browser can say late what it has. A form that is
 kept as JSON uses `Draft::keeps`, which gives it what comes late, and never reads the text once and writes over it.
+If two forms can't become one, as with an event or a new meeting, the older one waits behind the one that is open.
 
 [`Drag`](crates/ui/src/drag.rs) follows a pointer that moves something.
 

@@ -50,6 +50,7 @@ export class Hall {
       addons: [],
       ...more,
     };
+    this.workspace = workspace;
     await this.stream("user:eli", { member: true, directs: [], more: false, preferences: [] });
     await this.stream("workspace", {
       workspace,
