@@ -659,6 +659,14 @@ impl Session {
         effects
     }
 
+    /// The server never answered that a share is over, and won't be told again. Until then there is
+    /// nothing to say to the person: here it ended at once.
+    #[must_use]
+    pub fn is_end_unheard(&self) -> bool {
+        let seat = self.seat.as_ref();
+        seat.is_some_and(|seat| seat.unheard > PAUSES_MS.len())
+    }
+
     /// Ends it here. Whether the server still has to hear that, [`Self::say_share`] knows.
     fn lose_share(&mut self) -> Vec<Effect> {
         if let Some(seat) = &mut self.seat {

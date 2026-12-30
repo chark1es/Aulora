@@ -711,13 +711,18 @@ fn an_end_without_an_answer_is_said_again_and_not_for_ever() {
     let mut now = 0;
     for pause in PAUSES_MS {
         assert_eq!(session.share_told(&id("share-1"), false, None, now), []);
+        assert!(!session.is_end_unheard());
         assert_eq!(session.tick(now + pause - 1), []);
         now += pause;
         assert_eq!(session.tick(now), [share(1, false)]);
         assert_eq!(session.tick(now), []);
     }
+    // The person hears of it once, after the last one.
     assert_eq!(session.share_told(&id("share-1"), false, None, now), []);
+    assert!(session.is_end_unheard());
     assert_eq!(session.tick(now + 60_000), []);
+    session.share(true);
+    assert!(!session.is_end_unheard());
     // One that begins meanwhile takes its place, and there is nothing left to end.
     let mut session = begun();
     session.share_told(&id("share-1"), false, None, 0);

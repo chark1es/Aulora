@@ -579,6 +579,25 @@ test("a share that the server puts off is over once it is stopped", async ({
   await expect.poll(said, { timeout: 15_000 }).toEqual([true, true, false]);
 });
 
+test("whoever stops sharing isn't told of each try to say so", async ({ page, server, rust }) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const can = await page.evaluate(() => Boolean(navigator.mediaDevices?.getDisplayMedia));
+  if (!can) return;
+  const share = button(page, "Share screen");
+  const said = async () => (await calls.sent("calls.share")).map(({ on }) => on);
+  await share.click();
+  await expect(share).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(said).toEqual([true]);
+  // The connection doesn't send this one again by itself.
+  const failure = { code: "expired", message: "Too old to send." };
+  await calls.server("answer", { name: "calls.share", failure, once: true });
+  await share.click();
+  await expect(share).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(said, { timeout: 15_000 }).toEqual([true, false, false]);
+  await expect(page.getByText(failure.message)).toHaveCount(0);
+});
+
 test("without the right to a camera or a share there is no button", async ({
   page,
   server,

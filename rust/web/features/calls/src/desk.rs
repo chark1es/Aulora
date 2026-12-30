@@ -19,7 +19,7 @@ use crate::{
     seats::{self, Seat},
 };
 use aulora_api::{
-    Code, Command, Id, Query,
+    Code, Command, Failure, Id, Query,
     calls::{
         CallChange, CallKind, Calls, DeclineCall, GetCall, GetGrant, GetRelay, Granted, JoinCall,
         LeaveCall, Media, ReportConnected, SetMedia, ShareScreen, ShareState, StartCall,
@@ -868,12 +868,43 @@ impl Desk {
             match live.send(new_id(), order, args).await {
                 Ok(output) => done(Some(output)),
                 Err(failure) => {
-                    // The page says by itself that nobody is signed in any more.
-                    if failure.code != Code::SignInRequired {
-                        self.shell.tell(failure.message);
-                    }
+                    self.complain(failure);
                     done(None);
                 }
+            }
+        });
+    }
+
+    fn complain(self, failure: Failure) {
+        // The page says by itself that nobody is signed in any more.
+        if failure.code != Code::SignInRequired {
+            self.shell.tell(failure.message);
+        }
+    }
+
+    /// Begins or ends a share. An end that has no answer is said again, and the person only hears of
+    /// that after the last time.
+    fn say_share(self, command: ShareScreen) {
+        let (live, round) = (self.shell.live(), self.round.get_value());
+        spawn_local(async move {
+            let args = serde_json::to_value(&command).unwrap_or_default();
+            let order = Order::of::<ShareScreen>();
+            let (state, mut failure) = match live.send(new_id(), order, args).await {
+                Ok(output) => (read::<ShareState>(&output), None),
+                Err(failure) => (None, Some(failure)),
+            };
+            let ShareScreen { share, on, .. } = command;
+            if let Some(failure) = failure.take_if(|_| on) {
+                self.complain(failure);
+            }
+            if self.round.get_value() != round {
+                return;
+            }
+            self.act(|session, now| session.share_told(&share, on, state, now));
+            let is_unheard =
+                |all: &Option<Session>| all.as_ref().is_some_and(Session::is_end_unheard);
+            if let Some(failure) = failure.filter(|_| self.session.with_value(is_unheard)) {
+                self.complain(failure);
             }
         });
     }
@@ -951,21 +982,12 @@ impl Desk {
                 generation,
                 share,
                 on,
-            } => {
-                let command = ShareScreen {
-                    call,
-                    generation,
-                    share: share.clone(),
-                    on,
-                };
-                let round = self.round.get_value();
-                self.run(&command, move |answer| {
-                    if self.round.get_value() == round {
-                        let state = answer.as_ref().and_then(read::<ShareState>);
-                        self.act(|session, now| session.share_told(&share, on, state, now));
-                    }
-                });
-            }
+            } => self.say_share(ShareScreen {
+                call,
+                generation,
+                share,
+                on,
+            }),
             Step::Leave { call, generation } => {
                 self.run(&LeaveCall { call, generation }, |_| {});
             }
