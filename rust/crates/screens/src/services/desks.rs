@@ -12,7 +12,7 @@ use aulora_api::{
 };
 use aulora_client_chat::outbox::Posted;
 use aulora_client_connections::{
-    calendar::{Change, Entry, Span, View as Days, title, writable},
+    calendar::{Asked, CHANGED, Change, Entry, Span, View as Days, title, writable},
     day::{Date, Offset, local, start_of},
     event::{self, soon},
     invite::{self, Invite},
@@ -665,7 +665,10 @@ impl Desk {
                 let words = if plan.of.is_none() { "Plan it" } else { "Save" };
                 buttons.push(Button::main(action(account, Act::Save), words));
             }
-            buttons.push(discarding(account, plan.is_touched, Act::Discard));
+            buttons.push(match plan.is_touched {
+                true => discarding(account, Act::Discard),
+                false => Button::other(Action::Back, "Cancel"),
+            });
         }
         Some(paper::Page {
             fields,
@@ -703,7 +706,10 @@ impl Desk {
         if !is_over {
             buttons.push(Button::main(action(account, Act::SaveEvent), "Save"));
         }
-        buttons.push(discarding(account, own.is_touched, Act::DiscardEvent));
+        buttons.push(match own.is_touched {
+            true => discarding(account, Act::DiscardEvent),
+            false => Button::other(Action::Back, "Cancel"),
+        });
         Some(paper::Page {
             fields,
             buttons,
@@ -735,8 +741,8 @@ impl Desk {
             buttons.push(Button::main(send, "Send the answer"));
         }
         buttons.push(match own.is_touched() {
-            true => discarding(account, true, Act::DropReply),
-            false => Button::other(action(account, Act::DropReply), "Cancel"),
+            true => discarding(account, Act::DropReply),
+            false => Button::other(Action::Back, "Cancel"),
         });
         Some(paper::Page {
             fields,
@@ -765,20 +771,20 @@ impl Desk {
     }
 }
 
-/// Closes a form. It asks first if someone has filled something in.
-fn discarding(account: u64, is_touched: bool, then: Act) -> Button {
-    let mut discard = action(account, then);
-    if is_touched {
-        let ask = Ask {
-            title: "Discard this draft?".into(),
-            text: "What you filled in is gone then.".into(),
-            word: "Discard".into(),
-            is_danger: true,
-            then: discard,
-        };
-        discard = Action::Ask(account, Box::new(ask));
-    }
-    Button::other(discard, "Discard")
+/// Gives up what someone has filled in, and asks first.
+///
+/// A form in which nobody has done anything gets [`Action::Back`] instead. A button stays as it is
+/// under a finger, and meanwhile the phone can read a draft that nobody has seen. Only a yes to this
+/// question may throw one away.
+fn discarding(account: u64, then: Act) -> Button {
+    let ask = Ask {
+        title: "Discard this draft?".into(),
+        text: "What you filled in is gone then.".into(),
+        word: "Discard".into(),
+        is_danger: true,
+        then: action(account, then),
+    };
+    Button::other(Action::Ask(account, Box::new(ask)), "Discard")
 }
 
 #[derive(Default)]
@@ -1188,7 +1194,7 @@ impl Desks {
         accounts: &mut Accounts,
         account: u64,
         event: Option<Event>,
-        (reach, notify): (Reach, bool),
+        (asked, reach, notify): (&Asked, Reach, bool),
         now: Now,
     ) -> Outcome {
         let mut out = Outcome::default();
@@ -1201,6 +1207,11 @@ impl Desks {
             out.tells.push(super::NO_CHANCE.to_owned());
             return out;
         };
+        // They said yes to another one. The page below the question has what it is now.
+        if Asked::of(&event) != *asked {
+            out.tells.push(CHANGED.to_owned());
+            return out;
+        }
         let wish = Wish::Delete {
             title: title(&event).to_owned(),
             at: invite::at(&event),

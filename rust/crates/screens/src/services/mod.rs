@@ -26,7 +26,7 @@ use aulora_api::{
 };
 use aulora_calls::{Calls, Service, words};
 use aulora_client_connections::{
-    calendar::View as Days,
+    calendar::{Asked, View as Days},
     day::{Date, local},
     meeting::Door,
 };
@@ -192,8 +192,8 @@ pub enum Act {
     NewEvent(Option<Date>),
     /// These name an event as [`Pane::Event`] does.
     ChangeEvent(Date, String),
-    /// Whether Google tells the guests.
-    DeleteEvent(Date, String, Reach, bool),
+    /// The one that was in the question, and whether Google tells the guests.
+    DeleteEvent(Date, String, Asked, Reach, bool),
     /// Begins an answer to the invitation of this event.
     Answers(Date, String, Answer),
     /// Changes something in it.
@@ -581,13 +581,13 @@ impl Client {
                 }
                 vec![]
             }
-            Act::DeleteEvent(day, mark, reach, tells) => {
+            Act::DeleteEvent(day, mark, asked, reach, tells) => {
                 let (today, offset) = (self.today(account), self.zone.offset);
                 self.with_services(|desks, accounts| {
                     let found = desks.of(account);
                     let found = found.and_then(|desk| desk.entry(*day, mark, today?, &offset));
                     let event = found.and_then(|one| one.event);
-                    desks.delete_event(accounts, account, event, (*reach, *tells), now)
+                    desks.delete_event(accounts, account, event, (asked, *reach, *tells), now)
                 })
             }
             Act::Answers(day, mark, answer) => {

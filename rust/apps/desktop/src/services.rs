@@ -533,3 +533,60 @@ fn the_note_for_an_answer_is_still_there_after_it_was_closed(cx: &mut TestAppCon
     assert_eq!(args["note"], "I bring bread");
     assert!(!stage.page(cx).contains("You wrote a note"));
 }
+
+/// Somebody else changes the event while the question is open.
+#[gpui::test]
+fn a_yes_deletes_only_the_event_that_was_in_the_question(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let day = 1_800_230_400_000_i64;
+    let mut dinner = json!({
+        "calendar": "work", "event": "dinner", "series": null, "title": "Dinner",
+        "description": null, "location": null,
+        "start": {"at": day + 43_200_000, "zone": "Etc/UTC"},
+        "end": {"at": day + 46_800_000, "zone": "Etc/UTC"},
+        "url": null, "guests": [], "tentative": false, "private": false, "version": "v1",
+        "editable": true, "invited": false, "busy": false, "reaches": [], "incomplete": false,
+        "meeting": null,
+    });
+    shows_calendar(&mut stage, &json!([dinner]), cx);
+    let page = stage.page(cx);
+    let label = page.split('"').find(|text| text.starts_with("Dinner"));
+    let label = label.expect("the event is there").to_owned();
+    stage.tab_to(&label, cx);
+    stage.press("enter", cx);
+    stage.page(cx);
+    stage.tab_to("Delete", cx);
+    stage.press("enter", cx);
+    assert!(stage.page(cx).contains("Keep it"));
+
+    dinner["version"] = json!("v2");
+    dinner["guests"] = json!([
+        {"email": "theo@example.com", "name": null, "answer": "needsAction", "note": null,
+            "own": false, "organizer": false},
+    ]);
+    let event = Server::Event {
+        stream: "user:mira".into(),
+        seq: 2,
+        kind: "calendar".into(),
+        data: Some(json!({})),
+    };
+    stage.hear(event, cx);
+    let list = json!({"events": [dinner], "more": false, "since": null});
+    stage.answer("calendar.events", &list, cx);
+    let page = stage.page(cx);
+    assert!(
+        page.contains("Somebody has changed this event meanwhile"),
+        "{page}"
+    );
+    assert!(!page.contains("Keep it"), "{page}");
+    // The next question is about what is there now.
+    stage.tab_to("Delete", cx);
+    stage.press("enter", cx);
+    stage.page(cx);
+    stage.tab_to("Delete without a mail", cx);
+    stage.press("enter", cx);
+    stage.wait("the deletion", cx, |this, _| {
+        this.left("calendar.delete").len() == 1
+    });
+    assert_eq!(stage.left("calendar.delete")[0]["args"]["version"], "v2");
+}

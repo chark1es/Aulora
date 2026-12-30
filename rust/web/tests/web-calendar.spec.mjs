@@ -346,6 +346,31 @@ withHall("whoever deletes an event decides whether guests hear of it", async ({ 
   await expect(view(page).getByRole("button", { name: /^Review, / })).toHaveCount(0);
 });
 
+withHall("a yes deletes only the event that was in the question", async ({ page, hall }) => {
+  await hall.opens();
+  await hall.events([event("e1", "Review", at("14:00"), at("15:00"))]);
+  await start(page, `/calendar/day/${DAY}`);
+  await view(page).getByRole("button", { name: /^Review, / }).click();
+  await dialog(page, "Review").getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(dialog(page, "Review").getByRole("button", { name: "Delete it" })).toBeVisible();
+  // Somebody else gives it another purpose, and guests.
+  const guest = { email: "mira@example.com", name: "Mira", answer: "accepted" };
+  await hall.events([
+    event("e1", "Survey", at("14:00"), at("15:00"), {
+      version: "v2",
+      guests: [{ ...guest, own: false, organizer: false }],
+    }),
+  ]);
+  await hall.tell("calendar");
+  const about = dialog(page, "Survey");
+  await expect(about.getByRole("alert")).toContainText("Somebody has changed this event");
+  await expect(about.getByRole("button", { name: /^Delete/ })).toHaveText("Delete");
+  await about.getByRole("button", { name: "Delete", exact: true }).click();
+  await hall.answer("calendar.delete", { id: "w3", event: "e1" });
+  await about.getByRole("button", { name: "Delete without a mail" }).click();
+  await expect.poll(async () => (await hall.sent("calendar.delete"))?.version).toBe("v2");
+});
+
 withHall("without the right to write, nothing offers a change", async ({ page, hall }) => {
   await hall.opens({ access: "read" });
   await hall.events([event("e1", "Standup", at("09:00"), at("09:15"))], { more: true });

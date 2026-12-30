@@ -454,6 +454,10 @@ It is in the same module too: the person's own events at Google and the meetings
   `Client::place`, and in the address of a notice.
 - **The form** works as the one for a meeting: three fields, and rows for the rest. Its draft is in the sealed store. What
   is saved goes through the outbox, also without a connection, and stands in the calendar until Google has it.
+- **A yes is about what was in the question.** `Act::DeleteEvent` has the state of the event that was shown (`Asked`).
+  If it is another one by the time of the yes, nothing is deleted, and the page says that somebody has changed it.
+- **A button stays as it is under a finger,** although the page says something else by then. So "Cancel" only closes a
+  form, and only the yes to a question gives up what is written there.
 - **Reminders** are for the system, because nobody else shows them while the app is stopped. `Alert::Later` gives one
   for a moment and `Alert::TakeBack` takes it away, whenever the event, the settings for notices or the zone change. They
   reach about two days ahead, so a phone on which nobody opens Aulora for longer says nothing. An event that is

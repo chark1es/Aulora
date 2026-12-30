@@ -8,7 +8,8 @@ use aulora_api::{
 };
 use aulora_client_connections::{
     calendar::{
-        Change, Entry, REMINDERS, Span, View as Days, answer, missing as lacks, plan, writable,
+        Asked, Change, Entry, REMINDERS, Span, View as Days, answer, missing as lacks, plan,
+        writable,
     },
     connect::name,
     day::{Date, Offset, clock, local},
@@ -531,7 +532,13 @@ impl Seen<'_> {
         let account = self.account.number;
         let delete = |tells| {
             let reach = reach.unwrap_or_default();
-            self.act(Act::DeleteEvent(day, mark.into(), reach, tells))
+            self.act(Act::DeleteEvent(
+                day,
+                mark.into(),
+                Asked::of(event),
+                reach,
+                tells,
+            ))
         };
         let title = format!("Delete “{}”?", one.title);
         let text = match reach {

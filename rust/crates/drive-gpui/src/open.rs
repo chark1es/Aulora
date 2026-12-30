@@ -1122,8 +1122,9 @@ impl FileView {
                     cx.notify();
                 })
             }),
+            // Two buttons, so that a pointer that is down on the first one never drops anything.
             Some(self.button(
-                "theirs",
+                if saved { "go-on" } else { "drop-mine" },
                 if saved { "Go on" } else { "Drop mine" },
                 true,
                 cx,
