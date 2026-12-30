@@ -3,6 +3,9 @@
 import { randomUUID } from "node:crypto";
 import { expect, heading, only, test, view } from "./people.mjs";
 
+// The browser may keep what goes through the service worker from the test.
+test.use({ serviceWorkers: "block" });
+
 const RESTS = { code: "unavailable", message: "The server is resting." };
 
 async function note(owner) {

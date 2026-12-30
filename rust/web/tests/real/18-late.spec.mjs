@@ -266,24 +266,29 @@ test("an exception never takes the place of those that aren't here yet", async (
   expect(BigInt(of(roles.cook).deny)).toBe(BigInt(react) | BigInt(pin));
 });
 
-test("a list that can't be read never looks like an empty one", async ({ owner }) => {
-  const refusal = { code: "invalid", message: "Not today." };
-  const refuse = (route) => route.fulfill({ status: 400, json: refusal });
-  for (const [path, question, none] of [
-    ["/admin/bans", "access.bans", "Nobody is banned."],
-    ["/admin/invites", "access.allowlist", "Nobody."],
-    ["/admin/audit", "access.audit", "Nothing like that is in the log."],
-  ]) {
-    await owner.context.route(`**/v2/query/${question}`, refuse);
-    const page = await owner.open(path);
-    await expect(view(page).getByRole("alert").filter({ hasText: "Not today." })).toBeVisible();
-    await expect(view(page).getByText(none, { exact: true })).toHaveCount(0);
-    await owner.context.unroute(`**/v2/query/${question}`, refuse);
-    await view(page).getByRole("button", { name: "Try again" }).click();
-    await expect(view(page).getByText("Not today.")).toHaveCount(0);
-    await expect(view(page).getByRole("button", { name: "Try again" })).toHaveCount(0);
-    await page.close();
-  }
+test.describe("lists, without a service worker", () => {
+  // The browser may keep what goes through the worker from the test.
+  test.use({ serviceWorkers: "block" });
+
+  test("a list that can't be read never looks like an empty one", async ({ owner }) => {
+    const refusal = { code: "invalid", message: "Not today." };
+    const refuse = (route) => route.fulfill({ status: 400, json: refusal });
+    for (const [path, question, none] of [
+      ["/admin/bans", "access.bans", "Nobody is banned."],
+      ["/admin/invites", "access.allowlist", "Nobody."],
+      ["/admin/audit", "access.audit", "Nothing like that is in the log."],
+    ]) {
+      await owner.context.route(`**/v2/query/${question}`, refuse);
+      const page = await owner.open(path);
+      await expect(view(page).getByRole("alert").filter({ hasText: "Not today." })).toBeVisible();
+      await expect(view(page).getByText(none, { exact: true })).toHaveCount(0);
+      await owner.context.unroute(`**/v2/query/${question}`, refuse);
+      await view(page).getByRole("button", { name: "Try again" }).click();
+      await expect(view(page).getByText("Not today.")).toHaveCount(0);
+      await expect(view(page).getByRole("button", { name: "Try again" })).toHaveCount(0);
+      await page.close();
+    }
+  });
 });
 
 test("a late answer closes no editor that somebody goes on with", async ({ owner }) => {
