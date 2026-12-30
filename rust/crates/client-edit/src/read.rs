@@ -25,6 +25,7 @@ pub fn content(answer: &Value) -> Option<Content> {
             sheets: all(holds, "sheets", sheet),
             formats: all(holds, "formats", cell_format),
             cells: all(holds, "cells", cells),
+            lines: vec![],
             from_1904: is(holds, "from1904"),
         }),
         "deck" => Content::Deck(Deck {
@@ -438,6 +439,7 @@ mod tests {
                 ],
                 parted: vec![],
             }],
+            lines: vec![],
             from_1904: true,
         }));
         same(&Content::Grid(Grid {

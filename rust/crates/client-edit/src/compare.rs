@@ -17,7 +17,7 @@ use aulora_api::{
 
 use crate::{
     dates::is_moment,
-    look::{Look, Spot, differ, line_change, lines, name_of, place},
+    look::{Beneath, Look, Spot, differ, line_change, lines, name_of, place},
     region,
     typed::{Around, meaning, means_same, numbered, said, usual},
 };
@@ -411,21 +411,43 @@ fn sheets(book: &Workbook) -> Vec<(&str, Cells<'_>)> {
     all
 }
 
-/// The formats of numbers, by the sheet and the place of their cell.
-type Numbers<'a> = HashMap<(&'a str, &'a str), &'a str>;
+/// The formats of numbers.
+#[derive(Default)]
+struct Numbers<'a> {
+    /// By the sheet and the place of the cell.
+    cells: HashMap<(&'a str, &'a str), Option<&'a str>>,
+    /// What a sheet gives to cells that it doesn't have.
+    beneath: HashMap<&'a str, Beneath<Option<&'a str>>>,
+}
+
+impl<'a> Numbers<'a> {
+    fn get(&self, of: (&'a str, &'a str)) -> Option<&'a str> {
+        if let Some(own) = self.cells.get(&of) {
+            return *own;
+        }
+        let (row, column) = place(of.1)?;
+        *self.beneath.get(of.0)?.get(row, column)?
+    }
+}
 
 fn number_formats(book: &Workbook) -> Numbers<'_> {
-    let mut all = HashMap::new();
+    let number = |format: u32| {
+        let format = book.formats.get(format as usize);
+        format.and_then(|format| format.number.as_deref())
+    };
+    let mut all = Numbers::default();
     for own in &book.cells {
         let Some(sheet) = book.sheets.get(own.sheet) else {
             continue;
         };
         for cell in &own.cells {
-            let format = book.formats.get(cell.format as usize);
-            if let Some(number) = format.and_then(|format| format.number.as_deref()) {
-                all.insert((sheet.name.as_str(), cell.at.as_str()), number);
-            }
+            let of = (sheet.name.as_str(), cell.at.as_str());
+            all.cells.insert(of, number(cell.format));
         }
+    }
+    for (at, sheet) in book.sheets.iter().enumerate() {
+        let beneath = Beneath::new(book, at, |format| Some(number(format)));
+        all.beneath.insert(&sheet.name, beneath);
     }
     all
 }
@@ -556,13 +578,13 @@ fn workbooks(
             let mine = Held {
                 holds: left.get(at).unwrap_or(EMPTY),
                 is_parted: mine_look.contains(&place),
-                number: mine_are.get(&place).copied(),
+                number: mine_are.get(place),
                 from_1904: current.from_1904,
             };
             let theirs = Held {
                 holds: right.get(at).unwrap_or(EMPTY),
                 is_parted: theirs_look.contains(&place),
-                number: theirs_are.get(&place).copied(),
+                number: theirs_are.get(place),
                 from_1904: other.from_1904,
             };
             if mine.means_same(&theirs) {
@@ -575,7 +597,7 @@ fn workbooks(
                     .and_then(|cells| cells.get(at))
                     .unwrap_or(EMPTY),
                 is_parted: false,
-                number: old_are.get(&place).copied(),
+                number: old_are.get(place),
                 from_1904: base.is_some_and(|base| base.from_1904),
             });
             // One can have changed the amount, and the other the money that it is in.
@@ -1333,7 +1355,7 @@ mod tests {
     use super::*;
     use crate::look::with_steps;
     use aulora_api::documents::{
-        Block, Cell, CellFormat, Grid, Locked, Paragraph, Sheet, Text, Word,
+        Block, Cell, CellFormat, Grid, Lined, Locked, Paragraph, Sheet, Text, Word,
     };
     use aulora_api::documents::{Cells as Filled, Table, TableCell, TableRow};
 
@@ -1631,6 +1653,7 @@ mod tests {
             sheets: sheets.iter().map(|(name, _)| sheet(name)).collect(),
             formats: vec![],
             cells: filled.collect(),
+            lines: vec![],
             from_1904: false,
         })
     }
@@ -1836,6 +1859,45 @@ mod tests {
         let both = Comparison::new(&euros, &new, Some(&old)).unwrap();
         assert_eq!((both.by(0), both.first_picks()), (By::Both, vec![None]));
         assert_eq!(both.text(0, Side::Current), "=1+1, shown as €");
+    }
+
+    #[test]
+    fn a_number_that_comes_into_a_formatted_column_keeps_its_own_format() {
+        let number = CellContent::Number;
+        let base = amounts(&[("A1", number(1.), "General")]);
+        let alice = amounts(&[("A1", number(1.), "General"), ("B9", number(5.), "General")]);
+        // Bob has made percentages of the whole column, and changed the first cell.
+        let mut bob = amounts(&[("A1", number(2.), "General")]);
+        if let Content::Workbook(book) = &mut bob {
+            book.formats.push(CellFormat {
+                number: Some("0%".into()),
+                ..CellFormat::default()
+            });
+            book.lines = vec![Lined {
+                sheet: 0,
+                rows: false,
+                first: 2,
+                last: 2,
+                format: 1,
+            }];
+        }
+        let both = Comparison::new(&bob, &alice, Some(&base)).unwrap();
+        assert_eq!(both.place(1), "Costs, B9");
+        // He changed what a number means there, and she wrote one.
+        assert_eq!(both.first_picks(), [CURRENT, None]);
+        let made = both.decision(&[CURRENT, OTHER]).unwrap();
+        let Decision::Edited { side, edits } = made else {
+            panic!("a mixed one");
+        };
+        let set = SheetEdit::Set {
+            sheet: "Costs".into(),
+            cell: "B9".into(),
+            seen: CellContent::Empty,
+            content: number(5.),
+            number: None,
+        };
+        let steps = vec![set, numbered("Costs", "B9", Some("General"))];
+        assert_eq!((side, edits), (Side::Current, Edits::Workbook(steps)));
     }
 
     #[test]

@@ -20,7 +20,7 @@ use crate::{
 
 use aulora_api::documents::{
     Block, CellContent, CellFormat, CellResult, Content, Edits, GridEdit, Horizontal, Link,
-    ListKind, Paragraph, Run, SheetEdit, SlideEdit, TextEdit, TextFormat, Word, WordEdit,
+    ListKind, Paragraph, Run, SheetEdit, SlideEdit, TextEdit, TextFormat, Word, WordEdit, Workbook,
 };
 
 /// Where a line is, in the words of an edit.
@@ -227,6 +227,46 @@ fn block_lines(
     }
 }
 
+/// What whole rows and columns of a sheet give to cells that aren't there. The row counts first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Beneath<F> {
+    rows: Vec<(Range<usize>, F)>,
+    columns: Vec<(Range<usize>, F)>,
+}
+
+impl<F> Beneath<F> {
+    /// Of the sheet at this place of the workbook. `format` has what counts of a format.
+    pub fn new(book: &Workbook, sheet: usize, format: impl Fn(u32) -> Option<F>) -> Self {
+        let mut made = Self {
+            rows: vec![],
+            columns: vec![],
+        };
+        for own in book.lines.iter().filter(|own| own.sheet == sheet) {
+            let first = (own.first as usize).saturating_sub(1);
+            let Some(format) = format(own.format) else {
+                continue;
+            };
+            let lines = match own.rows {
+                true => &mut made.rows,
+                false => &mut made.columns,
+            };
+            lines.push((first..own.last as usize, format));
+        }
+        made.rows.sort_by_key(|own| own.0.start);
+        made.columns.sort_by_key(|own| own.0.start);
+        made
+    }
+
+    pub fn get(&self, row: usize, column: usize) -> Option<&F> {
+        fn at<F>(all: &[(Range<usize>, F)], at: usize) -> Option<&F> {
+            let next = all.partition_point(|own| own.0.start <= at);
+            let own = &all[next.checked_sub(1)?];
+            own.0.contains(&at).then_some(&own.1)
+        }
+        at(&self.rows, row).or_else(|| at(&self.columns, column))
+    }
+}
+
 /// A sheet of a workbook, or a CSV file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Table {
@@ -238,6 +278,8 @@ pub struct Table {
     cells: HashMap<(usize, usize), TableCell>,
     /// What stands in all others of a CSV file, which can have millions of them.
     texts: Texts,
+    /// How all others of a workbook look.
+    beneath: Beneath<Arc<CellFormat>>,
     region: Region,
     from_1904: bool,
 }
@@ -443,6 +485,7 @@ pub fn tables(content: &Content, region: Region) -> Vec<Table> {
             let table = |(at, sheet): (usize, &aulora_api::documents::Sheet)| {
                 let mut table = Table::new(sheet.name.clone(), region);
                 table.from_1904 = book.from_1904;
+                table.beneath = Beneath::new(book, at, |own| formats.get(own as usize).cloned());
                 let cells = book.cells.iter().filter(|cells| cells.sheet == at);
                 let parted = cells.clone().flat_map(|cells| &cells.parted);
                 let parted: HashSet<&str> = parted.map(String::as_str).collect();
@@ -489,6 +532,7 @@ impl Table {
             columns: 0,
             cells: HashMap::new(),
             texts: Texts::default(),
+            beneath: Beneath::default(),
             region,
             from_1904: false,
         }
@@ -666,11 +710,19 @@ impl Table {
         if let Some(cell) = self.cells.get(&(row, column)) {
             return Some(Cow::Borrowed(cell));
         }
-        let text = self.texts.get(row, column)?;
-        Some(Cow::Owned(TableCell {
-            shown: text.to_owned(),
+        if let Some(text) = self.texts.get(row, column) {
+            return Some(Cow::Owned(TableCell {
+                shown: text.to_owned(),
+                ..TableCell::default()
+            }));
+        }
+        // It isn't there, and what is typed into it gets this look all the same.
+        let format = self.beneath.get(row, column)?;
+        let empty = TableCell {
+            holds: Some(CellContent::Empty),
             ..TableCell::default()
-        }))
+        };
+        Some(Cow::Owned(dressed(empty, Some(format))))
     }
 }
 
@@ -950,7 +1002,7 @@ pub fn line_change(spot: Spot, old: &str, new: &str) -> Option<Edits> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aulora_api::documents::{Cell, CellFormat, Cells, Grid, Locked, Sheet, Style, Workbook};
+    use aulora_api::documents::{Cell, Cells, Grid, Lined, Locked, Sheet, Style};
 
     fn own(index: usize, text: &str, style: Option<&str>) -> Paragraph {
         Paragraph {
@@ -1055,6 +1107,7 @@ mod tests {
                 cells: vec![sum],
                 parted: vec![],
             }],
+            lines: vec![],
             from_1904: false,
         });
         let table = tables(&book, Region::default()).remove(0);
@@ -1113,6 +1166,7 @@ mod tests {
                 cells,
                 parted: vec!["XEZ900000".into()],
             }],
+            lines: vec![],
             from_1904: false,
         });
         let mut table = tables(&book, Region::default()).remove(0);
@@ -1167,6 +1221,7 @@ mod tests {
                 cells,
                 parted: vec![],
             }],
+            lines: vec![],
             from_1904: true,
         };
         let shown = |book: &Workbook, column| {
@@ -1190,6 +1245,70 @@ mod tests {
         let early = shown(&book, 0).0;
         assert_eq!(early.shown, "12");
         assert_eq!(early.note.as_deref(), Some(EARLY));
+    }
+
+    #[test]
+    fn an_empty_cell_has_the_format_of_its_row_or_its_column() {
+        let format = |number: &str| CellFormat {
+            number: Some(number.into()),
+            fill: Some("FFFF00".into()),
+            ..CellFormat::default()
+        };
+        let line = |rows, at, format| Lined {
+            sheet: 0,
+            rows,
+            first: at,
+            last: at + 1,
+            format,
+        };
+        let book = Content::Workbook(Workbook {
+            sheets: vec![Sheet {
+                name: "Rates".into(),
+                hidden: false,
+                cells: true,
+                columns: vec![],
+                rows: vec![],
+                merged: vec![],
+                frozen: (0, 0),
+            }],
+            formats: vec![CellFormat::default(), format("0%"), format("\"$\"0")],
+            cells: vec![],
+            // Rows 5 and 6, and the columns B and C.
+            lines: vec![line(true, 5, 2), line(false, 2, 1)],
+            from_1904: false,
+        });
+        let table = tables(&book, Region::default()).remove(0);
+        // It doesn't get longer by that, and nothing stands there.
+        assert_eq!((table.rows, table.columns), (0, 0));
+        assert_eq!(table.typed(8, 1), "");
+        assert_eq!((table.get(8, 0), table.get(8, 3)), (None, None));
+        let own = table.get(8, 2).unwrap();
+        assert_eq!(own.format.as_ref().unwrap().fill.as_deref(), Some("FFFF00"));
+        let typed = |at| match cell_change(&book, &table, at, "5") {
+            Some(Edits::Workbook(all)) => match all.as_slice() {
+                [
+                    SheetEdit::Set {
+                        seen,
+                        content,
+                        number,
+                        ..
+                    },
+                ] => {
+                    assert_eq!(*seen, CellContent::Empty);
+                    (content.clone(), number.clone().unwrap())
+                }
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        // It would show 500% otherwise.
+        assert_eq!(typed((8, 1)), (CellContent::Number(0.05), "0%".into()));
+        assert_eq!(typed((4, 1)), (CellContent::Number(5.), "\"$\"0".into()));
+        assert_eq!(typed((8, 3)), (CellContent::Number(5.), "General".into()));
+        // The same before the server has answered.
+        let mut table = table.clone();
+        table.type_in((8, 1), "5", true);
+        assert_eq!(table.get(8, 1).unwrap().shown, "5%");
     }
 
     #[test]
