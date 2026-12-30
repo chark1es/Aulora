@@ -926,6 +926,8 @@ test("an older answer about who is here takes nobody away again", async ({ owner
   await expect(list.getByRole("region").first()).toBeVisible();
   const members = [theo.user, ana.user];
   await owner.run("access.set_private", { channel: id, private: true, members });
+  await expect(list.getByRole("heading", { name: /^Offline 2/ })).toBeVisible();
+  await list.getByRole("button", { name: "Show who is offline" }).click();
   await expect(list.getByRole("link")).toHaveCount(3);
   const answered = page.waitForResponse("**/v2/query/access.readers");
   gate.resolve();
@@ -1250,7 +1252,8 @@ test("a thread that couldn't be loaded can be asked for again", async ({
   const panel = view(page).getByRole("region", { name: "Thread" });
   await expect(panel.getByText(refusal.message)).toBeVisible();
   await owner.say(id, "Said in the channel");
-  await expect(page.getByText("Mira Solen: Said in the channel")).toHaveCount(1);
+  // On a phone the thread stands in front of the channel, which nobody reads out then.
+  if (!phone()) await expect(page.getByText("Mira Solen: Said in the channel")).toHaveCount(1);
   const replies = panel.getByRole("list", { name: "Replies" });
   await expect(replies.getByRole("listitem")).toHaveCount(0);
   await theo.context.unroute("**/v2/query/chat.thread");
