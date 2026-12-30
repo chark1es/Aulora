@@ -613,6 +613,40 @@ async fn a_slow_end_spares_a_connection_that_was_made_meanwhile() {
     world.server.close().await;
 }
 
+/// The grant is there at Google, and nobody here knows of it yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_that_ended_on_its_way_here_connects_nothing() {
+    let Some((world, mira)) = world(Access::Read).await else {
+        return;
+    };
+    let service = Service::GoogleCalendar;
+    let live = || {
+        let google = world.net.google.lock().unwrap();
+        google.live("calendar-client", MIRA)
+    };
+    world.disconnect(&mira, service).await;
+    let visit = world.visit(&mira, service, Access::Read).await;
+    let code = format!("code={}", world.agree(service, &visit, MIRA));
+    let held = world.net.hold_answer("oauth2.googleapis.com/token");
+    let ends = async {
+        held.has_left().await;
+        world.drain().await;
+        held.arrives();
+    };
+    let (back, ()) = tokio::join!(world.returns(service, &visit, &code), ends);
+    assert_eq!(live(), 0);
+    assert_eq!(back.get("error").map(String::as_str), Some("auth_expired"));
+    assert_eq!(world.count("connection_visits").await, 0);
+    // The next one is there to stay.
+    world.connect(&mira, service, Access::Read, MIRA).await;
+    world.drain().await;
+    assert!(live() > 0);
+    let connection = world.connection(&mira, service).await;
+    assert_eq!(connection.state, State::Active);
+    assert_eq!(events(&world, &mira).await.len(), 2);
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn without_notifications_it_polls() {
     let Some((world, mira)) = prepared().await else {

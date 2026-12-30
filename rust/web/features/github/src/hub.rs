@@ -5,7 +5,7 @@ use crate::{
     list::get,
 };
 use aulora_api::{
-    Code, Id,
+    Code, Failure, Id,
     connections::Service,
     github::{
         GetQueue, GetSent, Installation, Installations, Page, Queue, Repositories, Repository, Sent,
@@ -182,12 +182,18 @@ impl Hub {
             .with(|busy| busy.contains(&what.unwrap_or(OWNERS)))
     }
 
-    /// This page didn't come.
-    fn failed(self, what: u64, page: u32, why: String) {
+    /// This page didn't come. If nothing is here any more, it begins anew.
+    fn failed(self, what: u64, page: u32, failure: Failure) {
+        let page = if hides(&failure) { 1 } else { page };
         self.lost.update_value(|lost| {
             lost.insert(what, page);
         });
-        self.problem.set(Some(why));
+        self.problem.set(Some(failure.message));
+    }
+
+    /// Whether [`Hub::retry`] asks for more owners. Read it after [`Hub::problem`].
+    pub fn misses_owners(self) -> bool {
+        self.lost.with_value(|lost| lost.contains_key(&OWNERS))
     }
 
     /// It is here.
@@ -227,7 +233,7 @@ impl Hub {
                         self.repositories.set(BTreeMap::new());
                         self.lost.set_value(BTreeMap::new());
                     }
-                    return self.failed(OWNERS, page, failure.message);
+                    return self.failed(OWNERS, page, failure);
                 }
             };
             self.came(OWNERS);
@@ -266,7 +272,7 @@ impl Hub {
                             all.remove(&installation);
                         });
                     }
-                    self.failed(installation, page, failure.message);
+                    self.failed(installation, page, failure);
                 }
             }
         });

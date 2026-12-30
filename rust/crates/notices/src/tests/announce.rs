@@ -682,6 +682,48 @@ fn what_waits_when_github_is_connected_is_no_news() {
 }
 
 #[test]
+fn what_waits_for_another_github_account_is_no_news() {
+    let review = super::world::review;
+    let connected = |id: &str| {
+        let mut one = super::world::connection("active");
+        one["id"] = json!(id);
+        json!([one])
+    };
+    let mut app = App::world(|world| {
+        world.queue = json!([review(1)]);
+        world.connections = connected("g1");
+    });
+    app.world.queue = json!([review(1), review(2)]);
+    app.emit("user:mira", "github.queue", json!({}));
+    assert_eq!((app.shown.len(), app.rows().len()), (1, 2));
+
+    // The server only says that the connection is another one. What waited there goes at once.
+    app.world.connections = json!([]);
+    (app.world.queue, app.world.synced_at) = (json!([]), json!(null));
+    app.emit("user:mira", "connection", json!({"service": "github"}));
+    assert!(app.rows().is_empty() && app.screen.is_empty());
+
+    // Another account is connected, and its queue comes a moment later.
+    app.world.connections = connected("g2");
+    app.emit("user:mira", "connection", json!({"service": "github"}));
+    (app.world.queue, app.world.synced_at) = (json!([review(3), review(4)]), json!(1));
+    app.emit("user:mira", "github.queue", json!({}));
+    assert_eq!((app.shown.len(), app.rows().len()), (1, 2));
+    app.world.queue = json!([review(3), review(4), review(5)]);
+    app.emit("user:mira", "github.queue", json!({}));
+    assert_eq!(app.shown.len(), 2);
+
+    // The same while this device was away for so long that the server doesn't repeat it.
+    app.cut();
+    app.world.connections = connected("g3");
+    app.world.queue = json!([review(6), review(7)]);
+    app.emit("user:mira", "connection", json!({"service": "github"}));
+    app.world.kept_from = 100;
+    app.reconnect();
+    assert_eq!((app.shown.len(), app.rows().len()), (2, 2));
+}
+
+#[test]
 fn a_quiet_day_asks_the_server_nothing() {
     let mut app = App::start();
     app.say("general", "theo", "one");

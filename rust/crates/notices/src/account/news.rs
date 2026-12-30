@@ -708,6 +708,24 @@ impl One {
         self.hide(cx, |one| one.id == id);
     }
 
+    /// The queue can be that of another GitHub account from now on. What waits there already is no
+    /// news.
+    pub(super) fn other_queue(&mut self) {
+        self.queues += 1;
+        self.requested = None;
+        self.todo.retain(|one| !matches!(one, Question::Queue(_)));
+        if self.asked_queue {
+            self.want(Question::Queue(self.queues));
+        }
+    }
+
+    /// Whether the server hasn't said yet which accounts are connected.
+    pub(super) fn asks_whose(&self) -> bool {
+        let is_it = |one: &Question| *one == Question::Connections;
+        let mut asks = self.asks.values();
+        self.todo.iter().any(is_it) || asks.any(|one| matches!(one, Asked::Own(one) if is_it(one)))
+    }
+
     pub(super) fn all_reviews(&mut self, queue: Queue, cx: &mut Cx<'_>) {
         let server = cx.server(self.number);
         let items = queue.items;
@@ -758,6 +776,16 @@ impl One {
     pub(super) fn all_connections(&mut self, all: Vec<Connection>, cx: &mut Cx<'_>) {
         let server = cx.server(self.number);
         let first = self.connections.is_none();
+        let github = |all: &[Connection]| {
+            let own = all.iter().find(|one| one.service == Service::Github);
+            own.and_then(|one| one.id.clone())
+        };
+        let before = self.connections.as_deref().map(github);
+        if before.is_some_and(|before| before != github(&all)) {
+            self.queue = None;
+            self.hide(cx, |one| one.id.starts_with("review:"));
+            self.other_queue();
+        }
         let there: Vec<String> = all.iter().filter_map(lost).collect();
         self.hide(cx, |one| {
             one.id.starts_with("connection:") && !there.contains(&one.id)

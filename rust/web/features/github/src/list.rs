@@ -18,7 +18,7 @@ pub struct List<T: Send + Sync + 'static> {
     pub pages: RwSignal<Pages<T>>,
     pub busy: RwSignal<bool>,
     pub problem: RwSignal<Option<String>>,
-    /// The page of the last question.
+    /// The page of the last question, or the first one if nothing is here any more.
     asked: StoredValue<u32>,
 }
 
@@ -83,6 +83,7 @@ impl<T: Named + Clone + Send + Sync + 'static> List<T> {
                 Err(failure) => {
                     if hides(&failure) {
                         self.pages.set(Pages::default());
+                        self.asked.set_value(1);
                     }
                     self.problem.set(Some(failure.message));
                 }
