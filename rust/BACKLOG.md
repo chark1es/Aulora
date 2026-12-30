@@ -567,6 +567,13 @@ assigned issues than that, the rest isn't shown and nothing says so, but nothing
 **Why it stays:** nobody works through a thousand reviews in a list, and saying it needs a new field in `GetQueue` and
 words in all clients.
 
+## A comment that isn't stored yet, after GitHub was disconnected
+
+If a browser can't store a comment, the page of its issue shows the words until that works. Without a connection to
+GitHub that page only asks for one, so the words aren't shown until somebody connects again. They aren't lost while the
+page stays open. **Why it stays:** it takes a full disk and a disconnected account within the same moment, and the page
+says already that the browser can't store anything.
+
 ## Words written while an account is being deleted
 
 The desktop asks before it deletes an account, and looks once more after the password: whatever was written since the

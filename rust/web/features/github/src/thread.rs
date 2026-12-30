@@ -26,7 +26,7 @@ use aulora_web_connections::{hides, links, offset};
 use aulora_web_identity::Once;
 use aulora_web_shell::{Draft, Place, Shell, UNSETTLED, UNSTORED};
 use aulora_web_ui::{Confirm, For, Show, TextArea, icon, icons};
-use aulora_web_workspace::{document, workspace};
+use aulora_web_workspace::{copy, document, workspace};
 use leptos::{prelude::*, task::spawn_local};
 
 /// So many lines of a file are drawn at first.
@@ -501,16 +501,52 @@ fn composer(thread: Thread) -> AnyView {
         });
     };
     let empty = move || text.with(|text| text.trim().is_empty());
-    let way = move || {
-        // Also if another view has sent it.
-        let is_stuck = hub.going.with(|all| {
-            all.iter().any(|one| {
-                let repository = thread.repository;
-                hub.is_stuck(&one.id)
-                    && repository.with_value(|name| one.is_about(name, thread.number))
-            })
+    // Also if another view has sent it.
+    let is_stuck = move |one: &Going| {
+        let repository = thread.repository;
+        hub.is_stuck(&one.id) && repository.with_value(|name| one.is_about(name, thread.number))
+    };
+    // They are no draft any more, so the field of a later view doesn't have them. Nobody could read
+    // or copy them then, and they aren't stored yet either.
+    let elsewhere = Memo::new(move |_| {
+        hub.going.with(|all| {
+            let all = all.iter().filter(|one| is_stuck(one));
+            let all = all.filter(|one| text.with(|text| text.trim() != one.body));
+            all.map(|one| one.body.clone()).collect::<Vec<_>>()
+        })
+    });
+    let waiting = move || {
+        let all = elsewhere.get();
+        if all.is_empty() {
+            return None;
+        }
+        let rows = all.into_iter().map(|body| {
+            let words = body.clone();
+            view! {
+                <li class="stack">
+                    <p class="bio">{words}</p>
+                    <div class="actions">
+                        <button
+                            class="button"
+                            type="button"
+                            aria-label="Copy the comment that hasn’t left yet"
+                            on:click=move |_| copy(shell, body.clone())
+                        >
+                            "Copy"
+                        </button>
+                    </div>
+                </li>
+            }
         });
-        if is_stuck {
+        let rows = rows.collect_view();
+        Some(view! {
+            <ul role="list" aria-label="Comments that haven’t left yet">
+                {rows}
+            </ul>
+        })
+    };
+    let way = move || {
+        if hub.going.with(|all| all.iter().any(is_stuck)) {
             return Some(UNSETTLED);
         }
         let going = going.with(Option::is_some);
@@ -527,6 +563,7 @@ fn composer(thread: Thread) -> AnyView {
             <TextArea label="Write a comment" value=text />
             <p class="hint">"Everyone who can see this on GitHub sees your comment."</p>
             <p role="status">{way}</p>
+            {waiting}
             <p class="problem" role="alert">
                 {move || problem.get()}
             </p>
