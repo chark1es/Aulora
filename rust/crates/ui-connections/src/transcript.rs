@@ -38,6 +38,8 @@ const FEW: usize = 200;
 const NO_DIALOG: &str = "This computer couldn’t open the dialog for saving a file.";
 const OTHER_SUMMARY: &str = "Somebody else has changed this summary meanwhile. Copy what you need \
                              and leave this to see theirs, or save again to put yours in its place.";
+const CORRECTED: &str = "Somebody has corrected the summary meanwhile. Read it first, or press this \
+                         again to have a new one in its place.";
 const UNREAD: &str =
     "Aulora doesn’t know yet whether you have begun a correction here. Try again in a moment.";
 const FIRST: &str = "Save this correction or discard it before you begin another one.";
@@ -124,8 +126,8 @@ enum Work {
     Summary(Box<Form>),
     /// Asked before it happens.
     Delete,
-    /// Where the transcript goes, and what is lost.
-    Summarize(String, Option<&'static str>),
+    /// Where the transcript goes, what is lost, and when that was corrected last.
+    Summarize(String, Option<&'static str>, Option<i64>),
 }
 
 /// What the server says by now.
@@ -133,6 +135,8 @@ struct Now {
     lines: BTreeMap<Id, String>,
     title: Option<String>,
     summary: Option<Summary>,
+    /// What a new summary would take away, and when that was corrected last.
+    lost: (Option<&'static str>, Option<i64>),
 }
 
 impl Work {
@@ -255,7 +259,13 @@ impl Work {
                 form.old = now.summary.filter(|now| *now != form.old)?;
                 Some(OTHER_SUMMARY.to_owned())
             }
-            Self::Delete | Self::Summarize(..) => None,
+            Self::Summarize(_, lost, edited_at) => {
+                let known = std::mem::replace(edited_at, now.lost.1);
+                *lost = now.lost.0;
+                let is_new = edited_at.is_some() && *edited_at != known;
+                is_new.then(|| CORRECTED.to_owned())
+            }
+            Self::Delete => None,
         }
     }
 }
@@ -698,7 +708,9 @@ impl TranscriptView {
     fn now(&self, cx: &App) -> Now {
         let sheet = self.sheet(cx);
         let title = sheet.and_then(|sheet| sheet.reading().transcript());
-        let summary = sheet.and_then(|sheet| sheet.detail().get()?.summary.clone());
+        let detail = sheet.and_then(|sheet| sheet.detail().get());
+        let summary = detail.and_then(|detail| detail.summary.clone());
+        let lost = detail.map(|detail| (loses(detail), detail.summary_edited_at));
         let work = self.doing.as_ref().map(|doing| &doing.work);
         let lines = match work {
             Some(Work::Lines(_, all)) => {
@@ -715,6 +727,7 @@ impl TranscriptView {
             lines,
             title: title.map(|one| one.title.clone().unwrap_or_default()),
             summary,
+            lost: lost.unwrap_or_default(),
         }
     }
 
@@ -780,10 +793,11 @@ impl TranscriptView {
                     services.delete_transcript(accounts, id, now)
                 })
             })),
-            Work::Summarize(..) => {
+            Work::Summarize(_, _, edited_at) => {
+                let edited_at = *edited_at;
                 self.doing = None;
                 self.drive(cx, |services, accounts, now| {
-                    services.summarize(accounts, id, now)
+                    services.summarize(accounts, id, edited_at, now)
                 });
                 w.focus(&self.focus, cx);
                 return;
@@ -955,7 +969,7 @@ impl TranscriptView {
                     "Its text and its summary are gone for everyone. This can’t be undone.",
                 )),
             ),
-            Work::Summarize(host, lost) => (
+            Work::Summarize(host, lost, _) => (
                 "Write a summary?".into(),
                 "Send it",
                 stack()
@@ -1069,10 +1083,11 @@ impl TranscriptView {
         let pending = sheet.pending_ms(model.read(cx).access().now(cx));
         let offer = offer(detail, pending);
         let ask = offer.button.zip(detail.summaries_go_to.clone());
-        let lost = loses(detail);
+        let (lost, edited_at) = (loses(detail), detail.summary_edited_at);
         let ask = ask.map(|(words, host)| {
             let ask = cx.listener(move |this: &mut Self, _, w, cx| {
-                this.show(Work::Summarize(host.clone(), lost), String::new(), w, cx);
+                let work = Work::Summarize(host.clone(), lost, edited_at);
+                this.show(work, String::new(), w, cx);
             });
             look.button("summary.ask", words, Kind::Other, ask)
         });

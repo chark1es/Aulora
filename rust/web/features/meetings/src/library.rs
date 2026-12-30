@@ -185,14 +185,17 @@ fn search(shell: Shell) -> AnyView {
     let next = RwSignal::new(None::<SearchCursor>);
     let (busy, said) = (RwSignal::new(false), RwSignal::new(String::new()));
     let round = StoredValue::new(0_u32);
+    // What the hits that are shown are about. The field can have something else by now.
+    let asked = StoredValue::new(String::new());
     let look = move |after: Option<SearchCursor>| {
         round.update_value(|round| *round += 1);
         let own = round.get_value();
-        let wanted = text.get_untracked().trim().to_owned();
         if after.is_none() {
+            asked.set_value(text.get_untracked().trim().to_owned());
             hits.set(vec![]);
             next.set(None);
         }
+        let wanted = asked.get_value();
         if wanted.is_empty() {
             busy.set(false);
             said.set(String::new());

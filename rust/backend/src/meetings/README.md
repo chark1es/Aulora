@@ -74,7 +74,7 @@ to join that call themselves.
 
 | Limit | |
 | --- | --- |
-| Links that work | 20 for a call, 5 of them by one member |
+| Links that work | 20 for a call, 5 of them by one member. Used up, expired and revoked ones don't count |
 | A link | 1 hour by default, 7 days at most, 5 uses by default, 25 at most |
 | Knocks | 10 a minute for a link, 60 a minute from one address |
 | In the lobby | 10 for a link, for 10 minutes each |
@@ -102,6 +102,9 @@ to join that call themselves.
   was looked up, or in `SUMMARY_ALLOWED_HOSTS`. Where clouds keep their credentials is out of reach in every
   case, and redirects aren't followed. Before each request the server checks again
   that the addon is on, the transcript is there and the key is still set.
+- **A new summary takes a correction away only if that was seen.** `transcripts.summarize` says when the summary had
+  been corrected last as the person saw it. If somebody has corrected it since, the server refuses. While a new one is
+  being written, nobody can correct the old one.
 
 ### The program that listens
 

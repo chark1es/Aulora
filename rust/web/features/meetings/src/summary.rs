@@ -99,8 +99,13 @@ pub fn section(sheet: Sheet) -> AnyView {
     };
     let (asking, editing) = (RwSignal::new(false), RwSignal::new(false));
     let ask = Callback::new(move |()| {
-        let transcript = sheet.id.get_value();
-        run(sheet.shell, Summarize { transcript }, move |()| sheet.ask());
+        let command = Summarize {
+            transcript: sheet.id.get_value(),
+            // The question has said what is lost of this. The server refuses it if there is a newer
+            // correction that this page doesn't know yet.
+            edited_at: detail.with_untracked(|one| one.as_ref()?.summary_edited_at),
+        };
+        run(sheet.shell, command, move |()| sheet.ask());
     });
     view! {
         <h2>"Summary"</h2>

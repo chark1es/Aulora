@@ -118,6 +118,17 @@ impl Handle for Summarize {
         if pending && !is_lost(found.summary_asked_at, now) {
             return Ok(());
         }
+        // The transcript is locked, and nobody can correct the summary while a new one is written.
+        let edited_at: Option<i64> =
+            sqlx::query_scalar("SELECT summary_edited_at FROM transcripts WHERE id = $1")
+                .bind(found.id.as_str())
+                .fetch_one(ctx.db())
+                .await?;
+        if edited_at.is_some() && edited_at != self.edited_at {
+            return Err(Error::conflict(
+                "Somebody has corrected this summary meanwhile. Read it before you ask for a new one.",
+            ));
+        }
         ask(ctx, &found.id).await?;
         changed(ctx, &found.id);
         access::audit(

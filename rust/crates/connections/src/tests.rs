@@ -2506,6 +2506,26 @@ fn a_transcript_is_read_to_its_beginning_and_by_two_tabs_at_once() {
 }
 
 #[test]
+fn a_correction_stays_when_an_older_page_comes_after_it() {
+    let mut app = App::online();
+    let roof = id("roof");
+    app.call(|services, accounts, now| services.open_transcript(accounts, &roof, now));
+    app.snapshot("transcript:roof", live("roof", &[said("late", 9_000)]));
+    // The server has read this page before somebody corrected it.
+    let (ticket, _) = app.request("transcripts.lines");
+    let mut fixed = said("first", 0);
+    fixed["text"] = json!("the first");
+    app.event("transcript:roof", "line", fixed);
+    let next = json!({"startMs": 0, "place": 1});
+    let page = json!({"lines": [said("first", 0)], "next": next});
+    app.reply(ticket, 200, page.to_string());
+    assert_eq!(words(&app, "roof"), ["the first", "late"]);
+    let rest = json!({"lines": [said("late", 9_000)], "next": null});
+    app.answer("transcripts.lines", rest);
+    assert_eq!(words(&app, "roof"), ["the first", "late"]);
+}
+
+#[test]
 fn a_break_in_the_connection_leaves_no_gap_in_a_transcript() {
     let mut app = App::online();
     let roof = id("roof");
@@ -2597,7 +2617,9 @@ fn a_summary_that_never_comes_can_be_asked_for_again() {
     app.call(|services, accounts, now| services.open_transcript(accounts, &roof, now));
     app.snapshot("transcript:roof", live("roof", &[]));
     app.answer("transcripts.get", detail_of("roof", "none"));
-    app.call(|services, accounts, now| services.summarize(accounts, roof.clone(), now));
+    app.call(|services, accounts, now| services.summarize(accounts, roof.clone(), Some(5), now));
+    // The server hears which correction they knew.
+    assert_eq!(app.left("transcripts.summarize")[0]["args"]["editedAt"], 5);
     app.done("transcripts.summarize", json!(null));
     app.answer("transcripts.get", detail_of("roof", "pending"));
     let button = |app: &App| {

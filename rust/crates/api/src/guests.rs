@@ -306,7 +306,8 @@ requests! { Command:
 }
 
 requests! { Query:
-    /// The links of a live call or of a meeting, newest first. Whoever isn't in
+    /// The links of a live call or of a meeting: all that work, and then the
+    /// newest of the others. Each part has the newest first. Whoever isn't in
     /// charge of a meeting's guests, or may not join it, sees only their own.
     GuestLinks("guests.links") -> Vec<GuestLink> {
         #[serde(default)]

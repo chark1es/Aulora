@@ -122,6 +122,53 @@ fn shows_transcript(stage: &mut Stage, cx: &mut TestAppContext) -> Value {
     line
 }
 
+/// The transcript has a summary now, which was corrected then.
+fn has_summary(stage: &mut Stage, seq: i64, edited_at: Option<i64>, cx: &mut TestAppContext) {
+    let transcript = json!({
+        "id": "roof", "call": "c1", "channel": null, "meeting": null, "startedBy": "eli",
+        "startedAt": 1_800_000_000_000_i64, "endedAt": 1_800_000_600_000_i64, "status": "ended",
+        "title": "Roof repairs", "lines": 1, "summary": "ready", "expiresAt": null,
+        "canEdit": true,
+    });
+    let frame = Server::Event {
+        stream: "transcript:roof".into(),
+        seq,
+        kind: "transcript".into(),
+        data: Some(transcript.clone()),
+    };
+    stage.hear(frame, cx);
+    let detail = json!({
+        "transcript": transcript, "summary": {"overview": "The roof leaks."},
+        "summaryModel": null, "summaryAt": 1, "summaryEditedAt": edited_at, "summaryError": null,
+        "summariesGoTo": "summaries.example",
+    });
+    stage.answer("transcripts.get", &detail, cx);
+}
+
+#[gpui::test]
+fn a_new_summary_waits_when_somebody_corrects_the_old_one(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    shows_transcript(&mut stage, cx);
+    has_summary(&mut stage, 2, None, cx);
+    stage.tab_to("Write a new summary", cx);
+    stage.press("enter", cx);
+    assert!(stage.page(cx).contains("summaries.example"));
+    has_summary(&mut stage, 3, Some(5), cx);
+    stage.tab_to("Send it", cx);
+    stage.press("enter", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("corrected the summary meanwhile"), "{page}");
+    assert!(page.contains("corrections are lost"), "{page}");
+    assert!(stage.left("transcripts.summarize").is_empty());
+    stage.tab_to("Send it", cx);
+    stage.press("enter", cx);
+    stage.wait("the wish", cx, |this, _| {
+        this.left("transcripts.summarize").len() == 1
+    });
+    let sent = stage.left("transcripts.summarize")[0].clone();
+    assert_eq!(sent["args"]["editedAt"], 5);
+}
+
 #[gpui::test]
 fn a_transcript_is_read_and_corrected_with_the_keyboard_alone(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);

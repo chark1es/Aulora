@@ -10,6 +10,7 @@ use aulora_api::{
     },
 };
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 /// The stream with the newest ones.
 pub const LIBRARY: &str = "transcripts";
@@ -118,6 +119,9 @@ pub struct Turn<'a> {
 pub struct Reading {
     transcript: Option<Transcript>,
     lines: Vec<Line>,
+    /// What the stream has said since the last page was asked for. That page can have been read
+    /// before.
+    newer: BTreeSet<Id>,
 }
 
 impl Reading {
@@ -128,7 +132,7 @@ impl Reading {
             return false;
         };
         self.transcript = Some(live.transcript);
-        self.add(live.lines);
+        self.add_newer(live.lines);
         true
     }
 
@@ -136,7 +140,7 @@ impl Reading {
     pub fn hear(&mut self, kind: &str, data: &Value) -> bool {
         match kind {
             "line" => match read(data) {
-                Some(line) => self.add(vec![line]),
+                Some(line) => self.add_newer(vec![line]),
                 None => return false,
             },
             "transcript" => match read(data) {
@@ -148,9 +152,27 @@ impl Reading {
         true
     }
 
+    /// Say this whenever a page is asked for, right before it. [`Reading::add_page`] takes the
+    /// answer.
+    pub fn asks(&mut self) {
+        self.newer.clear();
+    }
+
+    /// Takes a page with everything that was said, or a part of it. What the stream has said about
+    /// a line meanwhile, such as a correction, stays.
+    pub fn add_page(&mut self, mut lines: Vec<Line>) {
+        lines.retain(|line| !self.newer.contains(&line.id));
+        self.add(lines);
+    }
+
+    fn add_newer(&mut self, lines: Vec<Line>) {
+        self.newer.extend(lines.iter().map(|line| line.id.clone()));
+        self.add(lines);
+    }
+
     /// Adds or replaces lines. The words of two people can arrive in another order than
     /// they were said.
-    pub fn add(&mut self, lines: Vec<Line>) {
+    fn add(&mut self, lines: Vec<Line>) {
         for line in lines {
             match self.lines.iter_mut().find(|one| one.id == line.id) {
                 Some(known) => *known = line,
@@ -499,6 +521,32 @@ mod tests {
         assert!(reading.begin(&live));
         assert_eq!(reading.turns()[0].lines[1].text, "evening.");
         assert_eq!(reading.turns().len(), 3);
+    }
+
+    #[test]
+    fn a_page_that_was_read_before_a_correction_does_not_undo_it() {
+        let mut reading = Reading::default();
+        let words = |reading: &Reading| -> Vec<String> {
+            let turns = reading.turns();
+            let lines = turns.iter().flat_map(|turn| &turn.lines);
+            lines.map(|line| line.text.clone()).collect()
+        };
+        let old = [line("1", "a", 0, "tyles"), line("2", "a", 1_000, "rof")];
+        reading.asks();
+        // Also a line that isn't here yet.
+        assert!(reading.hear("line", &json!(line("1", "a", 0, "tiles"))));
+        reading.add_page(old.to_vec());
+        assert_eq!(words(&reading), ["tiles", "rof"]);
+        // What was asked for afterwards is newer than that.
+        reading.asks();
+        reading.add_page(vec![line("1", "a", 0, "new tiles")]);
+        assert_eq!(words(&reading), ["new tiles", "rof"]);
+        // The newest lines come again after a break, while an older page is on its way.
+        let live =
+            json!({"transcript": transcript("t", 0), "lines": [line("2", "a", 1_000, "roof")]});
+        assert!(reading.begin(&live));
+        reading.add_page(old.to_vec());
+        assert_eq!(words(&reading), ["tyles", "roof"]);
     }
 
     #[test]

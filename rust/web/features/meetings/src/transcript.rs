@@ -47,8 +47,11 @@ pub struct Sheet {
     gap: RwSignal<bool>,
     /// Where the next page begins. Nothing is the start.
     next: StoredValue<Option<LineCursor>>,
-    /// Changes when the text isn't for this reader any more. Nothing that was asked before counts.
+    /// Changes when the text isn't for this reader any more, or begins anew. Nothing that was asked
+    /// before counts.
     round: StoredValue<u32>,
+    /// The last question about the summary. Only its answer counts.
+    asked: StoredValue<u32>,
     /// Or only the newest lines, beside a call.
     whole: bool,
 }
@@ -67,6 +70,7 @@ impl Sheet {
             gap: RwSignal::new(false),
             next: StoredValue::new(None),
             round: StoredValue::new(0),
+            asked: StoredValue::new(0),
             whole,
         };
         // A meeting's people may read it, and a channel's.
@@ -87,6 +91,10 @@ impl Sheet {
                 });
                 if self.whole {
                     self.ask();
+                    // Corrections can be among what is missing, also of pages that are here.
+                    self.round.update_value(|round| *round += 1);
+                    self.next.set_value(None);
+                    self.loading.set(false);
                     self.catch_up();
                 }
             }
@@ -104,6 +112,7 @@ impl Sheet {
             }
             StreamUpdate::Closed(failure) => {
                 self.round.update_value(|round| *round += 1);
+                self.asked.update_value(|asked| *asked += 1);
                 self.next.set_value(None);
                 self.loading.set(false);
                 self.gap.set(false);
@@ -120,8 +129,13 @@ impl Sheet {
         let question = GetTranscript {
             transcript: self.id.get_value(),
         };
+        self.asked.update_value(|asked| *asked += 1);
+        let own = self.asked.get_value();
         spawn_local(async move {
-            if let Ok(found) = self.shell.http().ask(&question).await {
+            let answer = self.shell.http().ask(&question).await;
+            if let Ok(found) = answer
+                && self.asked.try_get_value() == Some(own)
+            {
                 self.detail.try_set(Some(found));
             }
         });
@@ -145,12 +159,13 @@ impl Sheet {
                     transcript: transcript.clone(),
                     after: self.next.try_get_value().flatten(),
                 };
+                let _ = self.reading.try_update_untracked(Reading::asks);
                 let answer = self.shell.http().ask(&question).await;
                 if self.round.try_get_value() != Some(round) {
                     return;
                 }
                 if let Ok(page) = answer {
-                    self.reading.update(|reading| reading.add(page.lines));
+                    self.reading.update(|reading| reading.add_page(page.lines));
                     self.next.set_value(page.next);
                     if page.next.is_none() {
                         break;

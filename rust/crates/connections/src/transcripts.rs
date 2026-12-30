@@ -145,6 +145,7 @@ impl Sheet {
     }
 
     fn ask_lines(&mut self, ctx: &mut Ctx<'_>, id: &Id, after: Option<LineCursor>) {
+        self.reading.asks();
         self.lines = ctx.ask(&ListLines {
             transcript: id.clone(),
             after,
@@ -522,7 +523,7 @@ fn answer_sheet(
         sheet.lines = None;
         match parse::<Lines>(answer) {
             Ok(page) => {
-                sheet.reading.add(page.lines);
+                sheet.reading.add_page(page.lines);
                 if page.next.is_some() {
                     sheet.ask_lines(ctx, id, page.next);
                 }
@@ -615,9 +616,20 @@ impl Services {
         self.simple(accounts, now, &command, Part::Transcripts, Then::Nothing)
     }
 
-    /// Sends the text to another service. Say to which one, and ask before this.
-    pub fn summarize(&mut self, accounts: &mut Accounts, transcript: Id, now: Now) -> Step {
-        let command = Summarize { transcript };
+    /// Sends the text to another service. Say to which one and what is lost, and ask before this.
+    /// `edited_at` is when the summary had been corrected last, as the question said it. The server
+    /// refuses this if somebody has corrected it since.
+    pub fn summarize(
+        &mut self,
+        accounts: &mut Accounts,
+        transcript: Id,
+        edited_at: Option<i64>,
+        now: Now,
+    ) -> Step {
+        let command = Summarize {
+            transcript,
+            edited_at,
+        };
         self.simple(accounts, now, &command, Part::Transcripts, Then::Transcript)
     }
 
