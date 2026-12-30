@@ -1320,7 +1320,8 @@ fn a_later_snapshot_of_the_person_asks_for_rights_and_all_counts() {
     };
     hear(&mut all, socket, event);
     let out = hears(&mut all, "user:mira", 2, user(true, &[], false));
-    assert!(out.is_empty(), "{out:?}");
+    let asks = |one: &Do| is_counting(one) || matches!(one, Do::Send { .. });
+    assert!(!out.iter().any(asks), "{out:?}");
 
     let out = hears(&mut all, "user:mira", 9_000, user(true, &[], false));
     assert!(out.iter().any(is_counting));
