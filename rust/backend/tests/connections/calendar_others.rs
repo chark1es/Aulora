@@ -314,6 +314,48 @@ async fn a_day_of_the_new_series_that_others_change_at_any_step_stays_theirs() {
     at_every_step(Wants::MoveLater, Does::RenameNew, Some(PATCH)).await;
 }
 
+/// Google does a change at once, and its answer takes long. A read has brought by then what somebody
+/// else did after that, and no other read brings it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_puts_nothing_over_what_was_read_since() {
+    let Some((world, mira)) = world(Access::Write).await else {
+        return;
+    };
+    for (id, is_cancelled) in [("late1", false), ("late2", true)] {
+        let put = |title: &str| {
+            let mut google = world.net.google.lock().unwrap();
+            google.put(MAIN, id, hour(title, FIRST));
+        };
+        put("Before");
+        refresh(&world, &mira).await;
+        let all = events(&world, &mira).await;
+        let mine = change(of(&all, "Before")[0], Reach::One, draft("Mine", FIRST));
+        let made: Write = world.command(&mira, &mine).await.read();
+        let held = world.net.hold_answer(&format!("/events/{id}?"));
+        let others = async {
+            held.has_left().await;
+            if is_cancelled {
+                world.net.google.lock().unwrap().remove(MAIN, id);
+            } else {
+                put("Theirs");
+            }
+            world.command(&mira, &Refresh {}).await.ok();
+            world.drain().await;
+            held.arrives();
+        };
+        tokio::join!(world.drain(), others);
+        world.advance(MINUTE);
+        assert_eq!(written(&world, &mira, &made.id).await, Written::Done);
+        for _ in 0..2 {
+            let all = events(&world, &mira).await;
+            assert!(of(&all, "Mine").is_empty(), "{id}");
+            assert_eq!(of(&all, "Theirs").len(), 1, "{id}");
+            refresh(&world, &mira).await;
+        }
+    }
+    world.server.close().await;
+}
+
 /// The old page is still open, and the series has gone on since.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_of_all_from_a_single_one_needs_the_series_as_it_was() {
