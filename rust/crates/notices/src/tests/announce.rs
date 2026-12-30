@@ -369,6 +369,46 @@ fn a_reply_is_announced_to_those_who_follow_the_thread() {
     assert_eq!(app.shown.len(), 2);
 }
 
+/// Nobody tells the app of anything there. It only asks for the counts now and then, and none of
+/// them says that there was a reply.
+#[test]
+fn a_reply_in_a_channel_without_a_stream_is_announced_too() {
+    for is_alone in [true, false] {
+        let mut app = App::start();
+        let root = app.say("general", "mira", "who comes?");
+        app.world.threads.insert(root.clone(), 0);
+        app.pass(5_000);
+        app.follows_no_more("general");
+        app.write("general", "nina", "me", |message| {
+            message.thread = Some(id(&root));
+        });
+        if !is_alone {
+            app.say("general", "theo", "good morning");
+        }
+        app.pass(5_000);
+        assert!(app.shown.is_empty());
+        app.asks_for_counts("general");
+        app.pass(3_000);
+        let titles: Vec<&str> = app.shown.iter().map(|one| &*one.title).collect();
+        let expected = "Nina Finch in a thread in #general";
+        assert!(titles.contains(&expected), "{titles:?}");
+        // The same counts once more are no news.
+        let asked = app
+            .asked
+            .iter()
+            .filter(|one| *one == "chat.threads")
+            .count();
+        app.asks_for_counts("general");
+        app.pass(3_000);
+        let then = app
+            .asked
+            .iter()
+            .filter(|one| *one == "chat.threads")
+            .count();
+        assert_eq!(then, asked);
+    }
+}
+
 #[test]
 fn a_followed_thread_needs_no_joined_channel() {
     let mut app = App::world(|world| world.channels[0]["joined"] = json!(false));
@@ -604,6 +644,41 @@ fn a_review_is_asked_for_although_the_same_was_assigned_before() {
         queue(&mut app, &[&assigned]);
         assert!(app.screen.is_empty());
     }
+}
+
+/// More than the app remembers of what it has decided.
+#[test]
+fn hundreds_of_reviews_that_were_there_before_are_no_news() {
+    let mut all: Vec<_> = (0..700).map(super::world::review).collect();
+    let mut app = App::world(|world| world.queue = json!(all));
+    let mut queue = |app: &mut App, one: serde_json::Value| {
+        all.push(one);
+        app.world.queue = json!(all);
+        app.emit("user:mira", "github.queue", json!({}));
+    };
+    // Something else is in the queue, and all of it comes again.
+    let mut assigned = super::world::review(800);
+    assigned["reason"] = json!("assigned");
+    queue(&mut app, assigned);
+    assert!(app.shown.is_empty());
+    queue(&mut app, super::world::review(900));
+    let shown: Vec<&str> = app.shown.iter().map(|one| &*one.body).collect();
+    assert_eq!(shown, ["ridge/maps#900: Draw the north trail"]);
+}
+
+#[test]
+fn what_waits_when_github_is_connected_is_no_news() {
+    let mut app = App::world(|world| world.synced_at = json!(null));
+    let queue = |app: &mut App, all: serde_json::Value| {
+        app.world.queue = all;
+        app.world.synced_at = json!(1);
+        app.emit("user:mira", "github.queue", json!({}));
+    };
+    let review = super::world::review;
+    queue(&mut app, json!([review(1), review(2)]));
+    assert!(app.shown.is_empty());
+    queue(&mut app, json!([review(1), review(2), review(3)]));
+    assert_eq!(app.shown.len(), 1);
 }
 
 #[test]

@@ -415,8 +415,13 @@ object!(Item {
 #[derive(Debug)]
 pub(crate) struct Queue {
     pub items: Vec<Queued>,
+    /// Nothing before the first time, and then there are no items either.
+    pub synced_at: Option<i64>,
 }
-object!(Queue { items: "items" });
+object!(Queue {
+    items: "items",
+    synced_at: "syncedAt" or None,
+});
 
 #[derive(Clone, Debug)]
 pub(crate) struct Connection {

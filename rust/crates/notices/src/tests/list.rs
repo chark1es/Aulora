@@ -178,6 +178,75 @@ fn a_list_that_is_opened_again_has_the_words_of_now() {
     assert_eq!(text(&app).as_deref(), Some("three"));
 }
 
+/// No count says that a message is another one now, and nobody tells.
+#[test]
+fn words_that_were_edited_dont_stay() {
+    let mut app = App::start();
+    let own = app.say("dm", "theo", "Meet at 10");
+    let root = app.say("general", "mira", "who comes?");
+    app.world.threads.insert(root.clone(), 0);
+    let reply = app.write("general", "theo", "@Mira at 10", |message| {
+        message.thread = Some(id(&root));
+        message.mentions_me = true;
+    });
+    app.list();
+    app.pass(3_000);
+    let texts = |app: &App| {
+        let entries = app.inbox().entries.into_iter();
+        let mut texts: Vec<_> = entries.filter_map(|one| one.text).collect();
+        texts.sort();
+        texts
+    };
+    assert_eq!(texts(&app), ["@Mira at 10", "Meet at 10"]);
+    closes(&mut app);
+    app.edit(&own, "Meet at 11");
+    app.edit(&reply, "@Mira at 11");
+    app.list();
+    assert_eq!(texts(&app), ["@Mira at 11", "Meet at 11"]);
+    // The same while somebody has it open.
+    app.edit(&own, "Meet at 12");
+    app.edit(&reply, "@Mira at 12");
+    app.pass(MINUTE);
+    assert_eq!(texts(&app), ["@Mira at 12", "Meet at 12"]);
+}
+
+/// More than the server counts, so the numbers are the same afterwards.
+#[test]
+fn a_deleted_message_among_a_hundred_doesnt_stay() {
+    for is_open in [true, false] {
+        let mut app = App::start();
+        for at in 1..=100 {
+            app.add("dm", "theo", &format!("line {at}"), |_| {});
+        }
+        app.say("dm", "theo", "line 101");
+        app.list();
+        let text = |app: &App| app.inbox().entries[0].text.clone();
+        assert_eq!(text(&app).as_deref(), Some("line 100"));
+        if !is_open {
+            closes(&mut app);
+        }
+        app.delete("m100");
+        assert_ne!(text(&app).as_deref(), Some("line 100"));
+        app.list();
+        assert_ne!(text(&app).as_deref(), Some("line 100"));
+    }
+}
+
+/// What the server refuses to say again isn't there any more.
+#[test]
+fn words_without_an_answer_dont_stay() {
+    let mut app = App::start();
+    app.say("dm", "theo", "one");
+    app.list();
+    app.slow.insert("chat.history");
+    closes(&mut app);
+    app.list();
+    let text = |app: &App| app.inbox().entries[0].text.clone();
+    assert_eq!(text(&app).as_deref(), Some("one"));
+    app.refuse_all();
+    assert_eq!(text(&app), None);
+}
+
 /// The answer for what was there before is still on its way.
 #[test]
 fn an_older_answer_takes_the_place_of_no_newer_one() {
@@ -226,6 +295,88 @@ fn a_deleted_reply_leaves_the_row_of_its_thread() {
         app.pass(3_000);
         assert!(!has(&app, "@Mira you?"));
     }
+}
+
+/// Somebody has older threads open too, and nothing of the first page may stay there.
+#[test]
+fn a_deleted_reply_leaves_no_thread_among_the_older_ones() {
+    let mut app = App::world(|world| world.page = 2);
+    let mut replies = vec![];
+    for at in 0..5 {
+        let root = app.say("general", "mira", &format!("root {at}"));
+        app.pass(MINUTE);
+        app.world.threads.insert(root.clone(), 0);
+        replies.push(
+            app.write("general", "theo", &format!("reply {at}"), |message| {
+                message.thread = Some(id(&root));
+            }),
+        );
+    }
+    app.list();
+    app.pass(5_000);
+    let number = app.number();
+    app.call(|notices, accounts, now| notices.older(accounts, number, now));
+    let count = |app: &App| {
+        let entries = app.inbox().entries.into_iter();
+        entries.filter(|one| one.kind == Kind::Thread).count()
+    };
+    assert_eq!(count(&app), 4);
+    let has = |app: &App, words: &str| {
+        let entries = app.inbox().entries.into_iter();
+        let mut texts = entries.filter_map(|one| one.text);
+        texts.any(|text| text == words)
+    };
+    // The first is on the first page, and the other one isn't.
+    for (at, left) in [(4, 4), (1, 3)] {
+        app.delete(&replies[at]);
+        app.pass(5_000);
+        assert_eq!(count(&app), left);
+        for words in [format!("reply {at}"), format!("root {at}")] {
+            assert!(!has(&app, &words), "{words}");
+        }
+    }
+    assert!(!app.inbox().loading_threads);
+}
+
+/// The list has the words of thirty.
+#[test]
+fn a_thread_without_words_can_be_seen_too() {
+    let mut app = App::start();
+    app.quit();
+    for _ in 0..31 {
+        let root = app.say("general", "mira", "who comes?");
+        app.world.threads.insert(root.clone(), 0);
+        app.write("general", "theo", "@Mira you?", |message| {
+            message.thread = Some(id(&root));
+            message.mentions_me = true;
+        });
+    }
+    // Too old to be announced.
+    app.pass(20 * MINUTE);
+    app.launch();
+    app.list();
+    app.pass(3_000);
+    let entries = app.inbox().entries.into_iter();
+    let bare: Vec<_> = entries
+        .filter(|one| one.text.as_deref() == Some("who comes?"))
+        .collect();
+    let [bare] = &bare[..] else {
+        panic!("{bare:?}");
+    };
+    let Place::Thread { thread, .. } = &bare.place else {
+        panic!("{bare:?}");
+    };
+    // This one isn't in the list yet, so nobody has seen it.
+    app.add("general", "theo", "@Mira hello?", |message| {
+        message.thread = Some(thread.clone());
+        message.mentions_me = true;
+    });
+    let number = app.number();
+    app.call(|notices, accounts, now| notices.see(accounts, number, &bare.id, now));
+    let (name, args) = app.settle_change(None);
+    assert_eq!(name, "chat.see_thread");
+    let root: i64 = thread.as_str()[1..].parse().unwrap();
+    assert_eq!(args, json!({"thread": thread, "seq": root + 1}));
 }
 
 /// More than one answer has, and the mention is the last of them.
