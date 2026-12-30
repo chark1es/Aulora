@@ -4,7 +4,7 @@
 use crate::{
     categories::CategorySettings,
     channels::{ChannelPeople, ChannelSettings, NewChannel},
-    picker::{NewConversation, PeoplePicker},
+    picker::{Chosen, NewConversation, PeoplePicker},
     workspace,
 };
 use aulora_api::Id;
@@ -12,7 +12,6 @@ use aulora_web_identity::StatusForm;
 use aulora_web_shell::{on_first_use, piece};
 use aulora_web_ui::{Dialog, once_drawn};
 use leptos::{html, prelude::*};
-use std::collections::BTreeSet;
 use wasm_bindgen::JsCast;
 use web_sys::HtmlElement;
 
@@ -49,14 +48,14 @@ pub enum LateDialog {
 /// What the search for people gets, through the context.
 #[derive(Clone, Copy)]
 struct Choosing {
-    chosen: RwSignal<BTreeSet<Id>>,
+    chosen: Chosen,
     first: bool,
 }
 
 /// The members of the workspace, to choose from in a dialog that is there already.
 /// If it is the `first` thing in it, its field gets the focus.
-pub fn choose_people(chosen: RwSignal<BTreeSet<Id>>, first: bool) -> AnyView {
-    let workspace = workspace();
+pub fn choose_people(chosen: impl Into<Chosen>, first: bool) -> AnyView {
+    let (workspace, chosen) = (workspace(), chosen.into());
     // The context is only for what is in here.
     (move || {
         provide_context(Choosing { chosen, first });

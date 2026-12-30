@@ -38,7 +38,7 @@ mod tips;
 mod worker;
 #[cfg(target_family = "wasm")]
 pub use {
-    again::{again, follow_stream},
+    again::{again, failed, follow_stream},
     draft::{Draft, Rewrite, UNSTORED, settled},
     frame::{Options, Section, run},
     part::{

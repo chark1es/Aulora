@@ -7,7 +7,7 @@ use aulora_api::{
 };
 use aulora_client_chat::mentions::suggest;
 use aulora_web_identity::act;
-use aulora_web_shell::Route;
+use aulora_web_shell::{Route, failed};
 use aulora_web_ui::{Dialog, For, Show, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
 use std::collections::BTreeSet;
@@ -154,9 +154,7 @@ pub(crate) fn find(label: &'static str, hint: &'static str, choose: Callback<Id>
     };
     view! {
         <TextField label value=finder.search required=false hint />
-        <p class="problem" role="alert">
-            {move || finder.problem.get()}
-        </p>
+        {failed(workspace().shell(), move || finder.problem.get(), move || finder.more())}
         <ul role="list" class="actions" aria-label=format!("{label}: people with this name")>
             {found}
         </ul>
@@ -164,9 +162,36 @@ pub(crate) fn find(label: &'static str, hint: &'static str, choose: Callback<Id>
     .into_any()
 }
 
+/// Whom somebody has chosen, and what a click on one person does.
+#[derive(Clone, Copy)]
+pub struct Chosen {
+    pub people: Signal<BTreeSet<Id>>,
+    /// Whether that person is one of them from now on.
+    pub change: Callback<(Id, bool)>,
+}
+
+impl From<RwSignal<BTreeSet<Id>>> for Chosen {
+    /// A choice that nobody else knows of yet.
+    fn from(people: RwSignal<BTreeSet<Id>>) -> Self {
+        let change = Callback::new(move |(id, on): (Id, bool)| {
+            people.update(|people| {
+                if on {
+                    people.insert(id);
+                } else {
+                    people.remove(&id);
+                }
+            });
+        });
+        Self {
+            people: people.into(),
+            change,
+        }
+    }
+}
+
 /// The members of the workspace as checkboxes, without oneself.
 #[component]
-pub fn PeoplePicker(chosen: RwSignal<BTreeSet<Id>>) -> impl IntoView {
+pub fn PeoplePicker(#[prop(into)] chosen: Chosen) -> impl IntoView {
     let finder = Finder::new();
     let own = workspace().shell().user();
     let shown = move || {
@@ -178,24 +203,15 @@ pub fn PeoplePicker(chosen: RwSignal<BTreeSet<Id>>) -> impl IntoView {
     let shared = Memo::new(move |_| workspace().shared_names(&shown()));
     view! {
         <TextField label="Find by name" value=finder.search required=false />
-        <p class="problem">{move || finder.problem.get()}</p>
+        {failed(workspace().shell(), move || finder.problem.get(), move || finder.more())}
         <ul role="list" class="choices-list" aria-label="People">
             <For
                 each=shown
                 key=Clone::clone
                 children=move |id: Id| {
                     let (own, named) = (id.clone(), id.clone());
-                    let checked = Signal::derive(move || chosen.with(|c| c.contains(&own)));
-                    let change = Callback::new(move |on: bool| {
-                        chosen
-                            .update(|chosen| {
-                                if on {
-                                    chosen.insert(id.clone());
-                                } else {
-                                    chosen.remove(&id);
-                                }
-                            });
-                    });
+                    let checked = Signal::derive(move || chosen.people.with(|c| c.contains(&own)));
+                    let change = Callback::new(move |on: bool| chosen.change.run((id.clone(), on)));
                     view! {
                         <li>
                             <Toggle

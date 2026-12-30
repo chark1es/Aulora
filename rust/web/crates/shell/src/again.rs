@@ -4,7 +4,8 @@
 //! it when they get it back. A view can stay in the page for long after that. So whoever follows
 //! a stream in a view asks here to hear when it is worth another try.
 use crate::{Place, Shell};
-use aulora_web_client::{StreamUpdate, Subscription};
+use aulora_web_client::{Link, StreamUpdate, Subscription};
+use aulora_web_ui::Show;
 use leptos::prelude::*;
 use std::{rc::Rc, time::Duration};
 
@@ -95,6 +96,40 @@ pub fn again(
         }
         is_closed
     });
+}
+
+/// Why something couldn't be read, with a button that asks for it again. Nothing while all is
+/// well. For as long as that stands there it is also asked for as in [`again`]: with longer and
+/// longer pauses, and at once with the next connection.
+///
+/// `why` has to stay until the next answer, also while that is on its way.
+pub fn failed(
+    shell: Shell,
+    why: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ask: impl Fn() + Send + Sync + 'static,
+) -> AnyView {
+    // Once for all of its uses.
+    ask_again(shell, Signal::derive(why), Callback::new(move |()| ask()))
+}
+
+fn ask_again(shell: Shell, why: Signal<Option<String>>, ask: Callback<()>) -> AnyView {
+    let link = shell.link();
+    let online = move || link.get() == Link::Online;
+    let is_failed = move || why.with(Option::is_some);
+    again(is_failed, online, move || ask.run(()));
+    view! {
+        <p class="problem" role="alert">
+            {move || why.get()}
+        </p>
+        <Show when=is_failed>
+            <p>
+                <button class="button" type="button" on:click=move |_| ask.run(())>
+                    "Try again"
+                </button>
+            </p>
+        </Show>
+    }
+    .into_any()
 }
 
 impl Again {
