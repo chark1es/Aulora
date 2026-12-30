@@ -50,7 +50,7 @@ jobs:
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-24.04
     # About 20 minutes with a cache, and more than 30 without one.
-    timeout-minutes: 45
+    timeout-minutes: 70
     defaults:
       run:
         working-directory: rust
