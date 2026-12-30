@@ -497,7 +497,7 @@ async fn guests_of_a_bot_go_when_its_holder_does() {
     hall.run(&boss, &kick("sam")).await.unwrap();
     assert_eq!(own.look(&hall).await.status, GuestStatus::Admitted);
     hall.run(&boss, &kick("mira")).await.unwrap();
-    assert_eq!(own.look(&hall).await.status, GuestStatus::Left);
+    assert_eq!(own.look(&hall).await.status, GuestStatus::PutOut);
     assert_eq!(other.look(&hall).await.status, GuestStatus::Admitted);
     let answer = hall.post(path::PREVIEW, "", &json!({"code": link})).await;
     assert_ne!(answer.0, 200);
@@ -675,6 +675,33 @@ async fn links_have_limits_and_an_owner() {
     assert_eq!(code(hall.run(&mira, &make(|_| {})).await), Code::Conflict);
     hall.run(&mira, &revoke(&link.id)).await.unwrap();
     hall.run(&mira, &make(|_| {})).await.unwrap();
+    // Those that let nobody in any more take nobody's place.
+    hall.sql("UPDATE guest_links SET uses = max_uses").await;
+    hall.run(&mira, &make(|_| {})).await.unwrap();
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_link_that_works_is_listed_before_newer_ones_that_do_not() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let mira = hall.person("mira").await;
+    let (call, _, _) = hall.arrive(&mira, "voice").await;
+    hall.link(&mira, |link| link.label = Some("Roofers".into()))
+        .await;
+    for _ in 0..21 {
+        hall.server.advance(1);
+        hall.link(&mira, |_| {}).await;
+        let newest = links(&hall, &mira, &call).await.remove(0);
+        assert_eq!(newest.label, None);
+        hall.run(&mira, &revoke(&newest.id)).await.unwrap();
+    }
+    let all = links(&hall, &mira, &call).await;
+    assert_eq!(all[0].label.as_deref(), Some("Roofers"));
+    assert!(!all[0].revoked);
+    // And not more of the others than before.
+    assert_eq!(all.iter().filter(|link| link.revoked).count(), 20);
     hall.close().await;
 }
 

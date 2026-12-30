@@ -1,7 +1,7 @@
 //! The meetings that this person may see, and the guests that they answer for. Both
 //! come on one stream. It outlives every view, because whoever waits at a door is let
 //! in wherever they are in the client.
-use crate::{Known, Running, has, root};
+use crate::{Known, Running, has, plan::NewMeeting, root};
 use aulora_api::{
     Command, Id,
     access::Addon,
@@ -56,6 +56,9 @@ pub struct Book {
     pub now: RwSignal<i64>,
     /// What is being planned or changed.
     pub draft: RwSignal<Option<Draft>>,
+    /// The new meeting that is on its way. Nothing without an account, or while the workspace has
+    /// no meetings.
+    pub new: RwSignal<Option<NewMeeting>>,
     /// The doors at which this page waits. `None` until the stream has said so too.
     doors: StoredValue<BTreeMap<Id, Option<Door>>>,
     stream: StoredValue<Option<Subscription>, LocalStorage>,
@@ -99,6 +102,7 @@ impl Book {
             lobbies: RwSignal::new(Lobbies::default()),
             now: RwSignal::new(shell.live().server_time()),
             draft: RwSignal::new(None),
+            new: RwSignal::new(None),
             doors: StoredValue::new(BTreeMap::new()),
             stream: StoredValue::new_local(None),
             round: StoredValue::new(0),
@@ -117,6 +121,13 @@ impl Book {
                 let stream = live.subscribe(STREAM, move |update| book.hear(update));
                 book.stream.set_value(Some(stream));
             }
+        });
+        let plans = Memo::new(move |_| user.get().filter(|_| has(Addon::ScheduledCalls)));
+        on_change(move || {
+            // It belongs to this effect, so it ends when somebody else is here.
+            let new = plans.with(Option::is_some);
+            let new = new.then(|| untrack(|| NewMeeting::new(shell, known, book.draft)));
+            book.new.set(new);
         });
         let call = Memo::new(move |_| {
             let guests = has(Addon::GuestCalls);

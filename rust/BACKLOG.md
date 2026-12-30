@@ -30,7 +30,8 @@ The measurements above still decide whether it is enough.
   desktop and the phones go on trying (`report_share`). The web needs a pause between tries and an end to them for that.
 - **On the web, a channel, a role or a board can be there twice** if the server gave no answer to several tries and
   somebody presses the button again. The page says that the server didn't answer, and sends another operation. The desktop
-  and the phones send the same one (`Accounts::change`), and so does the web for meetings and events (`Once`). The web's
+  and the phones send the same one (`Accounts::change`), and so does the web for new meetings and events (`Once`), also
+  after the page was loaded again. The web's
   other commands all go through `act` in `features/identity`, so it can be done there once. It isn't yet, because the
   first download would grow by `aulora-account`, and it needs the list of commands that make something.
 
