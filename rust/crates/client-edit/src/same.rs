@@ -10,14 +10,15 @@ use std::{
 };
 
 use aulora_api::documents::{
-    Block, CellContent, CellFormat, Content, Edits, Link, Locked, Run, SheetEdit, SlideEdit,
-    TextFormat, WordEdit, Workbook,
+    Block, CellContent, CellFormat, Content, Edits, Horizontal, Link, Locked, Run, SheetEdit,
+    SlideEdit, TextFormat, WordEdit, Workbook,
 };
 
 use crate::{
     grid::Area,
     look::{Spot, place},
     meanwhile::after,
+    typed::means_same,
 };
 
 /// Whether `new` is `old` with these steps in it, which are saved. Of a workbook only the cells of
@@ -61,17 +62,93 @@ fn cells<'a>(book: &'a Workbook, name: &str) -> HashMap<(usize, usize), Held<'a>
     all
 }
 
+/// The looks that this person gave a cell, as one. The later ones count more.
+fn given(looks: &[(Area, &CellFormat)], at: (usize, usize)) -> Option<CellFormat> {
+    let own = looks.iter().rev().filter(|(area, _)| area.has(at));
+    own.map(|(_, look)| (*look).clone())
+        .reduce(|all, before| CellFormat {
+            number: all.number.or(before.number),
+            bold: all.bold.or(before.bold),
+            italic: all.italic.or(before.italic),
+            underline: all.underline.or(before.underline),
+            strike: all.strike.or(before.strike),
+            size: all.size.or(before.size),
+            color: all.color.or(before.color),
+            font: all.font.or(before.font),
+            fill: all.fill.or(before.fill),
+            align: all.align.or(before.align),
+            wrap: all.wrap.or(before.wrap),
+        })
+}
+
+/// What a look says besides what was given.
+fn besides(given: &CellFormat, look: &CellFormat) -> CellFormat {
+    fn of<T: Clone>(given: &Option<T>, own: &Option<T>) -> Option<T> {
+        own.clone().filter(|_| given.is_none())
+    }
+    CellFormat {
+        number: of(&given.number, &look.number),
+        bold: of(&given.bold, &look.bold),
+        italic: of(&given.italic, &look.italic),
+        underline: of(&given.underline, &look.underline),
+        strike: of(&given.strike, &look.strike),
+        size: of(&given.size, &look.size),
+        color: of(&given.color, &look.color),
+        font: of(&given.font, &look.font),
+        fill: of(&given.fill, &look.fill),
+        align: of(&given.align, &look.align),
+        wrap: of(&given.wrap, &look.wrap),
+    }
+}
+
+/// Whether a cell with this content looks as it was given, in everything that was named. Google leaves
+/// out what is usual, and can write a format in other letters.
+fn shows(given: &CellFormat, look: &CellFormat, content: &CellContent) -> bool {
+    let mark = |given: Option<bool>, look: Option<bool>| {
+        given.is_none_or(|given| given == look.unwrap_or_default())
+    };
+    let text = |given: &Option<String>, look: &Option<String>| {
+        let look = look.as_deref().unwrap_or_default();
+        given
+            .as_ref()
+            .is_none_or(|own| own.eq_ignore_ascii_case(look))
+    };
+    let side = |side: Option<Horizontal>| side.filter(|side| *side != Horizontal::General);
+    let (number, now) = (given.number.as_deref(), look.number.as_deref());
+    (number.is_none() || means_same(content, number, now))
+        && mark(given.bold, look.bold)
+        && mark(given.italic, look.italic)
+        && mark(given.underline, look.underline)
+        && mark(given.strike, look.strike)
+        && mark(given.wrap, look.wrap)
+        && (given.size.is_none() || given.size == look.size)
+        && text(&given.color, &look.color)
+        && text(&given.font, &look.font)
+        && text(&given.fill, &look.fill)
+        && (given.align.is_none() || side(given.align) == side(look.align))
+}
+
 fn is_same_sheet(old: &Workbook, new: &Workbook, name: &str, mine: &[Edits]) -> bool {
-    let (mut set, mut looks, mut wide) = (HashSet::new(), vec![], false);
+    let (mut set, mut looks, mut wide) = (HashMap::new(), vec![], false);
     let steps = mine.iter().filter_map(|edits| match edits {
         Edits::Workbook(steps) => Some(steps),
         _ => None,
     });
     for step in steps.flatten() {
         match step {
-            SheetEdit::Set { sheet, cell, .. } if sheet == name => set.extend(place(cell)),
-            SheetEdit::FormatCells { sheet, range, .. } if sheet == name => {
-                looks.extend(Area::named(range).or_else(|| place(range).map(Area::cell)));
+            SheetEdit::Set {
+                sheet,
+                cell,
+                content,
+                ..
+            } if sheet == name => set.extend(place(cell).map(|at| (at, content))),
+            SheetEdit::FormatCells {
+                sheet,
+                range,
+                format,
+            } if sheet == name => {
+                let area = Area::named(range).or_else(|| place(range).map(Area::cell));
+                looks.extend(area.map(|area| (area, format)));
             }
             SheetEdit::SetColumnWidth { sheet, .. } if sheet == name => wide = true,
             SheetEdit::Set { .. }
@@ -93,22 +170,35 @@ fn is_same_sheet(old: &Workbook, new: &Workbook, name: &str, mine: &[Edits]) -> 
         _ => false,
     };
     let (old, new) = (cells(old, name), cells(new, name));
-    is_same
-        && old.keys().chain(new.keys()).all(|at| {
-            let (was, is) = (old.get(at), new.get(at));
-            let content = |held: Option<&Held<'_>>| {
-                let content = held.map(|held| held.content.clone());
-                content.unwrap_or(CellContent::Empty)
-            };
-            let look = |held: Option<&Held<'_>>| {
-                let look = held.map(|held| (held.format.cloned(), held.is_parted));
-                look.unwrap_or_default()
-            };
-            // What Google makes of a cell that this person has written is looked at with the save.
-            set.contains(at)
-                || content(was) == content(is)
-                    && (looks.iter().any(|area| area.has(*at)) || look(was) == look(is))
-        })
+    // Also what this person has written: somebody can have changed it since it was saved.
+    let is_there = |at: &(usize, usize)| {
+        let all = |held: Option<&Held<'_>>| match held {
+            Some(held) => {
+                let look = held.format.cloned().unwrap_or_default();
+                (held.content.clone(), look, held.is_parted)
+            }
+            None => (CellContent::Empty, CellFormat::default(), false),
+        };
+        let (was, is) = (all(old.get(at)), all(new.get(at)));
+        let written = set.get(at);
+        let same_content = match written {
+            Some(own) => own.arrives_as(&is.0),
+            None => was.0 == is.0,
+        };
+        let look = given(&looks, *at);
+        // What is written as a whole has one look, and a look for all of it can take away the others.
+        let same_parts = match (written, &look) {
+            (Some(_), _) => !is.2,
+            (None, Some(_)) => was.2 || !is.2,
+            (None, None) => was.2 == is.2,
+        };
+        let look = look.unwrap_or_default();
+        same_content
+            && same_parts
+            && shows(&look, &is.1, &is.0)
+            && besides(&look, &was.1) == besides(&look, &is.1)
+    };
+    is_same && old.keys().chain(new.keys()).chain(set.keys()).all(is_there)
 }
 
 // Documents and presentations.
@@ -321,9 +411,16 @@ mod tests {
             sheet: sheet.into(),
             cell: cell.into(),
             seen: CellContent::Empty,
-            content: CellContent::Formula("B1*2".into()),
+            content: CellContent::Formula("A1*2".into()),
             number: None,
         }])
+    }
+
+    /// This cell holds that now.
+    fn holding(mut book: Workbook, at: &str, holds: CellContent) -> Workbook {
+        let mut cells = book.cells[0].cells.iter_mut();
+        cells.find(|cell| cell.at == at).unwrap().holds = holds;
+        book
     }
 
     #[test]
@@ -334,8 +431,14 @@ mod tests {
             is_only_mine(&content(&old), &content(new), "Costs", mine)
         };
         assert!(is_same(&old, &[]));
-        let new = costs(&[("A1", "Rent"), ("A2", "Food"), ("B1", "10")]);
+        // Google can write it in other letters.
+        let formula = CellContent::Formula("a1 * 2".into());
+        let new = costs(&[("A1", "Rent"), ("A2", "Food"), ("B1", "")]);
+        let new = holding(new, "B1", formula);
         assert!(is_same(&new, &[set("Costs", "B1")]));
+        // Somebody has changed it or taken it away since it was saved.
+        let other = holding(new.clone(), "B1", CellContent::Number(90.));
+        assert!(!is_same(&other, &[set("Costs", "B1")]) && !is_same(&old, &[set("Costs", "B1")]));
         // The same cell of another sheet is another one.
         assert!(!is_same(&new, &[set("Plan", "B1")]) && !is_same(&new, &[]));
         // A new row, a word of somebody else, and one that is gone.
@@ -357,12 +460,27 @@ mod tests {
         ];
         bold.cells[0].cells[1].format = 1;
         assert!(!is_same(&bold, &[]));
-        let own = Edits::Workbook(vec![SheetEdit::FormatCells {
-            sheet: "Costs".into(),
-            range: "A2".into(),
-            format: CellFormat::default(),
-        }]);
-        assert!(is_same(&bold, &[own]));
+        let look = |format: CellFormat| {
+            Edits::Workbook(vec![SheetEdit::FormatCells {
+                sheet: "Costs".into(),
+                range: "A2".into(),
+                format,
+            }])
+        };
+        let own = |bold: bool, fill: Option<&str>| {
+            look(CellFormat {
+                bold: Some(bold),
+                fill: fill.map(str::to_owned),
+                ..CellFormat::default()
+            })
+        };
+        // The last one counts, and no fill is none.
+        assert!(is_same(&bold, &[own(false, Some("")), own(true, None)]));
+        assert!(!is_same(&bold, &[own(false, None)]));
+        // Somebody else has given it another colour since.
+        bold.formats[1].fill = Some("ff0000".into());
+        assert!(!is_same(&bold, &[own(true, None)]));
+        assert!(is_same(&bold, &[own(true, Some("FF0000"))]));
         let mut merged = old.clone();
         merged.sheets[0].merged = vec!["C1:C2".into()];
         assert!(!is_same(&merged, &[]));

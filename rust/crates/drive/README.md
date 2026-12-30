@@ -65,8 +65,9 @@ Lists, files and Google documents are opened by each view and closed by each. Al
   prove that. Then the document is read again before anything else leaves, with up to four parts of a spreadsheet that the
   person has seen, and compared with what they had on screen and what they have saved. If nothing else is another, what
   waits leaves for that version, and so does a cell that is still open. Otherwise they are asked, once. Until then
-  `Doc::saving` says that it isn't saved, and `Drive::unsaved_mark` counts it. In a spreadsheet only a formula, a row and
-  the like wait for that: the server compares a plain value itself. After a restart nobody knows what was on screen, so
+  `Doc::saving` says that it isn't saved, and `Drive::unsaved_mark` counts it. In a spreadsheet only a formula
+  waits for that: the server compares a plain value itself. A row, a column or a sheet that goes is never sent again by
+  itself, since it takes along what nobody has seen here. After a restart nobody knows what was on screen, so
   the server says whether somebody has to look.
 - **What can't be written down is refused at once.** A record has 1 MB, so `Drive::decide` takes no more than `MOST_DECIDED`.
 - **A download never touches a file that isn't surely its own.** Its record has the place and a sum of what it has written.

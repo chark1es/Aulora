@@ -6,8 +6,8 @@ use aulora_api::{
     Code, Failure, Id,
     attachments::PART,
     documents::{
-        Block, CellContent, Content, Edits, Grid, GridEdit, Paragraph, SheetEdit, Text, TextEdit,
-        TextKind, Word, WordEdit, Workbook,
+        Block, CellContent, Content, Edits, Grid, GridEdit, Paragraph, SheetEdit, SlideEdit, Text,
+        TextEdit, TextKind, Word, WordEdit, Workbook,
     },
     files::{FilePlace, Format, Shelf},
 };
@@ -2567,7 +2567,8 @@ fn whoever_looks_at_the_end_of_a_google_sheet_stays_there() {
 /// The cells of a sheet with this many rows, as Google has them at this revision. What begins with
 /// `=` is a formula.
 fn costs(revision: &str, tab: &str, rows: u32, cells: &[(&str, &str)]) -> Value {
-    let tab_of = |id: &str| json!({"id": id, "title": id, "level": 0, "size": [rows, 5]});
+    let tab_of =
+        |id: &str| json!({"id": id, "sheet": 7, "title": id, "level": 0, "size": [rows, 5]});
     let cells: Vec<Value> = cells
         .iter()
         .map(|(at, text)| json!({"at": at, "holds": holds(text)}))
@@ -2691,6 +2692,78 @@ fn a_formula_waits_for_somebody_if_there_is_a_new_row() {
     assert_eq!((app.has("EditGoogle"), app.unsaved_cells()), (0, 2));
 }
 
+/// What was saved is there at first, and then somebody else writes over it. Or they put another sheet
+/// in the place of this one, with the same name.
+#[test]
+fn a_formula_waits_for_somebody_if_what_it_reads_is_another() {
+    let same = || costs("r2", "Costs", 100, &[RENT, ("B1", "=A1")]);
+    let mut sheet = same();
+    sheet["tabs"][0]["sheet"] = json!(8);
+    let written = costs("r2", "Costs", 100, &[RENT, ("B1", "90")]);
+    let removed = costs("r2", "Costs", 100, &[RENT]);
+    for (now, asks) in [
+        (same(), false),
+        (sheet, true),
+        (written, true),
+        (removed, true),
+    ] {
+        let mut app = three_formulas();
+        app.answer("ReadGoogle", Ok(now.clone()));
+        app.passes(1_000);
+        assert_eq!(app.doc().stop().is_some(), asks, "{now}");
+        assert_eq!(app.has("EditGoogle"), usize::from(!asks), "{now}");
+        assert_eq!(app.unsaved_cells(), 2);
+    }
+}
+
+/// The server refuses to take a column away if somebody has written into it where Mira hasn't looked.
+/// What she has seen of it is still the same, and says nothing about that.
+#[test]
+fn a_column_is_never_removed_by_a_second_try_of_the_app() {
+    let mut app = App::open_costs();
+    let edits = Edits::Workbook(vec![SheetEdit::RemoveColumns {
+        sheet: "Costs".into(),
+        columns: "B:B".into(),
+    }]);
+    app.with(|drive, now| drive.edit_doc(&id("plan"), "r1", None, edits, now))
+        .unwrap();
+    app.passes(2_000);
+    let moved = json!({"is": "moved", "revision": null, "why": "Somebody was faster."});
+    app.answer("EditGoogle", Ok(moved));
+    assert!(app.doc().stop().is_some());
+    app.answer("ReadGoogle", Ok(costs("r2", "Costs", 100, &[RENT])));
+    app.passes(10_000);
+    assert_eq!((app.has("EditGoogle"), app.unsaved_cells()), (0, 1));
+    assert!(app.doc().stop().is_some());
+}
+
+#[test]
+fn what_is_saved_does_not_pile_up_while_a_document_is_open() {
+    let mut app = App::open_costs();
+    let cell = |at: usize| format!("B{}", at % 90 + 1);
+    let saved = |at: usize| Ok(saved_google(&format!("s{at}+")));
+    // Somebody types all the time, so that there is never a moment to read it again.
+    app.sets("r1", "Costs", &cell(0), "x");
+    app.passes(2_000);
+    for at in 1..200 {
+        app.sets("r1", "Costs", &cell(at), "x");
+        app.answer("EditGoogle", saved(at));
+        assert!(app.doc().landed() <= 64);
+        app.passes(2_000);
+    }
+    app.answer("EditGoogle", saved(200));
+    // Now there is one, and what it has in it isn't needed any more.
+    for at in 201..204 {
+        let now = costs(&format!("r{at}"), "Costs", 100, &[RENT]);
+        app.answer("ReadGoogle", Ok(now));
+        app.sets(&format!("r{at}"), "Costs", &cell(at), "x");
+        app.passes(2_000);
+        app.answer("EditGoogle", saved(at));
+    }
+    assert!(app.doc().landed() <= 3, "{}", app.doc().landed());
+    assert!(app.doc().stop().is_none());
+}
+
 #[test]
 fn a_formula_that_waits_can_read_another_sheet() {
     for other in ["Rent", "Food"] {
@@ -2803,6 +2876,48 @@ fn what_waits_in_a_google_document_asks_only_if_others_have_written() {
         assert_eq!(app.doc().stop().is_none(), is_same, "{now}");
         assert_eq!(app.doc().is_beside(), !is_same, "{now}");
         assert_eq!(typed(&app.doc().unsaved().unwrap()), "new ");
+    }
+}
+
+#[test]
+fn what_waits_in_a_presentation_asks_only_if_others_have_written() {
+    let deck = |revision: &str, title: &str| {
+        let shape = json!({"id": 2, "name": "Title", "kind": "shape", "placeholder": "title",
+            "geometry": null, "inherited": false, "grouped": false, "fill": null,
+            "line": {"paint": null, "width": null}, "text": 0,
+            "paragraphs": [{"text": title, "locked": [], "runs": [], "align": null, "level": 0,
+                "list": null}]});
+        let slide = json!({"hidden": false, "layout": null, "notes": false, "shapes": [shape]});
+        json!({"revision": revision, "canEdit": true, "tabs": [], "tab": "", "parts": 1,
+            "content": {"kind": "deck", "holds": {"slides": [slide]}}})
+    };
+    for (now, is_same) in [("blue tiles", true), ("blue red tiles", false)] {
+        let mut app = App::online();
+        app.call(|drive, now| drive.open_doc(&id("plan"), now));
+        app.answer("OpenGoogle", Ok(opened_google("presentation", 1)));
+        app.answer("ReadGoogle", Ok(deck("r1", "tiles")));
+        for (seen, new) in [("tiles", "blue "), ("blue tiles", "new ")] {
+            let edits = Edits::Deck(vec![SlideEdit::Type {
+                slide: 0,
+                text: 0,
+                paragraph: 0,
+                seen: seen.into(),
+                start: 0,
+                end: 0,
+                new: new.into(),
+            }]);
+            app.with(|drive, now| drive.edit_doc(&id("plan"), "r1", None, edits, now))
+                .unwrap();
+            app.passes(2_000);
+        }
+        let mut saved = saved_google("r2");
+        saved["merged"] = json!(true);
+        app.answer("EditGoogle", Ok(saved));
+        assert!(app.doc().stop().is_none() && app.has("EditGoogle") == 0);
+        app.answer("ReadGoogle", Ok(deck("r2", now)));
+        app.passes(1_000);
+        assert_eq!(app.has("EditGoogle"), usize::from(is_same), "{now}");
+        assert_eq!(app.doc().stop().is_none(), is_same, "{now}");
     }
 }
 

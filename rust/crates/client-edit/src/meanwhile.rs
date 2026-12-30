@@ -816,11 +816,13 @@ impl Meanwhile {
     }
 
     /// A cell that isn't on screen and has to be seen first: nobody knows there what a formula would
-    /// read, or as what the same number is shown by now.
+    /// read, as what the same number is shown by now, or whether parts of a text look different.
     fn is_blind(&self, change: usize) -> bool {
         let is_away = self.at(change).is_some_and(|(place, _)| place.is_away);
         let of = |cell: &Cell| {
-            matches!(cell.content, CellContent::Formula(_)) || cell.seen == cell.content
+            matches!(cell.content, CellContent::Formula(_))
+                || matches!(cell.seen, CellContent::Text(_))
+                || cell.seen == cell.content
         };
         is_away && self.cell(change).is_some_and(of)
     }
@@ -1689,6 +1691,27 @@ mod tests {
         assert!(new.who(1).contains("Yours gives all of it one look"));
         // Whoever chose before that hasn't seen it.
         assert_eq!(old.carry(&[MINE, MINE], &new), [MINE, None]);
+    }
+
+    /// Somebody can have made a part of it bold since then, and nobody sees that from here.
+    #[test]
+    fn a_text_that_is_not_on_screen_is_seen_before_it_is_replaced() {
+        let text = |text: &str| CellContent::Text(text.into());
+        let edits = Edits::Workbook(vec![
+            set("A1", text("high tide"), text("low tide")),
+            set("A2", text("sand"), CellContent::Empty),
+            set("A3", CellContent::Number(1.), CellContent::Number(2.)),
+        ]);
+        let area = Area::new(800..1_000, 0..26);
+        let own = Meanwhile::new(Some(&edits), &[], &costs(&[]), Some(("Costs", &area))).unwrap();
+        for at in [0, 1] {
+            assert!(own.who(at).contains("Scroll there first"));
+            let picks = [0, 1, 2].map(|own| if own == at { MINE } else { THEIRS });
+            assert_eq!(own.steps(&picks), Err(at));
+        }
+        assert_eq!(own.steps(&[THEIRS; 3]), Ok(None));
+        // A number has one look, and the server says whether it is still that one.
+        assert!(matches!(own.steps(&[THEIRS, THEIRS, MINE]), Ok(Some(_))));
     }
 
     #[test]
