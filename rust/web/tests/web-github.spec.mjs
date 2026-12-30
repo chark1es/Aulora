@@ -523,6 +523,8 @@ withHall("a comment that isn't stored yet waits through another connection", asy
   await field.fill("Ship it");
   await page.evaluate(() => (window.full = true));
   await hall.answer("github.comment", "m1");
+  await hall.answer("github.sent", { state: "sent", url: PULL });
+  const count = counts(hall);
   await button(page, "Comment").click();
   // The same account is connected anew meanwhile, and everything of GitHub is read again.
   await hall.connected(true, undefined, "c2");
@@ -533,10 +535,16 @@ withHall("a comment that isn't stored yet waits through another connection", asy
   await expect(page.getByText(/This browser can’t store this right now/).first()).toBeVisible({
     timeout: 20_000,
   });
-  const { log } = await hall.server("log");
-  const sent = log.map(({ frame }) => frame).filter((frame) => frame?.name === "github.comment");
-  expect(sent).toEqual([]);
-  await expect(field).toHaveValue("Ship it");
+  // The page was drawn anew, and its field is for the next comment. The words are still there to read.
+  const waiting = view(page).getByRole("list", { name: "Comments that haven’t left yet" });
+  await expect(waiting).toContainText("Ship it");
+  await expect(field).toHaveValue("");
+  expect(await count()).toBe(0);
+
+  await page.evaluate(() => (window.full = false));
+  await expect(waiting).toHaveCount(0, { timeout: 60_000 });
+  await expect.poll(count).toBe(1);
+  await expect(field).toHaveValue("");
 });
 
 withHall("nobody says that a comment is there or not if nobody knows", async ({ page, hall }) => {
