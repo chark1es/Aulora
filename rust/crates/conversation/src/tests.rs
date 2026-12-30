@@ -552,13 +552,19 @@ fn shared_text_goes_below_a_draft_whenever_that_comes() {
         add(&mut screen, "three");
         assert_eq!(screen.talk.draft(&Slot::Channel), format!("{text}\nthree"));
     }
-    // Someone writes in between, which is newer than the store.
+    // Someone writes in between, without knowing what is there.
     let mut screen = Screen::with(window(1..=3, false, false), 3);
     add(&mut screen, "one");
     screen.run(|talk| talk.typed(Slot::Channel, "typed".into(), at(0)));
     find(&mut screen, "from before");
-    assert_eq!(screen.talk.draft(&Slot::Channel), "typed\none");
-    assert_eq!(kept_drafts(&screen), ["typed\none"]);
+    let whole = "from before\ntyped\none";
+    assert_eq!(screen.talk.draft(&Slot::Channel), whole);
+    assert_eq!(kept_drafts(&screen), ["typed\none", whole]);
+    // By now they know, so a late one brings nothing back.
+    find(&mut screen, "from before");
+    screen.run(|talk| talk.typed(Slot::Channel, "typed".into(), at(0)));
+    find(&mut screen, "from before");
+    assert_eq!(screen.talk.draft(&Slot::Channel), "typed");
 }
 
 #[test]
@@ -688,6 +694,30 @@ fn unfinished(screen: &Screen) -> Unfinished {
         _ => None,
     });
     kept.expect("something unfinished")
+}
+
+#[test]
+fn an_edit_from_before_stays_when_another_one_was_begun_first() {
+    let before = Unfinished::new(
+        vec![(id("m3"), "text 3, once more".into())],
+        std::iter::empty(),
+    );
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    let edits = |screen: &Screen| {
+        let mut edits = unfinished(screen).edits;
+        edits.sort();
+        edits
+    };
+    screen.run(|talk| talk.start_edit(&id("m2"), at(0)));
+    screen.run(|talk| talk.start_edit(&id("m3"), at(0)));
+    // The device says only now what it had. Nobody has changed the second one yet.
+    screen.run(|talk| talk.found_unfinished(&before, at(0)));
+    let wanted = [
+        (id("m2"), "text 2".to_owned()),
+        (id("m3"), "text 3, once more".to_owned()),
+    ];
+    assert_eq!(edits(&screen), wanted);
+    assert_eq!(screen.talk.draft(&Slot::Edit(id("m3"))), wanted[1].1);
 }
 
 #[test]

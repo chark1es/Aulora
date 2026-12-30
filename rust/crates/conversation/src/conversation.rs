@@ -13,6 +13,7 @@ use aulora_api_client::{Link, News};
 use aulora_client_chat::{
     Announcer, Names, Pinned, Typists, Unsent,
     mentions::READERS_STAY,
+    merge::both,
     text::{Unsendable, check},
 };
 use serde::de::DeserializeOwned;
@@ -114,6 +115,8 @@ pub struct Conversation {
     /// They show it again if access comes back.
     left_threads: BTreeSet<Id>,
     left_pins: bool,
+    /// The places whose words the person got back then. What the store has of them is older.
+    left_slots: BTreeSet<Slot>,
     typists: Typists,
     views: BTreeMap<u32, View>,
     asks: BTreeMap<u64, Purpose>,
@@ -194,6 +197,7 @@ impl Conversation {
             asks_again: false,
             left_threads: BTreeSet::new(),
             left_pins: false,
+            left_slots: BTreeSet::new(),
             typists: Typists::default(),
             views: BTreeMap::new(),
             asks: BTreeMap::new(),
@@ -301,6 +305,18 @@ impl Conversation {
         texts.filter(|text| !text.trim().is_empty())
     }
 
+    /// The places of which this has everything that was written there.
+    pub(crate) fn known_slots(&self) -> BTreeSet<Slot> {
+        // One that the store hasn't said yet can be another than what was typed since.
+        let edits = self.edits().cloned().map(Slot::Edit);
+        self.answered.iter().cloned().chain(edits).collect()
+    }
+
+    /// The same of a closed conversation: the person has it.
+    pub(crate) fn left_slots(&self) -> &BTreeSet<Slot> {
+        &self.left_slots
+    }
+
     /// Whether something is written there, or was. Before the store has answered nobody knows.
     pub(crate) fn has_draft(&self, slot: &Slot) -> bool {
         // Also once the store has answered that there is none.
@@ -359,14 +375,31 @@ impl Conversation {
         if self.closed {
             return self.finish(Out::default(), now);
         }
-        self.answered.insert(slot.clone());
-        if !text.is_empty() {
-            // What someone has typed since is newer.
-            self.drafts.entry(slot.clone()).or_insert(text);
+        let mut out = Out::default();
+        // Once it is known what was there, whatever is written takes that into account.
+        if self.answered.insert(slot.clone()) {
+            match self.drafts.get(&slot) {
+                None if text.is_empty() => {}
+                None => drop(self.drafts.insert(slot.clone(), text)),
+                Some(typed) => {
+                    // Somebody was quicker than the store, or it couldn't be read for a while.
+                    let whole = both("", typed, &text);
+                    out.wants.push(Want::Keep(Keep::Draft {
+                        slot: slot.clone(),
+                        text: whole.clone(),
+                    }));
+                    self.drafts.insert(slot.clone(), whole);
+                }
+            }
         }
         match self.waiting.remove(&slot) {
-            Some(added) => self.add_text(slot, added, now),
-            None => self.finish(Out::default(), now),
+            Some(added) => {
+                let more = self.add_text(slot, added, now);
+                out.wants.extend(more.wants);
+                out.rows.extend(more.rows);
+                self.finish(out, now)
+            }
+            None => self.finish(out, now),
         }
     }
 
@@ -374,9 +407,14 @@ impl Conversation {
     pub fn found_unfinished(&mut self, found: &Unfinished, now: Now) -> Out {
         let mut out = Out::default();
         if !self.closed {
+            // What was begun meanwhile was written down without knowing of these.
+            let has_begun = self.has_begun();
             for (message, text) in &found.edits {
+                let base = self.body(message).unwrap_or_default();
                 let slot = Slot::Edit(message.clone());
-                self.drafts.entry(slot).or_insert_with(|| text.clone());
+                let begun = self.drafts.get(&slot);
+                let whole = begun.map_or_else(|| text.clone(), |now| both(&base, now, text));
+                self.drafts.insert(slot, whole);
             }
             for (slot, id) in found.quotes() {
                 // What someone has chosen since is newer.
@@ -384,10 +422,26 @@ impl Conversation {
                     self.awaited.insert(slot, id);
                 }
             }
+            if has_begun {
+                self.keep_unfinished(&mut out);
+            }
             self.drop_deleted(None, &mut out);
             self.find_awaited(&mut out);
         }
         self.finish(out, now)
+    }
+
+    /// Whether an edit is open, or a draft replies to a message.
+    pub(crate) fn has_begun(&self) -> bool {
+        self.edits().next().is_some() || !self.quoting.is_empty()
+    }
+
+    /// What a message says that is here and isn't deleted.
+    fn body(&self, message: &Id) -> Option<String> {
+        let mut lines = std::iter::once(&self.main).chain(self.threads.values().map(|t| &t.line));
+        let found = lines.find_map(|line| Some(line.row(line.position(message)?)?.message))?;
+        let body = found.body.as_ref();
+        body.filter(|_| found.deleted_at.is_none()).cloned()
     }
 
     /// Looks here for the messages that drafts reply to, and asks the server for the others
@@ -719,6 +773,8 @@ impl Conversation {
     /// Everything goes at once: on screen, in here and on the device. Only what the person
     /// wrote is handed over.
     fn close(&mut self, out: &mut Out) {
+        // A draft that the store hasn't said yet isn't among them, nor one of a closed thread.
+        self.left_slots = self.known_slots();
         let mut rescued: Vec<Rescued> = std::mem::take(&mut self.drafts)
             .into_iter()
             .chain(std::mem::take(&mut self.waiting))
@@ -1645,11 +1701,7 @@ impl Conversation {
     /// Begins to change a message. [`Conversation::draft`] has its text then.
     pub fn start_edit(&mut self, message: &Id, now: Now) -> Out {
         let mut out = Out::default();
-        let mut lines = std::iter::once(&self.main).chain(self.threads.values().map(|t| &t.line));
-        let found = lines.find_map(|line| Some(line.row(line.position(message)?)?.message));
-        let body = found
-            .filter(|message| message.deleted_at.is_none())
-            .and_then(|message| message.body.clone());
+        let body = self.body(message);
         if let Some(body) = body {
             let slot = Slot::Edit(message.clone());
             self.drafts.entry(slot).or_insert(body);

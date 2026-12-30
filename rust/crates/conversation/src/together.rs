@@ -55,21 +55,56 @@ fn chance() -> Chance {
 struct Disk {
     cells: MemoryBackend,
     is_full: Arc<AtomicBool>,
+    is_unreadable: Arc<AtomicBool>,
+    /// The drafts that were written before this was set are damaged.
+    is_rotten: Arc<AtomicBool>,
+}
+
+/// Where the store has drafts.
+const DRAFTS: Table = Table(4);
+
+impl Disk {
+    fn check(&self) -> Result<(), Error> {
+        if self.is_unreadable.load(Relaxed) {
+            return Err(Error::Storage("the disk doesn’t answer".into()));
+        }
+        Ok(())
+    }
+
+    fn rot(&self, table: Table, cell: &mut Cell) {
+        if table == DRAFTS && self.is_rotten.load(Relaxed) {
+            cell.value.fill(0);
+        }
+    }
 }
 
 impl Backend for Disk {
     fn get(&self, at: &Address) -> Result<Option<Cell>, Error> {
-        self.cells.get(at)
+        self.check()?;
+        let mut found = self.cells.get(at)?;
+        if let Some(cell) = &mut found {
+            self.rot(at.table, cell);
+        }
+        Ok(found)
     }
 
     fn list(&self, table: Table, scope: &Tag, range: Cells) -> Result<Vec<Cell>, Error> {
-        self.cells.list(table, scope, range)
+        self.check()?;
+        let mut found = self.cells.list(table, scope, range)?;
+        for cell in &mut found {
+            self.rot(table, cell);
+        }
+        Ok(found)
     }
 
     fn commit(&mut self, writes: &[Write]) -> Result<(), CommitError> {
         if self.is_full.load(Relaxed) {
             let error = Error::Storage("the disk is full".into());
             return Err(CommitError::Rejected(error));
+        }
+        let is_draft = |write: &Write| matches!(write, Write::Put { at, .. } if at.table == DRAFTS);
+        if writes.iter().any(is_draft) {
+            self.is_rotten.store(false, Relaxed);
         }
         self.cells.commit(writes)
     }
@@ -126,6 +161,8 @@ struct App {
     /// The disk is slow, and does nothing until it isn't.
     slow: bool,
     is_full: Arc<AtomicBool>,
+    is_unreadable: Arc<AtomicBool>,
+    is_rotten: Arc<AtomicBool>,
     jobs: VecDeque<Job>,
     says: Vec<Say>,
     /// What went over the connection about conversations.
@@ -167,6 +204,7 @@ impl App {
         let time = Time::default();
         let disk = Disk::default();
         let is_full = disk.is_full.clone();
+        let (is_unreadable, is_rotten) = (disk.is_unreadable.clone(), disk.is_rotten.clone());
         let mut store = Store::open_with_clock(
             disk,
             VaultKeys(Vault::default()),
@@ -189,6 +227,8 @@ impl App {
             retry: None,
             slow: false,
             is_full,
+            is_unreadable,
+            is_rotten,
             jobs: VecDeque::new(),
             says: vec![],
             frames: vec![],
@@ -1228,10 +1268,125 @@ fn a_draft_that_couldnt_be_read_isnt_lost_for_a_new_one() {
             .is_some_and(|why| why.contains("offline"))
     );
     app.reconnect(START + 1);
-    assert_eq!(app.rescued(), ["the old one"]);
+    // Both are in the field, and so nobody has to be told of it.
+    assert_eq!(app.draft("c"), "the old one the new one");
+    assert!(app.rescued().is_empty());
     assert_eq!(app.talks.trouble(), None);
     app.restart();
-    assert_eq!(app.draft("c"), "the new one");
+    assert_eq!(app.draft("c"), "the old one the new one");
+
+    // The same if its view is closed before the server says yes.
+    app.cut();
+    app.time.0.fetch_add(15 * DAY, Relaxed);
+    app.restart();
+    app.write_after(" and more");
+    app.close("c");
+    app.reconnect(START + 2);
+    app.restart();
+    assert_eq!(app.draft("c"), "the old one the new one  and more");
+}
+
+impl App {
+    /// Somebody types in conversation `c` without seeing what is there.
+    fn write_after(&mut self, text: &str) {
+        assert_eq!(self.draft("c"), "");
+        self.write("c", text);
+    }
+
+    fn tells(&self, what: &str) -> usize {
+        let says = |say: &&Say| matches!(say, Say::Tell(words) if words.contains(what));
+        self.says.iter().filter(says).count()
+    }
+
+    /// Conversation `c` with this draft, and then its channel is gone while the disk doesn't answer.
+    fn loses_c_unread() -> Self {
+        let mut app = Self::online();
+        app.belongs(fixtures::workspace(&[], &readable(&["c", "d"])));
+        app.open("c");
+        app.has("c", 100, window(1..=3, false, false));
+        app.write("c", "a thought");
+        app.close("c");
+        app.says.clear();
+        app.is_unreadable.store(true, Relaxed);
+        app.denies("chat:c");
+        app.hear(rights(2, &["d"]));
+        app
+    }
+}
+
+#[test]
+fn words_that_cant_be_read_at_first_are_looked_for_again_before_they_go() {
+    let mut app = App::loses_c_unread();
+    assert!(app.rescued().is_empty());
+    app.is_unreadable.store(false, Relaxed);
+    // What others wrote has gone already.
+    assert_eq!(Shelf::default().open(&app.store, &id("c")), None);
+    app.pass(5_000);
+    assert_eq!(app.rescued(), ["a thought"]);
+    assert_eq!(app.tells("couldn’t read"), 0);
+    app.pass(60_000);
+    app.restart();
+    assert_eq!(app.draft("c"), "");
+    assert!(app.talk("c").messages().is_empty());
+}
+
+#[test]
+fn words_that_nobody_can_read_go_in_the_end_and_that_is_said() {
+    let mut app = App::loses_c_unread();
+    app.pass(14_000);
+    assert_eq!(app.tells("couldn’t read"), 0, "it is tried again");
+    app.pass(60_000);
+    assert_eq!(app.tells("couldn’t read"), 1);
+    app.is_unreadable.store(false, Relaxed);
+    app.restart();
+    assert_eq!(app.draft("c"), "");
+    assert!(app.talk("c").messages().is_empty());
+}
+
+#[test]
+fn whoever_has_a_channel_back_meanwhile_finds_their_words_where_they_were() {
+    let mut app = App::loses_c_unread();
+    app.hear(rights(3, &["c", "d"]));
+    app.is_unreadable.store(false, Relaxed);
+    app.pass(60_000);
+    assert!(app.rescued().is_empty());
+    assert_eq!(app.draft("c"), "a thought");
+}
+
+#[test]
+fn an_open_conversation_hands_back_the_draft_of_a_closed_thread_too() {
+    let mut app = App::online();
+    app.belongs(fixtures::workspace(&[], &readable(&["c", "d"])));
+    app.open("c");
+    app.has("c", 100, window(1..=3, false, false));
+    app.with("c", |talk, now| talk.open_thread(id("m1"), now));
+    app.with("c", |talk, now| {
+        talk.typed(Slot::Thread(id("m1")), "me too".into(), now)
+    });
+    app.close("c");
+    app.open("c");
+    app.write("c", "a thought");
+    app.says.clear();
+    app.denies("chat:c");
+    // Each once.
+    assert_eq!(app.rescued(), ["a thought", "me too"]);
+}
+
+#[test]
+fn a_damaged_draft_is_said_once_and_a_new_one_can_be_saved() {
+    let mut app = App::online();
+    app.open("c");
+    app.write("c", "a thought");
+    app.restart();
+    app.is_rotten.store(true, Relaxed);
+    app.open("c");
+    assert_eq!(app.tells("is damaged"), 1);
+    assert_eq!(app.talk("c").draft(&Slot::Channel), "");
+    app.write("c", "another one");
+    assert_eq!(app.talks.trouble(), None);
+    app.restart();
+    assert_eq!(app.draft("c"), "another one");
+    assert_eq!(app.tells("is damaged"), 0);
 }
 
 #[test]

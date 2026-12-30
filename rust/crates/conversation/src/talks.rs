@@ -16,6 +16,7 @@ use aulora_api::{
 use aulora_api_client::{Link, News, Reader};
 use aulora_client_chat::{
     Unsent,
+    merge::both,
     outbox::{Next as Leaving, Posted, Posting},
 };
 use aulora_client_emoji::{Recent, Tone};
@@ -25,8 +26,9 @@ use crate::{
     About, Added, Asker, Change, Changer, Conversation, Fill, Find, Index, Keep, Now, Out, Part,
     Picked, Place, Read, Rescued, Search, Slot, Want,
     conversation::below,
-    drawer::{Back, Came, Job, Lost, Said, Work},
+    drawer::{Back, Came, Job, Loss, Lost, Said, Work},
     files::{Files, Fresh},
+    shelf::UNFINISHED,
 };
 
 /// The stream that everyone in a workspace can read.
@@ -38,6 +40,10 @@ const KEPT_AGAIN: &str = "What you write is saved on this device again.";
 const KEEP_AGAIN: u64 = 5_000;
 /// How often to look whether the last page of a long list of channels is here. Nobody says so.
 const LOOK: u64 = 1_000;
+const PERHAPS_LOST: &str = "You can’t see a conversation any more. This device couldn’t read \
+                            whether you had written something there and not sent it.";
+const DAMAGED: &str = "Something that you had written and not sent is damaged on this device. It \
+                       can’t be read any more, so it is lost.";
 /// How long to wait before a conversation that is closed is asked for again. Each time it is
 /// twice as long, up to a bit more than five minutes.
 const ASK_AGAIN: u64 = 5_000;
@@ -184,8 +190,9 @@ pub struct Talks {
     keep_at: Option<u64>,
     /// What the store couldn't read. It is asked again once the server takes this account.
     unread: Vec<Work>,
-    /// Drafts that it was asked for again, as someone can have written on without them.
-    reread: BTreeSet<(Id, Slot)>,
+    /// Drafts that it was asked for again, by their channel and name. Someone can have written on
+    /// without them, and nothing is written there until they are here.
+    reread: BTreeSet<(Id, String)>,
     /// The list of channels has changed, and nobody has compared the store with it yet.
     unsure: bool,
     /// Everything of the workspace has gone, because this person isn't in it any more.
@@ -467,7 +474,7 @@ impl Talks {
             if stream == WORKSPACE {
                 self.clear_workspace(accounts, now, step);
             } else if let Some(channel) = channel.as_ref().or(counted.as_ref()) {
-                if self.get(channel).is_none() {
+                if self.get(channel).is_none_or(Conversation::is_closed) {
                     self.lose(accounts, vec![channel.clone()], now, step);
                 }
             } else {
@@ -506,12 +513,16 @@ impl Talks {
 
     /// This person isn't in the workspace any more, so nothing of it stays on the device.
     fn clear_workspace(&mut self, accounts: &mut Accounts, now: Clock, step: &mut Step) {
-        let lost = self.closed_channels().into_iter();
-        let lost = lost.map(|channel| (channel.clone(), self.take_words(&channel)));
-        let lost = lost.collect();
+        // An open conversation hears of it, too, and hands its own words back.
+        let open = self.talks.iter();
+        let open = open.map(|(id, talk)| (id.clone(), Loss::open(talk.talk.known_slots())));
+        let mut lost: Lost = open.collect();
+        for channel in self.closed_channels() {
+            let words = self.take_words(&channel);
+            lost.insert(channel, Loss::of(words));
+        }
         step.jobs.push(Job(Work::Leave {
             own: format!("user:{}", self.me),
-            open: self.talks.keys().cloned().collect(),
             lost,
         }));
         (self.readable, self.unsure, self.has_left) = (None, false, true);
@@ -633,6 +644,8 @@ impl Talks {
     }
 
     fn forget_unkept(&mut self, channel: &Id) -> Vec<Keep> {
+        self.unread.retain(|work| !work.is_about(channel));
+        self.reread.retain(|(of, _)| of != channel);
         let all = std::mem::take(&mut self.unkept).into_iter();
         let (gone, kept): (BTreeMap<_, _>, BTreeMap<_, _>) =
             all.partition(|((of, _), _)| of == channel);
@@ -652,7 +665,7 @@ impl Talks {
             let words = self.take_words(&channel);
             self.search.forget(&channel);
             self.files.leave(accounts, Some(&channel), now, step);
-            lost.insert(channel, words);
+            lost.insert(channel, Loss::of(words));
         }
         step.jobs.push(Job(Work::Lose(lost)));
         step.says.push(Say::Found);
@@ -661,17 +674,36 @@ impl Talks {
     // What the store couldn't do.
 
     fn read_again(&mut self, step: &mut Step) {
-        for work in std::mem::take(&mut self.unread) {
-            if let Work::Draft(channel, slot) = &work {
-                self.reread.insert((channel.clone(), slot.clone()));
+        for mut work in std::mem::take(&mut self.unread) {
+            match &mut work {
+                Work::Draft(channel, slot) => {
+                    self.reread.insert((channel.clone(), slot.name()));
+                }
+                Work::Unfinished(channel) => {
+                    self.reread.insert((channel.clone(), UNFINISHED.to_owned()));
+                }
+                // Whoever has a channel back finds their words where they were.
+                Work::Lose(lost) => lost.retain(|channel, _| !self.is_there(channel)),
+                _ => {}
             }
             step.jobs.push(Job(work));
         }
     }
 
+    /// Whether this person can read the channel, as far as anybody here knows.
+    fn is_there(&self, channel: &Id) -> bool {
+        let readable = self.readable.as_ref();
+        let is_open = self.get(channel).is_some_and(|talk| !talk.is_closed());
+        is_open || readable.is_some_and(|readable| readable.contains(channel))
+    }
+
     fn keep_again(&mut self, step: &mut Step) {
         self.keep_at = None;
-        for ((channel, _), keep) in &self.unkept {
+        for ((channel, name), keep) in &self.unkept {
+            if self.reread.contains(&(channel.clone(), name.clone())) {
+                // Whatever is there comes first, and goes together with this.
+                continue;
+            }
             let mut keep = keep.clone();
             if let Keep::Draft { slot, text } = &mut keep
                 && let Some(talk) = self.get(channel)
@@ -788,25 +820,33 @@ impl Talks {
                     Some(Keep::Draft { text, .. }) => Some(text.clone()),
                     _ => None,
                 };
-                let mut back = None;
-                if self.reread.remove(&(channel.clone(), slot.clone())) {
-                    // Someone has gone on without it, and that takes its place now.
-                    let since = self.get(&channel).map(|talk| talk.draft(&slot).to_owned());
-                    let since = since.filter(|since| !since.is_empty());
-                    let since = since.or_else(|| newer.clone()).unwrap_or_default();
-                    if !since.is_empty() && since != text && !text.trim().is_empty() {
-                        let (slot, text) = (slot.clone(), text.clone());
-                        back = Some(Say::Rescue {
-                            channel: channel.clone(),
-                            words: vec![Rescued { slot, text }],
-                        });
+                let name = (channel.clone(), slot.name());
+                let mut again = None;
+                let text = if self.reread.remove(&name) {
+                    // Someone has gone on without it. Neither may be lost.
+                    let own = self.get(&channel).map(|talk| talk.draft(&slot).to_owned());
+                    match newer {
+                        // Otherwise the conversation joins them, and has them written down.
+                        Some(newer) if own.is_none_or(|own| own.is_empty()) => {
+                            let text = both("", &newer, &text);
+                            let keep = Keep::Draft {
+                                slot: slot.clone(),
+                                text: text.clone(),
+                            };
+                            self.unkept.insert(name, keep.clone());
+                            again = Some(Job(Work::Keep(channel.clone(), keep)));
+                            text
+                        }
+                        _ => text,
                     }
-                }
-                let text = newer.unwrap_or(text);
+                } else {
+                    newer.unwrap_or(text)
+                };
                 let late = self.late.get_mut(&channel);
                 if let Some(added) = late.and_then(|late| late.remove(&slot)) {
                     let text = below(&text, &added);
                     let keep = Keep::Draft { slot, text };
+                    step.jobs.extend(again);
                     step.jobs.push(Job(Work::Keep(channel, keep)));
                     return;
                 }
@@ -815,7 +855,7 @@ impl Talks {
                     Some((slot, text)) => talk.found_draft(slot, text, clock),
                     None => Out::default(),
                 });
-                step.says.extend(back);
+                step.jobs.extend(again);
                 // Something in it may have waited for its text.
                 self.go_files(accounts, now, step);
             }
@@ -824,10 +864,29 @@ impl Talks {
                     Keep::Unfinished(newer) if *of == channel => Some(newer.clone()),
                     _ => None,
                 });
-                let found = newer.unwrap_or(found);
+                let name = (channel.clone(), UNFINISHED.to_owned());
+                let was_unread = self.reread.remove(&name);
+                let mut again = None;
+                let found = match newer {
+                    Some(newer) if was_unread => {
+                        let found = found.and(&newer);
+                        let keep = Keep::Unfinished(found.clone());
+                        self.unkept.insert(name, keep.clone());
+                        // Where somebody has begun something, the conversation has more than this,
+                        // and has all of it written down.
+                        let talk = self.get(&channel);
+                        if !talk.is_some_and(Conversation::has_begun) {
+                            again = Some(Job(Work::Keep(channel.clone(), keep)));
+                        }
+                        found
+                    }
+                    Some(newer) => newer,
+                    None => found,
+                };
                 to(self, channel, &mut |talk| {
                     talk.found_unfinished(&found, clock)
                 });
+                step.jobs.extend(again);
             }
             Came::Older {
                 channel,
@@ -902,10 +961,20 @@ impl Talks {
                 self.files.settle(&self.outbox, step);
                 self.go_files(accounts, now, step);
             }
-            Came::Unread(work) => {
+            Came::Unread(mut work) => {
                 if let Work::Files(_) = work {
                     self.files.unreadable();
                     self.go_files(accounts, now, step);
+                }
+                if let Work::Lose(lost) = &mut work {
+                    // Two can be about the same channel, such as after another list of them.
+                    for old in &mut self.unread {
+                        if let Work::Lose(old) = old {
+                            for (channel, loss) in lost.iter_mut() {
+                                loss.join(old.remove(channel));
+                            }
+                        }
+                    }
                 }
                 self.unread.push(work);
                 // It can have come only after the store was opened again.
@@ -937,6 +1006,8 @@ impl Talks {
                 }
             }
             Came::Lost(channel, words) => step.says.push(Say::Rescue { channel, words }),
+            Came::PerhapsLost => step.says.push(Say::Tell(PERHAPS_LOST.to_owned())),
+            Came::Damaged => step.says.push(Say::Tell(DAMAGED.to_owned())),
             Came::KeptFiles {
                 messages,
                 kept,
@@ -1136,11 +1207,17 @@ impl Talks {
                     ask,
                     before,
                 },
+                Want::Keep(Keep::Purge) => {
+                    self.forget_unkept(channel);
+                    // The store has more than was open here: the drafts of closed threads, and
+                    // whatever it hadn't said yet.
+                    let talk = self.talks.get(channel).map(|talk| &talk.talk);
+                    let known = talk.map(|talk| talk.left_slots().clone());
+                    let loss = Loss::open(known.unwrap_or_default());
+                    Work::Lose(Lost::from([(own(), loss)]))
+                }
                 Want::Keep(keep) => {
-                    if keep == Keep::Purge {
-                        self.forget_unkept(channel);
-                        self.unread.retain(|work| !work.is_about(channel));
-                    } else if let Some(name) = keep.own()
+                    if let Some(name) = keep.own()
                         && let Some(old) = self.unkept.get_mut(&(own(), name))
                     {
                         // What is tried again has to be the newest.
@@ -1713,6 +1790,8 @@ impl Talks {
         self.index_wake = wake.map(|after| now.ticks + after);
         for fill in fills {
             match fill {
+                // `hear` has done so, and asked first what the person has written there.
+                Fill::Keep(_, Keep::Purge) => {}
                 // Without an account nothing goes on here anyway.
                 Fill::Heads(ask) => {
                     if let Some((ticket, dos)) = accounts.ask(self.number, &Heads {}) {
