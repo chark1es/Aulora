@@ -1150,6 +1150,111 @@ fn a_late_page_of_pins_doesnt_undo_what_happened_meanwhile() {
 }
 
 #[test]
+fn the_first_pins_from_before_a_snapshot_are_asked_for_again() {
+    let mut screen = Screen::with(window(1..=9, false, false), 9);
+    let pinned = |seq: i64| Message {
+        pinned_at: Some(seq),
+        ..message(seq, "theo")
+    };
+    let ids = |screen: &Screen| -> Vec<i64> {
+        let pins = &screen.talk.pinned().messages;
+        pins.iter().map(|one| one.seq).collect()
+    };
+    screen.run(|talk| talk.pins(false, at(0)));
+    let (late, _) = screen.asked();
+    screen.hear(&snapshot(200, window(1..=9, false, false), 9), 0);
+    let (ask, question) = screen.asked();
+    assert!(ask != late && matches!(question, Question::Pins(_)));
+    screen.answer(
+        late,
+        &json!({"items": [pinned(3), pinned(2)], "next": null}),
+    );
+    assert!(!screen.talk.pinned().is_loaded);
+    screen.answer(ask, &json!({"items": [pinned(2)], "next": null}));
+    assert_eq!(ids(&screen), [2_i64]);
+
+    // The same if they lose the channel meanwhile, and have it back.
+    let mut screen = Screen::with(window(1..=9, false, false), 9);
+    screen.run(|talk| talk.pins(false, at(0)));
+    let closed = News::Closed {
+        stream: "chat:c".into(),
+        error: failure(Code::Denied),
+    };
+    screen.hear(&closed, 0);
+    screen.run(Conversation::ask_again);
+    screen.hear(&snapshot(200, window(1..=9, false, false), 9), 0);
+    assert!(matches!(screen.asked().1, Question::Pins(_)));
+}
+
+#[test]
+fn an_answer_about_a_thread_doesnt_undo_what_was_chosen_since() {
+    let answer = |following: bool| {
+        json!({"root": message(1, "theo"), "following": following,
+            "replies": {"messages": [], "older": false, "newer": false}})
+    };
+    let following = |screen: &Screen| screen.talk.thread(&id("m1")).unwrap().following;
+    let opened = || {
+        let mut screen = Screen::with(window(1..=3, false, false), 3);
+        screen.run(|talk| talk.open_thread(id("m1"), at(0)));
+        let (ask, _) = screen.asked();
+        (screen, ask)
+    };
+    // They reply on another device, and follow it from then on.
+    let (mut screen, ask) = opened();
+    let reply = Message {
+        thread: Some(id("m1")),
+        ..message(4, "mira")
+    };
+    screen.hear(&event(101, &reply), 0);
+    screen.answer(ask, &answer(false));
+    assert!(following(&screen));
+
+    // They leave it here.
+    let (mut screen, ask) = opened();
+    screen.run(|talk| talk.follow_thread(id("m1"), false, at(0)));
+    let (act, _) = screen.act();
+    screen.run(|talk| talk.done(act, Ok(()), at(0)));
+    screen.answer(ask, &answer(true));
+    assert!(!following(&screen));
+
+    // Without either, the server says it.
+    let (mut screen, ask) = opened();
+    screen.answer(ask, &answer(true));
+    assert!(following(&screen));
+}
+
+#[test]
+fn a_message_that_a_draft_replies_to_stays_as_it_is_now() {
+    let quotes = || std::iter::once((Slot::Channel, id("m1")));
+    let mut screen = Screen::with(window(5..=9, true, false), 9);
+    let found = Unfinished::new(vec![], quotes());
+    screen.run(|talk| talk.found_unfinished(&found, at(0)));
+    let (ask, question) = screen.asked();
+    assert!(matches!(question, Question::MessagesById(_)));
+    let changed = Message {
+        body: Some("changed".into()),
+        edited_at: Some(9),
+        ..message(1, "theo")
+    };
+    screen.hear(&event(101, &changed), 0);
+    screen.answer(ask, &json!([message(1, "theo")]));
+    assert_eq!(screen.talk.quoted(&Slot::Channel), Some(&changed));
+
+    // Too much was missed, so the answer from before says nothing.
+    let mut screen = Screen::with(window(5..=9, true, false), 9);
+    screen.run(|talk| talk.found_unfinished(&found, at(0)));
+    let (late, _) = screen.asked();
+    screen.hear(&snapshot(200, window(5..=9, true, false), 9), 0);
+    screen.answer(late, &json!([message(1, "theo")]));
+    assert_eq!(screen.talk.quoted(&Slot::Channel), None);
+    screen.hear(&ready(), 0);
+    let (ask, _) = screen.asked();
+    assert_ne!(ask, late);
+    screen.answer(ask, &json!([changed]));
+    assert_eq!(screen.talk.quoted(&Slot::Channel), Some(&changed));
+}
+
+#[test]
 fn who_can_be_named_is_asked_again_after_a_while() {
     let mut screen = Screen::with(window(1..=1, false, false), 1);
     let asks = |screen: &mut Screen, ticks: u64| {
