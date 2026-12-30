@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use aulora_api::Id;
 use aulora_storage::{Result, Store};
+use serde_json::Value;
 
 use crate::{
     Ctx, Part,
@@ -107,15 +108,28 @@ fn is_text(slot: &str) -> bool {
     TEXTS.iter().any(|kind| slot.starts_with(kind))
 }
 
-/// Every text in a form, one on each line.
-fn read_out(form: &serde_json::Value, to: &mut Vec<String>) {
-    use serde_json::Value;
-    match form {
-        Value::String(text) if !text.trim().is_empty() => to.push(text.clone()),
-        Value::Array(all) => all.iter().for_each(|one| read_out(one, to)),
-        Value::Object(all) => all.values().for_each(|one| read_out(one, to)),
-        _ => {}
+/// What somebody has written in the form for an event or a meeting, for copying. Not its days, its
+/// people and the like, and not what was there before they changed it.
+fn written_in(rough: &Value) -> String {
+    // What people call it, its name in the form, and that in an event as the server has it.
+    const TYPED: [(&str, &str, &str); 3] = [
+        ("Title", "title", "title"),
+        ("Place", "place", "location"),
+        ("Description", "description", "description"),
+    ];
+    let form = &rough["form"];
+    let texts = TYPED.iter().filter_map(|(label, name, old)| {
+        let text = form[*name].as_str()?;
+        // An event has it in its form, and a meeting beside it.
+        let was = form["was"][*old].as_str().or(rough["was"][*name].as_str());
+        (!text.trim().is_empty() && was != Some(text)).then_some((label, text))
+    });
+    let texts: Vec<_> = texts.collect();
+    if let [(_, text)] = texts[..] {
+        return text.to_owned();
     }
+    let lines = texts.iter().map(|(label, text)| format!("{label}: {text}"));
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// Both of them, as nobody has seen them together.
@@ -168,18 +182,17 @@ impl Drafts {
         all.filter(|(_, text)| !text.is_empty())
     }
 
-    /// The same for somebody to read and copy. Of a form that is everything typed in it.
+    /// The same for somebody to read and copy.
     pub fn unwritten_words(&self) -> Vec<String> {
-        let all = self.unwritten().map(|(slot, text)| {
-            let form = (!is_text(slot)).then(|| serde_json::from_str(text).ok());
-            // The title of a card is no form, and can be a number.
-            match form.flatten().filter(serde_json::Value::is_object) {
-                Some(form) => {
-                    let mut lines = vec![];
-                    read_out(&form, &mut lines);
-                    lines.join("\n")
-                }
-                None => text.to_owned(),
+        // The words of a meeting on its way are in its draft too.
+        let all = self.unwritten().filter(|(slot, _)| *slot != ON_ITS_WAY);
+        let all = all.map(|(slot, text)| {
+            let name = slot.strip_prefix(PREFIX).unwrap_or(slot);
+            // Everything else is plain text, whatever it looks like.
+            let form = FORMS.contains(&name).then(|| serde_json::from_str(text));
+            match form {
+                Some(Ok(form)) => written_in(&form),
+                _ => text.to_owned(),
             }
         });
         all.filter(|text| !text.trim().is_empty()).collect()
