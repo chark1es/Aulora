@@ -1173,7 +1173,10 @@ impl Files {
                 step.says.push(Say::Added);
             }
             Asked::About(ids) => {
-                if let Some(found) = answer.as_ref().ok().and_then(|text| read::<Get>(text)) {
+                let found = answer.as_ref().ok().and_then(|text| read::<Get>(text));
+                if let Some(mut found) = found {
+                    // Without those that somebody has lost since: see `leave`.
+                    found.retain(|about| ids.contains(&about.id));
                     self.learn(found, now);
                     for id in &ids {
                         self.asking.remove(id);
@@ -1187,9 +1190,11 @@ impl Files {
             }
             Asked::Address(load) => match answer {
                 Ok(text) => {
+                    let Some(file) = self.loads.get(&load).map(|load| load.file.clone()) else {
+                        return true;
+                    };
                     let found = read::<Get>(text).unwrap_or_default();
-                    let file = self.loads.get(&load).map(|load| load.file.clone());
-                    let gone = file.filter(|file| found.iter().all(|about| about.id != *file));
+                    let gone = found.iter().all(|about| about.id != file).then_some(file);
                     self.learn(found, now);
                     if let Some(gone) = gone {
                         self.known.remove(&gone);
@@ -1395,6 +1400,12 @@ impl Files {
         self.wishes.retain(|wish| !left(&wish.channel));
         self.drop_files(accounts, |file| left(&file.channel), now, step);
         self.asking.retain(|_, own| !left(own));
+        // The answer is from before. Whoever has the channel back asks anew.
+        for asked in self.asks.values_mut() {
+            if let Asked::About(ids) = asked {
+                ids.retain(|id| self.asking.contains_key(id));
+            }
+        }
         let gone = self.known.iter();
         let gone = gone.filter(|(_, known)| known.channel.as_ref().is_none_or(left));
         let gone: BTreeSet<Id> = gone.map(|(id, _)| id.clone()).collect();

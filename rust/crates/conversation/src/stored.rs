@@ -771,6 +771,40 @@ fn a_late_answer_brings_nothing_back() {
     assert!(search.messages.is_empty() && search.is_done);
 }
 
+/// They had the words when they came, and not any more when the answer comes.
+#[test]
+fn what_came_and_went_before_the_answer_is_no_result() {
+    let mut device = Device::new();
+    device.snapshot(100, window(1..=2, false, false));
+    let mut search = Search::default();
+    let Some(Find::Ask { ask, .. }) = device.find(&mut search, "text") else {
+        panic!("a question")
+    };
+    let changed = |seq: i64, body: Option<&str>, at: i64| Message {
+        body: body.map(str::to_owned),
+        edited_at: body.map(|_| at),
+        deleted_at: body.is_none().then_some(at),
+        ..message(seq, "theo")
+    };
+    for seq in 6..=8 {
+        search.receive(&message(seq, "theo"));
+    }
+    let last = changed(8, Some("text of today"), 9);
+    for later in [
+        &changed(6, None, 9),
+        &changed(7, Some("other words"), 9),
+        &last,
+    ] {
+        search.receive(later);
+    }
+    let answer = json!([message(2, "theo"), message(1, "theo")]);
+    search.answered(ask, Ok(answer.to_string()));
+    assert_eq!(
+        search.messages,
+        [last, message(2, "theo"), message(1, "theo")]
+    );
+}
+
 /// Someone writes or edits it while the results are on screen, or on their way.
 #[test]
 fn what_has_the_words_now_takes_its_place_among_the_results() {

@@ -483,6 +483,17 @@ it with each new token, and the bot's page can't show today which files those ar
 
 **Proposal:** once the apps list what a bot owns, let whoever makes the token choose what goes along.
 
+## Search results after a long break
+
+An open search follows every message that is changed or deleted. If a device missed so many events that the server sends
+a new snapshot of a channel, that has only the newest messages. An older result that was deleted in the meantime stays on
+screen until somebody searches again.
+
+**Why it stays:** nothing in a snapshot says so, and while the search still fills its index, one comes for each channel.
+Asking the server about the results each time would cost far more than it helps.
+
+**Proposal:** ask once for the results that are shown, after the connection has been gone and the snapshots are over.
+
 ## What a device can't read of its own words
 
 A store that can't be read for a while counts as unread. Nothing is written over what it has, and it is read again. Five

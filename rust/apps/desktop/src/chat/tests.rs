@@ -946,7 +946,7 @@ fn everyone_who_reacted_can_be_seen(cx: &mut TestAppContext) {
         ],
         ..message(1, "theo", "Ready?")
     };
-    stage.has(vec![own, message(2, "theo", "Yes")], 2, cx);
+    stage.has(vec![own.clone(), message(2, "theo", "Yes")], 2, cx);
     stage.name_everyone(cx);
     stage.page(cx);
     stage.press("shift-tab", cx);
@@ -964,6 +964,11 @@ fn everyone_who_reacted_can_be_seen(cx: &mut TestAppContext) {
     let more = json!([fixtures::person("ana", "Ana Holm", None)]);
     stage.answer("people.by_id", &more, cx);
     assert!(stage.reads("🎉 Theo Park, Ana Holm and Former member", cx));
+    // As many as before, but not the same people. What the server said is older than that.
+    let mut changed = own;
+    changed.reactions[1] = reaction("🎉", 3, &["mira"]);
+    stage.event(11, &changed, cx);
+    assert!(stage.reads("🎉 You and 2 others", cx));
     stage.tab_to("Show who reacted", cx);
     stage.press("enter", cx);
     assert!(!stage.page(cx).contains("Ana Holm"));
