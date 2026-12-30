@@ -233,6 +233,57 @@ test("a PDF shows its pages, turns them, and can be read as text", async ({ owne
   await expect.poll(width).toBeGreaterThan(before * 1.4);
 });
 
+test("a page of a PDF that didn't come can be asked for again", async ({ owner }) => {
+  const name = fresh("Single", "pdf");
+  const page = await owner.open("/drive");
+  await pick(page, "Add files", { name, mimeType: "application/pdf", buffer: pdf("Page one says ridge") });
+  await expect(link(page, name)).toBeVisible();
+  let [rests, asked] = [true, 0];
+  const busy = { status: 503, json: { code: "unavailable", message: "The server is resting." } };
+  await owner.context.route(/\/v2\/files\/content\//, (route) => (rests ? route.abort() : route.continue()));
+  // Which pages there are is known, and a new address of the pictures isn't.
+  await owner.context.route("**/v2/files/pages", (route) =>
+    rests && ++asked > 1 ? route.fulfill(busy) : route.continue(),
+  );
+  await owner.context.route("**/v2/files/page-text", (route) =>
+    rests ? route.fulfill(busy) : route.continue(),
+  );
+  await link(page, name).click();
+  const here = view(page);
+  const sheet = pages(here).getByRole("listitem", { name: "Page 1", exact: true });
+  await expect(sheet.getByText("This page can't be shown now.")).toBeVisible();
+  await press(here, "Text of this page");
+  const said = here.getByRole("group", { name: "Text of this page" });
+  await expect(said).toHaveText("The text of this page can't be loaded now.");
+  const again = here.getByRole("button", { name: "Try again" });
+  await expect(again).toHaveCount(2);
+  rests = false;
+  // It also tries by itself now and then, and can be quicker.
+  await expect(async () => {
+    if (await again.first().isVisible()) await again.first().click({ timeout: 1_000 });
+    await expect(said).toHaveText("Page one says ridge", { timeout: 2_000 });
+    expect(await drawn(here, 1)).toBeGreaterThan(200);
+  }).toPass();
+  await expect(again).toHaveCount(0);
+});
+
+test("a text that didn't come can be asked for again", async ({ owner }) => {
+  const name = fresh("Words", "txt");
+  const page = await owner.open("/drive");
+  await pick(page, "Add files", { name, mimeType: "text/plain", buffer: Buffer.from("North gate") });
+  await expect(link(page, name)).toBeVisible();
+  let rests = true;
+  await owner.context.route(/\/v2\/files\/content\//, (route) => (rests ? route.abort() : route.continue()));
+  await link(page, name).click();
+  await expect(view(page).getByText("This text can't be loaded now.")).toBeVisible();
+  rests = false;
+  const again = view(page).getByRole("button", { name: "Try again" });
+  await expect(async () => {
+    if (await again.isVisible()) await again.click({ timeout: 1_000 });
+    await expect(view(page).getByText("North gate")).toBeVisible({ timeout: 2_000 });
+  }).toPass();
+});
+
 test("a PDF on a message opens in place", async ({ owner, newChannel }) => {
   const id = await newChannel("handbooks");
   const page = await owner.open(`/chat/${id}`);

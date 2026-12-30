@@ -3,7 +3,8 @@
 use crate::known;
 use aulora_api::files::{Action, GetPageText, GetPages, PageSource, PageText, Pages};
 use aulora_client_files::pages::{Column, MISSING, ask};
-use aulora_web_shell::{Shell, pause, piece};
+use aulora_web_client::Link;
+use aulora_web_shell::{Shell, again, pause, piece};
 use aulora_web_ui::{For, Show, once_drawn};
 use leptos::{
     ev::{KeyboardEvent, resize},
@@ -22,6 +23,7 @@ const TRIES: u32 = 5;
 /// Pictures that are so many pages away give their memory back.
 const FAR: usize = 20;
 const GONE: &str = "This page can't be shown now.";
+const UNREAD: &str = "The text of this page can't be loaded now.";
 
 /// What the part shows. It is in the context.
 #[derive(Clone, Copy)]
@@ -48,6 +50,8 @@ struct Sheet {
     refused: u8,
     asked: bool,
     text: Option<PageText>,
+    /// The text didn't come the last time.
+    unread: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +61,8 @@ struct Sheets {
     column: RwSignal<Option<Column>>,
     problem: RwSignal<Option<String>>,
     all: RwSignal<Vec<Sheet>>,
+    /// Nobody could say a new address of the pictures.
+    stuck: RwSignal<bool>,
     /// The page that someone is at, and those that are near.
     at: RwSignal<usize>,
     near: RwSignal<Range<usize>>,
@@ -81,6 +87,7 @@ pub fn draw(shell: Shell) -> AnyView {
         column: RwSignal::new(None),
         problem: RwSignal::new(None),
         all: RwSignal::new(vec![]),
+        stuck: RwSignal::new(false),
         at: RwSignal::new(0),
         near: RwSignal::new(0..0),
         went: StoredValue::new(None),
@@ -99,6 +106,12 @@ pub fn draw(shell: Shell) -> AnyView {
     Effect::new(move |_| open(of.get()));
     let resized = window_event_listener(resize, move |_| sheets.look());
     on_cleanup(move || resized.remove());
+    let link = shell.link();
+    again(
+        move || sheets.lacks_something(),
+        move || link.get() == Link::Online,
+        move || sheets.retry(false),
+    );
     let here = Memo::new(move |_| sheets.column.with(Option::is_some));
     let problem = move || {
         let text = sheets.problem.get()?;
@@ -175,6 +188,7 @@ impl Sheets {
             let count = column.as_ref().map_or(0, Column::len);
             self.near.set(0..0);
             self.all.set(vec![Sheet::default(); count]);
+            self.stuck.set(false);
             self.column.set(column);
             once_drawn(move || self.look());
         });
@@ -317,6 +331,7 @@ impl Sheets {
                     column.renewed(pages, now);
                 }
             });
+            self.stuck.set(!came);
             if came {
                 self.load();
             }
@@ -332,6 +347,31 @@ impl Sheets {
             }
         });
         self.renew(true);
+    }
+
+    /// Whether an answer didn't come that nothing else asks for again. Tracks it.
+    fn lacks_something(&self) -> bool {
+        self.stuck.get() || self.all.with(|all| all.iter().any(|sheet| sheet.unread))
+    }
+
+    /// Asks again for what didn't come. `all` is for a click: also for the pictures that
+    /// didn't come from a new address either. What is said about them stays until the answer.
+    fn retry(self, all: bool) {
+        let refused = |sheet: &Sheet| all && sheet.refused > 1;
+        if self.all.with_untracked(|all| all.iter().any(refused)) {
+            self.stuck.set(true);
+            self.all.update(|all| {
+                for sheet in all.iter_mut() {
+                    sheet.refused = 0;
+                }
+            });
+        }
+        if self.stuck.get_untracked() {
+            self.renew(true);
+        }
+        for page in self.near.get_untracked() {
+            self.read(page);
+        }
     }
 
     /// What a page says, for whoever can't see it, or wants to copy from it.
@@ -359,8 +399,8 @@ impl Sheets {
             }
             self.all.update(|all| {
                 if let Some(sheet) = all.get_mut(page) {
-                    // Without an answer it is asked for when it comes near again.
                     sheet.asked = text.is_some();
+                    sheet.unread = text.is_none();
                     sheet.text = text;
                 }
             });
@@ -371,15 +411,30 @@ impl Sheets {
         self.all.with(Vec::len)
     }
 
+    fn is_unread(&self, page: usize) -> bool {
+        self.all
+            .with(|all| all.get(page).is_some_and(|sheet| sheet.unread))
+    }
+
+    fn try_again(self) -> AnyView {
+        view! {
+            <button class="button" type="button" on:click=move |_| self.retry(true)>
+                "Try again"
+            </button>
+        }
+        .into_any()
+    }
+
     /// The text of a page, or why there is none.
     fn said(self, page: usize) -> String {
         self.all.with(|all| {
-            let text = all.get(page).and_then(|sheet| sheet.text.as_ref());
-            match text {
+            let sheet = all.get(page);
+            match sheet.and_then(|sheet| sheet.text.as_ref()) {
                 Some(text) if text.text.trim().is_empty() => {
                     "This page has no text, only what is drawn on it.".into()
                 }
                 Some(text) => text.text.clone(),
+                None if sheet.is_some_and(|sheet| sheet.unread) => UNREAD.into(),
                 None => "Loading…".into(),
             }
         })
@@ -477,6 +532,9 @@ impl Sheets {
                 >
                     {move || self.said(self.at.get())}
                 </div>
+                <Show when=move || self.is_unread(self.at.get())>
+                    <div class="actions">{self.try_again()}</div>
+                </Show>
             </Show>
             <div
                 class="sheets"
@@ -500,13 +558,16 @@ impl Sheets {
             self.all
                 .with(|all| all.get(page).and_then(|sheet| sheet.picture.clone()))
         });
-        let is_broken = Memo::new(move |_| {
+        let readable = Memo::new(move |_| {
             self.column.track();
-            let readable = self.with(|column| column.readable(page)) == Some(true);
+            self.with(|column| column.readable(page)) == Some(true)
+        });
+        let is_broken = Memo::new(move |_| {
             let refused = self
                 .all
                 .with(|all| all.get(page).map_or(0, |sheet| sheet.refused));
-            !readable || refused > 1
+            let is_stuck = self.stuck.get() && picture.with(Option::is_none);
+            !readable.get() || refused > 1 || is_stuck
         });
         let lacks = Memo::new(move |_| {
             self.all.with(|all| {
@@ -528,7 +589,9 @@ impl Sheets {
         };
         let drawn = move || {
             if is_broken.get() {
-                return Some(view! { <p class="hint">{GONE}</p> }.into_any());
+                // The server can't read some pages at all.
+                let again = readable.get().then(|| self.try_again());
+                return Some(view! { <p class="hint">{GONE} " " {again}</p> }.into_any());
             }
             let address = picture.get()?.address;
             let image = view! { <img src=address alt="" on:error=move |_| self.refused(page) /> };

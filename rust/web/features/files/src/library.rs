@@ -22,7 +22,7 @@ use aulora_client_files::{
 };
 use aulora_web_attachments::{Arrived, Care, Pick, PickFolder, Tray, drop_files};
 use aulora_web_identity::moment;
-use aulora_web_shell::{Place, Route, Shell, piece};
+use aulora_web_shell::{Place, Route, Shell, failed, piece};
 use aulora_web_ui::{For, Show, TextField, fresh_id};
 use aulora_web_workspace::workspace;
 use leptos::prelude::*;
@@ -241,9 +241,7 @@ pub fn library(shell: Shell, place: Place, inside: Inside) -> AnyView {
                     <Show when=move || lists.shelf.with(|shelf| *shelf == Shelf::Deleted)>
                         <p class="hint">"A deleted file can be brought back for 30 days."</p>
                     </Show>
-                    <p class="problem" role="alert">
-                        {move || lists.problem.get()}
-                    </p>
+                    {failed(shell, move || lists.problem.get(), move || lists.retry())}
                     <Show when=move || lists.closed.get()>
                         <p>"You can't see the files here."</p>
                     </Show>

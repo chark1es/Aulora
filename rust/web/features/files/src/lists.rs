@@ -300,6 +300,16 @@ impl Lists {
         });
     }
 
+    /// Asks again for what [`Lists::problem`] is about. A list with a stream only lacks its next
+    /// page.
+    pub fn retry(&self) {
+        if self.follows() {
+            self.more();
+        } else {
+            self.load();
+        }
+    }
+
     /// Reads the list. Tracks it. `None` until it is here.
     pub fn read<T>(&self, read: impl FnOnce(&Files) -> T) -> Option<T> {
         self.files.with(|files| files.as_ref().map(read))
