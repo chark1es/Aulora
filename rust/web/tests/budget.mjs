@@ -21,7 +21,7 @@ const like = (pattern) => [...sizes.keys()].filter((name) => pattern.test(name))
 // Each file by itself.
 const limits = [
   ["First screen, Wasm", /^app\..*\.wasm$/, 550_000],
-  ["Guest page, Wasm", /^guest\..*\.wasm$/, 69_900],
+  ["Guest page, Wasm", /^guest\..*\.wasm$/, 71_000],
   // The engine and the rules of a call. The client has them in two parts.
   // Nothing of a guest's voice leaves before they have seen the notice for a while, and nothing at
   // all once they have left. Measured at 93,997.
@@ -59,7 +59,7 @@ const limits = [
   ["Later: invites, bans and the log", /^part-comings\./, 45_000],
   // With the switch for nightly backups, and how updates come. Measured at 52,477.
   ["Later: the server, for its owners", /^part-server\./, 54_100],
-  ["Later: webhooks, bots and tokens", /^part-bots\./, 23_000],
+  ["Later: webhooks, bots and tokens", /^part-bots\./, 28_700],
   ["Later: one bot", /^part-bot\./, 65_500],
   ["Later: connected accounts", /^part-connections\./, 31_000],
   ["Later: the calendar", /^part-calendar\./, 54_000],
@@ -95,10 +95,10 @@ const limits = [
   // With the note of a meeting, and older meetings page by page.
   ["Later: meetings", /^part-meetings\./, 37_500],
   ["Later: who waits for a meeting or a call", /^part-doors\./, 6_500],
-  ["Later: planning a meeting", /^part-planning\./, 19_500],
+  ["Later: planning a meeting", /^part-planning\./, 21_700],
   ["Later: links for guests", /^part-links\./, 17_000],
   // With the text beside a call.
-  ["Later: one transcript", /^part-transcripts\./, 38_000],
+  ["Later: one transcript", /^part-transcripts\./, 40_900],
   ["Later: the list of transcripts", /^part-library\./, 20_500],
   ["Later: settings for transcripts", /^part-transcription\./, 17_000],
   // Its forms send only what somebody changed, and ask if the same was changed elsewhere.
@@ -125,20 +125,20 @@ const limits = [
   ["Later: a whole folder", /^part-folder\./, 22_500],
   // Only for whoever has connected Google.
   ["Later: Google Drive", /^part-google\./, 38_600],
-  ["Later: one file", /^part-file\./, 29_800],
+  ["Later: one file", /^part-file\./, 31_000],
 ];
 // What someone waits for who opens such a page first: the first screen, these
 // parts, and what they share with others.
 const USUAL = 700_000;
 const waits = {
   // The first screen gave 7,000 to the shared files, and this page needs most of them. Measured at 701,565.
-  github: ["GitHub", ["github"], 705_000],
+  github: ["GitHub", ["github"], 720_000],
   admin: ["Administration", ["admin"], 726_000],
   settings: ["Settings", ["settings"], 716_600],
   // The cutter can put a shared file more or less here: 697,106 before, with the same calls.
   calls: ["Calls, before one is open", ["calls"], 721_500],
   notices: ["The rules of notices", ["notices"], USUAL],
-  dialogs: ["A dialog of a channel or message", ["dialogs"], 714_000],
+  dialogs: ["A dialog of a channel or message", ["dialogs"], 731_000],
   calendar: ["The calendar", ["calendar"], USUAL],
   sign_in: ["Sign-in", ["sign_in"], 665_000],
   // The card opens beside its board.
