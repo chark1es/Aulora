@@ -49,17 +49,19 @@ fn normal(content: &CellContent) -> CellContent {
     }
 }
 
+/// The style that a row gives to its cells, if it has one.
+pub(crate) fn row_style(xml: &Xml, node: usize) -> Option<u32> {
+    let is_own = matches!(xml.attribute(node, "customFormat"), Some("1" | "true"));
+    let style = xml.attribute(node, "s").and_then(|v| v.parse().ok());
+    is_own.then(|| style.unwrap_or(0))
+}
+
 /// The style a cell that doesn't exist yet shows: its row's, else its column's.
 pub(crate) fn inherited(xml: &Xml, grid: &Grid, row: u32, col: u32) -> u32 {
-    let number = |node, name: &str| {
-        xml.attribute(node, name)
-            .and_then(|v| v.parse::<u32>().ok())
-    };
-    if let Ok(found) = grid.rows.binary_search_by_key(&row, |r| r.number) {
-        let node = grid.rows[found].node;
-        if matches!(xml.attribute(node, "customFormat"), Some("1" | "true")) {
-            return number(node, "s").unwrap_or(0);
-        }
+    if let Ok(found) = grid.rows.binary_search_by_key(&row, |r| r.number)
+        && let Some(style) = row_style(xml, grid.rows[found].node)
+    {
+        return style;
     }
     let mut columns = grid.columns.iter();
     let holds = columns.find(|(first, last, _)| (*first..=*last).contains(&col));

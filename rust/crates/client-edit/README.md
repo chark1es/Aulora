@@ -43,6 +43,8 @@ number loses what it was. So a cell takes something for a number, money, a day o
   part for amounts below nought.
 - **A number says by which format it was read.** `20` is something else in a cell for dollars, for percentages and for
   days. If others have given the cell another format meanwhile, the server doesn't take the number.
+- **A cell that isn't there has the format of its row or its column** (`Workbook::lines`), as in Excel. `5` in a column of
+  percentages is 5% also in a cell that nobody has filled yet.
 - **A percent sign counts only where it means that.** `25` is 25% in a cell with the format `0%`, and stays 25 with
   `0"%"`, where the sign is only a word. Each part of a format says it for the numbers that it shows.
 - **Two versions of a workbook are compared by the number and by what it is of.** If one has another amount and the other

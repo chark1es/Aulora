@@ -965,6 +965,8 @@ pub(super) fn workbook(book: &Book, window: &Window) -> wire::Workbook {
             cells: cells.collect(),
             parted: parted.collect(),
         }],
+        // Google has the format of each cell.
+        lines: Vec::new(),
         // Google counts as Excel usually does, from March 1900 on.
         from_1904: false,
     }

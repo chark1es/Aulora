@@ -264,6 +264,8 @@ fn what_a_formula_reads_is_told_by_its_sheets_and_cells() {
     assert_eq!(known("SUM(FixedCosts)"), (true, true));
     assert_eq!(known("TODAY()+Costs!B7"), (true, false));
     assert!(!known("INDIRECT(\"B2\")").0 && !known("CELL(\"row\")").0);
+    // How a word is spoken isn't in what a cell holds.
+    assert!(!known("PHONETIC(A1)").0);
     let defined = |bytes: &[u8]| open(Format::Xlsx, bytes).defined().unwrap();
     assert!(
         defined(&budget)

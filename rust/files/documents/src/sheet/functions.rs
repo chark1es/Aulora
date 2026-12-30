@@ -100,6 +100,11 @@ pub(crate) fn reads_nothing(name: &str) -> bool {
     all.iter().any(|own| own.eq_ignore_ascii_case(name))
 }
 
+/// Whether a function also reads what a cell doesn't show, such as how a word is spoken.
+pub(crate) fn reads_more(name: &str) -> bool {
+    name.eq_ignore_ascii_case("PHONETIC")
+}
+
 /// How many arguments a function takes.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Arity {

@@ -402,6 +402,7 @@ mod tests {
                 cells: cells.iter().map(cell).collect(),
                 parted: vec![],
             }],
+            lines: vec![],
             from_1904: false,
         }
     }

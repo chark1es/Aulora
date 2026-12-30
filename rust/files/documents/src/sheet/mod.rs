@@ -1,6 +1,7 @@
 //! Excel workbooks: the cells as an outline, and setting one or more of them.
 
 mod address;
+mod around;
 mod book;
 mod calc;
 mod depend;
@@ -20,6 +21,8 @@ mod syntax;
 mod value;
 mod write;
 
+pub use around::{Conditions, Inherited};
+pub(crate) use around::{conditions, inherited_styles};
 pub(crate) use book::ids;
 pub(crate) use calc::calculate;
 pub use calc::{Calculated, Outcome, Scope};

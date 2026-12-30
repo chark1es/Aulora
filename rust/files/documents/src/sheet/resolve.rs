@@ -230,7 +230,8 @@ impl<'a> Resolver<'a> {
                 }
                 Item::Call { name, token } => {
                     let is_free = self.is_free && functions::reads_nothing(&name);
-                    if !is_free && !functions::pure(&name) {
+                    let is_more = self.is_free && functions::reads_more(&name);
+                    if is_more || !is_free && !functions::pure(&name) {
                         return None;
                     }
                     let upper = name.to_ascii_uppercase();
