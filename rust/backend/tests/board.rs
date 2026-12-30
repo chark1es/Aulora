@@ -892,6 +892,7 @@ async fn comments_are_paged_moderated_and_limited() {
     };
     let remove = || DeleteComment {
         comment: first.clone(),
+        revision: None,
     };
     assert_eq!(
         code(run(&server, "theo", change(0, "x")).await),
@@ -1180,9 +1181,16 @@ async fn a_board_is_followed_and_resumed_without_a_gap() {
         }
     }
     assert_eq!(body.as_deref(), Some("Hello again"));
-    run(&server, "boss", DeleteCard { card: two })
-        .await
-        .unwrap();
+    run(
+        &server,
+        "boss",
+        DeleteCard {
+            card: two,
+            revision: None,
+        },
+    )
+    .await
+    .unwrap();
     let Some(Server::Closed { error, .. }) = vera.next().await else {
         panic!()
     };
@@ -1248,8 +1256,76 @@ async fn whoever_is_taken_off_a_board_hears_nothing_more() {
     let left = read(&server, &card).await.summary;
     assert_eq!((left.assignees, left.revision), (ids(&["mira"]), 2));
 
-    run(&server, "boss", DeleteBoard { board }).await.unwrap();
+    run(
+        &server,
+        "boss",
+        DeleteBoard {
+            board,
+            revision: None,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(event(vera).await.2, None);
+    server.close().await;
+}
+
+/// Between the question and the yes, somebody else can write something that nobody has seen yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_deleted_that_was_changed_since_the_question() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let board = board(&server, false, &[]).await;
+    let card = card(&server, &board, "todo", "Old room").await;
+    let comment = AddComment {
+        card: card.clone(),
+        body: "Bring nails".into(),
+        mentions: vec![],
+    };
+    let comment = run(&server, "mira", comment).await.unwrap();
+    let edit = EditComment {
+        comment: comment.clone(),
+        revision: 0,
+        body: "Bring tar".into(),
+    };
+    run(&server, "mira", edit).await.unwrap();
+    let rename = UpdateCard {
+        title: Some("New room".into()),
+        ..UpdateCard::new(card.clone(), 0)
+    };
+    run(&server, "mira", rename).await.unwrap();
+    let rename = UpdateBoard {
+        name: Some("New rooms".into()),
+        ..settings(&board, 0)
+    };
+    run(&server, "boss", rename).await.unwrap();
+
+    for (seen, is_done) in [(0, false), (1, true)] {
+        let revision = Some(seen);
+        let comment = DeleteComment {
+            comment: comment.clone(),
+            revision,
+        };
+        let card = DeleteCard {
+            card: card.clone(),
+            revision,
+        };
+        let board = DeleteBoard {
+            board: board.clone(),
+            revision,
+        };
+        for done in [
+            run(&server, "mira", comment).await,
+            run(&server, "boss", card).await,
+            run(&server, "boss", board).await,
+        ] {
+            assert_eq!(done.is_ok(), is_done);
+            if !is_done {
+                assert_eq!(code(done), Code::Conflict);
+            }
+        }
+    }
     server.close().await;
 }
 
@@ -1272,12 +1348,29 @@ async fn a_deleted_board_goes_at_once_and_its_rest_survives_a_dead_worker() {
     )
     .await;
     assert_eq!(
-        code(run(&server, "mira", DeleteCard { card: gone.clone() }).await),
+        code(
+            run(
+                &server,
+                "mira",
+                DeleteCard {
+                    card: gone.clone(),
+                    revision: None
+                }
+            )
+            .await
+        ),
         Code::Denied
     );
     // Sent twice at once under one ID, it happens once.
     let (boss, _) = server.sign_in("boss").await;
-    let delete = call("delete", server.now(), &DeleteCard { card: gone.clone() });
+    let delete = call(
+        "delete",
+        server.now(),
+        &DeleteCard {
+            card: gone.clone(),
+            revision: None,
+        },
+    );
     let (a, b) = tokio::join!(
         execute(&server.state, &boss, &delete),
         execute(&server.state, &boss, &delete)
@@ -1301,6 +1394,7 @@ async fn a_deleted_board_goes_at_once_and_its_rest_survives_a_dead_worker() {
         "boss",
         DeleteBoard {
             board: board.clone(),
+            revision: None,
         },
     )
     .await
@@ -1310,7 +1404,17 @@ async fn a_deleted_board_goes_at_once_and_its_rest_survives_a_dead_worker() {
     let late = run(&server, "mira", new_card(&board, "todo", "x")).await;
     assert_eq!(code(late), Code::NotFound);
     assert_eq!(
-        code(run(&server, "boss", DeleteBoard { board }).await),
+        code(
+            run(
+                &server,
+                "boss",
+                DeleteBoard {
+                    board,
+                    revision: None
+                }
+            )
+            .await
+        ),
         Code::NotFound
     );
     // A worker took the job and died. Another one takes over when the lease ends,

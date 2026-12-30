@@ -23,6 +23,32 @@ pub fn color(color: Color) -> Rgba {
     c(color)
 }
 
+/// Asks before something that can't be undone: the question, what that means, and the word for yes.
+///
+/// `seen` stands for what the person sees of it now, and comes back with the yes. Until then others
+/// can change it, and so can the same person in another window. So hand it on to whoever compares it,
+/// and never act on what is there by then.
+pub fn ask<T: 'static>(
+    (question, detail, yes): (&str, &str, &str),
+    seen: T,
+    w: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(T, &mut App) + 'static,
+) {
+    let answers = [
+        gpui::PromptButton::cancel("Cancel"),
+        gpui::PromptButton::new(yes.to_owned()),
+    ];
+    let level = gpui::PromptLevel::Warning;
+    let answer = w.prompt(level, question, Some(detail), &answers, cx);
+    cx.spawn(async move |cx| {
+        if matches!(answer.await, Ok(1)) {
+            cx.update(|cx| then(seen, cx));
+        }
+    })
+    .detach();
+}
+
 /// Read out by screen readers when it changes, and not seen. Empty says nothing.
 pub fn spoken(id: impl Into<SharedString>, words: impl Into<SharedString>) -> Stateful<Div> {
     let (id, words) = (id.into(), words.into());

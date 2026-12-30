@@ -12,10 +12,7 @@ use aulora_client_files::words::{clean, size};
 use aulora_local_files::{REMOVE, SEND, WARNING};
 use aulora_ui_gpui::kit::{self, Kind};
 use aulora_workspace::Route;
-use gpui::{
-    App, Context, Div, PathPromptOptions, PromptButton, PromptLevel, SharedString, Window,
-    prelude::*,
-};
+use gpui::{App, Context, Div, PathPromptOptions, SharedString, Window, prelude::*};
 
 use super::CardView;
 use crate::{
@@ -119,23 +116,16 @@ impl CardView {
     }
 
     fn ask_to_detach(&self, file: FileInfo, w: &mut Window, cx: &mut Context<Self>) {
-        let answers = [PromptButton::cancel("Cancel"), PromptButton::new("Remove")];
-        let answer = w.prompt(
-            PromptLevel::Warning,
+        let words = (
             "Remove this file from the card?",
-            Some("It is deleted if no other card has it."),
-            &answers,
-            cx,
+            "It is deleted if no other card has it.",
+            "Remove",
         );
-        cx.spawn(async move |this, cx| {
-            if matches!(answer.await, Ok(1)) {
-                let _ = this.update(cx, |this, cx| {
-                    let (desk, id) = (this.desk.clone(), this.id.clone());
-                    desk.with(cx, |boards, now| boards.detach(&id, &file.id, now));
-                });
-            }
-        })
-        .detach();
+        let (desk, id) = (self.desk.clone(), self.id.clone());
+        // Nobody changes a file under its ID.
+        kit::ask(words, file.id, w, cx, move |file, cx| {
+            desk.with(cx, |boards, now| boards.detach(&id, &file, now));
+        });
     }
 
     pub(super) fn files(&self, card: &Card, cx: &Context<Self>) -> Div {

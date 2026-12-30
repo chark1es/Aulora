@@ -13,8 +13,8 @@ use aulora_ui_gpui::{
     kit::{self, Kind},
 };
 use gpui::{
-    AnyElement, App, Context, Div, Focusable as _, InteractiveText, KeyDownEvent, Modifiers,
-    PromptButton, PromptLevel, Role, SharedString, StyledText, Window, div, prelude::*,
+    AnyElement, App, Context, Div, Focusable as _, InteractiveText, KeyDownEvent, Modifiers, Role,
+    SharedString, StyledText, Window, div, prelude::*,
 };
 use jiff::tz::TimeZone;
 
@@ -186,24 +186,19 @@ impl CardView {
         cx.notify();
     }
 
-    fn ask_to_delete(&self, comment: Id, w: &mut Window, cx: &mut Context<Self>) {
-        let answers = [PromptButton::cancel("Cancel"), PromptButton::new("Delete")];
-        let answer = w.prompt(
-            PromptLevel::Warning,
+    /// `seen` is its revision as it stands there.
+    fn ask_to_delete(&self, comment: Id, seen: i64, w: &mut Window, cx: &mut Context<Self>) {
+        let words = (
             "Delete this comment?",
-            Some("It can’t be brought back."),
-            &answers,
-            cx,
+            "It can’t be brought back.",
+            "Delete",
         );
-        cx.spawn(async move |this, cx| {
-            if matches!(answer.await, Ok(1)) {
-                let _ = this.update(cx, |this, cx| {
-                    let (desk, id) = (this.desk.clone(), this.id.clone());
-                    desk.with(cx, |boards, now| boards.delete_comment(&id, &comment, now));
-                });
-            }
-        })
-        .detach();
+        let (desk, id) = (self.desk.clone(), self.id.clone());
+        kit::ask(words, seen, w, cx, move |seen, cx| {
+            desk.with(cx, |boards, now| {
+                boards.delete_comment(&id, &comment, seen, now)
+            });
+        });
     }
 
     // Drawing.
@@ -379,7 +374,7 @@ impl CardView {
         let spot = Spot::EditComment(comment.id.clone());
         let editing = self.text(&spot, "comment", "Save", w, cx);
         let is_editing = editing.is_some();
-        let gone = comment.id.clone();
+        let (gone, seen) = (comment.id.clone(), comment.revision);
         let button = |part: &str, words: &'static str| {
             kit::button(colors, id(part), words, Kind::Quiet, true)
                 .aria_label(format!("{words} the comment of {name}"))
@@ -438,7 +433,7 @@ impl CardView {
                                 })
                                 .child(button("delete", "Delete").on_click(cx.listener(
                                     move |this, _, w, cx| {
-                                        this.ask_to_delete(gone.clone(), w, cx);
+                                        this.ask_to_delete(gone.clone(), seen, w, cx);
                                     },
                                 ))),
                         )

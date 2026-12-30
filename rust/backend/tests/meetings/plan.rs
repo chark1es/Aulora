@@ -149,6 +149,7 @@ async fn a_meeting_has_one_note_that_is_found_again() {
     open::<Meetings>(&mut socket, "meetings").await;
     let gone = DeleteNote {
         note: first.clone(),
+        revision: None,
     };
     hall.run(&mira, &gone).await.unwrap();
     let change: MeetingChange = event(&mut socket, "meeting").await;

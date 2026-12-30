@@ -634,6 +634,27 @@ withBoard("a line for the checklist that is refused comes back", async ({ owner,
   await expect(left).toHaveCount(0);
 });
 
+withBoard("a line that somebody else has written anew isn't removed unseen", async ({ owner, trail }) => {
+  const id = trail.cards["Buy tar"];
+  const page = await owner.open(`/board/${trail.id}/card/${id}`);
+  const own = sheet(page, "Buy tar");
+  const elsewhere = (revision, text) =>
+    owner.run("board.update_card", { card: id, revision, checklist: [{ id: "room", text, done: false }] });
+  await elsewhere(0, "Book the old room");
+  await own.getByRole("button", { name: "Actions for Book the old room" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("textbox", { name: "Text" })).toHaveValue("Book the old room");
+  await elsewhere(1, "Confirm the new room");
+  await expect(own.getByText("Confirm the new room", { exact: true })).toHaveCount(1);
+  await press(dialog, "Remove");
+  await expect(dialog).toContainText("The line says “Confirm the new room” now.");
+  const lines = async () => (await owner.ask("board.card", { card: id })).checklist.map((line) => line.text);
+  expect(await lines()).toEqual(["Confirm the new room"]);
+  await press(dialog, "Remove");
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(lines).toEqual([]);
+});
+
 withBoard("a line for the checklist is still in its field when the card is opened again", async ({ owner, trail }) => {
   const place = `/board/${trail.id}/card/${trail.cards["Buy tar"]}`;
   const page = await owner.open(place);

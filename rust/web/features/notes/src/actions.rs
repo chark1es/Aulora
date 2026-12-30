@@ -10,7 +10,7 @@ use aulora_api::{
 use aulora_client_notes::{Retag, Shelves};
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
-use aulora_web_ui::{Choice, Confirm, Dialog, For, Show, TextField, Toggle};
+use aulora_web_ui::{Choice, Dialog, For, Question, Show, TextField, Toggle};
 use leptos::prelude::*;
 
 const FIRST_COLOR: &str = "#c2410c";
@@ -194,13 +194,18 @@ pub fn NoteDialog(shelf: Shelf, chosen: RwSignal<Option<Id>>) -> impl IntoView {
     };
     let asking = RwSignal::new(None::<Id>);
     let sure = follow(asking);
-    let delete = Callback::new(move |()| {
-        let Some(note) = asking.get_untracked() else {
+    let about = Callback::new(move |()| {
+        let note = shelf.note(&asking.get()?)?;
+        Some((note.id, note.revision))
+    });
+    let delete = Callback::new(move |seen: Option<(Id, i64)>| {
+        let Some((note, revision)) = seen else {
             return;
         };
+        let revision = Some(revision);
         let from = shell.route().get_untracked();
         let here = from == Some(Route::Note(note.clone()));
-        run(shell, DeleteNote { note }, move |()| {
+        run(shell, DeleteNote { note, revision }, move |()| {
             if here {
                 shell.follow(from.as_ref(), &Route::Notes);
             }
@@ -243,8 +248,9 @@ pub fn NoteDialog(shelf: Shelf, chosen: RwSignal<Option<Id>>) -> impl IntoView {
                 </Show>
             </div>
         </Dialog>
-        <Confirm
+        <Question
             open=sure
+            about
             title="Delete this note?"
             text="Its history goes with it. It can't be brought back. An archived note can."
             action="Delete the note"
@@ -376,7 +382,8 @@ pub fn FolderDialog(shelf: Shelf, chosen: RwSignal<Option<Folder>>) -> impl Into
     });
     let delete = move |_| {
         if let Some(folder) = id.get_untracked() {
-            run(shell, DeleteFolder { folder }, move |()| {
+            let revision = Some(revision());
+            run(shell, DeleteFolder { folder, revision }, move |()| {
                 open.try_set(false);
             });
         }
@@ -464,7 +471,6 @@ pub fn TagDialog(shelf: Shelf, chosen: RwSignal<Option<Tag>>) -> impl IntoView {
     });
     let edits = Memo::new(move |_| shelf.may(|rights| rights.edit().is_ok()));
     let deletes = Memo::new(move |_| shelf.may(|rights| rights.delete().is_ok()));
-    let id = move || chosen.with_untracked(|own| own.as_ref().map(|own| own.id.clone()));
     let send = move |over_theirs: bool| {
         let command = match untrack(what) {
             Some(Retag::Send(command)) => command,
@@ -482,8 +488,12 @@ pub fn TagDialog(shelf: Shelf, chosen: RwSignal<Option<Tag>>) -> impl IntoView {
         send(false);
     };
     let delete = move |_| {
-        let Some(tag) = id() else { return };
-        run(shell, DeleteTag { tag }, move |()| {
+        // The tag as it was when someone opened this, because that is what stands here.
+        let Some(seen) = chosen.get_untracked() else {
+            return;
+        };
+        let (tag, revision) = (seen.id, Some(seen.revision));
+        run(shell, DeleteTag { tag, revision }, move |()| {
             open.try_set(false);
         });
     };

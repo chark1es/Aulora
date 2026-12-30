@@ -1765,7 +1765,13 @@ async fn a_card_wakes_whom_it_is_for_and_hardly_anyone_else() {
     assert_eq!(woken().await, ["theo"]);
     world.run("owner", say(&["theo"])).await.unwrap();
     world
-        .run("owner", board::DeleteCard { card: card.clone() })
+        .run(
+            "owner",
+            board::DeleteCard {
+                card: card.clone(),
+                revision: None,
+            },
+        )
         .await
         .unwrap();
     assert_eq!(woken().await, nobody);
@@ -2114,7 +2120,13 @@ async fn a_change_arrives_alone_and_a_deleted_card_goes() {
     let (kind, data) = event().await;
     assert_eq!((kind.as_str(), &data["until"]), ("seen", &json!(entry.at)));
     world
-        .run("owner", board::DeleteCard { card })
+        .run(
+            "owner",
+            board::DeleteCard {
+                card,
+                revision: None,
+            },
+        )
         .await
         .unwrap();
     let (kind, data) = event().await;

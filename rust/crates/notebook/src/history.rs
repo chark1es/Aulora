@@ -196,12 +196,8 @@ impl Page {
     /// that is the question ([`Page::has_earlier`]): what would change here with the other version.
     /// Nothing if there is no conflict. Made anew by each call.
     pub fn conflict(&self) -> Option<Compared> {
-        let editing = self.editing.as_ref().filter(|_| self.contested)?;
-        let other = match editing.earlier() {
-            Some(earlier) => earlier.clone(),
-            None => Text::of(self.note.as_ref()?),
-        };
-        Some(Compared::texts(&editing.text, &other))
+        let other = self.other()?;
+        Some(Compared::texts(&self.editing.as_ref()?.text, &other))
     }
 
     /// Either side of a comparison can be another one now.
@@ -220,12 +216,25 @@ impl Page {
 }
 
 impl Notebook {
-    /// Someone wants to see what happened to an open note. [`Page::history`] has it then, and
-    /// stays up to date. Call it again to load what couldn't be loaded.
+    /// For each view that shows what happened to an open note. [`Page::history`] has it then, and
+    /// stays up to date until each of them has called [`Notebook::look_away`].
     pub fn look_back(&mut self, note: &Id, now: Now) -> Out {
-        let mut out = Out::default();
+        if let Some((_, looks)) = self.left.get_mut(note) {
+            *looks += 1;
+        }
         if let Some(page) = self.pages.get_mut(note) {
-            page.history.get_or_insert_default().again();
+            page.looks += 1;
+            page.history.get_or_insert_default();
+        }
+        self.look_again(note, now)
+    }
+
+    /// Someone wants to load what couldn't be loaded of the history.
+    pub fn look_again(&mut self, note: &Id, now: Now) -> Out {
+        let mut out = Out::default();
+        let page = self.pages.get_mut(note);
+        if let Some(history) = page.and_then(|page| page.history.as_mut()) {
+            history.again();
             out.say(Say::Note(note.clone()));
             self.go(note, now, &mut out);
         }
@@ -244,17 +253,30 @@ impl Notebook {
         self.finish(out, now)
     }
 
-    /// Someone is done with the history.
+    /// A view is done with the history. It goes with the last one.
     pub fn look_away(&mut self, note: &Id, now: Now) -> Out {
         let mut out = Out::default();
         if let Some((_, looks)) = self.left.get_mut(note) {
-            *looks = false;
+            *looks = looks.saturating_sub(1);
         }
         if let Some(page) = self.pages.get_mut(note) {
-            page.history = None;
+            page.looks = page.looks.saturating_sub(1);
+            if page.looks == 0 {
+                self.drop_history(note);
+            }
             out.say(Say::Note(note.clone()));
         }
         self.finish(out, now)
+    }
+
+    /// Nobody looks at the history any more. An answer that is still to come is about this one, and
+    /// not about the next.
+    pub(crate) fn drop_history(&mut self, note: &Id) {
+        if let Some(page) = self.pages.get_mut(note) {
+            (page.history, page.looks) = (None, 0);
+        }
+        let list = Asked::History(note.clone());
+        self.asks.retain(|_, asked| *asked != list);
     }
 
     /// Compares a version, by the number of its entry.

@@ -270,8 +270,9 @@ impl Seen<'_> {
                     list.tap("move", "Move", "", target, "Choose");
                 }
                 let empty = self.book.shelves().is_some_and(|all| all.is_empty(id));
-                if deletes && empty {
-                    let ask = self.ask(Sure::DeleteFolder(id.clone()));
+                let folder = self.book.shelves().and_then(|all| all.folder(id));
+                if let Some(folder) = folder.filter(|_| deletes && empty) {
+                    let ask = self.ask(Sure::DeleteFolder(id.clone(), folder.revision));
                     list.tap("delete", "Delete", "", ask, "Delete").is_danger = true;
                 } else if deletes {
                     let words = "Only an empty folder can be deleted. Archived notes count too.";
@@ -283,8 +284,11 @@ impl Seen<'_> {
                     let edit = self.open(Pane::Name(Name::EditTag(id.clone())));
                     list.tap("edit", "Change its name or color", "", edit, "Change");
                 }
-                if deletes {
-                    let ask = self.ask(Sure::DeleteTag(id.clone()));
+                let tags = self.book.shelves().map(|all| all.tags());
+                let mut tags = tags.unwrap_or_default().into_iter();
+                let tag = tags.find(|tag| tag.id == *id);
+                if let Some(tag) = tag.filter(|_| deletes) {
+                    let ask = self.ask(Sure::DeleteTag(id.clone(), tag.revision));
                     list.tap("delete", "Delete", "", ask, "Delete").is_danger = true;
                 }
             }

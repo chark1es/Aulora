@@ -3,6 +3,7 @@
 
 use aulora_api::Id;
 use aulora_boards::{Stray, StrayKey};
+use aulora_client_chat::seen::Seen;
 use aulora_ui_gpui::kit::{self, Kind};
 use gpui::{App, ClipboardItem, Div, div, prelude::*};
 
@@ -96,9 +97,9 @@ fn one(
         cx.write_to_clipboard(ClipboardItem::new_string(words.clone()));
         own.host.announce("Copied", cx);
     });
-    let (own, place) = (desk.clone(), board.clone());
+    let (own, place, seen) = (desk.clone(), board.clone(), Seen::of(&text));
     let drop = button("drop", "Throw it away".to_owned()).on_click(move |_, _, cx| {
-        own.with(cx, |boards, now| boards.drop_stray(&place, &key, now));
+        own.with(cx, |boards, now| boards.drop_stray(&place, &key, seen, now));
     });
     col()
         .w_full()

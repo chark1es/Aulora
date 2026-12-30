@@ -528,7 +528,7 @@ impl CardView {
                     })
                 };
                 let (first, end) = (at == 0, at + 1 == last);
-                let gone = item.id.clone();
+                let gone = (item.id.clone(), item.text.clone());
                 row()
                     .w_full()
                     .flex_wrap()
@@ -542,8 +542,8 @@ impl CardView {
                         .child(button("down", "Down", !end).when(!end, |x| x.on_click(to(below))))
                         .child(button("remove", "Remove", true).on_click(cx.listener(
                             move |this, _, _, cx| {
-                                let id = gone.clone();
-                                this.change(Change::Item(ItemChange::Remove { id }), cx);
+                                let (id, text) = gone.clone();
+                                this.change(Change::Item(ItemChange::Remove { id, text }), cx);
                             },
                         )))
                     })

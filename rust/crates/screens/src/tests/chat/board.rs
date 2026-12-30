@@ -486,6 +486,25 @@ fn a_card_shows_all_of_it_and_changes_with_a_tap() {
     assert_eq!(sent["dueAt"], json!(1_801_699_199_000_i64));
 }
 
+/// The menu of a line is open while somebody else gives it other words.
+#[test]
+fn a_line_with_new_words_is_not_removed_unseen() {
+    let mut phone = Phone::at_card();
+    let mut card = whole(2, "Card c1");
+    let item = card.checklist[0].id.clone();
+    phone.opens(Pane::Item(id("c1"), item.clone()));
+    assert_eq!(status(&mut phone.client), "Rope");
+    card.checklist[0].text = "Confirm the new room".into();
+    phone.changes("card:c1", 2, "card", value(card));
+    // The finger was on it already.
+    phone.does_board(Act::RemoveItem(id("c1"), item, "Rope".into()));
+    assert!(phone.left("board.update_card").is_empty());
+    assert_eq!(status(&mut phone.client), "Confirm the new room");
+    phone.tap("Remove");
+    let sent = &phone.left("board.update_card")[0]["args"];
+    assert_eq!(sent["checklist"], json!([]));
+}
+
 #[test]
 fn two_people_write_the_same_title() {
     let mut phone = Phone::at_card();
@@ -1138,9 +1157,12 @@ fn nothing_is_deleted_without_a_question() {
     assert!(phone.left("board.delete_card").is_empty());
     phone.act(&Action::Back);
     assert_eq!(view(&mut phone.client).shape.title, "Trail");
-    phone.opens(Pane::Ask(Ask::DeleteCard(id("c1"))));
-    phone.does_board(Act::Sure(Ask::DeleteCard(id("c1"))));
-    assert_eq!(phone.left("board.delete_card").len(), 1);
+    let ask = Ask::DeleteCard(id("c1"), 1);
+    phone.opens(Pane::Ask(ask.clone()));
+    phone.does_board(Act::Sure(ask));
+    let sent = phone.left("board.delete_card");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["args"]["revision"], 1);
     // On the board, where the card goes once the server says so.
     assert!(view(&mut phone.client).shape.wall.is_some());
 }

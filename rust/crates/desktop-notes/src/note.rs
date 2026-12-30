@@ -6,8 +6,9 @@ use aulora_api::{Id, notes::ArchiveNote};
 use aulora_client_chat::{
     document::Tick,
     merge::{carry, follow},
+    seen::Seen,
 };
-use aulora_client_notes::{Mark, mark};
+use aulora_client_notes::{Mark, Text, mark};
 use aulora_notebook::{
     Act, Against, Age, Doing, Notebook, Now, Out, Page, Saving, Say, State, words,
 };
@@ -20,8 +21,7 @@ use aulora_ui_gpui::{
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
-    PromptButton, PromptLevel, SharedString, Stateful, Subscription, WeakEntity, Window, div,
-    prelude::*,
+    SharedString, Stateful, Subscription, WeakEntity, Window, div, prelude::*,
 };
 
 use crate::{compare::Compare, home, model::Model, moment, named, route_to};
@@ -84,6 +84,13 @@ pub(crate) struct NoteView {
     _follows: [Subscription; 5],
 }
 
+/// `had` with what was written here and what somebody else made of it meanwhile. Nothing if both
+/// wrote over the same place: then the one that comes last would stand behind the other.
+fn together(had: &str, mine: &str, there: &str) -> Option<String> {
+    let both = carry(had, mine, there);
+    (both == carry(had, there, mine)).then_some(both)
+}
+
 impl NoteView {
     pub fn new(host: Host, model: Entity<Model>, id: Id, cx: &mut Context<Self>) -> Self {
         let own = |name: &str| host.control_id(&format!("note.{name}"));
@@ -100,7 +107,11 @@ impl NoteView {
             body.observe(cx, Self::field_changed),
             cx.on_release(move |this, cx| {
                 let note = this.id.clone();
+                let looks = this.side == Some(Side::History);
                 closing.update(cx, |model, cx| {
+                    if looks {
+                        model.with(cx, |book, now| book.look_away(&note, now));
+                    }
                     model.with(cx, |book, now| book.close(&note, now));
                 });
             }),
@@ -297,15 +308,34 @@ impl NoteView {
         let changed = |had: &str, mine: &str, there: &str| {
             // What somebody else wrote meanwhile stays, and so does what was written here.
             let both = if is_behind {
-                carry(had, mine, there)
+                together(had, mine, there)
             } else {
-                mine.to_owned()
+                Some(mine.to_owned())
             };
-            (both != there).then_some(both)
+            // This part began from the text that is there now, or from the one that it had.
+            both.map_or_else(
+                || (had.to_owned(), mine.to_owned()),
+                |both| (there.to_owned(), both),
+            )
         };
-        let titled = changed(&self.had.0, &title, page.title());
-        let worded = changed(&self.had.1, &body, page.body());
+        let titles = changed(&self.had.0, &title, page.title());
+        let bodies = changed(&self.had.1, &body, page.body());
+        let is_apart = titles.0 != page.title() || bodies.0 != page.body();
+        let titled = (titles.1 != page.title()).then(|| titles.1.clone());
+        let worded = (bodies.1 != page.body()).then(|| bodies.1.clone());
         self.had = (title, body);
+        if is_apart {
+            // Somebody else has written over the same place since, so nobody guesses.
+            self.typed += 1;
+            let (title, body) = (titles.0, bodies.0);
+            let base = Text { title, body };
+            let (title, body) = (titles.1, bodies.1);
+            let text = Text { title, body };
+            self.with(cx, |book, note, now| {
+                book.typed_apart(note, base, text, now)
+            });
+            return self.sync(cx);
+        }
         if titled.is_none() && worded.is_none() {
             if is_behind {
                 self.sync(cx);
@@ -369,41 +399,63 @@ impl NoteView {
     }
 
     pub fn open_side(&mut self, side: Side, cx: &mut Context<Self>) {
-        self.side = Some(side);
+        self.turn_side(Some(side), cx);
         self.enters = Some(Enter::Side);
-        if side == Side::History {
-            self.with(cx, |book, note, now| book.look_back(note, now));
-        }
         cx.notify();
     }
 
     /// Its history goes with it, and so does the version that shows in the place of the text.
     pub fn close_side(&mut self, cx: &mut Context<Self>) {
-        self.with(cx, |book, note, now| book.look_away(note, now));
-        if self.side.take().is_some() {
+        if self.turn_side(None, cx).is_some() {
             self.enters = Some(Enter::Reading);
         }
     }
 
-    /// Asks first, and then does it.
-    pub fn ask(
+    /// Other windows can show the history of this note too. So this view says only for itself
+    /// whether it needs it. Returns what stood there.
+    fn turn_side(&mut self, side: Option<Side>, cx: &mut Context<Self>) -> Option<Side> {
+        let old = std::mem::replace(&mut self.side, side);
+        let looks = |side| side == Some(Side::History);
+        match (looks(old), looks(side)) {
+            (false, true) => self.with(cx, |book, note, now| book.look_back(note, now)),
+            (true, false) => self.with(cx, |book, note, now| book.look_away(note, now)),
+            _ => {}
+        }
+        old
+    }
+
+    /// Asks first, and then does it with what was `seen` at the question. See [`kit::ask`].
+    pub fn ask<T: 'static>(
         &self,
-        (question, detail, yes): (&str, &str, &str),
+        words: (&str, &str, &str),
+        seen: T,
         w: &mut Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
     ) {
-        let answers = [
-            PromptButton::cancel("Cancel"),
-            PromptButton::new(yes.to_owned()),
-        ];
-        let answer = w.prompt(PromptLevel::Warning, question, Some(detail), &answers, cx);
-        cx.spawn(async move |this, cx| {
-            if matches!(answer.await, Ok(1)) {
-                let _ = this.update(cx, then);
-            }
-        })
-        .detach();
+        let this = cx.weak_entity();
+        kit::ask(words, seen, w, cx, move |seen, cx| {
+            let _ = this.update(cx, |this, cx| then(this, seen, cx));
+        });
+    }
+
+    /// The same about the text in the fields, and what it can be exchanged for. Nothing happens if
+    /// either is another one by the time of the yes.
+    fn ask_about_text(
+        &self,
+        words: (&str, &str, &str),
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        does: fn(&mut Notebook, &Id, Seen, Now) -> Out,
+    ) {
+        let Some(seen) = self.page(cx).map(Page::seen) else {
+            return;
+        };
+        self.ask(words, seen, w, cx, move |this, seen, cx| {
+            this.problem = None;
+            this.with(cx, |book, note, now| does(book, note, seen, now));
+            this.enters = Some(Enter::Text);
+        });
     }
 
     pub fn control(&self, name: &str) -> SharedString {
@@ -594,6 +646,16 @@ impl NoteView {
             "Someone else has changed this meanwhile. This is what would change here with their \
              version:"
         };
+        // No line of the comparison says it, and it can be all that differs.
+        let titles = self.conflict.title().map(|(mine, other)| {
+            let whose = if is_earlier {
+                "in the earlier one"
+            } else {
+                "in their version"
+            };
+            let words = format!("Title: “{mine}” here, “{other}” {whose}");
+            kit::paragraph(self.control("conflict.name"), words)
+        });
         div()
             .flex_none()
             .flex()
@@ -605,14 +667,17 @@ impl NoteView {
             .child(
                 div()
                     .px_6()
-                    .child(kit::paragraph(self.control("conflict.about"), words)),
+                    .child(kit::paragraph(self.control("conflict.about"), words))
+                    .children(titles),
             )
-            .child(
-                div()
-                    .h(kit::space(48))
-                    .w_full()
-                    .child(self.conflict.show(&self.host, cx)),
-            )
+            .when(!self.conflict.is_empty(), |x| {
+                x.child(
+                    div()
+                        .h(kit::space(48))
+                        .w_full()
+                        .child(self.conflict.show(&self.host, cx)),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -651,10 +716,7 @@ impl NoteView {
                 "What you wrote here since the last save is lost.",
                 "Take theirs",
             );
-            this.ask(ask, w, cx, |this, cx| {
-                this.with(cx, |book, note, now| book.take_theirs(note, now));
-                this.enters = Some(Enter::Text);
-            });
+            this.ask_about_text(ask, w, cx, Notebook::take_theirs);
         });
         let keep = "Theirs stays in the history of the note.";
         [mine.aria_description(keep), theirs]
@@ -668,10 +730,7 @@ impl NoteView {
                 "The text that you wrote before is lost.",
                 "Keep this one",
             );
-            this.ask(ask, w, cx, |this, cx| {
-                this.with(cx, |book, note, now| book.keep_this(note, now));
-                this.enters = Some(Enter::Text);
-            });
+            this.ask_about_text(ask, w, cx, Notebook::keep_this);
         });
         let words = "Take the earlier one";
         let earlier = self.button("theirs", words, Kind::Other, cx, |this, w, cx| {
@@ -680,10 +739,7 @@ impl NoteView {
                 "What is written here now is lost.",
                 "Take the earlier one",
             );
-            this.ask(ask, w, cx, |this, cx| {
-                this.with(cx, |book, note, now| book.take_earlier(note, now));
-                this.enters = Some(Enter::Text);
-            });
+            this.ask_about_text(ask, w, cx, Notebook::take_earlier);
         });
         [this, earlier]
     }
@@ -720,9 +776,7 @@ impl NoteView {
                             "Nothing brings it back.",
                             "Discard",
                         );
-                        this.ask(ask, w, cx, |this, cx| {
-                            this.with(cx, |book, note, now| book.discard(note, now));
-                        });
+                        this.ask_about_text(ask, w, cx, Notebook::discard);
                     }),
                 )
         });
@@ -840,7 +894,10 @@ impl NoteView {
 
     /// A version from the history, in the place of the text.
     fn earlier(&self, page: &Page, cx: &Context<Self>) -> Option<AnyElement> {
-        let history = page.history()?;
+        // Another window can look at one too.
+        let history = page
+            .history()
+            .filter(|_| self.side == Some(Side::History))?;
         let (number, against) = history.picked()?;
         let colors = self.host.colors(cx);
         let compared = history.compared();
@@ -886,10 +943,8 @@ impl NoteView {
                          history.",
                         "Bring it back",
                     );
-                    this.ask(ask, w, cx, move |this, cx| {
-                        this.act(cx, move |book, note, now| {
-                            book.restore(note, version, seen, now)
-                        });
+                    this.ask(ask, (version, seen), w, cx, |this, (version, seen), cx| {
+                        this.act(cx, |book, note, now| book.restore(note, version, seen, now));
                     });
                 },
             )

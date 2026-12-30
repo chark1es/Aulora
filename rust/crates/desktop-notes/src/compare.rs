@@ -15,6 +15,8 @@ use gpui::{
 pub(crate) struct Compare {
     id: SharedString,
     label: SharedString,
+    /// Both titles, if they differ.
+    title: Option<(String, String)>,
     rows: Rc<Vec<Row>>,
     list: ListState,
     pub focus: FocusHandle,
@@ -44,13 +46,25 @@ impl Compare {
         Self {
             id,
             label: label.into(),
+            title: None,
             rows: Rc::default(),
             list: ListState::new(0, ListAlignment::Top, px(200.)),
             focus: cx.focus_handle().tab_stop(true),
         }
     }
 
+    /// The older title and the newer one, or the own one and the other. No row says it.
+    pub fn title(&self) -> Option<&(String, String)> {
+        self.title.as_ref()
+    }
+
+    /// Whether the texts below the titles are the same.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
     pub fn set(&mut self, compared: Option<&Compared>) {
+        self.title = compared.and_then(|compared| compared.title.clone());
         let rows = compared.map(|compared| compared.rows.as_slice());
         let rows = rows.unwrap_or_default();
         if *self.rows != rows {

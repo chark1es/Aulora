@@ -7,6 +7,7 @@ use aulora_api::{
 };
 use aulora_boards::{NewComment, Sheet, Spot, StrayKey, github_name};
 use aulora_client_board::Rights;
+use aulora_client_chat::seen;
 use aulora_client_clean::{REMOVE, SEND, WARNING};
 use aulora_client_files::words::{clean, size};
 use aulora_conversation::Going as Way;
@@ -448,7 +449,11 @@ impl Seen<'_> {
         };
         let title = format!("{author}, not saved: {why}");
         list.row(&key, title, one.text.as_str());
-        let ask = Ask::Drop(board.clone(), StrayKey::Mail(one.number));
+        let ask = Ask::Drop(
+            board.clone(),
+            StrayKey::Mail(one.number),
+            seen::Seen::of(&one.text),
+        );
         let (again, leave) = (Act::Retry(one.number), Act::Open(Pane::Ask(ask)));
         let words = "Try again";
         list.tap(&format!("{key} again"), words, "", again, words);
@@ -498,7 +503,7 @@ impl Seen<'_> {
             );
         }
         if manages {
-            let ask = Pane::Ask(Ask::DeleteCard(id.clone()));
+            let ask = Pane::Ask(Ask::DeleteCard(id.clone(), card.summary.revision));
             list.tap("delete", "Delete…", "", Act::Open(ask), "Delete")
                 .is_danger = true;
         }
@@ -577,22 +582,21 @@ impl Seen<'_> {
             list.tap("archive", words, "", act, words);
         }
         if self.may(&board.id, |rights| rights.manage()) {
-            let ask = Pane::Ask(Ask::DeleteCard(id.clone()));
+            let ask = Pane::Ask(Ask::DeleteCard(id.clone(), card.revision));
             list.tap("delete", "Delete…", "", Act::Open(ask), "Delete")
                 .is_danger = true;
         }
     }
 
-    /// What someone can do with a line of the checklist, beyond ticking it.
-    pub(super) fn item(&self, list: &mut List<'_>, card: &Id, item: &str) {
+    /// What someone can do with a line of the checklist, beyond ticking it. Returns what it says.
+    pub(super) fn item(&self, list: &mut List<'_>, card: &Id, item: &str) -> Option<String> {
         let sheet = self.boards.card(card).and_then(|sheet| sheet.card());
         let items = sheet.map(|card| card.checklist.as_slice());
         let items = items.unwrap_or_default();
-        let Some(at) = items.iter().position(|own| own.id == item) else {
-            return;
-        };
+        let at = items.iter().position(|own| own.id == item)?;
+        let text = items[at].text.clone();
         if !self.may_edit(card) {
-            return;
+            return Some(text);
         }
         let write = Text::Card(card.clone(), Spot::Item(item.into()));
         list.tap("edit", "Edit", "", Act::Open(Pane::Write(write)), "Edit");
@@ -604,8 +608,9 @@ impl Seen<'_> {
         if at + 1 < items.len() {
             list.tap("down", "Move down", "", to(before(at + 2)), "Move");
         }
-        let remove = Act::RemoveItem(card.clone(), item.into());
+        let remove = Act::RemoveItem(card.clone(), item.into(), text.clone());
         list.tap("remove", "Remove", "", remove, "Remove");
+        Some(text)
     }
 
     /// The addresses in a piece of the description.
@@ -622,14 +627,15 @@ impl Seen<'_> {
         }
     }
 
-    /// What someone can do with a comment.
-    pub(super) fn comment_choices(&self, list: &mut List<'_>, card: &Id, comment: &Id) {
-        let Some(sheet) = self.boards.card(card) else {
-            return;
-        };
-        let Some(one) = sheet.comments().iter().find(|own| own.id == *comment) else {
-            return;
-        };
+    /// What someone can do with a comment. Returns what it says.
+    pub(super) fn comment_choices(
+        &self,
+        list: &mut List<'_>,
+        card: &Id,
+        comment: &Id,
+    ) -> Option<String> {
+        let sheet = self.boards.card(card)?;
+        let one = sheet.comments().iter().find(|own| own.id == *comment)?;
         if let Some(body) = &one.body {
             list.tap("copy", "Copy text", "", Act::Copy(body.clone()), "Copy");
         }
@@ -638,9 +644,11 @@ impl Seen<'_> {
                 let write = Text::Card(card.clone(), Spot::EditComment(comment.clone()));
                 list.tap("edit", "Edit", "", Act::Open(Pane::Write(write)), "Edit");
             }
-            let ask = Pane::Ask(Ask::DeleteComment(card.clone(), comment.clone()));
+            let ask = Ask::DeleteComment(card.clone(), comment.clone(), one.revision);
+            let ask = Pane::Ask(ask);
             list.tap("delete", "Delete…", "", Act::Open(ask), "Delete")
                 .is_danger = true;
         }
+        one.body.clone()
     }
 }

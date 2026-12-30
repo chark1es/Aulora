@@ -7,7 +7,7 @@ use aulora_api::{
 };
 use aulora_web_identity::run;
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{Confirm, Icon, Menu, MenuItem, icons};
+use aulora_web_ui::{Icon, Menu, MenuItem, Question, icons};
 use aulora_web_workspace::copy;
 use leptos::{ev::MouseEvent, prelude::*};
 
@@ -22,22 +22,30 @@ pub fn archive(shell: Shell, card: Id, archived: bool) {
     run(shell, ArchiveCard { card, archived }, |()| {});
 }
 
-/// Whoever has the card open goes back to its board.
-pub fn delete(shell: Shell, board: Id, card: Id) {
+/// Whoever has the card open goes back to its board. `revision` is the one that they saw when they
+/// were asked.
+pub fn delete(shell: Shell, board: Id, card: Id, revision: i64) {
+    let revision = Some(revision);
     let from = shell.route().get_untracked();
     let is_open = matches!(&from, Some(Route::Card { card: open, .. }) if *open == card);
-    run(shell, DeleteCard { card }, move |()| {
+    run(shell, DeleteCard { card, revision }, move |()| {
         if is_open {
             shell.follow(from.as_ref(), &Route::Board(board));
         }
     });
 }
 
+/// `revision` is that of the card, as the person sees it.
 #[component]
-pub fn AskToDelete(open: RwSignal<bool>, on_yes: Callback<()>) -> impl IntoView {
+pub fn AskToDelete(
+    open: RwSignal<bool>,
+    revision: Callback<(), Option<i64>>,
+    on_yes: Callback<Option<i64>>,
+) -> impl IntoView {
     view! {
-        <Confirm
+        <Question
             open
+            about=revision
             title="Delete this card?"
             text="Its comments and files go with it. It can't be brought back."
             action="Delete the card"
@@ -115,14 +123,18 @@ impl CardMenu {
 
     pub fn draw(self) -> AnyView {
         let shell = self.open.shell;
-        let on_yes = Callback::new(move |()| {
-            if let Some(card) = self.card.get_value() {
-                delete(shell, self.board.get_value(), card);
+        let revision = Callback::new(move |()| {
+            let card = self.card.get_value()?;
+            Some(self.open.card(&card)?.revision)
+        });
+        let on_yes = Callback::new(move |revision: Option<i64>| {
+            if let (Some(card), Some(revision)) = (self.card.get_value(), revision) {
+                delete(shell, self.board.get_value(), card, revision);
             }
         });
         view! {
             {self.menu.draw()}
-            <AskToDelete open=self.deleting on_yes />
+            <AskToDelete open=self.deleting revision on_yes />
         }
         .into_any()
     }

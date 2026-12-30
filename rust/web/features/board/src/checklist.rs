@@ -336,7 +336,17 @@ pub fn ItemDialog(
         let id = changing.get_untracked().unwrap_or_default();
         (format!("item:{id}"), "Checklist line of")
     };
+    // What the line said when this was opened, or what this person has made of it here.
+    let seen = StoredValue::new(String::new());
+    let problem = RwSignal::new(None::<String>);
+    Effect::new(move |_| {
+        if changing.with(Option::is_some) {
+            seen.set_value(now.get_untracked().unwrap_or_default());
+            problem.set(None);
+        }
+    });
     let write = Callback::new(move |text: Writing| {
+        seen.set_value(text.text.clone());
         let id = changing.get_untracked().unwrap_or_default();
         Change::Item(ItemChange::Write { id, text })
     });
@@ -372,9 +382,19 @@ pub fn ItemDialog(
         }
     };
     let remove = move |_| {
-        if let Some(id) = changing.get_untracked() {
-            whole.apply(Change::Item(ItemChange::Remove { id }));
+        let Some(id) = changing.get_untracked() else {
+            return open.set(false);
+        };
+        let text = seen.get_value();
+        let there = now.get_untracked();
+        if let Some(there) = there.filter(|there| there.trim() != text.trim()) {
+            // The field still has the old words, so nobody has seen these.
+            problem.set(Some(format!(
+                "The line says “{there}” now. Remove it again if you mean that."
+            )));
+            return seen.set_value(there);
         }
+        whole.apply(Change::Item(ItemChange::Remove { id, text }));
         open.set(false);
     };
     view! {
@@ -387,6 +407,11 @@ pub fn ItemDialog(
                 change=write
                 close=Callback::new(move |()| open.set(false))
             />
+            <Show when=move || problem.with(Option::is_some)>
+                <p class="problem" role="alert">
+                    {move || problem.get()}
+                </p>
+            </Show>
             <div class="actions">
                 {mover("Up", true)} {mover("Down", false)}
                 <button class="button danger" type="button" on:click=remove>

@@ -212,6 +212,10 @@ requests! { Command:
     /// Only an empty one. Archived notes count.
     DeleteFolder("notes.delete_folder") -> () {
         folder: Id,
+        /// The one that the person saw when they were asked. If there is another one by now,
+        /// nothing is deleted and the answer is a conflict. An older client doesn't say it.
+        #[serde(default)]
+        revision: Option<i64>,
     }
     CreateNote("notes.create", LARGE = true) -> Id {
         title: String,
@@ -243,6 +247,9 @@ requests! { Command:
     /// For good, with its history.
     DeleteNote("notes.delete") -> () {
         note: Id,
+        /// As with [`DeleteFolder`].
+        #[serde(default)]
+        revision: Option<i64>,
     }
     CreateTag("notes.create_tag") -> Id {
         name: String,
@@ -260,6 +267,9 @@ requests! { Command:
     /// Also takes it off every note.
     DeleteTag("notes.delete_tag") -> () {
         tag: Id,
+        /// As with [`DeleteFolder`].
+        #[serde(default)]
+        revision: Option<i64>,
     }
 }
 

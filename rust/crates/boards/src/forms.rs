@@ -195,13 +195,23 @@ impl<S: Place> Forms<S> {
         (sent == text).then(|| id.clone())
     }
 
-    /// It is on its way, and makes something new with this ID.
+    /// It is on its way once the store has it, and makes something new with this ID.
     pub(crate) fn tries(&mut self, spot: &S, id: &str, text: &str, now: u64) {
         self.set(spot, FormState::Saving, now);
         let tried = (id.to_owned(), text.to_owned());
         self.tried.insert(spot.clone(), tried);
         // If the app ends before the answer, the next start has to know which one it is.
         self.due = Some(now);
+    }
+
+    /// Something new that is on its way or waits for the store: its ID, what goes with it, and the
+    /// text as it stands in the field, if nothing else was typed since.
+    pub(crate) fn on_its_way(&self, spot: &S) -> Option<(String, String, String)> {
+        let form = self.all.get(spot)?;
+        let (id, sent) = self.tried.get(spot)?;
+        let typed = &form.writing.text;
+        let typed = if typed.trim() == sent { typed } else { sent };
+        (form.state == FormState::Saving).then(|| (id.clone(), sent.clone(), typed.clone()))
     }
 
     /// The server has what this text once made, by the ID of that. So an earlier start got that
@@ -370,17 +380,17 @@ impl<S: Place> Forms<S> {
                 let (base, own) = (&form.writing.base, &form.writing.text);
                 let one = if line.spot.adds() {
                     Some(both(base, own, &writing.text))
-                } else {
+                } else if [&writing.base, base, own].contains(&&writing.text) {
+                    // It changes nothing, or this person has begun from it or written the same.
+                    Some(own.clone())
+                } else if writing.base == *base {
                     joined(base, own, &writing.text)
+                } else {
+                    // The two go over different texts, and nobody guesses what becomes of them.
+                    None
                 };
                 match one {
-                    // If its base is something else by now, the person decides.
-                    Some(text) => {
-                        form.writing = Writing {
-                            text,
-                            base: writing.base,
-                        };
-                    }
+                    Some(text) => form.writing.text = text,
                     None => form.earlier.push(writing),
                 }
                 form.earlier.extend(line.earlier);
@@ -720,6 +730,26 @@ mod tests {
                 assert_eq!(form.writing.base, base);
             }
         }
+    }
+
+    /// Somebody else has done the same as the earlier start, and this person has just undone it.
+    #[test]
+    fn drafts_that_go_over_different_texts_keep_what_they_go_over() {
+        let mut forms = forms();
+        forms.write(spot(), "Room 12", "Room 10".into(), 0);
+        forms.join(left("notes", "Room 10", "Room 12"));
+        let kept = forms.keep(0, true).unwrap();
+        let mut again = self::forms();
+        again.found(kept);
+        for forms in [&forms, &again] {
+            let form = forms.get(&spot()).unwrap();
+            assert_eq!(form.state, FormState::Writing);
+            assert_eq!(form.writing.base, "Room 12");
+            assert_eq!(form.writing.text, "Room 10");
+        }
+        // Whatever else the earlier one says, somebody has to choose.
+        forms.join(left("notes", "Room 10", "Room 10\nand the hall"));
+        assert_eq!(forms.get(&spot()).unwrap().state, FormState::Earlier);
     }
 
     #[test]

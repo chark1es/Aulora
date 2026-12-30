@@ -52,7 +52,9 @@ let (act, step) = runner.with(accounts, now, |book, now| book.file(&note, Some(f
   a word then: it is saved once the word is done, and until then it is a draft on this device. After 30 seconds without
   a letter (`COMPOSING_MS`) it is saved all the same. Android's keyboards compose every word, also in English, and don't
   end the last one, which would never be saved otherwise. Nobody takes that long to choose a sign. Leaving the note, being
-  done with it (`end_writing`) and closing the app (`pause`) end the word at once, so nothing waits then. A view can also keep such a text to itself, and hand it over once the word is done.
+  done with it (`end_writing`) and closing the app (`pause`) end the word at once, so nothing waits then. A view can also keep such a text to itself, and hand it over once the
+  word is done. If somebody else has written over the same place by then, hand both over with `typed_apart`, and the
+  person chooses.
 - **`open` and `close`** are for each view that shows a note. The last `close` saves at once.
 - **A field takes the text over** when `Page::version` is another one than before. Typing changes it too, for the
   other views of the same note. The field that someone types in has that text already: remember the new version right
@@ -62,9 +64,12 @@ let (act, step) = runner.with(accounts, now, |book, now| book.file(&note, Some(f
   for display.
 - **Before the app goes out of sight**, call `pause`, and wait for `Say::Rested`. By then the device has what isn't
   saved, and has deleted what somebody took back.
-- **Ask first** before `discard`, `take_theirs`, `keep_this`, `take_earlier`, `restore` and anything that deletes. `restore` wants
-  the version that the question was about and the revision that the note had then, and stops if it has another one
-  since.
+- **Ask first** before `discard`, `take_theirs`, `keep_this`, `take_earlier`, `restore` and anything that deletes. Take
+  what the person sees when the question appears, and hand it over with the yes: `Page::seen` for texts that aren't
+  saved, and else the revision, also for `DeleteNote`, `DeleteFolder` and `DeleteTag`. If it is something else by then,
+  nothing happens, and they hear that they have to look again.
+- **The history** is there for as long as a view shows it. Each one calls `look_back` once and `look_away` once, and
+  `look_again` to load what couldn't be loaded.
 
 ## What it holds to
 

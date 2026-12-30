@@ -1,6 +1,7 @@
 //! One note that someone looks at or writes in.
 
 use aulora_api::notes::{MAX_BODY, MAX_TITLE, Note, UpdateNote};
+use aulora_client_chat::seen::Seen;
 use aulora_client_notes::{Editing, Next, Text};
 
 use crate::History;
@@ -44,6 +45,8 @@ pub struct Page {
     pub(crate) views: usize,
     /// As the server had it when this device last asked.
     pub(crate) note: Option<Note>,
+    /// It is from this device, and the server hasn't sent it since the start.
+    pub(crate) recalled: bool,
     pub(crate) gone: bool,
     pub(crate) editing: Option<Editing>,
     /// The person is done, so this ends once it is saved.
@@ -78,6 +81,8 @@ pub struct Page {
     pub(crate) failed: bool,
     pub(crate) version: u64,
     pub(crate) history: Option<History>,
+    /// So many views show the history.
+    pub(crate) looks: usize,
 }
 
 impl Page {
@@ -170,6 +175,24 @@ impl Page {
     pub fn has_earlier(&self) -> bool {
         let editing = self.editing.as_ref();
         editing.is_some_and(|editing| editing.earlier().is_some())
+    }
+
+    /// The text that the person can choose instead of what is written here, while
+    /// [`Page::is_contested`].
+    pub(crate) fn other(&self) -> Option<Text> {
+        let editing = self.editing.as_ref().filter(|_| self.contested)?;
+        match editing.earlier() {
+            Some(earlier) => Some(earlier.clone()),
+            None => self.note.as_ref().map(Text::of),
+        }
+    }
+
+    /// Stands for the texts that a question about this page is about: what is written here, and what
+    /// it can be exchanged for. Take it when the question appears, and hand it over with the yes.
+    pub fn seen(&self) -> Seen {
+        let other = self.other();
+        let other = other.as_ref().map(|text| (&text.title, &text.body));
+        Seen::of(&(self.title(), self.body(), other))
     }
 
     /// Why the note, or what is new in it, can't be loaded. The server says it.

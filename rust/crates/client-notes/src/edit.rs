@@ -91,6 +91,14 @@ const LONGEST: usize = 1024 * 1024;
 
 type Same = fn(&str, &str) -> bool;
 
+/// One part of two texts that became one: what it goes over, what it says, and whether anything in
+/// it is from the older one.
+struct One {
+    base: String,
+    text: String,
+    is_older: bool,
+}
+
 /// One part of a note: its title, or its text.
 struct Part<'a> {
     same: Same,
@@ -101,6 +109,31 @@ struct Part<'a> {
 }
 
 impl Part<'_> {
+    /// This part, together with what an earlier start `left` of it. Nothing if somebody has to
+    /// choose. The two can have begun from different versions of the note.
+    fn with(
+        &self,
+        left: &Self,
+        joined: impl Fn(&str, &str, &str) -> Option<String>,
+    ) -> Option<One> {
+        let same = self.same;
+        let one = |base: &str, text: String, is_older| One {
+            base: base.to_owned(),
+            text,
+            is_older,
+        };
+        // Nobody changed it there, or it is in what this person has seen since.
+        if !left.is_changed() || same(left.mine, self.base) || same(left.mine, self.mine) {
+            return Some(one(self.base, self.mine.to_owned(), false));
+        }
+        if same(left.base, self.base) {
+            let both = joined(self.base, self.mine, left.mine)?;
+            return Some(one(self.base, both, true));
+        }
+        // It keeps what it began from. If the note is another one by now, that is a question too.
+        (!self.is_changed()).then(|| one(left.base, left.mine.to_owned(), true))
+    }
+
     fn is_changed(&self) -> bool {
         let is_other = |sent: &str| !(self.same)(self.mine, sent);
         !(self.same)(self.mine, self.base) || self.sent.is_some_and(is_other)
@@ -133,6 +166,42 @@ impl Editing {
             text,
             sent: None,
             earlier: None,
+        }
+    }
+
+    /// Somebody wrote `text` over `base`.
+    pub fn over(base: Text, text: Text) -> Self {
+        Self {
+            base,
+            text,
+            sent: None,
+            earlier: None,
+        }
+    }
+
+    /// What is written here, together with what an earlier start `left` of the same note: one text
+    /// if that can be, and else both, for the person to choose. `joined` gives one text for two that
+    /// began from the same one, or nothing if they exclude each other.
+    #[must_use]
+    pub fn with(mut self, left: Self, joined: impl Fn(&str, &str, &str) -> Option<String>) -> Self {
+        let title = self.title().with(&left.title(), &joined);
+        let body = self.body().with(&left.body(), &joined);
+        let (Some(title), Some(body), None) = (title, body, &self.earlier) else {
+            self.keeps_beside(left);
+            return self;
+        };
+        let sent = left.sent.filter(|_| title.is_older || body.is_older);
+        Self {
+            base: Text {
+                title: title.base,
+                body: body.base,
+            },
+            text: Text {
+                title: title.text,
+                body: body.text,
+            },
+            sent: self.sent.or(sent),
+            earlier: left.earlier,
         }
     }
 
@@ -465,6 +534,47 @@ pub(crate) mod tests {
         assert_eq!(own.own_words(), "my first\nmy last");
         let whole: serde_json::Value = serde_json::from_str(&own.stored_with_words()).unwrap();
         assert_eq!(whole["words"], "my first\nmy last");
+    }
+
+    /// Somebody else has ticked the box that this person had ticked in an earlier start, and this
+    /// person has just cleared it again.
+    #[test]
+    fn drafts_from_different_versions_of_a_note_keep_what_they_go_over() {
+        let (open, done) = ("- [ ] Tent", "- [x] Tent");
+        let write = |over: &Note, title: &str, body: &str| {
+            let mut own = Editing::new(over);
+            own.text.title = title.into();
+            own.text.body = body.into();
+            own
+        };
+        let (first, second) = (note("Trip", open, 1), note("Trip", done, 2));
+        // Nobody joins what began from different texts.
+        let never = |_: &str, _: &str, _: &str| -> Option<String> { panic!("different versions") };
+        let own = write(&second, "Trip", open).with(write(&first, "Trip", done), never);
+        assert!(own.is_changed() && !own.stored().is_empty());
+        let command = sent(own.next(&second));
+        assert_eq!((command.revision, command.body.as_deref()), (2, Some(open)));
+
+        // Only the older one changed the text, over one that is gone. Somebody has to see that.
+        let left = write(&first, "Trip", "- [ ] Two tents");
+        let own = write(&second, "Long trip", done).with(left, never);
+        assert_eq!(own.text.title, "Long trip");
+        assert_eq!(own.text.body, "- [ ] Two tents");
+        assert!(own.earlier().is_none() && own.is_contested(&second));
+        // Both did, so both are there.
+        let left = write(&first, "Trip", "- [ ] Two tents");
+        let own = write(&second, "Trip", "- [x] Three tents").with(left, never);
+        assert_eq!(own.text.body, "- [x] Three tents");
+        assert_eq!(own.earlier().unwrap().body, "- [ ] Two tents");
+        assert_eq!(own.next(&second), Next::Contested);
+        // The same version: the two are put together.
+        let left = write(&first, "Trip", done);
+        let theirs = |_: &str, _: &str, left: &str| Some(left.to_owned());
+        let own = write(&first, "Long trip", open).with(left, theirs);
+        assert_eq!(
+            (own.text.title.as_str(), own.text.body.as_str()),
+            ("Long trip", done)
+        );
     }
 
     #[test]
