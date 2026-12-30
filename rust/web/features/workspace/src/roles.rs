@@ -1,5 +1,10 @@
 //! Roles: their order, their looks and what they allow.
-use crate::{channels::merged, permissions::RightsEditor, workspace};
+use crate::{
+    asked::{GOES_ON, Turn, closes},
+    channels::merged,
+    permissions::RightsEditor,
+    workspace,
+};
 use aulora_api::access::{
     ArrangeRoles, CreateRole, DeleteRole, EVERYONE, Permission, Permissions, Role,
     SetRolePermissions, UpdateRole,
@@ -159,12 +164,25 @@ fn RoleEditor(shell: Shell, role: Role, open: RwSignal<bool>) -> impl IntoView {
         let flags = hoisted.is_changed() || mentionable.is_changed();
         looks || flags || rights.get() != before.get()
     }));
+    let turn = Turn::of(open);
+    let now = move || {
+        let texts = (
+            name.value.try_get_untracked()?,
+            color.value.try_get_untracked()?,
+        );
+        let flags = (
+            hoisted.on.try_get_untracked()?,
+            mentionable.on.try_get_untracked()?,
+        );
+        Some((texts, flags, rights.try_get_untracked()?))
+    };
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         // Both stand there while somebody has to choose.
         if name.ready().is_none() || color.ready().is_none() {
             return;
         }
+        let begun = turn.now().unwrap_or_default();
         let (new_name, before_name) = name.sends();
         let (new_color, before_color) = color.sends();
         let look = UpdateRole {
@@ -185,17 +203,23 @@ fn RoleEditor(shell: Shell, role: Role, open: RwSignal<bool>) -> impl IntoView {
         let allows = permissions != seen;
         // Before anything is waited for: the dialog can be closed by then.
         let role = id.get_value();
+        let (called, painted) = (name.value.get_untracked(), color.value.get_untracked());
+        let close = closes(open, turn, now);
         spawn_local(async move {
-            if !everyone && looks && act(shell, &look).await.is_none() {
-                return;
+            if !everyone && looks {
+                if act(shell, &look).await.is_none() {
+                    return;
+                }
+                name.saved(called);
+                color.saved(painted);
             }
             let command = SetRolePermissions {
                 role,
                 permissions,
                 before: Some(seen),
             };
-            if !allows || act(shell, &command).await.is_some() {
-                open.try_set(false);
+            if (!allows || act(shell, &command).await.is_some()) && !close() && turn.is(begun) {
+                shell.say(GOES_ON);
             }
         });
     };
@@ -265,7 +289,11 @@ fn RoleEditor(shell: Shell, role: Role, open: RwSignal<bool>) -> impl IntoView {
             action="Delete"
             on_yes=Callback::new(move |()| {
                 let command = DeleteRole { role: id.get_value() };
-                run(shell, command, move |()| { let _ = open.try_set(false); });
+                // Another role can be in the dialog by then.
+                let close = closes(open, turn, || Some(()));
+                run(shell, command, move |()| {
+                    close();
+                });
             })
         />
     }

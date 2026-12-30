@@ -212,6 +212,28 @@ export const messages = (page) => view(page).getByRole("list", { name: "Messages
 /** The row with this text. */
 export const row = (page, text) => messages(page).getByRole("listitem").filter({ hasText: text });
 export const composer = (page) => view(page).getByRole("textbox", { name: /^Message / });
+/** Keeps the server's answers to commands from the page until `release`. */
+export async function slow(person) {
+  const held = [];
+  let holds = false;
+  await person.context.routeWebSocket(/\/v2\/sync$/, (page) => {
+    page.connectToServer().onMessage((message) => {
+      if (holds && JSON.parse(message).type === "done") held.push(() => page.send(message));
+      else page.send(message);
+    });
+  });
+  return {
+    held,
+    hold: () => {
+      holds = true;
+    },
+    release: () => {
+      holds = false;
+      for (const send of held.splice(0)) send();
+    },
+  };
+}
+
 /** Another tab has changed the account of this browser, without signing out first. */
 export async function replace(person, other) {
   const second = await person.context.newPage();

@@ -135,6 +135,12 @@ pub async fn look(server: &Fixture, bot: &Id) -> Bot {
     bots.into_iter().find(|found| found.id == *bot).unwrap()
 }
 
+/// The channels where the bot may be.
+pub async fn places(server: &Fixture, bot: &Id) -> Option<Vec<Id>> {
+    let question = GetGrants { bot: bot.clone() };
+    ask(server, "owner", question).await.unwrap().channels
+}
+
 pub async fn grant(
     server: &Fixture,
     user: &str,

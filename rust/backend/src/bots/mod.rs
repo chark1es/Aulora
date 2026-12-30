@@ -12,7 +12,7 @@ mod source;
 mod store;
 mod token;
 
-pub(crate) use holders::{held_by, holders_of, let_in, shared, wait};
+pub(crate) use holders::{held_by, holders_of, let_in, shared, waiting};
 pub(crate) use import::token as imported_token;
 pub(crate) use manage::name;
 
@@ -112,6 +112,7 @@ pub fn module() -> Module {
         .command::<api::CreateMcpToken>()
         .command::<api::RevokeMcpToken>()
         .query::<api::Bots>()
+        .query::<api::GetGrants>()
         .query::<api::Revisions>()
         .query::<api::GetSource>()
         .query::<api::Logs>()

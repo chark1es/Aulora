@@ -347,6 +347,11 @@ pub const NOT_THROUGH_A_BOT: &str = "Whoever has a bot’s token or writes its c
     bot. With another token or program, a bot leaves the conversations, private boards and files \
     that they aren’t in.";
 
+/// Before somebody deploys the revision that runs already, because whoever did it leaves.
+pub const TAKE_OVER: &str = "It goes on running, and from then on it is yours. So it doesn’t stop \
+    when whoever deployed it leaves. The bot leaves the conversations, private boards and files \
+    that you aren’t in, and its log is emptied if you held nothing of it before.";
+
 /// Beside what a bot's program wrote.
 pub const A_LOG_CAN_QUOTE: &str = "This can quote everything that the bot reads, also from \
     conversations, private boards and files that you aren’t in. It is emptied when the bot gets a \

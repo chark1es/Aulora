@@ -8,7 +8,7 @@ use aulora_api::{
         Invites, Permission, Scope, Staying, Target,
     },
     administration::{GetDeadJobs, GetEnvironment, GetOverview, STREAM as ADMINISTRATION},
-    bots::{Bots, GetRunner, GetSource, Logs, McpTokens, Revisions},
+    bots::{Bots, GetGrants, GetRunner, GetSource, Logs, McpTokens, Revisions},
     connections::GetSetup,
     identity::{GetMailSettings, GetMe, GetSignInSettings, Sessions},
     licensing::{GetLicense, GetUsage},
@@ -327,12 +327,11 @@ impl Page {
             ],
             Self::Bans => vec![many(Bans { before: None })],
             Self::Audit => vec![many(filter.audit())],
-            Self::Webhooks => vec![one_about(Webhooks {}, |list| {
-                list.iter().map(|one| one.created_by.clone()).collect()
-            })],
-            Self::Bots => vec![one(Bots {}), one(GetRunner {})],
+            Self::Webhooks => vec![many(Webhooks { before: None })],
+            Self::Bots => vec![bots(), one(GetRunner {})],
             Self::Bot(bot) => vec![
-                one(Bots {}),
+                bots(),
+                one(GetGrants { bot: bot.clone() }),
                 one(GetRunner {}),
                 one_about(Revisions { bot: bot.clone() }, |list| {
                     list.iter().map(|one| one.by.clone()).collect()
@@ -348,7 +347,7 @@ impl Page {
             ],
             // [`Settings`](crate::Settings) adds the one that runs, once it is known.
             Self::Revision(bot, revision) => vec![
-                one(Bots {}),
+                bots(),
                 one(GetRunner {}),
                 one_about(source_of(bot, *revision), |source| {
                     vec![source.revision.by.clone()]
@@ -358,7 +357,7 @@ impl Page {
                 one_about(McpTokens {}, |list| {
                     list.iter().map(|one| one.created_by.clone()).collect()
                 }),
-                one(Bots {}),
+                bots(),
             ],
             // The stream about it is for those who may read transcripts, which is another right.
             // So this is asked for again and again: see `is_about_transcripts`.
@@ -445,6 +444,14 @@ pub(crate) fn source_of(bot: &Id, revision: i64) -> GetSource {
         bot: bot.clone(),
         revision: Some(revision),
     }
+}
+
+/// With the names of those who answer for what runs.
+fn bots() -> Need {
+    one_about(Bots {}, |bots| {
+        let by = bots.iter().filter_map(|bot| bot.deployed_by.clone());
+        by.collect()
+    })
 }
 
 fn overrides(scope: Scope) -> Need {

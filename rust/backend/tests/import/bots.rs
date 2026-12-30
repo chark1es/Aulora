@@ -89,7 +89,9 @@ async fn tokens_and_addresses_go_on_and_no_program_starts() {
     assert_eq!(still(&bots), ["b1"]);
     assert_eq!((helper.revision, helper.status), (7, Status::Stopped));
     assert_eq!(helper.token_hint.as_deref(), Some("kkkk"));
-    assert_eq!(helper.channels, Some(vec![id("c1")]));
+    let question = GetGrants { bot: id("b1") };
+    let granted = ask(&server, "owner", question).await;
+    assert_eq!(granted.channels, Some(vec![id("c1")]));
     let runner = "Bearer synthetic-runner-token";
     let desired = reqwest::Client::new()
         .get(format!("http://{}/bots/runner/desired", server.address))

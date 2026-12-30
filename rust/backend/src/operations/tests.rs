@@ -673,8 +673,12 @@ async fn a_restored_backup_is_as_old_and_as_good_as_it_was() {
         "{said}"
     );
 
+    // This machine still has Vault, and a trial would have failed.
     let (backups, said) = after(true, &[], Some(true)).await;
-    assert_eq!(backups.last_good_at, None);
+    assert_eq!(
+        (backups.last_good_at, backups.last_checked_at),
+        (None, None)
+    );
     assert!(
         backups
             .last

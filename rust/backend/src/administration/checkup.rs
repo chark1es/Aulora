@@ -33,6 +33,17 @@ const LIVE: [&str; 5] = [
 /// How long the way back from a restore is nobody's business.
 const OLD_DATABASE_MS: i64 = 14 * DAY_MS;
 
+impl From<Level> for operations::Level {
+    fn from(level: Level) -> Self {
+        match level {
+            Level::Ok => Self::Ok,
+            Level::Warning => Self::Warning,
+            Level::Broken => Self::Broken,
+            Level::Off => Self::Off,
+        }
+    }
+}
+
 impl From<Finding> for Check {
     fn from(finding: Finding) -> Self {
         Self {
@@ -124,11 +135,7 @@ impl Alarm {
     async fn troubles(self, env: &Env, db: &mut PgConnection, now: i64) -> Result<Vec<Check>> {
         Ok(match self {
             Self::Backups => {
-                let first_at = sqlx::query_scalar::<_, Option<i64>>("SELECT first_at FROM checkup")
-                    .fetch_one(&mut *db)
-                    .await?;
-                let facts = backups::read(env, db).await?;
-                let mut troubles = backups::judge(&facts, first_at.unwrap_or(now), now);
+                let mut troubles = backups::checks(env, db, now).await?;
                 troubles.retain(|check| check.level == Level::Broken);
                 troubles
             }
@@ -143,13 +150,26 @@ impl Alarm {
         })
     }
 
-    /// Whether a letter about it to this owner is still true. It may have waited for hours.
-    pub(crate) async fn counts(
+    /// What a letter says about these.
+    fn text(self, state: &State, troubles: &[Check]) -> String {
+        let details: Vec<&str> = troubles.iter().map(|check| check.detail.as_str()).collect();
+        let (reminder, origin) = (self.reminder(), &state.settings().origin);
+        format!(
+            "{}\n\n{}\n\n{}\n\n{origin}",
+            reminder.before,
+            details.join("\n\n"),
+            reminder.after
+        )
+    }
+
+    /// What a letter to this owner has to say now. It may have waited for hours, and by then
+    /// something else can be wrong. Nothing if it isn't true any more.
+    pub(crate) async fn words(
         self,
         state: &State,
         db: &mut PgConnection,
         owner: &Id,
-    ) -> Result<bool> {
+    ) -> Result<Option<String>> {
         let is_owner = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM members m JOIN users u ON u.id = m.user_id
                 WHERE m.user_id = $1 AND m.owner AND u.disabled_at IS NULL)",
@@ -157,11 +177,11 @@ impl Alarm {
         .bind(owner.as_str())
         .fetch_one(&mut *db)
         .await?;
-        Ok(is_owner
-            && !self
-                .troubles(state.env(), db, state.now())
-                .await?
-                .is_empty())
+        if !is_owner {
+            return Ok(None);
+        }
+        let troubles = self.troubles(state.env(), db, state.now()).await?;
+        Ok((!troubles.is_empty()).then(|| self.text(state, &troubles)))
     }
 
     /// The relay has taken a letter to an owner. Until then nobody has heard, and it is tried
@@ -224,17 +244,10 @@ async fn mail_owners(ctx: &mut Ctx, state: &State, alarm: Alarm, troubles: &[Che
     )
     .fetch_all(ctx.db())
     .await?;
-    let details: Vec<&str> = troubles.iter().map(|check| check.detail.as_str()).collect();
-    let (reminder, origin) = (alarm.reminder(), &state.settings().origin);
-    let text = format!(
-        "{}\n\n{}\n\n{}\n\n{origin}",
-        reminder.before,
-        details.join("\n\n"),
-        reminder.after
-    );
+    let text = alarm.text(state, troubles);
     for (owner, email) in owners {
         let owner = stored_id(owner)?;
-        let letter = Letter::new(&email, reminder.subject, &text);
+        let letter = Letter::new(&email, alarm.reminder().subject, &text);
         mail::enqueue(ctx, &letter.about(About::Alarm { alarm, owner })).await?;
     }
     Ok(())

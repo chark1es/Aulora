@@ -171,7 +171,7 @@ fn whoever_loses_a_right_keeps_only_their_own_words(cx: &mut TestAppContext) {
 fn bot() -> Value {
     json!({
         "id": "b1", "user": "bot-user", "name": "Weather", "description": null,
-        "language": "python", "enabled": true, "grants": "0", "channels": null,
+        "language": "python", "enabled": true, "grants": "0", "limitedTo": null,
         "tokenHint": null, "createdBy": "mira", "createdAt": 1, "revision": 2, "deployed": 1,
         "status": "running", "statusMessage": null, "statusAt": 1,
     })
@@ -1161,6 +1161,12 @@ fn a_file_of_a_bot_gets_another_name_with_the_keyboard(cx: &mut TestAppContext) 
     let page = stage.page(cx);
     let words = "Whoever has a bot’s token or writes its code can do what the";
     assert!(page.contains(words), "{page}");
+    // Before it is known where it may be, nobody reads that it is everywhere or nowhere.
+    assert!(!page.contains("In every channel"), "{page}");
+    let granted = json!({"grants": "0", "channels": null});
+    stage.answer("bots.grants", &granted, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("In every channel"), "{page}");
     // It can't run like this, and the page says so before anybody deploys it.
     let words = "It starts with main.py, and there is no such file.";
     assert!(page.contains(words), "{page}");

@@ -328,7 +328,7 @@ async fn look(
                 .map(|(path, bytes)| json!({"path": path, "bytes": bytes}))
                 .collect();
             shown["envNames"] = json!(env.keys().collect::<Vec<_>>());
-            shown["allowedChannelIds"] = json!(bot.channels);
+            shown["allowedChannelIds"] = json!(store::channels(db, &bot).await?);
             Ok(shown)
         }
         "read_file" => {

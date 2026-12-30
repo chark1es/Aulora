@@ -9,10 +9,11 @@ use sqlx::{AssertSqlSafe, FromRow, PgConnection, Row, postgres::PgRow};
 const SELECT: &str = "SELECT b.id, b.user_id, b.name, b.description, v.language,
         u.disabled_at IS NULL AS enabled, coalesce(m.bot_grants, 0) AS grants,
         coalesce(m.bot_scoped, false) AS scoped,
-        ARRAY(SELECT channel_id FROM bot_channels c WHERE c.user_id = b.user_id
-            ORDER BY channel_id) AS channels,
+        (SELECT count(*) FROM bot_channels c WHERE c.user_id = b.user_id) AS channels,
         b.token_hint, b.created_by, b.created_at, b.revision, b.deployed, b.status,
         b.status_message, b.status_at,
+        (SELECT h.user_id FROM bot_holders h WHERE h.bot_id = b.id AND h.held = 'code'
+            AND h.lost_at IS NULL AND b.deployed IS NOT NULL) AS deployed_by,
         b.stands_still AND u.disabled_at IS NULL AS stands_still,
         ARRAY(SELECT held FROM bot_holders h WHERE h.bot_id = b.id AND h.lost_at IS NOT NULL
             ORDER BY held DESC) AS lost
@@ -56,13 +57,9 @@ impl FromRow<'_, PgRow> for Stored {
         let id = |column: &str| -> sqlx::Result<Id> {
             Id::new(row.try_get::<String, _>(column)?).ok_or_else(|| unknown(column))
         };
-        let channels: Vec<String> = row.try_get("channels")?;
-        let channels = channels
-            .into_iter()
-            .map(Id::new)
-            .collect::<Option<Vec<_>>>();
-        let channels = channels.ok_or_else(|| unknown("channels"))?;
+        let channels: i64 = row.try_get("channels")?;
         let scoped: bool = row.try_get("scoped")?;
+        let deployed_by: Option<String> = row.try_get("deployed_by")?;
         Ok(Self(Bot {
             id: id("id")?,
             user: id("user_id")?,
@@ -71,12 +68,13 @@ impl FromRow<'_, PgRow> for Stored {
             language: language(row.try_get("language")?).ok_or_else(|| unknown("language"))?,
             enabled: row.try_get("enabled")?,
             grants: Permissions::from_bits(row.try_get::<i64, _>("grants")? as u64),
-            channels: scoped.then_some(channels),
+            limited_to: scoped.then_some(u32::try_from(channels).unwrap_or(u32::MAX)),
             token_hint: row.try_get("token_hint")?,
             created_by: id("created_by")?,
             created_at: row.try_get("created_at")?,
             revision: row.try_get("revision")?,
             deployed: row.try_get("deployed")?,
+            deployed_by: deployed_by.and_then(Id::new),
             status: status(row.try_get("status")?).ok_or_else(|| unknown("status"))?,
             status_message: row.try_get("status_message")?,
             status_at: row.try_get("status_at")?,
@@ -112,6 +110,21 @@ pub(super) async fn find(db: &mut PgConnection, bot: &Id) -> Result<Bot> {
         .fetch_optional(db)
         .await?;
     row.map(|row| row.0).ok_or_else(Error::not_found)
+}
+
+/// Where a bot may be. `None` is every channel that its grants reach.
+pub(super) async fn channels(db: &mut PgConnection, bot: &Bot) -> Result<Option<Vec<Id>>> {
+    if bot.limited_to.is_none() {
+        return Ok(None);
+    }
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT channel_id FROM bot_channels WHERE user_id = $1 ORDER BY channel_id",
+    )
+    .bind(bot.user.as_str())
+    .fetch_all(db)
+    .await?;
+    let ids = ids.into_iter().map(stored_id);
+    ids.collect::<Result<_>>().map(Some)
 }
 
 /// The same, and nobody else changes the bot until the command ends.

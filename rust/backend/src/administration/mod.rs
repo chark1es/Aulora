@@ -17,6 +17,7 @@ pub(crate) use settings::{
     Limits, PushRelay, environment, hold_quota, limits, proxy_refuses_parts, push_relay,
 };
 
+pub(crate) use backups::checks as backup_checks;
 pub(crate) use checkup::Alarm;
 
 use crate::{Ctx, Error, Module, Result, Stream, View, access};

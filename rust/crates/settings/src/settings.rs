@@ -191,12 +191,13 @@ impl Settings {
     }
 
     /// This revision of a bot beside the one that runs now, for [`Page::Revision`]. Nothing
-    /// until all of it is here, so nobody approves something that they only see a part of.
+    /// until all of it is here, so nobody approves something that they only see a part of. The one
+    /// that runs stands alone, for whoever takes it over and has to read all of it.
     pub fn comparison(&self, bot: &Id, revision: i64) -> Option<Comparison<'_>> {
         let source = |revision| self.answer(&source_of(bot, revision)).value;
         let runs = match deployed(&self.slots, bot)? {
-            Some(runs) => Some(source(runs)?),
-            None => None,
+            Some(runs) if runs != revision => Some(source(runs)?),
+            _ => None,
         };
         let next = source(revision)?;
         Some(Comparison { next, runs })

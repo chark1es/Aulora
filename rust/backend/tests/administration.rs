@@ -283,6 +283,67 @@ async fn owners_still_hear_of_backups_after_a_long_outage_of_the_relay() {
     office.server.close().await;
 }
 
+/// A letter can wait for hours. Then it says what is wrong when it goes out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_letter_that_waited_is_about_what_is_wrong_now() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    office
+        .sql(
+            "INSERT INTO users (id, created_at) VALUES ('bot_a', 1), ('bot_b', 1);
+             INSERT INTO members (user_id, joined_at, bot_grants) VALUES
+                ('bot_a', 1, 0), ('bot_b', 1, 0);
+             INSERT INTO bots (id, user_id, name, created_by, created_at, revision, status_at)
+                VALUES ('a', 'bot_a', 'Weather', 'lena', 1, 1, 1),
+                    ('b', 'bot_b', 'Builds', 'lena', 1, 1, 1);
+             INSERT INTO bot_holders (bot_id, held, user_id, beyond, above) VALUES
+                ('a', 'token', 'lena', '{}', 0), ('b', 'token', 'lena', '{}', 0)",
+        )
+        .await;
+    office.drain().await;
+    office.letters();
+    office.net.trick(|tricks| tricks.mail_down = true);
+    backup(&office, "failed", 0).await;
+    let kick = aulora_api::access::Kick { user: id("lena") };
+    office.run("mira", &kick).await.unwrap();
+    office.server.advance(HOUR);
+    office.drain().await;
+    let waits = "SELECT count(*) FROM jobs WHERE kind = 'mail.send'";
+    assert_eq!(office.number(waits).await, 5);
+
+    // Another fault takes the place of the first, and somebody has seen to one of the bots. The
+    // relay is back before the server looks at itself again.
+    office.server.advance(MINUTE);
+    backup(&office, "succeeded", 0).await;
+    office
+        .sql(
+            "UPDATE backup_runs SET without_vault = true WHERE state = 'succeeded';
+             UPDATE bot_holders SET lost_at = NULL WHERE bot_id = 'a';
+             UPDATE jobs SET run_at = CASE WHEN kind = 'mail.send' THEN 0
+                ELSE 9000000000000000 END",
+        )
+        .await;
+    office.net.trick(|tricks| tricks.mail_down = false);
+    office.drain().await;
+    let letters = office.letters();
+    let of = |words: &str| {
+        let own = letters.iter().filter(|(_, text)| text.contains(words));
+        own.map(|(_, text)| text.as_str()).collect::<Vec<_>>()
+    };
+    let backups = of("backups of your Aulora server");
+    assert_eq!(backups.len(), 2, "{letters:?}");
+    for text in backups {
+        assert!(text.contains("Vault's storage") && !text.contains("the disk is full"));
+    }
+    let bots = of("These bots stopped working");
+    assert_eq!(bots.len(), 3, "{letters:?}");
+    for text in bots {
+        assert!(text.contains("Builds") && !text.contains("Weather"));
+    }
+    office.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn owners_hear_of_every_file_that_was_lost_lately() {
     let Some(office) = office(&[]).await else {

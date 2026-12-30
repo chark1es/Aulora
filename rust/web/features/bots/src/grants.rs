@@ -1,13 +1,13 @@
 //! What a bot may do, and where.
-use crate::{bot::Page, may};
+use crate::{bot::Page, may, overview};
 use aulora_api::{
     Id,
     access::{Permission, Permissions},
-    bots::{BLOCKED, Granted, SetGrants},
+    bots::{BLOCKED, GetGrants, Granted, SetGrants},
 };
 use aulora_client_settings::{Grants, bot::caution, words::RIGHTS};
 use aulora_web_ui::{Show, Toggle};
-use aulora_web_workspace::workspace;
+use aulora_web_workspace::{asked::Asked, workspace};
 use leptos::prelude::*;
 use std::collections::BTreeSet;
 
@@ -155,17 +155,13 @@ pub fn part(page: Page) -> AnyView {
         my_places: RwSignal::new(None),
         meanwhile: RwSignal::new(false),
     };
+    // The list of bots only says how many channels each has.
+    let question = GetGrants { bot: page.id() };
+    let granted = Asked::new(page.shell, question).follow(overview::STREAM, &["bot"]);
     Effect::new(move |_| {
-        let now = page.bot.with(|bot| {
-            let bot = bot.as_ref()?;
-            let places = bot.channels.clone();
-            Some((
-                bot.grants,
-                places.map(|places| places.into_iter().collect()),
-            ))
-        });
-        if let Some((rights, places)) = now {
-            scope.follow(rights, places);
+        if let Some(Granted { grants, channels }) = granted.get() {
+            let places = channels.map(|places| places.into_iter().collect());
+            scope.follow(grants, places);
         }
     });
     page.shell
@@ -174,48 +170,54 @@ pub fn part(page: Page) -> AnyView {
     let switch = Callback::new(move |on: bool| {
         scope.my_places.set((!on).then(BTreeSet::new));
     });
-    let groups = RIGHTS.into_iter().filter_map(|(title, rights)| {
-        let own = rights.iter().filter(|(one, _)| !BLOCKED.contains(*one));
-        let own: Vec<AnyView> = own.map(|(one, words)| scope.right(*one, words)).collect();
-        (!own.is_empty()).then(|| {
-            view! {
-                <fieldset class="rights">
-                    <legend>{title}</legend>
-                    {own}
-                </fieldset>
-            }
-            .into_any()
-        })
-    });
-    let groups: Vec<AnyView> = groups.collect();
+    let groups = move || {
+        let groups = RIGHTS.into_iter().filter_map(|(title, rights)| {
+            let own = rights.iter().filter(|(one, _)| !BLOCKED.contains(*one));
+            let own: Vec<AnyView> = own.map(|(one, words)| scope.right(*one, words)).collect();
+            (!own.is_empty()).then(|| {
+                view! {
+                    <fieldset class="rights">
+                        <legend>{title}</legend>
+                        {own}
+                    </fieldset>
+                }
+                .into_any()
+            })
+        });
+        groups.collect::<Vec<AnyView>>()
+    };
     let content = view! {
         <p class="hint">
             "You can give only what you have yourself. No bot can manage the workspace, its roles, invites, bots or webhooks, read the audit log, or let guests into calls."
         </p>
-        {groups}
-        <fieldset class="rights">
-            <legend>"Where"</legend>
-            <Toggle
-                label="In every channel that these rights reach"
-                checked=everywhere
-                disabled=Signal::derive(move || !page.can())
-                on_change=switch
-            />
-            <Show when=move || !everywhere.get()>{scope.channels()}</Show>
-        </fieldset>
-        <Show when=move || scope.meanwhile.get()>
-            <p class="problem" role="alert">
-                "Somebody else has changed the channels meanwhile. Yours take their place when you save."
-            </p>
+        {granted.state()}
+        // Until it is known, it would look as if the bot had no rights and were everywhere.
+        <Show when=move || granted.with(|_| ()).is_some()>
+            {groups()}
+            <fieldset class="rights">
+                <legend>"Where"</legend>
+                <Toggle
+                    label="In every channel that these rights reach"
+                    checked=everywhere
+                    disabled=Signal::derive(move || !page.can())
+                    on_change=switch
+                />
+                <Show when=move || !everywhere.get()>{scope.channels()}</Show>
+            </fieldset>
+            <Show when=move || scope.meanwhile.get()>
+                <p class="problem" role="alert">
+                    "Somebody else has changed the channels meanwhile. Yours take their place when you save."
+                </p>
+            </Show>
+            <button
+                class="button primary"
+                type="button"
+                disabled=move || !page.can() || !scope.is_changed()
+                on:click=move |_| scope.save()
+            >
+                "Save the rights"
+            </button>
         </Show>
-        <button
-            class="button primary"
-            type="button"
-            disabled=move || !page.can() || !scope.is_changed()
-            on:click=move |_| scope.save()
-        >
-            "Save the rights"
-        </button>
     };
     Page::part("What it may do", content.into_any())
 }

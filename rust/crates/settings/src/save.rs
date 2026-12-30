@@ -9,7 +9,7 @@ use aulora_api::{
         UpdateWorkspace,
     },
     administration::{self, ChangeOverrides, GetEnvironment, GetOverview, SetStorage},
-    bots::{Bot, Bots, File, GetSource, Granted, SaveFiles, SetGrants, UpdateBot},
+    bots::{Bot, Bots, File, GetGrants, GetSource, Granted, SaveFiles, SetGrants, UpdateBot},
     identity::{
         self, ChangeMail, ChangeSettings, GetMailSettings, GetSignInSettings, MailProvider, Tls,
     },
@@ -69,8 +69,8 @@ fn list(text: &str) -> Vec<String> {
     words.map(str::to_owned).collect()
 }
 
-fn places(bot: &Bot) -> String {
-    let Some(channels) = &bot.channels else {
+fn places(granted: &Granted) -> String {
+    let Some(channels) = &granted.channels else {
         return EVERYWHERE.to_owned();
     };
     let ids: Vec<&str> = channels.iter().map(Id::as_str).collect();
@@ -142,7 +142,7 @@ impl Settings {
                     Field::Name => Some(bot.name.clone()),
                     Field::About => Some(bot.description.clone().unwrap_or_default()),
                     Field::Rights => Some(bot.grants.bits().to_string()),
-                    Field::Places => Some(places(bot)),
+                    Field::Places => Some(places(self.granted(&bot.id)?)),
                     _ => None,
                 }
             }
@@ -203,6 +203,10 @@ impl Settings {
     pub fn bot(&self, bot: &Id) -> Option<&Bot> {
         let mut all = self.answer(&Bots {}).value?.iter();
         all.find(|one| one.id == *bot)
+    }
+
+    fn granted(&self, bot: &Id) -> Option<&Granted> {
+        self.answer(&GetGrants { bot: bot.clone() }).value
     }
 
     /// The overrides of the channel or category that this page is about.
@@ -424,9 +428,10 @@ impl Settings {
                 if !saves.is_empty() {
                     let places = whole(&Field::Places)?;
                     let ids = || list(&places).into_iter().filter_map(Id::new).collect();
-                    let before = self.bot(bot).map(|now| Granted {
+                    let before = self.bot(bot).zip(self.granted(bot));
+                    let before = before.map(|(now, granted)| Granted {
                         grants: now.grants,
-                        channels: now.channels.clone(),
+                        channels: granted.channels.clone(),
                     });
                     let command = SetGrants {
                         bot: bot.clone(),

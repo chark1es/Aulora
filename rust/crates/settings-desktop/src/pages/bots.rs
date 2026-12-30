@@ -4,9 +4,9 @@ use aulora_api::{
     Id,
     access::Permissions,
     bots::{
-        Bot, Bots, DeleteBot, GetRunner, GetSource, Language, Logs, Lost, MCP_DAYS, McpScope,
-        McpTokens, Output, RestartBot, Revisions, RevokeMcpToken, RevokeToken, Runner, SaveFiles,
-        SetEnv, Setting, SwitchBot, Template, Undeploy,
+        Bot, Bots, DeleteBot, GetGrants, GetRunner, GetSource, Language, Logs, Lost, MCP_DAYS,
+        McpScope, McpTokens, Output, RestartBot, Revisions, RevokeMcpToken, RevokeToken, Runner,
+        SaveFiles, SetEnv, Setting, SwitchBot, Template, Undeploy,
     },
     webhooks::{DeleteWebhook, UpdateWebhook, Webhooks},
 };
@@ -72,7 +72,8 @@ pub fn webhooks(view: &mut View, form: &mut Form) {
         form.main("webhook.make", "Make the webhook", true, make);
     }
     form.section("Webhooks");
-    let Some(all) = form.answer(view, &Webhooks {}) else {
+    let question = Webhooks { before: None };
+    let Some(all) = form.list(view, &question) else {
         return;
     };
     if all.is_empty() {
@@ -171,6 +172,7 @@ pub fn webhooks(view: &mut View, form: &mut Form) {
             );
         }
     }
+    form.more(view, &question);
 }
 
 const LANGUAGES: [(&str, &str); 2] = [("typescript", "TypeScript"), ("python", "Python")];
@@ -636,6 +638,13 @@ fn environment(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
 
 fn grants(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
     form.section("Where it may be");
+    // Until it is known nobody can say that it is nowhere.
+    let question = GetGrants {
+        bot: bot.id.clone(),
+    };
+    if form.answer(view, &question).is_none() {
+        return;
+    }
     let written = form.written(view, &Field::Places);
     let places = written.map_or(EVERYWHERE.to_owned(), |written| written.text);
     let everywhere = places == EVERYWHERE;

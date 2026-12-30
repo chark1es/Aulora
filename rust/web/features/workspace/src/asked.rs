@@ -34,6 +34,66 @@ fn there() -> bool {
     workspace().me().with(Option::is_some)
 }
 
+/// Tells the newest question of a view from older ones, whose answers come too late, and an editor
+/// from the same one that somebody has closed and opened again.
+#[derive(Clone, Copy)]
+pub struct Turn(StoredValue<u32>);
+
+impl Default for Turn {
+    fn default() -> Self {
+        Self(StoredValue::new(0))
+    }
+}
+
+impl Turn {
+    /// For an editor in a dialog: each opening is another turn.
+    pub fn of(open: RwSignal<bool>) -> Self {
+        let own = Self::default();
+        Effect::new(move |_| {
+            if open.get() {
+                own.begin();
+            }
+        });
+        own
+    }
+
+    /// Whatever was before is old from here on.
+    pub fn begin(self) -> u32 {
+        self.0.try_update_value(|turn| *turn = turn.wrapping_add(1));
+        self.now().unwrap_or_default()
+    }
+
+    /// Nothing once the view is gone.
+    pub fn now(self) -> Option<u32> {
+        self.0.try_get_value()
+    }
+
+    pub fn is(self, turn: u32) -> bool {
+        self.now() == Some(turn)
+    }
+}
+
+/// Call it with the click that saves, and what it returns once the server has taken that. It closes
+/// the editor and returns true. The server can answer seconds later, and by then somebody can have
+/// gone on, or have opened the editor again, also for something else. Then all of it stays.
+pub fn closes<T: PartialEq + 'static>(
+    open: RwSignal<bool>,
+    turn: Turn,
+    now: impl Fn() -> Option<T> + 'static,
+) -> impl FnOnce() -> bool + 'static {
+    let (sent, begun) = (now(), turn.now());
+    move || {
+        let same = begun.is_some() && turn.now() == begun && now() == sent;
+        if same {
+            open.try_set(false);
+        }
+        same
+    }
+}
+
+/// Said when it doesn't close.
+pub const GOES_ON: &str = "Saved. What you have changed since is still here.";
+
 /// The part that is the same for every question. It knows no types, so that the
 /// client has it once, however many pages there are.
 #[derive(Clone, Copy)]
@@ -194,6 +254,16 @@ impl Core {
         Memo::new(move |_| link.get() == Link::Online)
     }
 
+    /// Why there is no answer, or no newer one, with another try.
+    fn trouble(self) -> AnyView {
+        // Whoever has lost the right gets nothing by asking again.
+        let again = move || {
+            self.problem
+                .with(|problem| problem.as_ref().is_some_and(|problem| problem != GONE))
+        };
+        trouble(self.problem, Signal::derive(again), move || self.load())
+    }
+
     /// How the answer stands. Nothing while all is well.
     fn state(self) -> AnyView {
         let online = self.online();
@@ -206,15 +276,32 @@ impl Core {
             (false, None) => Some("You're offline. This shows once you're connected.".to_owned()),
         };
         view! {
-            <p class="problem" role="alert">
-                {move || self.problem.get()}
-            </p>
+            {self.trouble()}
             <p class="hint" role="status">
                 {words}
             </p>
         }
         .into_any()
     }
+}
+
+/// A problem with a question, and a button that asks again.
+pub fn trouble(
+    problem: RwSignal<Option<String>>,
+    again: Signal<bool>,
+    ask: impl Fn() + Copy + Send + Sync + 'static,
+) -> AnyView {
+    view! {
+        <p class="problem" role="alert">
+            {move || problem.get()}
+        </p>
+        <Show when=move || again.get()>
+            <button class="button" type="button" on:click=move |_| ask()>
+                "Try again"
+            </button>
+        </Show>
+    }
+    .into_any()
 }
 
 /// One question and its newest answer, for as long as its view.
@@ -311,6 +398,12 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Asked<T> {
         self.core.state()
     }
 
+    /// Only what is wrong, for a question beside the one that the page is about. Without it the
+    /// page would look as if there were nothing.
+    pub fn trouble(self) -> AnyView {
+        self.core.trouble()
+    }
+
     /// Runs a command, and then asks again.
     pub fn run<C: Command>(self, command: C) {
         self.then(command, |_| {});
@@ -336,8 +429,10 @@ pub struct Paged<T: 'static> {
     pub items: RwSignal<Vec<T>>,
     next: RwSignal<Option<Cursor>>,
     problem: RwSignal<Option<String>>,
+    /// Whether the server has said yet what is in it.
+    known: RwSignal<bool>,
     /// An answer to an older question comes too late.
-    round: StoredValue<u32>,
+    round: Turn,
     ask: StoredValue<AskFrom, LocalStorage>,
 }
 
@@ -363,56 +458,112 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Paged<T> {
             items: RwSignal::new(vec![]),
             next: RwSignal::new(None),
             problem: RwSignal::new(None),
-            round: StoredValue::new(0),
+            known: RwSignal::new(false),
+            round: Turn::default(),
             ask: StoredValue::new_local(ask),
         };
         list.load();
+        // Whatever happened without a connection, nobody has said it.
+        let link = shell.link();
+        let online = Memo::new(move |_| link.get() == Link::Online);
+        Effect::new(move |before: Option<bool>| {
+            let now = online.get();
+            if now && before == Some(false) {
+                list.load();
+            }
+            now
+        });
         list
     }
 
-    /// From the beginning.
+    /// From the beginning, as far as it was shown before.
     pub fn load(self) {
         self.fetch(None);
     }
 
-    /// Asks again whenever something of this kind happens on the stream.
-    pub fn follow(self, stream: &'static str, wanted: &'static str) -> Self {
-        follow_stream(self.shell, stream, there, move |update| {
-            if matches!(update, StreamUpdate::Event { kind, .. } if **kind == *wanted) {
+    /// The question is another one. What was found for the old one is no answer to it.
+    pub fn restart(self) {
+        self.known.set(false);
+        self.next.set(None);
+        self.items.set(vec![]);
+        self.load();
+    }
+
+    /// Asks again whenever somebody comes back to the page.
+    pub fn seen(self, visible: Signal<bool>) -> Self {
+        Effect::new(move |before: Option<bool>| {
+            let now = visible.get();
+            if now && before == Some(false) {
                 self.load();
             }
+            now
+        });
+        self
+    }
+
+    /// Asks again whenever something of this kind happens on the stream.
+    pub fn follow(self, stream: &'static str, wanted: &'static str) -> Self {
+        follow_stream(self.shell, stream, there, move |update| match update {
+            StreamUpdate::Event { kind, .. } if **kind == *wanted => self.load(),
+            // It comes in place of events. The first one says nothing new.
+            StreamUpdate::Snapshot { .. } if self.known.try_get_untracked() == Some(true) => {
+                self.load();
+            }
+            _ => {}
         });
         self
     }
 
     fn fetch(self, before: Option<Cursor>) {
-        let Some(round) = self.round.try_get_value().map(|round| round + 1) else {
+        // A stream can say something once more after its view is gone.
+        if self.round.now().is_none() {
             return;
-        };
-        self.round.set_value(round);
+        }
+        let round = self.round.begin();
         let first = before.is_none();
-        let (name, args) = self.ask.with_value(|ask| ask(before));
+        // Whoever has asked for more doesn't lose their place when the list is read again.
+        let wanted = match first {
+            true => self.items.with_untracked(Vec::len),
+            false => 0,
+        };
         spawn_local(async move {
-            let answer = self.shell.http().ask_as(name, args).await;
-            if self.round.try_get_value() != Some(round) {
-                return;
-            }
-            let page = answer.and_then(|answer| {
-                read::<Page<T>>(&answer).ok_or_else(|| Failure {
-                    code: Code::Unavailable,
-                    message: UNREADABLE.into(),
-                    retry_after_ms: None,
-                })
-            });
-            match page {
-                Ok(page) => {
+            let (mut found, mut from) = (vec![], before);
+            let answer = loop {
+                let Some((name, args)) = self.ask.try_with_value(|ask| ask(from.take())) else {
+                    return;
+                };
+                let answer = self.shell.http().ask_as(name, args).await;
+                if !self.round.is(round) {
+                    return;
+                }
+                let page = answer.and_then(|answer| {
+                    read::<Page<T>>(&answer).ok_or_else(|| Failure {
+                        code: Code::Unavailable,
+                        message: UNREADABLE.into(),
+                        retry_after_ms: None,
+                    })
+                });
+                match page {
+                    Ok(page) => {
+                        found.extend(page.items);
+                        from = page.next;
+                        if from.is_none() || found.len() >= wanted {
+                            break Ok(from);
+                        }
+                    }
+                    Err(failure) => break Err(failure),
+                }
+            };
+            match answer {
+                Ok(next) => {
                     self.problem.set(None);
-                    self.next.set(page.next);
+                    self.known.set(true);
+                    self.next.set(next);
                     self.items.update(|items| {
                         if first {
                             items.clear();
                         }
-                        items.extend(page.items);
+                        items.extend(found);
                     });
                 }
                 Err(failure) => self.problem.set(Some(failure.message)),
@@ -433,20 +584,43 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Paged<T> {
         wanted: Signal<fn(&T) -> bool>,
         row: fn(Self, T) -> AnyView,
     ) -> AnyView {
+        self.lines(none, wanted, move |one| row(self, one))
+    }
+
+    /// For rows that need more of the page than the list.
+    pub fn draw_with(
+        self,
+        none: &'static str,
+        row: impl Fn(T) -> AnyView + Send + 'static,
+    ) -> AnyView {
+        self.lines(none, Signal::stored(|_| true), row)
+    }
+
+    fn lines(
+        self,
+        none: &'static str,
+        wanted: Signal<fn(&T) -> bool>,
+        row: impl Fn(T) -> AnyView + Send + 'static,
+    ) -> AnyView {
         let rows = move || {
             let wanted = wanted.get();
             let items = self.items.get().into_iter().filter(wanted);
-            items.map(|one| row(self, one)).collect_view()
+            items.map(&row).collect_view()
         };
         let empty = move || {
             let wanted = wanted.get();
             let any = self.items.with(|items| items.iter().any(wanted));
-            !any && self.problem.with(Option::is_none)
+            !any && self.known.get() && self.problem.with(Option::is_none)
         };
+        let failed = Signal::derive(move || self.problem.with(Option::is_some));
+        let waits = move || !self.known.get() && !failed.get();
         view! {
-            <p class="problem" role="alert">
-                {move || self.problem.get()}
-            </p>
+            {trouble(self.problem, failed, move || self.load())}
+            <Show when=waits>
+                <p class="hint" role="status">
+                    "Loading…"
+                </p>
+            </Show>
             <Show when=empty>
                 <p>{none}</p>
             </Show>
@@ -468,7 +642,15 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Paged<T> {
 
     /// Runs a command, and then reads the list again.
     pub fn run<C: Command>(self, command: C) {
-        run(self.shell, command, move |_| self.load());
+        self.then(command, |_| {});
+    }
+
+    /// The same, with something to do once it has worked.
+    pub fn then<C: Command>(self, command: C, done: impl FnOnce(C::Output) + 'static) {
+        run(self.shell, command, move |output| {
+            done(output);
+            self.load();
+        });
     }
 }
 

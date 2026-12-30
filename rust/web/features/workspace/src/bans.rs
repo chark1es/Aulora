@@ -12,7 +12,7 @@ use aulora_client_settings::{
     words::{self, DELETED_ACCOUNT},
 };
 use aulora_web_identity::{moment, run};
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Place, Shell};
 use aulora_web_ui::{Dialog, TextField};
 use leptos::prelude::*;
 
@@ -37,8 +37,10 @@ fn line(list: Paged<Ban>, ban: Ban) -> AnyView {
     row(name, detail.join(" · "), lift)
 }
 
-pub(crate) fn page(shell: Shell) -> AnyView {
-    let list = Paged::new(shell, |before| Bans { before });
+pub(crate) fn page(shell: Shell, place: Place) -> AnyView {
+    let list = Paged::new(shell, |before| Bans { before }).follow("workspace", "member");
+    // One that lifts a ban isn't about a member.
+    let list = list.seen(place.visible);
     view! {
         <p>"Someone who is here is banned on their own page, under People."</p>
         {list.draw("Nobody is banned.", line)}
