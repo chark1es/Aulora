@@ -436,7 +436,7 @@ async fn a_client_reads_no_channel_through_a_bot() {
         ("update_bot", json!({"botId": id, "language": "python"})),
     ] {
         let refused = tool(&server, &token, name, args).await.unwrap_err();
-        assert!(refused.contains("you can't read"), "{name}: {refused}");
+        assert!(refused.contains("where you can't"), "{name}: {refused}");
     }
     for (name, args) in [
         ("list_bots", json!({})),

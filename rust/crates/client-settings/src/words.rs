@@ -343,8 +343,9 @@ pub fn about_right(permission: Permission) -> Option<&'static str> {
 
 /// For a page about a bot, before somebody is refused.
 pub const NOT_THROUGH_A_BOT: &str = "Whoever has a bot’s token, writes its code or reads its log \
-    reads what the bot reads. So that takes somebody who can read every channel that it reads. \
-    With another token or program, a bot leaves the conversations of everybody else.";
+    gets wherever the bot gets. So that takes somebody who can see, read and join calls in every \
+    channel as much as the bot. With another token or program, a bot leaves the conversations, \
+    private boards and files that they aren’t in.";
 
 /// How new versions come to this server, and where that is changed. No app can change it.
 /// Nothing while the server doesn't know.

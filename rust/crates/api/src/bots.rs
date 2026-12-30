@@ -379,7 +379,7 @@ requests! { Command:
     /// hold, and nobody can grant what is in [`BLOCKED`].
     ///
     /// It is large, because both lists can name every channel. It is refused if whoever made the
-    /// token or deployed the code would read with the bot where they can't.
+    /// token or deployed the code would open something with the bot that they can't open themselves.
     SetGrants("bots.set_grants", LARGE = true) -> () {
         bot: Id,
         grants: Permissions,

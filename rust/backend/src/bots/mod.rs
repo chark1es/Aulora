@@ -12,7 +12,7 @@ mod source;
 mod store;
 mod token;
 
-pub(crate) use holders::wait;
+pub(crate) use holders::{let_in, shared, wait};
 pub(crate) use import::token as imported_token;
 pub(crate) use manage::name;
 
@@ -71,6 +71,11 @@ pub fn module() -> Module {
             1702,
             "bot holders",
             include_str!("../../migrations/1702_bot_holders.sql"),
+        )
+        .migration(
+            1703,
+            "bot reach",
+            include_str!("../../migrations/1703_bot_reach.sql"),
         )
         .sealed("bot_files", "content", scope::BOT_FILE, "bot_id")
         .sealed("bot_revisions", "env", scope::BOT_ENV, "bot_id")
@@ -323,7 +328,8 @@ impl Job for Prune {
         // What an update or a move from 1.x brought along. Somebody who left long ago can have
         // it still.
         let unseen: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM bot_holders WHERE beyond IS NULL AND lost_at IS NULL)
+            "SELECT EXISTS (SELECT 1 FROM bot_holders
+                    WHERE (beyond IS NULL OR NOT looked) AND lost_at IS NULL)
                 OR EXISTS (SELECT 1 FROM webhooks WHERE token_hash IS NOT NULL
                     AND token_by IS NOT NULL AND token_sees IS NULL)",
         )

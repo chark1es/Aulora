@@ -160,12 +160,16 @@ pub async fn switch(server: &Fixture, bot: &Id, enabled: bool) {
 
 /// Gives the bot an API token.
 pub async fn give_token(server: &Fixture, bot: &Id) -> String {
+    give_token_as(server, "admin", bot).await
+}
+
+pub async fn give_token_as(server: &Fixture, user: &str, bot: &Id) -> String {
     let token = token(TOKEN_PREFIX);
     let command = SetToken {
         bot: bot.clone(),
         token: token.clone(),
     };
-    run(server, "admin", command).await.unwrap();
+    run(server, user, command).await.unwrap();
     token
 }
 
@@ -212,7 +216,12 @@ pub async fn exchange(server: &Fixture, token: &str) -> Reply {
 
 /// A session for the bot, as its program gets one.
 pub async fn sign_in(server: &Fixture, bot: &Id) -> String {
-    let token = give_token(server, bot).await;
+    sign_in_as(server, "admin", bot).await
+}
+
+/// The same with a token that this person made.
+pub async fn sign_in_as(server: &Fixture, user: &str, bot: &Id) -> String {
+    let token = give_token_as(server, user, bot).await;
     let (status, body) = exchange(server, &token).await;
     assert_eq!(status, 200, "{body}");
     body["token"].as_str().unwrap().to_owned()

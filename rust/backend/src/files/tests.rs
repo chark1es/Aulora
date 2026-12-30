@@ -1638,3 +1638,83 @@ async fn many_repeated_imports_dont_stop_the_server() {
     }
     world.server.close().await;
 }
+
+/// Whoever shares a file with a bot lets in those who hold it, and nobody who comes later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_shows_a_file_to_nobody_who_does_not_have_it() {
+    use aulora_api::{
+        access::{BlockUsers, Permission, Permissions},
+        bots::{CreateBot, Language, SetGrants, SetToken, SwitchBot, TOKEN_PREFIX, Template},
+    };
+    let Some(world) = world().await else { return };
+    let manage = Permissions::of(&[Permission::ManageBots]).bits();
+    world
+        .sql(&format!(
+            "INSERT INTO roles (id, name, position, permissions)
+                VALUES ('makers', 'makers', 1, {manage});
+             INSERT INTO member_roles VALUES ('theo', 'makers'), ('vera', 'makers')"
+        ))
+        .await;
+    let new = CreateBot {
+        name: "Helper".into(),
+        description: None,
+        language: Language::Python,
+        template: Template::Blank,
+    };
+    let bot = world.run("owner", new).await.unwrap();
+    let grants = SetGrants {
+        bot: bot.clone(),
+        grants: Permissions::of(&[Permission::ViewChannel]),
+        channels: None,
+        before: None,
+    };
+    world.run("owner", grants).await.unwrap();
+    let on = SwitchBot {
+        bot: bot.clone(),
+        enabled: true,
+    };
+    world.run("owner", on).await.unwrap();
+    let account = format!("bot_{bot}");
+    let new_token = |letter: &str| SetToken {
+        bot: bot.clone(),
+        token: format!("{TOKEN_PREFIX}{}", letter.repeat(43)),
+    };
+    world.run("vera", new_token("v")).await.unwrap();
+    let works = "SELECT count(*) FROM bots WHERE token_hash IS NOT NULL";
+
+    // `vera` doesn't have this one, and whoever made it let the bot in all the same.
+    let people = vec![person("theo", true), person(&account, false)];
+    world.make("mira", 1, FilePlace::Private, people).await;
+    assert_eq!(code(world.open("vera", 1).await), Code::NotFound);
+    world.open(&account, 1).await.unwrap();
+    let look_again = BlockUsers {
+        channel: id("open"),
+        users: vec![],
+    };
+    world.run("owner", look_again).await.unwrap();
+    assert_eq!(world.count(works).await, 1);
+
+    // `vera` only sees this one in its channel, and then it isn't there any more.
+    let people = vec![person(&account, false)];
+    world.make("mira", 2, open_channel(), people).await;
+    world.open("vera", 2).await.unwrap();
+    let away = Move {
+        file: file(2),
+        place: FilePlace::Private,
+        looked: None,
+    };
+    world.run("mira", away).await.unwrap();
+    assert_eq!(world.count(works).await, 0);
+
+    // `theo` has the first one, so the bot stays there, and not at the other one.
+    world.run("theo", new_token("t")).await.unwrap();
+    world.open(&account, 1).await.unwrap();
+    assert_eq!(code(world.open(&account, 2).await), Code::NotFound);
+    world.open("mira", 2).await.unwrap();
+
+    // Whoever is taken off by hand loses the bot too.
+    let without = world.share(1, vec![person(&account, false)]).await;
+    world.run("mira", without).await.unwrap();
+    assert_eq!(world.count(works).await, 0);
+    world.server.close().await;
+}
