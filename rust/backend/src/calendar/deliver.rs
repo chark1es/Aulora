@@ -14,7 +14,7 @@
 use super::{
     repeat::{Series, rewrite::is_over},
     seen::{Seen, is_signed, is_usual, same_lines, sign},
-    series::{Moves, New, Plan, Singles, instance, is_gone, original, text},
+    series::{Moves, New, Plan, Singles, Uncut, instance, is_gone, original, text},
     sync,
     wire::{Entry, Found as Read, body, entry, moment, same_time},
     write::{CHANGED, Done, GONE, Steps, Target, UNSURE, failed, holds},
@@ -76,12 +76,14 @@ pub(super) async fn deliver(
             before,
             singles,
             new,
+            uncut,
         } => {
             let cut = Cutting {
                 from: *from,
                 before,
                 singles,
                 new: new.as_ref(),
+                uncut: uncut.as_ref(),
             };
             later(at, &cut, steps).await
         }
@@ -340,6 +342,22 @@ struct Cutting<'a> {
     before: &'a [String],
     singles: &'a Singles,
     new: Option<&'a New>,
+    uncut: Option<&'a Uncut>,
+}
+
+impl Cutting<'_> {
+    /// Whether the old series still has every time that it had. Then nothing is lost without the new
+    /// one, whatever became of the cut.
+    fn is_whole(&self, series: &Value, zone: &str) -> bool {
+        let Some((found, uncut)) = read(series, zone).zip(self.uncut) else {
+            return false;
+        };
+        let now = &found.stored;
+        same_time(&now.start, &uncut.start)
+            && same_time(&now.end, &uncut.end)
+            && zone_of(&now.start) == zone_of(&uncut.start)
+            && same_lines(&now.recurrence, &uncut.lines)
+    }
 }
 
 /// Nobody may be left with both series, so the new one goes again, if it is surely still the one
@@ -408,6 +426,8 @@ async fn go_ahead(
 
 /// Ends a series before one of its times, and lets the new one go on.
 async fn later(at: At<'_>, cut: &Cutting<'_>, steps: &mut Steps<'_>) -> Result<Done, Trouble> {
+    // An earlier try can have cut the old one, and nobody has heard of it.
+    let was_cutting = steps.is_cutting();
     let next = cut.new.map(|new| at.target.other(&new.id));
     let Some(series) = at.series().await? else {
         // If the old one was cut before it went, then the new one is all that is left.
@@ -438,6 +458,10 @@ async fn later(at: At<'_>, cut: &Cutting<'_>, steps: &mut Steps<'_>) -> Result<D
         sign(&mut value, steps.id());
         match at.target.patch(at.state, &value, at.version).await {
             Ok(series) => series,
+            // It is another one since a moment ago. The next try finds out what the earlier one did.
+            Err(Trouble::Refused(404 | 410 | 412)) if was_cutting => {
+                return Err(Trouble::Unavailable);
+            }
             // So it wasn't cut.
             Err(Trouble::Refused(status)) => {
                 let why = match status {
@@ -456,8 +480,9 @@ async fn later(at: At<'_>, cut: &Cutting<'_>, steps: &mut Steps<'_>) -> Result<D
             out.extend(there.filter(|there| !is_gone(there)));
         }
         series
-    } else if next.is_some() && steps.is_cutting() && (is_cut || is_ours) {
-        // Both can be ours, with a change by somebody else since.
+    } else if was_cutting && !cut.is_whole(&series, at.zone) {
+        // It can have been cut and then changed, by somebody else or by another change of ours. Then
+        // the new one has times that nobody else has.
         return failed(UNSURE);
     } else {
         // The old one goes on, so the new one is one too many.

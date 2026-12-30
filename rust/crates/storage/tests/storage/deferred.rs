@@ -66,6 +66,30 @@ impl Browser {
     }
 }
 
+/// Whoever waits for one change isn't told no because of the next.
+#[test]
+fn a_change_is_written_whatever_becomes_of_later_ones() -> Result<()> {
+    let mut browser = Browser::new();
+    let mut store = browser.open()?;
+    let _ = store.save_draft("design", "main", 0, "first")?;
+    let first = store.latest_write();
+    let batch = store.pending_writes().unwrap();
+    // This one comes while the browser is writing.
+    let _ = store.save_draft("design", "main", 1, "second")?;
+    let second = store.latest_write();
+    assert!(!store.is_written(first));
+    browser.store(&batch);
+    store.written(batch.number);
+    assert!(store.is_written(first) && !store.is_written(second));
+    browser.flush(&mut store);
+    assert!(store.is_written(second));
+    // A store whose answer means that it is there has nothing to wait for.
+    let mut device = Device::new().open()?;
+    let _ = device.save_draft("design", "main", 0, "first")?;
+    assert!(device.is_written(device.latest_write()));
+    Ok(())
+}
+
 fn sent(store: &mut Store, epoch: i64) -> Option<Vec<(String, i64)>> {
     let batch = store.due(epoch).unwrap()?;
     let sent = batch.iter().map(|t| {

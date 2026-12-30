@@ -342,14 +342,14 @@ impl Octo {
         let asked = number("per_page", 30).min(100);
         let size = self.page.map_or(asked, |most| most.min(asked));
         let page = number("page", 1);
-        let more = rows.len() > page * size;
+        let (total, more) = (rows.len(), rows.len() > page * size);
         let part: Vec<Value> = rows
             .into_iter()
             .skip((page - 1) * size)
             .take(size)
             .collect();
         let body = match wrap {
-            Some("items") => json!({"total_count": part.len(), "items": part,
+            Some("items") => json!({"total_count": total, "items": part,
                 "incomplete_results": self.incomplete}),
             Some(name) => json!({"total_count": part.len(), name: part}),
             None => Value::Array(part),

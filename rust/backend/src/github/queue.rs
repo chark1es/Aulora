@@ -89,6 +89,9 @@ pub(super) async fn ask(ctx: &mut Ctx, connection: &Id, at: i64) -> Result<()> {
     ctx.enqueue(&job, Some(connection.as_str()), at).await
 }
 
+/// GitHub gives a thousand results of one search, and no more.
+const PAGES: u32 = 10;
+
 struct Found {
     reason: Reason,
     name: &'static str,
@@ -102,25 +105,40 @@ async fn search(
     let (mut found, mut complete) = (Vec::new(), Vec::new());
     for (reason, kind, query) in SEARCHES {
         let query: String = byte_serialize(query.as_bytes()).collect();
-        let path = format!("/search/issues?q={query}&sort=updated&order=desc&per_page=100&page=1");
-        let got = get(state, Whose::Connection(connection), &path).await?;
-        let rows = got.value["items"].as_array().ok_or(Trouble::Unanswered)?;
         let name = reason_name(reason, kind);
-        for row in rows {
-            let place = row["repository_url"].as_str().unwrap_or_default();
-            let Some((_, repository)) = place.split_once("/repos/") else {
-                continue;
-            };
-            if !links::is_repository(repository) {
-                continue;
+        // GitHub stops a search that takes too long, and says that it is incomplete.
+        let (mut all, mut is_whole) = (HashSet::new(), false);
+        for page in 1..=PAGES {
+            let path = format!(
+                "/search/issues?q={query}&sort=updated&order=desc&per_page=100&page={page}"
+            );
+            let got = get(state, Whose::Connection(connection), &path).await?;
+            let rows = got.value["items"].as_array().ok_or(Trouble::Unanswered)?;
+            for row in rows {
+                let place = row["repository_url"].as_str().unwrap_or_default();
+                all.insert((place.to_owned(), row["number"].as_u64()));
+                let Some((_, repository)) = place.split_once("/repos/") else {
+                    continue;
+                };
+                if !links::is_repository(repository) {
+                    continue;
+                }
+                if let Some(item) = item(repository, kind, row) {
+                    found.push(Found { reason, name, item });
+                }
             }
-            if let Some(item) = item(repository, kind, row) {
-                found.push(Found { reason, name, item });
+            if got.value["incomplete_results"] == true {
+                break;
+            }
+            if !got.more {
+                // One that moved to an earlier page meanwhile is on none of them.
+                let total = got.value["total_count"].as_u64().unwrap_or_default();
+                is_whole = all.len() as u64 >= total;
+                break;
             }
         }
-        // GitHub stops a search that takes too long. Then a missing row says
-        // nothing.
-        if got.value["incomplete_results"] != true {
+        // Otherwise a missing row says nothing.
+        if is_whole {
             complete.push(name);
         }
     }

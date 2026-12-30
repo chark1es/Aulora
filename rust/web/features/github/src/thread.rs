@@ -24,7 +24,7 @@ use aulora_client_connections::{
 use aulora_web_client::{Name, page_of};
 use aulora_web_connections::{hides, links, offset};
 use aulora_web_identity::Once;
-use aulora_web_shell::{Draft, Place, Shell, UNSTORED};
+use aulora_web_shell::{Draft, Place, Shell, UNSETTLED, UNSTORED};
 use aulora_web_ui::{Confirm, For, Show, TextArea, icon, icons};
 use aulora_web_workspace::{document, workspace};
 use leptos::{prelude::*, task::spawn_local};
@@ -409,24 +409,6 @@ fn composer(thread: Thread) -> AnyView {
         }
         thread.commented();
     });
-    // The page can have been closed right after they left. Then they aren't a draft any more.
-    Effect::new(move |_| {
-        if storing.get() {
-            return;
-        }
-        let left = hub.going.with(|all| {
-            let here = |one: &&Going| {
-                let repository = thread.repository;
-                repository.with_value(|name| one.is_about(name, thread.number))
-            };
-            let is_away = |one: &&Going| one.once.is_some() && !hub.is_storing(&one.id);
-            let mut all = all.iter().filter(is_away);
-            all.find(here).map(|one| one.body.clone())
-        });
-        if left.is_some_and(|body| text.with_untracked(|text| text.trim() == body)) {
-            text.set(String::new());
-        }
-    });
     // Words that GitHub refused come back here, also after the page was closed.
     Effect::new(move |_| {
         let found = hub.going.with(|all| {
@@ -497,23 +479,19 @@ fn composer(thread: Thread) -> AnyView {
             refused: None,
         };
         let (forgets, forgets_author) = (draft.forgets(), author.forgets());
+        let Some(stored) = hub.take(&one, draft) else {
+            return problem.set(Some(UNSTORED.into()));
+        };
         storing.set(true);
         spawn_local(async move {
-            let is_kept = hub.send(one).await;
+            hub.send(one, stored).await;
             // The page can be closed by now.
             if storing.is_disposed() {
-                if is_kept {
-                    forgets();
-                    forgets_author();
-                } else {
-                    shell.tell(format!("Your comment on GitHub wasn’t sent. {UNSTORED}"));
-                }
+                forgets();
+                forgets_author();
                 return;
             }
             storing.set(false);
-            if !is_kept {
-                return problem.set(Some(UNSTORED.into()));
-            }
             going.set(Some(id));
             author.text.set(String::new());
             // Whatever was typed meanwhile stays.
@@ -524,6 +502,17 @@ fn composer(thread: Thread) -> AnyView {
     };
     let empty = move || text.with(|text| text.trim().is_empty());
     let way = move || {
+        // Also if another view has sent it.
+        let is_stuck = hub.going.with(|all| {
+            all.iter().any(|one| {
+                let repository = thread.repository;
+                hub.is_stuck(&one.id)
+                    && repository.with_value(|name| one.is_about(name, thread.number))
+            })
+        });
+        if is_stuck {
+            return Some(UNSETTLED);
+        }
         let going = going.with(Option::is_some);
         going.then_some("Your comment is on its way to GitHub.")
     };

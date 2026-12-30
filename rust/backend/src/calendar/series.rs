@@ -17,7 +17,7 @@ use super::{
         rewrite::{Shift, Why, cut, leaving_out, moved},
         times,
     },
-    seen::Seen,
+    seen::{Seen, marks, split_mark, with_mark},
     sync::{self, opened},
     wire::{Stored, instant, when, zone},
     write::{Found, Target},
@@ -59,6 +59,8 @@ pub(super) struct Ask<'a> {
     pub version: &'a str,
     /// That of the series, if the event is one of its times that was changed on its own.
     pub series: Option<&'a str>,
+    /// The mark of the single changes of the series, as the person saw them.
+    pub singles: Option<&'a str>,
     pub reach: Reach,
     pub at: Option<&'a When>,
     pub draft: Option<&'a Draft>,
@@ -97,9 +99,20 @@ pub(super) enum Plan {
         /// Those from then on that were changed on their own. They go.
         singles: Singles,
         new: Option<New>,
+        /// The old series as it was. Nothing in a plan from before Aulora kept that.
+        #[serde(default)]
+        uncut: Option<Uncut>,
     },
     /// All of it goes, with these.
     Gone { singles: Singles },
+}
+
+/// When a series is, and how it repeats.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Uncut {
+    pub start: When,
+    pub end: When,
+    pub lines: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -184,6 +197,7 @@ pub(super) async fn stored(
     id: &str,
     version: Option<&str>,
 ) -> Result<Option<Stored>> {
+    let version = version.map(|version| split_mark(version).0);
     match whole(ctx, calendar, id).await? {
         Some(whole) if Some(whole.version.as_str()) != version => Err(Error::conflict(TOO_OLD)),
         whole => Ok(whole.map(|whole| whole.stored)),
@@ -191,7 +205,10 @@ pub(super) async fn stored(
 }
 
 /// All that were changed or deleted on their own, by when they would begin: from this moment on.
-async fn singles(ctx: &mut Ctx, calendar: &Id, series: &str, from: i64) -> Result<Singles> {
+/// Google sets them back, so they have to be those that the person saw. The command can have waited
+/// for long on their device, and somebody else can have changed one of them since.
+async fn singles(ctx: &mut Ctx, ask: &Ask<'_>, series: &str, from: i64) -> Result<Singles> {
+    let calendar = ask.calendar;
     let (since, kept_from, kept_to): (Option<i64>, Option<i64>, Option<i64>) =
         sqlx::query_as("SELECT since, kept_from, kept_to FROM calendars WHERE id = $1")
             .bind(calendar.as_str())
@@ -211,6 +228,13 @@ async fn singles(ctx: &mut Ctx, calendar: &Id, series: &str, from: i64) -> Resul
         return Err(Error::invalid(
             "Too many times of this series were changed on their own. Change it in Google Calendar.",
         ));
+    }
+    // After they are read, so that one that comes in between is noticed too.
+    let own = [calendar.as_str().to_owned()];
+    let marks = marks(ctx.db(), &own, &[series.to_owned()]).await?;
+    let now = with_mark("", marks.values().next());
+    if split_mark(&now).1 != ask.singles {
+        return Err(Error::conflict(TOO_OLD));
     }
     let all = rows.into_iter().map(|(id, version, cancelled)| Single {
         id,
@@ -394,7 +418,7 @@ pub(super) async fn plan(ctx: &mut Ctx, ask: &Ask<'_>, found: &Found) -> Result<
             });
         }
         (Reach::All, None) => {
-            let singles = singles(ctx, ask.calendar, &whole.id, i64::MIN).await?;
+            let singles = singles(ctx, ask, &whole.id, i64::MIN).await?;
             Plan::Gone { singles }
         }
         (Reach::All, Some(draft)) => {
@@ -407,7 +431,7 @@ pub(super) async fn plan(ctx: &mut Ctx, ask: &Ask<'_>, found: &Found) -> Result<
                     let gone = cancelled(ctx, ask.calendar, &whole.id, i64::MIN).await?;
                     let lines = leaving_out(&series, lines, &gone).map_err(refused)?;
                     let lines = lines_at(&series, &lines, shift, (&start, &end), &found.zone)?;
-                    let singles = singles(ctx, ask.calendar, &whole.id, i64::MIN).await?;
+                    let singles = singles(ctx, ask, &whole.id, i64::MIN).await?;
                     Some(Moves {
                         start,
                         end,
@@ -438,8 +462,13 @@ pub(super) async fn plan(ctx: &mut Ctx, ask: &Ask<'_>, found: &Found) -> Result<
             Plan::Later {
                 at: original,
                 before: cut.before,
-                singles: singles(ctx, ask.calendar, &whole.id, original).await?,
+                singles: singles(ctx, ask, &whole.id, original).await?,
                 new,
+                uncut: Some(Uncut {
+                    start: stored.start.clone(),
+                    end: stored.end.clone(),
+                    lines: lines.clone(),
+                }),
             }
         }
     };
