@@ -32,7 +32,8 @@ that each `write` gives. The unfinished file stays beside the target, as `<name>
 that is there is ever replaced.
 
 **An unfinished file is only touched if it is surely this download's.** The place says which file was made there, by its
-number on the disk and its time. Some sticks number their files anew, and then the bytes have to be those of the sum. A
+number on the disk and its time. The time alone says nothing: Windows gives a file the one of the file whose place it has just
+taken. Some sticks number their files anew, or not at all, and then the bytes have to be those of the sum. A
 file with a second name isn't written into either, because that can be the finished one. Whatever isn't sure stays where it
 is, also when the download is given up. After a restart the bytes are read once more: if the computer lost its power, the disk
 can have others in their place, and then the download begins again.

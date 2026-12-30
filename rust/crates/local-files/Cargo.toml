@@ -22,3 +22,5 @@ rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+# The number of a file on its disk, which the standard library doesn't give there yet.
+winapi-util = "0.1.11"

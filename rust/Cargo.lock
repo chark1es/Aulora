@@ -1265,6 +1265,7 @@ dependencies = [
  "image",
  "rustix 1.1.6",
  "sha2 0.10.9",
+ "winapi-util",
  "windows-sys 0.61.2",
 ]
 
