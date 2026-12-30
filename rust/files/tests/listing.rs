@@ -74,6 +74,18 @@ async fn a_repeated_cursor_ends_the_listing() {
     assert_eq!(listed.unwrap_err().to_string(), "listing cursor repeated");
 }
 
+/// The reason is among the causes. The URL has a signature, so it isn't.
+#[tokio::test]
+async fn a_failed_request_says_why_without_its_url() {
+    // Nobody listens there.
+    let store = S3::new("http://127.0.0.1:1", "bucket", "us-east-1", "id", "secret").unwrap();
+    let why = within(store.get("o/key", 1)).await.unwrap_err().to_string();
+    assert!(why.contains("refused"), "{why}");
+    for hidden in ["://", "X-Amz", "o/key"] {
+        assert!(!why.contains(hidden), "{why}");
+    }
+}
+
 #[tokio::test]
 async fn keys_without_a_row_are_reported_and_left() {
     let env = Env::new().await;

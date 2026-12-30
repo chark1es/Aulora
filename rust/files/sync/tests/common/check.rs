@@ -344,13 +344,12 @@ impl Records {
     /// after an interruption is judged by the send that went on. If nobody can say which send it was,
     /// such as a stalled worker's, it is judged by the first.
     fn known(&self, write: &Write, session: &Session) -> Knew {
-        let of = |(operation, at, _): &&(String, i64, i64)| {
-            *operation == session.operation && Some(*at) == write.sent_at
+        // By its row and not by its time, which two sends can share.
+        let of = |(operation, _, row): &&(String, i64, i64)| {
+            *operation == session.operation && Some(*row) == write.sent_seq
         };
-        // Two in one millisecond can't be told apart: then by the one that knew less.
-        let rows = self.sends.iter().filter(of).map(|(_, at, row)| (*row, *at));
-        match rows.min() {
-            Some((row, at)) => Knew {
+        match self.sends.iter().find(of) {
+            Some(&(_, at, row)) => Knew {
                 at,
                 row,
                 limit: row,

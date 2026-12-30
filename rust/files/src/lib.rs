@@ -42,7 +42,7 @@ pub use read::{Alert, ByteStream, Conflict, PartStream, Revision};
 pub use receipt::Receipt;
 pub use restore::{Loss, Restored, mark_restored};
 pub use retention::{Expired, Hold, hold_in, lock_file, release_in};
-pub use s3::S3;
+pub use s3::{S3, why_failed};
 pub use stage::{
     Capture, Choice, Command, Create, Fork, Import, Member, Resolve, Save, Side, Staged,
     fitting_name, settled,

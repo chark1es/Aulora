@@ -133,6 +133,10 @@ From the reviews of [the file log](files/README.md). Not built.
 - The editor's 3,000,000 element limit refuses a workbook a little over 2.1
   times the largest in its corpus (1.38 million elements). Raising it needs a
   memory measurement first.
+- When a running server can't reach its storage, the log only says "no answer or
+  a refusal". Its requests go through `outbound`, which gives no reasons on
+  purpose, because a library's text can hold a URL with a signature. The doctor
+  and the backups do say why. To change it, `outbound` needs a few fixed reasons.
 
 ## PDF highlights (M0d)
 
@@ -241,6 +245,9 @@ run of `ordinary.rs` has to say how long those last.
 - The observation ledger only grows, by about one or two head reads an hour for each link. A proof gets each content
   once, but Postgres still reads all rows for that. An observation also makes a log commit that began before it start
   again. Neither has been measured on a file that is busy for months.
+- After a takeover, the tests' Drive forgives an upload that is sent again without asking what arrived, if both sends
+  have the same millisecond. It can't tell it from the first worker's late bytes there, and would accuse a right engine.
+  Without a takeover it notices.
 - In a Google spreadsheet, old marks are known by the entry in their value, and not by the journal as in a Doc. They carry
   random IDs under a key of our own, so only somebody who copies one on purpose could lose their copy. The journal forgets
   after a month, and up to 130 marks could then stay in a spreadsheet for good.

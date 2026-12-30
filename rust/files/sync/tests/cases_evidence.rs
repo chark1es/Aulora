@@ -524,9 +524,9 @@ both!(r12_a_version_that_comes_back_is_kept_first, |shared| {
 });
 
 /// Somebody writes between an upload's first send, of which Drive took a part, and the one that goes
-/// on. The first send could know nothing of that edit. The second one could, and is judged by that.
-#[tokio::test]
-async fn catches_going_on_with_an_upload_over_a_new_edit() {
+/// on after `wait`. The first send could know nothing of that edit. The second one could, and is
+/// judged by that.
+async fn goes_on_over_a_new_edit(wait: i64) {
     let shape = Shape {
         bug: Some(Planted::ResumeUnchecked),
         chunk: 4096,
@@ -536,16 +536,32 @@ async fn catches_going_on_with_an_upload_over_a_new_edit() {
     let (file, clock) = (world.drive_file.clone(), world.clock.clone());
     world.fake.fault(Kind::Final, 0, Effect::Accept(8));
     world.when(Kind::Final, Side::After, move |fake| {
-        clock.advance(1_000);
+        clock.advance(wait);
         fake.edit(&file, &pdf(X));
     });
     world.push(U).await;
     world.fake.clear_hook();
     assert_eq!(world.fake.calls(Kind::Final), 2, "the bug is not planted");
+    let times = world.texts(SEND_TIMES).await.len();
+    assert_eq!(times, if wait == 0 { 1 } else { 2 }, "other times");
     assert_eq!(world.fake.head_bytes(&world.drive_file), pdf(U));
     let judged = check::invariants(&world).await;
     let why = judged.expect_err("the bug went unseen");
     assert!(why.contains("went over it"), "{why}");
+}
+
+const SEND_TIMES: &str = "SELECT DISTINCT w.sent_at::text FROM drive_windows w
+    JOIN drive_pushes p USING (operation) WHERE p.link_id=$1 AND w.sent_at IS NOT NULL";
+
+#[tokio::test]
+async fn catches_going_on_with_an_upload_over_a_new_edit() {
+    goes_on_over_a_new_edit(1_000).await;
+}
+
+/// The clock stands still while nobody waits, so both sends have the same time.
+#[tokio::test]
+async fn catches_going_on_over_a_new_edit_in_the_same_millisecond() {
+    goes_on_over_a_new_edit(0).await;
 }
 
 /// The gap that said it was gone is still there, and excuses nothing any more.

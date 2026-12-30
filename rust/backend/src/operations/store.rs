@@ -26,9 +26,8 @@ pub(super) struct Store {
     host: String,
 }
 
-// reqwest's errors name the URL, which here carries a signature.
 fn failed(error: reqwest::Error) -> anyhow::Error {
-    anyhow!("object storage: {}", error.without_url())
+    anyhow!("object storage: {}", aulora_files::why_failed(error))
 }
 
 fn accepted(response: Response, what: &str) -> anyhow::Result<Response> {
@@ -302,4 +301,20 @@ pub(super) async fn digest_file(path: &Path) -> anyhow::Result<Digested> {
         sha256: hex(&hash.finalize()),
         bytes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An operator reads this in the doctor's answer. The URL has a signature, so it isn't in it.
+    #[tokio::test]
+    async fn a_failed_request_says_why_without_its_url() {
+        // Nobody listens there.
+        let nowhere = "http://127.0.0.1:1";
+        let store = Store::new(nowhere, "bucket", "us-east-1", "id", "secret").unwrap();
+        let why = format!("{:#}", store.list("a/").await.unwrap_err());
+        assert!(why.contains("refused"), "{why}");
+        assert!(!why.contains("://") && !why.contains("X-Amz"), "{why}");
+    }
 }

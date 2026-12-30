@@ -158,7 +158,7 @@ impl Fake {
             writer,
             displaced,
             at: now,
-            sent_at: None,
+            sent_seq: None,
         });
         drop(state);
         self.changed(file, false);
