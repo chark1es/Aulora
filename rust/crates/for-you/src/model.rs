@@ -147,13 +147,15 @@ impl Model {
     }
 
     /// The app ends. A click on a notice couldn't lead anywhere then, so they go too. The next
-    /// start doesn't announce them again.
-    pub fn close(&mut self, cx: &mut Context<Self>) {
+    /// start doesn't announce them again. Wait for the task before the end, if there is one.
+    #[must_use = "they can stay on the screen without it"]
+    pub fn close(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
         self.rings.clear();
         self.ring(cx);
         for id in mem::take(&mut self.shown) {
             self.system.hide(&id, cx);
         }
+        self.system.hidden(cx)
     }
 
     /// This person doesn't want to answer the call.

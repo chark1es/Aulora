@@ -21,7 +21,11 @@ use aulora_ui_gpui::{
     diagnostics::{Level, record},
     features::open_external,
 };
+#[cfg(target_os = "linux")]
+use gpui::Task;
 use gpui::{App, Entity, SystemNotification};
+#[cfg(target_os = "linux")]
+use std::time::Duration;
 use std::{
     rc::{Rc, Weak},
     sync::Arc,
@@ -169,6 +173,25 @@ impl System for Local {
             return shade.hide(id);
         }
         cx.dismiss_system_notification(id).detach();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn hidden(&self, cx: &mut App) -> Option<Task<()>> {
+        /// A service that doesn't answer keeps nobody from quitting.
+        const LONGEST: Duration = Duration::from_secs(2);
+        let (ends, ended) = async_channel::bounded(1);
+        if !self.shade.as_ref()?.rest(ends.clone()) {
+            return None;
+        }
+        let limit = cx.background_executor().timer(LONGEST);
+        Some(cx.spawn(async move |cx| {
+            let late = cx.background_executor().spawn(async move {
+                limit.await;
+                let _ = ends.try_send(());
+            });
+            let _ = ended.recv().await;
+            drop(late);
+        }))
     }
 
     fn play(&self, cue: Cue, volume: u8, _: &mut App) {

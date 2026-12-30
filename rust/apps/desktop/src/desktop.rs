@@ -934,9 +934,10 @@ impl Desktop {
         self.once_saved(cx, move |cx| {
             let now = desktop.losing(None, cx).1;
             if !desktop.in_call(cx) && desktop.agreed.borrow().covers(&now) {
-                desktop.close_alerts(cx);
-                session::agree();
-                cx.restart();
+                desktop.close_alerts(cx, |cx| {
+                    session::agree();
+                    cx.restart();
+                });
             } else {
                 // The new version comes with the next start.
                 desktop.release(cx);
@@ -945,9 +946,10 @@ impl Desktop {
     }
 
     fn quit_now(&self, cx: &mut App) {
-        self.close_alerts(cx);
-        session::agree();
-        cx.quit();
+        self.close_alerts(cx, |cx| {
+            session::agree();
+            cx.quit();
+        });
     }
 
     /// Shows a new window what the others show. The first one leaves the sample.
@@ -2377,11 +2379,18 @@ impl Desktop {
         self.alerts.get().cloned()
     }
 
-    /// The notices of an app that ends would lead nowhere.
-    fn close_alerts(&self, cx: &mut App) {
-        if let Some(alerts) = self.alerts() {
-            alerts.update(cx, |alerts, cx| alerts.close(cx));
-        }
+    /// The notices of an app that ends would lead nowhere. Calls `then` once they are gone.
+    fn close_alerts(&self, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+        let alerts = self.alerts();
+        let gone = alerts.and_then(|alerts| alerts.update(cx, |alerts, cx| alerts.close(cx)));
+        let Some(gone) = gone else {
+            return then(cx);
+        };
+        cx.spawn(async move |cx| {
+            gone.await;
+            cx.update(then);
+        })
+        .detach();
     }
 
     /// The number on the app's icon. False if it is what it was.

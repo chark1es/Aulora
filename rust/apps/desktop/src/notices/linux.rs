@@ -28,6 +28,8 @@ enum Order {
     },
     Hide(String),
     Count(u32),
+    /// Says that everything before it is done.
+    Rest(Sender<()>),
 }
 
 /// The bus's numbers for what is on screen, by the ID of each notice.
@@ -84,6 +86,12 @@ impl Shade {
 
     pub fn count(&self, count: u32) {
         self.order(Order::Count(count));
+    }
+
+    /// `ends` gets a word once everything is done that was asked for until now. False without a bus:
+    /// then nothing is on the screen either.
+    pub fn rest(&self, ends: Sender<()>) -> bool {
+        self.0.send(Order::Rest(ends)).is_ok()
     }
 
     fn order(&self, order: Order) {
@@ -162,6 +170,11 @@ fn run(
                     );
                     close.map(drop)
                 })
+            }
+            Order::Rest(ends) => {
+                // Nobody may wait for it any more.
+                let _ = ends.try_send(());
+                Ok(())
             }
             Order::Count(count) => connection.emit_signal(
                 None::<&str>,
@@ -243,6 +256,8 @@ mod tests {
     struct Service {
         got: Got,
         closed: Arc<Mutex<Vec<u32>>>,
+        /// How long it takes to take one away.
+        slow: Duration,
     }
 
     #[interface(name = "org.freedesktop.Notifications")]
@@ -273,6 +288,7 @@ mod tests {
         }
 
         fn close_notification(&self, number: u32) {
+            thread::sleep(self.slow);
             self.closed.lock().unwrap().push(number);
         }
     }
@@ -305,6 +321,7 @@ mod tests {
                 Service {
                     got: got.clone(),
                     closed: closed.clone(),
+                    slow: Duration::ZERO,
                 },
             )
             .unwrap()
@@ -345,5 +362,38 @@ mod tests {
         shade.hide("b");
         until("both are gone", || closed.lock().unwrap().len() == 2);
         assert_eq!(*closed.lock().unwrap(), [1, 2]);
+    }
+
+    /// The app ends right after it has asked for that.
+    #[test]
+    fn whoever_waits_goes_on_once_a_slow_service_has_taken_all_away() {
+        let bus = Bus::new();
+        let closed = Arc::new(Mutex::new(vec![]));
+        let service = Service {
+            got: Got::default(),
+            closed: closed.clone(),
+            slow: Duration::from_millis(200),
+        };
+        let _service = bus
+            .builder()
+            .serve_at(PATH, service)
+            .unwrap()
+            .name(SERVICE)
+            .unwrap()
+            .build()
+            .unwrap();
+        let (events, _clicks) = async_channel::unbounded();
+        let builder = bus.builder();
+        let shade = Shade::start_on(move || Ok(builder), events).unwrap();
+        for id in ["a", "b", "c"] {
+            shade.order(order(id, "hello"));
+        }
+        for id in ["a", "b", "c"] {
+            shade.hide(id);
+        }
+        let (ends, ended) = async_channel::bounded(1);
+        assert!(shade.rest(ends));
+        ended.recv_blocking().unwrap();
+        assert_eq!(closed.lock().unwrap().len(), 3);
     }
 }
