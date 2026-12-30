@@ -3,7 +3,7 @@
 use crate::{bot::Page, overview};
 use aulora_api::{
     Failure, Id,
-    bots::{Deploy, GetSource, Source},
+    bots::{Deploy, GetSource, Source, TakeOver},
 };
 use aulora_client_settings::{
     bot::{FileChange, changes, plain, variables},
@@ -230,12 +230,22 @@ impl Approve {
                 Some(found.next.revision.revision)
             });
             let Some(revision) = shown else { return };
-            let command = Deploy {
-                bot: page.id(),
-                revision,
-            };
             self.pressed.set_value(Some(revision));
-            page.all.then(command, move |()| self.done(revision));
+            let done = move |()| self.done(revision);
+            let bot = page.id();
+            // What runs and whose it is, as it stands in the dialog. By the time that the server
+            // reads this, somebody can have stopped it.
+            if running.get_untracked() {
+                let holder = untrack(|| self.holder());
+                let command = TakeOver {
+                    bot,
+                    revision,
+                    holder,
+                };
+                page.all.then(command, done);
+            } else {
+                page.all.then(Deploy { bot, revision }, done);
+            }
         };
         let title = Signal::derive(move || format!("Revision {}", self.revision.get()));
         let off = move || {

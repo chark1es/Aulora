@@ -46,8 +46,10 @@ Accounts that a program acts through. The wire types and addresses are in
   lose a right that the bot still has, in the workspace or in one channel, or a channel, a private board or a file that
   the bot still opens, but not in a timeout. A token that somebody else made goes on. Whoever manages bots reads it in the list, in `lost`, and gets
   a mail.
-- **Somebody else can take over what runs** by deploying the same revision (`deployed_by` says whose it is). The program
-  goes on without a restart, and from then on it is theirs. So whoever leaves can hand a bot over before.
+- **Somebody else can take over what runs** with `bots.take_over` (`deployed_by` says whose it is). The program goes on
+  without a restart, and from then on it is theirs. So whoever leaves can hand a bot over before. The command names the
+  revision and the holder that they saw, and is refused if either is another one by then. So it never starts again what
+  somebody has just stopped, and never puts an older revision in place of a newer one.
 - **What others give to a bot later stops nothing,** such as a private channel, a board or a file that they let it
   into. That is noted in `beyond` and `above`, so that only a loss counts. `bots.set_grants` is refused if a holder
   would get further in a channel with the bot than by themselves. A right in `above`, which somebody gave the bot
@@ -99,6 +101,9 @@ Messages are read when the bot asks, so one that was deleted meanwhile has no te
 later events come. `missed` says that some are gone, after more than an hour or after a restored backup.
 
 `missed` is about those that are gone. What is still there comes all the same.
+
+After a restore the places go on behind the current time (`renew_streams`), and the events from the backup go. So no
+cursor from before fits, however many new events there are when a bot asks again.
 
 Senders write events without a place, so they never wait for each other. The next question gives out the
 places. That way no event slips in behind a cursor, which a plain counter wouldn't guarantee.

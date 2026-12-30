@@ -1,7 +1,7 @@
 //! One category: its name, its exceptions, and deleting it.
 use crate::{
     asked::{GOES_ON, Turn, closes},
-    channels::Overrides,
+    channels::{Overrides, exceptions},
     workspace,
 };
 use aulora_api::{
@@ -70,7 +70,14 @@ pub fn CategorySettings(
                 </button>
             </form>
             {title.meanwhile()}
-            <Overrides scope=Scope::Category(id.get_value()) under_way />
+            {
+                let scope = Scope::Category(id.get_value());
+                let found = exceptions(scope.clone());
+                view! {
+                    {found.state()}
+                    <Overrides scope found under_way />
+                }
+            }
             <button class="button danger" type="button" on:click=move |_| deleting.set(true)>
                 "Delete this category"
             </button>

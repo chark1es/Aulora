@@ -20,7 +20,7 @@ use aulora_api::{
     bots::{
         Author, BLOCKED, Bot, BotNames, Bots, CreateBot, DeleteBot, Deploy, GetGrants, Granted,
         Language, MAX_BOTS, MAX_DESCRIPTION, MAX_NAME, RestartBot, RevokeToken, SetGrants,
-        SetToken, SwitchBot, TOKEN_PREFIX, Template, Undeploy, UpdateBot, is_secret,
+        SetToken, SwitchBot, TOKEN_PREFIX, TakeOver, Template, Undeploy, UpdateBot, is_secret,
     },
 };
 use serde_json::json;
@@ -272,44 +272,76 @@ impl Handle for SetGrants {
     }
 }
 
+/// Lets this revision run, and the caller answers for it. `expected` refuses, under the lock of the
+/// bot, if it isn't as the caller saw it.
+async fn deploy(
+    ctx: &mut Ctx,
+    bot: &Id,
+    revision: i64,
+    expected: impl FnOnce(&Bot, &Id) -> Result<()> + Send,
+) -> Result<()> {
+    let actor = Actor::caller(ctx)?;
+    let member = actor.changes(ctx).await?;
+    let bot = store::lock(ctx.db(), bot).await?;
+    control(&member, &bot)?;
+    let now = ctx.now;
+    let beyond = Beyond::of(ctx.db(), &bot, &actor.user, now).await?;
+    beyond.check()?;
+    if hosting::switch(&ctx.state).is_none() {
+        return Err(Error::conflict(
+            "This server doesn't run bots. Run it elsewhere with its API token.",
+        ));
+    }
+    expected(&bot, &actor.user)?;
+    let state = ctx.state.clone();
+    source::load(&state, ctx.db(), &bot.id, revision).await?;
+    // Somebody else can take over what already runs, and then it doesn't stop when the one
+    // who deployed it leaves.
+    if bot.deployed == Some(revision)
+        && holders::is_held_by(ctx.db(), &bot.id, Held::Code, &actor.user).await?
+    {
+        return Ok(());
+    }
+    sqlx::query("UPDATE bots SET deployed = $2, stands_still = false WHERE id = $1")
+        .bind(bot.id.as_str())
+        .bind(revision)
+        .execute(ctx.db())
+        .await?;
+    holders::hold(ctx, &bot.id, Held::Code, &actor.user).await?;
+    beyond.leave(ctx, &bot, &actor.user, Change::Code).await?;
+    // It goes on with its session, also in a call. A moderator can have put this person out.
+    ctx.access_changed(Some(&bot.user));
+    changed(ctx, &bot.id);
+    let metadata = json!({"revision": revision});
+    actor.note(ctx, "bot.deploy", &bot.id, metadata).await
+}
+
 impl Handle for Deploy {
     // The bot leaves conversations, boards and files.
     const REVOKES: bool = true;
 
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
-        let actor = Actor::caller(ctx)?;
-        let member = actor.changes(ctx).await?;
-        let bot = store::lock(ctx.db(), &self.bot).await?;
-        control(&member, &bot)?;
-        let now = ctx.now;
-        let beyond = Beyond::of(ctx.db(), &bot, &actor.user, now).await?;
-        beyond.check()?;
-        if hosting::switch(&ctx.state).is_none() {
-            return Err(Error::conflict(
-                "This server doesn't run bots. Run it elsewhere with its API token.",
-            ));
-        }
-        let state = ctx.state.clone();
-        source::load(&state, ctx.db(), &bot.id, self.revision).await?;
-        // Somebody else can take over what already runs, and then it doesn't stop when the one
-        // who deployed it leaves.
-        if bot.deployed == Some(self.revision)
-            && holders::is_held_by(ctx.db(), &bot.id, Held::Code, &actor.user).await?
-        {
-            return Ok(());
-        }
-        sqlx::query("UPDATE bots SET deployed = $2, stands_still = false WHERE id = $1")
-            .bind(bot.id.as_str())
-            .bind(self.revision)
-            .execute(ctx.db())
-            .await?;
-        holders::hold(ctx, &bot.id, Held::Code, &actor.user).await?;
-        beyond.leave(ctx, &bot, &actor.user, Change::Code).await?;
-        // It goes on with its session, also in a call. A moderator can have put this person out.
-        ctx.access_changed(Some(&bot.user));
-        changed(ctx, &bot.id);
-        let metadata = json!({"revision": self.revision});
-        actor.note(ctx, "bot.deploy", &bot.id, metadata).await
+        deploy(ctx, &self.bot, self.revision, |_, _| Ok(())).await
+    }
+}
+
+impl Handle for TakeOver {
+    const REVOKES: bool = true;
+
+    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+        let (revision, holder) = (self.revision, self.holder);
+        deploy(ctx, &self.bot, revision, move |bot, user| {
+            let runs = bot.deployed == Some(revision);
+            // Whoever has it already gets it once more.
+            if runs && (bot.deployed_by == holder || bot.deployed_by.as_ref() == Some(user)) {
+                return Ok(());
+            }
+            Err(Error::conflict(
+                "Somebody else has stopped this bot, deployed something else or taken it over \
+                 meanwhile. Look at it again.",
+            ))
+        })
+        .await
     }
 }
 
