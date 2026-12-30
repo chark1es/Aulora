@@ -299,6 +299,44 @@ impl Draft {
         self
     }
 
+    /// Keeps a form here, as JSON. `own` is what there is to keep of it, or nothing.
+    ///
+    /// This browser can say late what it has: not before the server has let this account in again,
+    /// after a long time without it. So don't read the text once and write over it. `takes` gets
+    /// whatever stands here and isn't from this form, also what there is at once. If those are
+    /// several, the newest comes first, and each next one is older than what the form has by then.
+    /// It has to put that together with the form, and from then on `own` counts. It gets an empty
+    /// text once the server has what is here: see [`Draft::forgets`].
+    pub fn keeps(self, own: impl Fn() -> String + 'static, takes: impl Fn(&str) + 'static) {
+        let last = StoredValue::new(String::new());
+        let keep = move |text: &str| {
+            let before = last.get_value();
+            if text != before {
+                let late = text.strip_suffix(before.as_str()).unwrap_or(text);
+                // What was typed while nobody could read the rest stands below it, after a gap that
+                // no JSON has.
+                let parts = late.rsplit("\n\n").filter(|part| !part.is_empty());
+                untrack(|| match text {
+                    "" => takes(""),
+                    _ => parts.for_each(&takes),
+                });
+            }
+            let now = own();
+            last.set_value(now.clone());
+            if now != text {
+                self.text.set(now);
+            }
+        };
+        untrack(|| keep(&self.text.get()));
+        Effect::new(move |_| keep(&self.text.get()));
+    }
+
+    /// Nothing is kept here any more, for a view that closes now.
+    pub fn clear(self) {
+        self.text.set(String::new());
+        self.keep();
+    }
+
     /// Takes what is stored, once. What was typed meanwhile stays behind it.
     fn read(&self) {
         if !self.unread.get_value() {
@@ -424,6 +462,24 @@ impl Draft {
         move || shell.forget_sent(stream, slot, text)
     }
 
+    /// The same for a form. `is_sent` says of what is kept there by then whether the server has
+    /// just that.
+    pub fn forgets_form<F>(&self, is_sent: F) -> impl FnOnce() + use<F>
+    where
+        F: Fn(&str) -> bool,
+    {
+        let shell = self.shell;
+        let (stream, slot) = (self.stream.get_value(), self.slot.get_value());
+        move || {
+            let there = shell
+                .local()
+                .and_then(|local| local.with(|store| store.draft(&stream, &slot)).ok());
+            if let Some(there) = there.filter(|there| is_sent(&there.text)) {
+                shell.forget_sent(stream, slot, there.text);
+            }
+        }
+    }
+
     /// Names the saved text for the outbox, which clears it when it takes over.
     pub fn with_source<T>(&self, work: impl FnOnce((&str, u64)) -> T) -> T {
         self.slot
@@ -443,7 +499,7 @@ pub struct Rewrite {
     draft: Draft,
     pub text: RwSignal<String>,
     /// It is from an earlier time.
-    pub is_restored: bool,
+    pub is_restored: RwSignal<bool>,
     /// Whether it is another text than the server has, or than it will have in a moment.
     pub is_changed: Memo<bool>,
     before: RwSignal<String>,
@@ -467,6 +523,7 @@ impl Rewrite {
         let left = draft.text.get_untracked();
         let is_restored = !left.is_empty() && left != before;
         let text = RwSignal::new(if is_restored { left } else { before.clone() });
+        let is_restored = RwSignal::new(is_restored);
         let (before, sent) = (RwSignal::new(before), RwSignal::new(None::<String>));
         let is_changed = Memo::new(move |_| {
             text.with(|text| {
@@ -474,13 +531,26 @@ impl Rewrite {
                 before.with(|before| text != before) || sent.with(is_other)
             })
         });
+        let last = StoredValue::new(draft.text.get_untracked());
         Effect::new(move |_| {
             let kept = if is_changed.get() {
                 text.get()
             } else {
                 String::new()
             };
-            if draft.text.with_untracked(|text| *text != kept) {
+            let there = draft.text.get();
+            if there != last.get_value() && there != kept {
+                last.set_value(there.clone());
+                // Nothing stands there any more once the server has it.
+                if !there.is_empty() {
+                    // This browser says only now what it has, and what was typed since is below that.
+                    is_restored.set(true);
+                    text.set(there);
+                }
+                return;
+            }
+            last.set_value(kept.clone());
+            if there != kept {
                 draft.text.set(kept);
             }
         });

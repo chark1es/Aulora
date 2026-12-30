@@ -295,6 +295,32 @@ withHall("someone finds a pull request and reads its changes", async ({ page, ha
     .toBe("closed");
 });
 
+withHall("only what didn't come is asked for again", async ({ page, hall }) => {
+  await hall.opens();
+  const owner = (id, account) => ({ id, account, selected: true, suspended: false });
+  const owners = page1([owner(3, "ridgeline"), owner(4, "summit")], true);
+  hall.github.installations = { ...owners, installUrl: null };
+  const [maps] = hall.github.repositories.items;
+  let rests = true;
+  hall.github.repositories = ({ installation }) => {
+    if (installation === 3) return page1([maps]);
+    if (rests) return { code: "unavailable", message: "GitHub is resting." };
+    return page1([{ ...maps, name: "summit/huts", url: "https://github.com/summit/huts" }]);
+  };
+  await start(page, "/github");
+  const list = page.getByRole("navigation", { name: "Repositories" }).filter({ visible: true });
+  await expect(list.getByText("GitHub is resting.")).toBeVisible();
+  await expect(list.getByRole("link", { name: /^ridgeline\/maps/ })).toBeVisible();
+  rests = false;
+  await list.getByRole("button", { name: "Try again" }).click();
+  await expect(list.getByRole("link", { name: /^summit\/huts/ })).toBeVisible();
+  await expect(list.getByText("GitHub is resting.")).toHaveCount(0);
+  await expect(list.getByRole("button", { name: "Show more owners" })).toBeVisible();
+  // Nobody has asked for more owners.
+  const asked = hall.asked.filter(({ name }) => name === "installations");
+  expect(asked.map(({ body }) => body.page)).toEqual([1]);
+});
+
 withHall("words that GitHub refuses come back to be sent again", async ({ page, hall }) => {
   await hall.opens();
   await start(page, "/github/ridgeline/maps/pull/7");

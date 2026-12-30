@@ -125,6 +125,14 @@ available" until the first snapshot is here. `again` beside it is the same for w
 What a view asks for once can fail too, while the connection stays. `failed` there says why, with "Try again", and asks
 again by itself. No view may say "Loading…" when nothing is on its way any more.
 
+A view can be gone when an answer comes: it goes once five others were opened after it, and a command waits for the
+connection. Then `get`, `with`, `get_value`, `with_value`, `update_untracked` and `Callback::run` stop the whole
+client, and `set`, `update` and their like do nothing. So after an `.await`, in what `run` calls and in a timer, begin
+with a `try_` form and return if there is nothing.
+
+[`Draft`](crates/shell/src/draft.rs) keeps what somebody writes. This browser can say late what it has. A form that is
+kept as JSON uses `Draft::keeps`, which gives it what comes late, and never reads the text once and writes over it.
+
 [`Drag`](crates/ui/src/drag.rs) follows a pointer that moves something.
 
 Use these from the features that are there already:

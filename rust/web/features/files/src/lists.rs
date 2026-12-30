@@ -33,6 +33,8 @@ pub struct Lists {
     pub problem: RwSignal<Option<String>>,
     /// The next page is on its way.
     pub loading: RwSignal<bool>,
+    /// Whether the last question was about the next page.
+    asked_more: StoredValue<bool>,
     /// Changes with the list, so that a late answer isn't used for another.
     round: StoredValue<u32>,
     asking: StoredValue<bool>,
@@ -48,6 +50,7 @@ impl Lists {
             closed: RwSignal::new(false),
             problem: RwSignal::new(None),
             loading: RwSignal::new(false),
+            asked_more: StoredValue::new(false),
             round: StoredValue::new(0),
             asking: StoredValue::new(false),
             subscription: StoredValue::new_local(None),
@@ -196,6 +199,7 @@ impl Lists {
 
     fn load(&self) {
         let lists = *self;
+        self.asked_more.set_value(false);
         let round = self.round.get_value();
         let question = List {
             place: self.shelf.get_untracked(),
@@ -283,6 +287,7 @@ impl Lists {
             return;
         };
         self.loading.set(true);
+        self.asked_more.set_value(true);
         let round = self.round.get_value();
         spawn_local(async move {
             let page = lists.shell.http().ask(&next).await;
@@ -300,10 +305,9 @@ impl Lists {
         });
     }
 
-    /// Asks again for what [`Lists::problem`] is about. A list with a stream only lacks its next
-    /// page.
+    /// Asks again for what [`Lists::problem`] is about.
     pub fn retry(&self) {
-        if self.follows() {
+        if self.asked_more.get_value() {
             self.more();
         } else {
             self.load();

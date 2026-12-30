@@ -73,16 +73,11 @@ impl Writer {
             })
         });
         let draft = Draft::new(shell, "notes".into(), slot).named(place, Some("words"));
-        let kept = Editing::restored(&draft.text.get_untracked());
         let node = NodeRef::new();
         let writer = Self {
             page,
-            state: RwSignal::new(if kept.is_some() {
-                State::Waiting
-            } else {
-                State::Saved
-            }),
-            editing: RwSignal::new(kept),
+            state: RwSignal::new(State::Saved),
+            editing: RwSignal::new(None),
             saving: StoredValue::new(false),
             typed: StoredValue::new(0),
             composing: StoredValue::new(false),
@@ -90,31 +85,19 @@ impl Writer {
             focused: focus_when_drawn(node),
             lost: RwSignal::new(None),
         };
-        Effect::new(move |_| {
-            let kept = writer
-                .editing
-                .with(|own| own.as_ref().map(Editing::stored_with_words));
-            let kept = kept.unwrap_or_default();
-            if draft.text.with_untracked(|text| *text != kept) {
-                draft.text.set(kept);
-            }
-        });
+        draft.keeps(
+            move || {
+                let kept = |own: &Option<Editing>| own.as_ref().map(Editing::stored_with_words);
+                writer.editing.with(kept).unwrap_or_default()
+            },
+            move |left| writer.found(left),
+        );
         // What others wrote where nobody typed here shows up at once. A draft
         // from an earlier visit goes on being saved.
         Effect::new(move |_| {
             page.note.with(|note| {
-                let Some(note) = note else { return };
-                let before = writer.editing.get_untracked();
-                let mut next = before.clone();
-                if let Some(own) = &mut next {
-                    own.follow(note);
-                }
-                // What it goes over can be another text, too.
-                if next != before {
-                    writer.editing.set(next);
-                }
-                if writer.state.get_untracked() == State::Waiting && !writer.composing.get_value() {
-                    writer.save();
+                if let Some(note) = note {
+                    writer.follow(note);
                 }
             });
         });
@@ -149,6 +132,43 @@ impl Writer {
             changed && storage.get() != Storage::Ready || writer.has_lost()
         }));
         writer
+    }
+
+    /// This is the note now, or it was one already when a draft came.
+    fn follow(self, note: &Note) {
+        let before = self.editing.get_untracked();
+        let mut next = before.clone();
+        if let Some(own) = &mut next {
+            own.follow(note);
+        }
+        // What it goes over can be another text, too.
+        if next != before {
+            self.editing.set(next);
+        }
+        if self.state.get_untracked() == State::Waiting && !self.composing.get_value() {
+            self.save();
+        }
+    }
+
+    /// An earlier visit left this, and this browser may have said it only now. If something else
+    /// is written here already, the person chooses.
+    fn found(self, left: &str) {
+        let Some(left) = Editing::restored(left) else {
+            return;
+        };
+        let own = self.editing.get_untracked().filter(Editing::is_changed);
+        self.editing.set(Some(match own {
+            None => left,
+            Some(own) if own.text == left.text => own,
+            Some(mut own) => {
+                own.keeps_beside(left);
+                own
+            }
+        }));
+        self.state.set(State::Waiting);
+        if let Some(note) = self.page.note.get_untracked() {
+            self.follow(&note);
+        }
     }
 
     /// Whether someone writes here.
@@ -567,12 +587,19 @@ pub fn Form(writer: Writer, edits: Memo<bool>) -> impl IntoView {
             })
         })
     });
+    // It comes before what others wrote: only one of the two can go over that.
+    let chooses = Memo::new(move |_| {
+        editing.with(|own| own.as_ref().is_some_and(|own| own.earlier().is_some()))
+    });
     let over = move || {
         let length = body().chars().count();
         let over = length.saturating_sub(MAX_BODY);
         (over > 0).then(|| format!("This is {over} characters too long to be saved."))
     };
     let state = move || {
+        if chooses.get() {
+            return "Not saved: choose first which of your two texts to keep.".to_owned();
+        }
         if contested.get() {
             return "Not saved: someone else has changed the same text.".to_owned();
         }
@@ -646,7 +673,10 @@ pub fn Form(writer: Writer, edits: Memo<bool>) -> impl IntoView {
         })
         .collect_view();
     view! {
-        <Show when=move || contested.get()>
+        <Show when=move || chooses.get()>
+            <Earlier writer />
+        </Show>
+        <Show when=move || contested.get() && !chooses.get()>
             <Theirs writer />
         </Show>
         <Show when=move || !edits.get()>
@@ -696,6 +726,47 @@ pub fn Form(writer: Writer, edits: Memo<bool>) -> impl IntoView {
             <p class="hint" role="status">
                 {state}
             </p>
+        </div>
+    }
+}
+
+/// What this person wrote here at another time, against what stands here.
+#[component]
+fn Earlier(writer: Writer) -> impl IntoView {
+    let shown = move || {
+        let own = writer.editing.get()?;
+        let earlier = own.earlier()?.clone();
+        let renamed = (earlier.title.trim() != own.text.title.trim()).then(|| {
+            view! { <p>"The earlier title: " <strong>{earlier.title}</strong></p> }
+        });
+        Some(view! { {renamed} <Changes before=own.text.body after=earlier.body /> })
+    };
+    let choose = move |takes: bool| {
+        writer.editing.update(|own| {
+            let Some(own) = own else { return };
+            if takes {
+                let take = |note: &Option<Note>| own.take_earlier(note.as_ref());
+                writer.page.note.with_untracked(take);
+            } else {
+                own.keep_this();
+            }
+        });
+        writer.save();
+    };
+    view! {
+        <div class="theirs" role="status">
+            <p>
+                "You wrote something else here earlier, and it was never saved. This is what would change here with the earlier text:"
+            </p>
+            {shown}
+            <div class="actions">
+                <button class="button" type="button" on:click=move |_| choose(false)>
+                    "Keep this one"
+                </button>
+                <button class="button" type="button" on:click=move |_| choose(true)>
+                    "Take the earlier one"
+                </button>
+            </div>
         </div>
     }
 }

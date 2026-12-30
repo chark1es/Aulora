@@ -160,7 +160,10 @@ pub fn ChannelPeople(open: RwSignal<bool>, channel: Id) -> impl IntoView {
     let turn = Turn::default();
     let (adding, added) = (RwSignal::new(false), RwSignal::new(BTreeSet::<Id>::new()));
     let load = move || {
-        let channel = id.get_value();
+        // A command can have its answer after this dialog is gone.
+        let Some(channel) = id.try_get_value() else {
+            return;
+        };
         let private = place.with_untracked(|c| c.as_ref().is_some_and(|c| c.private));
         let own = turn.begin();
         spawn_local(async move {

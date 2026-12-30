@@ -371,11 +371,9 @@ fn Correction(actions: Actions) -> impl IntoView {
     };
     view! {
         <form on:submit=save>
-            {rewrite
-                .is_restored
-                .then(|| {
-                    view! { <p class="hint">"You began this change earlier. It isn't saved yet."</p> }
-                })}
+            <Show when=move || rewrite.is_restored.get()>
+                <p class="hint">"You began this change earlier. It isn't saved yet."</p>
+            </Show>
             <TextArea label="Text" value=rewrite.text />
             <p class="problem" role="alert">
                 {move || problem.get()}

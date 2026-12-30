@@ -104,7 +104,7 @@ fn of(shell: Shell, picks: Picks, repository: &str) -> AnyView {
         };
         load(1);
         let more = Signal::derive(move || list.has_more() || list.problem.with(Option::is_some));
-        let next = move || load(list.pages.with_untracked(|pages| pages.next().unwrap_or(1)));
+        let next = move || load(list.next().unwrap_or(1));
         view! {
             {move || rows(picks, title, list.items())}
             {foot(list.busy, list.problem, more, next)}

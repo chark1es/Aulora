@@ -18,6 +18,8 @@ pub struct List<T: Send + Sync + 'static> {
     pub pages: RwSignal<Pages<T>>,
     pub busy: RwSignal<bool>,
     pub problem: RwSignal<Option<String>>,
+    /// The page of the last question.
+    asked: StoredValue<u32>,
 }
 
 impl<T: Send + Sync + 'static> Clone for List<T> {
@@ -34,6 +36,7 @@ impl<T: Named + Clone + Send + Sync + 'static> List<T> {
             pages: RwSignal::new(Pages::default()),
             busy: RwSignal::new(false),
             problem: RwSignal::new(None),
+            asked: StoredValue::new(1),
         }
     }
 
@@ -41,8 +44,18 @@ impl<T: Named + Clone + Send + Sync + 'static> List<T> {
         self.pages.with(|pages| pages.items().to_vec())
     }
 
+    /// Whether [`Self::next`] has a page.
     pub fn has_more(self) -> bool {
-        self.pages.with(|pages| pages.next().is_some())
+        self.problem.with(Option::is_some) || self.pages.with(|pages| pages.next().is_some())
+    }
+
+    /// The page to ask for with the next click: the one that didn't come, or the one after those
+    /// that are here.
+    pub fn next(self) -> Option<u32> {
+        if self.problem.with_untracked(Option::is_some) {
+            return Some(self.asked.get_value());
+        }
+        self.pages.with_untracked(Pages::next)
     }
 
     pub fn is_empty(self) -> bool {
@@ -56,6 +69,7 @@ impl<T: Named + Clone + Send + Sync + 'static> List<T> {
         }
         self.busy.set(true);
         self.problem.set(None);
+        self.asked.set_value(page);
         spawn_local(async move {
             let found = get(shell, &fetch).await;
             // Its view can be gone by now.

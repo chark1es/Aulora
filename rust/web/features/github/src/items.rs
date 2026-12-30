@@ -107,7 +107,7 @@ pub fn items(shell: Shell, owner: &Name, name: &Name) -> AnyView {
     let more = Signal::derive(move || {
         list.has_more() && (list.problem.with(Option::is_some) || list.pages.with(|p| p.is_begun()))
     });
-    let next = move || list.pages.with_untracked(|pages| pages.next().unwrap_or(1));
+    let next = move || list.next().unwrap_or(1);
     let label = move || format!("{} ({})", kind(which.get().0), filter(which.get().1));
     let link = move |one: Item| {
         let to = item(&one.repository, one.kind, one.number);

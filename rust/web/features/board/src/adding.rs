@@ -21,6 +21,7 @@ const NEWS: Duration = Duration::from_secs(5);
 
 const UNSURE: &str =
     "Nobody can say any more whether this was added. Look for it on the board first.";
+const EARLIER: &str = "You wrote this earlier, and it wasn't added.";
 const COLUMN_GONE: &str = "Its column isn't there any more.";
 
 #[derive(Clone, PartialEq)]
@@ -129,33 +130,19 @@ impl Adding {
         });
         let draft = Draft::new(shell, board_stream(&board), "new-cards".into());
         let draft = draft.named(name, Some("words"));
-        let left = draft.text.get_untracked();
-        let left = decode::<Stored>(left.as_bytes()).unwrap_or_default();
-        let again = |own: Kept| New {
-            way: match own.why {
-                Some(why) => Way::Failed(why),
-                None if own.once.is_old(shell) => Way::Failed(UNSURE.into()),
-                None => Way::Going,
-            },
-            once: own.once,
-            column: own.column,
-            title: own.title,
-        };
         let adding = Self {
             open,
             board: StoredValue::new(board),
-            cards: RwSignal::new(left.cards.into_iter().map(again).collect()),
-            typed: RwSignal::new(left.typed),
+            cards: RwSignal::new(vec![]),
+            typed: RwSignal::new(vec![]),
             problem: RwSignal::new(None),
             busy: StoredValue::new(false),
         };
         let Self { cards, typed, .. } = adding;
-        Effect::new(move |_| {
-            let now = cards.with(|cards| typed.with(|typed| stored(cards, typed)));
-            if draft.text.with_untracked(|text| *text != now) {
-                draft.text.set(now);
-            }
-        });
+        draft.keeps(
+            move || cards.with(|cards| typed.with(|typed| stored(cards, typed))),
+            move |left| adding.found(left),
+        );
         // What an earlier page left goes on by itself.
         let link = shell.link();
         Effect::new(move |_| {
@@ -188,15 +175,59 @@ impl Adding {
         adding
     }
 
+    /// An earlier page left this, or this one before a long time without the server.
+    fn found(self, left: &str) {
+        let shell = self.open.shell;
+        let Some(left) = decode::<Stored>(left.as_bytes()) else {
+            return;
+        };
+        let again = |own: Kept| New {
+            way: match own.why {
+                Some(why) => Way::Failed(why),
+                None if own.once.is_old(shell) => Way::Failed(UNSURE.into()),
+                None => Way::Going,
+            },
+            once: own.once,
+            column: own.column,
+            title: own.title,
+        };
+        let mut all: Vec<New> = left.cards.into_iter().map(again).collect();
+        for (column, title) in left.typed {
+            if self.typed(&column).is_empty() {
+                self.write(&column, title);
+                continue;
+            }
+            // Something newer is in the field.
+            let command = self.command(&column, &title);
+            all.push(New {
+                once: Once::new(shell, &command),
+                column,
+                title,
+                way: Way::Failed(EARLIER.into()),
+            });
+        }
+        if !all.is_empty() {
+            // They were first.
+            self.cards.update(|cards| {
+                all.append(cards);
+                *cards = all;
+            });
+            self.send();
+        }
+    }
+
+    fn command(self, column: &str, title: &str) -> CreateCard {
+        CreateCard {
+            board: self.board.get_value(),
+            column: column.to_owned(),
+            title: title.to_owned(),
+            github_link: None,
+        }
+    }
+
     /// Puts a new card at the end of a column.
     fn put(self, column: String, title: String) {
-        let command = CreateCard {
-            board: self.board.get_value(),
-            column: column.clone(),
-            title: title.clone(),
-            github_link: None,
-        };
-        let once = Once::new(self.open.shell, &command);
+        let once = Once::new(self.open.shell, &self.command(&column, &title));
         self.cards.update(|cards| {
             cards.push(New {
                 once,

@@ -824,6 +824,53 @@ withBoard("a title that is refused after its card was closed isn't lost silently
   await expect(page.getByText(/^“Buy more tar” wasn't saved\./)).toBeVisible({ timeout: 45_000 });
 });
 
+withBoard("a refused change of a line stays until somebody gives it up", async ({ owner, trail }) => {
+  const id = trail.cards["Buy tar"];
+  const { summary } = await owner.ask("board.card", { card: id });
+  const checklist = [{ id: "one", text: "Measure", done: false }];
+  await owner.run("board.update_card", { card: id, revision: summary.revision, checklist });
+  const page = await owner.open(`/board/${trail.id}/card/${id}`);
+  const own = sheet(page, "Buy tar");
+  const title = own.getByRole("textbox", { name: "Title", exact: true });
+  const long = "Tar for the roof ".repeat(40).trim();
+  await press(own, "Rename");
+  await title.fill(long);
+  await press(own, "Save");
+  const form = own.locator("form").filter({ has: page.getByRole("textbox", { name: "Title", exact: true }) });
+  const refused = form.getByRole("alert");
+  await expect(refused).not.toBeEmpty();
+  const why = await refused.textContent();
+  // Nobody can write in an archived card.
+  const archive = (archived) => owner.run("board.archive_card", { card: id, archived });
+  await archive(true);
+  await expect(title).toHaveCount(0);
+  await archive(false);
+  await expect(title).toHaveValue(long);
+  await expect(refused).toHaveText(why);
+  await press(own, "Cancel");
+  await press(own, "Rename");
+  await expect(title).toHaveValue("Buy tar");
+  await press(own, "Cancel");
+
+  // The same for a line of the checklist whose dialog was closed.
+  const dialog = page.getByRole("dialog");
+  const line = dialog.getByRole("textbox", { name: "Text", exact: true });
+  const open = () => own.getByRole("button", { name: "Actions for Measure", exact: true }).click();
+  await open();
+  await line.fill(long);
+  await press(dialog, "Save");
+  await expect(dialog.getByRole("alert")).not.toBeEmpty();
+  await press(dialog, "Close");
+  await open();
+  await expect(line).toHaveValue(long);
+  await press(dialog, "Cancel");
+  await open();
+  await expect(line).toHaveValue("Measure");
+  await line.fill("Measure twice");
+  await press(dialog, "Save");
+  await expect(own.getByRole("checkbox", { name: "Measure twice" })).toHaveCount(1);
+});
+
 withBoard("cards that were found go with their board", async ({ owner, member, trail }) => {
   const theo = await worker(owner, member);
   const share = (revision, members) =>
