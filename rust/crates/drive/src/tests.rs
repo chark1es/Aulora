@@ -1121,7 +1121,7 @@ fn too_late() -> App {
     let moved = json!({"is": "moved", "head": 2, "why": "Theo has changed the same line."});
     app.answer("Edit", Ok(moved));
     // Their version isn't here yet, so nobody can put anything over it.
-    assert!(!app.sheet("a").can_put_over() && !app.sheet("a").is_apart());
+    assert!(app.sheet("a").put_over().is_none() && !app.sheet("a").is_apart());
     assert_eq!(app.sheet("a").own_text(), Some("blue"));
     app.answer("Open", Ok(opened(file("a", 2))));
     app.answer("View", Ok(part(2, 1, "green")));
@@ -1149,13 +1149,14 @@ fn a_whole_text_is_put_over_the_other_one_at_once_and_after_a_restart() {
         // Theirs is on screen, and what was typed stands beside it until somebody decides.
         assert_eq!(app.text("a"), "green");
         let sheet = app.sheet("a");
-        assert!(sheet.is_apart() && sheet.can_put_over(), "{restarts}");
+        assert!(sheet.is_apart(), "{restarts}");
+        assert_eq!(offered(&app), over(2, How::Replace));
         assert!(sheet.own_text().is_none() && !sheet.shown().unwrap().edit);
         // Its places aren't those of the other text, so nothing more is typed meanwhile.
         let more = app.with(|drive, now| drive.edit(&id("a"), typed_word("new "), now));
         assert!(more.unwrap_err().contains("Decide first"));
 
-        assert!(app.with(|drive, now| drive.put_over(&id("a"), now)));
+        assert!(puts(&mut app));
         assert_eq!(app.sheet("a").own_text(), Some("blue"));
         assert!(app.sheet("a").shown().unwrap().edit);
         app.passes(1_000);
@@ -1179,13 +1180,19 @@ fn what_cannot_be_put_over_it_is_not_given_up() {
     app.answer("Edit", no(Code::Invalid));
     assert!(matches!(app.sheet("a").stop(), Some(Stop::Refused(_))));
     // Nobody else has changed it, so the same is tried once more.
-    assert!(app.with(|drive, now| drive.put_over(&id("a"), now)));
+    assert_eq!(offered(&app), over(1, How::Again));
+    assert!(puts(&mut app));
     app.passes(1_000);
     assert_eq!(made("red", &sent(&app).edits), "dark red");
     let moved = json!({"is": "moved", "head": 2, "why": "Theo has changed the same line."});
     app.answer("Edit", Ok(moved));
     // Until the other version is here.
-    assert!(!app.with(|drive, now| drive.put_over(&id("a"), now)));
+    let same = PutOver {
+        revision: 1,
+        how: How::Again,
+    };
+    assert_eq!(offered(&app), None);
+    assert!(!app.with(|drive, now| drive.put_over(&id("a"), same, now)));
     assert_eq!(app.sheet("a").own_text(), Some("dark red"));
     assert_eq!(app.sheet("a").unsaved(), Some(typed_word("dark ")));
 }
@@ -1195,8 +1202,8 @@ fn what_cannot_be_put_over_it_is_not_given_up() {
 fn a_text_that_others_have_changed_elsewhere_gets_the_rest_of_mine() {
     // Two places of mine, with one of theirs between them.
     let mut app = the_rest_waits("ONE\ntwo\nTHREE\nfour");
-    assert!(app.sheet("a").can_add());
-    assert!(app.with(|drive, now| drive.put_over(&id("a"), now)));
+    assert_eq!(offered(&app), over(3, How::Add));
+    assert!(puts(&mut app));
     let all = "ONE\nXtwo\nTHREE\nfourY";
     assert_eq!(app.sheet("a").own_text(), Some(all));
     app.passes(1_000);
@@ -1209,15 +1216,71 @@ fn a_text_that_others_have_changed_elsewhere_gets_the_rest_of_mine() {
 fn nobody_guesses_what_stands_in_a_line_that_both_have_changed() {
     let mut app = the_rest_waits("ONE\n2\nthree\nfour");
     let sheet = app.sheet("a");
-    assert!(!sheet.can_add() && sheet.can_put_over());
     let waits = sheet.unsaved();
+    assert_eq!(offered(&app), over(3, How::Replace));
     app.passes(60_000);
     assert_eq!((app.has("Edit"), app.sheet("a").unsaved()), (0, waits));
     // Whoever wants their own text all the same says so.
-    assert!(app.with(|drive, now| drive.put_over(&id("a"), now)));
+    assert!(puts(&mut app));
     app.passes(1_000);
     let mine = made("ONE\n2\nthree\nfour", &sent(&app).edits);
     assert_eq!(mine, "ONE\nXtwo\nthree\nfourY");
+}
+
+fn offered(app: &App) -> Option<PutOver> {
+    app.sheet("a").put_over()
+}
+
+fn over(revision: i64, how: How) -> Option<PutOver> {
+    Some(PutOver { revision, how })
+}
+
+/// Takes what is offered now.
+fn puts(app: &mut App) -> bool {
+    let now = offered(app).expect("something is offered");
+    app.with(|drive, at| drive.put_over(&id("a"), now, at))
+}
+
+/// Somebody has pressed the button, and another version is there before they let it go.
+#[test]
+fn what_was_offered_for_an_older_version_does_not_count_any_more() {
+    let mut app = the_rest_waits("ONE\ntwo\nTHREE\nfour");
+    let shown = offered(&app).unwrap();
+    let newer = |app: &mut App, revision: i64, text: &str| {
+        app.event("file:a", "head", json!({"revision": revision}));
+        app.passes(1_000);
+        app.answer("Open", Ok(opened(file("a", revision))));
+        app.answer("View", Ok(part(revision, 1, text)));
+    };
+    // The same change is possible there too, but nobody has seen that version yet.
+    newer(&mut app, 4, "ONE\ntwo\nTHREE\nfour\nfive");
+    assert_eq!(offered(&app), over(4, How::Add));
+    let put = |app: &mut App, what| app.with(|drive, now| drive.put_over(&id("a"), what, now));
+    assert!(!put(&mut app, shown));
+    // Here it would take the place of what somebody else wrote.
+    newer(&mut app, 5, "ONE\n2\nTHREE\nfour\nfive");
+    assert_eq!(offered(&app), over(5, How::Replace));
+    for how in [How::Add, How::Again] {
+        assert!(!put(&mut app, PutOver { revision: 5, how }));
+    }
+    app.passes(60_000);
+    assert!(app.has("Edit") == 0 && app.sheet("a").unsaved().is_some());
+    assert!(puts(&mut app));
+}
+
+/// Two kinds of ends in one file. The next letter counts bytes in what the server has by then.
+#[test]
+fn a_text_with_two_kinds_of_ends_of_lines_is_the_same_here_and_there() {
+    let now = "ONE\ntwo\nTHREE\r\nfour";
+    let mut app = the_rest_waits(now);
+    assert!(puts(&mut app));
+    app.passes(1_000);
+    let steps = sent(&app).edits;
+    // Two steps, and none of them touches the line between them.
+    assert!(matches!(&steps, Edits::Text(all) if all.len() == 2));
+    let there = made(now, &steps);
+    assert_eq!(there, "ONE\nXtwo\nTHREE\r\nfourY");
+    assert_eq!(app.sheet("a").own_text(), Some(&*there));
 }
 
 /// The first change of this person is saved together with somebody else's, and that is the text

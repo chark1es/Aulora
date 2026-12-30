@@ -89,8 +89,11 @@ with `set_region`.
 say so, and nobody can type over them.
 
 **If others were faster in a Google document,** what was typed stands beside how it reads now, with marks. Arrow keys or
-buttons take or leave each change. What nobody else has touched is chosen already, and nothing is saved over somebody
-else's words unless that was chosen.
+buttons take or leave each change. What nobody else has touched, and still stands at its place, is chosen already. Nothing is
+saved over somebody else's words unless that was chosen.
+
+**A click counts for what was shown when the pointer went down.** Another version can come before it goes up. So a button
+whose meaning follows a version has that in its ID, or asks whether it is still the same.
 
 **Connecting to Google, picking files and disconnecting** are on the page `connections` of `aulora-ui-connections`. Drive
 only leads there, and looks at the picks when somebody comes back.

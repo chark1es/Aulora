@@ -1410,6 +1410,49 @@ fn my_text_is_still_there_to_be_put_over_another_one(cx: &mut TestAppContext) {
     assert!(made.contains("blue") && !made.contains("green"), "{made}");
 }
 
+/// The pointer goes down on the button, and the file is another one before it goes up.
+#[gpui::test]
+fn a_click_counts_only_for_the_version_that_was_shown(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    open_text("red", &mut stage, cx);
+    says(&mut stage, "Text of the file", cx);
+    tab_until(&stage, "Text of the file", cx);
+    type_in(stage.window, "blue", cx);
+    settles(cx);
+    let moved = json!({"is": "moved", "head": 2, "why": "Theo has changed the same line."});
+    stage.answer("files/edit", &moved, cx);
+    let reads = |stage: &mut Stage, revision: i64, words: &'static str, cx: &mut TestAppContext| {
+        let opened = json!({"file": file(revision), "way": "edit_original", "reason": null,
+            "url": "/v2/files/content/a", "links": []});
+        stage.answer("files.open", &opened, cx);
+        let content = json!({"kind": "text", "holds": {"kind": "text", "text": [words]}});
+        let part = json!({"revision": revision, "parts": 1, "content": content});
+        stage.answer("files/view", &part, cx);
+        says(stage, words, cx);
+    };
+    reads(&mut stage, 2, "green", cx);
+    says(&mut stage, "Put my text over it", cx);
+    let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+    let there = view.debug_bounds("put-mine").unwrap().center();
+    let (left, plain) = (MouseButton::Left, Modifiers::default());
+    view.simulate_mouse_down(there, left, plain);
+    let news = json!({"file": file(3), "conflicts": []});
+    stage.snapshot("file:lake", 2, news, cx);
+    reads(&mut stage, 3, "yellow", cx);
+    says(&mut stage, "Put my text over it", cx);
+    view.simulate_mouse_up(there, left, plain);
+    settles(cx);
+    assert!(stage.question("files/edit").is_none());
+    assert!(stage.page(cx).contains("Put my text over it"));
+    // Whoever has seen it clicks once more.
+    let there = view.debug_bounds("put-mine").unwrap().center();
+    view.simulate_click(there, plain);
+    stage.wait("an edit", cx, |this, _| {
+        this.question("files/edit").is_some()
+    });
+    assert_eq!(stage.question("files/edit").unwrap()["base"], 3);
+}
+
 /// Nobody has read the version that somebody has just typed here.
 #[gpui::test]
 fn a_text_is_there_again_after_a_look_at_an_older_version(cx: &mut TestAppContext) {

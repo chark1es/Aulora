@@ -59,7 +59,8 @@ Lists, files and Google documents are opened by each view and closed by each. Al
   be put over the other one, nothing changes. What they add to a version that is saved beside goes into that one too, and
   only then they are asked to decide.
 - **Nobody guesses what stands in a line that two have changed.** If the server has put others' changes into the first part
-  of what somebody typed, the rest is only added (`Sheet::can_add`) if it is about other lines.
+  of what somebody typed, the rest is only added (`How::Add`) if it is about other lines. What a button offers counts only
+  for the version that it was shown with (`PutOver`).
 - **What can't be written down is refused at once.** A record has 1 MB, so `Drive::decide` takes no more than `MOST_DECIDED`.
 - **A download never touches a file that isn't surely its own.** Its record has the place and a sum of what it has written.
   After a restart the app compares both, and if they don't fit it begins again somewhere else.
