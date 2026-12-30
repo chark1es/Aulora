@@ -466,12 +466,13 @@ a /48, of 16 in all.
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
 | After a token was changed or revoked, the bot could go on for up to an hour. | Its sessions end at once. | Nobody with a working program. The SDKs get a new session by themselves. | Nothing. |
-| Whoever managed bots could give any of them a new token or new code, and read through it. | Only someone who can read every channel that the bot reads can do that, read its log, or let it read more. Owners are no exception. Revoking, switching off and deleting always work. | Managers of bots that are in channels which they can't read. | Limit the bot to channels that they can read, or let someone do it who reads all of them. |
+| Whoever managed bots could give any of them a new token or new code, and read through it. | Only someone who can see, read and manage as much in every channel as the bot can do that, or let it do more. For its log they have to see and read as much. Owners are no exception. Revoking, switching off and deleting always work. | Managers of bots that get further in a channel than they do. | Limit the bot to channels where they get as far, or let someone do it who does. |
 | After a bot got a new token, it went on in its conversations. | It leaves those that the person who changed it isn't in, and the conversation says so. The same goes for a new program. | People who write to bots. | Write to the bot again. That begins a new conversation. |
 | Any channel ID could be put into a bot's list. | Only channels that one sees. Those already in the list can stay. | Managers of bots outside a private channel. | Someone in the channel adds it. |
 | Every member could ask for the names of all webhooks. | They get those of channels that they see. | Nobody who only reads messages. A webhook that moved to a hidden channel has no name in its old one. | Nothing. |
 | A bot's list of channels had their overrides and people. | It hasn't. | Bots that read them. | Nothing. |
 | Logs showed what a program printed. | Values of its variables and Aulora's tokens are blacked out. | People who print secrets to look at them. | Nothing. |
+| A bot's log stayed, whoever ran it. | It is emptied when somebody makes its token or deploys its code who did neither before. | People who take over a bot. | Copy the log before that, if it is still needed. |
 
 ### More forgiving
 

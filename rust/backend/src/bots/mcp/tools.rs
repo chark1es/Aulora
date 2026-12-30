@@ -345,7 +345,9 @@ async fn look(
         "read_logs" => {
             let ReadLogs { bot_id, limit } = args(given)?;
             let bot = visible(db, session, &bot_id, now).await?;
-            Beyond::of(db, &bot, &session.user, now).await?.check()?;
+            Beyond::of(db, &bot, &session.user, now)
+                .await?
+                .check_log()?;
             let limit = Some(limit.unwrap_or(100));
             let lines = hosting::read_logs(state, db, &bot.id, limit).await?;
             Ok(json!({"lines": lines}))

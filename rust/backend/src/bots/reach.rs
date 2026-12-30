@@ -1,13 +1,13 @@
 //! Nobody gets through a bot where they don't get themselves.
 //!
-//! Whoever has a bot's token or decides what its program does opens whatever the bot opens. So
-//! in every channel they have to see, read and join as much as the bot does. What names the bot
-//! is different: a conversation, a private board or a file. Whoever lets a bot in there lets in
-//! those who run it. But nobody who comes later gets what was there before, so the bot leaves
-//! what they aren't in.
+//! Whoever has a bot's token or decides what its program does gets whatever the bot gets. So in
+//! every channel they have to open as much as the bot does, and decide as much about what others
+//! do there. Which rights that are is in `access`. What names the bot is different: a
+//! conversation, a private board or a file. Whoever lets a bot in there lets in those who run it.
+//! But nobody who comes later gets what was there before, so the bot leaves what they aren't in.
 use crate::{
     Ctx, Error, Job, Result, Run,
-    access::{Permission, Permissions, bot_leaves, bot_left, change, compare},
+    access::{At, Permission, Permissions, SHOWS, bot_leaves, bot_left, change, compare},
     board,
     chat::{Post, post},
     files, stored_id,
@@ -36,16 +36,18 @@ impl Change {
     }
 }
 
-/// What the bot opens and this person doesn't, at this moment.
+/// Where the bot gets and this person doesn't, at this moment.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Beyond {
     /// `false` if they aren't a member any more.
     pub is_member: bool,
     /// Rights that they couldn't give to the bot.
     pub rights: Permissions,
-    /// With what only the bot opens there.
+    /// With what only the bot may do there.
     pub channels: HashMap<Id, Permissions>,
     conversations: HashMap<Id, Permissions>,
+    /// Those that only the bot may change.
+    categories: HashSet<Id>,
     /// Private boards and files that name the bot. One that the bot owns isn't among them: it
     /// comes with the bot, like its code.
     pub boards: HashSet<Id>,
@@ -75,12 +77,17 @@ impl Beyond {
             ..Self::default()
         };
         for one in found.further {
-            let places = if one.is_direct {
-                &mut beyond.conversations
-            } else {
-                &mut beyond.channels
-            };
-            places.insert(one.channel, one.opens);
+            match one.at {
+                At::Channel(id) => {
+                    beyond.channels.insert(id, one.more);
+                }
+                At::Conversation(id) => {
+                    beyond.conversations.insert(id, one.more);
+                }
+                At::Category(id) => {
+                    beyond.categories.insert(id);
+                }
+            }
         }
         // Whoever manages boards sees each of them.
         if found.grants.has(Permission::ViewKanban) && !found.held.has(Permission::ManageKanban) {
@@ -96,33 +103,63 @@ impl Beyond {
             (&mut self.channels, &before.channels),
             (&mut self.conversations, &before.conversations),
         ] {
-            now.retain(|id, opens| {
+            now.retain(|id, more| {
                 let known = before.get(id).copied().unwrap_or(Permissions::NONE);
-                *opens = opens.without(known);
-                !opens.is_empty()
+                *more = more.without(known);
+                !more.is_empty()
             });
         }
+        self.categories.retain(|id| !before.categories.contains(id));
         self.boards.retain(|id| !before.boards.contains(id));
         self.files.retain(|id| !before.files.contains(id));
         self
     }
 
-    /// Whether there is anything but conversations.
-    pub fn is_more(&self) -> bool {
-        !(self.channels.is_empty() && self.boards.is_empty() && self.files.is_empty())
+    /// Without these rights, wherever they are.
+    pub fn except(&mut self, given: Permissions) {
+        self.channels.retain(|_, more| {
+            *more = more.without(given);
+            !more.is_empty()
+        });
+        if given.contains(Permission::ManageChannels) {
+            self.categories.clear();
+        }
     }
 
-    /// Refuses if there is a channel. It names none, because this person may not know of it.
+    /// Whether there is anything but conversations.
+    pub fn is_more(&self) -> bool {
+        !(self.channels.is_empty()
+            && self.categories.is_empty()
+            && self.boards.is_empty()
+            && self.files.is_empty())
+    }
+
+    /// Refuses if there is a channel or a category. It names none, because this person may not
+    /// know of it.
     pub fn check(&self) -> Result<()> {
-        if self.channels.is_empty() {
+        if self.channels.is_empty() && self.categories.is_empty() {
             return Ok(());
         }
         Err(Error::new(
             Code::Denied,
-            "This bot can see, read or join calls in a channel where you can't, so its token, its \
-             code, its log and more rights would let you do that too. Limit it to channels where \
-             you can do as much, or ask somebody who can. You can still switch it off, revoke its \
-             token or delete it.",
+            "This bot can see, read or manage something in a channel or category where you can't, \
+             so its token, its code and more rights would let you do that too. Limit it to \
+             channels where you can do as much, take rights from it, or ask somebody who can. You \
+             can still switch it off, revoke its token or delete it.",
+        ))
+    }
+
+    /// The same for what its program prints. That can quote what the bot sees, and nobody decides
+    /// anything by reading it.
+    pub fn check_log(&self) -> Result<()> {
+        let mut channels = self.channels.values();
+        if channels.all(|more| more.both(SHOWS).is_empty()) {
+            return Ok(());
+        }
+        Err(Error::new(
+            Code::Denied,
+            "This bot sees or reads something in a channel where you can't, and its log can quote \
+             that. Limit it to channels where you see as much, or ask somebody who does.",
         ))
     }
 
@@ -146,10 +183,12 @@ impl Beyond {
     /// As the database keeps what somebody was let into, without conversations.
     pub fn stored(&self) -> Vec<String> {
         let channels = self.channels.iter();
-        let channels = channels.map(|(id, opens)| format!("channel:{}:{id}", opens.bits()));
+        let channels = channels.map(|(id, more)| format!("channel:{}:{id}", more.bits()));
+        let categories = self.categories.iter().map(|id| format!("category:{id}"));
         let boards = self.boards.iter().map(|id| format!("board:{id}"));
         let files = self.files.iter().map(|id| format!("file:{id}"));
-        let all: BTreeSet<String> = channels.chain(boards).chain(files).collect();
+        let all = channels.chain(categories).chain(boards).chain(files);
+        let all: BTreeSet<String> = all.collect();
         all.into_iter().collect()
     }
 
@@ -160,10 +199,13 @@ impl Beyond {
             let (kind, rest) = one.split_once(':').ok_or_else(malformed)?;
             match kind {
                 "channel" => {
-                    let (opens, id) = rest.split_once(':').ok_or_else(malformed)?;
-                    let opens = opens.parse::<u64>().map_err(|_| malformed())?;
+                    let (more, id) = rest.split_once(':').ok_or_else(malformed)?;
+                    let more = more.parse::<u64>().map_err(|_| malformed())?;
                     let id = stored_id(id.to_owned())?;
-                    beyond.channels.insert(id, Permissions::from_bits(opens));
+                    beyond.channels.insert(id, Permissions::from_bits(more));
+                }
+                "category" => {
+                    beyond.categories.insert(stored_id(rest.to_owned())?);
                 }
                 "board" => {
                     beyond.boards.insert(stored_id(rest.to_owned())?);
@@ -198,9 +240,9 @@ pub(super) async fn discreet(
             continue;
         }
         let beyond = Beyond::of(&mut *db, bot, user, now).await?;
-        if beyond.check().is_err() {
+        if beyond.check_log().is_err() {
             bot.status_message = Some(
-                "What it said isn't shown, because it gets into a channel where you can't.".into(),
+                "What it said isn't shown, because it sees more in a channel than you do.".into(),
             );
         }
     }
@@ -248,12 +290,16 @@ mod tests {
         let more = read.with(Permissions::of(&[Permission::Connect]));
         let before = Beyond {
             channels: HashMap::from([(id("a"), read)]),
+            categories: HashSet::from([id("c")]),
             boards: HashSet::from([id("b")]),
             files: HashSet::from([id("f")]),
             ..Beyond::default()
         };
         let stored = before.stored();
-        assert_eq!(stored, ["board:b", "channel:2097152:a", "file:f"]);
+        assert_eq!(
+            stored,
+            ["board:b", "category:c", "channel:2097152:a", "file:f"]
+        );
         assert_eq!(Beyond::from_stored(stored).unwrap(), before);
         for bad in ["a", "channel:a", "channel:x:a", "note:a"] {
             assert!(Beyond::from_stored(vec![bad.into()]).is_err(), "{bad}");
@@ -268,5 +314,12 @@ mod tests {
         assert_eq!(new.channels, HashMap::from([(id("a"), connect)]));
         assert!(new.is_more() && new.boards.is_empty() && new.files.is_empty());
         assert!(!before.clone().since(&before).is_more());
+
+        // A right that the bot was given on purpose counts everywhere, and nothing beside it.
+        let mut now = before;
+        now.except(Permissions::of(&[Permission::ManageChannels]));
+        assert!(now.categories.is_empty() && now.channels[&id("a")] == read);
+        now.except(read);
+        assert!(now.channels.is_empty() && now.is_more());
     }
 }

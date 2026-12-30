@@ -1588,6 +1588,32 @@ async fn a_deleted_account_leaves_shared_files_and_takes_its_own() {
     world.server.close().await;
 }
 
+/// Whoever holds the bot next would get the file with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_inherits_no_private_file() {
+    let Some(world) = world().await else { return };
+    // It stands before `theo` in every order.
+    world
+        .sql(
+            "INSERT INTO users (id, created_at) VALUES ('bot_b', 1);
+             INSERT INTO members (user_id, joined_at, bot_grants) VALUES ('bot_b', 1, 1)",
+        )
+        .await;
+    let alone = vec![person("bot_b", true), person("theo", false)];
+    world.make("mira", 1, FilePlace::Private, alone).await;
+    let both = vec![person("bot_b", true), person("theo", true)];
+    world.make("mira", 2, FilePlace::Private, both).await;
+    let mut ctx = Ctx::begin(&world.server.state, None).await.unwrap();
+    ctx.account_ended(&id("mira")).await.unwrap();
+    ctx.commit().await.unwrap();
+    for user in ["bot_b", "theo"] {
+        assert_eq!(code(world.open(user, 1).await), Code::NotFound, "{user}");
+    }
+    assert_eq!(world.open("theo", 2).await.unwrap().file.owner, id("theo"));
+    world.open("bot_b", 2).await.unwrap();
+    world.server.close().await;
+}
+
 /// The log must not take a second connection while the query holds one. With twelve in the
 /// pool of the fixture, these would all wait for each other.
 #[tokio::test(flavor = "multi_thread")]

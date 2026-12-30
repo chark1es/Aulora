@@ -108,8 +108,9 @@ async fn purge(run: &Run) -> Result<()> {
     }
 }
 
-/// With an account go its private files. One that others may edit becomes the first
-/// one's among them, and what is in a channel stays, as shared history does.
+/// With an account go its private files. One that other people may edit becomes the first
+/// one's among them, and what is in a channel stays, as shared history does. A bot inherits
+/// nothing: what it owns goes on to whoever holds it next, and nobody shared it with them.
 pub(super) struct Personal;
 
 impl Cleanup for Personal {
@@ -124,7 +125,8 @@ impl Cleanup for Personal {
         sqlx::query(
             "UPDATE file_details d SET owner = heir.user_id, generation = generation + 1
              FROM (SELECT DISTINCT ON (p.file_id) p.file_id, p.user_id FROM file_people p
-                JOIN members m ON m.user_id = p.user_id WHERE p.editor
+                JOIN members m ON m.user_id = p.user_id
+                WHERE p.editor AND m.bot_grants IS NULL
                 ORDER BY p.file_id, p.user_id) heir
              WHERE d.owner = $1 AND d.channel_id IS NULL AND heir.file_id = d.file_id",
         )

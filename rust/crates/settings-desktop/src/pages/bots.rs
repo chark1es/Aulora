@@ -691,6 +691,7 @@ fn grants(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
 
 fn logs(view: &mut View, form: &mut Form, bot: &Bot) {
     form.section("What it wrote");
+    form.muted(words::A_LOG_CAN_QUOTE);
     let question = Logs {
         bot: bot.id.clone(),
         limit: None,
