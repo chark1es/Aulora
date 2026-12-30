@@ -769,9 +769,10 @@ fn what_was_typed_while_others_were_faster_is_taken_change_by_change(cx: &mut Te
     assert!(!stage.page(cx).contains("Yours beside how it is now"));
     let now = read("r2", &["Plan", "Tiles or wood"]);
     stage.answer("google/read", &now, cx);
-    says(&mut stage, "Change 1 of 1, Paragraph 2.", cx);
+    // Somebody has put a line above it and changed it, so nobody can say that it is still the same one.
+    says(&mut stage, "Change 1 of 1, Paragraph 2, after “Plan”.", cx);
     let page = stage.page(cx);
-    assert!(page.contains("Others have changed this too. Choose one."));
+    assert!(page.contains("This can be another place by now. Choose one."));
     assert!(page.contains("Now: “ or wood”. Yours: “ and slate”. Nothing is chosen yet."));
     assert!(page.contains("One change has no choice yet."));
     assert!(page.contains("Copy what I typed"));
@@ -784,7 +785,8 @@ fn what_was_typed_while_others_were_faster_is_taken_change_by_change(cx: &mut Te
         "end": 13, "new": "and slate"}]);
     assert_eq!(step(&mut stage, "r2", cx), own);
 
-    // Somebody is faster once more. What nobody else has touched is chosen already.
+    // Somebody is faster once more. It is still at its place, and what nobody else has touched is
+    // chosen already.
     stage.answer("google/edit", &moved, cx);
     let now = read("r3", &["Plan", "Tiles or stone"]);
     stage.answer("google/read", &now, cx);
