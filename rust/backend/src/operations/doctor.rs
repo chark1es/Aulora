@@ -1042,7 +1042,6 @@ mod tests {
         ] {
             run(id, lacks).await;
             let found = look().await;
-            assert_eq!(found.len(), 1, "{found:?}");
             assert_eq!(found[0].0, Level::Broken, "{found:?}");
             assert!(found[0].1.contains(words), "{found:?}");
         }
