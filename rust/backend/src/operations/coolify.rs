@@ -1,7 +1,7 @@
 //! Updates for a server that Coolify deploys: a backup, then the images and
 //! the commit of a signed release, then a deployment.
 use super::{UpdateRow, queue_backup};
-use crate::{Ctx, Env, Error, Job, Outbound, Request, Result, Run};
+use crate::{Ctx, Env, Error, Job, Outbound, Request, Result, Run, installation};
 use aulora_api::operations::UpdateAction;
 use aulora_operator::release::{self, Release};
 use axum::http::Method;
@@ -275,19 +275,20 @@ pub(super) async fn begin(ctx: &mut Ctx, action: UpdateAction, row: &UpdateRow) 
 }
 
 /// This version runs, so the backup from before it was installed is the way back from it. The
-/// one from the update before may go. After several attempts it is the newest whose dump lacks a
-/// migration of this version: a later one can be from after an earlier attempt had landed. If the
-/// version brought no migration, nobody needs a dump to go back.
+/// one from the update before may go. After several attempts it is the newest whose dump has other
+/// migrations than this version: a later one can be from after an earlier attempt had landed. If
+/// the version brought no migration, nobody needs a dump to go back.
 pub(super) async fn proved(db: &mut PgConnection, version: &str, now: i64) -> sqlx::Result<()> {
+    let shape = installation::fingerprint(&mut *db).await?;
     sqlx::query(
         "UPDATE backup_runs SET accepted_at = $2 WHERE accepted_at IS NULL AND id = (
             SELECT id FROM backup_runs WHERE update_to = $1
                 AND state IN ('succeeded', 'incomplete')
-            ORDER BY coalesce(dump_schema < (SELECT max(version) FROM _sqlx_migrations), false)
-                DESC, requested_at DESC LIMIT 1)",
+            ORDER BY coalesce(dump_shape <> $3, false) DESC, requested_at DESC LIMIT 1)",
     )
     .bind(version)
     .bind(now)
+    .bind(shape)
     .execute(db)
     .await?;
     Ok(())

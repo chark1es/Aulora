@@ -83,6 +83,9 @@ first installation or this page. **They haven't passed yet**, so "Proved ◦" me
 | Owners read about a restored backup how old it is and what it lacks | Proved ◆: crate `operations/tests.rs`; stack `backup` for the time |
 | Two restores at once, and a fetched backup with the name of another one | Proved ◆: crate `operations/tests.rs` and `off_site.rs`; stack `backup` |
 | Damage that keeps the length of a file stops the way back | Proved ◆: stack `backup` |
+| A copy of Vault's storage that went bad never gets into a backup | Proved ◆: crate `vault.rs`; stack `keys` |
+| A restore never puts bytes that were given up over a file that was repaired | Proved ◆: crate `restore.rs`; stack `backup` |
+| `--undo` and `--forget` touch no database that only has a fitting name | Proved ◆: crate `operations/tests.rs`; stack `backup` |
 | A database and a storage on another machine | Proved ◆: stack `outside` |
 | Deleted files stay while somebody can still go back | Proved: stack `backup` |
 
@@ -93,7 +96,7 @@ first installation or this page. **They haven't passed yet**, so "Proved ◦" me
 | The Compose file with the real images: start, first owner, mail, backup, new version | Proved ◦: stack `coolify`. **Until now nothing had ever started that file** |
 | Going back by hand, as the guide has it | Proved ◦: stack `coolify`, also that the older version does no harm if it is deployed too early |
 | An owner's update: backup, commit, images, one deployment, also after an interruption | Proved ◦: crate, `an_update_through_coolify_ends_with_the_new_server_and_one_deployment`, with a pretended Coolify written after the source of 4.7.13 |
-| A deployment that lands while the next attempt makes its backup keeps the older backup as the way back | Proved ◆: crate `operations/tests.rs` |
+| A deployment that lands while the next attempt makes its backup keeps the older backup as the way back, also if its migration has a lower number | Proved ◆: crate `operations/tests.rs` |
 | The way back stays until the next version has proved itself, and an update stops for a file that is lost anew | Proved ◆: crate `operations/tests.rs`; stack `coolify` |
 | **Coolify itself:** what it makes of the file, its passwords, its proxy, its API | **Nothing.** A person: [part B](first-server-checks.md) |
 

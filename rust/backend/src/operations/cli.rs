@@ -33,7 +33,7 @@ In a container of its own:
   import --verify <folder>            compare it with the export
   import --status                     say why no server may start on it
   setup-database                  roles, database, migrations and rights
-  schema                          the newest migration and how many ran
+  schema                          the newest migration, how many ran, and a digest of all
   backup run|watch|list           make one, serve requests and nights, list
   backup list --here              only those on this machine
   backup fetch <name>             bring one back from off site
@@ -102,11 +102,17 @@ async fn setup(env: &Env) -> anyhow::Result<()> {
 /// So that an updater can tell whether a version changed the database.
 async fn schema(env: &Env) -> anyhow::Result<()> {
     let owner = database::Connection::from_env(env, "AULORA_MIGRATION_DATABASE_URL")?;
+    let pool = owner.pool().await?;
+    let mut db = pool.acquire().await?;
     let (newest, count): (i64, i64) =
         sqlx::query_as("SELECT coalesce(max(version), 0), count(*) FROM _sqlx_migrations")
-            .fetch_one(&owner.pool().await?)
+            .fetch_one(&mut *db)
             .await?;
-    println!("{newest}:{count}");
+    // More may only follow at the end: `auloractl` compares what two versions both say.
+    println!(
+        "{newest}:{count}:{}",
+        installation::fingerprint(&mut db).await?
+    );
     Ok(())
 }
 

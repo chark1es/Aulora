@@ -3,7 +3,7 @@
 use super::{
     archive::Manifest,
     backup, coolify, database, host, jobs, may_delete_objects,
-    replaced::set_aside,
+    replaced::{comment_on, kept_mark, set_aside},
     replaced_since,
     restore::{Restore, end_own_run, exchange, quiet, renew_streams, returned, sealed_versions},
     why_it_matters,
@@ -356,6 +356,11 @@ async fn two_databases_change_places_together_or_not_at_all() {
     exchange(&place.admin, &live, &copy, &kept).await.unwrap();
     connected.close().await;
     assert!(there(&live).await && there(&kept).await && !there(&copy).await);
+    let said = async |name: &str| comment_on(&place.admin, name).await.unwrap();
+    assert_eq!(
+        (said(&kept).await, said(&live).await),
+        (Some(kept_mark(&live)), None)
+    );
 
     // Only the time that a restore writes makes it ours, and only the right owner.
     let prefix = format!("{live}_before_");
@@ -378,6 +383,7 @@ async fn two_databases_change_places_together_or_not_at_all() {
     exchange(&place.admin, &live, &kept, "unused")
         .await
         .unwrap();
+    assert_eq!(said(&live).await, None);
     database::setup(&place.env).await.unwrap();
     place.remove().await;
 }
@@ -397,9 +403,14 @@ async fn two_restores_at_once_never_take_each_others_database() {
         there.unwrap()
     };
     // Whoever tidies up leaves both alone, what another installation has here, and what somebody
-    // has made by hand under the name of a copy.
-    let others =
-        ["other", "db"].map(|live| format!("{live}_{}_restore_20261228t030000z", place.suffix));
+    // has made by hand under the name of a copy or of one that is kept.
+    let others = [
+        ("other", "restore"),
+        ("db", "restore"),
+        ("db", "before"),
+        ("db", "failed"),
+    ]
+    .map(|(live, what)| format!("{live}_{}_{what}_20261228t030000z", place.suffix));
     let owner = format!("owner_{}", place.suffix);
     for other in &others {
         sqlx::raw_sql(AssertSqlSafe(format!(
@@ -423,6 +434,17 @@ async fn two_restores_at_once_never_take_each_others_database() {
     let gone = tokio::time::timeout(Duration::from_secs(20), gone).await;
     gone.expect("the rest of an interrupted restore stays");
     assert!(!there(&left).await && there(&second.name).await);
+    // Nothing goes back to one that Aulora hasn't kept, neither.
+    let error = one.undo(false).await.unwrap_err().to_string();
+    assert!(error.contains("no database from before"), "{error}");
+    // The second one takes the live one's place, and that one is kept until somebody forgets it.
+    let live = format!("db_{}", place.suffix);
+    let kept = format!("{live}_before_20261229t030000z");
+    exchange(&place.admin, &live, &second.name, &kept)
+        .await
+        .unwrap();
+    assert_eq!(forget().await, std::slice::from_ref(&kept));
+    assert!(there(&live).await && !there(&kept).await);
     two.discard(second).await.unwrap();
     assert!(forget().await.is_empty());
     for other in &others {
@@ -495,24 +517,43 @@ async fn a_way_back_stays_until_the_next_version_has_proved_itself() {
     assert_eq!(pinned(), [0, 0, 0, 1]);
 
     // Two more tries. The first deployment lands only while the second one makes its backup, so
-    // that one has the new database already. Nobody knows yet which is the way back.
+    // that one has the new database already. Nobody knows yet which is the way back. The migration
+    // of the new version has a lower number than the newest one, as 0804 had beside 1751.
     let tries = ["20261206T030000Z", "20261207T030000Z"];
+    let owner = database::Connection::from_env(&place.env, "AULORA_MIGRATION_DATABASE_URL");
+    let owner = owner.unwrap().pool().await.unwrap();
+    let mut shapes = Vec::new();
     for (at, name) in tries.iter().enumerate() {
+        if at == 1 {
+            sqlx::raw_sql(
+                "INSERT INTO _sqlx_migrations VALUES (2, 'lower', now(), true, '\\x00', 0)",
+            )
+            .execute(&owner)
+            .await
+            .unwrap();
+        }
+        let mut db = place.server.acquire().await.unwrap();
+        shapes.push(installation::fingerprint(&mut db).await.unwrap());
+        drop(db);
         let run = runner.archive.run(name);
         std::fs::create_dir_all(&run).unwrap();
         std::fs::write(run.join("manifest.json"), "{}").unwrap();
         sqlx::query(
-            "INSERT INTO backup_runs (id, trigger, state, requested_at, name, update_to, dump_schema)
-             VALUES ($1, 'update', 'succeeded', $2, $1, '2.1.0', CASE WHEN $2 = 6 THEN 1
-                ELSE (SELECT max(version) FROM _sqlx_migrations) END)",
+            "INSERT INTO backup_runs (id, trigger, state, requested_at, name, update_to,
+                dump_schema, dump_shape)
+             VALUES ($1, 'update', 'succeeded', $2, $1, '2.1.0',
+                (SELECT max(version) FROM _sqlx_migrations), $3)",
         )
         .bind(name)
         .bind(at as i64 + 6)
+        .bind(&shapes[at])
         .execute(&place.server)
         .await
         .unwrap();
         runner.keep_ways_back(Some(name)).await.unwrap();
     }
+    owner.close().await;
+    assert_ne!(shapes[0], shapes[1]);
     let tried = || tries.map(|name| runner.archive.pinned(name));
     assert_eq!((pinned(), tried()), ([0, 0, 0, 1], [true, true]));
     let mut db = place.server.acquire().await.unwrap();
