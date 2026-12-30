@@ -413,6 +413,36 @@ fn only_what_arrives_while_someone_looks_is_read_out() {
 }
 
 #[test]
+fn a_reply_is_read_out_to_whoever_looks_at_its_thread() {
+    let mut screen = Screen::with(window(1..=3, false, false), 3);
+    let reply = |seq: i64, author: &str| Message {
+        thread: Some(id("m1")),
+        ..message(seq, author)
+    };
+    screen.run(|talk| talk.open_thread(id("m1"), at(0)));
+    let (ask, _) = screen.asked();
+    let found = json!({"root": message(1, "theo"), "following": false,
+        "replies": {"messages": [], "older": false, "newer": false}});
+    screen.answer(ask, &found);
+    // It is open, and behind something else.
+    screen.look(3, 0);
+    screen.hear(&event(101, &reply(4, "theo")), 0);
+    assert!(screen.spoken().is_empty());
+    // Both beside each other, as on a computer. Nobody needs to hear their own words.
+    let thread = Place::Thread(id("m1"));
+    screen.run(|talk| talk.look(2, thread, Some(4), at(0)));
+    screen.hear(&event(102, &reply(5, "theo")), 0);
+    screen.hear(&event(103, &reply(6, "mira")), 0);
+    screen.hear(&event(104, &message(7, "theo")), 0);
+    assert_eq!(screen.spoken(), [5_i64, 7]);
+    // The thread in front of its channel, as on a phone.
+    screen.run(|talk| talk.hide(1, at(0)));
+    screen.hear(&event(105, &message(8, "theo")), 0);
+    screen.hear(&event(106, &reply(9, "theo")), 0);
+    assert_eq!(screen.spoken(), [5_i64, 7, 9]);
+}
+
+#[test]
 fn the_line_doesnt_run_ahead_of_someone_who_reads_along() {
     let mut screen = Screen::with(window(1..=3, false, false), 3);
     screen.look(3, 0);

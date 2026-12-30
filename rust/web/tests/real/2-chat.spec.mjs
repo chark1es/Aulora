@@ -545,6 +545,57 @@ test("the mark stands over the first missed message, and nothing missed is spoke
   await expect(list.getByRole("list", { name: "Channels" })).toHaveCount(1);
 });
 
+test("what arrives is spoken in the thread too, and never from behind it", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("aloud");
+  const { id: thread } = await owner.say(id, "Where do we meet?");
+  const page = await theo.open(`/chat/${id}`);
+  await expect(row(page, "Where do we meet?")).toBeVisible();
+  await choose(page, "Where do we meet?", "Open thread");
+  const panel = view(page).getByRole("region", { name: "Thread" });
+  await expect(panel.getByRole("textbox", { name: /^Reply in the thread/ })).toBeVisible();
+  await expect(panel.getByText("Loading…")).toHaveCount(0);
+  await page.evaluate(() => {
+    window.spoken = [];
+    const region = document.querySelector("p.quiet[role=status]");
+    const hear = () => window.spoken.push(region.textContent.trim());
+    new MutationObserver(hear).observe(region, { childList: true, characterData: true, subtree: true });
+  });
+  const spoken = async () =>
+    (await page.evaluate(() => window.spoken)).filter((words) => words.startsWith("Mira Solen: "));
+  await owner.say(id, "At the boat house", { thread });
+  await expect.poll(spoken).toEqual(["Mira Solen: At the boat house"]);
+  await owner.say(id, "Who has the key?");
+  await owner.say(id, "Bring a lamp", { thread });
+  await expect(panel).toContainText("Bring a lamp");
+  // A phone has room for one of the two, and the channel is behind its thread there.
+  const channel = phone() ? [] : ["Mira Solen: Who has the key?"];
+  const all = ["Mira Solen: At the boat house", ...channel, "Mira Solen: Bring a lamp"];
+  await expect.poll(spoken).toEqual(all);
+});
+
+test("whoever replies follows the thread from then on", async ({ owner, member, newChannel }) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("joins");
+  const { id: thread } = await owner.say(id, "Which map do we print?");
+  const page = await theo.open(`/chat/${id}/thread/${thread}`);
+  const panel = view(page).getByRole("region", { name: "Thread" });
+  const reply = panel.getByRole("textbox", { name: /^Reply in the thread/ });
+  await expect(reply).toBeVisible();
+  await expect(panel.getByText("Loading…")).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Follow", exact: true })).toBeVisible();
+  await reply.fill("The one with contour lines");
+  await reply.press("Enter");
+  await expect(panel.getByRole("button", { name: "Following" })).toBeVisible();
+  // They can still leave it.
+  await panel.getByRole("button", { name: "Following" }).click();
+  await expect(panel.getByRole("button", { name: "Follow", exact: true })).toBeVisible();
+});
+
 test("a channel, a person and a message are found by keys alone", async ({
   owner,
   member,
@@ -1922,6 +1973,27 @@ test("search finds words here, and forgets what was deleted", async ({ owner, ne
   await dialog.getByRole("button", { name: "Search" }).click();
   await expect(dialog.getByText(/^The newest 50 messages/)).toBeVisible();
   await expect(dialog.getByRole("article")).toHaveCount(50);
+});
+
+test("an open search finds a message again that gets the words of the next search", async ({
+  owner,
+  newChannel,
+}) => {
+  const id = await newChannel("again");
+  const lamp = await owner.say(id, "The first lamp");
+  const page = await owner.open(`/chat/${id}`);
+  await expect(row(page, "The first lamp")).toBeVisible();
+  await menu(page, "Search in this channel");
+  const dialog = page.getByRole("dialog");
+  const words = dialog.getByRole("textbox", { name: "Words" });
+  await words.fill("lamp");
+  await words.press("Enter");
+  await expect(dialog.getByRole("article")).toContainText("The first lamp");
+  await words.fill("kettle");
+  await words.press("Enter");
+  await expect(dialog.getByText("Nothing found.")).toBeVisible();
+  await owner.run("chat.edit", { message: lamp.id, body: "The first kettle" });
+  await expect(dialog.getByRole("article")).toContainText("The first kettle");
 });
 
 test("search finds what was changed and answered in a channel that isn't open", async ({

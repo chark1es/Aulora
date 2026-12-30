@@ -41,9 +41,9 @@ pub struct Room {
     pub target: StoredValue<Option<Message>>,
     /// The message to go to once everything is here.
     wanted: StoredValue<Option<Wanted>>,
-    /// While the messages are looked up that others quote: those that events have
-    /// brought since. They are newer.
-    told: StoredValue<Option<BTreeSet<Id>>>,
+    /// Messages that others quote, while they are looked up. One that an event brings meanwhile
+    /// is newer than the answer, and isn't among them any more.
+    quoted: StoredValue<BTreeSet<Id>>,
     /// Up to where this account has read. `None` until that is known: messages
     /// from this browser can be on screen before the server says it.
     read: RwSignal<Option<i64>>,
@@ -104,7 +104,7 @@ impl Room {
             renewed: RwSignal::new(0),
             target: StoredValue::new(None),
             wanted: StoredValue::new(None),
-            told: StoredValue::new(None),
+            quoted: StoredValue::new(BTreeSet::new()),
             read: RwSignal::new(None),
             caught_up: StoredValue::new(false),
             was_ready: StoredValue::new(false),
@@ -254,27 +254,29 @@ impl Room {
             return;
         }
         let room = *self;
-        self.told.set_value(Some(BTreeSet::new()));
+        self.quoted.set_value(missing.iter().cloned().collect());
         spawn_local(async move {
             for some in missing.chunks(MAX_MESSAGES) {
                 let question = MessagesById {
                     messages: some.to_vec(),
                 };
-                let Ok(found) = room.shell.http().ask(&question).await else {
-                    return;
-                };
+                let found = room.shell.http().ask(&question).await;
                 if !room.main.alive() {
                     return;
                 }
-                // After a snapshot this is too old.
-                let Some(told) = room.told.get_value() else {
-                    return;
-                };
-                for message in found.iter().filter(|one| !told.contains(&one.id)) {
-                    room.main.receive(message);
+                let Ok(found) = found else { break };
+                for message in &found {
+                    let is_wanted = |quoted: &mut BTreeSet<Id>| quoted.remove(&message.id);
+                    if room.quoted.try_update_value(is_wanted) == Some(true) {
+                        room.main.receive(message);
+                    }
+                }
+                // Nothing is wanted any more after a snapshot, which is newer.
+                if room.quoted.with_value(BTreeSet::is_empty) {
+                    break;
                 }
             }
-            room.told.try_set_value(None);
+            room.quoted.update_value(BTreeSet::clear);
         });
     }
 
@@ -306,7 +308,7 @@ impl Room {
                     self.main.mark.set(Some(read));
                 }
                 self.read.set(Some(read));
-                self.told.set_value(None);
+                self.quoted.update_value(BTreeSet::clear);
                 self.main.show(found.window);
                 self.wanted.update_value(|wanted| {
                     if let Some(wanted) = wanted {
@@ -329,10 +331,8 @@ impl Room {
                 }
                 if let Some(message) = message {
                     search::index().heard(&message);
-                    self.told.update_value(|told| {
-                        if let Some(told) = told {
-                            told.insert(message.id.clone());
-                        }
+                    self.quoted.update_value(|quoted| {
+                        quoted.remove(&message.id);
                     });
                     self.receive(&message);
                 }
@@ -383,22 +383,31 @@ impl Room {
     fn receive(&self, message: &Message) {
         let read = self.read.get_untracked();
         let all_read = read.is_some_and(|read| self.main.last().is_none_or(|m| m.seq <= read));
+        let own = self.shell.user().get_untracked().as_ref() == Some(&message.author);
         let here = self.caught_up.get_value() && self.looking();
+        // On a narrow page a thread stands in front of its channel.
+        let seen = here && self.main.rows.is_drawn();
         let new = self.main.receive(message);
-        if new && all_read && here {
+        if new && all_read && seen {
             // The line shows where someone left off, not where they are.
             self.main.mark.set(Some(message.seq));
         }
+        let mut is_heard = new && seen;
         if let Some(thread) = self.thread.get_untracked().filter(Line::alive) {
-            thread.receive(message);
+            let new = thread.receive(message);
+            is_heard |= new && here && thread.rows.is_drawn();
+            // Whoever replies, or is named in a reply, follows it from then on. The server does
+            // that by itself, also if they had left it.
+            if new && (own || message.mentions_me) {
+                thread.follows(true);
+            }
             if thread.thread().as_ref() == Some(&message.id) {
                 self.root.set(Some(message.clone()));
                 self.root_heard.set_value(true);
             }
         }
         self.typists.update(|t| t.wrote(&message.author));
-        let own = self.shell.user().get_untracked().as_ref() == Some(&message.author);
-        if new && !own && here && message.system.is_none() {
+        if is_heard && !own && message.system.is_none() {
             let (room, shell, author) = (*self, self.shell, message.author.clone());
             let text = message.body.clone().unwrap_or_default();
             spawn_local(async move {

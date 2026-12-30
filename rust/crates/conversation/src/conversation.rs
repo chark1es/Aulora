@@ -742,6 +742,7 @@ impl Conversation {
         }
         let (new, changes) = self.main.receive(&message, &self.me);
         self.rows(&Place::Channel, changes, out);
+        let mut is_heard = new && looking;
         for (root, thread) in &mut self.threads {
             let (is_next, changes) = thread.line.receive(&message, &self.me);
             // Whoever replies, or is named in a reply, follows it from then on. The server does
@@ -750,6 +751,8 @@ impl Conversation {
                 (thread.following, thread.followed) = (true, Some(true));
             }
             let place = Place::Thread(root.clone());
+            let is_seen = self.views.values().any(|view| view.place == place);
+            is_heard |= is_next && self.caught_up && is_seen;
             out.rows
                 .extend(changes.into_iter().map(|one| (place.clone(), one)));
             if *root == message.id {
@@ -774,7 +777,7 @@ impl Conversation {
         if message.deleted_at.is_some() {
             self.drop_deleted(Some(&message.id), out);
         }
-        if new && looking && message.author != self.me && message.system.is_none() {
+        if is_heard && message.author != self.me && message.system.is_none() {
             out.wants.push(Want::Speak(Box::new(message)));
         }
     }

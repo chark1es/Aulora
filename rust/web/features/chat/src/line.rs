@@ -63,6 +63,10 @@ pub struct Line {
     /// The mark from when the reader came. The line stays there while they
     /// read on.
     pub mark: RwSignal<Option<i64>>,
+    /// Of a thread: whether this account follows it.
+    pub following: RwSignal<bool>,
+    /// The same as it was chosen or heard since the thread was asked for. The answer can be older.
+    pub followed: StoredValue<Option<bool>>,
 }
 
 impl Line {
@@ -88,6 +92,8 @@ impl Line {
             problem: RwSignal::new(None),
             edge: RwSignal::new(0),
             mark: RwSignal::new(None),
+            following: RwSignal::new(false),
+            followed: StoredValue::new(None),
         };
         let (start, end) = (line.rows.near_start(), line.rows.near_end());
         let link = shell.link();
@@ -120,6 +126,12 @@ impl Line {
 
     pub fn thread(&self) -> Option<Id> {
         self.thread.get_value()
+    }
+
+    /// This account follows the thread from now on, or not any more.
+    pub fn follows(&self, now: bool) {
+        self.followed.try_set_value(Some(now));
+        self.following.try_set(now);
     }
 
     /// Call before asking for what [`Line::show`] gets. The answer can be

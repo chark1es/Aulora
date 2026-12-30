@@ -797,6 +797,19 @@ fn a_thread_opens_beside_the_channel(cx: &mut TestAppContext) {
     assert!(page.contains("At the boat house") && page.contains("Where do we meet?"));
     // The first message stands over the list, and not in a row of it.
     assert!(stage.reads("Where do we meet?", cx), "{page}");
+    // What arrives is read out once, by the list that it is in.
+    let new = Message {
+        thread: Some(id("m1")),
+        ..message(3, "theo", "Bring a lamp")
+    };
+    stage.event(11, &new, cx);
+    stage.event(12, &message(4, "theo", "Who has the key?"), cx);
+    let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();
+    for words in ["Theo Park: Bring a lamp", "Theo Park: Who has the key?"] {
+        let nodes = page["nodes"].as_object().unwrap().values();
+        let said = nodes.filter(|node| node["aria"]["label"] == words);
+        assert_eq!(said.count(), 1, "{words}");
+    }
     // Whoever writes now replies in the thread.
     assert_eq!(stage.focused(cx), "Reply in the thread");
     type_in(stage.window, "Fine", cx);
