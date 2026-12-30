@@ -14,6 +14,7 @@ mod links;
 mod list;
 mod model;
 mod page;
+mod plan;
 mod settings;
 mod summary;
 mod time;
