@@ -11,7 +11,7 @@ use aulora_api::{
     meetings::{CancelMeeting, CopyMeeting, CreateMeeting, GetMeeting, Meeting, UpdateMeeting},
 };
 use aulora_backend::{Settings, State, execute, modules, run_next, start};
-use serde_json::json;
+use serde_json::{Value, json};
 
 const CALENDAR: Service = Service::GoogleCalendar;
 const MIRA: &str = "mira@example.com";
@@ -97,6 +97,39 @@ impl World {
     async fn rename(&self, mira: &Person, meeting: &Id, title: &str) {
         self.command(mira, &rename(meeting, title)).await.ok();
         self.drain().await;
+    }
+
+    /// The ID of this person's copy at Google.
+    async fn event(&self, person: &str, meeting: &Id) -> String {
+        sqlx::query_scalar(
+            "SELECT event_id FROM calendar_meetings WHERE user_id = $1 AND meeting_id = $2",
+        )
+        .bind(person)
+        .bind(meeting.as_str())
+        .fetch_one(self.server.state.pool())
+        .await
+        .unwrap()
+    }
+
+    /// Mira's copy, as Google has it.
+    fn there(&self, event: &str) -> Value {
+        let google = self.net.google.lock().unwrap();
+        google.event(MIRA, event).unwrap()
+    }
+
+    /// Mira writes this into it at Google.
+    fn write(&self, event: &str, name: &str, value: Value) {
+        let mut own = self.there(event);
+        own[name] = value;
+        self.net.google.lock().unwrap().put(MIRA, event, own);
+    }
+
+    /// Long enough for a second try.
+    async fn settle(&self) {
+        for _ in 0..3 {
+            self.drain().await;
+            self.advance(5 * MINUTE);
+        }
     }
 
     async fn is_copied(&self, person: &Person, meeting: &Id) -> bool {
@@ -286,6 +319,92 @@ async fn what_someone_writes_into_their_copy_stays() {
     world.drain().await;
     assert_eq!(there()["description"], "Take the blue folder");
     assert!(world.titles(THEO).is_empty());
+    assert_eq!(world.count("calendar_meetings").await, 0);
+    world.server.close().await;
+}
+
+/// The old title is what Aulora wrote once too, but somebody has written it since.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_sets_a_title_back_keeps_it_if_an_answer_was_lost() {
+    let Some((world, mira, _)) = prepared().await else {
+        return;
+    };
+    let meeting = world.plan(&mira).await;
+    world.copy(&mira, &meeting).await;
+    let event = world.event("mira", &meeting).await;
+    world.net.fail("PATCH ", Fault::AnswerLost);
+    world.rename(&mira, &meeting, "Review").await;
+    assert_eq!(world.there(&event)["summary"], "Review", "it arrived");
+    world.write(&event, "summary", "Plan".into());
+    world.settle().await;
+    assert_eq!(world.there(&event)["summary"], "Plan");
+    world.rename(&mira, &meeting, "Retro").await;
+    assert_eq!(world.there(&event)["summary"], "Plan");
+
+    // If it never arrived, nobody has set anything back, and a color changes nothing.
+    let meeting = world.plan(&mira).await;
+    world.copy(&mira, &meeting).await;
+    let event = world.event("mira", &meeting).await;
+    world.net.fail("PATCH ", Fault::Lost);
+    world.rename(&mira, &meeting, "Review").await;
+    assert_eq!(world.there(&event)["summary"], "Plan", "it never arrived");
+    world.write(&event, "colorId", "7".into());
+    world.settle().await;
+    assert_eq!(world.there(&event)["summary"], "Review");
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_someone_has_built_on_keeps_its_times_and_stays() {
+    let Some((world, mira, _)) = prepared().await else {
+        return;
+    };
+    let mut made = Vec::new();
+    for _ in 0..4 {
+        let meeting = world.plan(&mira).await;
+        world.copy(&mira, &meeting).await;
+        let event = world.event("mira", &meeting).await;
+        made.push((meeting, event));
+    }
+    let [weekly, invited, filed, colored] = made.try_into().unwrap();
+    // It is every week, and one of these times has a name of its own.
+    let start = world.there(&weekly.1)["start"].clone();
+    let mut one = world.there(&weekly.1);
+    one["summary"] = "Mine".into();
+    one["recurringEventId"] = weekly.1.as_str().into();
+    one["originalStartTime"] = start.clone();
+    let rule = json!(["RRULE:FREQ=WEEKLY;COUNT=3"]);
+    world.write(&weekly.1, "recurrence", rule.clone());
+    let single = format!("{}_1", weekly.1);
+    world.net.google.lock().unwrap().put(MIRA, &single, one);
+    let guests = json!([{"email": "liv@elsewhere.example", "responseStatus": "needsAction"}]);
+    world.write(&invited.1, "attendees", guests.clone());
+    let files = json!([{"fileUrl": "https://drive.google.com/x", "title": "Agenda"}]);
+    world.write(&filed.1, "attachments", files.clone());
+    world.write(&colored.1, "colorId", "7".into());
+
+    let later = UpdateMeeting {
+        starts_at: Some(world.server.now() + 12 * HOUR),
+        ..rename(&weekly.0, "Review")
+    };
+    world.command(&mira, &later).await.ok();
+    world.settle().await;
+    let now = world.there(&weekly.1);
+    assert_eq!((&now["summary"], &now["start"]), (&json!("Review"), &start));
+    assert_eq!(world.there(&single)["summary"], "Mine");
+
+    for (meeting, _) in [&weekly, &invited, &filed, &colored] {
+        let cancel = CancelMeeting {
+            meeting: meeting.clone(),
+        };
+        world.command(&mira, &cancel).await.ok();
+    }
+    world.settle().await;
+    assert_eq!(world.there(&weekly.1)["recurrence"], rule);
+    assert_eq!(world.there(&single)["summary"], "Mine");
+    assert_eq!(world.there(&invited.1)["attendees"], guests);
+    assert_eq!(world.there(&filed.1)["attachments"], files);
+    assert_eq!(world.there(&colored.1)["status"], "cancelled");
     assert_eq!(world.count("calendar_meetings").await, 0);
     world.server.close().await;
 }

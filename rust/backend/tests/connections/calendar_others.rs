@@ -47,6 +47,9 @@ enum Does {
     Extend,
     /// Of the series that was just made, only two times are left, and somebody comes too.
     Shorten,
+    /// Renames one day of the series that was just made, whose version stays the same by that. The
+    /// old one goes on for longer, so the change can't be finished.
+    RenameNew,
 }
 
 /// What they left behind.
@@ -81,6 +84,17 @@ fn is_whole(google: &Google, id: &str) -> bool {
         .is_some_and(|rule| rule.contains("COUNT="))
 }
 
+/// The series goes on for longer, if it is still there.
+fn extend(google: &mut Google, id: &str) -> Option<String> {
+    let mut series = google.event(MAIN, id)?;
+    if series["status"] == "cancelled" {
+        return None;
+    }
+    series["recurrence"] = json!(["RRULE:FREQ=DAILY;COUNT=12"]);
+    google.put(MAIN, id, series);
+    Some(id.to_owned())
+}
+
 impl Does {
     fn act(self, google: &mut Google, id: &str) -> Left {
         let whole = is_whole(google, id);
@@ -88,29 +102,44 @@ impl Does {
             Self::Rename => {
                 let one = mark(id, 4);
                 google.put(MAIN, &one, single(id, 4, "Theirs", 0));
-                Some(one)
+                vec![one]
             }
             Self::Cancel => {
                 let one = mark(id, 5);
                 let mut gone = single(id, 5, "Gone", 0);
                 gone["status"] = "cancelled".into();
                 google.put(MAIN, &one, gone);
-                Some(one)
+                vec![one]
             }
-            Self::Extend => google.event(MAIN, id).and_then(|mut series| {
-                if series["status"] == "cancelled" {
-                    return None;
+            Self::Extend => extend(google, id).into_iter().collect(),
+            Self::Shorten => {
+                let new = google.find(MAIN, &format!("New {id}"));
+                let new = new.inspect(|new| {
+                    let mut series = google.event(MAIN, new).unwrap();
+                    series["recurrence"] = json!(["RRULE:FREQ=DAILY;COUNT=2"]);
+                    series["attendees"] = json!([{"email": "liv@elsewhere.example"}]);
+                    google.put(MAIN, new, series);
+                });
+                new.into_iter().collect()
+            }
+            Self::RenameNew => {
+                let mut changed = Vec::from_iter(extend(google, id));
+                if let Some(new) = google.find(MAIN, &format!("New {id}")) {
+                    // An hour later than the old one was.
+                    let begins = at(FIRST) + 5 * DAY + HOUR;
+                    let begins = jiff::Timestamp::from_millisecond(begins).unwrap();
+                    let mut one = hour("Theirs", &begins.to_string());
+                    one["recurringEventId"] = new.as_str().into();
+                    one["originalStartTime"] =
+                        json!({"dateTime": begins.to_string(), "timeZone": "Europe/Berlin"});
+                    let own = format!("{new}_{}", begins.strftime("%Y%m%dT%H%M%SZ"));
+                    google.put(MAIN, &own, one);
+                    changed.push(own);
+                    // And the series that it belongs to.
+                    changed.push(new);
                 }
-                series["recurrence"] = json!(["RRULE:FREQ=DAILY;COUNT=12"]);
-                google.put(MAIN, id, series);
-                Some(id.to_owned())
-            }),
-            Self::Shorten => google.find(MAIN, &format!("New {id}")).inspect(|new| {
-                let mut series = google.event(MAIN, new).unwrap();
-                series["recurrence"] = json!(["RRULE:FREQ=DAILY;COUNT=2"]);
-                series["attendees"] = json!([{"email": "liv@elsewhere.example"}]);
-                google.put(MAIN, new, series);
-            }),
+                changed
+            }
         };
         let events = changed.into_iter().map(|id| {
             let event = google.event(MAIN, &id).unwrap();
@@ -276,6 +305,13 @@ async fn a_split_that_others_change_at_any_step_loses_no_time() {
         at_every_step(Wants::MoveLater, does, Some(PATCH)).await;
         at_every_step(Wants::MoveLater, does, Some(POST)).await;
     }
+}
+
+/// The version of a series says nothing about a change of one of its days.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_day_of_the_new_series_that_others_change_at_any_step_stays_theirs() {
+    at_every_step(Wants::MoveLater, Does::RenameNew, None).await;
+    at_every_step(Wants::MoveLater, Does::RenameNew, Some(PATCH)).await;
 }
 
 /// The old page is still open, and the series has gone on since.
