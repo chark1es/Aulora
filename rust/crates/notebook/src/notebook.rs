@@ -13,7 +13,7 @@ use aulora_api::{
 };
 use aulora_api_client::{Again, Link, News};
 use aulora_client_chat::merge::joined;
-use aulora_client_notes::{Branch, Editing, Order, Shelves, Text, Which, edit::PAUSE_MS};
+use aulora_client_notes::{Branch, Editing, Order, Shelves, Which, edit::PAUSE_MS};
 
 use crate::{
     Back, Doing, Now, Out, Page, Question, Rescued, STREAM, Say, Search, Want,

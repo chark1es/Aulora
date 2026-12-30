@@ -1,9 +1,12 @@
 //! What a tap does, and the search.
 
 use aulora_account::{Do, Now as Clock};
-use aulora_api::notes::{
-    ArchiveNote, CreateFolder, CreateNote, CreateTag, DeleteFolder, DeleteNote, DeleteTag, Folder,
-    MoveFolder, RenameFolder,
+use aulora_api::{
+    Id,
+    notes::{
+        ArchiveNote, CreateFolder, CreateNote, CreateTag, DeleteFolder, DeleteNote, DeleteTag,
+        Folder, MoveFolder, RenameFolder,
+    },
 };
 use aulora_client_chat::seen;
 use aulora_client_notes::{Retag, Shelves, Which};
