@@ -79,6 +79,17 @@ pub(super) async fn set_aside(
     .await
 }
 
+/// Everything beside this connection's database that has the name of one that was put aside,
+/// whoever made it: each may need an older key.
+pub(super) async fn put_aside(pool: &PgPool) -> sqlx::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for what in [BEFORE, FAILED] {
+        let prefix = beside_this(&mut *pool.acquire().await?, what).await?;
+        names.extend(set_aside(pool, &prefix, None).await?);
+    }
+    Ok(names)
+}
+
 /// Since when the oldest of them is kept, if there is one.
 pub(crate) async fn replaced_since(db: &mut PgConnection) -> sqlx::Result<Option<i64>> {
     let before = beside_this(db, BEFORE).await?;

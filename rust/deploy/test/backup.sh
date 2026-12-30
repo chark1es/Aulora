@@ -235,6 +235,26 @@ python3 -I "$here/client.py" $api open-file "$token" "$later" | cmp - "$work/lat
 clean_up
 there "$stray" || fail 'the cleanup did not wait after the way back'
 
+step 'a restore writes nothing over a file that only the kept database knows'
+object -f "$(url "$key")" > "$work/later.object"
+ctl restore "$earlier" --replace
+# It goes bad while the older data is live, and that has no digest of it.
+printf 'damaged' > "$work/spoiled.object"
+object -f -T "$work/spoiled.object" "$(url "$key")"
+ctl backup
+between=$(newest)
+in_backups "cat /backup/runs/$between/manifest.json" > "$work/manifest"
+grep -qF "\"$key\"" "$work/manifest" || fail 'the backup lacks what nobody knows'
+object -f -T "$work/later.object" "$(url "$key")"
+ctl restore --undo
+ctl restore "$between" --replace > "$work/output" 2>&1 || { cat "$work/output"; fail 'the restore'; }
+grep -q 'stay as they are' "$work/output" || { cat "$work/output"; fail 'it does not say what it left'; }
+object -f "$(url "$key")" | cmp - "$work/later.object" || fail 'the restore put damaged bytes over the right ones'
+ctl restore --undo
+proxy_ready
+python3 -I "$here/client.py" $api open-file "$token" "$later" | cmp - "$work/later" ||
+  fail 'the way back leads to a damaged file'
+
 step 'once nobody can go back, only what nobody knows is deleted'
 ctl restore --forget
 clean_up

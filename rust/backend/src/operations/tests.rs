@@ -3,7 +3,7 @@
 use super::{
     archive::Manifest,
     backup, coolify, database, host, jobs, may_delete_objects,
-    replaced::{comment_on, kept_mark, set_aside},
+    replaced::{comment_on, kept_mark, put_aside, set_aside},
     replaced_since,
     restore::{Restore, end_own_run, exchange, quiet, renew_streams, returned, sealed_versions},
     why_it_matters,
@@ -454,6 +454,122 @@ async fn two_restores_at_once_never_take_each_others_database() {
             .await
             .unwrap();
     }
+    place.remove().await;
+}
+
+/// The key went once nothing in the live database needed it. The one from before a restore does.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_way_back_from_a_restore_needs_the_key_of_then() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let origin = "https://team.example";
+    // The first start notes a proof of the first key.
+    let state = place.begin(origin).await.unwrap();
+    state.pool().close().await;
+    let live = format!("db_{}", place.suffix);
+    let kept = format!("{live}_before_20261228t030000z");
+    let restore = place.restore().await;
+    let copy = restore.scratch().await.unwrap();
+    exchange(&place.admin, &live, &copy.name, &kept)
+        .await
+        .unwrap();
+    restore.discard(copy).await.unwrap();
+    // Whoever removes a key reads about it.
+    let pool = place.connect().await;
+    assert_eq!(put_aside(&pool).await.unwrap(), std::slice::from_ref(&kept));
+    pool.close().await;
+
+    let another = aulora_operator::install::random_key().unwrap();
+    let without = place
+        .env
+        .with("AULORA_ENCRYPTION_KEY", &another)
+        .with("AULORA_ENCRYPTION_KEY_VERSION", "2");
+    let undo = async |env: Env| {
+        let settings = Settings {
+            env,
+            ..place.settings(origin)
+        };
+        let restore = Restore::with(&place.env, settings).await.unwrap();
+        restore.undo(false).await.unwrap()
+    };
+    let report = undo(without.clone()).await;
+    assert!(!report.exchanged, "{report:?}");
+    assert!(
+        report.problems.iter().any(|p| p.contains("key version 1")),
+        "{report:?}"
+    );
+    assert!(
+        database::database_exists(&place.admin, &kept)
+            .await
+            .unwrap()
+    );
+    // With what `auloractl key remove` saved, it goes.
+    let saved = json!({"1": {"AULORA_ENCRYPTION_KEY": KEY}}).to_string();
+    let report = undo(without.with("AULORA_RETIRED_KEYS", &saved)).await;
+    assert!(report.exchanged, "{report:?}");
+    let state = place.begin(origin).await.unwrap();
+    assert_eq!(state.keys().active_version().as_deref(), Some("1"));
+    state.pool().close().await;
+    assert_eq!(place.restore().await.forget().await.unwrap().len(), 1);
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_never_replaces_data_of_which_nobody_can_tell_whose_it_is() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let restore = place.restore().await;
+    let foreign = async |workspace: &str| {
+        let sha = "ab".repeat(32);
+        let manifest: Manifest = serde_json::from_value(json!({
+            "format": 1, "name": "20261218T030000Z", "createdAt": 0, "serverVersion": "2.0.0",
+            "origin": "https://other.example", "workspace": workspace, "migration": 1,
+            "keys": [], "missing": [], "dump": {"sha256": sha, "bytes": 100}, "objects": {},
+        }))
+        .unwrap();
+        restore.foreign(&manifest).await
+    };
+    // It has no owner yet.
+    assert_eq!(foreign("another").await, None);
+    place.claim().await;
+    assert_eq!(foreign("synthetic").await, None);
+    let said = foreign("another").await.unwrap();
+    assert!(
+        said.contains("another server") && said.contains("other.example"),
+        "{said}"
+    );
+
+    let owner = database::Connection::from_env(&place.env, "AULORA_MIGRATION_DATABASE_URL");
+    let owner = owner.unwrap().pool().await.unwrap();
+    let revoke = async |role: &str| {
+        let sql = format!("REVOKE ALL ON workspace FROM {role}_{}", place.suffix);
+        sqlx::raw_sql(AssertSqlSafe(sql))
+            .execute(&owner)
+            .await
+            .unwrap()
+    };
+    // The serving role isn't the only one that can tell.
+    revoke("server").await;
+    assert_eq!(foreign("synthetic").await, None);
+    revoke("owner").await;
+    for workspace in ["synthetic", "another"] {
+        let said = foreign(workspace).await.unwrap();
+        assert!(said.contains("can't be read"), "{said}");
+    }
+    owner.close().await;
+
+    // A machine that lost its data has nothing to protect.
+    let live = format!("db_{}", place.suffix);
+    let gone = format!("gone_{}", place.suffix);
+    exchange(&place.admin, &gone, &live, "unused")
+        .await
+        .unwrap();
+    assert_eq!(foreign("another").await, None);
+    exchange(&place.admin, &live, &gone, "unused")
+        .await
+        .unwrap();
     place.remove().await;
 }
 

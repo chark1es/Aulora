@@ -59,8 +59,9 @@ fn older_keys(older: &[Older], progress: Option<&Progress>) -> Vec<Check> {
                 let since = reseal::day(since);
                 format!(
                     "Nothing on this server needs version {version} any more. Backups from \
-                     before {since} still do. `auloractl key remove {version}` takes it out of \
-                     the settings and keeps a copy for them."
+                     before {since} still do, and so can a database that a restore put aside. \
+                     `auloractl key remove {version}` takes it out of the settings and keeps a \
+                     copy for them."
                 )
             }
             (None, Some(now)) if now.finished < now.places => format!(

@@ -2,7 +2,8 @@
 //! it runs with `docker compose exec server /aulora …` or, for what needs the
 //! owner of the database, `docker compose run --rm operator …`.
 use super::{
-    archive, backup, database, doctor, host, jobs, restore, restore::Mode, store, store::Store,
+    archive, backup, database, doctor, host, jobs, replaced, restore, restore::Mode, store,
+    store::Store,
 };
 use crate::{Clock, Env, State, installation, mail, reseal, stopping};
 use anyhow::{Context as _, anyhow, bail, ensure};
@@ -47,7 +48,7 @@ In a container of its own:
   restore <name> --rewind         the same, after a failed update
       --force                     even if the backup isn't whole
   restore undo                    go back to the database from before a restore
-      --force                     even if stored files are lost, for good
+      --force                     even if stored files are lost, for good, or a key isn't here
   restore forget                  remove databases that restores replaced
   trial begin|end                 let a new version prove itself, or accept it
 
@@ -194,6 +195,13 @@ async fn restores(env: &Env, args: &[&str]) -> anyhow::Result<()> {
         };
         let report = restore::Restore::new(env).await?.undo(force).await?;
         println!("{}", serde_json::to_string_pretty(&report)?);
+        ensure!(
+            report.exchanged || report.problems.is_empty(),
+            "a key that the old database needs isn't here, so nothing was changed. If `auloractl \
+             key remove` took it out, put the content of old-key-<version>.json into \
+             AULORA_RETIRED_KEYS. --force goes back without it, and then nobody can read what it \
+             sealed. It also gives up stored files that are missing, for good"
+        );
         ensure!(
             report.exchanged,
             "stored files are missing, so nothing was changed. --force gives them up for good"
@@ -361,6 +369,8 @@ async fn keys(state: &State, json: bool) -> anyhow::Result<()> {
     };
     let (older, progress) = list.await.map_err(|e| anyhow!(e.into_failure().message))?;
     let active = state.keys().active_version();
+    // They can have what was sealed before anybody changed the key.
+    let kept = replaced::put_aside(state.pool()).await?;
     if json {
         let list: Vec<_> = older
             .iter()
@@ -372,7 +382,7 @@ async fn keys(state: &State, json: bool) -> anyhow::Result<()> {
                 })
             })
             .collect();
-        println!("{}", json!({"active": active, "older": list}));
+        println!("{}", json!({"active": active, "older": list, "kept": kept}));
         return Ok(());
     }
     println!("version {} is active", active.as_deref().unwrap_or("?"));
@@ -381,6 +391,9 @@ async fn keys(state: &State, json: bool) -> anyhow::Result<()> {
             "everything is being sealed again with it: {} of {} places are done",
             now.finished, now.places
         );
+    }
+    if !older.is_empty() && !kept.is_empty() {
+        println!("{}", also_in(&kept));
     }
     for key in older {
         let version = &key.version;
@@ -399,6 +412,15 @@ async fn keys(state: &State, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Who else can need an older key, and nobody has looked there.
+fn also_in(kept: &[String]) -> String {
+    format!(
+        "these databases from before a restore or an update are still here, and may need every \
+         older version: {}",
+        kept.join(", ")
+    )
+}
+
 /// `auloractl key remove` asks this about the file that it is going to leave behind.
 async fn prove_key(state: &State, version: &str) -> anyhow::Result<()> {
     crate::keys::proves(state.pool(), state.settings(), version, &told().await?).await?;
@@ -414,6 +436,10 @@ async fn remove_key(state: &State, version: &str) -> anyhow::Result<()> {
          for as long as you keep one of them",
         reseal::day(since)
     );
+    let kept = replaced::put_aside(state.pool()).await?;
+    if !kept.is_empty() {
+        println!("{}. Keep the key for them too", also_in(&kept));
+    }
     Ok(())
 }
 
