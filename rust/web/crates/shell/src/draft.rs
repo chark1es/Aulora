@@ -8,6 +8,7 @@ use aulora_storage::{DraftSave, Error};
 use aulora_web_client::Link;
 use aulora_web_storage::Local;
 use leptos::prelude::*;
+use std::rc::Rc;
 
 /// What somebody wrote in a view that is gone, and that couldn't be stored. It waits for the
 /// store, or for that view.
@@ -225,6 +226,8 @@ pub struct Draft {
     /// The text that went elsewhere with [`Draft::moves`]. It isn't a draft any more, although it is
     /// still in the field.
     taken: StoredValue<Option<String>>,
+    /// Brings this and the form of [`Draft::keeps`] together.
+    form: StoredValue<Option<Rc<dyn Fn()>>, LocalStorage>,
 }
 
 impl Draft {
@@ -243,6 +246,7 @@ impl Draft {
             unread: StoredValue::new(unread),
             unkept: RwSignal::new(false),
             taken: StoredValue::new(None),
+            form: StoredValue::new_local(None),
         };
         on_cleanup(move || draft.leave());
         shell.protect(draft.unkept.into());
@@ -309,26 +313,39 @@ impl Draft {
     /// text once the server has what is here: see [`Draft::forgets`].
     pub fn keeps(self, own: impl Fn() -> String + 'static, takes: impl Fn(&str) + 'static) {
         let last = StoredValue::new(String::new());
-        let keep = move |text: &str| {
+        let keep = move || {
+            let text = self.text.get();
             let before = last.get_value();
             if text != before {
-                let late = text.strip_suffix(before.as_str()).unwrap_or(text);
+                // `takes` can write the form down by itself, and has this already then.
+                last.set_value(text.clone());
+                let late = text.strip_suffix(before.as_str()).unwrap_or(&text);
                 // What was typed while nobody could read the rest stands below it, after a gap that
                 // no JSON has.
                 let parts = late.rsplit("\n\n").filter(|part| !part.is_empty());
-                untrack(|| match text {
+                untrack(|| match text.as_str() {
                     "" => takes(""),
                     _ => parts.for_each(&takes),
                 });
             }
             let now = own();
             last.set_value(now.clone());
-            if now != text {
+            if self.text.with_untracked(|text| *text != now) {
                 self.text.set(now);
             }
         };
-        untrack(|| keep(&self.text.get()));
-        Effect::new(move |_| keep(&self.text.get()));
+        let keep: Rc<dyn Fn()> = Rc::new(keep);
+        self.form.set_value(Some(keep.clone()));
+        self.keeps_now();
+        Effect::new(move |_| keep());
+    }
+
+    /// Writes down at once what the form of [`Draft::keeps`] has, which happens a moment after a
+    /// change otherwise. Call it before [`Draft::stores`].
+    pub fn keeps_now(self) {
+        if let Some(keep) = self.form.try_get_value().flatten() {
+            untrack(|| keep());
+        }
     }
 
     /// Nothing is kept here any more, for a view that closes now.

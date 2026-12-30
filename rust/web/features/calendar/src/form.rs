@@ -92,6 +92,9 @@ impl Rough {
 pub struct Desk {
     face: Face,
     rough: RwSignal<Option<Rough>>,
+    /// What somebody began before that and nobody has finished, the newest first. This browser can
+    /// say late that it has one. Each comes back once the one before it is done.
+    behind: RwSignal<Vec<Rough>>,
     open: RwSignal<bool>,
     problem: RwSignal<Option<String>>,
     /// The server doesn't have it yet.
@@ -102,6 +105,8 @@ pub struct Desk {
     tries: StoredValue<u32>,
 }
 
+const BEHIND: &str = "You began another event here earlier, and it isn’t saved either. It’s here again once you \
+                      have saved or discarded this one.";
 const UNSURE: &str =
     "Aulora doesn’t know whether this arrived. Look in the calendar before you save it again.";
 
@@ -121,12 +126,10 @@ fn zone() -> String {
 
 impl Desk {
     pub fn new(face: Face) -> Self {
-        let draft = face.draft.text;
-        // One from another version can't be read, and is of no use.
-        let kept = draft.with_untracked(|text| aulora_api::decode(text.as_bytes()));
         let desk = Self {
             face,
-            rough: RwSignal::new(kept),
+            rough: RwSignal::new(None),
+            behind: RwSignal::new(vec![]),
             open: RwSignal::new(false),
             problem: RwSignal::new(None),
             sending: RwSignal::new(false),
@@ -134,22 +137,8 @@ impl Desk {
             waits: StoredValue::new(false),
             tries: StoredValue::new(0),
         };
-        Effect::new(move |_| {
-            desk.rough.track();
-            desk.write_down();
-        });
-        // This browser can have been without the server for so long that it says only now what it
-        // has. That comes first, and what was typed meanwhile stands behind it.
-        Effect::new(move |_| {
-            let text = draft.get();
-            if text.is_empty() || text == desk.words() {
-                return;
-            }
-            let first = text.split("\n\n").next().unwrap_or_default();
-            if let Some(there) = aulora_api::decode(first.as_bytes()) {
-                desk.rough.set(Some(there));
-            }
-        });
+        face.draft
+            .keeps(move || desk.words(), move |left| desk.found(left));
         // Also at the start: the page can have been closed while something was on its way.
         Effect::new(move |_| {
             face.answers();
@@ -158,25 +147,54 @@ impl Desk {
         });
         Effect::new(move |_| {
             if !desk.open.get() && !desk.is_worth_untracked() {
-                desk.rough.set(None);
+                desk.next();
             }
         });
         desk
     }
 
-    /// What there is to keep.
+    /// What there is to keep, the oldest first, as [`Draft::keeps`] gives it back. Tracks it.
+    ///
+    /// [`Draft::keeps`]: aulora_web_shell::Draft::keeps
     fn words(self) -> String {
-        let text = self.rough.with_untracked(|rough| {
+        let text = |rough: &Rough| serde_json::to_string(rough).ok();
+        let mut all: Vec<String> = self
+            .behind
+            .with(|behind| behind.iter().rev().filter_map(text).collect());
+        all.extend(self.rough.with(|rough| {
             let worth = rough.as_ref().filter(|rough| rough.is_worth());
-            worth.and_then(|rough| serde_json::to_string(rough).ok())
-        });
-        text.unwrap_or_default()
+            worth.and_then(text)
+        }));
+        all.join("\n\n")
     }
 
-    fn write_down(self) {
-        let (draft, text) = (self.face.draft.text, self.words());
-        if draft.with_untracked(|there| *there != text) {
-            draft.set(text);
+    /// An earlier page left this, or this one before a long time without the server.
+    fn found(self, left: &str) {
+        // One from another version can't be read, and is of no use.
+        let Some(left) = aulora_api::decode::<Rough>(left.as_bytes()) else {
+            return;
+        };
+        let is_open = self.open.get_untracked();
+        if !is_open && !self.is_worth_untracked() {
+            self.rough.set(Some(left));
+            return self.look();
+        }
+        self.behind.update(|behind| behind.push(left));
+        if is_open {
+            self.problem.set(Some(BEHIND.into()));
+        }
+    }
+
+    /// This one is done. What somebody began before that comes in its place.
+    fn next(self) {
+        let next = self
+            .behind
+            .try_update(|behind| (!behind.is_empty()).then(|| behind.remove(0)))
+            .flatten();
+        let is_there = next.is_some();
+        self.rough.set(next);
+        if is_there {
+            self.look();
         }
     }
 
@@ -270,9 +288,9 @@ impl Desk {
     }
 
     fn discard(self) {
-        self.rough.set(None);
-        self.problem.set(None);
         self.open.set(false);
+        self.problem.set(None);
+        self.next();
     }
 
     fn save(self) {
@@ -351,7 +369,7 @@ impl Desk {
             return self.problem.set(Some(UNSURE.into()));
         }
         self.sending.set(true);
-        self.write_down();
+        self.face.draft.keeps_now();
         let is_fresh = FRESH.with_borrow(|own| own.as_ref() == Some(&once.op));
         // One from before is there already.
         let stored = is_fresh.then(|| self.face.draft.stores());

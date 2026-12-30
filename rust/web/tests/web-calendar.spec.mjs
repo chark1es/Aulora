@@ -76,6 +76,16 @@ const canBeFull = (page) =>
     };
   });
 
+/** From now on the page can be told that weeks have gone by: `window.shift` is in milliseconds. */
+const canWait = (page) =>
+  page.addInitScript(() => {
+    const now = Date.now;
+    window.shift = 0;
+    Date.now = () => now() + window.shift;
+  });
+/** Nothing that is stored can be read any more, until the server says yes again. */
+const weeksPass = (page) => page.evaluate(() => (window.shift = 15 * 24 * 60 * 60 * 1000));
+
 /** The workspace of one member. */
 class Hall {
   constructor(server) {
@@ -305,6 +315,51 @@ withHall("an event doesn't leave before this browser has it", async ({ page, hal
   await page.evaluate(() => (window.full = false));
   await expect(form).toHaveCount(0, { timeout: 60_000 });
   expect((await hall.operations("calendar.create")).length).toBe(1);
+});
+
+withHall("an event that this browser remembers late leaves a newer one alone", async ({ page, hall }) => {
+  await hall.opens();
+  await canWait(page);
+  await start(page, `/calendar/day/${DAY}`);
+  const form = dialog(page, "New event");
+  const title = form.getByRole("textbox", { name: "Title" });
+  const unsaved = view(page).getByText("You have an event that isn’t saved.");
+  await button(page, "New event").click();
+  await title.fill("Survey");
+  await form.getByRole("button", { name: "Close" }).click();
+  await expect(unsaved).toBeVisible();
+
+  // Another page is open for weeks, and then this one is drawn anew.
+  await start(page, "/settings");
+  await weeksPass(page);
+  await page.evaluate((path) => {
+    const link = document.createElement("a");
+    link.href = path;
+    document.querySelector("[data-view]:not([inert])").append(link);
+    link.click();
+    link.remove();
+  }, `/calendar/day/${DAY}`);
+  await button(page, "New event").click();
+  await expect(title).toHaveValue("");
+  await title.fill("Repairs");
+  await hall.server("drop");
+  await expect(form.getByRole("alert")).toContainText("You began another event here earlier", {
+    timeout: 30_000,
+  });
+  await expect(title).toHaveValue("Repairs");
+
+  // Both are still there after a reload, one after the other.
+  await form.getByRole("button", { name: "Close" }).click();
+  await page.reload();
+  await button(page, "Go on").click();
+  await expect(title).toHaveValue("Repairs");
+  await form.getByRole("button", { name: "Discard" }).click();
+  await expect(form).toHaveCount(0);
+  await button(page, "Go on").click();
+  await expect(title).toHaveValue("Survey");
+  await form.getByRole("button", { name: "Discard" }).click();
+  await expect(form).toHaveCount(0);
+  await expect(unsaved).toHaveCount(0);
 });
 
 withHall("a question that fails once is asked again", async ({ page, hall }) => {
