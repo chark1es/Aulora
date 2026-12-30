@@ -28,7 +28,7 @@ pub use form::{BookModel, CellFormat, ColumnModel, Horizontal, RowModel, SheetEd
 pub(crate) use form::{Shape, loses, plan as reshape, read};
 pub(crate) use parted::dressed;
 pub use reads::Reads;
-pub(crate) use reads::reads;
+pub(crate) use reads::{defined, reads};
 
 /// The largest and smallest sizes of number Excel holds, other than nought.
 const LARGEST: f64 = 9.999_999_999_999_99e307;

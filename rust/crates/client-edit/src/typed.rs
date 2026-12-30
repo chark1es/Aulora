@@ -8,7 +8,7 @@ use aulora_api::documents::{CellContent, CellFormat, SheetEdit};
 
 use crate::{
     dates,
-    numbers::{self, Beside, is_percent, parts_for, unit},
+    numbers::{self, Beside, is_percent, parts_for, shows_same, unit},
     region::{Order, Region},
 };
 
@@ -572,8 +572,29 @@ fn of(number: &str, value: f64, format: &str) -> String {
     format!("{sign}{front}{first}{digits}{last}{behind}")
 }
 
-/// What a format makes of a number: a day, a time, or an amount of something. Two with the same say
-/// the same of it, only in another way.
+/// Whether what a cell holds means the same with either format. What a formula gives isn't known
+/// here, so that has to go for any number.
+pub(crate) fn means_same(content: &CellContent, a: Option<&str>, b: Option<&str>) -> bool {
+    let (a, b) = (usual(a), usual(b));
+    if a == b {
+        return true;
+    }
+    if dates::is_moment(a) || dates::is_moment(b) {
+        // `[h]` counts all hours, and `h` only those of the day.
+        let counts = |own: &str| {
+            let own = own.to_lowercase();
+            ["[h", "[m", "[s"].iter().any(|all| own.contains(all))
+        };
+        let both = dates::is_moment(a) && dates::is_moment(b);
+        return both && meaning(Some(a)) == meaning(Some(b)) && counts(a) == counts(b);
+    }
+    match content {
+        CellContent::Number(value) => shows_same(*value, a, b),
+        _ => [1., -1., 0.].iter().all(|value| shows_same(*value, a, b)),
+    }
+}
+
+/// What a format makes of a number, in words: a day, a time, or an amount of something.
 pub(crate) fn meaning(format: Option<&str>) -> String {
     let format = usual(format);
     if !dates::is_moment(format) {

@@ -73,13 +73,15 @@ nobody can say who has changed something, so every place needs a choice.
 
 1. Begin with `first_picks`. A change that only one side has made is chosen, so whoever just saves loses nobody's work.
    Where both have changed the same, somebody has to say. So they do for a formula that would meet changes of the other
-   version: rows can have moved there, and it would read other cells. `warning` says so. The server looks at each
-   formula of such a version once more, and refuses it if one would read something else. It also refuses changes to a
-   sheet that has other rows or columns in each version. Show what it says, and keep the choices.
+   version, and for a text with parts that look different, which another text would drop. `warning` says so. The server
+   looks at each formula of such a version once more, and refuses it if one that comes along would find anything else than
+   in its own version. It also refuses changes to a sheet that has other rows or columns in each version. Show what it
+   says, and keep the choices.
 2. Read out `spoken` for the change that somebody is at. It has the number, the place, who has changed it, both sides
    and the choice.
 3. `decision` is what to send, or what is missing. If all is taken from one side, that very version is kept, with
-   everything that isn't compared. Otherwise it is `Decision::Edited`: the server puts the steps over one side.
+   everything that isn't compared. Otherwise it is `Decision::Edited`: the server puts the steps over one side. It begins
+   with the side that needs no more steps than the server makes, which are a hundred.
 4. Name exactly the two versions that were compared. If either has moved on, the server changes nothing. Compare the
    newest ones then, and `carry` the choices over: they stay for the same place, if both sides still hold the same
    there. A cell is known by its name. Where it isn't certain that a line is the same one, the choice begins anew.

@@ -12,8 +12,9 @@ use std::collections::HashMap;
 /// How a text says that it looks, apart from its cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Dress {
-    /// Each part with its look, as the file writes it.
-    pub parts: String,
+    /// The look of each part as the file writes it, and its letters. Parts beside each other with the
+    /// same look are one.
+    pub parts: Vec<(String, String)>,
     /// Whether two parts look differently.
     pub differs: bool,
 }
@@ -32,13 +33,15 @@ fn dress(xml: &Xml, item: usize) -> Option<Dress> {
     if runs.iter().all(|(look, _)| look.is_empty()) {
         return None;
     }
-    Some(Dress {
-        parts: runs
-            .iter()
-            .flat_map(|(look, text)| [*look, *text])
-            .collect(),
-        differs: runs.iter().any(|(look, _)| *look != runs[0].0),
-    })
+    let mut parts: Vec<(String, String)> = Vec::new();
+    for (look, text) in runs {
+        match parts.last_mut().filter(|last| last.0 == look) {
+            Some(last) => last.1.push_str(text),
+            None => parts.push((look.to_owned(), text.to_owned())),
+        }
+    }
+    let differs = parts.len() > 1;
+    Some(Dress { parts, differs })
 }
 
 /// The numbers of such texts among those that all sheets share.

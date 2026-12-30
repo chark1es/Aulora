@@ -90,7 +90,9 @@ same thing there. Otherwise the answer is `Moved`, with the reason, and the app 
 
 1. **Where is it now?** Something that others look like is never guessed at.
 2. **What would be overwritten or removed?** That has to be as the person saw it.
-3. **What does it name elsewhere?** A formula has to read the same cells.
+3. **What does it name elsewhere?** Nothing that a formula can read may have changed at all, see `unchanged` in
+   [`fit/book.rs`](fit/book.rs). Whether a place still holds the same row is a guess there, and a wrong one gives a wrong
+   number.
 
 | What | Is found again if |
 | --- | --- |
@@ -99,7 +101,7 @@ same thing there. Otherwise the answer is `Moved`, with the reason, and the app 
 | A table | it holds the same |
 | A slide | the presentation has the same number for it, and PowerPoint's own mark if there is one, and any of its words are still there. A new slide here gets a number by chance, so none comes back |
 | A shape | its number, its kind and its name are the same, and no other has that number |
-| A cell, row or column | all rows and columns of the sheet are where they were. One that was changed doesn't look like another before or after. If other rows hold something than before, no two may be alike, and the last one is the very same and holds something besides formulas: any formula counts like any other. The sheet has the same name and number, and anything of it is still there |
+| A cell, row or column | all rows and columns of the sheet are where they were. One that was changed doesn't look like another before or after. Nothing that stood once in its column or row stands in another one now. If other rows hold something than before, no two may be alike, and the last one is the very same and holds something besides formulas. A formula counts as it is written. The sheet has the same name and number, and anything of it is still there |
 | A new sheet or a moved one, and a moved slide | nobody added, moved, renamed or removed one |
 | Text and rows of a CSV file | its lines are the same. Lines are compared, so a change elsewhere in the same line counts. What is put in needs an unchanged line that it belongs to, and nothing is put behind a last line without a break that somebody else has added |
 | A column of a CSV file | nobody changed anything at all, since it goes through every row |
@@ -112,5 +114,6 @@ lists every kind of change with what is compared and its test.
 The engine then compares what the edit says it saw, as for every other edit.
 
 **One version made of two** goes through the same questions. The edits are made for one side of a conflict and take over
-what the other side has, so the worker gets both. In a workbook every formula that comes along has to read the same cells
-in both, and so does one that stays and reads what is changed.
+what the other side has, so the worker gets both. In a workbook everything that a formula
+reads that comes along has to be in the new version as it was in its own. One that stays and reads a changed sheet has to
+read the same places by the same names in both.

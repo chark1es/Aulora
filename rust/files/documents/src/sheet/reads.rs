@@ -14,44 +14,54 @@ use crate::{Refusal, parts::Parts};
 pub struct Reads {
     /// The sheets, by name. All of them if it can't be told.
     pub sheets: Vec<String>,
-    /// The cells. If they can't be told, what all names and tables stand for.
+    /// The cells, as far as they can be told.
     places: Vec<String>,
+    /// Whether that is all that it reads. With `INDIRECT` nobody knows.
+    pub is_told: bool,
+    /// Whether it goes through a name or a table. Compare what those
+    /// [stand for](crate::Document::defined), too: a name can also be a number, and then it is no place.
+    pub by_name: bool,
 }
 
-/// For each sheet and a formula in it, without its `=`. None if there is no such sheet.
+/// What each name and each table of a workbook stands for.
+pub(crate) fn defined(parts: &Parts, main: usize) -> Result<Vec<String>, Refusal> {
+    let book = Book::load(parts, main)?;
+    let tables = book::around(parts, &book)?.tables;
+    let called = |sheet: usize| book.sheets.get(sheet).map_or("", |own| own.name.as_str());
+    let names = book.names.iter().map(|name| {
+        let of = name.sheet.map(called);
+        format!("{of:?} {} = {}", name.name, name.formula)
+    });
+    let tables = tables.iter().map(|table| {
+        let place = format!("{}!{}", called(table.sheet), table.area.name());
+        format!("{} {place} {:?}", table.name, table.columns)
+    });
+    Ok(names.chain(tables).collect())
+}
+
+/// For each sheet, a row and a column in it and the formula there, without its `=`. None if there is
+/// no such sheet.
 pub(crate) fn reads(
     parts: &Parts,
     main: usize,
-    formulas: &[(&str, &str)],
+    formulas: &[(&str, (u32, u32), &str)],
 ) -> Result<Vec<Option<Reads>>, Refusal> {
     let book = Book::load(parts, main)?;
     let tables = book::around(parts, &book)?.tables;
     let mut resolver = Resolver::new(&book, &tables, parts.limits.references);
+    resolver.is_free = true;
     let named = |sheet: usize| book.sheets[sheet].name.clone();
     let place = |sheet: usize, area: &Rect| format!("{}!{}", named(sheet), area.name());
-    let mut unknown = None;
-    let each = formulas.iter().map(|(sheet, formula)| {
+    let each = formulas.iter().map(|(sheet, at, formula)| {
         let sheet = resolver.sheet(sheet)?;
-        // No table holds this cell, so a reference to "this row" can't be told.
-        let Some(found) = resolver.resolve(formula, Some((sheet, 0, 0))) else {
-            let all = unknown.get_or_insert_with(|| {
-                let names = book.names.iter().map(|name| {
-                    let of = name.sheet.map(|sheet| {
-                        let found = book.sheets.get(sheet);
-                        found.map_or("", |sheet| sheet.name.as_str())
-                    });
-                    format!("{of:?} {} = {}", name.name, name.formula)
-                });
-                let tables = tables.iter().map(|table| {
-                    let place = place(table.sheet, &table.area);
-                    format!("{} {place} {:?}", table.name, table.columns)
-                });
-                Reads {
-                    sheets: (0..book.sheets.len()).map(named).collect(),
-                    places: names.chain(tables).collect(),
-                }
+        resolver.by_name = false;
+        let Some(found) = resolver.resolve(formula, Some((sheet, at.0, at.1))) else {
+            return Some(Reads {
+                sheets: (0..book.sheets.len()).map(named).collect(),
+                places: Vec::new(),
+                is_told: false,
+                by_name: true,
             });
-            return Some(all.clone());
         };
         let mut sheets: Vec<String> = found.iter().map(|(sheet, _)| named(*sheet)).collect();
         sheets.sort();
@@ -60,6 +70,8 @@ pub(crate) fn reads(
         Some(Reads {
             sheets,
             places: places.collect(),
+            is_told: true,
+            by_name: resolver.by_name,
         })
     });
     Ok(each.collect())
