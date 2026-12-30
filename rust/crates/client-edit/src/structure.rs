@@ -3,7 +3,8 @@
 //! only when everything before it is saved, and show the version that it made before the next.
 
 use aulora_api::documents::{
-    Block, Content, Edits, GridEdit, Paragraph, SheetEdit, SlideEdit, Word, WordEdit, Workbook,
+    Block, CellContent, Content, Edits, GridEdit, Paragraph, SheetEdit, SlideEdit, Word, WordEdit,
+    Workbook,
 };
 
 use crate::look::{Spot, Table, letters};
@@ -424,6 +425,22 @@ pub fn waits(unsaved: Option<&Edits>, new: &Edits) -> Option<&'static str> {
     let unsaved = unsaved?;
     (is_structure(unsaved) || is_structure(new))
         .then_some("Wait a moment until your last change is saved.")
+}
+
+/// Whether these steps for a Google Sheet only mean something in the very version that somebody has
+/// read: a formula names cells by their places. The server takes them for no other one.
+pub fn needs_version(edits: &Edits) -> bool {
+    let is_formula = |step: &SheetEdit| {
+        let content = match step {
+            SheetEdit::Set { content, .. } => Some(content),
+            _ => None,
+        };
+        matches!(content, Some(CellContent::Formula(_)))
+    };
+    match edits {
+        Edits::Workbook(steps) => is_structure(edits) || steps.iter().any(is_formula),
+        _ => false,
+    }
 }
 
 /// A step that moves the places of others.

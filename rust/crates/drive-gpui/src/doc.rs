@@ -55,6 +55,8 @@ pub struct DocView {
     /// What was typed beside how it is now, after the saving stopped.
     beside: Option<Beside>,
     beside_focus: FocusHandle,
+    /// The comparison on which a pointer went down.
+    pressed: Option<u64>,
     /// Somebody looks for words in it.
     finding: Option<Finding>,
     /// All of it is shown, to look at, and not the tab that can be changed.
@@ -104,6 +106,7 @@ impl DocView {
             paper: Paper::new(),
             beside: None,
             beside_focus: cx.focus_handle().tab_stop(true),
+            pressed: None,
             finding: None,
             whole: false,
             from: None,

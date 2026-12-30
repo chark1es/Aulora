@@ -724,7 +724,9 @@ impl Browser {
     /// Words that nobody received any more, from files that may not even have been open.
     fn rescued(&self, drive: &Drive, cx: &Context<Self>) -> Vec<Div> {
         let colors = self.host.colors(cx);
-        let row = |(at, own): (usize, &Rescued)| {
+        let row = |own: &Rescued| {
+            // By its file: others can come and go before it.
+            let at = own.file.as_str();
             let name = own
                 .name
                 .as_deref()
@@ -773,7 +775,7 @@ impl Browser {
                 )
                 .child(div().flex().flex_wrap().gap_2().child(copy).child(away))
         };
-        drive.rescued().iter().enumerate().map(row).collect()
+        drive.rescued().iter().map(row).collect()
     }
 
     /// What is on its way in either direction.

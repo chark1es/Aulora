@@ -1,7 +1,7 @@
 //! A text that someone writes in while somebody else changes it: where the caret goes, and how
 //! both changes become one text. Everything counts in bytes, and never splits a letter.
 
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 
 /// How much two texts have in common at their beginnings and at their ends.
 fn common(one: &str, other: &str) -> (usize, usize) {
@@ -106,18 +106,20 @@ fn meet(one: &Range<usize>, other: &Range<usize>) -> bool {
 }
 
 /// Goes through both changes of `base`, line by line. Where they meet, `decide` gets the lines of
-/// `base`, of `mine` and of `theirs`, and says what stands there.
+/// `base`, of `mine` and of `theirs`, and says what stands there. It also says whether a line that
+/// both took away is there again: somebody has moved it, and it was moved or removed by the other.
 fn merged(
     base: &str,
     mine: &str,
     theirs: &str,
     mut decide: impl FnMut([&[&str]; 3]) -> Option<Vec<String>>,
-) -> Option<String> {
+) -> Option<(String, bool)> {
     let lines = |text| str::split(text, '\n').collect::<Vec<_>>();
     let (base, mine, theirs) = (lines(base), lines(mine), lines(theirs));
     let (own, others) = (hunks(&base, &mine), hunks(&base, &theirs));
     let (mut own, mut others) = (own.into_iter().peekable(), others.into_iter().peekable());
     let mut all: Vec<String> = vec![];
+    let (mut gone, mut new) = (HashSet::new(), HashSet::new());
     let put = |all: &mut Vec<String>, lines: &[&str]| {
         all.extend(lines.iter().map(|line| (*line).to_owned()));
     };
@@ -162,17 +164,24 @@ fn merged(
         };
         let (here_to, there_to) = (end(&mine_to, here), end(&theirs_to, there));
         let (ours, other) = (&mine[here..here_to], &theirs[there..there_to]);
-        match (mine_to.is_some(), theirs_to.is_some()) {
-            (true, true) if ours != other => {
-                all.extend(decide([&base[range.clone()], ours, other])?);
+        let old = &base[range.clone()];
+        let (is_ours, is_theirs) = (mine_to.is_some(), theirs_to.is_some());
+        if is_ours && is_theirs && ours != other {
+            all.extend(decide([old, ours, other])?);
+        } else {
+            let now = if is_ours { ours } else { other };
+            put(&mut all, now);
+            if is_ours && is_theirs {
+                gone.extend(old.iter().copied().filter(|line| !now.contains(line)));
+            } else {
+                new.extend(now.iter().copied().filter(|line| !old.contains(line)));
             }
-            (true, _) => put(&mut all, ours),
-            _ => put(&mut all, other),
         }
         (at, here, there) = (range.end, here_to, there_to);
     }
     put(&mut all, &base[at..]);
-    Some(all.join("\n"))
+    let is_back = gone.intersection(&new).any(|line| !line.trim().is_empty());
+    Some((all.join("\n"), is_back))
 }
 
 /// Both had the text `base`. Somebody made `theirs` of it, and this person `mine`, such as
@@ -197,7 +206,7 @@ pub fn carry(base: &str, mine: &str, theirs: &str) -> String {
         Some(if is_gone { vec![] } else { vec![text] })
     });
     // It never says that there is none.
-    both.unwrap_or_else(|| beside(base, mine, theirs))
+    both.map_or_else(|| beside(base, mine, theirs), |(text, _)| text)
 }
 
 /// The same within a few lines, where each side has one change from its first letter to its last.
@@ -224,8 +233,8 @@ fn beside(base: &str, mine: &str, theirs: &str) -> String {
 
 /// `now` and `left` were both made of `base`, and neither knew of the other. This is the text with
 /// both changes, or nothing if they exclude each other: then somebody has to choose. They do if they
-/// changed the same line, each in its own way, or put something else at the same place. That they
-/// are about other words of the line isn't enough: of `10 June`, one can have made `12 June` and the
+/// changed the same line, each in its own way, or put something else at the same place. So do two
+/// that moved the same line, or if one moved it and the other took it away. That they are about other words of the line isn't enough: of `10 June`, one can have made `12 June` and the
 /// other `10 July`, and nobody meant `12 July`.
 pub fn joined(base: &str, now: &str, left: &str) -> Option<String> {
     if now == base || now == left {
@@ -234,7 +243,8 @@ pub fn joined(base: &str, now: &str, left: &str) -> Option<String> {
     if left == base {
         return Some(now.to_owned());
     }
-    merged(base, now, left, |_| None)
+    let (text, is_back) = merged(base, now, left, |_| None)?;
+    (!is_back).then_some(text)
 }
 
 /// Whether these words stand in the text, and aren't only a part of others.
@@ -369,6 +379,23 @@ mod tests {
             assert_eq!(joined(base, now, left).as_deref(), wanted, "{now} {left}");
             assert_eq!(joined(base, left, now).as_deref(), wanted, "{left} {now}");
         }
+        // One moves a line, and the other one moves it too, removes it, or leaves it alone.
+        let base = "H\na\nb\nc\nX\nd\ne\nf";
+        let up = "H\nX\na\nb\nc\nd\ne\nf";
+        for (other, wanted) in [
+            ("H\na\nb\nc\nd\ne\nf\nX", None),
+            ("H\na\nb\nc\nd\ne\nf", None),
+            (up, Some(up)),
+            ("H\na\nb\nc\nX\nd\ne\nF", Some("H\nX\na\nb\nc\nd\ne\nF")),
+        ] {
+            assert_eq!(joined(base, up, other).as_deref(), wanted, "{other}");
+            assert_eq!(joined(base, other, up).as_deref(), wanted, "{other}");
+        }
+        // The same line taken away by both is just gone.
+        assert_eq!(
+            joined("a\nX\nb", "a\nb", "a\nb\nc").as_deref(),
+            Some("a\nb\nc")
+        );
         for (base, now, left) in [
             ("Room 10", "Room 12", "Room 13"),
             ("Room 10", "Room 1", "Room 12"),

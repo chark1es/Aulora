@@ -1121,7 +1121,7 @@ fn too_late() -> App {
     let moved = json!({"is": "moved", "head": 2, "why": "Theo has changed the same line."});
     app.answer("Edit", Ok(moved));
     // Their version isn't here yet, so nobody can put anything over it.
-    assert!(!app.sheet("a").can_put_over() && !app.sheet("a").is_apart());
+    assert!(app.sheet("a").put_over().is_none() && !app.sheet("a").is_apart());
     assert_eq!(app.sheet("a").own_text(), Some("blue"));
     app.answer("Open", Ok(opened(file("a", 2))));
     app.answer("View", Ok(part(2, 1, "green")));
@@ -1149,13 +1149,14 @@ fn a_whole_text_is_put_over_the_other_one_at_once_and_after_a_restart() {
         // Theirs is on screen, and what was typed stands beside it until somebody decides.
         assert_eq!(app.text("a"), "green");
         let sheet = app.sheet("a");
-        assert!(sheet.is_apart() && sheet.can_put_over(), "{restarts}");
+        assert!(sheet.is_apart(), "{restarts}");
+        assert_eq!(offered(&app), over(2, How::Replace));
         assert!(sheet.own_text().is_none() && !sheet.shown().unwrap().edit);
         // Its places aren't those of the other text, so nothing more is typed meanwhile.
         let more = app.with(|drive, now| drive.edit(&id("a"), typed_word("new "), now));
         assert!(more.unwrap_err().contains("Decide first"));
 
-        assert!(app.with(|drive, now| drive.put_over(&id("a"), now)));
+        assert!(puts(&mut app));
         assert_eq!(app.sheet("a").own_text(), Some("blue"));
         assert!(app.sheet("a").shown().unwrap().edit);
         app.passes(1_000);
@@ -1179,13 +1180,19 @@ fn what_cannot_be_put_over_it_is_not_given_up() {
     app.answer("Edit", no(Code::Invalid));
     assert!(matches!(app.sheet("a").stop(), Some(Stop::Refused(_))));
     // Nobody else has changed it, so the same is tried once more.
-    assert!(app.with(|drive, now| drive.put_over(&id("a"), now)));
+    assert_eq!(offered(&app), over(1, How::Again));
+    assert!(puts(&mut app));
     app.passes(1_000);
     assert_eq!(made("red", &sent(&app).edits), "dark red");
     let moved = json!({"is": "moved", "head": 2, "why": "Theo has changed the same line."});
     app.answer("Edit", Ok(moved));
     // Until the other version is here.
-    assert!(!app.with(|drive, now| drive.put_over(&id("a"), now)));
+    let same = PutOver {
+        revision: 1,
+        how: How::Again,
+    };
+    assert_eq!(offered(&app), None);
+    assert!(!app.with(|drive, now| drive.put_over(&id("a"), same, now)));
     assert_eq!(app.sheet("a").own_text(), Some("dark red"));
     assert_eq!(app.sheet("a").unsaved(), Some(typed_word("dark ")));
 }
@@ -1195,8 +1202,8 @@ fn what_cannot_be_put_over_it_is_not_given_up() {
 fn a_text_that_others_have_changed_elsewhere_gets_the_rest_of_mine() {
     // Two places of mine, with one of theirs between them.
     let mut app = the_rest_waits("ONE\ntwo\nTHREE\nfour");
-    assert!(app.sheet("a").can_add());
-    assert!(app.with(|drive, now| drive.put_over(&id("a"), now)));
+    assert_eq!(offered(&app), over(3, How::Add));
+    assert!(puts(&mut app));
     let all = "ONE\nXtwo\nTHREE\nfourY";
     assert_eq!(app.sheet("a").own_text(), Some(all));
     app.passes(1_000);
@@ -1209,15 +1216,71 @@ fn a_text_that_others_have_changed_elsewhere_gets_the_rest_of_mine() {
 fn nobody_guesses_what_stands_in_a_line_that_both_have_changed() {
     let mut app = the_rest_waits("ONE\n2\nthree\nfour");
     let sheet = app.sheet("a");
-    assert!(!sheet.can_add() && sheet.can_put_over());
     let waits = sheet.unsaved();
+    assert_eq!(offered(&app), over(3, How::Replace));
     app.passes(60_000);
     assert_eq!((app.has("Edit"), app.sheet("a").unsaved()), (0, waits));
     // Whoever wants their own text all the same says so.
-    assert!(app.with(|drive, now| drive.put_over(&id("a"), now)));
+    assert!(puts(&mut app));
     app.passes(1_000);
     let mine = made("ONE\n2\nthree\nfour", &sent(&app).edits);
     assert_eq!(mine, "ONE\nXtwo\nthree\nfourY");
+}
+
+fn offered(app: &App) -> Option<PutOver> {
+    app.sheet("a").put_over()
+}
+
+fn over(revision: i64, how: How) -> Option<PutOver> {
+    Some(PutOver { revision, how })
+}
+
+/// Takes what is offered now.
+fn puts(app: &mut App) -> bool {
+    let now = offered(app).expect("something is offered");
+    app.with(|drive, at| drive.put_over(&id("a"), now, at))
+}
+
+/// Somebody has pressed the button, and another version is there before they let it go.
+#[test]
+fn what_was_offered_for_an_older_version_does_not_count_any_more() {
+    let mut app = the_rest_waits("ONE\ntwo\nTHREE\nfour");
+    let shown = offered(&app).unwrap();
+    let newer = |app: &mut App, revision: i64, text: &str| {
+        app.event("file:a", "head", json!({"revision": revision}));
+        app.passes(1_000);
+        app.answer("Open", Ok(opened(file("a", revision))));
+        app.answer("View", Ok(part(revision, 1, text)));
+    };
+    // The same change is possible there too, but nobody has seen that version yet.
+    newer(&mut app, 4, "ONE\ntwo\nTHREE\nfour\nfive");
+    assert_eq!(offered(&app), over(4, How::Add));
+    let put = |app: &mut App, what| app.with(|drive, now| drive.put_over(&id("a"), what, now));
+    assert!(!put(&mut app, shown));
+    // Here it would take the place of what somebody else wrote.
+    newer(&mut app, 5, "ONE\n2\nTHREE\nfour\nfive");
+    assert_eq!(offered(&app), over(5, How::Replace));
+    for how in [How::Add, How::Again] {
+        assert!(!put(&mut app, PutOver { revision: 5, how }));
+    }
+    app.passes(60_000);
+    assert!(app.has("Edit") == 0 && app.sheet("a").unsaved().is_some());
+    assert!(puts(&mut app));
+}
+
+/// Two kinds of ends in one file. The next letter counts bytes in what the server has by then.
+#[test]
+fn a_text_with_two_kinds_of_ends_of_lines_is_the_same_here_and_there() {
+    let now = "ONE\ntwo\nTHREE\r\nfour";
+    let mut app = the_rest_waits(now);
+    assert!(puts(&mut app));
+    app.passes(1_000);
+    let steps = sent(&app).edits;
+    // Two steps, and none of them touches the line between them.
+    assert!(matches!(&steps, Edits::Text(all) if all.len() == 2));
+    let there = made(now, &steps);
+    assert_eq!(there, "ONE\nXtwo\nTHREE\r\nfourY");
+    assert_eq!(app.sheet("a").own_text(), Some(&*there));
 }
 
 /// The first change of this person is saved together with somebody else's, and that is the text
@@ -2499,6 +2562,248 @@ fn whoever_looks_at_the_end_of_a_google_sheet_stays_there() {
     app.passes(2_000);
     app.answer("EditGoogle", Ok(saved_google("r2")));
     assert_eq!(app.wanted_cells(), "A901:E1000");
+}
+
+/// The cells of a sheet with this many rows, as Google has them at this revision. What begins with
+/// `=` is a formula.
+fn costs(revision: &str, tab: &str, rows: u32, cells: &[(&str, &str)]) -> Value {
+    let tab_of = |id: &str| json!({"id": id, "title": id, "level": 0, "size": [rows, 5]});
+    let cells: Vec<Value> = cells
+        .iter()
+        .map(|(at, text)| json!({"at": at, "holds": holds(text)}))
+        .collect();
+    json!({"revision": revision, "canEdit": true, "tabs": [tab_of("Costs"), tab_of("Plan")],
+        "tab": tab, "parts": 1, "content": {"kind": "workbook", "holds": {
+            "sheets": [{"name": tab, "hidden": false, "cells": true, "columns": [], "rows": [],
+                "merged": [], "frozen": [0, 0]}],
+            "formats": [], "cells": [{"sheet": 0, "cells": cells}]}}})
+}
+
+fn holds(text: &str) -> CellContent {
+    match text.strip_prefix('=') {
+        Some(formula) => CellContent::Formula(formula.into()),
+        None => CellContent::Text(text.into()),
+    }
+}
+
+const RENT: (&str, &str) = ("A1", "Rent");
+
+impl App {
+    /// Opens a Google Sheet with one word in it.
+    fn open_costs() -> Self {
+        let mut app = Self::online();
+        app.call(|drive, now| drive.open_doc(&id("plan"), now));
+        app.answer("OpenGoogle", Ok(opened_google("spreadsheet", 1)));
+        app.answer("ReadGoogle", Ok(costs("r1", "Costs", 100, &[RENT])));
+        app
+    }
+
+    /// Types into an empty cell of a sheet that was read at this revision.
+    fn sets(&mut self, seen: &str, sheet: &str, cell: &str, text: &str) {
+        let edits = Edits::Workbook(vec![SheetEdit::Set {
+            sheet: sheet.into(),
+            cell: cell.into(),
+            seen: CellContent::Empty,
+            content: holds(text),
+            number: None,
+        }]);
+        let typed = self.with(|drive, now| drive.edit_doc(&id("plan"), seen, None, edits, now));
+        typed.unwrap();
+    }
+
+    /// The version and the cells of the only save that is on its way.
+    fn saves_cells(&self) -> (String, Vec<String>) {
+        assert_eq!(self.has("EditGoogle"), 1);
+        let sent = self.wants.iter().find_map(|want| match want {
+            Want::Send { order, .. } => match &**order {
+                Order::EditGoogle(edit) => Some(serde_json::to_value(edit).unwrap()),
+                _ => None,
+            },
+            _ => None,
+        });
+        let sent = sent.unwrap();
+        let steps = sent["change"]["edits"]["steps"].as_array().unwrap().iter();
+        let cells = steps.map(|step| step["cell"].as_str().unwrap().to_owned());
+        (sent["revision"].as_str().unwrap().into(), cells.collect())
+    }
+
+    /// The cells that wait, and nobody is asked about them.
+    fn waits_quietly(&self) -> usize {
+        assert!(self.doc().stop().is_none(), "{:?}", self.doc().stop());
+        assert_eq!(self.has("EditGoogle"), 0);
+        self.unsaved_cells()
+    }
+
+    fn unsaved_cells(&self) -> usize {
+        match self.doc().unsaved() {
+            Some(Edits::Workbook(steps)) => steps.len(),
+            None => 0,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// Three formulas, one right after the other. The first one is on its way while the others are typed.
+fn three_formulas() -> App {
+    let mut app = App::open_costs();
+    app.sets("r1", "Costs", "B1", "=A1");
+    app.passes(2_000);
+    assert_eq!(app.saves_cells(), ("r1".into(), vec!["B1".into()]));
+    app.sets("r1", "Costs", "B2", "=A2");
+    app.sets("r1", "Costs", "B3", "=A3");
+    app.answer("EditGoogle", Ok(saved_google("r2+")));
+    app.passes(2_000);
+    // Nobody has read that version yet.
+    assert_eq!(app.waits_quietly(), 2);
+    assert_eq!(app.doc().saving(), State::Unsaved);
+    assert_eq!(app.wanted_cells(), "A1:E100");
+    app
+}
+
+#[test]
+fn formulas_that_somebody_types_quickly_are_saved_without_a_question() {
+    let mut app = three_formulas();
+    let now = costs("r2", "Costs", 100, &[RENT, ("B1", "=A1")]);
+    app.answer("ReadGoogle", Ok(now));
+    app.passes(1_000);
+    let both = vec!["B2".into(), "B3".into()];
+    assert_eq!(app.saves_cells(), ("r2".into(), both));
+    app.answer("EditGoogle", Ok(saved_google("r3+")));
+    assert_eq!((app.waits_quietly(), app.doc().saving()), (0, State::Saved));
+    // The view gets what is there now.
+    assert_eq!(app.wanted_cells(), "A1:E100");
+}
+
+#[test]
+fn a_formula_waits_for_somebody_if_there_is_a_new_row() {
+    let mut app = three_formulas();
+    let now = costs(
+        "r2",
+        "Costs",
+        101,
+        &[("A1", "New"), ("A2", "Rent"), ("B2", "=A2")],
+    );
+    app.answer("ReadGoogle", Ok(now));
+    // One question about both of them, beside how it is now.
+    assert!(matches!(app.doc().stop(), Some(Stop::Moved { .. })));
+    assert!(app.doc().is_beside());
+    app.passes(10_000);
+    assert_eq!((app.has("EditGoogle"), app.unsaved_cells()), (0, 2));
+}
+
+#[test]
+fn a_formula_that_waits_can_read_another_sheet() {
+    for other in ["Rent", "Food"] {
+        let mut app = App::open_costs();
+        app.call(|drive, now| drive.show_tab(&id("plan"), "Plan".into(), now));
+        app.answer("ReadGoogle", Ok(costs("r1", "Plan", 100, &[])));
+        app.sets("r1", "Plan", "A1", "=Costs!A1");
+        app.passes(2_000);
+        app.sets("r1", "Plan", "A2", "=Costs!A1");
+        app.answer("EditGoogle", Ok(saved_google("r2+")));
+        app.passes(2_000);
+        // First what is on screen, and then what they have seen of the other sheet.
+        let plan = costs("r2", "Plan", 100, &[("A1", "=Costs!A1")]);
+        app.answer("ReadGoogle", Ok(plan));
+        assert_eq!(app.waits_quietly(), 1);
+        app.answer(
+            "ReadGoogle",
+            Ok(costs("r2", "Costs", 100, &[("A1", other)])),
+        );
+        app.passes(1_000);
+        let is_same = other == "Rent";
+        assert_eq!(app.has("EditGoogle"), usize::from(is_same), "{other}");
+        assert_eq!(app.doc().stop().is_none(), is_same, "{other}");
+        assert_eq!(app.unsaved_cells(), 1);
+    }
+}
+
+/// The cell was open while the sheet was read again, so it belongs to the version from before.
+#[test]
+fn an_open_cell_goes_on_only_if_nobody_else_was_there() {
+    for (rows, cells) in [
+        (100, [RENT, ("B1", "=A1")]),
+        (101, [("A2", "Rent"), ("B2", "=A2")]),
+    ] {
+        let mut app = App::open_costs();
+        app.sets("r1", "Costs", "B1", "=A1");
+        app.passes(2_000);
+        app.answer("EditGoogle", Ok(saved_google("r2+")));
+        let now = || Ok(costs("r2", "Costs", rows, &cells));
+        app.answer("ReadGoogle", now());
+        app.sets("r1", "Costs", "B2", "=A2");
+        app.passes(2_000);
+        assert_eq!(app.waits_quietly(), 1);
+        app.answer("ReadGoogle", now());
+        app.passes(1_000);
+        if rows == 100 {
+            assert_eq!(app.saves_cells(), ("r2".into(), vec!["B2".into()]));
+        } else {
+            assert_eq!((app.has("EditGoogle"), app.unsaved_cells()), (0, 1));
+            assert!(app.doc().stop().is_some() && app.doc().is_beside());
+        }
+    }
+}
+
+#[test]
+fn what_waits_for_a_reading_is_kept_until_that_comes() {
+    let mut app = three_formulas();
+    app.answer("ReadGoogle", no(Code::Unavailable));
+    assert_eq!(app.waits_quietly(), 2);
+    assert!(matches!(app.doc().saving(), State::Waiting(_)));
+    assert!(app.drive.unsaved_mark().is_some());
+    app.passes(5_000);
+    // The connection goes and comes back in the middle of it.
+    app.cut();
+    app.passes(5_000);
+    assert_eq!(app.waits_quietly(), 2);
+    app.welcome(2);
+    app.passes(1_000);
+    let now = costs("r2", "Costs", 100, &[RENT, ("B1", "=A1")]);
+    app.answer("ReadGoogle", Ok(now));
+    app.passes(1_000);
+    assert_eq!(app.saves_cells().0, "r2");
+}
+
+/// Google says that somebody changed the spreadsheet, and nothing of it is on this screen.
+#[test]
+fn a_formula_that_google_refused_is_tried_again_only_so_often() {
+    let mut app = App::open_costs();
+    app.sets("r1", "Costs", "B1", "=A1");
+    app.passes(2_000);
+    let moved = json!({"is": "moved", "revision": null, "why": "Somebody was faster."});
+    for round in 2..5 {
+        app.answer("EditGoogle", Ok(moved.clone()));
+        assert_eq!(app.waits_quietly(), 1);
+        let revision = format!("r{round}");
+        app.answer("ReadGoogle", Ok(costs(&revision, "Costs", 100, &[RENT])));
+        app.passes(1_000);
+        assert_eq!(app.saves_cells().0, revision);
+    }
+    app.answer("EditGoogle", Ok(moved));
+    assert!(app.doc().stop().is_some() && app.unsaved_cells() == 1);
+}
+
+#[test]
+fn what_waits_in_a_google_document_asks_only_if_others_have_written() {
+    for (now, is_same) in [("blue tiles", true), ("blue red tiles", false)] {
+        let mut app = App::online();
+        app.open_doc("tiles");
+        app.type_into_doc("tiles", "blue ");
+        app.type_into_doc("blue tiles", "new ");
+        let mut saved = saved_google("r2");
+        saved["merged"] = json!(true);
+        app.answer("EditGoogle", Ok(saved));
+        assert!(app.doc().stop().is_none() && app.has("EditGoogle") == 0);
+        assert_eq!(app.doc().saving(), State::Unsaved);
+        let tab = json!({"id": "t1", "title": "Tab 1", "level": 0});
+        app.answer("ReadGoogle", Ok(read_google("r2", &tab, &page(now))));
+        app.passes(1_000);
+        assert_eq!(app.has("EditGoogle"), usize::from(is_same), "{now}");
+        assert_eq!(app.doc().stop().is_none(), is_same, "{now}");
+        assert_eq!(app.doc().is_beside(), !is_same, "{now}");
+        assert_eq!(typed(&app.doc().unsaved().unwrap()), "new ");
+    }
 }
 
 #[test]

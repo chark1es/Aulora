@@ -22,7 +22,7 @@ use aulora_client_files::{
     viewer::{Pdf, Shown, Viewer},
     words::{clean, size},
 };
-use aulora_drive::{Drive, Fresh, Say, Sheet, Take, UNREADABLE, typed};
+use aulora_drive::{Drive, Fresh, How, PutOver, Say, Sheet, Take, UNREADABLE, typed};
 use aulora_ui_gpui::{
     Field,
     features::{Host, Place},
@@ -72,8 +72,7 @@ const LINES: usize = 40;
 
 const SIGNED_OUT: &str = "You aren’t signed in here any more.";
 const ON_ITS_WAY: &str = "The new version is on its way. It is shown here once it is saved.";
-const NOT_OVER: &str =
-    "Your text couldn’t be put over it, and nothing has changed. Try again in a moment.";
+const NOT_OVER: &str = "Nothing has changed: somebody has saved again, or your text doesn’t fit. Look at it once more.";
 const TOO_LONG: &str = "This text is too long to be changed here.";
 const ODD_LINES: &str = "This text has line ends that can’t be changed here yet.";
 const APPROXIMATE: &str =
@@ -862,14 +861,14 @@ impl FileView {
 
     /// Somebody else was faster, and this person puts their own text over the version that is shown
     /// now.
-    fn put_over(&mut self, cx: &mut Context<Self>) {
+    fn put_over(&mut self, offered: PutOver, cx: &mut Context<Self>) {
         if self.is_busy(cx) {
             return;
         }
         let id = self.id.clone();
         let apart = self.sheet(cx).is_some_and(Sheet::is_apart);
         let done = self.files.update(cx, |files, cx| {
-            files.with(cx, |drive, now| drive.put_over(&id, now))
+            files.with(cx, |drive, now| drive.put_over(&id, offered, now))
         });
         if done != Some(true) {
             self.said = Some((NOT_OVER.into(), true));
@@ -1092,23 +1091,32 @@ impl FileView {
         let done = unsaved.as_ref().map(did).unwrap_or_default();
         let again = unsaved.filter(fits_anywhere);
         let ways = [
-            sheet.can_put_over().then(|| {
-                let words = if sheet.can_add() {
-                    "Add my text to it"
-                } else if sheet.is_apart() {
-                    "Put my text over it"
-                } else {
-                    "Try again"
+            sheet.put_over().map(|offered| {
+                let (name, words) = match offered.how {
+                    How::Add => ("add-mine", "Add my text to it"),
+                    How::Replace => ("put-mine", "Put my text over it"),
+                    How::Again => ("try-mine", "Try again"),
                 };
-                self.button("mine", words, true, cx, |this, cx| this.put_over(cx))
+                // Another button for each version, so that a pointer that is down on this one takes
+                // nothing that nobody has seen.
+                let name = format!("{name}.{}", offered.revision);
+                self.button(&name, words, true, cx, move |this, cx| {
+                    this.put_over(offered, cx);
+                })
+                .debug_selector(|| "put-mine".into())
             }),
             again.map(|edits| {
+                let seen = sheet.file().map(|file| file.revision);
                 self.button(
-                    "again",
+                    &format!("again.{}", seen.unwrap_or_default()),
                     "Do it on this version",
                     true,
                     cx,
                     move |this, cx| {
+                        let now = this.sheet(cx).and_then(Sheet::file);
+                        if now.map(|file| file.revision) != seen {
+                            return;
+                        }
                         let (id, edits) = (this.id.clone(), edits.clone());
                         this.call(cx, |drive, now| drive.go_on(&id, Some(edits), now));
                         cx.notify();

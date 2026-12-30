@@ -267,10 +267,6 @@ run of `ordinary.rs` has to say how long those last.
 - After a takeover, the tests' Drive forgives an upload that is sent again without asking what arrived, if both sends
   have the same millisecond. It can't tell it from the first worker's late bytes there, and would accuse a right engine.
   Without a takeover it notices.
-- Google can't prove for a spreadsheet that nobody else was there. So a formula that somebody types while another save is on
-  its way, or in the moment before the sheet was read again, always stops with a question, also if they are alone. The app
-  could wait with it instead, as it does with rows and columns (`waits` in `client-edit/src/structure.rs`). To prove more,
-  the server would have to compare every cell that the formula reads.
 - `disk::Save::beside` holds a free name with an empty file until all of a file is there, so that can stay if the app ends.
   Nothing calls it any more: downloads have `download`. Whoever needs it has to do it like that.
 - In a Google spreadsheet, old marks are known by the entry in their value, and not by the journal as in a Doc. They carry

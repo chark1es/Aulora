@@ -9,6 +9,7 @@ use std::{
 };
 
 use crate::{
+    compare::hunks,
     dates::{EARLY, Moment, moment},
     format::{Marks, of_cell, of_style},
     grid::Area,
@@ -743,6 +744,67 @@ pub fn text_change(old: &str, new: &str) -> Option<Edits> {
     }]))
 }
 
+/// The steps that make one text file of another, one for each stretch of lines that differs, and the
+/// text after them. That is exactly what the server has then: `text` keeps the breaks of all lines
+/// that stay, and new ones get those of the lines around. Nothing if the breaks would make other
+/// lines of it.
+pub fn text_changes(text: &str, new: &str) -> Option<(Vec<TextEdit>, String)> {
+    /// With more of them it is one step. The server takes only so many at once.
+    const MOST: usize = 50;
+    let (mut shown, wanted) = (with_plain_breaks(text), with_plain_breaks(new));
+    let mut stretches: Vec<(Range<usize>, String)> = vec![];
+    {
+        let (old, now): (Vec<&str>, Vec<&str>) =
+            (shown.split('\n').collect(), wanted.split('\n').collect());
+        let mut known = HashMap::new();
+        let mut numbers = vec![];
+        for line in old.iter().chain(&now) {
+            let next = known.len() as u32;
+            numbers.push(*known.entry(*line).or_insert(next));
+        }
+        let mut starts = vec![0];
+        for line in &old {
+            starts.push(starts[starts.len() - 1] + line.len() + 1);
+        }
+        let (old_is, now_is) = numbers.split_at(old.len());
+        for (from, to) in hunks(old_is, now_is) {
+            let lines = &now[to];
+            stretches.push(if from.end < old.len() {
+                let lines = lines.iter().flat_map(|line| [*line, "\n"]);
+                (starts[from.start]..starts[from.end], lines.collect())
+            } else if from.start == 0 {
+                (0..shown.len(), lines.join("\n"))
+            } else {
+                // The last line has no break of its own, so it is the one before that comes or goes.
+                let lines = lines.iter().flat_map(|line| ["\n", *line]);
+                (starts[from.start] - 1..shown.len(), lines.collect())
+            });
+        }
+        if stretches.len() > MOST {
+            stretches = vec![(0..shown.len(), wanted.clone())];
+        }
+    }
+    let (mut after, mut steps) = (text.to_owned(), vec![]);
+    // From the last to the first, so that none moves the place of another.
+    for (range, new) in stretches.into_iter().rev() {
+        shown.replace_range(range, &new);
+        let Some((range, new, next)) = rejoined(&after, &shown) else {
+            continue;
+        };
+        if with_plain_breaks(&next) != shown {
+            return None;
+        }
+        steps.push(TextEdit {
+            start: range.start,
+            end: range.end,
+            seen: after[range].to_owned(),
+            new,
+        });
+        after = next;
+    }
+    Some((steps, after))
+}
+
 /// A text as a field shows it: every line break is one `\n`, however the file writes it.
 pub fn with_plain_breaks(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
@@ -1261,6 +1323,48 @@ mod tests {
         // The same way back.
         assert_eq!(without_steps("öne", &edits).as_deref(), Some("one"));
         assert_eq!(without_steps("one", &edits), None);
+    }
+
+    #[test]
+    fn lines_that_stay_keep_their_own_breaks() {
+        let changed = |text: &str, new: &str| {
+            let (steps, after) = text_changes(text, new).unwrap();
+            let edits = Edits::Text(steps.clone());
+            assert_eq!(with_steps(text, &edits).as_deref(), Some(&*after));
+            assert_eq!(with_plain_breaks(&after), with_plain_breaks(new));
+            // As the server writes them: no step brings another break than the lines around have.
+            let mut before = text.to_owned();
+            for step in &steps {
+                let plain = with_plain_breaks(&step.new);
+                assert_eq!(step.new, plain.replace('\n', break_at(&before, step.start)));
+                before.replace_range(step.start..step.end, &step.new);
+            }
+            (steps.len(), after)
+        };
+        let mixed = "ONE\ntwo\nTHREE\r\nfour\nABCDE";
+        let wanted = "ONE\nXtwo\nTHREE\r\nfourY\nABCDE";
+        assert_eq!(changed(mixed, wanted), (2, wanted.to_owned()));
+        // Another version of the whole text, which had only one kind.
+        let plain = with_plain_breaks(wanted);
+        assert_eq!(changed(mixed, &plain), (2, wanted.to_owned()));
+        // At the end, at the beginning, and all of it.
+        for (text, new, wanted) in [
+            ("a\r\nb", "a\nb\nc", "a\r\nb\r\nc"),
+            ("a\r\nb\r\nc", "a\nb", "a\r\nb"),
+            ("a\nb\r\nc", "x\na\nb\nc", "x\na\nb\r\nc"),
+            ("a\r\nb", "c", "c"),
+            ("", "a\nb", "a\nb"),
+            ("a\nb", "", ""),
+            ("a\n\r\nb", "a\n\nc", "a\n\r\nc"),
+        ] {
+            assert_eq!(changed(text, new).1, wanted, "{text:?}");
+        }
+        assert_eq!(changed("a\r\nb", "a\nb"), (0, "a\r\nb".to_owned()));
+        let many: Vec<String> = (0..200).map(|line| line.to_string()).collect();
+        let other: Vec<String> = (0..200).map(|line| (line * line + 7).to_string()).collect();
+        let (many, other) = (many.join("\r\nsame\r\n"), other.join("\nsame\n"));
+        let (steps, _) = changed(&many, &other);
+        assert_eq!(steps, 1, "more than the server takes at once");
     }
 
     #[test]

@@ -311,6 +311,39 @@ impl Session {
         all
     }
 
+    /// What has left and isn't answered, or leaves again as it is.
+    pub fn sent(&self) -> Option<&Edits> {
+        self.draft.sent.as_ref().map(|batch| &batch.edits)
+    }
+
+    /// A Google document reads in this version as it did, but for what was saved from here. So what
+    /// waits belongs to it from now on, also after a [`Stop::Read`] or a [`Stop::Moved`]. False if
+    /// something has left already: that has to stay the same.
+    pub fn belongs_to(&mut self, version: String) -> bool {
+        let may = match &self.draft.stop {
+            None | Some(Stop::Moved { .. }) => true,
+            Some(Stop::Read { review }) => review.is_empty(),
+            Some(_) => false,
+        };
+        let Target::Google { revision, .. } = &mut self.draft.target else {
+            return false;
+        };
+        if !may || self.draft.sent.is_some() {
+            return false;
+        }
+        *revision = version;
+        self.draft.stop = None;
+        (self.tries, self.not_before) = (0, 0);
+        true
+    }
+
+    /// What waits can't go out before somebody has looked at it, and why.
+    pub fn ask(&mut self, why: String) {
+        if self.draft.stop.is_none() && self.draft.sent.is_none() {
+            self.draft.stop = Some(Stop::Moved { head: None, why });
+        }
+    }
+
     /// Somebody typed. False if these are steps for another kind of file, which is a mistake
     /// of the client's.
     pub fn push(&mut self, edits: Edits) -> bool {
@@ -627,6 +660,36 @@ mod tests {
         let mut session = Session::new(file(1));
         assert!(session.push(typed(words)));
         session
+    }
+
+    #[test]
+    fn what_waits_goes_on_from_a_version_that_reads_the_same() {
+        let google = |revision: &str| Target::Google {
+            google: id("g"),
+            revision: revision.into(),
+            tab: None,
+        };
+        let mut session = Session::new(google("r1"));
+        assert!(session.push(typed(&["a"])));
+        assert!(session.sent().is_none() && session.belongs_to("r2".into()));
+        // What has left stays as it is, whatever is read meanwhile.
+        assert!(session.next(|| id("s1"), 1, 0).is_some());
+        assert!(session.push(typed(&["b"])) && !session.belongs_to("r3".into()));
+        assert_eq!(session.target(), &google("r2"));
+        let moved = EditedGoogle::Moved {
+            revision: None,
+            why: "why".into(),
+        };
+        session.answered_google(Ok(moved), 0);
+        assert!(session.stop().is_some() && session.belongs_to("r3".into()));
+        assert_eq!(session.state(), State::Unsaved);
+        assert_eq!(session.target(), &google("r3"));
+        assert_eq!(words(session.unsaved()), ["a", "b"]);
+        // Somebody has to look, and nothing leaves before that.
+        session.ask("why".into());
+        assert_eq!(session.state(), State::Stopped);
+        assert!(session.next(|| id("s2"), 1, 0).is_none());
+        assert_eq!(words(session.unsaved()), ["a", "b"]);
     }
 
     /// What leaves: ID, epoch, base, words, and whether it goes beside.
