@@ -393,6 +393,17 @@ pub fn put_out(count: i64) -> String {
     }
 }
 
+/// A day and a time that somebody chose, and which moment that was where they were then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Noted {
+    first: Date,
+    from: u16,
+    at: i64,
+    /// How far the clocks were ahead of UTC.
+    ahead: i64,
+}
+
 /// The form for a meeting. Days and times are the reader's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -412,6 +423,10 @@ pub struct Form {
     pub invite_only: bool,
     pub people: Vec<Id>,
     pub roles: Vec<Id>,
+    /// Which moment the start was when it was chosen. Whoever begins a form and sends it in another
+    /// time zone still means that one. Only [`Form::keep_up`] changes it.
+    #[serde(default)]
+    pub noted: Option<Noted>,
 }
 
 /// Takes over what others have made of a value, unless it was changed here too. True if it was
@@ -445,6 +460,7 @@ impl Form {
             invite_only: false,
             people: vec![],
             roles: vec![],
+            noted: None,
         }
     }
 
@@ -461,6 +477,47 @@ impl Form {
             invite_only: meeting.invite_only,
             people: meeting.people.clone(),
             roles: meeting.roles.clone(),
+            noted: Some(Noted {
+                first,
+                from,
+                at: meeting.starts_at,
+                ahead: offset(meeting.starts_at),
+            }),
+        }
+    }
+
+    /// The moment that was noted, unless somebody has chosen another day or time since.
+    fn chosen(&self) -> Option<Noted> {
+        let start = (self.first, self.from);
+        self.noted.filter(|it| (it.first, it.from) == start)
+    }
+
+    /// Call it when the form is opened or shown again, after each change, and before it is sent. It
+    /// notes which moment the start is here. If the clocks are others than when that was noted, such
+    /// as after a trip, it shows the same moment by these, and returns true.
+    pub fn keep_up(&mut self, offset: Offset) -> bool {
+        let chosen = self.chosen();
+        let at = chosen.map_or_else(|| self.starts_at(offset), |it| it.at);
+        let ahead = offset(at);
+        // The clocks are compared, and not what they show: a time that they skip stays as it is.
+        let is_elsewhere = chosen.is_some_and(|it| it.ahead != ahead);
+        if is_elsewhere {
+            (self.first, self.from) = local(at, offset);
+        }
+        self.noted = Some(Noted {
+            first: self.first,
+            from: self.from,
+            at,
+            ahead,
+        });
+        is_elsewhere
+    }
+
+    /// Whether both start at the same moment. Without that, whether they show the same.
+    fn starts_with(&self, other: &Self) -> bool {
+        match (self.chosen(), other.chosen()) {
+            (Some(own), Some(other)) => own.at == other.at,
+            _ => (self.first, self.from) == (other.first, other.from),
         }
     }
 
@@ -489,7 +546,8 @@ impl Form {
     /// where nothing was changed here, so that saving it undoes nothing of theirs and invites nobody
     /// again. If the same was changed on both sides, this says what, and a person decides.
     ///
-    /// Call it before [`Form::update`], and keep `now` as what the form begins from.
+    /// Call it after [`Form::keep_up`] and before [`Form::update`], and keep `now` as what the form
+    /// begins from.
     pub fn follow(&mut self, was: &Self, now: &Self) -> Option<String> {
         let mut both = vec![];
         for (what, own, was, now) in [
@@ -511,12 +569,12 @@ impl Form {
             }
         }
         // A day and a time are one start. One of each would be a start that nobody has chosen.
-        let mut start = (self.first, self.from);
-        if follow(&mut start, &(was.first, was.from), &(now.first, now.from)) {
+        if self.starts_with(was) {
+            (self.first, self.from, self.noted) = (now.first, now.from, now.noted);
+        } else if !was.starts_with(now) && !self.starts_with(now) {
             let (day, time) = (now.first, clock(now.from));
             both.push(format!("It starts on {day} at {time} now."));
         }
-        (self.first, self.from) = start;
         if follow(&mut self.minutes, &was.minutes, &now.minutes) {
             both.push(match now.minutes {
                 Some(minutes) => format!("The length is {minutes} min now."),
@@ -545,7 +603,8 @@ impl Form {
     }
 
     fn starts_at(&self, offset: Offset) -> i64 {
-        moment(self.first, self.from, offset).first()
+        let chosen = self.chosen().map(|it| it.at);
+        chosen.unwrap_or_else(|| moment(self.first, self.from, offset).first())
     }
 
     /// The clocks skip that time, so the meeting starts a bit later. Say so.
@@ -634,8 +693,10 @@ impl Form {
             return Err(STAYS);
         }
         let was = Self::of(meeting, offset);
-        let moved = (self.first, self.from) != (was.first, was.from);
-        let starts_at = moved.then(|| self.starts_at(offset));
+        let mut here = self.clone();
+        here.keep_up(offset);
+        let moved = (here.first, here.from) != (was.first, was.from);
+        let starts_at = moved.then(|| here.starts_at(offset));
         if let Some(at) = starts_at {
             Self::check_start(at, now)?;
         }
@@ -707,7 +768,7 @@ mod tests {
     use super::*;
     use crate::{
         calendar::tests::{at, id, meeting},
-        day::tests::{date, utc},
+        day::tests::{berlin, date, utc},
     };
     use serde_json::json;
 
@@ -951,6 +1012,56 @@ mod tests {
         let mut form = hour.clone();
         assert_eq!(form.follow(&was, &hour), None);
         assert_eq!(form.from, 660);
+    }
+
+    #[test]
+    fn a_start_stays_the_same_moment_in_another_time_zone() {
+        // Ten o'clock in London, and in summer that is noon in Berlin.
+        let (start, now) = (at("2027-06-24", 600), at("2027-06-24", 0));
+        let mut form = Form::new(date("2027-06-24"), 600);
+        (form.title, form.people) = ("Roadmap".into(), vec![id("mira")]);
+        assert!(!form.keep_up(&utc));
+        assert_eq!(form.create(now, &berlin).unwrap().starts_at, start);
+        let mut kept: Form = serde_json::from_value(json!(form)).unwrap();
+        assert!(kept.keep_up(&berlin));
+        assert_eq!((kept.first, kept.from), (date("2027-06-24"), 720));
+        assert!(!kept.keep_up(&berlin));
+        assert_eq!(kept.create(now, &berlin).unwrap().starts_at, start);
+        // What is chosen there is by the clocks there.
+        kept.from = 780;
+        assert!(!kept.keep_up(&berlin));
+        assert_eq!(
+            kept.create(now, &utc).unwrap().starts_at,
+            start + 60 * MINUTE
+        );
+
+        // A change that was written before the trip is only this person's.
+        let meeting = meeting("Roadmap", start, 30);
+        let was = Form::of(&meeting, &utc);
+        let mut form = was.clone();
+        form.from = 660;
+        form.keep_up(&utc);
+        form.keep_up(&berlin);
+        let newest = Form::of(&meeting, &berlin);
+        assert_eq!(form.follow(&was, &newest), None);
+        let update = form.update(&meeting, now, &berlin).unwrap().unwrap();
+        assert_eq!(update.starts_at, Some(start + 60 * MINUTE));
+        // And whoever has changed nothing changes nothing.
+        let mut form = was.clone();
+        assert_eq!(form.follow(&was, &newest), None);
+        assert_eq!((form.from, form.clone()), (720, newest));
+        assert_eq!(form.update(&meeting, now, &berlin), Ok(None));
+        assert_eq!(was.update(&meeting, now, &berlin), Ok(None));
+
+        // Berlin skips this time that night. It is said, and nothing changes by itself.
+        let mut form = Form::new(date("2027-03-28"), 150);
+        assert!(!form.keep_up(&berlin) && !form.keep_up(&berlin));
+        assert!(form.from == 150 && form.is_shifted(&berlin));
+
+        // A draft of an older version says nothing about where it was written.
+        let mut old = json!(form);
+        old.as_object_mut().unwrap().remove("noted");
+        assert_eq!(serde_json::from_value::<Form>(old).unwrap().noted, None);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Planning a meeting, and changing one. It is a part of its own, for whoever opens it.
 use crate::{
     has,
-    model::{Book, Draft},
+    model::{Book, Draft, on_change},
     plan::NewMeeting,
     time::{offset, zone},
 };
@@ -12,7 +12,7 @@ use aulora_api::{
 };
 use aulora_client_connections::{
     day::{Date, MINUTE, clock, local, read_clock},
-    meeting::Form,
+    meeting::{Form, Noted},
     words::length,
 };
 use aulora_web_ui::{Choice, For, Show, TextArea, TextField, Toggle};
@@ -88,6 +88,8 @@ struct Fields {
     roles: RwSignal<BTreeSet<Id>>,
     /// The links for guests are shown once it is planned.
     guests: RwSignal<bool>,
+    /// Which moment the start is, see [`Form::keep_up`].
+    noted: StoredValue<Option<Noted>>,
 }
 
 /// What the fields with a text have for this form, in the order of [`Fields::texts`].
@@ -123,6 +125,7 @@ impl Fields {
             people: RwSignal::new(set(&form.people)),
             roles: RwSignal::new(set(&form.roles)),
             guests: RwSignal::new(guests),
+            noted: StoredValue::new(form.noted),
         }
     }
 
@@ -137,8 +140,9 @@ impl Fields {
         ]
     }
 
-    /// Shows what became of the form when it followed the changes of others.
+    /// Shows what became of the form when it followed the changes of others, or the clocks.
     fn show(self, form: &Form) {
+        self.noted.set_value(form.noted);
         for (field, text) in self.texts().into_iter().zip(written(form)) {
             if field.with_untracked(|own| *own != text) {
                 field.set(text);
@@ -165,7 +169,19 @@ impl Fields {
             invite_only: self.invite_only.get(),
             people: self.people.get().into_iter().collect(),
             roles: self.roles.get().into_iter().collect(),
+            noted: self.noted.get_value(),
         })
+    }
+
+    /// Notes which moment the start is after each change of it. This page can be open while somebody
+    /// travels.
+    fn keep_up(self) {
+        if let Ok(mut form) = self.read() {
+            if form.keep_up(&offset) {
+                self.show(&form);
+            }
+            self.noted.set_value(form.noted);
+        }
     }
 }
 
@@ -176,7 +192,7 @@ pub fn form(book: Book) -> AnyView {
         return ().into_any();
     };
     let mut guests = false;
-    let (form, meeting) = match draft {
+    let (mut form, meeting) = match draft {
         Draft::New(starts_at, minutes) => {
             // One that is still on its way, or that came back, comes first.
             let sent = book.new.get_untracked();
@@ -187,7 +203,9 @@ pub fn form(book: Book) -> AnyView {
         }
         Draft::Change(meeting) => (Form::of(&meeting, &offset), Some(*meeting)),
     };
+    form.keep_up(&offset);
     let fields = Fields::new(&form, guests);
+    on_change(move || fields.keep_up());
     let changes = meeting.is_some();
     let open_end = !changes || form.minutes.is_none();
     let lengths = with_own(&LENGTHS, form.minutes);
@@ -381,6 +399,7 @@ fn save(
         busy.try_set(false);
         problem.try_set(Some(message));
     };
+    untrack(|| fields.keep_up());
     let read = move || untrack(|| fields.read());
     let mut form = match read() {
         Ok(form) => form,
