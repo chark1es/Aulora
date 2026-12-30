@@ -886,7 +886,10 @@ mod tests {
         net.order(Do::Close { socket: 1 });
         pause(300);
         go.send(()).unwrap();
-        assert!(server.join().unwrap().is_empty());
+        let heard = server.join().unwrap();
+        assert!(!heard.contains(&"late".len()), "{heard:?}");
+        // Windows takes the first frame whole, however large it is, and nobody gets it back.
+        assert!(cfg!(windows) || heard.is_empty(), "{heard:?}");
     }
 
     #[test]
