@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use super::*;
 use crate::{
-    board::{Act, Ask, Pane, Pick, Sift, Source, State, Text, When},
+    board::{Act, Pane, Pick, Sift, Source, State, Text, When},
     chat::Hint,
     files::{Chore, Picked, REMOVE, SEND, WARNING},
     paper::{Field, Page, Paper, Typing},
