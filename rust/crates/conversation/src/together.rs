@@ -1294,6 +1294,23 @@ fn a_draft_that_couldnt_be_read_isnt_lost_for_a_new_one() {
     assert_eq!(app.draft("c"), "the old one the new one  and more");
 }
 
+/// The disk answers again before anybody has asked it once more for what it couldn't read.
+#[test]
+fn whoever_leaves_right_after_the_disk_is_back_keeps_older_and_newer_words() {
+    let mut app = App::online();
+    app.open("c");
+    app.write("c", "the old one");
+    app.restart();
+    app.is_unreadable.store(true, Relaxed);
+    app.open("c");
+    app.is_unreadable.store(false, Relaxed);
+    app.write("c", "the new one");
+    let there = |app: &App| app.store.draft("chat:c", "").unwrap().text;
+    assert_eq!(there(&app), "the old one", "nothing is written over it");
+    app.call(|talks, _, now| talks.write_again(now));
+    assert_eq!(there(&app), "the old one the new one");
+}
+
 impl App {
     /// Somebody types in conversation `c` without seeing what is there.
     fn write_after(&mut self, text: &str) {

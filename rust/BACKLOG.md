@@ -490,7 +490,8 @@ small things are left as they are:
 
 - **A draft of a board or a note that is damaged for good keeps its message.** The app says that it tries again, and
   nobody can throw the draft away. In Drive somebody can (`Drive::start_without_draft`). Boards and notes need such a
-  choice too.
+  choice too. Until then, what somebody writes in that place is only in memory and is lost when the app ends, also on a
+  phone for its unsaved settings, notes about people and new names of files (`screens/src/keeping.rs`).
 - **Drive's list of files with unsaved words can be damaged itself.** Then a new one takes its place, and the person is
   told. The drafts are still there, but each is only found when somebody opens its file.
 - **If somebody has left a workspace and that list can't be read, erasing waits until it can.** Nothing of the workspace

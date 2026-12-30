@@ -11,7 +11,7 @@ use std::{
         mpsc::{Receiver, Sender, channel},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use aulora_account::shelf::{Place, Shelf};
@@ -279,16 +279,25 @@ impl<K: KeyProvider + 'static> Stores<K> {
     }
 
     /// Whether a store still has something to do, such as writing down what somebody has just
-    /// written. Whoever has asked it to [`Stores::watch`] is woken once that is over.
+    /// written, or has said something that nobody has taken: older words that it has read can have
+    /// to be written down with newer ones. Whoever has asked it to [`Stores::watch`] is woken once
+    /// that is over.
     pub fn is_busy(&self) -> bool {
-        self.load.left.load(SeqCst) > 0
+        self.load.left.load(SeqCst) > 0 || self.has_news()
     }
 
-    /// Waits until everything that the stores have got is done, but no longer than this. For a system
+    fn has_news(&self) -> bool {
+        self.desk.posted.load(SeqCst)
+    }
+
+    /// Waits until everything that the stores have got is done, but not after `end`. For a system
     /// that can end the app without a word as soon as the main thread comes back, and only then.
-    /// Whether it is done.
-    pub fn settle(&self, most: Duration) -> bool {
-        self.load.wait(most)
+    ///
+    /// Whether they have said something in time. Then hand on their [`Stores::events`] and call this
+    /// again: only now somebody can know what else has to be written down.
+    pub fn settle(&self, end: Instant) -> bool {
+        let most = end.saturating_duration_since(Instant::now());
+        !most.is_zero() && self.load.wait(most) && self.has_news()
     }
 
     /// Whether the main thread wants to hear when there is nothing more to do, because the system
@@ -417,7 +426,6 @@ mod tests {
         fs,
         path::PathBuf,
         sync::{Condvar, mpsc},
-        time::{Duration, Instant},
     };
 
     use aulora_account::{Accounts, Chance, Event, Kept, Now, Saved, Told};
@@ -588,8 +596,10 @@ mod tests {
 
         // They leave the app in the middle of a sentence. It has to hear when that is written down,
         // or it would keep the phone awake for nothing.
-        until("the stores rest", || !stores.is_busy());
-        stores.events();
+        until("the stores rest", || {
+            stores.events();
+            !stores.is_busy()
+        });
         while wakes.try_recv().is_ok() {}
         stores.watch(true);
         let at = (number, &channel);
@@ -610,6 +620,84 @@ mod tests {
         stores.carry_out(Errand::Clear(number));
         drop(stores);
         let _ = std::fs::remove_dir_all(folder());
+    }
+
+    struct Plain;
+
+    impl KeyProvider for Plain {
+        fn wrap(&self, _: &Account, key: &DataKey) -> Result<Vec<u8>, KeyError> {
+            Ok(key.bytes().to_vec())
+        }
+        fn unwrap(&self, _: &Account, _: &[u8]) -> Result<DataKey, KeyError> {
+            Err(KeyError::Missing)
+        }
+        fn destroy(&self, _: &Account) -> Result<(), KeyError> {
+            Ok(())
+        }
+    }
+
+    /// Somebody writes before the store has said what is there, and leaves the app at once. Both can
+    /// only be written down after its answer.
+    #[test]
+    fn whoever_leaves_waits_for_what_an_answer_brings_too() {
+        let root = folder().with_extension("leaves");
+        let _ = fs::remove_dir_all(&root);
+        let mut accounts = mira();
+        let number = accounts.all()[0].number;
+        let mut rooms = Rooms::default();
+        let mut stores = Stores::new(Some(Place::new(root.clone(), || Plain)), || true);
+        for told in accounts.told() {
+            rooms.told(&mut accounts, &told, NOW);
+        }
+        let news = News::Welcome {
+            epoch: NOW.unix,
+            user: id("mira"),
+        };
+        rooms.told(&mut accounts, &Told::News { number, news }, NOW);
+        for errand in std::mem::take(&mut rooms.errands) {
+            stores.carry_out(errand);
+        }
+        let owner = stores.owners[&number].0.clone();
+        let write = |store: &mut Store| {
+            store.authorize()?;
+            store.save_draft("chat:c", "", 0, "the old one")
+        };
+        stores.shelves[&owner].run(write, |saved: Result<_, _>| assert!(saved.is_ok()));
+
+        let channel = id("c");
+        rooms.act(number, NOW, |talks| {
+            talks.open(&mut accounts, &channel, NOW)
+        });
+        rooms.with(&mut accounts, (number, &channel), NOW, |talk, now| {
+            talk.typed(Slot::Channel, "the new one".into(), now)
+        });
+        for errand in std::mem::take(&mut rooms.errands) {
+            stores.carry_out(errand);
+        }
+        let end = Instant::now() + SOON;
+        while stores.settle(end) {
+            for event in stores.events() {
+                if let Stored::Back {
+                    account,
+                    backs: Backs::Chat(backs),
+                } = event
+                {
+                    rooms.back(&mut accounts, account, backs, NOW);
+                }
+            }
+            for errand in std::mem::take(&mut rooms.errands) {
+                stores.carry_out(errand);
+            }
+        }
+        assert!(Instant::now() < end && !stores.is_busy());
+        let (told, tells) = mpsc::channel();
+        let read = |store: &mut Store| store.draft("chat:c", "").map(|draft| draft.text);
+        stores.shelves[&owner].run(read, move |text: Result<_, _>| {
+            told.send(text.unwrap_or_default()).unwrap();
+        });
+        assert_eq!(tells.recv_timeout(SOON).unwrap(), "the old one the new one");
+        drop(stores);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// Remembers which keys there are.

@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::mpsc::Sender,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use aulora_account::{Chance, Do, Now, thread::Net};
@@ -1844,8 +1844,12 @@ impl App {
         self.run(env, |client, now| client.shown(shown, now))?;
         if !shown {
             // Android can end the app as soon as this returns, and says nothing before it does. What
-            // somebody has just written only takes a moment.
-            self.stores.borrow().settle(LAST_WORDS);
+            // somebody has just written only takes a moment, also if older words have to be read
+            // first.
+            let end = Instant::now() + LAST_WORDS;
+            while self.stores.borrow().settle(end) {
+                self.news(env)?;
+            }
             return Ok(());
         }
         // All of these can be others since someone last looked.

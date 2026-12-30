@@ -173,6 +173,25 @@ fn older_words_stand_beside_those_from_before_they_could_be_read() {
     assert_eq!(fill.unwrap().text, "Too loud Again");
 }
 
+/// The same if they leave the app before it has asked for the older ones again. The system can end
+/// it right after that, so nothing waits for a pause.
+#[test]
+fn whoever_leaves_before_older_words_were_read_keeps_both() {
+    let (mut phone, lease) = Phone::with_lease();
+    let note = Paper::People(Text::Note(id("theo")));
+    phone.put(&note, 0, "Moves in May");
+    phone.pass(400);
+    lease.runs_out();
+    let mut phone = phone.again_without_network();
+    phone.put(&note, 0, "Has a boat");
+    phone.pass(400);
+    phone.hear(welcome());
+    phone.is_left();
+    // An app lets the client look at the time whenever a store has answered.
+    phone.pass(0);
+    assert_eq!(phone.again().note(), "Moves in May Has a boat");
+}
+
 /// Before the store has said what an earlier run left.
 fn slow_start(phone: Phone) -> (Phone, Vec<Do>) {
     let (client, out) = one_account();

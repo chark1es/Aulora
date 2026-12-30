@@ -134,6 +134,8 @@ pub type Kept = (i64, Window);
 pub struct Shelf {
     /// The revision of each draft, by channel and slot.
     drafts: BTreeMap<(Id, String), u64>,
+    /// Those that couldn't be read when somebody asked. Nothing is written over what they have.
+    unread: BTreeSet<(Id, String)>,
     /// The same of [`FILES`].
     files: u64,
     /// The drafts of messages that wait for their files, each as it was when it was sent.
@@ -332,9 +334,19 @@ impl Shelf {
     }
 
     fn text(&mut self, store: &Store, channel: &Id, name: String) -> Result<String> {
-        let found = store.draft(&stream(channel), &name)?;
-        self.drafts.insert((channel.clone(), name), found.revision);
-        Ok(found.text)
+        let found = store.draft(&stream(channel), &name);
+        let key = (channel.clone(), name);
+        match found {
+            Ok(found) => {
+                self.unread.remove(&key);
+                self.drafts.insert(key, found.revision);
+                Ok(found.text)
+            }
+            Err(error) => {
+                self.unread.insert(key);
+                Err(error)
+            }
+        }
     }
 
     /// The files and messages that wait, of all channels. `own` is the person's own stream.
@@ -352,6 +364,7 @@ impl Shelf {
     /// The channel is purged.
     pub(crate) fn forget(&mut self, channel: &Id) {
         self.drafts.retain(|(other, _), _| other != channel);
+        self.unread.retain(|(other, _)| other != channel);
         self.submitted.retain(|_, (other, ..)| other != channel);
     }
 
@@ -454,6 +467,13 @@ impl Shelf {
     fn write(&mut self, store: &mut Store, channel: &Id, name: String, text: &str) -> Result<()> {
         let stream = stream(channel);
         let key = (channel.clone(), name);
+        if self.unread.contains(&key) {
+            let there = store.draft(&stream, &key.1)?;
+            if !there.text.is_empty() && there.text != text {
+                // The disk answers again. Whoever asked reads this first, and joins both.
+                return Err(Error::Storage("older words are there".into()));
+            }
+        }
         let base = self.drafts.get(&key).copied().unwrap_or_default();
         if let Some(revision) = put(store, &stream, &key.1, base, text)? {
             self.drafts.insert(key, revision);
