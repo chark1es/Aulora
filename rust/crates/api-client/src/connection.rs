@@ -160,7 +160,7 @@ impl Pending {
 }
 
 /// One view's hold on a stream. The stream stays open until each of its readers
-/// has gone to [`Connection::unsubscribe`].
+/// has gone to [`Connection::unsubscribe`] or [`Connection::end`].
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "the stream stays open until this is given back"]
 pub struct Reader {
@@ -662,6 +662,21 @@ impl Connection {
             }
         }
         out
+    }
+
+    /// The same at once, for whoever needs the room: the server allows only so many streams on one
+    /// connection, and counts each until it hears that it is over.
+    pub fn end(&mut self, reader: Reader) -> Effects {
+        let Some(held) = self.streams.get_mut(&reader.stream) else {
+            return vec![];
+        };
+        if !held.readers.remove(&reader.id) || !held.readers.is_empty() {
+            return vec![];
+        }
+        let is_open = self.link == Link::Online && !held.resting;
+        self.streams.remove(&reader.stream);
+        let over = is_open.then(|| unsubscribe(&reader.stream));
+        over.into_iter().collect()
     }
 
     /// No window is shown any more. The streams in `keep` go on, such as the
@@ -1298,6 +1313,22 @@ mod tests {
         // Not while there is no connection.
         c.closed(5);
         assert!(told(&c.subscribe("chat:a", Some(4)).1).is_empty());
+    }
+
+    #[test]
+    fn a_stream_that_makes_room_ends_at_once() {
+        let mut c = online();
+        let (first, _) = c.subscribe("chat:a", None);
+        let (second, _) = c.subscribe("chat:a", None);
+        c.received(snapshot(4), 1);
+        // Someone else still reads it.
+        assert!(c.end(first).is_empty());
+        assert_eq!(told(&c.received(event(5), 2)).len(), 1);
+        assert_eq!(sent(&c.end(second)), [leaves()]);
+        // This was on its way.
+        assert!(told(&c.received(event(6), 3)).is_empty());
+        // Whoever follows it again goes on from what they have.
+        assert_eq!(sent(&follow(&mut c, Some(5))), [asks(Some(5))]);
     }
 
     #[test]

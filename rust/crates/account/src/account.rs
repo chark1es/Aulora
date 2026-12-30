@@ -720,8 +720,17 @@ impl Account {
         now: u64,
         tickets: &mut Tickets,
     ) -> Vec<Do> {
+        let lists = &self.lists;
+        let is_own = |id: &Id| {
+            let channel = lists.channel(id);
+            channel.is_some_and(|channel| channel.joined || channel.kind.is_direct())
+        };
+        let (follow, gone) = self.counts.answered(wanted, turn, found, is_own);
         let mut effects = vec![];
-        for (channel, cursor) in self.counts.answered(wanted, turn, found) {
+        for reader in gone {
+            effects.extend(self.live.end(reader));
+        }
+        for (channel, cursor) in follow {
             let stream = counts::stream(&channel);
             let (reader, more) = self.live.subscribe(&stream, Some(cursor));
             self.counts.follows(channel, reader);

@@ -581,3 +581,11 @@ question is asked about again. Between the request and the server's answer, whic
 can still write in another window, and those words go with the account. While somebody signs out, the windows show that
 and take nothing. For a deletion that isn't so, because the server can refuse it or not answer, and then the account
 goes on. A cover that goes away again after such an answer would solve it.
+
+## A mention in one of more than 180 channels
+
+An app follows the counts of 180 channels. Those that somebody is in go first, and of those the ones where something
+happened last, so also a new one. It asks for the others once a minute, and a mention in one of them is announced that
+much later. It isn't lost, and the phones' pushes don't depend on it. **Why it stays:** to be told at once, the server
+would have to write to the person's own stream for each mention and each direct message. That is one more event for
+everybody whom a message calls, so it needs a measurement first.

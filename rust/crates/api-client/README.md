@@ -97,7 +97,7 @@ know the account before connecting, say so with `belongs_to`.
 | A window is shown again | `foreground` |
 
 **Several windows** share the connection. Give every `News` to each of them. Each view has a
-`Reader` of its own, and a stream closes 20 seconds after its last reader has gone.
+`Reader` of its own, and a stream closes 20 seconds after its last reader has gone, or at once with `end`.
 
 **With a store**, pass its cursor to `subscribe`. Send what is in its outbox with `transmit` and
 `check`: they send an operation once and just as it is, and the store decides about another try.

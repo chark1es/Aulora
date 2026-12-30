@@ -1248,6 +1248,57 @@ fn unread_messages_are_counted_and_followed() {
     assert_eq!(count(&all), (None, 0, false));
 }
 
+/// The server allows only so many streams, and whoever has more channels hears of the rest late.
+#[test]
+fn a_new_channel_takes_the_stream_of_the_quietest() {
+    const UNREAD: &str = "/v2/query/chat.unread";
+    let (mut all, _, socket) = online();
+    let member = Server::Snapshot {
+        stream: "user:mira".into(),
+        head: 1,
+        data: user(true, &[], false),
+    };
+    hear(&mut all, socket, member);
+    let names: Vec<String> = (100..280).map(|at| format!("c{at}")).collect();
+    let channels: Vec<Value> = names.iter().map(|name| readable(name)).collect();
+    let lists = Server::Snapshot {
+        stream: "workspace".into(),
+        head: 1,
+        data: workspace(&[], &channels),
+    };
+    let ticket = sent(&hear(&mut all, socket, lists), UNREAD);
+    let counts = names.iter().zip(100..).map(|(name, at)| {
+        let mut one = unread(name, 0, 0, 1, 7);
+        one["lastAt"] = json!(at);
+        one
+    });
+    let counts: Vec<Value> = counts.collect();
+    let out = all.handle(reply(ticket, json!(counts)), NOW);
+    assert_eq!(subscribed(&out).len(), 180);
+
+    // Nobody has written there yet, and the ID says when it was made.
+    let new = format!("{:012x}{:020x}", NOW.unix, 1);
+    let made = Server::Event {
+        stream: "workspace".into(),
+        seq: 2,
+        kind: "channel".into(),
+        data: Some(readable(&new)),
+    };
+    let ticket = sent(&hear(&mut all, socket, made), UNREAD);
+    let out = all.handle(reply(ticket, json!([unread(&new, 0, 0, 0, 0)])), NOW);
+    // The old one goes first, or the server could have no room.
+    let streams = frames(&out).into_iter().filter(|frame| {
+        let kind = frame["type"].as_str();
+        kind.is_some_and(|kind| kind.ends_with("subscribe"))
+    });
+    let streams: Vec<Value> = streams.collect();
+    let expected = [
+        json!({"type": "unsubscribe", "stream": "activity:c100"}),
+        json!({"type": "subscribe", "stream": format!("activity:{new}"), "cursor": 0}),
+    ];
+    assert_eq!(streams, expected);
+}
+
 #[test]
 fn a_thread_that_was_seen_elsewhere_stays_seen() {
     const UNREAD: &str = "/v2/query/chat.unread";
