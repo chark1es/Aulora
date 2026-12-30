@@ -380,6 +380,22 @@ class Keys(unittest.TestCase):
                     ("mobile-release.yml", "android"), ("mobile-release.yml", "ios")]:
             self.assertIn(one, guarded)
 
+    def test_the_files_of_one_platform_alone_arrive_where_they_are_looked_for(self):
+        """The action puts what fits a pattern into a folder for each artifact, but not if there is
+        only one. So a run with one ready platform would find nothing."""
+        for file, name, job in jobs():
+            if file.startswith("rust-"):
+                for step in re.split(r"^      - ", job, flags=re.M):
+                    if re.search(r"\bpattern: ", step):
+                        self.assertIn("merge-multiple: true", step, f"{file}, {name}")
+        [assemble] = [job for file, name, job in jobs() if (file, name) == ("rust-release.yml", "assemble")]
+        for name, part in release.read_parts().items():
+            if part["workflow"]:
+                self.assertIn(
+                    f"        if: contains(fromJSON(needs.plan.outputs.parts), '{name}')\n"
+                    f'        with: {{ name: part-{name}, path: "${{{{ runner.temp }}}}/in/parts/{name}" }}\n',
+                    assemble)
+
     def test_who_has_the_release_key_can_publish_nothing(self):
         """And who may publish has no key, and runs nothing that was built in the same run."""
         ours = {name: re.sub("(?m)^ *#.*", "", job) for file, name, job in jobs() if file == "rust-release.yml"}
