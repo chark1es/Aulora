@@ -1,7 +1,10 @@
 //! What this account wants others to see of its presence.
 use crate::run;
-use aulora_api::people::{Choice as Wanted, GetStatus, SetStatus, SetStatusText};
-use aulora_web_shell::Shell;
+use aulora_api::{
+    Code,
+    people::{Choice as Wanted, GetStatus, SetStatus, SetStatusText},
+};
+use aulora_web_shell::{Shell, failed};
 use aulora_web_ui::{Choice, Text, TextField};
 use leptos::{prelude::*, task::spawn_local};
 
@@ -17,15 +20,27 @@ const CHOICES: [(&str, &str, Wanted); 4] = [
 pub fn StatusForm(shell: Shell) -> impl IntoView {
     let (says, status) = (Text::new(""), Text::new("automatic"));
     shell.protect(Signal::derive(move || says.is_changed()));
-    spawn_local(async move {
-        // Someone who isn't a member yet has none.
-        if let Ok(found) = shell.http().ask(&GetStatus {}).await {
-            let own = CHOICES.iter().find(|(.., choice)| *choice == found.choice);
-            status.follow(own.map_or("automatic", |own| own.0).to_owned());
-            let text = found.presence.text.map(|text| text.text);
-            says.follow(text.unwrap_or_default());
-        }
-    });
+    let unread = RwSignal::new(None::<String>);
+    let look = move || {
+        spawn_local(async move {
+            let why = match shell.http().ask(&GetStatus {}).await {
+                Ok(found) => {
+                    let own = CHOICES.iter().find(|(.., choice)| *choice == found.choice);
+                    status.follow(own.map_or("automatic", |own| own.0).to_owned());
+                    let text = found.presence.text.map(|text| text.text);
+                    says.follow(text.unwrap_or_default());
+                    None
+                }
+                Err(failure) => {
+                    let later = matches!(failure.code, Code::Unavailable | Code::RateLimited);
+                    // Otherwise it is someone who isn't a member yet, and has none.
+                    later.then_some(failure.message)
+                }
+            };
+            unread.try_set(why);
+        });
+    };
+    look();
     let tell = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let typed = says.value.get_untracked();
@@ -54,6 +69,7 @@ pub fn StatusForm(shell: Shell) -> impl IntoView {
         });
     });
     view! {
+        {failed(shell, move || unread.get(), look)}
         <Choice label="Status" options value=status.value on_change=choose />
         <form class="inline" on:submit=tell>
             <TextField label="Status text" value=says.value required=false />

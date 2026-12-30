@@ -9,7 +9,7 @@ use aulora_api::{
 };
 use aulora_web_client::{Link, StreamUpdate};
 use aulora_web_identity::{moment, run};
-use aulora_web_shell::{Shell, follow_stream, pause};
+use aulora_web_shell::{Shell, failed, follow_stream, pause};
 pub use aulora_web_ui::Text;
 use aulora_web_ui::{Choice, Dialog, Show, set_back};
 use leptos::{prelude::*, task::spawn_local};
@@ -338,6 +338,8 @@ pub struct Paged<T: 'static> {
     problem: RwSignal<Option<String>>,
     /// An answer to an older question comes too late.
     round: StoredValue<u32>,
+    /// What the last question was about.
+    before: StoredValue<Option<Cursor>>,
     ask: StoredValue<AskFrom, LocalStorage>,
 }
 
@@ -364,6 +366,7 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Paged<T> {
             next: RwSignal::new(None),
             problem: RwSignal::new(None),
             round: StoredValue::new(0),
+            before: StoredValue::new(None),
             ask: StoredValue::new_local(ask),
         };
         list.load();
@@ -390,6 +393,7 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Paged<T> {
             return;
         };
         self.round.set_value(round);
+        self.before.set_value(before.clone());
         let first = before.is_none();
         let (name, args) = self.ask.with_value(|ask| ask(before));
         spawn_local(async move {
@@ -443,10 +447,9 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Paged<T> {
             let any = self.items.with(|items| items.iter().any(wanted));
             !any && self.problem.with(Option::is_none)
         };
+        let again = move || self.fetch(self.before.get_value());
         view! {
-            <p class="problem" role="alert">
-                {move || self.problem.get()}
-            </p>
+            {failed(self.shell, move || self.problem.get(), again)}
             <Show when=empty>
                 <p>{none}</p>
             </Show>

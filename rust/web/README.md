@@ -122,6 +122,8 @@ later, both stand there. Never set the signal of a field from an answer.
 ended. The server says nothing in a stream that it has closed, so this asks for it anew when it can be there again:
 once a right changes, once somebody comes back to the view, and by itself with longer and longer pauses. Say "Not
 available" until the first snapshot is here. `again` beside it is the same for whoever subscribes in a way of their own.
+What a view asks for once can fail too, while the connection stays. `failed` there says why, with "Try again", and asks
+again by itself. No view may say "Loading…" when nothing is on its way any more.
 
 [`Drag`](crates/ui/src/drag.rs) follows a pointer that moves something.
 

@@ -4,7 +4,7 @@ use aulora_api::identity::{
     ChangeMail, ChangeSettings, GetMailSettings, GetSignInSettings, MailProvider, MailSettings,
     Probe, Setting, Setup, SignInSettings, Source, Switch, TestMail, Tls, path,
 };
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Shell, failed};
 use aulora_web_ui::{Choice, Show, Text, TextField, Toggle, set_back};
 use leptos::{prelude::*, task::spawn_local};
 
@@ -33,6 +33,8 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
     }));
     let held = RwSignal::new(None::<MailSettings>);
     let problem = RwSignal::new(None::<String>);
+    // Why nobody knows what is saved.
+    let unread = RwSignal::new(None::<String>);
     let done = RwSignal::new(None::<&'static str>);
     // Someone is setting up a new server, and hears what comes after this.
     let first = untrack(unfinished);
@@ -41,10 +43,11 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
         let found = match shell.http().ask(&GetMailSettings {}).await {
             Ok(found) => found,
             Err(failure) => {
-                problem.try_set(Some(failure.message));
+                unread.try_set(Some(failure.message));
                 return false;
             }
         };
+        unread.try_set(None);
         let encryption = match found.tls {
             Tls::Implicit => "implicit",
             Tls::Starttls => "starttls",
@@ -63,9 +66,12 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
         // Nothing if the page is gone.
         held.try_set(Some(found)).is_none()
     };
-    spawn_local(async move {
-        look().await;
-    });
+    let look_again = move || {
+        spawn_local(async move {
+            look().await;
+        });
+    };
+    look_again();
     if let Some(own) = crate::account().me().get_untracked() {
         to.set(own.email);
     }
@@ -241,6 +247,7 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
         <p class="problem" role="alert">
             {move || problem.get()}
         </p>
+        {failed(shell, move || unread.get(), look_again)}
     }
 }
 
@@ -250,15 +257,24 @@ pub fn SignInPage(shell: Shell) -> impl IntoView {
     let held = RwSignal::new(None::<SignInSettings>);
     let problem = RwSignal::new(None::<String>);
     let done = RwSignal::new(None::<String>);
+    // Why nobody knows how it is now.
+    let unread = RwSignal::new(None::<String>);
+    // Each change asks again, and an answer to an older question comes too late.
+    let round = StoredValue::new(0_u32);
     let load = move || {
+        round.update_value(|round| *round += 1);
+        let own = round.get_value();
         spawn_local(async move {
-            match shell.http().ask(&GetSignInSettings {}).await {
+            let answer = shell.http().ask(&GetSignInSettings {}).await;
+            if round.try_get_value() != Some(own) {
+                return;
+            }
+            match answer {
                 Ok(found) => {
-                    held.try_set(Some(found));
+                    unread.set(None);
+                    held.set(Some(found));
                 }
-                Err(failure) => {
-                    problem.try_set(Some(failure.message));
-                }
+                Err(failure) => unread.set(Some(failure.message)),
             }
         });
     };
@@ -447,6 +463,7 @@ pub fn SignInPage(shell: Shell) -> impl IntoView {
         <p class="problem" role="alert">
             {move || problem.get()}
         </p>
+        {failed(shell, move || unread.get(), load)}
         {shown}
     }
 }

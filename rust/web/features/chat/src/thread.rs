@@ -15,7 +15,7 @@ use aulora_api::{
 };
 use aulora_web_client::Link;
 use aulora_web_identity::{act, run};
-use aulora_web_shell::{Route, Shell};
+use aulora_web_shell::{Route, Shell, failed};
 use aulora_web_ui::{For, Show, Timeline, fresh_id};
 use leptos::{prelude::*, task::spawn_local};
 use std::{hash::Hash, time::Duration};
@@ -380,7 +380,7 @@ pub fn ThreadList(shell: Shell) -> impl IntoView {
     };
     view! {
         <div>
-            <p class="problem">{move || problem.get()}</p>
+            {failed(shell, move || problem.get(), move || load(false))}
             // The same words in the same place as before this part was here.
             <Show when=move || found.with(Option::is_none) && problem.with(Option::is_none)>
                 <p class="hint" role="status">

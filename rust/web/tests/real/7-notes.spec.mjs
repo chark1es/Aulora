@@ -329,6 +329,32 @@ withNotes("what is open in the history stays open when something changes", async
   expect(await button.evaluate((one) => one.isConnected && one.getAttribute("aria-expanded"))).toBe("true");
 });
 
+withNotes("an older answer takes nothing out of the history again", async ({ owner, write }) => {
+  const { id } = await write("Diary", "one");
+  await owner.run("notes.update", { note: id, revision: 0, body: "two" });
+  const [asked, gate] = [Promise.withResolvers(), Promise.withResolvers()];
+  let isFirst = true;
+  await owner.context.route("**/v2/query/notes.history", async (route) => {
+    if (!isFirst) return route.continue();
+    isFirst = false;
+    const response = await route.fetch();
+    asked.resolve();
+    await gate.promise;
+    await route.fulfill({ response });
+  });
+  const page = await owner.open(`/notes/${id}/history`);
+  await asked.promise;
+  const { summary } = await owner.ask("notes.note", { note: id });
+  await owner.run("notes.update", { note: id, revision: summary.revision, body: "three" });
+  const entries = list(page, "Changes of this note").locator("> li");
+  await expect(entries).toHaveCount(3);
+  const answered = page.waitForResponse("**/v2/query/notes.history");
+  gate.resolve();
+  await answered;
+  await page.waitForTimeout(500);
+  await expect(entries).toHaveCount(3);
+});
+
 withNotes("a box is ticked where it was seen, or not at all", async ({ owner, write }) => {
   const { id, title } = await write("Packing", "- [ ] maps\n- [ ] rope");
   const page = await owner.open(`/notes/${id}`);

@@ -137,7 +137,11 @@ pub fn ChannelPeople(open: RwSignal<bool>, channel: Id) -> impl IntoView {
     let people = RwSignal::new(Vec::<Id>::new());
     let problem = RwSignal::new(None::<String>);
     let (adding, added) = (RwSignal::new(false), RwSignal::new(BTreeSet::<Id>::new()));
+    // Each change asks again, and an answer to an older question comes too late.
+    let round = StoredValue::new(0_u32);
     let load = move || {
+        round.update_value(|round| *round += 1);
+        let own = round.get_value();
         let channel = id.get_value();
         let private = place.with_untracked(|c| c.as_ref().is_some_and(|c| c.private));
         spawn_local(async move {
@@ -146,14 +150,15 @@ pub fn ChannelPeople(open: RwSignal<bool>, channel: Id) -> impl IntoView {
             } else {
                 shell.http().ask(&Readers { channel }).await
             };
+            if round.try_get_value() != Some(own) {
+                return;
+            }
             match found {
                 Ok(found) => {
-                    people.try_set(found);
-                    problem.try_set(None);
+                    people.set(found);
+                    problem.set(None);
                 }
-                Err(failure) => {
-                    problem.try_set(Some(failure.message));
-                }
+                Err(failure) => problem.set(Some(failure.message)),
             }
         });
     };

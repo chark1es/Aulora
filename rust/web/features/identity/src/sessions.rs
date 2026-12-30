@@ -1,6 +1,6 @@
 use crate::{act, run};
 use aulora_api::identity::{RevokeOthers, RevokeSession, Session, Sessions};
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Shell, failed};
 use aulora_web_ui::Confirm;
 use js_sys::{Array, Date, Intl::DateTimeFormat, Object, Reflect};
 use leptos::{prelude::*, task::spawn_local};
@@ -49,16 +49,22 @@ pub(crate) static NOTHING: BTreeMap<(), ()> = BTreeMap::new();
 pub(crate) fn SessionList(shell: Shell) -> impl IntoView {
     let sessions = RwSignal::new(None::<Vec<Session>>);
     let problem = RwSignal::new(None::<String>);
+    // Each change asks again, and an answer to an older question comes too late.
+    let round = StoredValue::new(0_u32);
     let load = move || {
+        round.update_value(|round| *round += 1);
+        let own = round.get_value();
         spawn_local(async move {
-            match shell.http().ask(&Sessions {}).await {
+            let answer = shell.http().ask(&Sessions {}).await;
+            if round.try_get_value() != Some(own) {
+                return;
+            }
+            match answer {
                 Ok(found) => {
-                    problem.try_set(None);
-                    sessions.try_set(Some(found));
+                    problem.set(None);
+                    sessions.set(Some(found));
                 }
-                Err(failure) => {
-                    problem.try_set(Some(failure.message));
-                }
+                Err(failure) => problem.set(Some(failure.message)),
             }
         });
     };
@@ -107,9 +113,7 @@ pub(crate) fn SessionList(shell: Shell) -> impl IntoView {
             <ul role="list" class="rows">
                 {move || sessions.get().unwrap_or_default().into_iter().map(row).collect_view()}
             </ul>
-            <p class="problem" role="alert">
-                {move || problem.get()}
-            </p>
+            {failed(shell, move || problem.get(), load)}
             <div class="actions">
                 <button
                     class="button"

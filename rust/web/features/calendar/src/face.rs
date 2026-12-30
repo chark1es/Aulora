@@ -96,7 +96,9 @@ pub struct Face {
     past: RwSignal<BTreeMap<Range, Vec<Meeting>>>,
     /// The question whose answer isn't here yet.
     asking: RwSignal<Option<u32>>,
-    pub problem: RwSignal<Option<String>>,
+    /// Why the events that are shown couldn't be read, and why the names of the calendars couldn't.
+    problem: RwSignal<Option<String>>,
+    unnamed: RwSignal<Option<String>>,
     asked: StoredValue<u32>,
     grant: Memo<Option<Id>>,
     pub entries: Memo<Vec<Entry>>,
@@ -155,6 +157,7 @@ impl Face {
             past,
             asking: RwSignal::new(None),
             problem: RwSignal::new(None),
+            unnamed: RwSignal::new(None),
             asked: StoredValue::new(0),
             grant: Memo::new(move |_| links().grant(Service::GoogleCalendar)),
             entries: shown,
@@ -220,6 +223,7 @@ impl Face {
                 self.calendars.set(None);
                 self.lists.set(BTreeMap::new());
                 self.problem.set(None);
+                self.unnamed.set(None);
                 self.asking.set(None);
             }
             grant
@@ -255,6 +259,11 @@ impl Face {
         news().writes.get()
     }
 
+    /// What couldn't be read. Tracks it.
+    pub fn problem(self) -> Option<String> {
+        self.problem.get().or_else(|| self.unnamed.get())
+    }
+
     /// Reads again what is shown.
     pub fn refresh(self) {
         news().events.update(|count| *count += 1);
@@ -268,12 +277,15 @@ impl Face {
                 return;
             }
             match found {
-                Ok(found) => self.calendars.set(Some(found)),
+                Ok(found) => {
+                    self.unnamed.set(None);
+                    self.calendars.set(Some(found));
+                }
                 Err(failure) => {
                     if hides(&failure) {
                         self.calendars.set(None);
                     }
-                    self.problem.set(Some(failure.message));
+                    self.unnamed.set(Some(failure.message));
                 }
             }
         });
@@ -284,7 +296,6 @@ impl Face {
         let number = self.asked.get_value() + 1;
         self.asked.set_value(number);
         self.asking.set(Some(number));
-        self.problem.set(None);
         spawn_local(async move {
             let (from, to) = range;
             let found = self.shell.http().ask(&Events { from, to }).await;
@@ -297,6 +308,9 @@ impl Face {
             }
             match found {
                 Ok(list) => {
+                    if last {
+                        self.problem.set(None);
+                    }
                     let at = self.shell.live().server_time();
                     self.lists.update(|lists| {
                         if lists.get(&range).is_none_or(|one| one.number < number) {

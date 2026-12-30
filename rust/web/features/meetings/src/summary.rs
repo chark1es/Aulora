@@ -5,6 +5,7 @@ use aulora_api::transcripts::{
 };
 use aulora_client_calls::transcript::{corrected, goes_to, loses, summary as offer};
 use aulora_web_identity::run;
+use aulora_web_shell::failed;
 use aulora_web_ui::{Confirm, Dialog, Show, TextArea, TextField};
 use leptos::{prelude::*, task::spawn_local};
 use std::time::Duration;
@@ -104,6 +105,7 @@ pub fn section(sheet: Sheet) -> AnyView {
     });
     view! {
         <h2>"Summary"</h2>
+        {failed(sheet.shell, move || sheet.unread.get(), move || sheet.ask())}
         <p role="status">{says}</p>
         <Show when=move || why().is_some()>
             <p class="problem">{why}</p>
