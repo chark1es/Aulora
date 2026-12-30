@@ -1435,7 +1435,9 @@ fn whoever_reads_all_the_time_still_hears_of_the_channels_without_a_stream() {
         };
         let out = all.handle(frame, at(now));
         due = rings(&out, now, counts, due);
-        let answer = reply(sent(&out, UNREAD), json!([unread("c100", 0, 0, seq, 7)]));
+        let mut one = unread("c100", 0, 0, seq, 7);
+        one["lastAt"] = json!(280);
+        let answer = reply(sent(&out, UNREAD), json!([one]));
         due = rings(&all.handle(answer, at(now)), now, counts, due);
     }
     assert_eq!(due, Some(60_000));
