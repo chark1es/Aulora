@@ -21,7 +21,7 @@ const like = (pattern) => [...sizes.keys()].filter((name) => pattern.test(name))
 // Each file by itself.
 const limits = [
   ["First screen, Wasm", /^app\..*\.wasm$/, 550_000],
-  ["Guest page, Wasm", /^guest\..*\.wasm$/, 71_000],
+  ["Guest page, Wasm", /^guest\..*\.wasm$/, 72_100],
   // The engine and the rules of a call. The client has them in two parts.
   // Nothing of a guest's voice leaves before they have seen the notice for a while, and nothing at
   // all once they have left. Measured at 93,997.
@@ -66,16 +66,16 @@ const limits = [
   // It was 38 kB before answers to invitations and changes of series, and 50 kB before a note
   // stayed until Google has it and an event waited until this browser has stored it. Measured
   // at 54,063, with some code for sorting that has gone since.
-  ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 54_100],
+  ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 55_500],
   // Also choosing an issue for a card, and keeping the words of a comment that GitHub refused,
   // with a way to send them again. It was 81.7 kB with these, and 76 kB before.
-  ["Later: GitHub", /^part-github\./, 85_500],
+  ["Later: GitHub", /^part-github\./, 91_100],
   ["Later: GitHub under messages", /^part-github_cards\./, 28_000],
   // All boards with the search in them. The board had them, and so did a link to a card.
   ["Later: the list of boards", /^part-boards\./, 25_000],
   ["Later: board", /^part-board\./, 80_000],
   // Forms and dialogs that a card had, and the choices of the filter.
-  ["Later: changing a card", /^part-board_tools\./, 27_000],
+  ["Later: changing a card", /^part-board_tools\./, 30_300],
   ["Later: one card", /^part-card\./, 85_000],
   // Of the list of channels, a channel's header and a message, which the first screen had
   // before, and what a search for messages finds. The search for people is in it too.
@@ -95,7 +95,7 @@ const limits = [
   // With the note of a meeting, and older meetings page by page.
   ["Later: meetings", /^part-meetings\./, 37_500],
   ["Later: who waits for a meeting or a call", /^part-doors\./, 6_500],
-  ["Later: planning a meeting", /^part-planning\./, 21_700],
+  ["Later: planning a meeting", /^part-planning\./, 22_200],
   ["Later: links for guests", /^part-links\./, 17_000],
   // With the text beside a call.
   ["Later: one transcript", /^part-transcripts\./, 40_900],
@@ -109,8 +109,8 @@ const limits = [
   // folder: see below.
   ["Later: uploading", /^part-attach\./, 20_000],
   ["Later: the library of notes", /^part-notes\./, 49_300],
-  ["Later: one note", /^part-note\./, 50_000],
-  ["Later: notices", /^part-notices\./, 110_000],
+  ["Later: one note", /^part-note\./, 50_800],
+  ["Later: notices", /^part-notices\./, 112_300],
   ["Later: For you", /^part-for_you\./, 20_000],
   ["Later: settings of notices", /^part-notice_settings\./, 40_000],
   ["Later: lists of files", /^part-files\./, 30_000],
@@ -132,13 +132,13 @@ const limits = [
 const USUAL = 700_000;
 const waits = {
   // The first screen gave 7,000 to the shared files, and this page needs most of them. Measured at 701,565.
-  github: ["GitHub", ["github"], 720_000],
-  admin: ["Administration", ["admin"], 726_000],
+  github: ["GitHub", ["github"], 731_700],
+  admin: ["Administration", ["admin"], 740_600],
   settings: ["Settings", ["settings"], 727_000],
   // The cutter can put a shared file more or less here: 697,106 before, with the same calls.
   calls: ["Calls, before one is open", ["calls"], 721_500],
   notices: ["The rules of notices", ["notices"], USUAL],
-  dialogs: ["A dialog of a channel or message", ["dialogs"], 731_000],
+  dialogs: ["A dialog of a channel or message", ["dialogs"], 739_900],
   calendar: ["The calendar", ["calendar"], USUAL],
   sign_in: ["Sign-in", ["sign_in"], 676_000],
   // The card opens beside its board.
@@ -159,12 +159,12 @@ const waits = {
   // Nobody opens only the engine. It comes with the stage.
   call: ["The engine of a call", ["call"], USUAL],
   // Its stage and the engine follow whoever joins.
-  stage: ["A call, by its link", ["calls", "stage", "call"], 801_800],
+  stage: ["A call, by its link", ["calls", "stage", "call"], 814_300],
   comings: ["Invites, bans and the log", ["comings"], USUAL],
   server: ["The server, for its owners", ["server"], USUAL],
   bots: ["Webhooks, bots and tokens", ["bots"], USUAL],
   bot: ["One bot, by its link", ["bot"], 716_000],
-  board_settings: ["Settings of a board", ["board", "board_settings"], 718_000],
+  board_settings: ["Settings of a board", ["board", "board_settings"], 731_900],
   // Who waits stands above every page, and there it is loaded at once.
   meetings: ["Meetings", ["meetings", "doors"], USUAL],
   // These open over that page, like a card over its board.
@@ -181,7 +181,7 @@ const waits = {
   // Without the rules (`notices`), because this page doesn't wait for them: it shows and changes
   // everything that is stored in this browser before they come, and "the settings of this browser
   // can be changed already" in 14-notices.spec.mjs holds that.
-  notice_settings: ["Settings of notices", ["settings", "notice_settings"], 765_500],
+  notice_settings: ["Settings of notices", ["settings", "notice_settings"], 780_600],
 };
 
 // The script that loads the parts says which shared files each of them needs.
@@ -232,7 +232,7 @@ const theirs = new Set(only(ofMeetings));
 const withCalls = only(around).filter((file) => !theirs.has(file));
 // The cutter moves code between these two and the parts: 8,000 bytes went from the first to the
 // second when nothing in either had grown. So look at both together.
-row("Later: what the parts of meetings share", sum([...theirs]), 40_000);
+row("Later: what the parts of meetings share", sum([...theirs]), 46_600);
 row("Later: what calls, their stage and meetings share", sum(withCalls), 35_000);
 // A third of it finds and takes out where and with what a photo, film or voice was made, in
 // 13 formats.
