@@ -785,17 +785,21 @@ fn what_was_typed_while_others_were_faster_is_taken_change_by_change(cx: &mut Te
         "end": 13, "new": "and slate"}]);
     assert_eq!(step(&mut stage, "r2", cx), own);
 
-    // Somebody is faster once more. It is still at its place, and what nobody else has touched is
-    // chosen already.
+    // Somebody is faster once more. It is still at its place, and that alone says nothing.
     stage.answer("google/edit", &moved, cx);
     let now = read("r3", &["Plan", "Tiles or stone"]);
     stage.answer("google/read", &now, cx);
-    says(&mut stage, "Change 2 of 2, Paragraph 2.", cx);
+    says(&mut stage, "Change 1 of 2, Paragraph 2, after “Plan”.", cx);
+    assert!(stage.page(cx).contains("2 changes have no choice yet."));
     tab_until(&stage, "Yours beside how it is now", cx);
+    stage.press("right", cx);
+    says(&mut stage, "Yours is taken.", cx);
+    stage.press("down", cx);
+    says(&mut stage, "Change 2 of 2, Paragraph 2, after “Plan”.", cx);
     stage.press("left", cx);
     says(&mut stage, "It stays as it is now.", cx);
     stage.press("up", cx);
-    says(&mut stage, "Change 1 of 2, Paragraph 2.", cx);
+    says(&mut stage, "Change 1 of 2, Paragraph 2, after “Plan”.", cx);
     assert!(
         stage
             .page(cx)

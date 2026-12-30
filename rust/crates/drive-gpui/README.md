@@ -89,7 +89,7 @@ with `set_region`.
 say so, and nobody can type over them.
 
 **If others were faster in a Google document,** what was typed stands beside how it reads now, with marks. Arrow keys or
-buttons take or leave each change. What nobody else has touched, and still stands at its place, is chosen already. Nothing is
+buttons take or leave each change. None is chosen beforehand, also if it still reads as before: it can be another place by now. Nothing is
 saved over somebody else's words unless that was chosen.
 
 **A click counts for what was shown when the pointer went down.** Another version can come before it goes up. So a button
