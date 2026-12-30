@@ -122,6 +122,8 @@ impl Shell {
     }
 }
 
+const DAMAGED: &str = "Something that you had written here and not sent is damaged in this browser. It \
+                       can't be read any more, so it is lost.";
 /// How long something waits for the disk before it doesn't leave.
 const SETTLE_MS: u32 = 5_000;
 /// Beside a form that wasn't sent, because [`settled`] said no.
@@ -210,11 +212,21 @@ impl Draft {
             return;
         }
         let (stream, slot) = (self.stream.get_value(), self.slot.get_value());
-        let saved = self
-            .shell
-            .local()
-            .map(|local| local.with(|store| store.draft(&stream, &slot)));
-        let Some(Ok(saved)) = saved else { return };
+        let Some(local) = self.shell.local() else {
+            return;
+        };
+        let read = || local.with(|store| store.draft(&stream, &slot));
+        let mut saved = read();
+        if matches!(saved, Err(Error::Damaged(_)))
+            && local
+                .with(|store| store.give_up_draft(&stream, &slot))
+                .is_ok()
+        {
+            // Nothing new could be stored in its place before.
+            self.shell.tell(DAMAGED);
+            saved = read();
+        }
+        let Ok(saved) = saved else { return };
         self.unread.set_value(false);
         self.revision.set_value(saved.revision);
         if saved.text.is_empty() {

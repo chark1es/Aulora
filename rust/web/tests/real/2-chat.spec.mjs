@@ -1654,6 +1654,48 @@ test("whoever is removed while the browser is closed finds nothing of it there",
   await expect(words).toHaveCount(0);
 });
 
+/** Changes the last byte of every stored draft, and says how many there are. */
+const damage = (page) =>
+  page.evaluate(async () => {
+    const done = (request) =>
+      new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    let count = 0;
+    for (const { name } of await indexedDB.databases()) {
+      const database = await done(indexedDB.open(name));
+      if (database.objectStoreNames.contains("cells")) {
+        const cells = database.transaction("cells", "readwrite").objectStore("cells");
+        for (const key of await done(cells.getAllKeys())) {
+          // After the 16 bytes of its scope comes the table: see `cells.rs`. Drafts are in 4.
+          if (new Uint8Array(key)[16] !== 4) continue;
+          const value = new Uint8Array(await done(cells.get(key)));
+          value[value.length - 1] ^= 1;
+          await done(cells.put(value, key));
+          count += 1;
+        }
+      }
+      database.close();
+    }
+    return count;
+  });
+
+test("a damaged draft is said, and a new one can take its place", async ({ owner, newChannel }) => {
+  const id = await newChannel("torn");
+  const page = await owner.open(`/chat/${id}`);
+  await composer(page).fill("half a thought");
+  await expect.poll(() => damage(page)).toBeGreaterThan(0);
+  await page.close();
+  const again = await owner.open(`/chat/${id}`);
+  await expect(again.getByText(/is damaged in this browser/)).toBeVisible();
+  await expect(composer(again)).toHaveValue("");
+  await composer(again).fill("another one");
+  await again.reload();
+  await expect(composer(again)).toHaveValue("another one");
+  await expect(again.getByText(/is damaged in this browser/)).toHaveCount(0);
+});
+
 test("whoever loses a channel hears of words that can't be read any more", async ({
   owner,
   member,
@@ -1665,33 +1707,7 @@ test("whoever loses a channel hears of words that can't be read any more", async
   const page = await theo.open(`/chat/${id}`);
   await expect(row(page, "The hut is behind the ridge")).toBeVisible();
   await composer(page).fill("half a thought");
-  // Changes the last byte of every stored draft, and says how many there are.
-  const damage = () =>
-    page.evaluate(async () => {
-      const done = (request) =>
-        new Promise((resolve, reject) => {
-          request.onsuccess = () => resolve(request.result);
-          request.onerror = () => reject(request.error);
-        });
-      let count = 0;
-      for (const { name } of await indexedDB.databases()) {
-        const database = await done(indexedDB.open(name));
-        if (database.objectStoreNames.contains("cells")) {
-          const cells = database.transaction("cells", "readwrite").objectStore("cells");
-          for (const key of await done(cells.getAllKeys())) {
-            // After the 16 bytes of its scope comes the table: see `cells.rs`. Drafts are in 4.
-            if (new Uint8Array(key)[16] !== 4) continue;
-            const value = new Uint8Array(await done(cells.get(key)));
-            value[value.length - 1] ^= 1;
-            await done(cells.put(value, key));
-            count += 1;
-          }
-        }
-        database.close();
-      }
-      return count;
-    });
-  await expect.poll(damage).toBeGreaterThan(0);
+  await expect.poll(() => damage(page)).toBeGreaterThan(0);
   await page.close();
   await owner.run("access.remove_channel_member", { channel: id, user: theo.user });
 
