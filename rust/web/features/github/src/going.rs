@@ -54,6 +54,9 @@ pub fn change(
         .and_then(|local| local.with(|store| store.draft(&stream, SLOT)).ok());
     let mut now = match &kept {
         Some(kept) => aulora_api::decode(kept.text.as_bytes()).unwrap_or_default(),
+        // Nobody can read it now, such as after weeks without the server. Whoever asked says that it
+        // wasn't sent, so it must not be in the list of this page either: that leaves later.
+        None if local.is_some() && from.is_some() => return false,
         // Without a store it lasts as long as the page.
         None => all.get_untracked(),
     };

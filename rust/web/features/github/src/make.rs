@@ -9,7 +9,7 @@ use aulora_api::{
 use aulora_client_connections::card::question;
 use aulora_web_client::StreamUpdate;
 use aulora_web_identity::act;
-use aulora_web_shell::{Route, Shell};
+use aulora_web_shell::{Draft, Route, Shell};
 use aulora_web_ui::{Choice, Dialog, Show, TextField};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::Value;
@@ -42,10 +42,31 @@ fn form(shell: Shell, open: RwSignal<bool>, url: String) -> AnyView {
     let boards = RwSignal::new(None::<Options>);
     let columns = RwSignal::new(Options::new());
     let (board, column) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
-    let title = RwSignal::new(String::new());
+    // A title that somebody wrote, for as long as it is another one than GitHub has.
+    let user = shell.user().get_untracked();
+    let stream = format!("user:{}", user.as_ref().map(Id::as_str).unwrap_or_default());
+    let draft = Draft::new(shell, stream, format!("card.{url}"));
+    let title = RwSignal::new(draft.text.get_untracked());
     let preview = RwSignal::new(None::<Preview>);
+    Effect::new(move |_| {
+        let mut own = title.get();
+        let is_usual = |one: &Preview| one.shared.title == own;
+        if preview.with(|preview| preview.as_ref().is_some_and(is_usual)) {
+            own.clear();
+        }
+        if draft.text.with_untracked(|text| *text != own) {
+            draft.text.set(own);
+        }
+    });
     let problem = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
+    // This browser can say late what it has.
+    Effect::new(move |_| {
+        let own = draft.text.get();
+        if !own.is_empty() && title.with_untracked(String::is_empty) {
+            title.set(own);
+        }
+    });
     let fetch = GetPreview { url: url.clone() };
     spawn_local(async move {
         match get(shell, &fetch).await {
@@ -131,8 +152,12 @@ fn form(shell: Shell, open: RwSignal<bool>, url: String) -> AnyView {
             github_link: Some(url.get_value()),
         };
         busy.set(true);
+        let forgets = draft.forgets();
         spawn_local(async move {
             let card = act(shell, &command).await;
+            if card.is_some() {
+                forgets();
+            }
             if busy.try_set(false).is_none()
                 && let Some(card) = card
             {
