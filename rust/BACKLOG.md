@@ -571,6 +571,14 @@ GitHub that page only asks for one, so the words aren't shown until somebody con
 page stays open. **Why it stays:** it takes a full disk and a disconnected account within the same moment, and the page
 says already that the browser can't store anything.
 
+## A comment that the server refused, while the disk of a browser is full
+
+A page says that a comment wasn't sent when the server refuses it, and gives the words back. If the browser can't store
+that, and the page closes before it can, the next start only finds that the comment was on its way, and asks the server
+once more under the same ID. If the reason is gone by then, the comment is posted. **Why it stays:** the browser can't
+write down anything at that moment, the page says so and asks not to be closed, and a refused command leaves no trace on
+the server.
+
 ## Words written while an account is being deleted
 
 The desktop asks before it deletes an account, and looks once more after the password: whatever was written since the

@@ -66,6 +66,20 @@ pub(super) struct Ask<'a> {
     pub draft: Option<&'a Draft>,
 }
 
+impl Ask<'_> {
+    /// Whether a series with this version is the one that the person saw. Everything that is planned
+    /// counts on its version, and it is read later than the event, so it can be newer.
+    fn saw(&self, is_series: bool, version: &str) -> bool {
+        let seen = if is_series {
+            Some(self.version)
+        } else {
+            self.series
+        };
+        // One time that is an event of its own has its own version.
+        seen == Some(version) || (!is_series && self.reach == Reach::One)
+    }
+}
+
 /// What has to be done for it.
 pub(super) enum Planned {
     /// The event itself is changed or deleted.
@@ -366,8 +380,7 @@ pub(super) async fn plan(ctx: &mut Ctx, ask: &Ask<'_>, found: &Found) -> Result<
         };
     };
     // Whoever changes the series from one that is an event of its own has seen the series too.
-    // Its version is what everything below counts on, and this one could be newer.
-    if !is_series && ask.reach != Reach::One && ask.series != Some(whole.version.as_str()) {
+    if !ask.saw(is_series, &whole.version) {
         return Err(Error::conflict(TOO_OLD));
     }
     let stored = &whole.stored;
@@ -570,4 +583,31 @@ pub(super) fn is_gone(event: &Value) -> bool {
 
 pub(super) fn text(value: &Value, name: &str) -> String {
     value[name].as_str().unwrap_or_default().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plan_counts_only_on_the_series_that_somebody_saw() {
+        let calendar = Id::new("c").unwrap();
+        let ask = |reach| Ask {
+            calendar: &calendar,
+            event: "e",
+            version: "one",
+            series: Some("all"),
+            singles: None,
+            reach,
+            at: None,
+            draft: None,
+        };
+        for reach in [Reach::One, Reach::Later, Reach::All] {
+            // Somebody changed the series after the event was looked at.
+            assert!(ask(reach).saw(true, "one") && !ask(reach).saw(true, "newer"));
+            assert!(ask(reach).saw(false, "all"));
+            // One time that is an event of its own is changed without the series.
+            assert_eq!(ask(reach).saw(false, "newer"), reach == Reach::One);
+        }
+    }
 }

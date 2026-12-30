@@ -131,6 +131,8 @@ pub struct Held {
     place: String,
     /// How many of the same go through before it.
     before: usize,
+    /// The service has it already, and only its answer is held.
+    is_done: bool,
     left: Arc<Notify>,
     goes: Arc<Notify>,
 }
@@ -139,6 +141,10 @@ impl Held {
     /// Until it has left.
     pub async fn has_left(&self) {
         self.left.notified().await;
+    }
+    async fn waits(&self) {
+        self.left.notify_one();
+        self.goes.notified().await;
     }
     pub fn arrives(&self) {
         self.goes.notify_one();
@@ -157,9 +163,17 @@ impl Net {
     }
     /// Holds one request whose address contains the text, after so many others of them.
     pub fn hold(&self, place: &str, before: usize) -> Held {
+        self.holding(place, before, false)
+    }
+    /// Lets one request arrive whose address contains the text, and holds its answer.
+    pub fn hold_answer(&self, place: &str) -> Held {
+        self.holding(place, 0, true)
+    }
+    fn holding(&self, place: &str, before: usize, is_done: bool) -> Held {
         let held = Held {
             place: place.into(),
             before,
+            is_done,
             left: Arc::default(),
             goes: Arc::default(),
         };
@@ -287,14 +301,17 @@ impl HttpClient for Net {
             {
                 tokio::time::sleep(time).await;
             }
-            if let Some(held) = self.holds(&request.url) {
-                held.left.notify_one();
-                held.goes.notified().await;
+            let held = self.holds(&request.url);
+            if let Some(held) = held.as_ref().filter(|held| !held.is_done) {
+                held.waits().await;
             }
             if let Some(inside) = self.stored(&request) {
                 return Ok((self.bucket.answer(inside)?, HeaderMap::new()));
             }
             let answer = self.answer(&request)?;
+            if let Some(held) = held.filter(|held| held.is_done) {
+                held.waits().await;
+            }
             let mut headers = HeaderMap::new();
             for (name, value) in &answer.headers {
                 headers.insert(*name, value.parse().unwrap());

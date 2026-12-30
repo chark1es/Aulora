@@ -550,15 +550,58 @@ pub(super) async fn unshared(
     ctx.commit().await
 }
 
-/// Stores what a change of ours brought.
-pub(super) async fn apply(ctx: &mut Ctx, calendar: &str, entry: Entry) -> Result<()> {
-    let kept: Option<(Option<i64>, Option<i64>)> =
-        sqlx::query_as("SELECT kept_from, kept_to FROM calendars WHERE id = $1")
+/// Where the next read of a calendar goes on: its token, its page, and its full read.
+pub(super) type Progress = (Option<String>, Option<String>, Option<String>);
+
+/// Ask it before a change of ours leaves, for [`apply`].
+pub(super) async fn progress(state: &State, calendar: &str) -> Result<Option<Progress>> {
+    let found =
+        sqlx::query_as("SELECT sync_token, page_token, full_run FROM calendars WHERE id = $1")
             .bind(calendar)
-            .fetch_optional(ctx.db())
+            .fetch_optional(state.pool())
             .await?;
-    let kept = kept.and_then(|(from, to)| from.zip(to));
-    store(ctx, calendar, entry, kept).await
+    Ok(found)
+}
+
+type Standing = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+);
+
+/// Stores what a change of ours brought, and has the calendar read.
+///
+/// The answer can have taken long. If a read has gone on since `before`, it can have brought something
+/// newer, and no later one brings that again. Then nothing is stored here: that read had it, or the next
+/// one does. The same while a read is just going on.
+pub(super) async fn apply(
+    ctx: &mut Ctx,
+    calendar: &str,
+    before: Option<&Progress>,
+    changes: Vec<Entry>,
+) -> Result<()> {
+    let now = ctx.now;
+    // First, because a read locks its job before the calendar.
+    ask(ctx, &stored_id(calendar.to_owned())?, now).await?;
+    let found: Option<Standing> = sqlx::query_as(
+        "SELECT sync_token, page_token, full_run, kept_from, kept_to FROM calendars
+         WHERE id = $1 FOR SHARE SKIP LOCKED",
+    )
+    .bind(calendar)
+    .fetch_optional(ctx.db())
+    .await?;
+    let Some((sync, page, full, from, to)) = found else {
+        return Ok(());
+    };
+    if before != Some(&(sync, page, full)) {
+        return Ok(());
+    }
+    for change in changes {
+        store(ctx, calendar, change, from.zip(to)).await?;
+    }
+    Ok(())
 }
 
 /// Stores one entry, if it is in what is kept. It counts for a full read that goes on, so

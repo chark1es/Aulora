@@ -482,14 +482,14 @@ impl Job for Mirror {
             known: opened(known)?,
             sent: sent.transpose()?,
         };
+        let before = sync::progress(state, &calendar).await?;
         let result = copy.carry(&target, draft.as_ref()).await;
         let mut ctx = run.begin().await?;
-        let now = ctx.now;
         match result {
             Ok((value, ours)) => {
-                if let Some(change) = value.as_ref().and_then(|value| entry(value, &zone)) {
-                    sync::apply(&mut ctx, &calendar, change).await?;
-                }
+                let change = value.as_ref().and_then(|value| entry(value, &zone));
+                let changes = Vec::from_iter(change);
+                sync::apply(&mut ctx, &calendar, before.as_ref(), changes).await?;
                 if removing {
                     sqlx::query(
                         "DELETE FROM calendar_meetings
@@ -530,7 +530,6 @@ impl Job for Mirror {
                     .execute(ctx.db())
                     .await?;
                 }
-                sync::ask(&mut ctx, &stored_id(calendar)?, now).await?;
                 ctx.commit().await
             }
             // The person deleted it, or may no longer write there.

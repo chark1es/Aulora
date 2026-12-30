@@ -8,6 +8,7 @@ use crate::{Ctx, Error, Job, Result, Run, new_id};
 use aulora_api::{Code, connections::Service};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sqlx::PgConnection;
 
 /// A grant that nobody here uses any more.
 pub(super) struct Spent<'a> {
@@ -49,12 +50,10 @@ pub(super) async fn retire(
     ctx.enqueue(&job, None, now).await
 }
 
-/// Google revokes everything that an account ever granted. So a revocation that
-/// still waits must not end the new grant, and one that runs has to finish.
+/// Google revokes everything that an account ever granted, and GitHub is asked for that if nobody
+/// uses the account. So a revocation that still waits must not end the new grant, and one that runs
+/// has to finish.
 pub(super) async fn make_way(ctx: &mut Ctx, service: Service, account: &str) -> Result<()> {
-    if service == Service::Github {
-        return Ok(());
-    }
     let now = ctx.now;
     // The lock keeps a job from starting between the question and the answer.
     let started: Vec<Option<i64>> = sqlx::query_scalar(
@@ -71,6 +70,10 @@ pub(super) async fn make_way(ctx: &mut Ctx, service: Service, account: &str) -> 
             Code::Unavailable,
             "The old connection is still being closed. Try again in a minute.",
         ));
+    }
+    if service == Service::Github {
+        // One that waits finds the new connection, and ends only its own token.
+        return Ok(());
     }
     sqlx::query("DELETE FROM connection_revocations WHERE service = $1 AND account_id = $2")
         .bind(service_name(service))
@@ -95,36 +98,23 @@ impl Job for Revoke {
 
     async fn run(self, run: &Run) -> Result<()> {
         let state = &run.state;
-        let mut ctx = run.begin().await?;
-        let now = ctx.now;
+        let now = state.now();
+        let mut db = state.pool().acquire().await?;
         let row = sqlx::query_as::<_, Row>(
-            "UPDATE connection_revocations SET started_at = $2 WHERE id = $1
-             RETURNING service, client_id, account_id, tokens, token_expires_at, replaced, channels",
+            "SELECT service, client_id, account_id, tokens, token_expires_at, replaced, channels
+             FROM connection_revocations WHERE id = $1",
         )
         .bind(&self.id)
-        .bind(now)
-        .fetch_optional(ctx.db())
+        .fetch_optional(&mut *db)
         .await?;
         let Some((service, client, account, tokens, expires_at, replaced, channels)) = row else {
             return Ok(());
         };
-        // Someone may use the same account: this person again, or another one.
-        let in_use: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM connections
-                WHERE service = $1 AND account_id = $2 AND tokens IS NOT NULL)
-             OR EXISTS (SELECT 1 FROM connection_visits
-                WHERE service = $1 AND account_id = $2 AND gift IS NOT NULL AND expires_at > $3)",
-        )
-        .bind(&service)
-        .bind(&account)
-        .bind(now)
-        .fetch_one(ctx.db())
-        .await?;
-        ctx.commit().await?;
+        let only_this = replaced || in_use(&mut db, &service, &account, now).await?;
+        drop(db);
 
         let service = provider::service(&service)?;
         let mut tokens: Tokens = open(state, REVOCATION, &self.id, &tokens)?;
-        let only_this = replaced || in_use;
         let channels = channels.as_array().cloned().unwrap_or_default();
         let ends = service == Service::Github || !only_this;
         // Only the client that got the grant can give it back.
@@ -160,15 +150,72 @@ impl Job for Revoke {
             for channel in &channels {
                 provider::stop_channel(state, &tokens.access, channel).await;
             }
-            if ends {
+            if ends && let Some(only_this) = self.begin(run, service, &account).await? {
                 provider::revoke(state, &config, service, &tokens, only_this).await?;
+                if !only_this {
+                    // It took along what somebody has agreed to since, and couldn't activate
+                    // meanwhile. They begin again.
+                    sqlx::query(
+                        "DELETE FROM connection_visits
+                         WHERE service = $1 AND account_id = $2 AND gift IS NOT NULL",
+                    )
+                    .bind(service_name(service))
+                    .bind(&account)
+                    .execute(state.pool())
+                    .await?;
+                }
             }
         }
         self.done(run).await
     }
 }
 
+/// Whether someone here uses the account: the same person again, or another one.
+async fn in_use(db: &mut PgConnection, service: &str, account: &str, now: i64) -> Result<bool> {
+    let found = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM connections
+            WHERE service = $1 AND account_id = $2 AND tokens IS NOT NULL)
+         OR EXISTS (SELECT 1 FROM connection_visits
+            WHERE service = $1 AND account_id = $2 AND gift IS NOT NULL AND expires_at > $3)",
+    )
+    .bind(service)
+    .bind(account)
+    .bind(now)
+    .fetch_one(db)
+    .await?;
+    Ok(found)
+}
+
 impl Revoke {
+    /// Asks again who uses the account, right before the service hears of it: a new token or many
+    /// channels can have taken minutes, and somebody can have connected the account since. If
+    /// everything of the account ends, nobody connects it from here on, see [`make_way`].
+    ///
+    /// True if only this token ends. Nothing if nothing may.
+    async fn begin(&self, run: &Run, service: Service, account: &str) -> Result<Option<bool>> {
+        let mut ctx = run.begin().await?;
+        let now = ctx.now;
+        // Whoever connects the account now holds this row, or waits for it.
+        let replaced: Option<bool> = sqlx::query_scalar(
+            "SELECT replaced FROM connection_revocations WHERE id = $1 FOR UPDATE",
+        )
+        .bind(&self.id)
+        .fetch_optional(ctx.db())
+        .await?;
+        let Some(replaced) = replaced else {
+            return Ok(None);
+        };
+        let only_this = replaced || in_use(ctx.db(), service_name(service), account, now).await?;
+        sqlx::query("UPDATE connection_revocations SET started_at = $2 WHERE id = $1")
+            .bind(&self.id)
+            .bind((!only_this).then_some(now))
+            .execute(ctx.db())
+            .await?;
+        ctx.commit().await?;
+        // Google can't end only one.
+        Ok((service == Service::Github || !only_this).then_some(only_this))
+    }
+
     async fn done(&self, run: &Run) -> Result<()> {
         sqlx::query("DELETE FROM connection_revocations WHERE id = $1")
             .bind(&self.id)

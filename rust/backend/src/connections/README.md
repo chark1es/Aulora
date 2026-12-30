@@ -91,7 +91,9 @@ request and Pull request review. It needs no private key.
   one spares what the person has connected since.
 - **A pause is remembered** for every worker in `resting_until`.
 - **Revoking never ends a grant in use.** Google can only revoke an account's whole grant. So a
-  revocation is dropped if the account is connected again, or used by someone else here.
+  revocation is dropped if the account is connected again, or used by someone else here. At GitHub
+  only the old token ends then. Who uses the account is asked right before the service hears of the
+  end, and until that is over nobody connects the account.
 - **Everyone sees only their own.** Live reads use the caller's token, and membership is checked
   before and after each request. The ETag cache belongs to one connection, and GitHub confirms every
   answer from it.
@@ -131,6 +133,8 @@ ask their owner to connect again before a calendar that only says when somebody 
 - A notification only marks a calendar as due. Channels last a week and are replaced a day early.
 - Events can be changed by an organizer or a guest whom the organizer lets. Create has an ID that
   Aulora chose. Update and delete name the version that the person saw.
+- What Google answers to a change is stored at once, unless a read of the calendar has gone on since
+  the change left (`sync::apply`): the read can have brought something newer, and brings it only once.
 - A change of a series is for one time, for all of them, or for one and all later ones. For that last
   one the series ends earlier and a new one goes on: see [`series.rs`](../calendar/series.rs). The new one
   is made first, so nothing is lost if it breaks off. Its guests are asked again, because Google takes

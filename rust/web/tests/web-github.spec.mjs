@@ -369,6 +369,74 @@ withHall("words that came back go out as somebody else only after a yes", async 
   await expect.poll(accounts).toEqual(["7", "8", "8"]);
 });
 
+withHall("a comment goes out only after a yes as somebody else than it was begun with", async ({
+  page,
+  hall,
+}) => {
+  await hall.opens();
+  await start(page, "/github/ridgeline/maps/pull/7");
+  const field = view(page).getByRole("textbox", { name: "Write a comment" });
+  await field.fill("Ship it");
+  // Nothing of it was ever sent. Another account is connected before that.
+  await hall.connected(true, { id: "8", name: "eli-work" }, "c2");
+  await page.reload();
+  await expect(field).toHaveValue("Ship it");
+  await hall.answer("github.comment", "m1");
+  await hall.answer("github.sent", { state: "sent", url: PULL });
+  const count = counts(hall);
+  await button(page, "Comment").click();
+  const question = dialog(page, "Send it as eli-work?");
+  await expect(question).toContainText("You wrote this with another GitHub account.");
+  expect(await count()).toBe(0);
+  await question.getByRole("button", { name: "Send as eli-work", exact: true }).click();
+  await expect(field).toHaveValue("");
+  await expect.poll(count).toBe(1);
+});
+
+withHall("a comment that this browser couldn't take never leaves by itself", async ({ page, hall }) => {
+  await hall.opens();
+  await page.addInitScript(() => {
+    const now = Date.now;
+    window.shift = 0;
+    Date.now = () => now() + window.shift;
+  });
+  await start(page, "/github/ridgeline/maps/pull/7");
+  const field = view(page).getByRole("textbox", { name: "Write a comment" });
+  await expect(field).toBeVisible();
+  await hall.server("outage", { on: true });
+  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+  // Nothing that is stored can be read after two weeks, until the server says yes again.
+  await page.evaluate(() => (window.shift = 15 * 24 * 60 * 60 * 1000));
+  await field.fill("Ship it");
+  await button(page, "Comment").click();
+  await expect(view(page).getByText(/so it wasn’t sent/)).toBeVisible();
+  // They think better of it.
+  await field.fill("");
+  await hall.answer("github.comment", "m1");
+  await hall.answer("github.sent", { state: "sent", url: PULL });
+  // The server has more to say than it repeats, so everything of GitHub is looked at again.
+  const eli = { member: true, directs: [], more: false, preferences: [] };
+  await hall.stream("user:eli", eli, "read", {});
+  await hall.server("log");
+  const seen = [];
+  const look = async () => {
+    const { log } = await hall.server("log");
+    seen.push(...log);
+    return seen;
+  };
+  await hall.server("outage", { on: false });
+  const asks = async () => (await look()).some(({ query }) => query === "github.queue");
+  await expect.poll(asks, { timeout: 45_000 }).toBe(true);
+  await field.fill("Looks good");
+  await button(page, "Comment").click();
+  const sent = async () =>
+    (await look())
+      .map(({ frame }) => frame)
+      .filter((frame) => frame?.name === "github.comment")
+      .map(({ args }) => args.body);
+  await expect.poll(sent).toEqual(["Looks good"]);
+});
+
 withHall("refused words are still there after their page was closed", async ({ page, hall }) => {
   await hall.opens();
   const own = () => view(page).getByRole("textbox", { name: "Write a comment" });
@@ -634,6 +702,28 @@ withHall("a card is made after someone read what others will see", async ({ page
   await form.getByLabel("Column").selectOption({ label: "Done" });
   await form.getByRole("button", { name: "Make the card" }).click();
   await expect(page).toHaveURL(/\/board\/b1\/card\/k1$/);
+});
+
+withHall("the title of a card is still there after a reload", async ({ page, hall }) => {
+  await hall.opens();
+  hall.github.preview = { id: "p1", private: true, shared: shared(PULL, "Faster maps") };
+  await hall.stream("boards", []);
+  await start(page, "/github/ridgeline/maps/pull/7");
+  const form = dialog(page, "Make a card");
+  const title = form.getByRole("textbox", { name: "Title of the card" });
+  await button(page, "Make a card").click();
+  await expect(title).toHaveValue("Faster maps");
+  await title.fill("Print the maps");
+  await page.reload();
+  await button(page, "Make a card").click();
+  await expect(form).toContainText("Everyone who can see the board will see “Faster maps”");
+  await expect(title).toHaveValue("Print the maps");
+  // The title at GitHub isn't theirs, so nobody keeps that.
+  await title.fill("Faster maps");
+  hall.github.preview = { id: "p2", private: true, shared: shared(PULL, "Even faster maps") };
+  await page.reload();
+  await button(page, "Make a card").click();
+  await expect(title).toHaveValue("Even faster maps");
 });
 
 withHall("a card gets a link that somebody chooses from GitHub", async ({ page, hall }) => {
