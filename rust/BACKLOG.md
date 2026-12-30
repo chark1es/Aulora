@@ -446,3 +446,15 @@ and note at A09 that they were dropped. An operator who builds their own apps co
 camera of someone who hid their room elsewhere stays off until they have agreed that it may be seen. With
 `crates/person` a phone could do it too. First measure its time and warmth on real ones, and leave out every other
 picture as computers do.
+
+## What a device can't read of its own words
+
+A store that can't be read for a while counts as unread, and nothing is written over what it has. Two small things are left
+as they are:
+
+- **A slot that opens, but whose text this version doesn't understand,** counts as empty in the unsaved notes about people, in
+  unsaved settings and in what a phone keeps of new channels. Only this app writes there, and the store finds everything that
+  is damaged, so it takes going back to an older version whose format is another one. Change such a format only with a new name for its slot.
+- **Drafts of comments and forms for Google and GitHub:** if two changes wait for the store when it finds older words, the second one is
+  written over them there. The app has them in memory by then and writes both a moment later, so they are lost only if
+  it ends in between. Refusing the second write would join the older words twice.
