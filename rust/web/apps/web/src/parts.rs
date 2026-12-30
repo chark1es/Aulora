@@ -139,6 +139,7 @@ pub const CHAT: aulora_web_chat::Parts = aulora_web_chat::Parts {
     here: HERE,
     dialogs: MESSAGE_DIALOGS,
     cards: GITHUB_CARDS,
+    waiting: WAITING_MESSAGES,
 };
 /// A feature with settings of its own adds a [`Group`](aulora_web_identity::Group).
 pub const SETTINGS: aulora_web_identity::Preferences = aulora_web_identity::Preferences {
@@ -332,6 +333,10 @@ part!(attached, draw_attached, ATTACHED, |shell, _| {
 });
 part!(attach, draw_tray, TRAY, |shell, _| {
     aulora_web_attachments::draw_tray(shell)
+});
+// With the tray, because each of these messages has one.
+part!(attach, draw_waiting, WAITING_MESSAGES, |_, _| {
+    aulora_web_chat::waiting()
 });
 part!(folder, draw_folder, FOLDER, |shell, _| {
     aulora_web_attachments::draw_folder(shell)
