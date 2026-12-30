@@ -5,10 +5,7 @@ use aulora_api::{
     Call, Client, Code, EPOCH_MS, Failure, Id, MAX_CLIENT_FRAME, MAX_LARGE_FRAME, Server,
 };
 use serde_json::Value;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    mem,
-};
+use std::{collections::BTreeMap, mem};
 
 const FIRST_DELAY: u64 = 500;
 const LONGEST_DELAY: u64 = 30_000;
@@ -173,7 +170,8 @@ pub struct Reader {
 struct Stream {
     /// Whose subscription it is, as for [`Pending`].
     of: Option<Id>,
-    readers: BTreeSet<u64>,
+    /// Each once. There are few, and a set would be more code than all of this in a web page.
+    readers: Vec<u64>,
     /// Nobody reads it any more. Let it go at this time.
     leave: Option<u64>,
     /// Closed at the server until a window is shown again.
@@ -196,6 +194,13 @@ impl Stream {
     /// Whether the server wants to be left alone about it for now.
     fn has_to_wait(&self) -> bool {
         self.firm && self.after.is_some()
+    }
+
+    /// Whether this was a reader, and the last one.
+    fn loses(&mut self, reader: &Reader) -> bool {
+        let before = self.readers.len();
+        self.readers.retain(|id| *id != reader.id);
+        self.readers.len() < before && self.readers.is_empty()
     }
 }
 
@@ -621,7 +626,7 @@ impl Connection {
         let open = self.streams.contains_key(stream);
         let held = self.streams.entry(stream.into()).or_default();
         held.of.clone_from(&self.user);
-        held.readers.insert(reader.id);
+        held.readers.push(reader.id);
         held.leave = None;
         let rested = mem::take(&mut held.resting);
         let covered = |from: i64| held.cursor.is_none_or(|at| at <= from);
@@ -655,7 +660,7 @@ impl Connection {
         let Some(held) = self.streams.get_mut(&reader.stream) else {
             return out;
         };
-        if held.readers.remove(&reader.id) && held.readers.is_empty() {
+        if held.loses(&reader) {
             held.leave = Some(now + GRACE);
             if self.link == Link::Online {
                 self.schedule(now, &mut out);
@@ -670,7 +675,7 @@ impl Connection {
         let Some(held) = self.streams.get_mut(&reader.stream) else {
             return vec![];
         };
-        if !held.readers.remove(&reader.id) || !held.readers.is_empty() {
+        if !held.loses(&reader) {
             return vec![];
         }
         let is_open = self.link == Link::Online && !held.resting;
