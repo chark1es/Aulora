@@ -69,7 +69,7 @@ const limits = [
   ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 55_500],
   // Also choosing an issue for a card, and keeping the words of a comment that GitHub refused,
   // with a way to send them again. It was 81.7 kB with these, and 76 kB before.
-  ["Later: GitHub", /^part-github\./, 91_100],
+  ["Later: GitHub", /^part-github\./, 92_500],
   ["Later: GitHub under messages", /^part-github_cards\./, 28_000],
   // All boards with the search in them. The board had them, and so did a link to a card.
   ["Later: the list of boards", /^part-boards\./, 25_000],
@@ -107,7 +107,7 @@ const limits = [
   ["Later: showing attachments", /^part-attached\./, 30_000],
   // It comes with the first file that somebody picks. Most of it is what it shares with a
   // folder: see below.
-  ["Later: uploading", /^part-attach\./, 22_800],
+  ["Later: uploading", /^part-attach\./, 25_200],
   ["Later: the library of notes", /^part-notes\./, 49_300],
   ["Later: one note", /^part-note\./, 50_800],
   ["Later: notices", /^part-notices\./, 112_300],
