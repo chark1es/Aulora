@@ -1083,8 +1083,11 @@ fn words_that_could_not_be_read_are_not_written_over() {
     rig.store.authorize().unwrap();
     rig.waits(600_000);
     let there = |rig: &Rig| {
-        let notes = rig.sheet().text(&Spot::Notes).to_owned();
-        assert!(notes.contains("tar") && notes.contains("rope"), "{notes}");
+        // Both have changed the same line, so somebody has to choose.
+        let notes = rig.sheet().form(&Spot::Notes).unwrap();
+        assert_eq!(notes.state, FormState::Earlier);
+        assert_eq!(notes.writing.text, "Bring nails and rope");
+        assert_eq!(notes.earlier[0].text, "Bring nails and tar");
         assert_eq!(rig.sheet().text(&Spot::Comment), "I have a ladder");
         let open = rig.boards.board(&id("b")).unwrap();
         assert_eq!(open.text(&new_card), "Paint Oil");
@@ -1094,6 +1097,58 @@ fn words_that_could_not_be_read_are_not_written_over() {
     rig.comes_back();
     rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
     there(&rig);
+
+    // Nothing leaves before that, and then only the one that was chosen.
+    rig.enter();
+    rig.hears_board(10, snapshot());
+    rig.open_card();
+    there(&rig);
+    rig.save(Spot::Notes);
+    rig.sends_nothing();
+    rig.call(|boards, now| boards.discard(&id("c1"), &Spot::Notes, now));
+    assert_eq!(rig.state(&Spot::Notes), Some(&FormState::Writing));
+    rig.save(Spot::Notes);
+    let (_, sent) = rig.sent();
+    assert_eq!(updated(&sent).notes.as_deref(), Some("Bring nails and tar"));
+}
+
+/// The title and the name of a board are one line, so two changes of it are never one.
+#[test]
+fn two_drafts_of_a_title_never_become_a_third_one() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    let name = |rig: &mut Rig, text: &str| {
+        let text = text.to_owned();
+        rig.call(|boards, now| boards.write_board(&id("b"), &BoardSpot::Name, text, now));
+    };
+    rig.write(Spot::Title, "Room 12");
+    name(&mut rig, "House 12");
+    rig.waits(500);
+    rig.time.0.fetch_add(15 * 24 * 60 * 60 * 1000, Relaxed);
+    rig.restart();
+    rig.enter();
+    rig.open();
+    rig.hears_board(9, snapshot());
+    rig.open_card();
+    rig.write(Spot::Title, "Room 13");
+    name(&mut rig, "House 13");
+    rig.waits(500);
+    rig.waits(5_000);
+    rig.store.authorize().unwrap();
+    rig.waits(600_000);
+    rig.quiet();
+    assert_eq!(rig.state(&Spot::Title), Some(&FormState::Earlier));
+    rig.save(Spot::Title);
+    rig.call(|boards, now| boards.save_board(&id("b"), &BoardSpot::Name, now));
+    rig.sends_nothing();
+    rig.call(|boards, now| boards.replace(&id("c1"), &Spot::Title, now));
+    let (_, sent) = rig.sent();
+    assert_eq!(updated(&sent).title.as_deref(), Some("Room 13"));
+    rig.call(|boards, now| boards.replace_board(&id("b"), &BoardSpot::Name, now));
+    let Act::UpdateBoard(sent) = rig.sent().1 else {
+        panic!("no change of the board");
+    };
+    assert_eq!(sent.name.as_deref(), Some("House 13"));
 }
 
 /// The app ends before the answer to a save, and what was typed since is the text from before.

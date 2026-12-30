@@ -449,19 +449,22 @@ impl Boards {
         self.finish(now)
     }
 
-    /// Throws away what someone wrote here. What the server has stays.
+    /// Throws away what someone wrote here. What the server has stays. If an earlier start left
+    /// another text, that one is here then.
     pub fn discard(&mut self, card: &Id, spot: &Spot, now: Now) -> Out {
         if let Some(sheet) = self.cards.get_mut(card) {
             sheet.forms.remove(spot, now.ticks);
+            sheet.meet(now.ticks);
             self.out.say(Say::Card(card.clone()));
         }
         self.finish(now)
     }
 
-    /// For a text that is contested: saves it in place of what somebody else wrote. They
-    /// have to have seen that.
+    /// For a text that is contested: saves it in place of what somebody else wrote, or of what an
+    /// earlier start left. They have to have seen that.
     pub fn replace(&mut self, card: &Id, spot: &Spot, now: Now) -> Out {
         if let Some(sheet) = self.cards.get_mut(card)
+            && !sheet.forms.chooses(spot, now.ticks)
             && let Some(theirs) = sheet.saved(spot).map(str::to_owned)
         {
             sheet.forms.accept(spot, &theirs, now.ticks);
@@ -488,8 +491,7 @@ impl Boards {
         let Some(form) = sheet.forms.get(spot) else {
             return Ok(());
         };
-        // One that is contested needs a decision first.
-        if matches!(form.state, FormState::Saving | FormState::Contested) {
+        if form.waits() {
             return Ok(());
         }
         // Against the card from before, there can seem to be nothing to do.
@@ -940,6 +942,7 @@ impl Boards {
     pub fn discard_board(&mut self, board: &Id, spot: &BoardSpot, now: Now) -> Out {
         if let Some(open) = self.boards.get_mut(board) {
             open.forms.remove(spot, now.ticks);
+            open.meet(now.ticks);
             self.out.say(Say::Board(board.clone()));
         }
         self.finish(now)
@@ -948,6 +951,7 @@ impl Boards {
     /// As [`Boards::replace`], for a text of the board.
     pub fn replace_board(&mut self, board: &Id, spot: &BoardSpot, now: Now) -> Out {
         if let Some(open) = self.boards.get_mut(board)
+            && !open.forms.chooses(spot, now.ticks)
             && let Some(theirs) = open.saved(spot).map(str::to_owned)
         {
             open.forms.accept(spot, &theirs, now.ticks);
@@ -975,7 +979,7 @@ impl Boards {
         let Some(form) = open.form(spot) else {
             return Ok(());
         };
-        if matches!(form.state, FormState::Saving | FormState::Contested) {
+        if form.waits() {
             return Ok(());
         }
         if open.forms.is_open(spot) && open.fresh != Fresh::Now {

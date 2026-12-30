@@ -858,8 +858,8 @@ impl Client {
         let state = desk
             .and_then(|desk| desk.form(text))
             .map(|form| &form.state);
-        use aulora_boards::FormState::{Contested, Refused};
-        matches!(state, Some(Contested | Refused(_)))
+        use aulora_boards::FormState::{Contested, Earlier, Refused};
+        matches!(state, Some(Contested | Earlier | Refused(_)))
     }
 
     fn discard_text(&mut self, account: u64, text: &Text, now: Clock) -> Vec<Do> {
@@ -875,6 +875,10 @@ impl Client {
         if let Some(desk) = self.sections.board.get_mut(account) {
             desk.forget(text);
             desk.problems.remove(text);
+            // An earlier text of theirs is here now, and they see it before they save it.
+            if desk.form(text).is_some() {
+                return out;
+            }
         }
         self.leave_text(account, text);
         out

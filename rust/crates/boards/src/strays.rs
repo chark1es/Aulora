@@ -87,8 +87,14 @@ impl Boards {
                 && live.card(card).is_none()
                 && !self.has_fields(card)
             {
-                let texts = Forms::<Spot>::kept_words(kept.to_owned()).into_iter();
-                found.extend(texts.map(|(spot, text)| on_card(card, None, &spot, text)));
+                let mut texts = Forms::<Spot>::kept_words(kept.to_owned());
+                // Of two in one place, the second one follows once the first is gone.
+                texts.dedup_by_key(|(spot, _)| spot.clone());
+                found.extend(
+                    texts
+                        .into_iter()
+                        .map(|(spot, text)| on_card(card, None, &spot, text)),
+                );
             }
         }
         let sheets = self.cards.values();

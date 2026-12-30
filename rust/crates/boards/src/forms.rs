@@ -4,8 +4,10 @@
 use std::collections::BTreeMap;
 
 use aulora_client_board::Writing;
-use aulora_client_chat::merge::both;
+use aulora_client_chat::merge::{both, joined};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::{BoardSpot, Spot};
 
 /// How long someone has to stop typing before it is written down.
 const PAUSE: u64 = 500;
@@ -19,6 +21,10 @@ pub enum FormState {
     /// Somebody else has changed the same text meanwhile. Show theirs beside it, and offer
     /// `replace` and `discard`.
     Contested,
+    /// An earlier start left another text here, and the two exclude each other. Show the first of
+    /// [`Form::earlier`] beside it. `replace` saves this one instead, and `discard` goes on with the
+    /// earlier one. Nothing is sent before that.
+    Earlier,
     /// It wasn't saved, for this reason.
     Refused(String),
     /// The app ended while it was on its way, so nobody knows. Say so, and offer to send it.
@@ -29,6 +35,44 @@ pub enum FormState {
 pub struct Form {
     pub writing: Writing,
     pub state: FormState,
+    /// What earlier starts left here and nobody has decided about.
+    pub earlier: Vec<Writing>,
+}
+
+impl Form {
+    /// Whether it can't be sent now: it is on its way, or somebody has to decide first.
+    pub(crate) fn waits(&self) -> bool {
+        use FormState::{Contested, Earlier, Saving};
+        matches!(self.state, Saving | Contested | Earlier)
+    }
+
+    /// Its state while nothing is wrong with the text itself.
+    fn standing(&self) -> FormState {
+        if self.earlier.is_empty() {
+            FormState::Writing
+        } else {
+            FormState::Earlier
+        }
+    }
+}
+
+/// Where a text belongs.
+pub(crate) trait Place: Ord + Clone + Serialize + DeserializeOwned {
+    /// Whether each text makes something new here, such as a comment. Then two of them don't
+    /// exclude each other.
+    fn adds(&self) -> bool;
+}
+
+impl Place for Spot {
+    fn adds(&self) -> bool {
+        matches!(self, Self::Comment | Self::NewItem)
+    }
+}
+
+impl Place for BoardSpot {
+    fn adds(&self) -> bool {
+        matches!(self, Self::NewCard(_) | Self::NewColumn | Self::NewLabel)
+    }
 }
 
 /// All that someone writes in one place, such as on a card.
@@ -73,9 +117,11 @@ struct Line<S> {
     going: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tried: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<Writing>,
 }
 
-impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
+impl<S: Place> Forms<S> {
     /// What is on its way, if it is another text than this.
     fn other(&self, spot: &S, text: &str) -> Option<&String> {
         self.going.get(spot).filter(|going| *going != text)
@@ -90,7 +136,9 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
     /// Whether there is something in it to lose.
     fn is_worth(&self, spot: &S, form: &Form) -> bool {
         let writing = &form.writing;
-        writing.text != writing.base || self.other(spot, &writing.text).is_some()
+        writing.text != writing.base
+            || self.other(spot, &writing.text).is_some()
+            || !form.earlier.is_empty()
     }
 
     pub(crate) fn get(&self, spot: &S) -> Option<&Form> {
@@ -106,13 +154,15 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
         let form = self.all.entry(spot.clone()).or_insert_with(|| Form {
             writing: Writing::new(base),
             state: FormState::Writing,
+            earlier: vec![],
         });
         form.writing.text = text;
         // A reason is about what was there before.
         if !matches!(form.state, FormState::Saving | FormState::Contested) {
-            form.state = FormState::Writing;
+            form.state = form.standing();
             // As it was. Then there is nothing to save, and nothing to lose.
-            if form.writing.text == form.writing.base && !self.going.contains_key(&spot) {
+            let is_same = form.writing.text == form.writing.base && form.earlier.is_empty();
+            if is_same && !self.going.contains_key(&spot) {
                 self.all.remove(&spot);
                 self.tried.remove(&spot);
             }
@@ -186,14 +236,34 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
         }
     }
 
-    pub(crate) fn remove(&mut self, spot: &S, now: u64) -> Option<Form> {
+    /// This text is done with: it is saved, or nobody wants it. If an earlier start left another
+    /// one, that is the text now.
+    pub(crate) fn remove(&mut self, spot: &S, now: u64) {
         self.going.remove(spot);
         self.tried.remove(spot);
-        let gone = self.all.remove(spot);
-        if gone.is_some() {
-            self.touch(now);
+        let Some(form) = self.all.get_mut(spot) else {
+            return;
+        };
+        if form.earlier.is_empty() {
+            self.all.remove(spot);
+        } else {
+            form.writing = form.earlier.remove(0);
+            form.state = form.standing();
         }
-        gone
+        self.touch(now);
+    }
+
+    /// The person has chosen this text over the one that an earlier start left. False if there was
+    /// none to choose from.
+    pub(crate) fn chooses(&mut self, spot: &S, now: u64) -> bool {
+        let form = self.all.get_mut(spot);
+        let Some(form) = form.filter(|form| form.state == FormState::Earlier) else {
+            return false;
+        };
+        form.earlier.remove(0);
+        form.state = form.standing();
+        self.touch(now);
+        true
     }
 
     /// Goes on over what is there now.
@@ -201,7 +271,7 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
         self.going.remove(spot);
         if let Some(form) = self.all.get_mut(spot) {
             form.writing.accept(theirs);
-            form.state = FormState::Writing;
+            form.state = form.standing();
             self.touch(now);
         }
     }
@@ -213,11 +283,10 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
             return;
         };
         if form.writing.text == text {
-            self.all.remove(spot);
-        } else {
-            form.writing.accept(text);
-            form.state = FormState::Writing;
+            return self.remove(spot, now);
         }
+        form.writing.accept(text);
+        form.state = form.standing();
         self.touch(now);
     }
 
@@ -270,9 +339,9 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
         };
         let contested = form.writing.is_contested(theirs);
         let next = match (&form.state, contested) {
-            // Its answer says more.
-            (FormState::Saving, _) => return false,
-            (FormState::Contested, false) => FormState::Writing,
+            // Its answer says more, or the person does first.
+            (FormState::Saving | FormState::Earlier, _) => return false,
+            (FormState::Contested, false) => form.standing(),
             (FormState::Contested, true) => return false,
             (_, true) => FormState::Contested,
             // It got there before the app ended.
@@ -287,7 +356,8 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
         true
     }
 
-    /// Words from the store. What is being typed already stands beside them then.
+    /// Words from the store. What is being typed already goes together with them if it can, and
+    /// else the person chooses.
     pub(crate) fn found(&mut self, kept: String) {
         let lines: Vec<serde_json::Value> = serde_json::from_str(&kept).unwrap_or_default();
         // One that this version can't read doesn't cost the others.
@@ -295,19 +365,28 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
             .into_iter()
             .filter_map(|line| serde_json::from_value::<Line<S>>(line).ok());
         for line in lines {
-            let state = if line.sent {
-                FormState::Unsure
-            } else {
-                FormState::Writing
-            };
             let writing = line.writing;
             if let Some(form) = self.all.get_mut(&line.spot) {
-                let own = &form.writing;
-                form.writing = Writing {
-                    text: both(&own.base, &own.text, &writing.text),
-                    // If that is something else by now, the person decides.
-                    base: writing.base,
+                let (base, own) = (&form.writing.base, &form.writing.text);
+                let one = if line.spot.adds() {
+                    Some(both(base, own, &writing.text))
+                } else {
+                    joined(base, own, &writing.text)
                 };
+                match one {
+                    // If its base is something else by now, the person decides.
+                    Some(text) => {
+                        form.writing = Writing {
+                            text,
+                            base: writing.base,
+                        };
+                    }
+                    None => form.earlier.push(writing),
+                }
+                form.earlier.extend(line.earlier);
+                if !form.earlier.is_empty() && form.state != FormState::Saving {
+                    form.state = FormState::Earlier;
+                }
                 self.due = Some(0);
                 continue;
             }
@@ -317,7 +396,17 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
             if let Some(tried) = line.tried {
                 self.tried.insert(line.spot.clone(), tried);
             }
-            self.all.insert(line.spot, Form { writing, state });
+            let state = match (line.earlier.is_empty(), line.sent) {
+                (false, _) => FormState::Earlier,
+                (true, true) => FormState::Unsure,
+                (true, false) => FormState::Writing,
+            };
+            let form = Form {
+                writing,
+                state,
+                earlier: line.earlier,
+            };
+            self.all.insert(line.spot, form);
         }
         self.kept = kept;
     }
@@ -358,6 +447,7 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
                 sent: matches!(form.state, FormState::Saving | FormState::Unsure),
                 going: self.other(spot, &form.writing.text).cloned(),
                 tried: self.tried.get(spot).cloned(),
+                earlier: form.earlier.clone(),
             })
             .collect();
         if lines.is_empty() {
@@ -400,10 +490,12 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
         self.tried.clear();
         std::mem::take(&mut self.all)
             .into_iter()
-            .filter(|(_, form)| {
-                form.writing.text != form.writing.base && !form.writing.text.trim().is_empty()
+            .flat_map(|(spot, form)| {
+                let texts = std::iter::once(form.writing).chain(form.earlier);
+                texts.map(move |writing| (spot.clone(), writing))
             })
-            .map(|(spot, form)| (spot, form.writing.text))
+            .filter(|(_, own)| own.text != own.base && !own.text.trim().is_empty())
+            .map(|(spot, own)| (spot, own.text))
             .collect()
     }
 }
@@ -411,6 +503,12 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Place for String {
+        fn adds(&self) -> bool {
+            self == "new"
+        }
+    }
 
     fn forms() -> Forms<String> {
         Forms::default()
@@ -569,6 +667,92 @@ mod tests {
         assert_eq!(form.writing.text, "Rope");
         assert_eq!(form.state, FormState::Writing);
         assert_eq!(more.tried(&spot(), "Ladder"), None);
+    }
+
+    /// What an earlier start left in this place.
+    fn left(spot: &str, base: &str, text: &str) -> String {
+        let mut earlier = forms();
+        earlier.write(spot.into(), base, text.into(), 0);
+        earlier.keep(0, true).unwrap()
+    }
+
+    #[test]
+    fn two_texts_that_exclude_each_other_wait_for_a_choice() {
+        for (base, earlier, own) in [
+            // Another word for the same one, and more at the same place.
+            ("Room 10", "Room 12", "Room 13"),
+            ("Room 1", "Room 12", "Room 13"),
+            ("", "Bring nails", "Bring tar"),
+            // One took everything out.
+            ("Bring nails", "", "Bring tar"),
+        ] {
+            let asks = |forms: &Forms<String>| {
+                let form = forms.get(&spot()).unwrap();
+                assert_eq!(form.state, FormState::Earlier);
+                assert_eq!(form.writing.text, own);
+                assert_eq!(form.earlier.len(), 1);
+                assert_eq!(form.earlier[0].text, earlier);
+                assert!(forms.has_unsaved());
+            };
+            let mut forms = forms();
+            forms.write(spot(), base, own.into(), 0);
+            forms.join(left("notes", base, earlier));
+            asks(&forms);
+            // Neither what others write nor another start decides it.
+            assert!(!forms.meet(&spot(), "theirs", true, 0));
+            let kept = forms.keep(0, true).unwrap();
+            let mut again = self::forms();
+            again.found(kept.clone());
+            asks(&again);
+            // Whoever loses the place gets both back.
+            let words = Forms::<String>::kept_words(kept);
+            let all = [own, earlier].into_iter().filter(|text| !text.is_empty());
+            let all: Vec<_> = all.map(|text| (spot(), text.to_owned())).collect();
+            assert_eq!(words, all);
+
+            // One of them goes, and nothing is asked twice.
+            assert!(forms.chooses(&spot(), 1) && !forms.chooses(&spot(), 1));
+            again.remove(&spot(), 1);
+            for (forms, text) in [(&forms, own), (&again, earlier)] {
+                let form = forms.get(&spot()).unwrap();
+                assert_eq!(form.state, FormState::Writing);
+                assert_eq!((form.writing.text.as_str(), form.earlier.len()), (text, 0));
+                assert_eq!(form.writing.base, base);
+            }
+        }
+    }
+
+    #[test]
+    fn two_texts_that_go_together_are_one() {
+        let mut forms = forms();
+        forms.write(spot(), "nails\nrope", "nails\nlong rope".into(), 0);
+        forms.join(left("notes", "nails\nrope", "10 nails\nrope"));
+        // Two comments don't exclude each other, and somebody sends them.
+        forms.write("new".into(), "", "Bring tar".into(), 0);
+        forms.join(left("new", "", "Bring nails"));
+        for (spot, text) in [
+            ("notes", "10 nails\nlong rope"),
+            ("new", "Bring nails Bring tar"),
+        ] {
+            let form = forms.get(&spot.to_owned()).unwrap();
+            assert_eq!(form.writing.text, text);
+            assert_eq!(form.state, FormState::Writing);
+            assert!(form.earlier.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_text_on_its_way_does_not_take_the_earlier_one_with_it() {
+        let mut forms = forms();
+        forms.write(spot(), "Room 10", "Room 13".into(), 0);
+        forms.sends(&spot(), 0);
+        forms.join(left("notes", "Room 10", "Room 12"));
+        assert_eq!(forms.get(&spot()).unwrap().state, FormState::Saving);
+        forms.saved(&spot(), "Room 13", 1);
+        assert_eq!(forms.get(&spot()).unwrap().writing.text, "Room 12");
+        // It began from something else, so nobody saves it without a look.
+        assert!(forms.meet(&spot(), "Room 13", true, 1));
+        assert_eq!(forms.get(&spot()).unwrap().state, FormState::Contested);
     }
 
     #[test]

@@ -8,16 +8,20 @@ use std::{
 };
 
 use aulora_api::Id;
-use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{BoardSpot, Boards, Spot, cabinet::Words, forms::Forms, mail::Mail};
+use crate::{
+    BoardSpot, Boards, Spot,
+    cabinet::Words,
+    forms::{Forms, Place},
+    mail::Mail,
+};
 
 /// Where it is, and what it says.
 type Text = (Id, String, String);
 
 fn texts<S>(of: &Id, forms: &Forms<S>) -> Vec<Text>
 where
-    S: Ord + Clone + Debug + Serialize + DeserializeOwned,
+    S: Place + Debug,
 {
     let all = forms.unsaved();
     all.map(|(spot, text)| (of.clone(), format!("{spot:?}"), text.to_owned()))
@@ -27,7 +31,7 @@ where
 /// The same for what the store has.
 fn kept<S>(of: &Id, words: &str) -> Vec<Text>
 where
-    S: Ord + Clone + Debug + Serialize + DeserializeOwned,
+    S: Place + Debug,
 {
     let mut forms = Forms::<S>::default();
     forms.found(words.to_owned());

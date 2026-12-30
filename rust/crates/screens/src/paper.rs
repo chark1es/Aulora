@@ -84,7 +84,7 @@ pub struct Field {
     /// Whether it is saved, and whether that needs this person. A screen reader reads each
     /// change.
     pub state: Option<(String, bool)>,
-    /// What somebody else wrote in the same place. Show it whole.
+    /// What somebody else wrote in the same place, or this person before. Show it whole.
     pub theirs: Option<String>,
     /// Names for what someone is typing. [`Client::take_offer`] takes one.
     pub offers: Vec<Offer>,

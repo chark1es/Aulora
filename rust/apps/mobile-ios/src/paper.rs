@@ -469,7 +469,7 @@ impl Field {
         }
         if self.theirs.say(new.theirs.as_deref()) {
             let theirs = new.theirs.iter();
-            says.extend(theirs.map(|theirs| format!("Somebody else wrote: {theirs}")));
+            says.extend(theirs.map(|theirs| format!("The other text: {theirs}")));
         }
         says
     }
