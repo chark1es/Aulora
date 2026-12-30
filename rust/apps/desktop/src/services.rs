@@ -387,6 +387,51 @@ fn a_meeting_gets_a_note_after_reading_who_sees_it(cx: &mut TestAppContext) {
     });
 }
 
+/// Eli and Ana are invited. While somebody has the form open, Ana is taken out on another device.
+#[gpui::test]
+fn a_form_that_was_open_for_long_invites_nobody_again(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let rights = [Permission::ViewScheduledCalls, Permission::ScheduleCalls];
+    may(&stage, &["scheduledCalls"], &rights, cx);
+    stage.go("meetings/meeting/m1", cx);
+    follows(&mut stage, "meetings", cx);
+    let start = 1_800_000_000_000_i64 + 3_600_000;
+    let mut meeting = json!({
+        "id": "m1", "title": "Trail review", "description": "", "startsAt": start,
+        "durationMinutes": 30, "leadMinutes": 5, "opensAt": start - 300_000,
+        "endsAt": start + 1_800_000, "channel": null, "inviteOnly": true,
+        "people": ["eli", "ana"], "roles": [], "createdBy": "mira", "status": "scheduled",
+        "locked": false, "call": null, "invited": true, "hosts": true, "early": false,
+        "copied": false,
+    });
+    let all = json!({"meetings": [meeting], "own": [], "waiting": []});
+    stage.snapshot("meetings", 1, all, cx);
+    stage.page(cx);
+    stage.tab_to("Change", cx);
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Title");
+    type_in(stage.window, "New ", cx);
+    meeting["people"] = json!(["eli"]);
+    meeting["leadMinutes"] = json!(10);
+    let event = Server::Event {
+        stream: "meetings".into(),
+        seq: 2,
+        kind: "meeting".into(),
+        data: Some(json!({"id": "m1", "meeting": meeting})),
+    };
+    stage.hear(event, cx);
+    stage.page(cx);
+    stage.tab_to("Save", cx);
+    stage.press("enter", cx);
+    stage.wait("the change", cx, |this, _| {
+        this.left("meetings.update").len() == 1
+    });
+    let args = stage.left("meetings.update")[0]["args"].clone();
+    assert!(args["title"].as_str().unwrap().contains("New"), "{args}");
+    let rest = ["people", "beforePeople", "leadMinutes"];
+    assert!(rest.iter().all(|name| args[*name].is_null()), "{args}");
+}
+
 /// Google Calendar with one calendar, and these events in the days that are shown.
 fn shows_calendar(stage: &mut Stage, events: &Value, cx: &mut TestAppContext) {
     let mut google = connection("active");
@@ -487,4 +532,61 @@ fn the_note_for_an_answer_is_still_there_after_it_was_closed(cx: &mut TestAppCon
     let args = stage.left("calendar.respond")[0]["args"].clone();
     assert_eq!(args["note"], "I bring bread");
     assert!(!stage.page(cx).contains("You wrote a note"));
+}
+
+/// Somebody else changes the event while the question is open.
+#[gpui::test]
+fn a_yes_deletes_only_the_event_that_was_in_the_question(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let day = 1_800_230_400_000_i64;
+    let mut dinner = json!({
+        "calendar": "work", "event": "dinner", "series": null, "title": "Dinner",
+        "description": null, "location": null,
+        "start": {"at": day + 43_200_000, "zone": "Etc/UTC"},
+        "end": {"at": day + 46_800_000, "zone": "Etc/UTC"},
+        "url": null, "guests": [], "tentative": false, "private": false, "version": "v1",
+        "editable": true, "invited": false, "busy": false, "reaches": [], "incomplete": false,
+        "meeting": null,
+    });
+    shows_calendar(&mut stage, &json!([dinner]), cx);
+    let page = stage.page(cx);
+    let label = page.split('"').find(|text| text.starts_with("Dinner"));
+    let label = label.expect("the event is there").to_owned();
+    stage.tab_to(&label, cx);
+    stage.press("enter", cx);
+    stage.page(cx);
+    stage.tab_to("Delete", cx);
+    stage.press("enter", cx);
+    assert!(stage.page(cx).contains("Keep it"));
+
+    dinner["version"] = json!("v2");
+    dinner["guests"] = json!([
+        {"email": "theo@example.com", "name": null, "answer": "needsAction", "note": null,
+            "own": false, "organizer": false},
+    ]);
+    let event = Server::Event {
+        stream: "user:mira".into(),
+        seq: 2,
+        kind: "calendar".into(),
+        data: Some(json!({})),
+    };
+    stage.hear(event, cx);
+    let list = json!({"events": [dinner], "more": false, "since": null});
+    stage.answer("calendar.events", &list, cx);
+    let page = stage.page(cx);
+    assert!(
+        page.contains("Somebody has changed this event meanwhile"),
+        "{page}"
+    );
+    assert!(!page.contains("Keep it"), "{page}");
+    // The next question is about what is there now.
+    stage.tab_to("Delete", cx);
+    stage.press("enter", cx);
+    stage.page(cx);
+    stage.tab_to("Delete without a mail", cx);
+    stage.press("enter", cx);
+    stage.wait("the deletion", cx, |this, _| {
+        this.left("calendar.delete").len() == 1
+    });
+    assert_eq!(stage.left("calendar.delete")[0]["args"]["version"], "v2");
 }

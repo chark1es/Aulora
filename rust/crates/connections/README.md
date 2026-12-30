@@ -58,9 +58,15 @@ an ID: keep the form and its draft until `ended` says what came of it.
 **A new meeting is planned once,** also if the app ends before the answer. The device writes the command and its ID down
 beside the draft before it leaves. Without a clear answer the same one goes again, with the next connection or the next
 `plan`, and the server recognizes it. A form that didn't send it itself finds its ID with `sending`. After a week nobody
-can be sure any more, so it says that somebody has to look. A draft goes by itself once the server has what was sent from it, also if its form is
-closed by then. What somebody has typed since stays, and for a new meeting the draft gets its ID as `of`: whoever saves
-it then changes that meeting and makes no second one.
+can be sure any more, so it says that somebody has to look. A draft goes by itself once the server has what was sent
+from it, also if its form is closed by then. What somebody has typed since stays, and for a new meeting the draft gets
+its ID as `of` and the form that was sent as `was`: whoever saves it then changes that meeting and makes no second one.
+**If the draft is for another place by then, it gets neither.** No change moves a meeting, so what is written for a few
+people would come into a channel where others read it. Say `meeting::ELSEWHERE`, and it stays the draft of a new one.
+
+**A form that changes a meeting keeps what it began from,** as `was`, also in its draft. Before it is saved,
+`Form::follow` takes over what others have changed since, and says what was changed on both sides. Without that, an old
+form would invite somebody again who was taken out on another device.
 
 **The note of an answer** is a draft with the name `reply_draft`. `invite::keep` of `aulora-client-connections` says
 what is in it: a note that somebody emptied isn't the same as no draft. Nobody discards one or sends an answer before

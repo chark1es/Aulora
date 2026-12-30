@@ -475,6 +475,16 @@ camera of someone who hid their room elsewhere stays off until they have agreed 
 `crates/person` a phone could do it too. First measure its time and warmth on real ones, and leave out every other
 picture as computers do.
 
+## A meeting that another host opens to everybody
+
+Somebody writes the description of a meeting for invited people, and another host opens it to its whole channel
+meanwhile. The form takes that over when it is saved, and doesn't say so.
+
+**Why it stays:** the other host wanted it, and may do it a moment later too. The clients all behave the same.
+
+**Proposal:** let `Form::follow` in `client-connections` name it among what a person has to look at, and give the web,
+which has its own, the same sentence.
+
 ## Files that a bot owns
 
 Whoever gives a bot a new token takes over what the bot made itself. If somebody has shared their work with a bot by
@@ -499,13 +509,17 @@ Asking the server about the results each time would cost far more than it helps.
 
 ## What a device can't read of its own words
 
-A store that can't be read for a while counts as unread. Nothing is written over what it has, and it is read again. Five
+A store that can't be read for a while counts as unread. Nothing is written over what it has, and it is read again. Some
 small things are left as they are:
 
 - **A draft of a board or a note that is damaged for good keeps its message.** The app says that it tries again, and
   nobody can throw the draft away. In Drive somebody can (`Drive::start_without_draft`). Boards and notes need such a
   choice too. Until then, what somebody writes in that place is only in memory and is lost when the app ends, also on a
   phone for its unsaved settings, notes about people and new names of files (`screens/src/keeping.rs`).
+- **"Discard changes" can take older words along that came in the same moment.** Settings, notes about people and cards
+  join words from an earlier start with what is typed, once the store can be read again. If somebody holds the button
+  just then, both go. They wanted to discard something there, and it takes a store that couldn't be read at first. Only
+  a question would help, with every "Discard changes".
 - **Drive's list of files with unsaved words can be damaged itself.** Then a new one takes its place, and the person is
   told. The drafts are still there, but each is only found when somebody opens its file.
 - **If somebody has left a workspace and that list can't be read, erasing waits until it can.** Nothing of the workspace

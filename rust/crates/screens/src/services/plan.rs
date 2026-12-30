@@ -5,11 +5,11 @@ use aulora_account::Account;
 use aulora_api::{
     Id,
     access::{ChannelKind, Permission},
-    meetings::{CreateMeeting, UpdateMeeting},
+    meetings::{CreateMeeting, Meeting, UpdateMeeting},
 };
 use aulora_client_connections::{
     day::{DAY, Date, MINUTE, Offset, local},
-    meeting::Form,
+    meeting::{Form, NO_BASE},
     words::length,
 };
 use aulora_connections::Meetings;
@@ -65,16 +65,21 @@ pub enum Set {
 struct Kept {
     form: Form,
     of: Option<Id>,
+    was: Option<Form>,
 }
 
 pub(crate) struct Plan {
     pub form: Form,
     /// The meeting that it changes.
     pub of: Option<Id>,
+    /// That meeting as it was when this began from it.
+    pub was: Option<Form>,
     /// Someone has filled something in.
     pub is_touched: bool,
     /// On its way to the server.
     pub sent: Option<Id>,
+    /// What that will have made of the meeting.
+    pub going: Option<Form>,
     pub problem: Option<String>,
 }
 
@@ -115,22 +120,36 @@ fn with_own(usual: &[i64], own: Option<i64>) -> Vec<i64> {
 }
 
 impl Plan {
-    pub fn new(form: Form, of: Option<Id>) -> Self {
+    pub fn new(form: Form) -> Self {
         Self {
             form,
-            of,
+            of: None,
+            was: None,
             is_touched: false,
             sent: None,
+            going: None,
             problem: None,
+        }
+    }
+
+    /// The form that changes this meeting.
+    pub fn of(meeting: &Meeting, offset: Offset) -> Self {
+        let form = Form::of(meeting, offset);
+        Self {
+            of: Some(meeting.id.clone()),
+            was: Some(form.clone()),
+            ..Self::new(form)
         }
     }
 
     /// Nothing if there is none, or if another version wrote it and this one can't read it.
     pub fn read(text: &str) -> Option<Self> {
-        let Kept { form, of } = serde_json::from_str(text).ok()?;
+        let Kept { form, of, was } = serde_json::from_str(text).ok()?;
         Some(Self {
+            of,
+            was,
             is_touched: true,
-            ..Self::new(form, of)
+            ..Self::new(form)
         })
     }
 
@@ -138,6 +157,7 @@ impl Plan {
         let kept = Kept {
             form: self.form.clone(),
             of: self.of.clone(),
+            was: self.was.clone(),
         };
         serde_json::to_string(&kept).unwrap_or_default()
     }
@@ -156,13 +176,31 @@ impl Plan {
         }
     }
 
-    /// Nothing if it changes nothing.
+    /// The server has done what was sent, and somebody has gone on with the form meanwhile. `made` is
+    /// the ID of a new meeting. False if this is for another place than that one: then it stays the
+    /// form of a new meeting.
+    pub fn goes_on(&mut self, made: Option<Id>) -> bool {
+        self.sent = None;
+        let going = self.going.take();
+        if self.of.is_some() {
+            self.was = going.or(self.was.take());
+            return true;
+        }
+        let was = going.and_then(|going| self.form.since(&going));
+        if let Some((of, was)) = made.zip(was) {
+            (self.of, self.was) = (Some(of), Some(was));
+        }
+        self.of.is_some()
+    }
+
+    /// Nothing if it changes nothing. What others have changed since this began is in the form then,
+    /// so write that down.
     pub(super) fn command(
-        &self,
+        &mut self,
         meetings: &Meetings,
         now: i64,
         offset: Offset,
-    ) -> Result<Option<Command>, &'static str> {
+    ) -> Result<Option<Command>, String> {
         let Some(of) = &self.of else {
             let new = self.form.create(now, offset)?;
             return Ok(Some(Command::New(Box::new(new))));
@@ -170,6 +208,13 @@ impl Plan {
         let there = meetings
             .get(of)
             .ok_or("This meeting isn’t here any more.")?;
+        let newest = Form::of(there, offset);
+        let was = self.was.as_ref().ok_or(NO_BASE)?;
+        let both = self.form.follow(was, &newest);
+        self.was = Some(newest);
+        if let Some(both) = both {
+            return Err(both);
+        }
         let change = self.form.update(there, now, offset)?;
         Ok(change.map(|change| Command::Change(Box::new(change))))
     }
@@ -258,7 +303,7 @@ mod tests {
     fn a_draft_comes_back_as_it_was() {
         let id = |text: &str| Id::new(text).unwrap();
         let day = Date::parse("2027-03-01").unwrap();
-        let mut plan = Plan::new(Form::new(day, 600), None);
+        let mut plan = Plan::new(Form::new(day, 600));
         assert!(!plan.is_touched);
         plan.form.title = "Roadmap".into();
         for set in [

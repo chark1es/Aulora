@@ -973,15 +973,15 @@ impl TranscriptView {
         };
         // What is on its way can't be taken back here.
         let leave = (is_question || !waits).then(|| {
-            let leave = cx.listener(move |this: &mut Self, _, w, cx| match is_question {
-                true => this.leave(w, cx),
-                false => this.discard(w, cx),
-            });
-            let words = match doing.known.is_empty() {
-                true => "Cancel",
-                false => "Discard",
-            };
-            look.button("doing.leave", words, Kind::Other, leave)
+            // They are two buttons, because words from another window can come while the pointer is
+            // down on the first one.
+            if is_question || doing.known.is_empty() {
+                let leave = cx.listener(|this: &mut Self, _, w, cx| this.leave(w, cx));
+                look.button("doing.leave", "Cancel", Kind::Other, leave)
+            } else {
+                let drop = cx.listener(|this: &mut Self, _, w, cx| this.discard(w, cx));
+                look.button("doing.discard", "Discard", Kind::Other, drop)
+            }
         });
         stack()
             .p_4()

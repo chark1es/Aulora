@@ -526,9 +526,10 @@ impl DocView {
                 cx.notify();
             })
         });
-        let words_on = match doc.unsaved() {
-            Some(_) if copy.is_some() && !self.is_there() => "Drop mine",
-            _ => "Go on",
+        // Two buttons, so that a pointer that is down on the first one never drops anything.
+        let (name, words_on) = match doc.unsaved() {
+            Some(_) if copy.is_some() && !self.is_there() => ("drop-mine", "Drop mine"),
+            _ => ("go-on", "Go on"),
         };
         Some(
             div()
@@ -549,7 +550,7 @@ impl DocView {
                         .flex_wrap()
                         .gap_2()
                         .children(copy)
-                        .child(self.press("go-on", words_on, true, cx, |this, _, cx| {
+                        .child(self.press(name, words_on, true, cx, |this, _, cx| {
                             this.end(None, cx);
                         })),
                 ),

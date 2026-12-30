@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    day::{Date, MINUTE, Moment, Offset, local, moment},
+    day::{Date, MINUTE, Moment, Offset, clock, local, moment},
     words::ahead,
 };
 
@@ -57,6 +57,14 @@ pub fn invitees<'a>(
 pub const STREAM: &str = "meetings";
 /// What a form says that somebody went on with while it was sent.
 pub const NEWER: &str = "The meeting is saved. What you changed since then isn’t yet.";
+/// The same if they have chosen another place meanwhile, so that the form is for another meeting.
+pub const ELSEWHERE: &str = "The meeting is planned as you sent it first. This one is for another \
+    place, so it will be a second one.";
+/// No change moves a meeting. In another place, others could read what is written for this one.
+pub const STAYS: &str = "A meeting can’t move to another place. Plan a new one there.";
+/// A draft that doesn't say what it began from.
+pub const NO_BASE: &str = "This draft is from another version of Aulora. Copy what you need, discard \
+    it, and change the meeting again.";
 /// The server lets a start be so much in the past.
 const TOLERANCE: i64 = MINUTE;
 
@@ -406,6 +414,24 @@ pub struct Form {
     pub roles: Vec<Id>,
 }
 
+/// Takes over what others have made of a value, unless it was changed here too. True if it was
+/// changed on both sides.
+fn follow<T: PartialEq + Clone>(own: &mut T, was: &T, now: &T) -> bool {
+    if own == was {
+        own.clone_from(now);
+    }
+    was != now && own != now
+}
+
+/// What others have made of a list, with what was added and taken out here.
+fn merged(own: &[Id], was: &[Id], now: &[Id]) -> Vec<Id> {
+    let stays = now.iter();
+    let stays = stays.filter(|id| own.contains(id) || !was.contains(id));
+    let new = own.iter();
+    let new = new.filter(|id| !was.contains(id) && !now.contains(id));
+    stays.chain(new).cloned().collect()
+}
+
 impl Form {
     pub fn new(first: Date, from: u16) -> Self {
         Self {
@@ -436,6 +462,80 @@ impl Form {
             people: meeting.people.clone(),
             roles: meeting.roles.clone(),
         }
+    }
+
+    /// What the meeting is once the server has made it of this form.
+    pub fn planned(&self) -> Self {
+        let named = self.names_people();
+        let list = |ids: &[Id]| if named { ids.to_vec() } else { vec![] };
+        Self {
+            title: self.title.trim().into(),
+            description: self.description.trim().into(),
+            invite_only: named,
+            people: list(&self.people),
+            roles: list(&self.roles),
+            ..self.clone()
+        }
+    }
+
+    /// A new meeting was made of `sent`, and somebody has gone on with the form. What this one
+    /// changes then, see [`Form::follow`]. Nothing if it is for another place: then it is another
+    /// meeting.
+    pub fn since(&self, sent: &Self) -> Option<Self> {
+        (self.channel == sent.channel).then(|| sent.planned())
+    }
+
+    /// Others have made `now` of the meeting that this form began from as `was`. It takes that over
+    /// where nothing was changed here, so that saving it undoes nothing of theirs and invites nobody
+    /// again. If the same was changed on both sides, this says what, and a person decides.
+    ///
+    /// Call it before [`Form::update`], and keep `now` as what the form begins from.
+    pub fn follow(&mut self, was: &Self, now: &Self) -> Option<String> {
+        let mut both = vec![];
+        for (what, own, was, now) in [
+            ("The title", &mut self.title, &was.title, &now.title),
+            (
+                "The description",
+                &mut self.description,
+                &was.description,
+                &now.description,
+            ),
+        ] {
+            let mut text = own.trim().to_owned();
+            let is_contested = follow(&mut text, was, now);
+            if text != own.trim() {
+                *own = text;
+            }
+            if is_contested {
+                both.push(format!("{what} is “{now}” now."));
+            }
+        }
+        if follow(&mut self.first, &was.first, &now.first) {
+            both.push(format!("The day is {} now.", now.first));
+        }
+        if follow(&mut self.from, &was.from, &now.from) {
+            both.push(format!("The start is {} now.", clock(now.from)));
+        }
+        if follow(&mut self.minutes, &was.minutes, &now.minutes) {
+            both.push(match now.minutes {
+                Some(minutes) => format!("The length is {minutes} min now."),
+                None => "It has no fixed end now.".to_owned(),
+            });
+        }
+        if follow(&mut self.lead, &was.lead, &now.lead) {
+            both.push(format!("People can join {} min before now.", now.lead));
+        }
+        // There are only two, so nobody can have made something else of it.
+        follow(&mut self.invite_only, &was.invite_only, &now.invite_only);
+        self.people = merged(&self.people, &was.people, &now.people);
+        self.roles = merged(&self.roles, &was.roles, &now.roles);
+        (!both.is_empty()).then(|| {
+            let both = both.join(" ");
+            format!(
+                "Somebody else has changed this meanwhile. {both} Save again to put yours in its \
+                 place."
+            )
+        })
     }
 
     /// Whether people are named one by one, and the others stay out.
@@ -520,7 +620,8 @@ impl Form {
         })
     }
 
-    /// Only what changed, so that nobody else's change is undone. Nothing if nothing did.
+    /// Only what differs from the meeting as it is now. Nothing if nothing does. First let the form
+    /// [follow](Form::follow) the meeting, or this undoes what others have changed.
     pub fn update(
         &self,
         meeting: &Meeting,
@@ -528,6 +629,9 @@ impl Form {
         offset: Offset,
     ) -> Result<Option<UpdateMeeting>, &'static str> {
         self.check()?;
+        if self.channel != meeting.channel {
+            return Err(STAYS);
+        }
         let was = Self::of(meeting, offset);
         let moved = (self.first, self.from) != (was.first, was.from);
         let starts_at = moved.then(|| self.starts_at(offset));
@@ -767,6 +871,63 @@ mod tests {
         assert_eq!((update.starts_at, update.duration_minutes), (None, None));
         form.from = 60;
         assert!(form.update(&meeting, now, &utc).is_err());
+    }
+
+    #[test]
+    fn a_form_undoes_nothing_that_others_have_changed() {
+        let start = at("2027-06-24", 600);
+        let now = start - 60 * MINUTE;
+        let mut meeting = meeting("Roadmap", start, 30);
+        meeting.people = vec![id("eli"), id("ana")];
+        let was = Form::of(&meeting, &utc);
+        let mut form = was.clone();
+        form.title = "Plan ".into();
+        form.people.push(id("theo"));
+
+        // On another device Ana is taken out, Nina is invited, and it takes longer.
+        meeting.people = vec![id("eli"), id("nina")];
+        meeting.duration_minutes = Some(60);
+        let newest = Form::of(&meeting, &utc);
+        assert_eq!(form.follow(&was, &newest), None);
+        let update = form.update(&meeting, now, &utc).unwrap().unwrap();
+        assert_eq!(update.title.as_deref(), Some("Plan"));
+        assert_eq!(update.people, Some(vec![id("eli"), id("nina"), id("theo")]));
+        assert_eq!(update.duration_minutes, None);
+
+        // Whoever has only changed the title invites nobody.
+        let mut form = was.clone();
+        form.title = "Plan".into();
+        assert_eq!(form.follow(&was, &newest), None);
+        let update = form.update(&meeting, now, &utc).unwrap().unwrap();
+        assert_eq!((update.people, update.roles), (None, None));
+
+        // The same place in both: somebody decides, and the next try goes on from there.
+        meeting.title = "Trail".into();
+        let latest = Form::of(&meeting, &utc);
+        let words = form.follow(&newest, &latest).unwrap();
+        assert!(words.contains("The title is “Trail” now."), "{words}");
+        assert_eq!(form.title, "Plan");
+        assert_eq!(form.follow(&latest, &latest), None);
+    }
+
+    #[test]
+    fn a_form_for_another_place_changes_no_meeting() {
+        let mut sent = Form::new(date("2027-06-24"), 600);
+        sent.title = " Roadmap ".into();
+        sent.channel = Some(id("hall"));
+        // This was chosen before the channel, and nobody is invited in an open one.
+        sent.people = vec![id("eli")];
+        let mut newer = sent.clone();
+        newer.title = "Roof".into();
+        let was = newer.since(&sent).unwrap();
+        assert_eq!((was.title.as_str(), was.people.len()), ("Roadmap", 0));
+
+        newer.channel = None;
+        assert_eq!(newer.since(&sent), None);
+        let mut meeting = meeting("Roadmap", at("2027-06-24", 600), 30);
+        meeting.channel = Some(id("hall"));
+        let now = at("2027-06-24", 540);
+        assert_eq!(newer.update(&meeting, now, &utc), Err(STAYS));
     }
 
     #[test]

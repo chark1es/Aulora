@@ -9,7 +9,7 @@ use aulora_api::{
     meetings::Meeting,
 };
 use aulora_client_connections::{
-    calendar::{Change, Entry, Key, Span},
+    calendar::{Asked, CHANGED, Change, Entry, Key, Span},
     invite::{self, Invite},
     words::length,
 };
@@ -43,6 +43,10 @@ struct Own {
     notify: RwSignal<bool>,
     /// The note is too long.
     problem: RwSignal<bool>,
+    /// The state of the event that the question before deleting is about.
+    asked: RwSignal<Option<Asked>>,
+    /// It was another one before somebody had said yes.
+    changed: RwSignal<bool>,
 }
 
 pub fn details(face: Face, desk: Desk, about: About) -> AnyView {
@@ -57,11 +61,14 @@ pub fn details(face: Face, desk: Desk, about: About) -> AnyView {
         note: RwSignal::new(String::new()),
         notify: RwSignal::new(false),
         problem: RwSignal::new(false),
+        asked: RwSignal::new(None),
+        changed: RwSignal::new(false),
     };
     Effect::new(move |_| {
         about.chosen.with(|_| ());
         if about.open.get() {
             own.doing.set(Doing::Look);
+            own.changed.set(false);
         }
     });
     let title = Signal::derive(move || {
@@ -162,6 +169,15 @@ fn of_event(face: Face, desk: Desk, event: Event, own: Own, open: RwSignal<bool>
     let said = invite::own(&event).map(|own| own.answer);
     let there = event.url.clone().and_then(page_of);
     let others = invite::has_guests(&event);
+    let asked_now = Asked::of(&event);
+    let is_other = own
+        .asked
+        .with_untracked(|asked| asked.as_ref() != Some(&asked_now));
+    if own.doing.get_untracked() == Doing::Delete && is_other {
+        // A yes is only about the event that was in the question.
+        own.doing.set(Doing::Look);
+        own.changed.set(true);
+    }
     let event = StoredValue::new(event);
     let edit = move |_| {
         open.set(false);
@@ -176,6 +192,7 @@ fn of_event(face: Face, desk: Desk, event: Event, own: Own, open: RwSignal<bool>
     let turn = move |doing: Doing| {
         own.doing.set(doing);
         own.problem.set(false);
+        own.changed.set(false);
         once_drawn(move || {
             if let Some(frame) = frame.try_get_untracked().flatten() {
                 let _ = frame.focus();
@@ -338,6 +355,7 @@ fn of_event(face: Face, desk: Desk, event: Event, own: Own, open: RwSignal<bool>
                         type="button"
                         on:click=move |_| {
                             own.reach.set(Reach::One);
+                            own.asked.set(Some(event.with_value(Asked::of)));
                             turn(Doing::Delete);
                         }
                     >
@@ -366,6 +384,10 @@ fn of_event(face: Face, desk: Desk, event: Event, own: Own, open: RwSignal<bool>
     view! {
         {(asked != Invite::No).then(answers)}
         {change.why_not().map(|why| view! { <p class="hint">{why}</p> })}
+        {move || {
+            let changed = own.changed.get();
+            changed.then(|| view! { <p class="problem" role="alert">{CHANGED}</p> })
+        }}
         <div class="stack" tabindex="-1" node_ref=frame>
             {move || match shown.get() {
                 0 => usual(),

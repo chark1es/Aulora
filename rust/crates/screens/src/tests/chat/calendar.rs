@@ -331,6 +331,34 @@ fn an_event_is_deleted_only_after_a_question() {
     assert_eq!(phone.row("Deleting “Standup”").detail, "Not sent yet");
 }
 
+/// Somebody else changes the event while the question is open, and its page is below that.
+#[test]
+fn a_yes_deletes_only_the_event_that_was_in_the_question() {
+    for what in ["version", "seriesVersion"] {
+        let mut phone = Phone::new().scheduled("write");
+        phone.press("Calendar");
+        phone.answer(EVENTS, events(&[standup(), trip()]));
+        phone.press("Trip");
+        phone.press("Delete");
+        assert_eq!(phone.title(), "Delete “Trip”?");
+        let mut newer = trip();
+        newer[what] = json!("v2");
+        newer["title"] = json!("Trip for all");
+        newer["guests"] = standup()["guests"].clone();
+        phone.tell("user:mira", "calendar", json!({}));
+        assert!(phone.answer(EVENTS, events(&[standup(), newer])));
+        phone.press("Delete");
+        assert!(phone.left("calendar.delete").is_empty(), "{what}");
+        assert!(status(&mut phone.client).starts_with("Somebody has changed this event"));
+        // The next question is about what is there now.
+        phone.press("Delete");
+        assert_eq!(phone.title(), "Delete “Trip for all”?");
+        phone.press("Delete without a mail");
+        let args = phone.args("calendar.delete");
+        assert_eq!(args[what], "v2");
+    }
+}
+
 /// The stand-up as one of a series, which someone may change.
 fn series() -> Value {
     let mut own = standup();
@@ -485,6 +513,47 @@ fn whoever_cancels_an_answer_keeps_a_note_that_they_have_not_seen() {
     phone.press("Yes");
     assert_eq!(phone.reply_note(), "I bring bread");
     assert!(!phone.sheet(&REPLY).fields[0].is_locked);
+}
+
+/// The buttons stay as they are under a finger, whatever comes meanwhile.
+#[test]
+fn a_finger_on_cancel_discards_no_note_that_comes_before_it_is_lifted() {
+    let mut phone = Phone::new().answering(None);
+    phone.put(&REPLY, 0, "I bring bread");
+    phone.act(&Action::Back);
+    phone.is_left();
+    let stores = phone.stores.into_iter();
+    let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
+    let mut phone = Phone::start_as(stores.collect(), true).answering(None);
+    let below = phone.sheet(&REPLY).buttons.remove(0);
+    assert_eq!(below.label, "Cancel");
+    phone.is_slow = false;
+    phone.settle(vec![]);
+    let labels = phone.sheet(&REPLY).buttons.into_iter().map(|one| one.label);
+    assert_eq!(labels.collect::<Vec<_>>(), ["Send the answer", "Discard"]);
+    phone.act(&below.action);
+    assert_eq!(phone.title(), "Standup");
+    phone.press("Yes");
+    assert_eq!(phone.reply_note(), "I bring bread");
+}
+
+/// The same for a form in which nobody had done anything when the finger came down.
+#[test]
+fn a_finger_on_cancel_discards_no_form() {
+    let mut phone = Phone::new().scheduled("write");
+    phone.press("Calendar");
+    phone.press("New event");
+    let buttons = phone.sheet(&FORM).buttons;
+    let below = buttons
+        .into_iter()
+        .find(|one| one.label == "Cancel")
+        .unwrap();
+    phone.put(&FORM, 0, "Dentist");
+    phone.act(&below.action);
+    phone.press("Go on with your event");
+    phone.client.page_is_new(phone.account, &FORM);
+    let fill = phone.sheet(&FORM).fields.remove(0).fill.unwrap();
+    assert_eq!(fill.text, "Dentist");
 }
 
 #[test]
