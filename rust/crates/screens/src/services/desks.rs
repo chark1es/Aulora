@@ -16,7 +16,7 @@ use aulora_client_connections::{
     day::{Date, Offset, local, start_of},
     event::{self, soon},
     invite::{self, Invite},
-    meeting::{Form, NEWER},
+    meeting::{ELSEWHERE, Form, NEWER, STAYS},
 };
 use aulora_connections::{
     Back, Part as About, Say, Services, Shown, Step, Subject, UNREADABLE, Wish, comment_draft,
@@ -237,6 +237,12 @@ impl Desk {
         if let Some(plan) = self.plan.as_mut().filter(|plan| plan.sent.is_none()) {
             plan.sent = self.services.sending(DRAFT).cloned();
         }
+        if let Some(plan) = self.plan.as_mut().filter(|plan| plan.sent.is_some())
+            && plan.going.is_none()
+        {
+            let going = self.services.sent_text(DRAFT).and_then(Plan::read);
+            plan.going = going.map(|going| going.form.planned());
+        }
     }
 
     /// Whether the server has answered the form.
@@ -251,10 +257,10 @@ impl Desk {
                 let is_newer = self.keep_at.is_some() || draft.is_some_and(|text| !text.is_empty());
                 if let Some(plan) = self.plan.as_mut().filter(|_| is_newer) {
                     // Somebody went on writing before it was sent again. That is a change of the
-                    // meeting that is there now.
-                    plan.sent = None;
-                    plan.of = plan.of.take().or(serde_json::from_value(answer).ok());
-                    plan.problem = Some(NEWER.to_owned());
+                    // meeting that is there now, if it is for the same place.
+                    let is_change = plan.goes_on(serde_json::from_value(answer).ok());
+                    let words = if is_change { NEWER } else { ELSEWHERE };
+                    plan.problem = Some(words.to_owned());
                     return;
                 }
                 let is_new = self.plan.take().is_some_and(|plan| plan.of.is_none());
@@ -275,7 +281,7 @@ impl Desk {
             }
             Err(failure) => {
                 if let Some(plan) = &mut self.plan {
-                    plan.sent = None;
+                    (plan.sent, plan.going) = (None, None);
                     plan.problem = Some(failure.message);
                 }
             }
@@ -404,6 +410,11 @@ impl Desk {
     /// Something other than a field of the form.
     pub fn set(&mut self, set: &Set, now: Now) {
         if let Some(plan) = self.plan.as_mut().filter(|plan| plan.sent.is_none()) {
+            // The list of places can still be open from before the meeting was there.
+            if matches!(set, Set::Place(_)) && plan.of.is_some() {
+                plan.problem = Some(STAYS.to_owned());
+                return;
+            }
             plan.set(set);
             self.touched(now);
         }
@@ -437,7 +448,7 @@ impl Desk {
             return Some(of.as_ref() != Some(meeting));
         }
         if let Some(one) = self.services.meetings().get(meeting) {
-            let plan = Plan::new(Form::of(one, offset), Some(one.id.clone()));
+            let plan = Plan::of(one, offset);
             self.leave_fields(&Text::Meeting);
             self.plan = Some(plan);
         }
@@ -570,7 +581,7 @@ impl Desk {
             form.minutes = Some(minutes.clamp(MIN_DURATION, MAX_DURATION));
         }
         self.leave_fields(&Text::Meeting);
-        self.plan = Some(Plan::new(form, None));
+        self.plan = Some(Plan::new(form));
         Some(false)
     }
 
@@ -900,7 +911,7 @@ impl Desks {
             desk.leave_fields(&Text::Meeting);
             desk.plan = Some(desk.kept().unwrap_or_else(|| {
                 let (first, from) = soon(server, offset);
-                Plan::new(Form::new(first, from), None)
+                Plan::new(Form::new(first, from))
             }));
             desk.adopt();
         }
@@ -1043,19 +1054,26 @@ impl Desks {
         offset: Offset,
         now: Now,
     ) -> Outcome {
-        let mut out = self.write_down(accounts, account, now);
         let Some(server) = accounts.account(account).map(|own| time(own, now)) else {
-            return out;
+            return self.write_down(accounts, account, now);
         };
         let Some(desk) = self.0.get_mut(&account) else {
+            return Outcome::default();
+        };
+        let plan = desk.plan.as_mut().filter(|plan| plan.sent.is_none());
+        let command = plan.map(|plan| plan.command(desk.services.meetings(), server, offset));
+        // Before it leaves, and with what others have changed meanwhile.
+        desk.keep_at.get_or_insert(now.ticks);
+        let mut out = self.write_down(accounts, account, now);
+        let Some((desk, command)) = self.0.get_mut(&account).zip(command) else {
             return out;
         };
         let Some(plan) = desk.plan.as_mut().filter(|plan| plan.sent.is_none()) else {
             return out;
         };
-        let (sent, step) = match plan.command(desk.services.meetings(), server, offset) {
+        let (sent, step) = match command {
             Err(why) => {
-                plan.problem = Some(why.to_owned());
+                plan.problem = Some(why);
                 return out;
             }
             // It has nothing new, so there is nothing to do.

@@ -9,7 +9,7 @@ use aulora_client_connections::{
     calendar::Span,
     day::{Date, Offset, clock as show_clock, local, read_clock},
     event::soon,
-    meeting::{Door, Form, NOTE_FOR_ALL, Note, invitees},
+    meeting::{Door, ELSEWHERE, Form, NEWER, NO_BASE, NOTE_FOR_ALL, Note, invitees},
     words::length,
 };
 use aulora_connections::{Hosted, Loaded, Meetings, Say, Services};
@@ -36,7 +36,6 @@ use crate::{
 };
 
 const DRAFT: &str = "meeting";
-const NEWER: &str = "The meeting is saved. What you changed since then isn’t yet.";
 const UNREAD: &str =
     "Aulora doesn’t know yet whether you have begun a meeting here. Try again in a moment.";
 
@@ -49,6 +48,8 @@ struct Rough {
     /// The meeting that it changes. `aulora-connections` writes it here for a new one that was made
     /// while somebody went on typing.
     of: Option<Id>,
+    /// That meeting as it was when this began from it. It comes and goes with `of`.
+    was: Option<Form>,
 }
 
 struct Plan {
@@ -63,6 +64,8 @@ struct Plan {
     problem: Option<SharedString>,
     /// It is on its way to the server.
     sent: Option<Id>,
+    /// What that will have made of the meeting.
+    going: Option<Form>,
     /// Where somebody has sent it.
     window: Option<AnyWindowHandle>,
     _follows: Vec<Subscription>,
@@ -166,6 +169,7 @@ impl Plan {
             known: String::new(),
             problem: None,
             sent: None,
+            going: None,
             window: None,
             _follows: follows,
         }
@@ -186,6 +190,19 @@ impl Plan {
         let times = times.map(|((field, before), now)| (field, before, now));
         take_over(texts.into_iter().chain(times), cx);
         self.rough = new;
+    }
+
+    /// Takes over what others have made of the meeting since this began, or says what was changed
+    /// on both sides.
+    fn catch_up(&mut self, newest: Form, cx: &mut App) -> Result<(), String> {
+        let was = self.rough.was.as_ref().ok_or(NO_BASE)?;
+        let mut new = self.rough.clone();
+        let both = new.form.follow(was, &newest);
+        new.typed = typed(&new.form);
+        new.was = Some(newest);
+        let text = serde_json::to_string(&new).unwrap_or_default();
+        self.follow(&text, cx);
+        both.map_or(Ok(()), Err)
     }
 
     fn read(&mut self, cx: &App) {
@@ -356,6 +373,7 @@ impl MeetingsView {
                 typed: typed(&form),
                 form,
                 of: None,
+                was: None,
             }
         });
         self.show(rough, w, cx);
@@ -375,6 +393,7 @@ impl MeetingsView {
         let form = Form::of(meeting, &offset);
         let rough = Rough {
             typed: typed(&form),
+            was: Some(form.clone()),
             form,
             of: Some(meeting.id.clone()),
         };
@@ -500,14 +519,21 @@ impl MeetingsView {
                 let new = made.as_str().and_then(Id::new);
                 let services = model.read(cx).services(cx);
                 let draft = services.and_then(|services| services.draft(DRAFT));
-                if draft.is_some_and(|draft| !draft.is_empty()) {
-                    // Somebody went on writing. That is a change of the meeting that is there now.
+                if let Some(draft) = draft.filter(|draft| !draft.is_empty()) {
+                    // Somebody went on writing. That is a change of the meeting that is there now,
+                    // if it is for the same place. The services have written into the draft whether
+                    // it is.
+                    let draft = draft.to_owned();
+                    let (is_old, going) = (plan.rough.of.is_some(), plan.going.take());
                     plan.sent = None;
-                    if plan.rough.of.is_none() {
-                        plan.rough.of = new;
+                    plan.follow(&draft, cx);
+                    if is_old && going.is_some() {
+                        plan.rough.was = going;
+                        keep(model, plan, cx);
                     }
-                    plan.problem = Some(NEWER.into());
-                    keep(model, plan, cx);
+                    let is_change = plan.rough.of.is_some();
+                    let words = if is_change { NEWER } else { ELSEWHERE };
+                    plan.problem = Some(words.into());
                     return;
                 }
                 let route = new.filter(|_| plan.rough.of.is_none());
@@ -522,7 +548,7 @@ impl MeetingsView {
                 });
             }
             Some(Err(failure)) => {
-                plan.sent = None;
+                (plan.sent, plan.going) = (None, None);
                 plan.problem = Some(failure.message.into());
             }
         }
@@ -1063,18 +1089,21 @@ fn send(
     offset: Offset,
     now: i64,
     cx: &mut App,
-) -> Result<Option<Id>, &'static str> {
+) -> Result<Option<Id>, String> {
     plan.rough.settle()?;
-    let form = &plan.rough.form;
-    if form.lead > MAX_LEAD {
-        return Err("People can join at most two hours before the start.");
+    if plan.rough.form.lead > MAX_LEAD {
+        return Err("People can join at most two hours before the start.".into());
     }
     let mut sent = None;
     if let Some(of) = &plan.rough.of {
         let services = model.read(cx).services(cx);
         let there = services.and_then(|services| services.meetings().get(of));
-        let there = there.ok_or("This meeting isn’t here any more.")?;
-        let Some(update) = form.update(there, now, offset)? else {
+        let there = there.ok_or("This meeting isn’t here any more.")?.clone();
+        let is_free = plan.catch_up(Form::of(&there, offset), cx);
+        // Before it leaves, and with what others have changed meanwhile.
+        keep(model, plan, cx);
+        is_free?;
+        let Some(update) = plan.rough.form.update(&there, now, offset)? else {
             return Ok(None);
         };
         model.update(cx, |model, cx| {
@@ -1085,7 +1114,9 @@ fn send(
             });
         });
     } else {
-        let create = form.create(now, offset)?;
+        let create = plan.rough.form.create(now, offset)?;
+        // The services compare what is written later with this, and the times are settled only now.
+        keep(model, plan, cx);
         model.update(cx, |model, cx| {
             model.drive(cx, |services, accounts, now| {
                 let (op, step) = services.plan(accounts, &create, now);
@@ -1094,8 +1125,9 @@ fn send(
             });
         });
     }
-    sent.map(Some)
-        .ok_or("This device can’t do that right now. Try again.")
+    plan.going = sent.is_some().then(|| plan.rough.form.planned());
+    let sent = sent.ok_or("This device can’t do that right now. Try again.")?;
+    Ok(Some(sent))
 }
 
 /// Whether it is on its way, also from another window.
@@ -1288,6 +1320,7 @@ mod tests {
             typed: typed(&form),
             form,
             of: None,
+            was: None,
         };
         assert_eq!(rough.typed, ["2027-03-01", "10:00", "30", "5"]);
         assert_eq!(rough.settle(), Ok(()));
@@ -1303,8 +1336,10 @@ mod tests {
         // The services write this into it, once a new one is there that somebody went on with.
         let mut text: serde_json::Value = serde_json::from_str(&text).unwrap();
         text["of"] = "m1".into();
+        text["was"] = text["form"].clone();
         let rough: Rough = serde_json::from_value(text).unwrap();
         assert_eq!(rough.of, Id::new("m1"));
+        assert_eq!(rough.was, Some(rough.form));
     }
 
     #[test]

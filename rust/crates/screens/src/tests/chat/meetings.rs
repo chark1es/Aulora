@@ -301,6 +301,102 @@ fn a_meeting_without_an_answer_goes_again_as_it_was() {
     assert_eq!(form(&phone).fields.remove(0).fill.unwrap().text, "Roof");
 }
 
+/// It was sent for a channel that is open to everybody there. What is written after that is for one
+/// person, in a room of its own.
+#[test]
+fn what_is_written_for_a_few_people_never_gets_into_an_open_meeting_that_was_sent_first() {
+    let mut phone = planned(&[]);
+    phone.press("Meetings");
+    phone.press("Plan a meeting");
+    phone.put(&FORM, 0, "Roadmap");
+    phone.press("Where");
+    phone.press("hall");
+    phone.button(&FORM, "Plan it");
+    assert_eq!(phone.args("meetings.create")["channel"], "hall");
+    for _ in 0..6 {
+        phone.refuse("meetings.create", Code::Unavailable);
+    }
+
+    phone.press("Where");
+    phone.press("A room of its own");
+    phone.press("People");
+    let theo = person("theo", "Theo Park", None);
+    phone.answer(DIRECTORY, json!({"items": [theo], "next": null}));
+    phone.press("Theo Park");
+    phone.act(&Action::Back);
+    phone.put(&FORM, 1, "Who has to go");
+    phone.button(&FORM, "Plan it");
+    assert_eq!(phone.args("meetings.create")["description"], "");
+    let mut made = meeting("m9", NOW.unix + HOUR);
+    (made["channel"], made["inviteOnly"], made["hosts"]) =
+        (json!("hall"), json!(false), json!(true));
+    phone.tell("meetings", "meeting", json!({"id": "m9", "meeting": made}));
+    phone.finish("meetings.create", json!("m9"));
+
+    // It stays the form of a new meeting, and says why.
+    assert!(status(&mut phone.client).contains("will be a second one"));
+    assert_eq!(form(&phone).buttons[0].label, "Plan it");
+    phone.button(&FORM, "Plan it");
+    assert!(phone.left("meetings.update").is_empty());
+    let args = phone.args("meetings.create");
+    assert_eq!(args["description"], "Who has to go");
+    assert_eq!(
+        (&args["channel"], &args["people"]),
+        (&Value::Null, &json!(["theo"]))
+    );
+}
+
+/// The list of places is open while the answer comes, and then the meeting is there.
+#[test]
+fn a_meeting_that_is_there_goes_to_no_other_place() {
+    let mut own = meeting("roadmap", NOW.unix + HOUR);
+    (own["channel"], own["inviteOnly"], own["hosts"]) = (json!("hall"), json!(false), json!(true));
+    own["people"] = json!([]);
+    let mut phone = planned(&[own]);
+    at(&mut phone, "roadmap");
+    phone.press("Change");
+    phone.put(&FORM, 1, "Who has to go");
+    let set = Act::Set(crate::services::Set::Place(None));
+    phone.act(&Action::Services(phone.account, set));
+    assert!(status(&mut phone.client).contains("can’t move"));
+    assert_eq!(phone.row("Where").detail, "hall");
+}
+
+/// Theo and Ana are invited. While somebody has the form open, Ana is taken out elsewhere.
+#[test]
+fn a_form_that_was_open_for_long_invites_nobody_again() {
+    for ends in [false, true] {
+        let mut own = meeting("roadmap", NOW.unix + HOUR);
+        own["hosts"] = json!(true);
+        own["people"] = json!(["theo", "ana"]);
+        let mut phone = planned(&[own.clone()]);
+        at(&mut phone, "roadmap");
+        phone.press("Change");
+        phone.put(&FORM, 0, "Roof");
+        phone.pass(400);
+        own["people"] = json!(["theo"]);
+        own["leadMinutes"] = json!(10);
+        if ends {
+            // The draft is as old as the form was.
+            phone = with(phone.again(), &[own], &[]);
+            phone.press("Meetings");
+            phone.press("Go on with your draft");
+        } else {
+            let change = json!({"id": "roadmap", "meeting": own});
+            phone.tell("meetings", "meeting", change);
+        }
+        phone.button(&FORM, "Save");
+        let args = phone.args("meetings.update");
+        let sent = args.as_object().unwrap().iter();
+        let sent = sent.filter(|(_, value)| !value.is_null());
+        let mut sent: Vec<&str> = sent.map(|(name, _)| name.as_str()).collect();
+        sent.sort_unstable();
+        assert_eq!(sent, ["beforeTitle", "meeting", "title"]);
+        phone.finish("meetings.update", Value::Null);
+        assert_eq!(status(&mut phone.client), "The meeting is changed.");
+    }
+}
+
 #[test]
 fn a_draft_survives_the_end_of_the_app() {
     let mut phone = planned(&[]);

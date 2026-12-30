@@ -387,6 +387,51 @@ fn a_meeting_gets_a_note_after_reading_who_sees_it(cx: &mut TestAppContext) {
     });
 }
 
+/// Eli and Ana are invited. While somebody has the form open, Ana is taken out on another device.
+#[gpui::test]
+fn a_form_that_was_open_for_long_invites_nobody_again(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let rights = [Permission::ViewScheduledCalls, Permission::ScheduleCalls];
+    may(&stage, &["scheduledCalls"], &rights, cx);
+    stage.go("meetings/meeting/m1", cx);
+    follows(&mut stage, "meetings", cx);
+    let start = 1_800_000_000_000_i64 + 3_600_000;
+    let mut meeting = json!({
+        "id": "m1", "title": "Trail review", "description": "", "startsAt": start,
+        "durationMinutes": 30, "leadMinutes": 5, "opensAt": start - 300_000,
+        "endsAt": start + 1_800_000, "channel": null, "inviteOnly": true,
+        "people": ["eli", "ana"], "roles": [], "createdBy": "mira", "status": "scheduled",
+        "locked": false, "call": null, "invited": true, "hosts": true, "early": false,
+        "copied": false,
+    });
+    let all = json!({"meetings": [meeting], "own": [], "waiting": []});
+    stage.snapshot("meetings", 1, all, cx);
+    stage.page(cx);
+    stage.tab_to("Change", cx);
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Title");
+    type_in(stage.window, "New ", cx);
+    meeting["people"] = json!(["eli"]);
+    meeting["leadMinutes"] = json!(10);
+    let event = Server::Event {
+        stream: "meetings".into(),
+        seq: 2,
+        kind: "meeting".into(),
+        data: Some(json!({"id": "m1", "meeting": meeting})),
+    };
+    stage.hear(event, cx);
+    stage.page(cx);
+    stage.tab_to("Save", cx);
+    stage.press("enter", cx);
+    stage.wait("the change", cx, |this, _| {
+        this.left("meetings.update").len() == 1
+    });
+    let args = stage.left("meetings.update")[0]["args"].clone();
+    assert!(args["title"].as_str().unwrap().contains("New"), "{args}");
+    let rest = ["people", "beforePeople", "leadMinutes"];
+    assert!(rest.iter().all(|name| args[*name].is_null()), "{args}");
+}
+
 /// Google Calendar with one calendar, and these events in the days that are shown.
 fn shows_calendar(stage: &mut Stage, events: &Value, cx: &mut TestAppContext) {
     let mut google = connection("active");

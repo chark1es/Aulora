@@ -2062,19 +2062,52 @@ fn what_is_changed_while_a_meeting_is_saved_stays() {
     form.title = "Roadmap".into();
     form.people = vec![id("eli")];
     let create = form.create(START, &|_| 0).unwrap();
-    write(&mut app, "meeting", "{}");
+    write(&mut app, "meeting", &begun("Roadmap", None));
     app.call(|services, accounts, now| services.plan(accounts, &create, now).1);
     assert!(app.services.is_sending("meeting"));
-    write(&mut app, "meeting", "{\"newer\":1,\"of\":null}");
+    let sent = app.services.sent_text("meeting");
+    assert_eq!(sent, Some(begun("Roadmap", None).as_str()));
+    write(&mut app, "meeting", &begun("Roof", None));
     app.done("meetings.create", json!("m1"));
     assert!(!app.services.is_sending("meeting"));
     // Nobody has the form open any more. Whoever saves this changes the meeting that is there, and
     // makes no second one. That is on the device too.
-    let kept = "{\"newer\":1,\"of\":\"m1\"}";
-    assert_eq!(app.services.draft("meeting"), Some(kept));
+    assert_eq!(changes(&app), (json!("m1"), json!("Roadmap")));
     app.restart();
     app.call(|services, accounts, now| services.open_draft(accounts, "meeting", now));
-    assert_eq!(app.services.draft("meeting"), Some(kept));
+    assert_eq!(changes(&app), (json!("m1"), json!("Roadmap")));
+}
+
+/// It was sent for a channel that is open to everybody there. What is written after that is for a
+/// few people, and has to stay out of it.
+#[test]
+fn what_is_written_for_another_place_never_changes_the_meeting_that_was_sent() {
+    let mut app = App::online();
+    write(&mut app, "meeting", &begun("Roadmap", Some("hall")));
+    let op = plan(&mut app, "Roadmap");
+    app.unanswered("meetings.create");
+    let secret = begun("Who has to go", None);
+    write(&mut app, "meeting", &secret);
+    assert_eq!(plan(&mut app, "Who has to go"), op);
+    app.done("meetings.create", json!("m1"));
+    assert_eq!(app.services.draft("meeting"), Some(secret.as_str()));
+    // The next one is another.
+    assert_ne!(plan(&mut app, "Who has to go"), op);
+}
+
+/// The draft of a new meeting, as the forms of all clients keep it.
+fn begun(title: &str, channel: Option<&str>) -> String {
+    let mut form = Form::new(local(START + DAY, &|_| 0).0, 600);
+    form.title = title.into();
+    form.channel = channel.map(id);
+    form.people = vec![id("eli")];
+    json!({"form": form, "of": null}).to_string()
+}
+
+/// Which meeting the draft changes, and the title of that one when it was sent.
+fn changes(app: &App) -> (Value, Value) {
+    let draft: Value = serde_json::from_str(app.services.draft("meeting").unwrap()).unwrap();
+    (draft["of"].clone(), draft["was"]["title"].clone())
 }
 
 /// Sends what the form has, and returns its operation.
@@ -2135,7 +2168,7 @@ fn a_meeting_that_was_sent_right_before_the_end_is_planned_once() {
 #[test]
 fn a_meeting_without_an_answer_goes_again_as_it_was() {
     let mut app = App::online();
-    write(&mut app, "meeting", "{}");
+    write(&mut app, "meeting", &begun("Roadmap", None));
     let op = plan(&mut app, "Roadmap");
     app.unanswered("meetings.create");
     let why = app.services.ended(&op).unwrap().unwrap_err();
@@ -2143,13 +2176,12 @@ fn a_meeting_without_an_answer_goes_again_as_it_was() {
     assert!(!app.services.is_sending("meeting"));
 
     // What is different by now is a change of it.
-    write(&mut app, "meeting", "{\"newer\":1,\"of\":null}");
+    write(&mut app, "meeting", &begun("Roof", None));
     assert_eq!(plan(&mut app, "Roof"), op);
     let first = (op.to_string(), "Roadmap".to_owned());
     assert_eq!(planned(&app), [first.clone(), first]);
     app.done("meetings.create", json!("m1"));
-    let kept = "{\"newer\":1,\"of\":\"m1\"}";
-    assert_eq!(app.services.draft("meeting"), Some(kept));
+    assert_eq!(changes(&app), (json!("m1"), json!("Roadmap")));
     // The next one is another.
     assert_ne!(plan(&mut app, "Roof"), op);
 }

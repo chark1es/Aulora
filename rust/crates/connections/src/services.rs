@@ -16,7 +16,11 @@ use aulora_api::{
 };
 use aulora_api_client::{Link, News};
 use aulora_client_chat::outbox::Posted;
-use aulora_client_connections::{calendar::Key, github::check, meeting::STREAM};
+use aulora_client_connections::{
+    calendar::Key,
+    github::check,
+    meeting::{Form, STREAM},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -82,17 +86,23 @@ struct Written {
     stays: bool,
 }
 
-/// The draft of a new meeting that is there by now, with its ID. The form of every client has it
-/// under this name, so that saving it once more changes that meeting and makes no second one.
-fn made(text: &str, id: &Value) -> Option<String> {
+/// The draft of a new meeting that is there by now, with its ID and what it was made of. The draft of
+/// every client has all three under these names, so that saving it once more changes that meeting and
+/// makes no second one. Nothing if the draft is for another place by now: then it is another meeting,
+/// and what was written for it may not go into this one.
+fn made(text: &str, sent: &str, id: &Value) -> Option<String> {
     const MEETING: &str = "of";
-    let mut form: Map<String, Value> = serde_json::from_str(text).ok()?;
-    let is_known = form.get(MEETING).is_some_and(|of| !of.is_null());
+    let read = |text| serde_json::from_str::<Map<String, Value>>(text).ok();
+    let form = |draft: &Map<String, Value>| Form::deserialize(draft.get("form")?).ok();
+    let (mut draft, sent) = (read(text)?, read(sent)?);
+    let is_known = draft.get(MEETING).is_some_and(|of| !of.is_null());
     if is_known || !id.is_string() {
         return None;
     }
-    form.insert(MEETING.to_owned(), id.clone());
-    serde_json::to_string(&form).ok()
+    let was = form(&draft)?.since(&form(&sent)?)?;
+    draft.insert(MEETING.to_owned(), id.clone());
+    draft.insert("was".to_owned(), serde_json::to_value(was).ok()?);
+    serde_json::to_string(&draft).ok()
 }
 
 #[derive(PartialEq)]
@@ -510,7 +520,7 @@ impl Services {
         let next = if now == draft.text {
             Some(String::new())
         } else if draft.is_new {
-            made(now, output)
+            made(now, &draft.text, output)
         } else {
             None
         };
@@ -1126,7 +1136,8 @@ impl Services {
     ///
     /// The device writes it down before it leaves. If there is no clear answer, also because the
     /// app ends, the same one goes again: with the next connection, or with the next call of this.
-    /// What was typed since then is a change of that meeting, and stays in the draft.
+    /// What was typed since then is a change of that meeting, and stays in the draft. If it is for
+    /// another place by then, it stays the draft of a new one.
     pub fn plan(
         &mut self,
         accounts: &mut Accounts,
@@ -1393,6 +1404,13 @@ impl Services {
     pub fn sending(&self, name: &str) -> Option<&Id> {
         let of = |act: &&Act| act.draft.as_ref().is_some_and(|draft| draft.name == name);
         self.acts.iter().find(of).map(|act| &act.op)
+    }
+
+    /// What was in this draft when that was sent.
+    pub fn sent_text(&self, name: &str) -> Option<&str> {
+        let mut drafts = self.acts.iter().filter_map(|act| act.draft.as_ref());
+        let own = drafts.find(|draft| draft.name == name);
+        own.map(|draft| draft.text.as_str())
     }
 
     /// Whether everything of it is written down.
