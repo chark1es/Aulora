@@ -852,6 +852,63 @@ test("the list of who is here follows a channel that becomes private", async ({
   await expect(list.getByRole("link", { name: /^Mira Solen, / })).toBeVisible();
 });
 
+test("an older answer about who is here takes nobody away again", async ({ owner, member, newChannel }) => {
+  const [theo, ana] = [await member("Theo Park"), await member("Ana Holm")];
+  const id = await newChannel("few", [theo]);
+  const page = await owner.open(`/chat/${id}`);
+  await expect(heading(page)).toHaveText(/^few-/);
+  const [asked, gate] = [Promise.withResolvers(), Promise.withResolvers()];
+  let isFirst = true;
+  await owner.context.route("**/v2/query/access.readers", async (route) => {
+    if (!isFirst) return route.continue();
+    isFirst = false;
+    const response = await route.fetch();
+    asked.resolve();
+    await gate.promise;
+    await route.fulfill({ response });
+  });
+  await view(page).getByRole("button", { name: "Who is here" }).click();
+  await asked.promise;
+  const list = view(page).getByRole("complementary", { name: "Who is here" });
+  // Each change asks anew. In between, everybody can read it.
+  await owner.run("access.set_private", { channel: id, private: false, members: [] });
+  await expect(list.getByRole("region").first()).toBeVisible();
+  const members = [theo.user, ana.user];
+  await owner.run("access.set_private", { channel: id, private: true, members });
+  await expect(list.getByRole("link")).toHaveCount(3);
+  const answered = page.waitForResponse("**/v2/query/access.readers");
+  gate.resolve();
+  await answered;
+  await page.waitForTimeout(500);
+  await expect(list.getByRole("link")).toHaveCount(3);
+});
+
+test("whoever follows a thread while it loads goes on following it", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("chosen");
+  const { id: thread } = await owner.say(id, "Which map do we print?");
+  await owner.say(id, "The one with contour lines", { thread });
+  const [asked, gate] = [Promise.withResolvers(), Promise.withResolvers()];
+  await theo.context.route("**/v2/query/chat.thread", async (route) => {
+    const response = await route.fetch();
+    asked.resolve();
+    await gate.promise;
+    await route.fulfill({ response });
+  });
+  const page = await theo.open(`/chat/${id}/thread/${thread}`);
+  await asked.promise;
+  const panel = view(page).getByRole("region", { name: "Thread" });
+  await panel.getByRole("button", { name: "Follow", exact: true }).click();
+  await expect(panel.getByRole("button", { name: "Following" })).toBeVisible();
+  gate.resolve();
+  await expect(panel).toContainText("contour lines");
+  await expect(panel.getByRole("button", { name: "Following" })).toBeVisible();
+});
+
 test("a channel that was just read for the search still speaks what arrives", async ({
   owner,
   member,
