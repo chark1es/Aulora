@@ -4,22 +4,26 @@
 //! brings its own format along: without that a day would be a number of five digits.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Range,
 };
 
 use aulora_api::{
-    documents::{CellContent, Content, Edits, GridEdit, SheetEdit, TextEdit, WordEdit, Workbook},
+    documents::{
+        CellContent, Content, Edits, GridEdit, SheetEdit, SlideEdit, TextEdit, WordEdit, Workbook,
+    },
     files::{Decision, Side},
 };
 
 use crate::{
     dates::is_moment,
-    look::{Look, Spot, differ, line_change, lines, place},
+    look::{Look, Spot, differ, line_change, lines, name_of, place},
     region,
-    typed::{Around, meaning, numbered, said, usual},
+    typed::{Around, meaning, means_same, numbered, said, usual},
 };
 
+/// So many steps the server makes in one edit. Each writes the file anew.
+const STEPS: usize = 100;
 /// Two parts with up to so many pairs of lines are compared exactly.
 const EXACT: usize = 1_000_000;
 /// So many letters of each version are read out.
@@ -34,6 +38,7 @@ const DAYS: &str =
     "The two versions count their days from different years, so this day would be another one.";
 const FORMULA: &str = "Both versions have changes. A formula can read other cells in a version made of both, because \
                        rows and columns can have moved in one of them. Look at what it reads before you choose.";
+const PARTED: &str = "Parts of this text look different in one of the versions. Another text written over it has one look.";
 const NO_VALUE: &str = "What this cell holds can’t be written into another version.";
 /// Say it with every file that has more than words.
 pub const WORDS_ONLY: &str = "Only words and values are compared, and the money that an amount is in. Other formats, pictures \
@@ -71,6 +76,8 @@ enum At {
         /// The format of its number.
         number: Option<String>,
         from_1904: bool,
+        /// Parts of its text look different.
+        is_parted: bool,
     },
     /// A sheet that only one version has.
     Sheet,
@@ -124,7 +131,8 @@ pub enum Missing {
     Choice(usize),
     /// This one can't be put into the other version.
     Way(usize, &'static str),
-    /// What would have to be written is larger than what can be sent at once.
+    /// What would have to be written is larger than what can be sent at once, or has more steps than
+    /// the server makes.
     Room,
 }
 
@@ -467,7 +475,7 @@ impl Held<'_> {
         if self.holds != other.holds || !counts(self.holds) {
             return self.holds == other.holds;
         }
-        let is_of = self.number == other.number || meaning(self.number) == meaning(other.number);
+        let is_of = means_same(self.holds, self.number, other.number);
         let is_counted = self.from_1904 == other.from_1904 || !self.number.is_some_and(is_moment);
         is_of && is_counted
     }
@@ -494,7 +502,6 @@ fn workbooks(
     let (mine_are, theirs_are) = (number_formats(current), number_formats(other));
     let old_are = base.map(number_formats).unwrap_or_default();
     let (mine_look, theirs_look) = (parted(current), parted(other));
-    let old_look = base.map(parted).unwrap_or_default();
     let mut made = Comparison {
         kind: Kind::Workbook,
         current: vec![],
@@ -567,19 +574,21 @@ fn workbooks(
                     .as_ref()
                     .and_then(|cells| cells.get(at))
                     .unwrap_or(EMPTY),
-                is_parted: old_look.contains(&place),
+                is_parted: false,
                 number: old_are.get(&place).copied(),
                 from_1904: base.is_some_and(|base| base.from_1904),
             });
-            // One can have changed the amount, and the other the money that it is in. A new text drops
-            // the looks of its parts.
+            // One can have changed the amount, and the other the money that it is in.
             let is_number = counts(mine.holds) || counts(theirs.holds);
             let key = |own: Held<'_>| {
                 let format = is_number.then(|| usual(own.number).to_owned());
                 let is_counted = is_number && own.from_1904;
-                (own.holds.clone(), format, is_counted, own.is_parted)
+                (own.holds.clone(), format, is_counted)
             };
-            let by = by(&key(mine), &key(theirs), was.map(key).as_ref());
+            // A new text drops the looks of the old one's parts, and which those are isn't known here.
+            let is_parted = mine.is_parted || theirs.is_parted;
+            let was = was.filter(|_| !is_parted).map(key);
+            let by = by(&key(mine), &key(theirs), was.as_ref());
             let unit = |own: Held<'_>| {
                 let around = Around {
                     format: own.number,
@@ -595,6 +604,7 @@ fn workbooks(
                         holds: own.holds.clone(),
                         number: own.number.map(str::to_owned),
                         from_1904: own.from_1904,
+                        is_parted: own.is_parted,
                     },
                 }
             };
@@ -831,7 +841,21 @@ impl Comparison {
         let is = [Side::Current, Side::Other]
             .into_iter()
             .any(|side| self.has_formula(region, side));
-        (is && self.is_mixed()).then_some(FORMULA)
+        if is && self.is_mixed() {
+            return Some(FORMULA);
+        }
+        let is_parted = |unit: &Unit| {
+            matches!(
+                unit.at,
+                At::Cell {
+                    is_parted: true,
+                    ..
+                }
+            )
+        };
+        let mut both = [Side::Current, Side::Other].into_iter();
+        both.any(|side| self.side(side)[region.of(side)].iter().any(is_parted))
+            .then_some(PARTED)
     }
 
     /// What is chosen before anybody has looked: a change that only one side has made. Where both
@@ -973,7 +997,7 @@ impl Comparison {
         let begin = |side| {
             let edits = self.steps(&chosen, side)?;
             let size = || serde_json::to_string(&edits).map_or(usize::MAX, |text| text.len());
-            if most < usize::MAX && size() > most {
+            if rounds(&edits) > STEPS || most < usize::MAX && size() > most {
                 return Err(Missing::Room);
             }
             Ok(Decision::Edited { side, edits })
@@ -1003,6 +1027,9 @@ impl Comparison {
                 let way = self.over(region, onto, &mut all);
                 way.map_err(|why| Missing::Way(at, why))?;
             }
+        }
+        if let Edits::Workbook(steps) = &mut all {
+            *steps = arranged(std::mem::take(steps));
         }
         Ok(all)
     }
@@ -1035,6 +1062,88 @@ impl Comparison {
         }
         Ok(())
     }
+}
+
+/// How many steps the server makes of these. What is typed or set in different places right after
+/// each other is one, see `steps` in the engine's `change.rs`. A text has no such limit.
+fn rounds(edits: &Edits) -> usize {
+    let places: Vec<Option<String>> = match edits {
+        Edits::Grid(all) => return all.len(),
+        Edits::Word(all) => {
+            let place = |edit: &WordEdit| match edit {
+                WordEdit::Type { paragraph, .. } => Some(paragraph.to_string()),
+                _ => None,
+            };
+            all.iter().map(place).collect()
+        }
+        Edits::Deck(all) => {
+            let place = |edit: &SlideEdit| match edit {
+                SlideEdit::Type {
+                    slide,
+                    text,
+                    paragraph,
+                    ..
+                } => Some(format!("{slide} {text} {paragraph}")),
+                _ => None,
+            };
+            all.iter().map(place).collect()
+        }
+        Edits::Workbook(all) => {
+            let place = |edit: &SheetEdit| match edit {
+                SheetEdit::Set { sheet, cell, .. } => {
+                    Some(format!("{}!{}", sheet.to_lowercase(), cell.to_uppercase()))
+                }
+                _ => None,
+            };
+            all.iter().map(place).collect()
+        }
+        _ => return 0,
+    };
+    let (mut taken, mut count) = (HashSet::<String>::new(), 0);
+    for place in places {
+        let joins = |place: &String| !taken.is_empty() && !taken.contains(place);
+        if !place.as_ref().is_some_and(joins) {
+            taken.clear();
+            count += 1;
+        }
+        taken.extend(place);
+    }
+    count
+}
+
+/// The same steps with all values first, which are one step for the server, and the formats of cells
+/// below each other as one.
+fn arranged(steps: Vec<SheetEdit>) -> Vec<SheetEdit> {
+    let mut all = vec![];
+    let mut formats = BTreeMap::<(String, usize, String), Vec<usize>>::new();
+    for step in steps {
+        if let SheetEdit::FormatCells {
+            sheet,
+            range,
+            format,
+        } = &step
+            && let (Some(number), Some((row, column))) = (&format.number, place(range))
+        {
+            let key = (sheet.clone(), column, number.clone());
+            formats.entry(key).or_default().push(row);
+        } else {
+            all.push(step);
+        }
+    }
+    for ((sheet, column, number), mut rows) in formats {
+        rows.sort_unstable();
+        for run in rows.chunk_by(|a, b| *a + 1 == *b) {
+            let range = match run {
+                [one] => name_of(*one, column),
+                _ => {
+                    let last = name_of(run[run.len() - 1], column);
+                    format!("{}:{last}", name_of(run[0], column))
+                }
+            };
+            all.push(numbered(&sheet, &range, Some(&number)));
+        }
+    }
+    all
 }
 
 fn alike((current, other): (usize, usize)) -> Row {
@@ -1089,6 +1198,7 @@ fn cell_over(old: &Unit, new: &Unit) -> Result<Vec<SheetEdit>, &'static str> {
             holds,
             number,
             from_1904,
+            ..
         },
         At::Cell {
             holds: content,
@@ -1746,7 +1856,11 @@ mod tests {
         let base = plan("high tide", false, 1.);
         let (bob, alice) = (plan("high tide", true, 2.), plan("low tide", false, 1.));
         let both = Comparison::new(&bob, &alice, Some(&base)).unwrap();
-        assert_eq!((both.by(0), both.by(1)), (By::Both, By::Current));
+        assert_eq!((both.by(0), both.by(1)), (By::Unknown, By::Current));
+        assert_eq!(both.first_picks(), [None, CURRENT]);
+        assert_eq!((both.warning(0), both.warning(1)), (Some(PARTED), None));
+        // Which parts those are isn't known, so he can have changed them if she saw some, too.
+        let both = Comparison::new(&bob, &alice, Some(&plan("high tide", true, 1.))).unwrap();
         assert_eq!(both.first_picks(), [None, CURRENT]);
     }
 
@@ -1793,6 +1907,81 @@ mod tests {
         }
         let both = Comparison::new(&day, &old, Some(&day)).unwrap();
         assert_eq!((both.len(), both.by(0)), (1, By::Other));
+    }
+
+    #[test]
+    fn a_percentage_and_a_number_with_its_sign_are_not_the_same() {
+        let number = CellContent::Number;
+        let plan = |format: &str, count: f64| {
+            amounts(&[
+                ("A1", number(0.25), format),
+                ("B1", number(count), "General"),
+            ])
+        };
+        let (sign, percent) = (plan("0.00\"%\"", 1.), plan("0.00%", 1.));
+        let both = Comparison::new(&percent, &plan("0.00\"%\"", 2.), Some(&sign)).unwrap();
+        assert_eq!(both.first_picks(), [CURRENT, OTHER]);
+        let texts = (both.text(0, Side::Current), both.text(0, Side::Other));
+        assert_eq!(texts, ("25%".into(), "0.25 %".into()));
+    }
+
+    /// A table with the rows that a side has changed.
+    fn table(changed: Range<usize>) -> Content {
+        let row = |at: usize| {
+            let count = if changed.contains(&at) { "new" } else { "old" };
+            vec![format!("row {at}"), count.to_owned()]
+        };
+        Content::Grid(Grid {
+            rows: (0..200).map(row).collect(),
+        })
+    }
+
+    #[test]
+    fn a_decision_has_no_more_steps_than_the_server_makes() {
+        let base = table(0..0);
+        // A row is replaced by two steps, so what has 51 of them is where it begins.
+        for (current, other, side) in [
+            (table(0..51), table(100..101), Side::Current),
+            (table(100..101), table(0..51), Side::Other),
+        ] {
+            let both = Comparison::new(&current, &other, Some(&base)).unwrap();
+            let made = both.decision(&both.first_picks()).unwrap();
+            let Decision::Edited { side: from, edits } = made else {
+                panic!("a mixed one");
+            };
+            assert_eq!((from, rounds(&edits)), (side, 2));
+        }
+        let both = Comparison::new(&table(0..51), &table(100..151), Some(&base)).unwrap();
+        let refused = both.decision(&both.first_picks()).unwrap_err();
+        assert_eq!(refused, Missing::Room);
+    }
+
+    #[test]
+    fn many_cells_with_another_money_are_a_few_steps() {
+        let names: Vec<String> = (2..80).map(|row| format!("A{row}")).collect();
+        let plan = |amount: f64, format: &str, count: f64| {
+            let number = CellContent::Number;
+            let own = names
+                .iter()
+                .map(|name| (name.as_str(), number(amount), format));
+            let last = ("C1", number(count), "General");
+            amounts(&own.chain([last]).collect::<Vec<_>>())
+        };
+        let (current, other) = (plan(10., DOLLARS, 1.), plan(20., EUROS, 2.));
+        let both = Comparison::new(&current, &other, None).unwrap();
+        let mut picks = vec![OTHER; both.len()];
+        picks[0] = CURRENT;
+        assert_eq!(both.place(0), "Costs, C1");
+        let made = both.decision(&picks).unwrap();
+        let Decision::Edited { side, edits } = made else {
+            panic!("a mixed one");
+        };
+        assert_eq!((side, rounds(&edits)), (Side::Current, 2));
+        let Edits::Workbook(steps) = edits else {
+            panic!("a workbook");
+        };
+        let format = numbered("Costs", "A2:A79", Some(EUROS));
+        assert_eq!((steps.len(), steps.last()), (79, Some(&format)));
     }
 
     #[test]

@@ -123,6 +123,52 @@ pub(crate) fn is_percent(value: f64, format: &str) -> bool {
     !parts.is_empty() && parts.iter().all(|own| beside(own).percent)
 }
 
+/// All that a format makes of a number besides rounding it.
+#[derive(Debug, PartialEq, Eq)]
+struct Shows {
+    front: String,
+    behind: String,
+    percent: i32,
+    scaled: i32,
+    /// Whether a number below nought looks like one.
+    is_signed: bool,
+}
+
+/// None if that can't be told, such as with a condition or a fraction.
+fn shows(value: f64, format: &str) -> Option<Shows> {
+    if format.eq_ignore_ascii_case("general") {
+        return Some(Shows {
+            front: String::new(),
+            behind: String::new(),
+            percent: 0,
+            scaled: 0,
+            is_signed: true,
+        });
+    }
+    let parts = parts_for(value, format);
+    let [section] = parts.as_slice() else {
+        return None;
+    };
+    let Shape {
+        percent, scaled, ..
+    } = shape(section)?;
+    let Beside { front, behind, .. } = beside(section);
+    // One of its own for those writes the sign itself, or doesn't.
+    let is_own = sections(format).get(1).is_some_and(|own| !own.is_empty());
+    Some(Shows {
+        front,
+        behind,
+        percent,
+        scaled,
+        is_signed: value >= 0. || !is_own || section.contains(['-', '(']),
+    })
+}
+
+/// Whether two formats say the same of a number: as much, and of the same. Not if nobody can tell.
+pub(crate) fn shows_same(value: f64, a: &str, b: &str) -> bool {
+    a == b || shows(value, a).is_some_and(|own| shows(value, b) == Some(own))
+}
+
 /// All words and signs that a format can write beside a number, such as its money.
 pub(crate) fn unit(format: &str) -> String {
     let mut all: Vec<String> = vec![];
@@ -132,7 +178,7 @@ pub(crate) fn unit(format: &str) -> String {
             behind,
             percent,
         } = beside(&section);
-        let percent = if percent { "%" } else { "" };
+        let percent = if percent { "percent" } else { "" };
         for own in [front.as_str(), behind.as_str(), percent] {
             if !own.is_empty() && all.iter().all(|known| known != own) {
                 all.push(own.to_owned());
@@ -387,9 +433,41 @@ mod tests {
             ),
             ("\"$\"0;\"€\"0", "$ €"),
             ("0 \"kg of  tea\"", "kg of tea"),
-            ("0.0%", "%"),
+            ("0.0%", "percent"),
+            ("0.0\"%\"", "%"),
         ] {
             assert_eq!(unit(format), wanted, "{format}");
+        }
+    }
+
+    #[test]
+    fn two_formats_say_the_same_only_if_the_number_comes_to_the_same() {
+        for (value, a, b, wanted) in [
+            (25., "General", "0.00", true),
+            (
+                25.,
+                "\"$\"#,##0",
+                "_(\"$\"* #,##0.00_);_(\"$\"* (#,##0.00)",
+                true,
+            ),
+            (0.25, "0%", "0.00%", true),
+            // A hundred times as much, or a thousandth.
+            (0.25, "0.00%", "0.00\"%\"", false),
+            (25., "0\"%\"", "0%", false),
+            (2500., "0", "0,", false),
+            // Both have the same signs, each for other numbers.
+            (25., "\"$\"0;\"€\"0", "\"€\"0;\"$\"0", false),
+            (25., "\"$\"0;\"€\"0", "\"$\"0;\"$\"0", true),
+            (-25., "\"$\"0;\"€\"0", "\"$\"0", false),
+            // Five below nought without its sign.
+            (-5., "0", "0;0", false),
+            (-5., "0", "0;(0)", true),
+            // Nobody works these out here.
+            (25., "0", "[<10]0;0.0", false),
+            (25., "0", "# ?/?", false),
+            (25., "# ?/?", "# ?/?", true),
+        ] {
+            assert_eq!(shows_same(value, a, b), wanted, "{value}: {a} {b}");
         }
     }
 
