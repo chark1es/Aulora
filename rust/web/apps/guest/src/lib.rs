@@ -98,8 +98,15 @@ async fn visit() {
         // server uses it to keep somebody out who was removed.
         store::forget_token();
         let Some(end) = end else { continue };
-        if !end.can_ask_again() || code.is_none() {
+        let Some(code) = code.as_ref().filter(|_| end.can_ask_again()) else {
             return over(end);
+        };
+        if end == End::PutOut {
+            // They read it at once, and the button comes if it leads somewhere.
+            over(end);
+            if !lobby::still_works(http, code).await {
+                return;
+            }
         }
         let screen = Screen::new(end.title()).say(end.text());
         screen.ask("Ask again").await;
