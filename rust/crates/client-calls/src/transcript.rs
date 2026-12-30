@@ -531,19 +531,21 @@ mod tests {
             let lines = turns.iter().flat_map(|turn| &turn.lines);
             lines.map(|line| line.text.clone()).collect()
         };
-        let old = [line("1", "a", 0, "tyles"), line("2", "a", 1_000, "rof")];
+        let old = [
+            line("1", "user:a", 0, "tyles"),
+            line("2", "user:a", 1_000, "rof"),
+        ];
         reading.asks();
         // Also a line that isn't here yet.
-        assert!(reading.hear("line", &json!(line("1", "a", 0, "tiles"))));
+        assert!(reading.hear("line", &json!(line("1", "user:a", 0, "tiles"))));
         reading.add_page(old.to_vec());
         assert_eq!(words(&reading), ["tiles", "rof"]);
         // What was asked for afterwards is newer than that.
         reading.asks();
-        reading.add_page(vec![line("1", "a", 0, "new tiles")]);
+        reading.add_page(vec![line("1", "user:a", 0, "new tiles")]);
         assert_eq!(words(&reading), ["new tiles", "rof"]);
         // The newest lines come again after a break, while an older page is on its way.
-        let live =
-            json!({"transcript": transcript("t", 0), "lines": [line("2", "a", 1_000, "roof")]});
+        let live = json!({"transcript": transcript("t", 0), "lines": [line("2", "user:a", 1_000, "roof")]});
         assert!(reading.begin(&live));
         reading.add_page(old.to_vec());
         assert_eq!(words(&reading), ["tyles", "roof"]);
