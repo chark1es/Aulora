@@ -9,8 +9,8 @@ use aulora_api::{
 use aulora_client_connections::{
     day::read_moment,
     github::{
-        FILTERS, MAX_COMMENT, Named, Said, change, filter, matches, mergeable, no_lines, parts,
-        queue, reason, size, state, talk, threads, verdict,
+        FILTERS, MAX_COMMENT, Named, OTHER_AUTHOR, Said, change, filter, matches, mergeable,
+        no_lines, parts, queue, reason, size, state, talk, threads, verdict,
     },
     patch,
 };
@@ -470,7 +470,8 @@ impl Seen<'_> {
         let (again, words) = match self.desk.services.other_author(letter) {
             None => (self.act(Act::TryAgain(op.clone())), "Try again".to_owned()),
             Some(name) => {
-                let ask = send_as(name, self.act(Act::SendAs(op.clone(), name.to_owned())));
+                let then = self.act(Act::SendAs(op.clone(), name.to_owned()));
+                let ask = send_as((name, OTHER_AUTHOR), then);
                 let ask = Action::Ask(self.account.number, Box::new(ask));
                 (ask, format!("Send as {name}"))
             }

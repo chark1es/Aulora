@@ -21,6 +21,7 @@ use aulora_api_client::{News, Origin, Reply, Secret};
 use aulora_client_chat::outbox::{self, Posted, Posting};
 use aulora_client_connections::{
     day::{DAY, HOUR, MINUTE, local},
+    github::{OTHER_AUTHOR, UNKNOWN_AUTHOR},
     meeting::Form,
 };
 use aulora_storage::{
@@ -1346,8 +1347,12 @@ fn whoever_types_before_the_device_has_answered_gets_both() {
     app.settle();
     let both = "From before.\n\nAnd now.";
     assert_eq!(app.services.draft(&name), Some(both));
+    // Nobody knew yet which account is connected when they typed that.
+    let unknown = Some(("mira", UNKNOWN_AUTHOR));
+    assert_eq!(app.services.other_commenter(&subject()), unknown);
     app.restart();
     assert_eq!(app.services.draft(&name), Some(both));
+    assert_eq!(app.services.other_commenter(&subject()), unknown);
 }
 
 #[test]
@@ -1472,7 +1477,7 @@ fn a_comment_that_was_begun_with_another_account_waits_for_a_yes() {
     write(&mut app, &name, "Fine, and more.");
     assert_eq!(
         app.services.other_commenter(&subject()),
-        Some("mira-at-home")
+        Some(("mira-at-home", OTHER_AUTHOR))
     );
     send(&mut app);
     let send_as = |app: &mut App, name: &str| {
@@ -1482,11 +1487,8 @@ fn a_comment_that_was_begun_with_another_account_waits_for_a_yes() {
     assert!(app.outbox.is_empty());
     assert_eq!(app.services.draft(&name), Some("Fine, and more."));
     let told = app.told();
-    assert!(
-        told.iter()
-            .any(|words| words.starts_with("Another GitHub account")),
-        "{told:?}"
-    );
+    let is_said = |words: &&str| words.starts_with("It isn’t clear with which GitHub account");
+    assert!(told.iter().any(is_said), "{told:?}");
     send_as(&mut app, "mira-at-home");
     assert_eq!(app.outbox[0].args["account"], "8");
 
@@ -1498,6 +1500,36 @@ fn a_comment_that_was_begun_with_another_account_waits_for_a_yes() {
     write(&mut app, &name, "");
     assert_eq!(app.services.has_drafts(), Some(false));
     assert!(!has_unsaved(&app.store, &id("mira")).unwrap());
+}
+
+/// The words and their account are one draft, so the device has both or neither. One without an account
+/// can still be there, such as from before this was so.
+#[test]
+fn a_restored_comment_that_names_no_account_waits_for_a_yes() {
+    let mut app = App::connected();
+    let name = comment_draft(&subject());
+    let slot = format!("connections.draft.{name}");
+    write(&mut app, &name, "Fine.");
+    let kept = app.store.draft("user:mira", &slot).unwrap();
+    let both: Value = serde_json::from_str(&kept.text).unwrap();
+    assert_eq!(both, json!({"account": "7", "text": "Fine."}));
+
+    let saved = app
+        .store
+        .save_draft("user:mira", &slot, kept.revision, "Fine.");
+    assert!(saved.is_ok());
+    app.restart();
+    assert_eq!(app.services.draft(&name), Some("Fine."));
+    // Whoever goes on with it doesn't begin it.
+    write(&mut app, &name, "Fine, and more.");
+    app.restart();
+    let unknown = Some(("mira", UNKNOWN_AUTHOR));
+    assert_eq!(app.services.other_commenter(&subject()), unknown);
+    send(&mut app);
+    assert!(app.outbox.is_empty());
+    app.call(|services, accounts, now| services.comment_as(accounts, &subject(), "mira", now));
+    assert_eq!(app.outbox[0].args["account"], "7");
+    assert_eq!(app.outbox[0].args["body"], "Fine, and more.");
 }
 
 #[test]

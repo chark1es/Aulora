@@ -5,25 +5,27 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use aulora_api::Id;
 use aulora_storage::{Result, Store};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
     Ctx, Part,
-    authors::SLOT as AUTHORS,
     cabinet::{Came, Job, stream},
     letters::has_refused,
 };
 
 const PREFIX: &str = "connections.draft.";
 /// These are plain text. Everything else is a form.
-const TEXTS: [&str; 2] = ["connections.draft.comment.", "connections.draft.reply."];
+const TEXTS: [&str; 2] = [COMMENTS, "connections.draft.reply."];
+/// Everybody sees who has written one of these, so the device keeps them as [`Signed`].
+const COMMENTS: &str = "connections.draft.comment.";
 /// The names of those that aren't empty, because the store finds a draft only by its name.
 const WRITTEN: &str = "connections.drafts";
 /// A new meeting on its way, with a copy of what its draft was. See [`FORMS`].
 const ON_ITS_WAY: &str = "connections.draft.meeting.once";
 /// Where this crate keeps something of its own among the drafts. Nobody has written that: the words
 /// of a meeting on its way are in its draft too, and nobody has to hear of them twice.
-pub const OWN_SLOTS: [&str; 3] = [WRITTEN, ON_ITS_WAY, AUTHORS];
+pub const OWN_SLOTS: [&str; 2] = [WRITTEN, ON_ITS_WAY];
 const UNKEPT: &str = "What you write here can’t be saved on this device. It’s gone when you quit.";
 const AGAIN: &str = "What you began here before is back.";
 /// What a view says while [`Services::is_draft_unknown`](crate::Services::is_draft_unknown).
@@ -56,10 +58,43 @@ pub fn has_unsaved(store: &Store, me: &Id) -> Result<bool> {
     has_refused(store)
 }
 
+/// A comment as the device keeps it. The account stands in the same draft, so no crash and no full disk
+/// can keep the words and lose whose they are.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Signed {
+    /// The ID of the GitHub account that it was begun with. Nothing if nobody knows.
+    account: Option<String>,
+    text: String,
+}
+
+/// What the device gets for these words.
+fn sealed(slot: &str, account: Option<&String>, text: &str) -> String {
+    if text.is_empty() || !slot.starts_with(COMMENTS) {
+        return text.to_owned();
+    }
+    let signed = Signed {
+        account: account.cloned(),
+        text: text.to_owned(),
+    };
+    serde_json::to_string(&signed).unwrap_or_default()
+}
+
+/// The account and the words in what the device has. Words that stand there alone are nobody's.
+fn opened(slot: &str, kept: String) -> (Option<String>, String) {
+    if slot.starts_with(COMMENTS)
+        && let Ok(Signed { account, text }) = serde_json::from_str(&kept)
+    {
+        return (account, text);
+    }
+    (None, kept)
+}
+
 /// Words on their way into the outbox, which takes them out of the draft in the same step.
 struct Sending {
     /// What the draft was.
     text: String,
+    author: Option<String>,
     /// Its ID in the outbox.
     op: Option<Id>,
 }
@@ -68,6 +103,8 @@ struct Sending {
 struct Draft {
     /// Nothing until the device has said what it has.
     text: Option<String>,
+    /// Of a comment, see [`Signed`].
+    author: Option<String>,
     /// Somebody typed before that.
     early: bool,
     /// The device has answered, and can't read it. Nothing may take its place.
@@ -85,7 +122,7 @@ struct Draft {
 pub(crate) enum Release {
     /// There is no such draft, or nothing is in it.
     Nothing,
-    /// Its slot, and the words in it. Say with [`Drafts::left`] whether they left.
+    /// Its slot, and what the device has there. Say with [`Drafts::left`] whether they left.
     Words(String, String),
     /// The words before these are still on their way.
     Busy,
@@ -282,8 +319,20 @@ impl Drafts {
         draft.is_some_and(|draft| draft.sending.is_some())
     }
 
+    /// The ID of the GitHub account that a comment was begun with. Nothing if nobody knows.
+    pub fn author(&self, name: &str) -> Option<&str> {
+        let draft = self.all.get(&format!("{PREFIX}{name}"))?;
+        draft.author.as_deref()
+    }
+
     /// Empty text forgets it.
     pub fn typed(&mut self, ctx: &mut Ctx<'_>, name: &str, text: String) {
+        self.typed_as(ctx, name, text, None);
+    }
+
+    /// The same for a comment, with the account that is connected now. It only counts for words that
+    /// are begun with this.
+    pub fn typed_as(&mut self, ctx: &mut Ctx<'_>, name: &str, text: String, account: Option<&str>) {
         let slot = format!("{PREFIX}{name}");
         let draft = self.all.entry(slot.clone()).or_default();
         if draft.unknown || draft.text.as_ref() == Some(&text) {
@@ -291,6 +340,11 @@ impl Drafts {
         }
         self.changes += 1;
         draft.early |= draft.text.is_none();
+        if text.is_empty() {
+            draft.author = None;
+        } else if draft.text.as_ref().is_none_or(String::is_empty) {
+            draft.author = account.map(str::to_owned);
+        }
         draft.text = Some(text);
         self.write(ctx, &slot);
         ctx.changed(Part::Drafts);
@@ -307,7 +361,8 @@ impl Drafts {
         if !gone && self.written.insert(slot.to_owned()) {
             self.keep_list(ctx);
         }
-        ctx.step.jobs.push(Job::write(slot, text));
+        let kept = sealed(slot, draft.author.as_ref(), &text);
+        ctx.step.jobs.push(Job::write(slot, kept));
         if gone && self.written.remove(slot) {
             self.keep_list(ctx);
         }
@@ -325,14 +380,18 @@ impl Drafts {
         let Some(text) = draft.text.clone().filter(|text| !text.is_empty()) else {
             return Release::Nothing;
         };
+        let author = draft.author.take();
+        // The outbox compares it with what is there.
+        let kept = sealed(&slot, author.as_ref(), &text);
         draft.text = Some(String::new());
         draft.sending = Some(Sending {
-            text: text.clone(),
+            text,
+            author,
             op: None,
         });
         self.changes += 1;
         ctx.changed(Part::Drafts);
-        Release::Words(slot, text)
+        Release::Words(slot, kept)
     }
 
     /// It is on its way under this ID. Without one the words come back.
@@ -370,7 +429,7 @@ impl Drafts {
         self.changes += 1;
         ctx.changed(Part::Drafts);
         if !is_saved && is_untouched {
-            draft.text = Some(sending.text);
+            (draft.text, draft.author) = (Some(sending.text), sending.author);
             // The outbox can have set it aside, or somebody typed meanwhile and took that back.
             self.write(ctx, slot);
             return true;
@@ -405,10 +464,11 @@ impl Drafts {
         };
         ctx.changed(Part::Drafts);
         match came {
-            Came::Found(text) if draft.text.is_none() => {
+            Came::Found(kept) if draft.text.is_none() => {
                 draft.unknown = false;
+                let (author, text) = opened(slot, kept);
                 let is_empty = text.is_empty();
-                draft.text = Some(text);
+                (draft.text, draft.author) = (Some(text), author);
                 // The list can be older, or the outbox can have taken it.
                 let differs = match is_empty {
                     true => self.written.remove(slot),
@@ -418,9 +478,9 @@ impl Drafts {
                     self.keep_list(ctx);
                 }
             }
-            Came::Found(text) => {
-                if std::mem::take(&mut draft.early) && !text.is_empty() {
-                    self.both(ctx, slot, &text);
+            Came::Found(kept) => {
+                if std::mem::take(&mut draft.early) && !kept.is_empty() {
+                    self.both(ctx, slot, kept);
                 }
             }
             // It is read again.
@@ -429,10 +489,10 @@ impl Drafts {
                 draft.writing = draft.writing.saturating_sub(1);
                 (draft.early, draft.lost) = (false, false);
             }
-            Came::Other(text) => {
+            Came::Other(kept) => {
                 draft.writing = draft.writing.saturating_sub(1);
                 (draft.early, draft.lost) = (false, false);
-                self.both(ctx, slot, &text);
+                self.both(ctx, slot, kept);
             }
             Came::Lost => {
                 draft.writing = draft.writing.saturating_sub(1);
@@ -448,7 +508,7 @@ impl Drafts {
     }
 
     /// The device has had other words there all along.
-    fn both(&mut self, ctx: &mut Ctx<'_>, slot: &str, before: &str) {
+    fn both(&mut self, ctx: &mut Ctx<'_>, slot: &str, kept: String) {
         let Some(draft) = self.all.get_mut(slot) else {
             return;
         };
@@ -457,12 +517,16 @@ impl Drafts {
         if now.is_empty() && draft.sending.is_none() {
             return;
         }
-        let both = join(slot, before, &now);
-        if both == now {
+        let (author, before) = opened(slot, kept);
+        let both = join(slot, &before, &now);
+        // Of words from two accounts nobody can say whose they are. Somebody has to.
+        let is_one = now.is_empty() || draft.author == author;
+        let author = author.filter(|_| is_one);
+        if both == now && draft.author == author {
             return;
         }
         self.changes += 1;
-        draft.text = Some(both);
+        (draft.text, draft.author) = (Some(both), author);
         self.write(ctx, slot);
         if !is_text(slot) {
             ctx.tell(AGAIN);

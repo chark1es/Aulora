@@ -466,6 +466,28 @@ withHall("a comment goes out only after a yes as somebody else than it was begun
   await expect.poll(count).toBe(1);
 });
 
+withHall("a comment from before that names no account asks for a yes", async ({ page, hall }) => {
+  await hall.opens();
+  // GitHub hasn't said yet whose this connection is.
+  await hall.connected(true, null);
+  await start(page, "/github/ridgeline/maps/pull/7");
+  const field = view(page).getByRole("textbox", { name: "Write a comment" });
+  await field.fill("Ship it");
+  await hall.connected(true, { id: "8", name: "eli-work" }, "c2");
+  await page.reload();
+  await expect(field).toHaveValue("Ship it");
+  await hall.answer("github.comment", "m1");
+  await hall.answer("github.sent", { state: "sent", url: PULL });
+  const count = counts(hall);
+  await button(page, "Comment").click();
+  const question = dialog(page, "Send it as eli-work?");
+  await expect(question).toContainText("Aulora doesn’t know with which GitHub account");
+  expect(await count()).toBe(0);
+  await question.getByRole("button", { name: "Send as eli-work", exact: true }).click();
+  await expect(field).toHaveValue("");
+  await expect.poll(count).toBe(1);
+});
+
 withHall("a comment that this browser couldn't take never leaves by itself", async ({ page, hall }) => {
   await hall.opens();
   await page.addInitScript(() => {

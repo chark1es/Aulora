@@ -51,8 +51,10 @@ Tell it what happens:
   `start_without_draft`. The store is asked again by itself, and nothing is written over it before.
 - **A comment names its GitHub account,** because everybody sees who has written it. `try_again` keeps it. If another
   one is connected by now, `other_author` has its name: ask with that name before `send_as`.
-- **A comment is begun with one account,** and `aulora-connections` keeps which one beside its draft. `commenter` has
-  the name to show where somebody writes. If `other_commenter` has one, ask with it before `comment_as`: `comment` sends
+- **A comment is begun with one account.** The device keeps its ID in the same draft as the words, so it has both or
+  neither. An app reports the first letter at once with `typed`, and not a moment later: that is when the account
+  counts. `commenter` has the name to show where somebody writes. If `other_commenter` has one, ask with it and with its
+  sentence before `comment_as`. That is also so if nobody knows with which account a draft was begun. `comment` sends
   nothing then.
 - **It asks before `agree`,** with the name of the account, from `connect::confirm`.
 

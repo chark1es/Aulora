@@ -1560,7 +1560,7 @@ impl Part for Desks {
 
     fn wrote(
         &mut self,
-        _: &mut Accounts,
+        accounts: &mut Accounts,
         (account, paper, field): At<'_>,
         typing: Typing,
         now: Now,
@@ -1602,6 +1602,11 @@ impl Part for Desks {
         if let Text::Comment(draft) = text {
             desk.comments.insert(draft.clone(), both);
             desk.keep_at.get_or_insert(now.ticks + SOON);
+            if known.is_empty() {
+                // The first letter doesn't wait: a comment belongs to the GitHub account that is
+                // connected when somebody begins it.
+                return self.write_down(accounts, account, now);
+            }
         } else if *text == Text::Reply {
             if let Some(reply) = &mut desk.reply {
                 reply.note = both;
