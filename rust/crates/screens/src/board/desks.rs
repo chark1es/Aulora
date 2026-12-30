@@ -526,7 +526,13 @@ impl Client {
         });
         self.numbers = numbers;
         let mut view = view?;
-        view.status = notice.or(view.status);
+        view.status = match (notice, view.status) {
+            // What the menu is about stays there: the notice can be that somebody has changed it.
+            (Some(notice), Some(words)) if matches!(pane, Pane::Item(..) | Pane::Comment(..)) => {
+                Some(format!("{notice}\n{words}"))
+            }
+            (notice, words) => notice.or(words),
+        };
         Some(view)
     }
 

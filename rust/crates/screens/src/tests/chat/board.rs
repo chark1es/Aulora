@@ -499,7 +499,9 @@ fn a_line_with_new_words_is_not_removed_unseen() {
     // The finger was on it already.
     phone.does_board(Act::RemoveItem(id("c1"), item, "Rope".into()));
     assert!(phone.left("board.update_card").is_empty());
-    assert_eq!(status(&mut phone.client), "Confirm the new room");
+    let said = status(&mut phone.client);
+    assert!(said.contains("Someone else changed this"), "{said}");
+    assert!(said.ends_with("\nConfirm the new room"), "{said}");
     phone.tap("Remove");
     let sent = &phone.left("board.update_card")[0]["args"];
     assert_eq!(sent["checklist"], json!([]));
