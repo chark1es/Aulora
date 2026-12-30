@@ -72,11 +72,11 @@ class Hall {
     return this.server("play", { stream, snapshot, kind, data });
   }
 
-  connected(on, account = { id: "7", name: "eli" }) {
+  connected(on, account = { id: "7", name: "eli" }, id = "c1") {
     const connection = {
       service: "github",
       state: on ? "active" : "notConnected",
-      id: on ? "c1" : null,
+      id: on ? id : null,
       account: on ? account : null,
       access: on ? "write" : null,
       lost: null,
@@ -430,6 +430,30 @@ withHall("a comment doesn't leave before this browser has it", async ({ page, ha
   await button(page, "Comment").click();
   await expect(field).toHaveValue("");
   await expect.poll(count).toBe(1);
+});
+
+withHall("a comment that isn't stored yet waits through another connection", async ({ page, hall }) => {
+  await hall.opens();
+  await canBeFull(page);
+  await start(page, "/github/ridgeline/maps/pull/7");
+  const field = view(page).getByRole("textbox", { name: "Write a comment" });
+  await field.fill("Ship it");
+  await page.evaluate(() => (window.full = true));
+  await hall.answer("github.comment", "m1");
+  await button(page, "Comment").click();
+  // The same account is connected anew meanwhile, and everything of GitHub is read again.
+  await hall.connected(true, undefined, "c2");
+  const read = hall.asked.length;
+  const eli = { member: true, directs: [], more: false, preferences: [] };
+  await hall.stream("user:eli", eli, "connection", {});
+  await expect.poll(() => hall.asked.length).toBeGreaterThan(read);
+  await expect(page.getByText(/This browser can’t store this right now/).first()).toBeVisible({
+    timeout: 20_000,
+  });
+  const { log } = await hall.server("log");
+  const sent = log.map(({ frame }) => frame).filter((frame) => frame?.name === "github.comment");
+  expect(sent).toEqual([]);
+  await expect(field).toHaveValue("Ship it");
 });
 
 withHall("nobody says that a comment is there or not if nobody knows", async ({ page, hall }) => {
