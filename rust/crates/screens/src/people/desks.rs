@@ -387,7 +387,8 @@ impl Desks {
                 }
                 if desk.making == Making::default() {
                     desk.making = kept.making;
-                } else {
+                } else if kept.creating.as_ref().map(|older| &older.making) != Some(&kept.making) {
+                    // The form of a channel that is on its way has nothing that anybody lacks.
                     desk.making.take_in(&kept.making);
                 }
                 desk.keeper.opened(&words);
