@@ -3,7 +3,8 @@
 //! [`Copies`] follows the meetings: it puts a copy into someone's calendar,
 //! changes it with the meeting and takes it out again. Someone can write into
 //! their copy at Google. That part is theirs from then on: the others still
-//! follow the meeting, and the copy stays when the meeting goes. If someone
+//! follow the meeting, and the copy stays when the meeting goes. So it does if
+//! they made it repeat, invited somebody or attached something. If someone
 //! deletes it at Google, the meeting stays, and the copy doesn't come back, so
 //! the meeting has to hear of that.
 //!
@@ -19,7 +20,7 @@ use crate::{
     Ctx, Job, MeetingCopy, MeetingWatch, Result, Run,
     connections::{Access, Trouble, allows, open, seal},
     meetings::copies_ended,
-    stored_id,
+    new_id, stored_id,
 };
 use aulora_api::{
     Id,
@@ -30,6 +31,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub(super) const DRAFT: &str = "calendar.meeting";
+/// Names the request that wrote a copy last, in its private properties. It is another name than
+/// that of [`sign`](super::seen::sign), because the person can change their copy with Aulora too.
+const COPY: &str = "auloraCopy";
 
 pub(super) struct Copies;
 
@@ -235,40 +239,68 @@ struct Twin<'a> {
     /// by the person.
     known: Option<Draft>,
     /// What a request said whose answer nobody has heard.
-    sent: Option<Draft>,
+    sent: Option<Sent>,
+}
+
+/// What a request says, written down before it leaves.
+#[derive(Serialize, Deserialize)]
+struct Sent {
+    #[serde(flatten)]
+    draft: Draft,
+    /// The copy has it as [`COPY`] once the request arrived. Nothing in what was written down before
+    /// there were names.
+    #[serde(default)]
+    name: Option<String>,
 }
 
 /// What came of it: the copy as it is now, or nothing if it is gone, and what is ours in it.
 type Outcome = (Option<Value>, Option<Draft>);
 
 impl Twin<'_> {
-    fn ours(&self) -> impl Iterator<Item = &Draft> {
-        self.known.iter().chain(&self.sent)
+    /// What we wrote there last. If the last request arrived, what was there before it isn't ours
+    /// any more: somebody who sets a title back wants the old one.
+    fn ours(&self, there: &Value) -> impl Iterator<Item = &Draft> {
+        let name = &there["extendedProperties"]["private"][COPY];
+        let (known, sent) = match &self.sent {
+            None => (true, false),
+            // Only we make an event with this ID.
+            Some(_) if self.known.is_none() => (false, true),
+            Some(Sent { name: None, .. }) => (true, true),
+            Some(Sent {
+                name: Some(own), ..
+            }) => (*name != own.as_str(), *name == own.as_str()),
+        };
+        let sent = self.sent.iter().filter(move |_| sent);
+        let known = self.known.iter().filter(move |_| known);
+        known.chain(sent.map(|sent| &sent.draft))
     }
 
     /// Which parts of the copy still say what we wrote: the title, the description, the place, and
     /// when it is.
-    fn untouched(&self, there: &Stored) -> [bool; 4] {
+    fn untouched(&self, there: &Value, found: &Stored) -> [bool; 4] {
         let same = |now: &Option<String>, own: &str| now.as_deref().unwrap_or_default() == own;
+        let ours = |is: &dyn Fn(&Draft) -> bool| self.ours(there).any(is);
         [
-            self.ours().any(|own| same(&there.title, &own.title)),
-            self.ours()
-                .any(|own| same(&there.description, &own.description)),
-            self.ours().any(|own| same(&there.location, &own.location)),
-            self.ours()
-                .any(|own| same_time(&there.start, &own.start) && same_time(&there.end, &own.end)),
+            ours(&|own| same(&found.title, &own.title)),
+            ours(&|own| same(&found.description, &own.description)),
+            ours(&|own| same(&found.location, &own.location)),
+            // Whoever made it repeat has times that we know nothing of, and Google sets back all
+            // that they changed alone if the series moves.
+            found.recurrence.is_empty()
+                && ours(&|own| {
+                    same_time(&found.start, &own.start) && same_time(&found.end, &own.end)
+                }),
         ]
     }
 
     /// Written down before each request, so that a retry knows its own words.
     async fn write_down(&self) -> Result<()> {
         let (meeting, user) = (self.job.meeting.as_str(), self.job.user.as_str());
-        let sealed = |draft: &Option<Draft>| {
-            let record = record(meeting, user);
-            let draft = draft.as_ref();
-            let sealed = draft.map(|draft| seal(&self.run.state, DRAFT, &record, draft));
-            sealed.transpose()
-        };
+        let (state, record) = (&self.run.state, record(meeting, user));
+        let known = self.known.as_ref();
+        let known = known.map(|known| seal(state, DRAFT, &record, known));
+        let sent = self.sent.as_ref();
+        let sent = sent.map(|sent| seal(state, DRAFT, &record, sent));
         let mut ctx = self.run.begin().await?;
         sqlx::query(
             "UPDATE calendar_meetings SET known = $3, sent = $4
@@ -276,11 +308,23 @@ impl Twin<'_> {
         )
         .bind(meeting)
         .bind(user)
-        .bind(sealed(&self.known)?)
-        .bind(sealed(&self.sent)?)
+        .bind(known.transpose()?)
+        .bind(sent.transpose()?)
         .execute(ctx.db())
         .await?;
         ctx.commit().await
+    }
+
+    /// Writes down what the next request says, and returns the marks for it.
+    async fn send(&mut self, wanted: &Draft) -> Result<Value> {
+        let name = new_id(self.run.state.now()).to_string();
+        let marks = json!({"private": {MEETING: self.job.meeting, COPY: name}});
+        self.sent = Some(Sent {
+            draft: wanted.clone(),
+            name: Some(name),
+        });
+        self.write_down().await?;
+        Ok(marks)
     }
 
     /// Makes the copy say this, or removes it. Whatever the person has changed in it stays theirs,
@@ -291,7 +335,6 @@ impl Twin<'_> {
         wanted: Option<&Draft>,
     ) -> Result<Outcome, Trouble> {
         let state = &self.run.state;
-        let marks = json!({"private": {MEETING: self.job.meeting}});
         for _ in 0..TRIES {
             let there = target.get(state).await?;
             let there = there.filter(|there| there["status"] != "cancelled");
@@ -303,10 +346,8 @@ impl Twin<'_> {
                         Some(_) => Err(Trouble::Refused(410)),
                     };
                 };
-                self.sent = Some(wanted.clone());
-                self.write_down().await?;
                 let mut value = body(wanted, false)?;
-                value["extendedProperties"] = marks.clone();
+                value["extendedProperties"] = self.send(wanted).await?;
                 match target.create(state, &value).await? {
                     Some((there, true)) => {
                         let ours = self.said(&there, wanted, [true; 4]);
@@ -320,10 +361,10 @@ impl Twin<'_> {
             let Some(Entry::Event(found)) = entry(&there, self.zone) else {
                 return Err(Trouble::Refused(410));
             };
-            let ours = self.untouched(&found.stored);
+            let ours = self.untouched(&there, &found.stored);
             let version = there["etag"].as_str().unwrap_or_default().to_owned();
             let Some(wanted) = wanted else {
-                if ours != [true; 4] {
+                if ours != [true; 4] || has_more(&there, &found.stored) {
                     return Ok((Some(there), None));
                 }
                 match target.delete(state, Some(&version)).await {
@@ -337,7 +378,7 @@ impl Twin<'_> {
                 return Ok((Some(there), Some(said)));
             }
             let whole = body(wanted, true)?;
-            let mut value = json!({"extendedProperties": marks});
+            let mut value = json!({});
             let parts = [
                 &["summary"][..],
                 &["description"],
@@ -351,8 +392,7 @@ impl Twin<'_> {
             }
             // What the last lost answer was about is known by now.
             self.known = Some(self.said(&there, wanted, ours));
-            self.sent = Some(wanted.clone());
-            self.write_down().await?;
+            value["extendedProperties"] = self.send(wanted).await?;
             match target.patch(state, &value, Some(&version)).await {
                 Ok(there) => {
                     let said = self.said(&there, wanted, ours);
@@ -390,6 +430,13 @@ impl Twin<'_> {
     }
 }
 
+/// Whether somebody has put more into the copy than words: others who are invited, or files. They
+/// would lose it with the event. A color or a reminder means nothing without the meeting.
+fn has_more(there: &Value, found: &Stored) -> bool {
+    let files = there["attachments"].as_array();
+    files.is_some_and(|files| !files.is_empty()) || found.guests.iter().any(|guest| !guest.own)
+}
+
 impl Job for Mirror {
     const KIND: &'static str = "calendar.meeting";
     const LANE: crate::Lane = crate::Lane::Outside;
@@ -414,11 +461,12 @@ impl Job for Mirror {
             return Ok(());
         };
         let connection = stored_id(connection)?;
+        let own = record(meeting, user);
         let opened = |sealed: Option<String>| -> Result<Option<Draft>> {
-            let record = record(meeting, user);
-            let draft = sealed.map(|sealed| open(state, DRAFT, &record, &sealed));
+            let draft = sealed.map(|sealed| open(state, DRAFT, &own, &sealed));
             draft.transpose()
         };
+        let sent = sent.map(|sealed| open::<Sent>(state, DRAFT, &own, &sealed));
         let draft = opened(draft)?;
         let removing = draft.is_none();
         let target = Target {
@@ -432,7 +480,7 @@ impl Job for Mirror {
             job: &self,
             zone: &zone,
             known: opened(known)?,
-            sent: opened(sent)?,
+            sent: sent.transpose()?,
         };
         let result = copy.carry(&target, draft.as_ref()).await;
         let mut ctx = run.begin().await?;
