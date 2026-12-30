@@ -462,17 +462,28 @@ type ShareNews = Option<(CallId, Generation, ShareId, bool)>;
 
 /// The same for shares. Each has a name, so one that was left out here is missed by nobody, and
 /// one that is said again takes the screen from nobody.
+///
+/// Only the last start that left here can run there. So a stop names that one, also when the start
+/// of its own share was left out.
 async fn report_share(
     control: Arc<dyn CallControl>,
     mut newest: watch::Receiver<ShareNews>,
     done: mpsc::UnboundedSender<Done>,
 ) {
+    let mut begun: Option<(CallId, Generation, ShareId)> = None;
     while newest.changed().await.is_ok() {
         loop {
             let share = newest.borrow_and_update().clone();
-            let Some((call, seat, name, on)) = share else {
+            let Some((call, seat, mut name, on)) = share else {
                 break;
             };
+            if on {
+                begun = Some((call.clone(), seat, name.clone()));
+            } else if let Some((its_call, its_seat, first)) = &begun
+                && (its_call, its_seat) == (&call, &seat)
+            {
+                name = first.clone();
+            }
             let asking = control.share(call, seat, name.clone(), on);
             let answer = tokio::time::timeout(ATTEMPT, asking).await;
             if let Ok(answer) = answer

@@ -47,8 +47,9 @@ impl Chosen {
 
 /// What is known of a page that somebody has selected something of.
 #[derive(Clone, Copy)]
-pub enum Known<'a> {
-    Text(&'a PageText),
+pub enum Known {
+    /// Whether the server could read all of its text.
+    Here(bool),
     Waits,
     Failed,
 }
@@ -97,7 +98,7 @@ impl Cover {
     }
 }
 
-pub fn cover<'a>(chosen: Option<Chosen>, known: impl Fn(usize) -> Known<'a>) -> Cover {
+pub fn cover(chosen: Option<Chosen>, known: impl Fn(usize) -> Known) -> Cover {
     let Some(chosen) = chosen.filter(|chosen| !chosen.is_empty()) else {
         return Cover::Nothing;
     };
@@ -109,10 +110,10 @@ pub fn cover<'a>(chosen: Option<Chosen>, known: impl Fn(usize) -> Known<'a>) -> 
                 waits.get_or_insert(page);
             }
             // What is missing can stand anywhere on it.
-            Known::Text(text) if !text.complete => {
+            Known::Here(false) => {
                 cut.get_or_insert(page);
             }
-            Known::Text(_) => {}
+            Known::Here(true) => {}
         }
     }
     waits.map_or(Cover::Whole(cut), Cover::Waits)
@@ -279,19 +280,17 @@ mod tests {
 
     #[test]
     fn a_selection_is_whole_only_with_all_of_its_pages() {
-        let (whole, mut cut) = (page("Tiles"), page("Slate"));
-        cut.complete = false;
         let at = |page| Spot { page, at: 2 };
         let chosen = Some(Chosen {
             from: at(4),
             to: at(1),
         });
-        let text = |_| Known::Text(&whole);
+        let text = |_| Known::Here(true);
         assert_eq!(cover(None, text), Cover::Nothing);
         assert_eq!(cover(chosen, text), Cover::Whole(None));
         // Whoever jumped from the first page to the last has never seen those in between.
         let jumped = |page| match page {
-            1 | 4 => Known::Text(&whole),
+            1 | 4 => Known::Here(true),
             _ => Known::Waits,
         };
         assert_eq!(cover(chosen, jumped), Cover::Waits(2));
@@ -301,8 +300,8 @@ mod tests {
         };
         assert_eq!(cover(chosen, broken), Cover::Failed(3));
         let short = |page| match page {
-            3 => Known::Text(&cut),
-            _ => Known::Text(&whole),
+            3 => Known::Here(false),
+            _ => Known::Here(true),
         };
         assert_eq!(cover(chosen, short), Cover::Whole(Some(3)));
         for (cover, says) in [(Cover::Waits(2), true), (Cover::Whole(None), false)] {

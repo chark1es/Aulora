@@ -17,6 +17,8 @@ use aulora_feature::Access;
 use aulora_local_files::picture;
 use gpui::{App, Context, EventEmitter, RenderImage, Subscription, Task};
 
+use crate::select::{Area, lines};
+
 /// Older graphics cards take no longer side than that.
 const LONGEST: u32 = 8_192;
 /// So many questions about texts are on their way at once while somebody searches. The server
@@ -24,9 +26,9 @@ const LONGEST: u32 = 8_192;
 const AT_ONCE: usize = 3;
 /// So many pages before and after those in view keep their pictures.
 const NEAR: usize = 3;
-/// The places of so many letters stay here, which are 16 bytes each. Beyond that only the words stay
-/// of pages that nobody sees or has selected. A search needs no more, and the places can be asked
-/// for again.
+/// The places of so many letters stay here, which are 16 bytes each. Beyond that only the words and
+/// the lines stay of pages that nobody sees. A search needs no more, nor does a selection that has all
+/// of such a page, and the places can be asked for again.
 const LETTERS: usize = if cfg!(test) { 40 } else { 1_000_000 };
 const GONE: &str = "You aren’t signed in here any more.";
 const TOO_OLD: &str = "This version of Aulora can’t read the server’s answer. Update it.";
@@ -64,26 +66,39 @@ impl Sheet {
 pub struct Answered(pub usize);
 impl EventEmitter<Answered> for Pages {}
 
-/// What a page says, for a search.
+/// What a page says, for a search and for a selection.
 #[derive(Clone)]
 pub enum Words {
     Placed(Arc<PageText>),
-    /// Without the places of the letters, and whether that is all of the text.
-    Bare(Arc<str>, bool),
+    /// Without the places of the letters.
+    Bare {
+        text: Arc<str>,
+        /// Of the whole page, as `lines` has them.
+        lines: Arc<[Area]>,
+        complete: bool,
+    },
 }
 
 impl Words {
+    pub fn bare(text: &PageText) -> Self {
+        Self::Bare {
+            text: text.text.as_str().into(),
+            lines: lines(text, 0..text.boxes.len()).into(),
+            complete: text.complete,
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         match self {
             Self::Placed(text) => &text.text,
-            Self::Bare(text, _) => text,
+            Self::Bare { text, .. } => text,
         }
     }
 
     pub fn is_complete(&self) -> bool {
         match self {
             Self::Placed(text) => text.complete,
-            Self::Bare(_, complete) => *complete,
+            Self::Bare { complete, .. } => *complete,
         }
     }
 }
@@ -122,7 +137,8 @@ pub struct Pages {
     /// Somebody searches, so the text of every page is needed. All before `next` are asked for.
     reads_all: bool,
     next: u32,
-    /// Somebody has selected these. Their letters stay, and `waits` has those that are missing.
+    /// Somebody has selected these. The letters of the first and the last one stay, and `waits` has
+    /// those that are missing.
     needed: Option<RangeInclusive<usize>>,
     waits: VecDeque<u32>,
     /// Pages around those that somebody sees.
@@ -245,8 +261,22 @@ impl Pages {
         (self.known, self.unread)
     }
 
-    /// Reads these pages before all others, and keeps their letters for as long as they are
-    /// needed.
+    /// What is here of a page between the first and the last one that somebody has selected, or of
+    /// those two. Nothing if that isn't enough: only a part of those two is selected, so each letter
+    /// needs its place there.
+    pub fn selected(&self, page: usize) -> Option<&Words> {
+        let words = self.said(page)?.words.as_ref()?;
+        let is_enough = matches!(words, Words::Placed(_)) || !self.is_end(page);
+        is_enough.then_some(words)
+    }
+
+    /// Whether the selection begins or ends on this page.
+    fn is_end(&self, page: usize) -> bool {
+        let needed = self.needed.as_ref();
+        needed.is_some_and(|own| *own.start() == page || *own.end() == page)
+    }
+
+    /// Reads these pages before all others, and keeps what a selection of them needs.
     pub fn need(&mut self, pages: Option<RangeInclusive<usize>>, cx: &mut Context<Self>) {
         if self.needed == pages {
             return;
@@ -258,7 +288,7 @@ impl Pages {
 
     fn wait_for_needed(&mut self) {
         let pages = self.needed.clone().into_iter().flatten();
-        let missing = pages.filter(|page| self.text(*page).is_none());
+        let missing = pages.filter(|page| self.selected(*page).is_none());
         self.waits = missing
             .filter_map(|page| u32::try_from(page).ok())
             .collect();
@@ -286,17 +316,19 @@ impl Pages {
         }
     }
 
-    /// Drops the places of the letters far away from what somebody sees, if there are too many.
+    /// Drops the places of the letters far away from what somebody sees, if there are too many. A
+    /// selection can go over thousands of pages.
     fn make_room(&mut self) {
         while self.letters > LETTERS {
             let is_kept = |page: &u32| {
                 let page = *page as usize;
-                let needed = self.needed.as_ref();
-                self.near.contains(&page) || needed.is_some_and(|own| own.contains(&page))
+                self.near.contains(&page) || self.is_end(page)
             };
             let far = |page: &u32| (*page as usize).abs_diff(self.near.start);
-            let ends = [self.placed.first(), self.placed.last()];
-            let ends = ends.into_iter().flatten().filter(|page| !is_kept(page));
+            // The farthest is the first or the last of those that can go.
+            let mut all = self.placed.iter().filter(|page| !is_kept(page));
+            let ends = [all.next(), all.next_back()];
+            let ends = ends.into_iter().flatten();
             let Some(page) = ends.max_by_key(|page| far(page)).copied() else {
                 return;
             };
@@ -306,7 +338,7 @@ impl Pages {
             };
             if let Some(Words::Placed(text)) = &said.words {
                 self.letters -= text.boxes.len();
-                said.words = Some(Words::Bare(text.text.as_str().into(), text.complete));
+                said.words = Some(Words::bare(text));
             }
         }
     }
@@ -737,17 +769,53 @@ mod tests {
             assert_eq!(pages.words(7).unwrap().as_str(), "Tiles, old");
             assert_eq!(pages.read_so_far(), (8, 0));
         });
-        // Whoever selects them gets them back, however many that are.
+        // Whoever selects them gets back the one that only a part is selected of.
         let need = |pages: &mut Pages, cx: &mut Context<Pages>| pages.need(Some(2..=7), cx);
         stage.pages.update(cx, need);
         cx.run_until_parked();
-        assert_eq!(open(&stage, cx), AT_ONCE);
-        answer(&stage, 4, cx);
-        assert_eq!(placed(cx), [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(open(&stage, cx), 1);
+        answer(&stage, 1, cx);
+        assert_eq!(placed(cx), [0, 1, 2, 3, 7]);
         assert_eq!(open(&stage, cx), 0);
         // They count once.
         let so_far = stage.pages.read_with(cx, |pages, _| pages.read_so_far());
         assert_eq!(so_far, (8, 0));
+    }
+
+    /// Somebody selects on the first page, goes to the last, and clicks there with Shift.
+    #[gpui::test]
+    fn a_long_selection_keeps_the_letters_of_its_ends_alone(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx);
+        stage.play(cx, |server, cx| {
+            server.answer("files/pages", &sizes("/v2/p"), cx)
+        });
+        stage.look(7..8, cx);
+        let need = |pages: &mut Pages, cx: &mut Context<Pages>| pages.need(Some(0..=7), cx);
+        stage.pages.update(cx, need);
+        cx.run_until_parked();
+        answer(&stage, 8, cx);
+        assert_eq!(open(&stage, cx), 0);
+        stage.pages.read_with(cx, |pages, _| {
+            let placed = (0..8).filter(|page| pages.text(*page).is_some());
+            assert_eq!(placed.collect::<Vec<_>>(), [0, 4, 5, 6, 7]);
+            // Nothing is missing all the same.
+            assert!((0..8).all(|page| pages.selected(page).is_some()));
+            let Some(Words::Bare { text, lines, .. }) = pages.selected(2) else {
+                panic!("it has the place of each letter");
+            };
+            assert_eq!(
+                (&**text, &lines[..]),
+                ("Tiles, old", &[[1., 1., 2., 2.]][..])
+            );
+        });
+        // Once it ends on such a page, a part of that is selected, and its letters come back.
+        let need = |pages: &mut Pages, cx: &mut Context<Pages>| pages.need(Some(0..=2), cx);
+        stage.pages.update(cx, need);
+        cx.run_until_parked();
+        let is_here = |pages: &Pages, _: &App| pages.selected(2).is_some();
+        assert!(!stage.pages.read_with(cx, is_here));
+        answer(&stage, 1, cx);
+        assert!(stage.pages.read_with(cx, is_here));
     }
 
     #[gpui::test]

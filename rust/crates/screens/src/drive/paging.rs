@@ -172,7 +172,7 @@ impl Paging {
             Asked::Text(page) => {
                 // Without it, only the number of the page is said.
                 if let Ok(text) = read::<PageText>(answer) {
-                    own.texts.insert(page, text);
+                    own.texts.insert(page, pages::without_places(text));
                 }
                 return None;
             }
