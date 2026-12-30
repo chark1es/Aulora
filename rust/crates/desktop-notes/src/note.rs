@@ -583,12 +583,17 @@ impl NoteView {
             .children(self.notices(book, page, cx))
     }
 
-    /// Somebody changed the same part. Nothing is lost whatever someone chooses.
-    fn choice(&self, cx: &Context<Self>) -> AnyElement {
+    /// Somebody changed the same part, or an earlier start left another text. Nothing is lost before
+    /// someone has chosen.
+    fn choice(&self, is_earlier: bool, cx: &Context<Self>) -> AnyElement {
         let colors = self.host.colors(cx);
-        let words = "Someone else has changed this meanwhile. This is what would change here \
-                     with their version:";
-        let keep = "Theirs stays in the history of the note.";
+        let words = if is_earlier {
+            "You wrote another text here before, and Aulora could only read it now. This is what \
+             would change here with the earlier one:"
+        } else {
+            "Someone else has changed this meanwhile. This is what would change here with their \
+             version:"
+        };
         div()
             .flex_none()
             .flex()
@@ -614,35 +619,73 @@ impl NoteView {
                     .flex_wrap()
                     .gap_2()
                     .px_6()
-                    .child(
-                        self.button("mine", "Keep mine", Kind::Main, cx, |this, _, cx| {
-                            this.with(cx, |book, note, now| book.keep_mine(note, now));
-                            this.enters = Some(Enter::Text);
-                        })
-                        .aria_description(keep),
-                    )
-                    .child(
-                        self.button("theirs", "Take theirs", Kind::Other, cx, |this, w, cx| {
-                            let ask = (
-                                "Take their version?",
-                                "What you wrote here since the last save is lost.",
-                                "Take theirs",
-                            );
-                            this.ask(ask, w, cx, |this, cx| {
-                                this.with(cx, |book, note, now| book.take_theirs(note, now));
-                                this.enters = Some(Enter::Text);
-                            });
-                        }),
-                    )
+                    .children(if is_earlier {
+                        self.earlier_or_this(cx)
+                    } else {
+                        self.mine_or_theirs(cx)
+                    })
                     .child(self.button(
                         "both",
-                        "Make a new note of mine",
+                        if is_earlier {
+                            "Make a new note of this one"
+                        } else {
+                            "Make a new note of mine"
+                        },
                         Kind::Other,
                         cx,
                         |this, _, cx| this.move_out(cx),
                     )),
             )
             .into_any_element()
+    }
+
+    /// The two ways out if somebody else has saved another text.
+    fn mine_or_theirs(&self, cx: &Context<Self>) -> [Stateful<Div>; 2] {
+        let mine = self.button("mine", "Keep mine", Kind::Main, cx, |this, _, cx| {
+            this.with(cx, |book, note, now| book.keep_mine(note, now));
+            this.enters = Some(Enter::Text);
+        });
+        let theirs = self.button("theirs", "Take theirs", Kind::Other, cx, |this, w, cx| {
+            let ask = (
+                "Take their version?",
+                "What you wrote here since the last save is lost.",
+                "Take theirs",
+            );
+            this.ask(ask, w, cx, |this, cx| {
+                this.with(cx, |book, note, now| book.take_theirs(note, now));
+                this.enters = Some(Enter::Text);
+            });
+        });
+        let keep = "Theirs stays in the history of the note.";
+        [mine.aria_description(keep), theirs]
+    }
+
+    /// The same for a text of their own that an earlier start left.
+    fn earlier_or_this(&self, cx: &Context<Self>) -> [Stateful<Div>; 2] {
+        let this = self.button("mine", "Keep this one", Kind::Main, cx, |this, w, cx| {
+            let ask = (
+                "Keep what is written here?",
+                "The text that you wrote before is lost.",
+                "Keep this one",
+            );
+            this.ask(ask, w, cx, |this, cx| {
+                this.with(cx, |book, note, now| book.keep_this(note, now));
+                this.enters = Some(Enter::Text);
+            });
+        });
+        let words = "Take the earlier one";
+        let earlier = self.button("theirs", words, Kind::Other, cx, |this, w, cx| {
+            let ask = (
+                "Take the earlier text?",
+                "What is written here now is lost.",
+                "Take the earlier one",
+            );
+            this.ask(ask, w, cx, |this, cx| {
+                this.with(cx, |book, note, now| book.take_earlier(note, now));
+                this.enters = Some(Enter::Text);
+            });
+        });
+        [this, earlier]
     }
 
     /// Somebody deleted it while someone was writing here.
@@ -987,7 +1030,9 @@ impl Render for NoteView {
         } else if let Some(earlier) = self.earlier(page, cx) {
             main.child(earlier)
         } else {
-            let choice = page.is_contested().then(|| self.choice(cx));
+            let choice = page
+                .is_contested()
+                .then(|| self.choice(page.has_earlier(), cx));
             let main = main.children(choice);
             match editor {
                 Some(editor) => main.child(self.tools(cx)).child(editor),

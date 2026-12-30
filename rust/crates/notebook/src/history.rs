@@ -192,13 +192,16 @@ impl History {
 }
 
 impl Page {
-    /// From what is written here to what somebody else saved: what would change here with
-    /// their version. Nothing if there is no conflict. Made anew by each call.
+    /// From what is written here to what somebody else saved, or to what an earlier start left if
+    /// that is the question ([`Page::has_earlier`]): what would change here with the other version.
+    /// Nothing if there is no conflict. Made anew by each call.
     pub fn conflict(&self) -> Option<Compared> {
-        let (editing, note) = self.editing.as_ref().zip(self.note.as_ref())?;
-        let theirs = Text::of(note);
-        self.contested
-            .then(|| Compared::texts(&editing.text, &theirs))
+        let editing = self.editing.as_ref().filter(|_| self.contested)?;
+        let other = match editing.earlier() {
+            Some(earlier) => earlier.clone(),
+            None => Text::of(self.note.as_ref()?),
+        };
+        Some(Compared::texts(&editing.text, &other))
     }
 
     /// Either side of a comparison can be another one now.

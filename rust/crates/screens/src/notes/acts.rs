@@ -343,6 +343,14 @@ impl Client {
                 self.close_notes(account, &Pane::Conflict(note.clone()));
                 self.with_notes(account, now, |book, now| book.take_theirs(note, now))
             }
+            Sure::KeepThis(note) => {
+                self.close_notes(account, &Pane::Conflict(note.clone()));
+                self.with_notes(account, now, |book, now| book.keep_this(note, now))
+            }
+            Sure::TakeEarlier(note) => {
+                self.close_notes(account, &Pane::Conflict(note.clone()));
+                self.with_notes(account, now, |book, now| book.take_earlier(note, now))
+            }
             Sure::Restore(note, version, seen) => {
                 self.ask_notes(account, now, After::Nothing, |book, now| {
                     let history = book.page(note).and_then(Page::history);
