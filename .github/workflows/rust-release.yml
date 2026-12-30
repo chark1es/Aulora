@@ -21,7 +21,7 @@ on:
         type: boolean
         default: false
       new-packages:
-        description: The images whose package has never been on ghcr.io, with spaces between them. Only when each is published for the first time
+        description: The images whose package has never been on ghcr.io, with spaces between them, or none. Only needed until the first version of 2.x is out, and for an image that joins later
         type: string
         default: ''
 
