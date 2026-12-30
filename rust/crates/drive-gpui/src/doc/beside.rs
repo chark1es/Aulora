@@ -86,14 +86,28 @@ impl DocView {
         let mut own = doc
             .content()
             .and_then(|now| Meanwhile::in_region(region, of.unsaved.as_ref(), review, now, area));
+        if doc.stop() == Some(&Stop::Unsure)
+            && let Some(own) = &mut own
+        {
+            own.doubt_all();
+        }
         let before = self.beside.take();
+        let same = before
+            .as_ref()
+            .is_some_and(|before| before.of.revision == of.revision);
         let chosen = before.as_ref().map_or(0, |before| before.chosen);
         let old = before.and_then(|before| Some((before.own?, before.picks, before.at)));
         let (picks, at) = match (&mut own, old) {
             (Some(own), Some((old, picks, at))) => {
-                own.recall(&old);
+                if same {
+                    own.recall(&old);
+                }
+                let mut picks = old.carry(&picks, own);
+                if !same {
+                    own.ask_again(&mut picks);
+                }
                 let last = own.len().saturating_sub(1);
-                (old.carry(&picks, own), at.min(last))
+                (picks, at.min(last))
             }
             (Some(own), None) => {
                 let picks = own.first_picks();
@@ -123,6 +137,22 @@ impl DocView {
             && let Some(pick) = beside.picks.get_mut(beside.at)
         {
             *pick = Some(side);
+            beside.chosen += 1;
+            cx.notify();
+        }
+    }
+
+    /// Takes theirs for each cell that has no choice yet and still reads as before. Whoever has
+    /// filled many cells doesn't have to go through all of them.
+    fn take_as_before(&mut self, cx: &mut Context<Self>) {
+        if let Some(beside) = &mut self.beside
+            && let Some(own) = &beside.own
+        {
+            for (at, pick) in beside.picks.iter_mut().enumerate() {
+                if pick.is_none() && own.is_as_before(at) {
+                    *pick = Some(Side::Other);
+                }
+            }
             beside.chosen += 1;
             cx.notify();
         }
@@ -201,6 +231,13 @@ impl DocView {
         let open = beside.picks.iter().filter(|pick| pick.is_none()).count();
         let (state, may) = match (&steps, open) {
             _ if !is_newest => (OLDER.to_owned(), false),
+            (Err(at), 0) => (
+                format!(
+                    "Scroll to {} first. A formula only goes into a cell that you see.",
+                    own.place(*at)
+                ),
+                false,
+            ),
             (Err(_), 1) => ("One change has no choice yet.".to_owned(), false),
             (Err(_), _) => (format!("{open} changes have no choice yet."), false),
             (Ok(None), _) => (NOTHING.to_owned(), true),
@@ -282,6 +319,8 @@ impl DocView {
         };
         let last = own.len() - 1;
         let open = beside.picks.iter().position(Option::is_none);
+        let is_open = |(at, pick): &(usize, &Option<Side>)| pick.is_none() && own.is_as_before(*at);
+        let as_before = beside.picks.iter().enumerate().filter(is_open).count();
         let steps = (last > 0).then(|| {
             div()
                 .flex()
@@ -300,6 +339,14 @@ impl DocView {
                     open.is_some(),
                     open.unwrap_or(at),
                 ))
+                .children((as_before > 1).then(|| {
+                    let words = "Take yours wherever a cell reads as before";
+                    self.press("beside.as-before", words, true, cx, |this, w, cx| {
+                        // The button goes.
+                        w.focus(&this.beside_focus, cx);
+                        this.take_as_before(cx);
+                    })
+                }))
         });
         div()
             .flex()

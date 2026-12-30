@@ -852,6 +852,60 @@ fn cells_of_a_google_sheet_come_once_somebody_is_there(cx: &mut TestAppContext) 
     assert_eq!(stage.focused(cx), "Content of AN1000");
 }
 
+/// Somebody adds a row while Mira types. Her cells are empty again, and others by now.
+#[gpui::test]
+fn a_formula_goes_into_no_other_row_by_itself(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.go("drive/google/plan", cx);
+    let opened = json!({
+        "file": {"id": "plan", "name": "Plan", "kind": "spreadsheet", "modifiedAt": 1,
+            "addedAt": 1, "connected": true},
+        "trashed": false, "formats": [], "copies": [],
+    });
+    stage.answer("google/open", &opened, cx);
+    let read = |revision: &str, cells: &[(&str, &str)]| {
+        json!({"revision": revision, "canEdit": true, "tab": "Costs", "parts": 1,
+            "tabs": [{"id": "Costs", "title": "Costs", "level": 0, "size": [1_000, 40]}],
+            "content": costs(cells)})
+    };
+    stage.answer("google/read", &read("r1", &[("A1", "first")]), cx);
+    says(&mut stage, "A1: first", cx);
+    tab_until(&stage, "Table Costs", cx);
+    for formula in ["=B6*2", "=B7*2"] {
+        stage.press("down", cx);
+        stage.press("enter", cx);
+        assert!(stage.focused(cx).starts_with("Content of A"));
+        type_in(stage.window, formula, cx);
+        stage.press("enter", cx);
+        assert_eq!(stage.focused(cx), "Table Costs");
+    }
+    std::thread::sleep(Duration::from_millis(1_600));
+    cx.executor().advance_clock(Duration::from_millis(1_600));
+    let why = "somebody added or removed rows or columns there";
+    let moved = json!({"is": "moved", "revision": null, "why": why});
+    stage.answer("google/edit", &moved, cx);
+    let now = read("r2", &[("A1", "new")]);
+    stage.answer("google/read", &now, cx);
+    says(&mut stage, "Change 1 of 2, Costs, A", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Nothing is chosen yet."), "{page}");
+    assert!(page.contains("2 changes have no choice yet."), "{page}");
+    assert!(stage.question("google/edit").is_none());
+
+    press_on(&stage, "Take yours wherever a cell reads as before", cx);
+    says(&mut stage, "Everything is chosen.", cx);
+    press_on(&stage, "Save what is chosen", cx);
+    stage.wait("what was chosen", cx, |this, _| {
+        this.question("google/edit").is_some()
+    });
+    let sent = stage.question("google/edit").unwrap();
+    assert_eq!(sent["revision"], json!("r2"), "{sent}");
+    let steps = sent["change"]["edits"]["steps"].as_array().unwrap();
+    let formulas: Vec<_> = steps.iter().map(|step| step["content"].clone()).collect();
+    let wanted = ["B6*2", "B7*2"].map(|own| json!(CellContent::Formula(own.into())));
+    assert_eq!(formulas, wanted);
+}
+
 /// The rows that Jump or the window's search offers, and whether each is chosen.
 fn offers(stage: &Stage, cx: &mut TestAppContext) -> Vec<(String, bool)> {
     let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();

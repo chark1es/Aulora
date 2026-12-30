@@ -2,8 +2,9 @@
 //! now. No older version of it is here, but each step names the words that it was made for. Those,
 //! the words after it and the words of today say who has changed what.
 //!
-//! **Others' words never go unless somebody chooses that.** What only this person has changed is
-//! chosen at once, and everything else waits for them.
+//! **Others' words never go unless somebody chooses that.** What only this person has changed in a
+//! paragraph is chosen at once, and everything else waits for them. So does every cell: it is known
+//! by its name alone, and after a new row above it that name is another cell.
 
 use std::{
     cmp::Reverse,
@@ -565,6 +566,8 @@ impl Meanwhile {
                 holds.unwrap_or(CellContent::Empty)
             };
             let now = said(&seen, around(there, region));
+            // The words prove nothing: an empty cell reads like the next one, and a formula can read
+            // other cells by now.
             let is_old = own.is_base && own.was == seen && !is_moved;
             if seen == own.mine && own.number.as_deref().is_some_and(|own| Some(own) != there) {
                 self.rest.extend(format().into_iter().flatten());
@@ -591,7 +594,7 @@ impl Meanwhile {
             let part = Part {
                 now: 0..now.len(),
                 mine: 0..mine.len(),
-                by: if is_old { By::Other } else { By::Both },
+                by: if is_old { By::Unknown } else { By::Both },
             };
             self.places.push(Place {
                 to: To::Cell(to),
@@ -640,6 +643,38 @@ impl Meanwhile {
         self.places = places;
         self.there.extend(there);
         self.count();
+    }
+
+    /// Nobody knows whether what was typed has arrived. Then somebody else can have taken it back
+    /// again, and the old words don't say that nobody has written since. So nothing is chosen by
+    /// itself.
+    pub fn doubt_all(&mut self) {
+        let parts = self.places.iter_mut().flat_map(|place| &mut place.parts);
+        for part in parts.filter(|part| part.by == By::Other) {
+            part.by = By::Unknown;
+        }
+    }
+
+    /// The sheet is another one by now, so whoever took theirs for a cell looks once more.
+    pub fn ask_again(&self, picks: &mut [Option<Side>]) {
+        for (at, pick) in picks.iter_mut().enumerate() {
+            if self.cell(at).is_some() && *pick == Some(Side::Other) {
+                *pick = None;
+            }
+        }
+    }
+
+    /// Whether this is a cell on screen that reads as it did when somebody typed into it.
+    pub fn is_as_before(&self, change: usize) -> bool {
+        let is_here = self.at(change).is_some_and(|(place, _)| !place.is_away);
+        is_here && self.cell(change).is_some() && self.by(change) == By::Unknown
+    }
+
+    /// A formula for a cell that isn't on screen. Nobody can see there what it would read.
+    fn is_blind(&self, change: usize) -> bool {
+        let is_away = self.at(change).is_some_and(|(place, _)| place.is_away);
+        let content = self.cell(change).map(|cell| &cell.content);
+        is_away && matches!(content, Some(CellContent::Formula(_)))
     }
 
     /// How many choices there are.
@@ -716,11 +751,17 @@ impl Meanwhile {
 
     /// Who has changed it, in a sentence.
     pub fn who(&self, change: usize) -> &'static str {
+        if self.is_blind(change) {
+            return "This isn’t on screen. Scroll there first: a formula only goes into a cell that you see.";
+        }
         if self.at(change).is_some_and(|(place, _)| place.is_away) {
             return "This isn’t on screen. Yours only goes there if it still reads as you last saw it.";
         }
         if self.cell(change).is_some_and(|cell| cell.is_moved) {
             return "Others have changed how this cell shows numbers. Yours comes with the format that it was typed in. Choose one.";
+        }
+        if self.is_as_before(change) {
+            return "This reads as before, but it can be another cell by now, such as after a new row. Choose one.";
         }
         match self.by(change) {
             By::Current | By::Other => "Only you have changed this.",
@@ -807,11 +848,16 @@ impl Meanwhile {
     }
 
     /// What to send so that the document gets what was chosen, and nothing if all of it stays as
-    /// it is. The first change without a choice if there is one.
+    /// it is. The first change without a choice if there is one, or else the first formula for a
+    /// cell that isn't on screen.
     pub fn steps(&self, picks: &[Option<Side>]) -> Result<Option<Edits>, usize> {
         let pick = |at: usize| picks.get(at).copied().flatten();
         if let Some(open) = (0..self.len()).find(|at| pick(*at).is_none()) {
             return Err(open);
+        }
+        let is_blind = |at: &usize| pick(*at) == Some(Side::Other) && self.is_blind(*at);
+        if let Some(blind) = (0..self.len()).find(is_blind) {
+            return Err(blind);
         }
         let (mut paragraphs, mut slides, mut cells) = (vec![], vec![], vec![]);
         let mut from = 0;
@@ -1272,7 +1318,7 @@ mod tests {
             Meanwhile::new(Some(&edits), &[], &now, Some(("Costs", &area))).unwrap()
         };
         let same = own(1., DOLLARS);
-        assert_eq!((same.by(0), same.first_picks()), (By::Other, vec![MINE]));
+        assert_eq!((same.by(0), same.first_picks()), (By::Unknown, vec![None]));
         let wanted = Edits::Workbook(vec![under(step(1.), DOLLARS)]);
         assert_eq!(same.steps(&[MINE]), Ok(Some(wanted)));
         // Somebody has made euros of it.
@@ -1351,7 +1397,7 @@ mod tests {
         let area = Area::new(0..200, 0..26);
         let own = Meanwhile::new(Some(&edits), &[], &now, Some(("Costs", &area))).unwrap();
         assert_eq!((own.len(), own.place(1)), (2, "Costs, B2"));
-        assert_eq!((own.by(0), own.by(1)), (By::Other, By::Both));
+        assert_eq!((own.by(0), own.by(1)), (By::Unknown, By::Both));
         let there: Vec<&str> = own.there().collect();
         assert_eq!(there, ["Costs, C1 already reads “6”."]);
         let wanted = vec![
@@ -1359,6 +1405,52 @@ mod tests {
             set("B2", number(9.), CellContent::Text("late".into())),
         ];
         assert_eq!(own.steps(&[MINE, MINE]), Ok(Some(Edits::Workbook(wanted))));
+    }
+
+    /// The server refused `=B6*2` for the empty B7, because somebody has added a row above. B7 is
+    /// empty again, and another row.
+    #[test]
+    fn no_cell_is_chosen_only_because_it_reads_as_before() {
+        let formula = CellContent::Formula("B6*2".into());
+        let number = CellContent::Number;
+        let edits = Edits::Workbook(vec![
+            set("B7", CellContent::Empty, formula.clone()),
+            set("C7", CellContent::Empty, number(4.)),
+        ]);
+        let compare = |rows| {
+            let area = Area::new(rows, 0..26);
+            let now = costs(&[("B6", number(1.))]);
+            Meanwhile::new(Some(&edits), &[], &now, Some(("Costs", &area))).unwrap()
+        };
+        let own = compare(0..200);
+        assert_eq!((own.first_picks(), own.len()), (vec![None; 2], 2));
+        assert!(own.is_as_before(0) && own.who(0).contains("another cell by now"));
+        let wanted = vec![
+            set("B7", CellContent::Empty, formula),
+            under(set("C7", CellContent::Empty, number(4.)), "General"),
+        ];
+        assert_eq!(own.steps(&[MINE; 2]), Ok(Some(Edits::Workbook(wanted))));
+        // The sheet is read once more, and that says nothing about its rows either.
+        let mut picks = [MINE, THEIRS];
+        own.ask_again(&mut picks);
+        assert_eq!(picks, [None, THEIRS]);
+        // Nobody sees what a formula reads down there. A number needs the same words in its cell.
+        let away = compare(800..1_000);
+        assert_eq!(away.first_picks(), [None; 2]);
+        assert!(!away.is_as_before(0) && away.who(0).contains("Scroll there first"));
+        assert_eq!(away.steps(&[MINE; 2]), Err(0));
+        assert!(matches!(away.steps(&[THEIRS, MINE]), Ok(Some(_))));
+    }
+
+    /// Google never said whether it has them. They can have been there, and somebody took them back.
+    #[test]
+    fn nothing_is_chosen_while_nobody_knows_what_arrived() {
+        let steps = || typed(0, &["The lake is cold", "The blue lake is cold"]);
+        let mut own = beside(steps(), &["The lake is cold"]).unwrap();
+        assert_eq!(own.first_picks(), [MINE]);
+        own.doubt_all();
+        assert_eq!((own.by(0), own.first_picks()), (By::Unknown, vec![None]));
+        assert_eq!(own.steps(&own.first_picks()), Err(0));
     }
 
     #[test]
@@ -1424,7 +1516,7 @@ mod tests {
         };
         let top = compare(&now, 0..200);
         // Nobody has seen the last one since, so it only goes over what it held before.
-        assert_eq!(top.first_picks(), [MINE, None, MINE]);
+        assert_eq!(top.first_picks(), [None; 3]);
         assert!(top.who(2).starts_with("This isn’t on screen."));
         // Mira wants neither the first nor the last one any more.
         let picks = [THEIRS, MINE, THEIRS];
