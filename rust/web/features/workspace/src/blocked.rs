@@ -8,7 +8,7 @@ use aulora_api::{
     Id,
     access::{BlockUsers, Override, Permission, Target},
 };
-use aulora_web_ui::Show;
+use aulora_web_ui::{For, Show};
 use leptos::prelude::*;
 use std::collections::BTreeSet;
 
@@ -38,16 +38,16 @@ pub(crate) fn Blocked(channel: Id, found: Asked<Vec<Override>>) -> impl IntoView
         };
         found.run(command);
     };
-    let rows = move || {
+    let named = move || {
         let all = people.get().unwrap_or_default().into_iter();
-        let row = move |id: Id| {
-            let name = workspace().name(&id);
-            let back = button("Let them in again", name.clone(), move || {
-                set(id.clone(), false);
-            });
-            crate::asked::row(name, "", back)
-        };
-        all.map(row).collect_view()
+        let all = all.map(|id| (workspace().name(&id), id));
+        all.collect::<Vec<_>>()
+    };
+    let row = move |(name, id): (String, Id)| {
+        let back = button("Let them in again", name.clone(), move || {
+            set(id.clone(), false);
+        });
+        crate::asked::row(name, "", back)
     };
     view! {
         <section aria-labelledby="blocked-title">
@@ -57,7 +57,8 @@ pub(crate) fn Blocked(channel: Id, found: Asked<Vec<Override>>) -> impl IntoView
                 <p>"Nobody."</p>
             </Show>
             <ul role="list" class="rows">
-                {rows}
+                // The others stay, so that a click on one of them isn't lost when one goes.
+                <For each=named key=Clone::clone children=row />
             </ul>
             {find("Keep someone out", "", Callback::new(move |id| set(id, true)))}
         </section>
