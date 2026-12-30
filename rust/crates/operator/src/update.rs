@@ -296,11 +296,10 @@ impl Updater<'_> {
     }
 
     /// What it says has to survive a power cut before anything relies on it. So nothing begins on
-    /// a disk that can't promise that.
+    /// a disk that can't promise that, and nothing takes its next step there: the folder can have
+    /// been moved since it began.
     fn write(&self, journal: &Journal) -> anyhow::Result<()> {
-        if !self.journal_path().exists() {
-            env_file::lasts(&self.folder.state())?;
-        }
+        self.machine.lasts(&self.folder.state())?;
         write_private(&self.journal_path(), &serde_json::to_vec_pretty(journal)?)
     }
     fn note(&self, update: &Update) -> anyhow::Result<()> {
@@ -710,6 +709,18 @@ impl Updater<'_> {
         let Some(journal) = self.journal()? else {
             return Ok(false);
         };
+        // What still has to write down a step isn't taken up again on a disk that may forget it.
+        // The others only start what is there, and can do that twice.
+        let writes = match &journal {
+            Journal::Update(update) => {
+                matches!(update.stage, Stage::Switched | Stage::GoingBack)
+            }
+            Journal::Rollback(_) => true,
+            Journal::Away { .. } => false,
+        };
+        if writes {
+            self.machine.lasts(&self.folder.state())?;
+        }
         self.end_leftovers()?;
         match journal {
             Journal::Update(mut update) => match update.stage {
@@ -1666,6 +1677,62 @@ mod tests {
             assert!(world.writes >= written, "{case:?}");
             assert!(!world.trial && !world.maintenance, "{case:?}");
             assert_eq!(world.running.as_deref(), Some(version.as_str()));
+        }
+    }
+
+    /// The folder was moved to a disk that can't promise to keep a name, after the update began.
+    #[test]
+    fn what_was_interrupted_goes_no_further_on_a_disk_that_forgets() {
+        let interrupted = |cut: Option<usize>, back: bool| {
+            let world = Rc::new(RefCell::new(World {
+                migrates: true,
+                ..World::default()
+            }));
+            let (place, fake) = stage(world.clone());
+            let updater = updater(&place, &fake);
+            updater.download(offer("2.1.0")).unwrap();
+            if back {
+                updater.install().unwrap();
+            }
+            let begin = fake.calls.borrow().len();
+            (world.borrow_mut().calls, world.borrow_mut().cut) = (0, cut.map(|at| (at, true)));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = if back {
+                    updater.rollback(true, false)
+                } else {
+                    updater.install()
+                };
+            }));
+            world.borrow_mut().cut = None;
+            let calls = fake.calls.borrow()[begin..].to_vec();
+            if cut.is_none() {
+                done.unwrap();
+                return calls;
+            }
+            assert!(done.is_err_and(|cause| cause.is::<PowerCut>()));
+            let journal = std::fs::read(updater.journal_path()).unwrap();
+            let before = fake.calls.borrow().len();
+            fake.forgets.set(true);
+            let refused = updater.resume().unwrap_err();
+            assert!(refused.to_string().contains("can't promise"), "{refused:#}");
+            assert_eq!(fake.calls.borrow().len(), before, "it touched something");
+            // The next word isn't written either, if the disk changes under a running update.
+            let said = updater.journal().unwrap().unwrap();
+            assert!(updater.write(&said).is_err());
+            assert_eq!(std::fs::read(updater.journal_path()).unwrap(), journal);
+            // On a disk that keeps it, everything goes on.
+            fake.forgets.set(false);
+            assert!(updater.resume().unwrap());
+            assert!(updater.journal().unwrap().is_none());
+            calls
+        };
+        for (back, call) in [
+            (false, "up -d server"),
+            (true, "rm --stop --force server backup"),
+        ] {
+            let calls = interrupted(None, back);
+            let at = calls.iter().position(|said| said.contains(call));
+            interrupted(Some(at.unwrap() + 1), back);
         }
     }
 
