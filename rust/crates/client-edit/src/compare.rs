@@ -17,7 +17,7 @@ use crate::{
     dates::is_moment,
     look::{Look, Spot, differ, line_change, lines, place},
     region,
-    typed::{Around, numbered, said},
+    typed::{Around, meaning, numbered, said, usual},
 };
 
 /// Two parts with up to so many pairs of lines are compared exactly.
@@ -36,8 +36,8 @@ const FORMULA: &str = "Both versions have changes. A formula can read other cell
                        rows and columns can have moved in one of them. Look at what it reads before you choose.";
 const NO_VALUE: &str = "What this cell holds can’t be written into another version.";
 /// Say it with every file that has more than words.
-pub const WORDS_ONLY: &str = "Only words and values are compared. Formats, pictures and widths stay as in the version that \
-                              the new one begins with. Only a number brings its format along, such as that of a date.";
+pub const WORDS_ONLY: &str = "Only words and values are compared, and the money that an amount is in. Other formats, pictures \
+                              and widths stay as in the version that the new one begins with. Only a number brings its format along, such as that of a date.";
 /// Both are the same, as far as can be seen here.
 pub const NO_CHANGES: &str = "Both versions have the same words and values. They differ in something that isn’t compared here, \
                               such as formats or line ends.";
@@ -421,9 +421,40 @@ fn number_formats(book: &Workbook) -> Numbers<'_> {
 }
 
 fn value(content: &CellContent, around: Around) -> String {
-    match content {
+    let own = match content {
         CellContent::Unreadable => "A formula that can’t be shown".into(),
         _ => said(content, around),
+    };
+    // What it gives isn't told here, but its format says what that is of.
+    let of = meaning(around.format);
+    match content {
+        CellContent::Formula(_) if !of.is_empty() => format!("{own}, shown as {of}"),
+        _ => own,
+    }
+}
+
+/// Whether the format of a cell says something about what it holds.
+fn counts(content: &CellContent) -> bool {
+    matches!(content, CellContent::Number(_) | CellContent::Formula(_))
+}
+
+/// What a cell of one version holds, and what that means there.
+#[derive(Clone, Copy)]
+struct Held<'a> {
+    holds: &'a CellContent,
+    number: Option<&'a str>,
+    from_1904: bool,
+}
+
+impl Held<'_> {
+    /// The same number can be another amount or another day.
+    fn means_same(&self, other: &Self) -> bool {
+        if self.holds != other.holds || !counts(self.holds) {
+            return self.holds == other.holds;
+        }
+        let is_of = self.number == other.number || meaning(self.number) == meaning(other.number);
+        let is_counted = self.from_1904 == other.from_1904 || !self.number.is_some_and(is_moment);
+        is_of && is_counted
     }
 }
 
@@ -446,6 +477,7 @@ fn workbooks(
     let (here, there) = (sheets(current), sheets(other));
     let old = base.map(sheets);
     let (mine_are, theirs_are) = (number_formats(current), number_formats(other));
+    let old_are = base.map(number_formats).unwrap_or_default();
     let mut made = Comparison {
         kind: Kind::Workbook,
         current: vec![],
@@ -496,41 +528,55 @@ fn workbooks(
             .filter_map(|at| place(at).map(|(row, column)| (row, column, at)))
             .collect();
         for (_, _, at) in places {
-            let holds =
-                |cells: &HashMap<String, CellContent>| cells.get(at).unwrap_or(EMPTY).clone();
-            let (mine, theirs) = (holds(left), holds(right));
-            if mine == theirs {
+            let place = (*name, at.as_str());
+            let mine = Held {
+                holds: left.get(at).unwrap_or(EMPTY),
+                number: mine_are.get(&place).copied(),
+                from_1904: current.from_1904,
+            };
+            let theirs = Held {
+                holds: right.get(at).unwrap_or(EMPTY),
+                number: theirs_are.get(&place).copied(),
+                from_1904: other.from_1904,
+            };
+            if mine.means_same(&theirs) {
                 continue;
             }
             // A sheet that is new since then was empty before.
-            let was = before
-                .as_ref()
-                .map(|cells| cells.as_ref().map_or(CellContent::Empty, holds));
-            let by = by(&mine, &theirs, was.as_ref());
-            let unit = |holds: CellContent, book: &Workbook, formats: &Numbers<'_>| {
-                let format = formats.get(&(*name, at.as_str())).copied();
+            let was = before.as_ref().map(|cells| Held {
+                holds: cells
+                    .as_ref()
+                    .and_then(|cells| cells.get(at))
+                    .unwrap_or(EMPTY),
+                number: old_are.get(&place).copied(),
+                from_1904: base.is_some_and(|base| base.from_1904),
+            });
+            // One can have changed the amount, and the other the money that it is in.
+            let is_number = counts(mine.holds) || counts(theirs.holds);
+            let key = |own: Held<'_>| {
+                let format = is_number.then(|| usual(own.number).to_owned());
+                (own.holds.clone(), format, is_number && own.from_1904)
+            };
+            let by = by(&key(mine), &key(theirs), was.map(key).as_ref());
+            let unit = |own: Held<'_>| {
                 let around = Around {
-                    format,
+                    format: own.number,
                     region,
-                    from_1904: book.from_1904,
+                    from_1904: own.from_1904,
                     ..Around::default()
                 };
                 Unit {
-                    text: value(&holds, around),
+                    text: value(own.holds, around),
                     at: At::Cell {
                         sheet: (*name).to_owned(),
                         cell: at.clone(),
-                        holds,
-                        number: format.map(str::to_owned),
-                        from_1904: book.from_1904,
+                        holds: own.holds.clone(),
+                        number: own.number.map(str::to_owned),
+                        from_1904: own.from_1904,
                     },
                 }
             };
-            add(
-                unit(mine, current, &mine_are),
-                unit(theirs, other, &theirs_are),
-                by,
-            );
+            add(unit(mine), unit(theirs), by);
         }
     }
     made.rows = (0..made.regions.len())
@@ -1019,14 +1065,18 @@ fn cell_over(old: &Unit, new: &Unit) -> Result<Vec<SheetEdit>, &'static str> {
     if odd {
         return Err(NO_VALUE);
     }
-    let mut steps = vec![SheetEdit::Set {
-        sheet: sheet.clone(),
-        cell: cell.clone(),
-        seen: holds.clone(),
-        content: content.clone(),
-        number: None,
-    }];
-    let counts = matches!(content, CellContent::Number(_) | CellContent::Formula(_));
+    let mut steps = vec![];
+    // Only what it is of can be another one.
+    if holds != content {
+        steps.push(SheetEdit::Set {
+            sheet: sheet.clone(),
+            cell: cell.clone(),
+            seen: holds.clone(),
+            content: content.clone(),
+            number: None,
+        });
+    }
+    let counts = counts(content);
     if counts && from_1904 != there && theirs.as_deref().is_some_and(is_moment) {
         return Err(DAYS);
     }
@@ -1544,6 +1594,118 @@ mod tests {
         let both = Comparison::new(&current, &old, None).unwrap();
         let refused = both.steps(&[Side::Current, Side::Other], Side::Current);
         assert_eq!(refused.unwrap_err(), Missing::Way(1, DAYS));
+    }
+
+    /// `Costs` with these cells, each with the format of its number.
+    fn amounts(cells: &[(&str, CellContent, &str)]) -> Content {
+        let held: Vec<_> = cells.iter().map(|own| (own.0, own.1.clone())).collect();
+        let mut made = book(&[("Costs", held.as_slice())]);
+        if let Content::Workbook(book) = &mut made {
+            for (at, (_, _, format)) in cells.iter().enumerate() {
+                book.formats.push(CellFormat {
+                    number: Some((*format).into()),
+                    ..CellFormat::default()
+                });
+                book.cells[0].cells[at].format = at as u32;
+            }
+        }
+        made
+    }
+
+    const DOLLARS: &str = "\"$\"#,##0";
+    const EUROS: &str = "#,##0 \"€\"";
+
+    #[test]
+    fn another_money_is_never_undone_by_itself() {
+        let number = CellContent::Number;
+        let plan = |amount: CellContent, format: &str, count: f64| {
+            amounts(&[("A2", amount, format), ("B2", number(count), "General")])
+        };
+        let base = plan(number(10.), DOLLARS, 1.);
+        // Bob makes euros of it, and Alice another amount.
+        let bob = plan(number(10.), EUROS, 2.);
+        let alice = plan(number(20.), DOLLARS, 1.);
+        let both = Comparison::new(&bob, &alice, Some(&base)).unwrap();
+        assert_eq!((both.len(), both.place(0)), (2, "Costs, A2".into()));
+        assert_eq!((both.by(0), both.by(1)), (By::Both, By::Current));
+        assert_eq!(both.first_picks(), [None, CURRENT]);
+        let texts = (both.text(0, Side::Current), both.text(0, Side::Other));
+        assert_eq!(texts, ("10 €".into(), "$20".into()));
+        // Whoever has seen both can still take her dollars.
+        let Decision::Edited { side, edits } = both.decision(&[OTHER, CURRENT]).unwrap() else {
+            panic!("a mixed one");
+        };
+        let set = SheetEdit::Set {
+            sheet: "Costs".into(),
+            cell: "A2".into(),
+            seen: number(10.),
+            content: number(20.),
+            number: None,
+        };
+        let steps = vec![set, numbered("Costs", "A2", Some(DOLLARS))];
+        assert_eq!((side, edits), (Side::Current, Edits::Workbook(steps)));
+        // The same if the cell was empty, and he only got it ready for euros.
+        let (empty, ready) = (
+            plan(CellContent::Empty, DOLLARS, 1.),
+            plan(CellContent::Empty, EUROS, 2.),
+        );
+        let both = Comparison::new(&ready, &alice, Some(&empty)).unwrap();
+        assert_eq!(both.first_picks(), [None, CURRENT]);
+        // And for a formula.
+        let sum = |text: &str| CellContent::Formula(text.into());
+        let (old, euros, new) = (
+            plan(sum("1+1"), DOLLARS, 1.),
+            plan(sum("1+1"), EUROS, 1.),
+            plan(sum("1+2"), DOLLARS, 1.),
+        );
+        let both = Comparison::new(&euros, &new, Some(&old)).unwrap();
+        assert_eq!((both.by(0), both.first_picks()), (By::Both, vec![None]));
+        assert_eq!(both.text(0, Side::Current), "=1+1, shown as €");
+    }
+
+    #[test]
+    fn another_money_alone_is_a_change_too() {
+        let number = CellContent::Number;
+        let plan = |format: &str, count: f64| {
+            amounts(&[
+                ("A2", number(10.), format),
+                ("B2", number(count), "General"),
+            ])
+        };
+        let (base, bob, alice) = (plan(DOLLARS, 1.), plan(EUROS, 1.), plan(DOLLARS, 2.));
+        // Otherwise her version would be kept as a whole, and his euros would be gone.
+        let both = Comparison::new(&bob, &alice, Some(&base)).unwrap();
+        assert_eq!(both.first_picks(), [CURRENT, OTHER]);
+        let set = SheetEdit::Set {
+            sheet: "Costs".into(),
+            cell: "B2".into(),
+            seen: number(1.),
+            content: number(2.),
+            number: None,
+        };
+        let made = both.decision(&both.first_picks()).unwrap();
+        let Decision::Edited { side, edits } = made else {
+            panic!("a mixed one");
+        };
+        assert_eq!((side, edits), (Side::Current, Edits::Workbook(vec![set])));
+        // The amount itself isn't written again.
+        let made = both.decision(&[OTHER, CURRENT]).unwrap();
+        let Decision::Edited { edits, .. } = made else {
+            panic!("a mixed one");
+        };
+        let step = numbered("Costs", "A2", Some(DOLLARS));
+        assert_eq!(edits, Edits::Workbook(vec![step]));
+        // One more digit is the same amount of the same money.
+        let digits = plan("\"$\"#,##0.00", 1.);
+        assert!(Comparison::new(&digits, &base, None).unwrap().is_empty());
+        // The same number is another day in a file that counts from another year.
+        let day = plan("yyyy-mm-dd", 1.);
+        let mut old = day.clone();
+        if let Content::Workbook(book) = &mut old {
+            book.from_1904 = true;
+        }
+        let both = Comparison::new(&day, &old, Some(&day)).unwrap();
+        assert_eq!((both.len(), both.by(0)), (1, By::Other));
     }
 
     #[test]
