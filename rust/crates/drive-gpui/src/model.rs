@@ -424,7 +424,10 @@ impl Files {
         let executor = cx.background_executor();
         let written = executor.spawn(async move { put(&part) });
         cx.spawn(async move |this, cx| {
-            let result = written.await.map_err(|_| NOT_WRITTEN.to_owned());
+            let said = |error: std::io::Error| {
+                download::told(&error).unwrap_or_else(|| NOT_WRITTEN.to_owned())
+            };
+            let result = written.await.map_err(said);
             let _ = this.update(cx, |this, cx| {
                 // A file that is there is never replaced, so the name can be another one.
                 if let Ok(Written {

@@ -39,5 +39,5 @@ can have others in their place, and then the download begins again.
 
 A finished download never takes the place of anything, also not of an empty file or of another download that is done at the
 same moment. The system gives it its name in one step that fails if the name is taken, and then it gets the next number.
-Where a disk can't do that, it gets a second name, or takes the place of an empty file that holds the name for a moment. A
-part of a file never has the final name. If the app ends in just that moment, an empty file can stay there.
+Where a disk can't do that, it gets a second name first. If it can't do that either, the file keeps its unfinished name with
+all that is in it, and `download::told` says so. Neither a part of a file nor an empty one ever has the final name.
