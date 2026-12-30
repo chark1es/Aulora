@@ -9,7 +9,7 @@ pub(super) use host::{lobby, lobby_changed};
 pub(super) use page::routes;
 
 use super::STREAM;
-use crate::{Ctx, Module, Result, State, access, stored_id};
+use crate::{Ctx, Module, Result, State, access, calls, stored_id};
 use aulora_api::{
     Id,
     access::Addon,
@@ -199,6 +199,47 @@ pub(super) async fn tell_again(ctx: &mut Ctx, user: Option<&Id>, call: Option<&I
     Ok(())
 }
 
+/// Somebody may have lost their place in a call: this person, or with `None` anybody. The guests
+/// whom they let in go with them, because nobody who may be there has vouched for those, and one
+/// of them can be that person. Whom somebody else let in stays. For one call, or for each.
+///
+/// It doesn't matter whether they have a seat, and leaving a call loses nothing. It reads and
+/// saves calls, so nothing may save an older row of one afterwards.
+pub(super) async fn put_out_with(
+    ctx: &mut Ctx,
+    user: Option<&Id>,
+    call: Option<&Id>,
+) -> Result<()> {
+    let now = ctx.now;
+    let inside: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT call_id, admitted_by, id FROM guests
+         WHERE status = 'admitted' AND expires_at > $1 AND call_id IS NOT NULL
+            AND admitted_by IS NOT NULL AND ($2::text IS NULL OR admitted_by = $2)
+            AND ($3::text IS NULL OR call_id = $3) ORDER BY call_id, admitted_by, id",
+    )
+    .bind(now)
+    .bind(user.map(Id::as_str))
+    .bind(call.map(Id::as_str))
+    .fetch_all(ctx.db())
+    .await?;
+    for (call, by, id) in inside {
+        let (call, by, id) = (stored_id(call)?, stored_id(by)?, stored_id(id)?);
+        // The call may have ended with the guest before.
+        let Some(running) = calls::live_call(ctx.db(), &call).await? else {
+            continue;
+        };
+        if host::may_be_in(ctx.db(), &by, &running, now).await? {
+            continue;
+        }
+        calls::unseat_guest(ctx, &id, true).await?;
+        // Without a seat, nothing else would say so.
+        left(ctx, &id).await?;
+        let about = json!({"call": call, "because": "hostLostPlace", "admittedBy": by});
+        access::audit(ctx, "guestCall.remove", Some(&id), about).await?;
+    }
+    Ok(())
+}
+
 /// Nobody can wait for a call that is over.
 pub(super) async fn call_ended(ctx: &mut Ctx, call: &Id) -> Result<()> {
     let now = ctx.now;
@@ -237,7 +278,7 @@ pub(super) async fn sweep(state: &State) -> Result<()> {
     for id in over {
         let mut ctx = Ctx::begin(state, None).await?;
         let id = stored_id(id)?;
-        crate::calls::unseat_guest(&mut ctx, &id, true).await?;
+        calls::unseat_guest(&mut ctx, &id, true).await?;
         // Without a seat, nothing else would say so.
         left(&mut ctx, &id).await?;
         ctx.commit().await?;

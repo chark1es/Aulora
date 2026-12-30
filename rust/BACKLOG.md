@@ -180,18 +180,6 @@ Left open, because the cure changes who holds the device: `Desk` would open the 
 it to its lines, as the guest page does with `Call::send`. The filter, muting, another device and switching it off after
 the call all hang on that, so it needs a try with a real Firefox first.
 
-## A guest stays when whoever invited them loses the channel
-
-A link lets nobody in once its maker may not join there. A guest who is in the call by then stays, for four hours at
-most, as after a revoked link. So somebody who let themselves in as a guest before they lost a private channel still
-hears that call until someone puts them out.
-
-**Why it stays:** everybody in the call sees the guest by name and with a mark, and the server can't tell them from a
-customer. Putting customers out in the middle of a talk because a colleague changed teams would be worse.
-
-**Proposal:** tell whoever answers for the guests of that call that the maker of the link is gone, with one button that
-puts the guests of that link out.
-
 ## Web client: a correction of a transcript when its reader loses it
 
 Whoever may not read a transcript any more loses what they were just writing in "Correct what was said" without a word.

@@ -133,6 +133,7 @@ no moderators.
 | Someone in the call could let a guest into an invite-only meeting with a link to the channel. | Such a guest needs a link to the meeting. | Whoever invites guests to meetings |
 | Whoever held `ManageGuestAccess` saw and let in the guests of every call. | Only of calls that they can join themselves. They can still revoke every link. | Whoever manages guests without being in a private channel |
 | A guest link went on when whoever made it lost the channel. | It pauses until they may join there again. | Guests with a link of somebody who changed teams |
+| A guest stayed when whoever let them in lost the channel. | They go too, unless somebody else let them in. | Guests of somebody who loses their place during a call |
 | Turning guests off left them in the call. | They are out at once. | Guests in a call |
 | The names of guests lost look-alike characters. | Only characters that change the text around them go. | Nobody |
 

@@ -6,8 +6,8 @@ use crate::{
 };
 use aulora_api::{
     Code, Id,
-    access::{AddChannelMember, Permission, Permissions, RemoveChannelMember},
-    calls::{Granted, LeaveCall, Relay, SeatState, Silence, VideoCodec},
+    access::{AddChannelMember, Kick, Permission, Permissions, RemoveChannelMember},
+    calls::{Granted, LeaveCall, Relay, RemoveFromCall, SeatState, Silence, VideoCodec},
     guests::*,
     meetings::{CancelMeeting, JoinMeeting, LockMeeting, MeetingEntry, Meetings, UpdateMeeting},
 };
@@ -388,6 +388,78 @@ async fn whoever_lost_a_channel_lets_nobody_into_its_call() {
     hall.run(&owner, &revoke(&made.id)).await.unwrap();
     assert_eq!(preview().await, 404);
     hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_goes_with_whoever_let_them_in() {
+    for way in ["channel", "after leaving", "moderator", "kick"] {
+        let Some(hall) = Hall::new().await else {
+            return;
+        };
+        doorkeepers(&hall, "planners").await;
+        let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
+        let boss = hall.person("boss").await;
+        let (call, _, _) = hall.arrive(&theo, "den").await;
+        let (_, generation, _) = hall.arrive(&mira, "den").await;
+        // Whose link it is doesn't matter.
+        let link = hall
+            .link(&boss, |link| link.channel = Some(id("den")))
+            .await;
+        let (own, other) = (Guest::new("Anna"), Guest::new("Kim"));
+        let anna = hall.receive(&mira, &call, &link, &own).await;
+        hall.receive(&boss, &call, &link, &other).await;
+        let token = connect(&hall, &own, "anna").await;
+        if way == "after leaving" {
+            let leave = LeaveCall {
+                call: call.clone(),
+                generation,
+            };
+            hall.run(&mira, &leave).await.unwrap();
+        }
+        assert_eq!(own.look(&hall).await.status, GuestStatus::Admitted, "{way}");
+
+        match way {
+            "moderator" => {
+                let remove = RemoveFromCall {
+                    call: call.clone(),
+                    user: id("mira"),
+                    removed: true,
+                };
+                hall.run(&boss, &remove).await.unwrap();
+            }
+            "kick" => {
+                let kick = Kick { user: id("mira") };
+                hall.run(&boss, &kick).await.unwrap();
+            }
+            _ => {
+                let remove = RemoveChannelMember {
+                    channel: id("den"),
+                    user: id("mira"),
+                };
+                hall.run(&boss, &remove).await.unwrap();
+            }
+        }
+        assert_eq!(own.look(&hall).await.status, GuestStatus::Left, "{way}");
+        assert_eq!(
+            other.look(&hall).await.status,
+            GuestStatus::Admitted,
+            "{way}"
+        );
+        let there = hall.see(&theo, &call).await.participants;
+        let guests: Vec<_> = there.iter().filter_map(|p| p.guest.as_deref()).collect();
+        assert_eq!(guests, ["Kim"], "{way}");
+        hall.jobs().await;
+        assert!(!hall.livekit.connect(&token), "{way}");
+        let log = format!(
+            "SELECT count(*) FROM audit_log WHERE action = 'guestCall.remove'
+                AND actor = 'boss' AND target = '{anna}'
+                AND metadata->>'because' = 'hostLostPlace' AND metadata->>'admittedBy' = 'mira'"
+        );
+        assert_eq!(hall.count(&log).await, 1, "{way}");
+        // The link is somebody else's and works, so they can ask again.
+        assert_eq!(Guest::new("Anna").knock(&hall, &link).await.0, 200, "{way}");
+        hall.close().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,7 +1,7 @@
 //! What members do about guests: seeing the lobby, letting in, and putting out.
 use super::{Guest, GuestStatus, find, guest, hash, links, lock, open};
 use crate::{
-    Answer, Ctx, Error, Handle, Result, State, View,
+    Answer, CallInfo, Ctx, Error, Handle, Result, State, View,
     access::{self, Permission, Scope},
     calls::{self, Seating},
     meetings::{
@@ -54,13 +54,24 @@ pub(super) async fn in_charge(
     if !manages && !(is_there && has_linked(&mut *db, user, &call.id).await?) {
         return Ok(false);
     }
+    if is_there {
+        // They have come through the door of the meeting.
+        let channel = call.channel.as_ref();
+        return meetings::connects(db, user, channel, Some(&call.id), now).await;
+    }
+    may_be_in(db, user, &call, now).await
+}
+
+/// Whether this member may be in a call themselves: in its channel, and in the meeting that has it.
+pub(super) async fn may_be_in(
+    db: &mut PgConnection,
+    user: &Id,
+    call: &CallInfo,
+    now: i64,
+) -> Result<bool> {
     let channel = call.channel.as_ref();
     if !meetings::connects(&mut *db, user, channel, Some(&call.id), now).await? {
         return Ok(false);
-    }
-    // Whoever is there has come through the door of the meeting.
-    if is_there {
-        return Ok(true);
     }
     match meetings::of_call(&mut *db, &call.id).await? {
         Some(meeting) => meetings::is_invited(db, user, &meeting, now).await,
@@ -233,6 +244,10 @@ impl Handle for AdmitGuest {
         }
         // Held first: a meeting can take the call over at this very moment.
         calls::hold_call(ctx, &call, &found.id).await?;
+        // And its list can have changed until the locks were ours.
+        if !in_charge(ctx.db(), &user, &call, now).await? {
+            return Err(Error::not_found());
+        }
         if let Some(meeting) = meetings::of_call(ctx.db(), &call).await? {
             may_let_in(ctx, &meeting, &link).await?;
         }

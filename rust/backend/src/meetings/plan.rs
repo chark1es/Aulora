@@ -505,6 +505,7 @@ impl Handle for UpdateMeeting {
         }
         changed(ctx, &meeting.id);
         if guests_changed && let Some(call) = &call {
+            guests::put_out_with(ctx, None, Some(call)).await?;
             guests::tell_again(ctx, None, Some(call)).await?;
         }
         let moved = (meeting.starts_at, meeting.ends_at(), meeting.lead_minutes)

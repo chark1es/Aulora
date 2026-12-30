@@ -50,6 +50,11 @@ to join that call themselves.
   names each link that somebody made.
 - **Guests who are in stay** when their link ends or pauses. Everybody in the call sees them, and whoever answers for them
   can put them out.
+- **A guest goes with whoever let them in,** if that person loses their place: the channel, the right to join, the
+  meeting, the membership, or because a moderator put them out of the call. Whom somebody else let in stays, because
+  someone who may be there has vouched for them. It doesn't matter who made the link, or whether that person was in the
+  call, and leaving a call loses nothing. `guests::put_out_with` does it in the same transaction, and the log has
+  `guestCall.remove` with `because: hostLostPlace`. The guest can knock again if their link still works.
 - **A meeting has its own guests.** Once an invite-only meeting has the call of a channel, a link to the channel
   leads nowhere, and nobody lets its guests in. While the door of a meeting is closed, only its hosts let guests in.
 - **The client makes the code and the token,** and the server stores only hashes. A lost answer can
