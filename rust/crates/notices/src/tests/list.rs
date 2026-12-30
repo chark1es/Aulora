@@ -4,7 +4,7 @@ use aulora_account::fixtures::id;
 use aulora_api::Code;
 use serde_json::json;
 
-use super::world::{App, MINUTE, START, meeting, no, preferences};
+use super::world::{App, HOME, MINUTE, START, meeting, no, preferences};
 use crate::*;
 
 /// Something of each kind.
