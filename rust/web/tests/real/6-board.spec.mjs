@@ -748,7 +748,8 @@ withBoard("a title that is refused after its card was closed isn't lost silently
   await expect(page.getByText(/^Reconnecting/)).toBeVisible();
   await own.getByRole("textbox", { name: "Title" }).fill("Buy more tar");
   await press(own, "Save");
-  await press(own, "Close card");
+  // The card has its new title at once, before the server knows of it.
+  await press(sheet(page, "Buy more tar"), "Close card");
   await owner.run("board.delete_card", { card: trail.cards["Buy tar"] });
   await stage(owner.context, "outage", { on: false });
   await expect(page.getByText(/^“Buy more tar” wasn't saved\./)).toBeVisible({ timeout: 45_000 });
