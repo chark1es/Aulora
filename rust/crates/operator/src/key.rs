@@ -284,9 +284,20 @@ pub fn remove(
             )),
         }
     }
+    let kept = known["kept"].as_array().into_iter().flatten();
+    let kept: Vec<&str> = kept.filter_map(Value::as_str).collect();
+    if !kept.is_empty() {
+        machine.say(&format!(
+            "These databases from before a restore or an update are still here, and may need it \
+             too:\n  {}\nWithout this key `auloractl restore --undo` can't go back to them. Once \
+             nobody wants that, `auloractl restore --forget` removes them.",
+            kept.join("\n  ")
+        ));
+    }
     machine.say(&format!(
         "The key will be in {}. Keep that file away from this machine for as long as you keep one \
-         of those backups. To restore one, put its content into {RETIRED} first.",
+         of those backups, or a database from before a restore. To go back to one, put its content \
+         into {RETIRED} first.",
         file.display()
     ));
     ensure!(agreed()?, "nothing was changed");
@@ -406,6 +417,35 @@ mod tests {
         assert!(!said.contains("20270115T080001Z"), "{said}");
         let said = told_of("20270115T080001Z");
         assert!(said.contains("There is no such backup"), "{said}");
+    }
+
+    /// The way back from a restore is no backup, and is in no list of them.
+    #[test]
+    fn a_database_from_before_a_restore_is_named_before_the_key_goes() {
+        let place = place(&[
+            (VERSION, "2"),
+            ("AULORA_ENCRYPTION_KEY", "new-key"),
+            (RETIRED, r#"{"1":{"AULORA_ENCRYPTION_KEY":"old-key"}}"#),
+        ]);
+        let mut known: Value = serde_json::from_str(KEYS).unwrap();
+        known["kept"] = json!(["aulora_before_20270101t000000z"]);
+        let known = known.to_string();
+        let fake = Fake::new(move |call| {
+            Ok(if call.contains("keys --json") {
+                known.clone()
+            } else {
+                String::new()
+            })
+        });
+        assert!(remove(&fake, &place.0, "1", &|| Ok(false)).is_err());
+        let said = fake.said.borrow().join("\n");
+        for part in [
+            "There is no such backup",
+            "aulora_before_20270101t000000z",
+            "--undo",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
     }
 
     fn saved(place: &Temporary) -> Value {

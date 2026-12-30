@@ -19,7 +19,7 @@ pub(crate) mod tests;
 mod upload;
 
 pub(crate) use import_bytes::problem as import_problem;
-pub(crate) use reseal::{reseal, sealed_by};
+pub(crate) use reseal::{reseal, sealed_by, sealing_versions};
 #[allow(unused_imports)] // Some wait for the features that will call them.
 pub(crate) use serve::describe;
 #[allow(unused_imports)]

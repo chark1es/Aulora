@@ -63,10 +63,13 @@ Backups, restores, updates and what an operator asks at the machine. The
   bucket, and going back would find the object missing. `NoBackup::hold` asks `may_delete_objects`, and every
   cleanup needs that lock. It only looks which databases exist, so it ends by itself with `restore forget`.
 - **Before a database takes its place, it is made to fit the bucket** (`settle` in `restore.rs`), after a
-  restore as after `undo`. Every file is read whole, because damage can keep its length. What is lost is named and stops it, and `--force`
+  restore as after `undo`. After `undo` its keys come first, because one can have been removed since. Every
+  file is read whole, because damage can keep its length. What is lost is named and stops it, and `--force`
   gives it up for good. Objects that the database doesn't know become deleted ones with their size. So the
   quota counts them, and they go with the next cleanup after `restore forget`. The way back from a failed
   update needs none of this, because nobody wrote since its backup.
+- **A restore writes over an object only if its database has the digest of the backup's bytes** (`is_better` in
+  `restore.rs`), and never over one that it doesn't know. The kept database can be the only one that does.
 - **No total of the quota is stored.** It is added up from the rows each time. Only the overview keeps
   counts of large tables, and a restore counts those again.
 - **A new version is on trial** until `auloractl` accepts it (`installation.trial_since`). The server
