@@ -222,6 +222,17 @@ closes, so 2.0 doesn't wait for it.
 - **What that doesn't take over:** formats other than that of a number, and whole paragraphs, rows, slides and tabs
   that were added, moved or deleted. It says what was done, and somebody does it again.
 
+## Drafts that a device can't read
+
+A draft that can't be read isn't taken for none: nothing is written over it, and it is read again. Three things are left:
+
+- **A draft of a board or a note that is damaged for good keeps its message.** The app says that it tries again, and nobody
+  can throw the draft away. In Drive somebody can (`Drive::start_without_draft`). Boards and notes need such a choice too.
+- **Drive's list of files with unsaved words can be damaged itself.** Then a new one takes its place, and the person is told.
+  The drafts are still there, but each is only found when somebody opens its file.
+- **If somebody has left a workspace and that list can't be read, erasing waits until it can.** Nothing of the workspace is on
+  screen meanwhile. Erasing without it would take unsaved words along that nobody was offered.
+
 ## Larger files in Drive
 
 A file has at most 100 MB (`MAX_FILE` in `backend/src/files/mod.rs`), which is short for a phone's film. Uploads come in
