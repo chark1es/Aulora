@@ -55,6 +55,8 @@ async fn it_gives_up_after_a_while() {
     let nobody = Bot::new("http://127.0.0.1:1", "abt_synthetic").unwrap();
     let error = nobody.me().await.unwrap_err();
     assert!(matches!(error, Error::Unreachable(_)), "{error:?}");
+    // The reason is among the causes.
+    assert!(error.to_string().contains("refused"), "{error}");
 }
 
 #[tokio::test]

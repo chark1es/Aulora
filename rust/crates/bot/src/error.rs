@@ -108,8 +108,16 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl From<reqwest::Error> for Error {
+    /// With every cause: the error alone only says "error sending request".
     fn from(e: reqwest::Error) -> Self {
-        Self::Unreachable(e.without_url().to_string())
+        let e = e.without_url();
+        let mut why = e.to_string();
+        let mut next = std::error::Error::source(&e);
+        while let Some(cause) = next {
+            why = format!("{why}: {cause}");
+            next = cause.source();
+        }
+        Self::Unreachable(why)
     }
 }
 impl From<serde_json::Error> for Error {
