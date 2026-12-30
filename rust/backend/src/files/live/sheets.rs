@@ -6,12 +6,13 @@
 //! overwritten without a word.
 use super::{
     KEPT, KEPT_MS, READ_MS, Trip, WRITE_MS, call,
-    cells::{Needs, Plan, Tab, Tabs, Written},
+    cells::{Needs, Plan, Tab, Tabs, Written, means_same},
     expired,
-    grid::{self, Area, Book, Lines, Window},
+    grid::{self, Area, Book, Lines, Window, usual},
     journal::Known,
     on_its_way,
     plan::STEPS,
+    proof::{self, Looked, Places, Proof},
     refused, throttle, unknown, unreached,
 };
 use crate::{
@@ -24,7 +25,7 @@ use crate::{
 };
 use aulora_api::{
     Id,
-    documents::{CellContent, Content, Edits, SheetEdit},
+    documents::{CellContent, CellFormat, Content, Edits, SheetEdit},
     files::{
         EditedGoogle, GoogleChange, GoogleContent, GoogleTab, Place, ReadGoogle, Review,
         ReviewedCell,
@@ -43,10 +44,8 @@ const FIRST: (u32, u32) = (200, 26);
 const LATE_MS: i64 = 2 * WRITE_MS;
 /// How long the numbers of edits stay in the document.
 const STALE_MS: i64 = 10 * 60 * 1000;
-/// At the end of a revision: somebody else has changed the spreadsheet before the edit that made it,
-/// maybe where the person hasn't looked. Whoever goes on from there without a new look can set plain
-/// values, which are compared, and nothing that needs the [very version](Needs::exact).
-const UNSEEN: char = '+';
+/// What a column is called stands in one of so many rows at the top.
+const HEADS: u32 = 10;
 
 const SHIFTED: &str = "somebody added or removed rows or columns there";
 const CHANGED: &str = "somebody changed what one of the cells holds";
@@ -186,12 +185,22 @@ pub(super) async fn read(
     if area.cells() > CELLS {
         return Err(Error::invalid("At most 50,000 cells can be read at once."));
     }
-    let wanted = [(info.id, area)];
-    let mut found = windows(state, connection, &entry.drive_file, &book, &wanted).await?;
-    let window = Arc::new(found.swap_remove(0));
+    // Far down, nobody sees any more what the columns are called. An edit there means it all the same.
+    let heads = Area {
+        top: 0,
+        bottom: HEADS.min(info.rows),
+        ..area
+    };
+    let mut wanted = vec![(info.id, area)];
+    wanted.extend((area.top > 0).then_some((info.id, heads)));
+    let found = windows(state, connection, &entry.drive_file, &book, &wanted).await?;
+    let found: Vec<Arc<Window>> = found.into_iter().map(Arc::new).collect();
     let revision = modified.to_string();
     let known = names(&book);
-    remember(state, &entry.id, &revision, &known, window.clone());
+    for window in &found {
+        remember(state, &entry.id, &revision, &known, window.clone());
+    }
+    let window = &found[0];
     let tabs = book.sheets.iter().map(|info| GoogleTab {
         id: info.title.clone(),
         title: info.title.clone(),
@@ -204,7 +213,7 @@ pub(super) async fn read(
         tabs: tabs.collect(),
         tab: info.title.clone(),
         parts: 1,
-        content: Content::Workbook(grid::workbook(&book, &window)),
+        content: Content::Workbook(grid::workbook(&book, window)),
     })
 }
 
@@ -401,7 +410,14 @@ fn looks_same(needs: &Needs, pairs: &[Pair<'_>], now: &[Window]) -> Result<bool,
         certain &= shown;
     }
     for (sheet, column) in &needs.heads {
-        let differs = of(pairs, *sheet).any(|pair| {
+        // Only a window from the top shows what a column begins with.
+        let shown = of(pairs, *sheet).filter(|pair| {
+            let area = pair.old.area;
+            area.top == 0 && (area.left..area.right).contains(column)
+        });
+        let mut shown = shown.peekable();
+        certain &= shown.peek().is_some();
+        let differs = shown.any(|pair| {
             let (was, is) = pair.lines(true);
             let first = |lines: &Lines| lines.get(column).and_then(|line| line.first().cloned());
             first(was) != first(is)
@@ -449,7 +465,7 @@ fn looks_same(needs: &Needs, pairs: &[Pair<'_>], now: &[Window]) -> Result<bool,
             found => certain &= found.is_some(),
         }
     }
-    for (sheet, columns, which) in &needs.sizes {
+    for (sheet, columns, which, _) in &needs.sizes {
         let mut both = of(pairs, *sheet);
         let both = both.find_map(|Pair { old, new, .. }| {
             Some((old.sizes(*columns, *which)?, new.sizes(*columns, *which)?))
@@ -553,85 +569,34 @@ struct Sent {
     written: Vec<(String, Written)>,
     /// Areas that the person has open.
     open: Vec<(i64, Area)>,
-    /// Others have changed something that the person saw.
-    others: bool,
-    /// Others have changed anything since the person has looked: what the sheets were called then, and
-    /// what they saw.
-    unseen: Option<(Arc<Tabs>, Vec<Arc<Window>>)>,
+    /// What the sheets were called when the person looked, and what they saw. None if the server doesn't
+    /// know, or if places are others after this edit.
+    seen: Option<(Arc<Tabs>, Vec<Arc<Window>>)>,
+    /// The looks and sizes that the edit gives, see [`Needs`].
+    looks: Vec<(i64, Area, CellFormat)>,
+    sizes: Vec<(i64, bool, (u32, u32), u32)>,
 }
 
-/// The format of numbers in a cell, `General` for none.
-fn number(now: &[Window], cell: &Written) -> Option<String> {
-    let mut shown = now.iter().filter(|window| window.sheet == cell.sheet);
-    let (pattern, _) = shown.find_map(|window| window.number(cell.row, cell.column))?;
-    Some(usual(pattern).to_owned())
-}
-
-fn usual(pattern: Option<&str>) -> &str {
-    pattern.filter(|own| !own.is_empty()).unwrap_or("General")
-}
-
-impl Trip<'_> {
-    async fn structure(&self) -> Result<Book> {
-        structure(self.edit.state, self.connection, self.drive_file).await
-    }
-
-    fn is_in(&self, book: &Book) -> bool {
-        let own = format!("{}@", self.mark);
-        book.marks.iter().any(|(_, value)| value.starts_with(&own))
-    }
-
-    /// It is in the sheet. Reads the cells back and says which hold something else.
-    async fn landed_sheet(&self, sent: Option<&Sent>) -> Result<EditedGoogle> {
-        let answer = match self.reread(sent).await {
-            Ok(answer) => answer,
-            // It is in all the same. Only nobody has looked.
-            Err(_) => EditedGoogle::Saved {
-                revision: None,
-                merged: true,
-                checked: false,
-                review: Vec::new(),
-            },
-        };
-        self.edit.done(answer).await
-    }
-
-    async fn reread(&self, sent: Option<&Sent>) -> Result<EditedGoogle> {
-        let state = self.edit.state;
-        let (_, modified) = look(state, self.connection, self.drive_file).await?;
-        let revision = modified.to_string();
-        let Some(sent) = sent else {
-            return Ok(EditedGoogle::Saved {
-                revision: Some(revision),
-                merged: true,
-                checked: false,
-                review: Vec::new(),
-            });
-        };
-        let book = self.structure().await?;
-        // What they have open, as far as it is still there.
-        let open = sent.open.iter().copied();
-        let mut areas: Vec<_> = open.filter(|area| fits(&book, area)).collect();
-        let open = areas.len();
-        for (_, cell) in &sent.written {
-            let known =
-                |(id, area): &(i64, Area)| *id == cell.sheet && area.holds(cell.row, cell.column);
-            let place = (cell.sheet, one(cell.row, cell.column));
-            if !areas.iter().any(known) && fits(&book, &place) {
-                areas.push(place);
-            }
-        }
-        let now = windows(state, self.connection, self.drive_file, &book, &areas).await?;
+impl Sent {
+    fn review(&self, now: &[Window]) -> Vec<Review> {
         let mut review = Vec::new();
-        for (sheet, cell) in &sent.written {
-            let found = content(&now, cell.sheet, cell.row, cell.column);
+        for (sheet, cell) in &self.written {
+            let found = content(now, cell.sheet, cell.row, cell.column);
             let counts = matches!(cell.content, CellContent::Number(_));
             let meant = cell.number.as_deref().filter(|_| counts);
             let meant = meant.map(|number| usual(Some(number)).to_owned());
-            // `20` for dollars is another amount if the cell shows euros by now.
-            let other = !cell.formatted && meant.is_some() && number(&now, cell) != meant;
-            let same = |found: &CellContent| alike(&cell.content, found);
-            if !other && found.as_ref().is_some_and(same) {
+            // `20` for dollars is another amount if the cell shows euros by now. Google can write a
+            // format that it was given in other letters.
+            let same = |meant: &String| {
+                let found = number(now, cell);
+                found.is_some_and(|found| match cell.formatted {
+                    true => means_same(meant, &found),
+                    false => *meant == found,
+                })
+            };
+            let stays = meant.as_ref().is_none_or(same);
+            let is_there = |found: &CellContent| alike(&cell.content, found);
+            if stays && found.as_ref().is_some_and(is_there) {
                 continue;
             }
             review.push(Review {
@@ -648,41 +613,127 @@ impl Trip<'_> {
                 }),
             });
         }
-        // The next edit starts from here.
-        let google = self.edit.google;
-        let revision = match &sent.unseen {
-            None => {
-                let known = names(&book);
-                for window in now.into_iter().take(open) {
-                    remember(state, google, &revision, &known, Arc::new(window));
-                }
-                revision
+        review
+    }
+
+    /// What the person saw, with what they have changed themselves. **Nothing of anybody else's is in
+    /// it,** so the next edit is compared with what they know.
+    fn known(&self, seen: &[Arc<Window>], now: &[Window]) -> Vec<Window> {
+        let each = seen.iter().map(|old| {
+            let mut own = old.as_ref().clone();
+            let sheet = own.sheet;
+            for (_, cell) in self.written.iter().filter(|(_, cell)| cell.sheet == sheet) {
+                let found = content(now, sheet, cell.row, cell.column);
+                // Google can write a formula in other letters.
+                let found = found.filter(|found| alike(&cell.content, found));
+                let content = found.unwrap_or_else(|| cell.content.clone());
+                own.write((cell.row, cell.column), content);
             }
-            // They know of the others' changes only once they look again.
-            Some((known, seen)) => {
-                let revision = format!("{revision}{UNSEEN}");
-                for old in seen {
-                    let mut window = old.as_ref().clone();
-                    for (_, cell) in sent.written.iter().filter(|(_, it)| it.sheet == old.sheet) {
-                        let place = (cell.row, cell.column);
-                        let found = content(&now, cell.sheet, cell.row, cell.column);
-                        let found = found.unwrap_or_else(|| cell.content.clone());
-                        let look = now.iter().filter(|_| cell.formatted);
-                        let mut look = look.filter(|window| window.sheet == cell.sheet);
-                        let look = look.find(|window| window.area.holds(cell.row, cell.column));
-                        window.write(place, found, look);
-                    }
-                    remember(state, google, &revision, known, Arc::new(window));
-                }
-                revision
+            let Some(new) = same_place(old, now) else {
+                return own;
+            };
+            for (_, area, look) in self.looks.iter().filter(|(of, ..)| *of == sheet) {
+                own.dress(area, look, new);
             }
-        };
-        Ok(EditedGoogle::Saved {
-            revision: Some(revision),
-            merged: sent.others || !review.is_empty(),
-            checked: true,
-            review,
+            for (_, columns, which, pixels) in self.sizes.iter().filter(|(of, ..)| *of == sheet) {
+                own.resize(*columns, *which, *pixels, new);
+            }
+            own
+        });
+        each.collect()
+    }
+
+    /// Whether a sheet that the edit is about holds anything else than the person knows of.
+    fn differs(&self, known: &[Window], now: &[Window]) -> bool {
+        let written = self.written.iter().map(|(_, cell)| cell.sheet);
+        let looks = self.looks.iter().map(|(sheet, ..)| *sheet);
+        let sizes = self.sizes.iter().map(|(sheet, ..)| *sheet);
+        let own: BTreeSet<i64> = written.chain(looks).chain(sizes).collect();
+        let mut known = known.iter().filter(|window| own.contains(&window.sheet));
+        known.any(|own| {
+            let now = same_place(own, now);
+            now.is_none_or(|now| own.lines(false) != now.lines(false))
         })
+    }
+}
+
+/// The same part of the sheet as it is now.
+fn same_place<'a>(own: &Window, now: &'a [Window]) -> Option<&'a Window> {
+    let mut all = now.iter();
+    all.find(|new| (new.sheet, new.area) == (own.sheet, own.area))
+}
+
+/// The format of numbers in a cell, `General` for none.
+fn number(now: &[Window], cell: &Written) -> Option<String> {
+    let mut shown = now.iter().filter(|window| window.sheet == cell.sheet);
+    let (pattern, _) = shown.find_map(|window| window.number(cell.row, cell.column))?;
+    Some(usual(pattern).to_owned())
+}
+
+impl Trip<'_> {
+    async fn structure(&self) -> Result<Book> {
+        structure(self.edit.state, self.connection, self.drive_file).await
+    }
+
+    fn is_in(&self, book: &Book) -> bool {
+        let own = format!("{}@", self.mark);
+        book.marks.iter().any(|(_, value)| value.starts_with(&own))
+    }
+
+    /// It is in the sheet. Reads the cells back and says which hold something else.
+    async fn landed_sheet(&self, sent: Option<Sent>) -> Result<EditedGoogle> {
+        let answer = match self.reread(sent).await {
+            Ok(answer) => answer,
+            // It is in all the same. Only nobody has looked.
+            Err(_) => Proof::Missing.saved(None, Places::Named, Looked::default()),
+        };
+        self.edit.done(answer).await
+    }
+
+    async fn reread(&self, sent: Option<Sent>) -> Result<EditedGoogle> {
+        let state = self.edit.state;
+        // Its time says when somebody was the last one, and not who, or how many before them.
+        let (_, modified) = look(state, self.connection, self.drive_file).await?;
+        let revision = modified.to_string();
+        let Some(sent) = sent else {
+            let nothing = Looked::default();
+            return Ok(Proof::Missing.saved(Some(revision), Places::Named, nothing));
+        };
+        let book = self.structure().await?;
+        // What they have open, as far as it is still there.
+        let open = sent.open.iter().copied();
+        let mut areas: Vec<_> = open.filter(|area| fits(&book, area)).collect();
+        for (_, cell) in &sent.written {
+            let known =
+                |(id, area): &(i64, Area)| *id == cell.sheet && area.holds(cell.row, cell.column);
+            let place = (cell.sheet, one(cell.row, cell.column));
+            if !areas.iter().any(known) && fits(&book, &place) {
+                areas.push(place);
+            }
+        }
+        let now = windows(state, self.connection, self.drive_file, &book, &areas).await?;
+        let compared = tokio::task::spawn_blocking(move || {
+            let own = sent.seen.as_ref().map(|(tabs, seen)| {
+                let own = sent.known(seen, &now);
+                (tabs.clone(), own)
+            });
+            let looked = Looked {
+                checked: true,
+                differs: own.as_ref().is_some_and(|(_, own)| sent.differs(own, &now)),
+                review: sent.review(&now),
+            };
+            (looked, own)
+        });
+        let (looked, own) = compared.await.map_err(anyhow::Error::from)?;
+        // The next edit starts from what they know.
+        if let Some((tabs, own)) = own {
+            let revision = proof::open(&revision);
+            for window in own {
+                let window = Arc::new(window);
+                remember(state, self.edit.google, &revision, &tabs, window);
+            }
+        }
+        Ok(Proof::Missing.saved(Some(revision), Places::Named, looked))
     }
 
     /// Each edit leaves its number in the spreadsheet. After a lost answer that is looked up
@@ -718,7 +769,7 @@ impl Trip<'_> {
         if before.is_some_and(|at| now >= at + STALE_MS) {
             let (_, modified) = look(state, self.connection, self.drive_file).await?;
             let revision = modified.to_string();
-            if revision != asked.trim_end_matches(UNSEEN) {
+            if revision != proof::read(asked) {
                 // Somebody wrote since, and a later edit can have cleared its number away.
                 return self.edit.done(EditedGoogle::Unsure { revision }).await;
             }
@@ -749,21 +800,20 @@ impl Trip<'_> {
             return Ok(moved(SHIFTED));
         }
         let found = windows(state, self.connection, self.drive_file, &book, &areas).await?;
-        // Last, so that it counts whatever others did before. A revision that has the mark of unseen
-        // changes is never the same as a time.
+        // Last, so that it counts whatever others did before. A revision that isn't proven is never the
+        // same as a time.
         let (_, modified) = look(state, self.connection, self.drive_file).await?;
         let unseen = modified.to_string() != asked;
         let open = seen.iter().map(|window| (window.sheet, window.area));
         let open = open.collect();
         let (then, windows) = (known.clone(), seen.clone());
+        let stays = !needs.moves;
+        let (looks, sizes) = (needs.looks.clone(), needs.sizes.clone());
         let compared = tokio::task::spawn_blocking(move || {
             let pairs = pairs(&windows, &found);
-            let same = same(&book, then.as_deref(), &needs, &pairs, &found);
-            let differs = |pair: &Pair<'_>| pair.rows.0 != pair.rows.1;
-            (same, pairs.iter().any(differs))
+            same(&book, then.as_deref(), &needs, &pairs, &found)
         });
-        let (same, others) = compared.await.map_err(anyhow::Error::from)?;
-        match same {
+        match compared.await.map_err(anyhow::Error::from)? {
             Ok(true) => {}
             Ok(_) if !unseen => {}
             Ok(_) => return Ok(moved("the document has changed since you opened it")),
@@ -773,9 +823,9 @@ impl Trip<'_> {
         let sent = Sent {
             open,
             written,
-            others,
-            // Without anything that they saw, only the very version was good enough.
-            unseen: known.filter(|_| unseen).map(|known| (known, seen)),
+            seen: known.filter(|_| stays).map(|known| (known, seen)),
+            looks,
+            sizes,
         };
         if !self.edit.send(asked, before, now).await? {
             return Err(on_its_way());
@@ -785,7 +835,7 @@ impl Trip<'_> {
         let body = json!({"requests": requests});
         let done = adapter.change_spreadsheet(&call, self.drive_file, &body);
         let Err(e) = done.await else {
-            return self.landed_sheet(Some(&sent)).await;
+            return self.landed_sheet(Some(sent)).await;
         };
         if undone(e) && e != DriveError::Refused(400) {
             // An earlier try can still be under way, and then this one isn't the last word.
@@ -795,7 +845,7 @@ impl Trip<'_> {
             return Err(unreached(e));
         }
         if self.is_in(&self.structure().await?) {
-            return self.landed_sheet(Some(&sent)).await;
+            return self.landed_sheet(Some(sent)).await;
         }
         if undone(e) {
             if before.is_none() {

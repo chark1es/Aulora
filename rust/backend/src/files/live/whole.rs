@@ -1,6 +1,7 @@
 //! Whether something at Google is still what the person saw, all of it. A client is shown only
 //! a part of what Google says of a slide or a paragraph, and the rest goes with it too when
 //! somebody removes it.
+use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -23,6 +24,16 @@ pub(super) fn whole<'a>(parts: impl IntoIterator<Item = &'a Value>) -> Whole {
     for part in parts {
         add(part, &mut all);
     }
+    all.finalize().into()
+}
+
+/// What it is after a change of our own. Two that were equal still are after the same change, and two
+/// that weren't never become so.
+pub(super) fn changed(old: &Whole, by: &impl Serialize) -> Whole {
+    let mut all = Sha256::new();
+    all.update(old);
+    // Plain data always has a JSON form.
+    all.update(serde_json::to_vec(by).unwrap_or_default());
     all.finalize().into()
 }
 

@@ -2,7 +2,7 @@
 //! change only to the revision it names.
 use super::{
     drive::{OneConnection, connected, google, picks},
-    live::alone,
+    live::{alone, read_again},
     *,
 };
 use crate::attachments::tests::world_with;
@@ -767,6 +767,97 @@ async fn a_look_that_somebody_has_just_given_is_not_typed_over() {
     rig.close().await;
 }
 
+/// Colours of the theme, what shines through and dashes aren't shown here, and go all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_that_is_not_shown_here_is_compared_all_the_same() {
+    let Some(rig) = Rig::three().await else {
+        return;
+    };
+    let theme = |name: &str, alpha: f64| json!({"solidFill": {"color": {"themeColor": name}, "alpha": alpha}});
+    let filled = |shape: &str, name: &str, alpha: f64| {
+        let looks = json!({"shapeBackgroundFill": theme(name, alpha)});
+        json!({"updateShapeProperties": {"objectId": shape, "shapeProperties": looks,
+            "fields": "shapeBackgroundFill"}})
+    };
+    let inked = |shape: &str, name: &str| {
+        let range = json!({"type": "FIXED_RANGE", "startIndex": 0, "endIndex": 3});
+        let ink = json!({"foregroundColor": {"opaqueColor": {"themeColor": name}}});
+        json!({"updateTextStyle": {"objectId": shape, "textRange": range, "style": ink,
+            "fields": "foregroundColor"}})
+    };
+    let edged = |shape: &str, points: f64| {
+        let looks = json!({"outline": {"outlineFill": theme("ACCENT1", 1.0),
+            "weight": {"magnitude": points, "unit": "PT"}}});
+        json!({"updateShapeProperties": {"objectId": shape, "shapeProperties": looks,
+            "fields": "outline"}})
+    };
+    rig.theirs(filled("slide_two_0", "ACCENT1", 1.0));
+    rig.theirs(edged("slide_two_0", 1.0));
+    rig.theirs(inked("slide_three_0", "ACCENT1"));
+    let painted = |color: &str| Paint::Solid {
+        color: color.into(),
+    };
+    let paint = |fill: Option<&str>, width: Option<u32>| SlideEdit::StyleShape {
+        slide: 1,
+        shape: 1,
+        fill: fill.map(painted),
+        line: width.map(|width| Line {
+            paint: None,
+            width: Some(width),
+        }),
+    };
+    let writes = rig.writes();
+    let over = || typed(2, 0, "three", (0, 3), "x");
+    for (at, (change, step)) in [
+        (
+            filled("slide_two_0", "ACCENT2", 1.0),
+            paint(Some("ff0000"), None),
+        ),
+        (
+            filled("slide_two_0", "ACCENT2", 0.5),
+            paint(Some("ff0000"), None),
+        ),
+        (
+            filled("slide_two_0", "ACCENT2", 0.2),
+            paint(Some("ff0000"), None),
+        ),
+        (edged("slide_two_0", 3.0), paint(None, Some(25_400))),
+        (inked("slide_three_0", "ACCENT2"), over()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let seen = rig.revision().await;
+        rig.theirs(change);
+        let answer = rig
+            .send(&rig.edit(&format!("a{at}"), &seen, vec![step]))
+            .await;
+        let answer = answer.unwrap();
+        assert!(
+            matches!(answer, EditedGoogle::Moved { .. }),
+            "{at}: {answer:?}"
+        );
+    }
+    assert_eq!(rig.writes(), writes);
+
+    // The outline becomes thick right after a save. What waits behind it goes nowhere from there.
+    let seen = rig.revision().await;
+    rig.google
+        .in_deck("talk", |deck| deck.after = vec![edged("slide_two_0", 5.0)]);
+    let red = rig.edit("b", &seen, vec![paint(Some("ff0000"), None)]);
+    let (revision, _) = read_again(&rig.send(&red).await.unwrap());
+    let thin = rig.edit("c", &revision, vec![paint(None, Some(25_400))]);
+    let answer = rig.send(&thin).await.unwrap();
+    assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+    // Without anybody else, it goes on.
+    let seen = rig.revision().await;
+    let thin = rig.edit("c", &seen, vec![paint(None, Some(25_400))]);
+    let seen = alone(&rig.send(&thin).await.unwrap());
+    let blue = rig.edit("d", &seen, vec![paint(Some("0000ff"), None)]);
+    alone(&rig.send(&blue).await.unwrap());
+    rig.close().await;
+}
+
 /// A client is told only that a slide has notes, or that a picture is there. What they are
 /// goes with the slide all the same.
 #[tokio::test(flavor = "multi_thread")]
@@ -830,7 +921,7 @@ async fn a_slide_is_edited_once_also_when_google_s_answer_is_lost() {
     let edit = rig.edit("a", &seen, vec![typed(1, 0, "two", (3, 3), "!")]);
     rig.google.fault("POST", ":batchUpdate", Does::Lose);
     let answer = rig.send(&edit).await.unwrap();
-    alone(&answer);
+    read_again(&answer);
     assert_eq!(rig.send(&edit).await.unwrap(), answer);
     assert_eq!((rig.text("slide_two_0"), rig.writes()), ("two!".into(), 1));
 

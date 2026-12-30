@@ -142,6 +142,20 @@ pub(super) fn alone(answer: &EditedGoogle) -> String {
     }
 }
 
+/// In the document, and the person has to look before anything else goes there. Gives the revision, and
+/// whether it was compared.
+pub(super) fn read_again(answer: &EditedGoogle) -> (String, bool) {
+    match answer {
+        EditedGoogle::Saved {
+            revision: Some(revision),
+            merged: true,
+            checked,
+            review,
+        } if review.is_empty() => (revision.clone(), *checked),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_google_doc_reads_like_a_word_file() {
     let Some(rig) = Rig::new(&["Grüße 🌊 an alle", "Zweite", ""]).await else {
@@ -727,7 +741,9 @@ async fn an_edit_is_made_once_also_when_google_s_answer_is_lost() {
     let edit = rig.steps("a", &seen, vec![typed(0, "one", 3, 3, "!")]);
     rig.google.fault("POST", ":batchUpdate", Does::Lose);
     let answer = rig.send(&edit).await.unwrap();
-    alone(&answer);
+    // Somebody could have written after it, so nothing goes on from there.
+    let (revision, checked) = read_again(&answer);
+    assert!(checked && revision.ends_with('+'), "{answer:?}");
     assert_eq!(rig.send(&edit).await.unwrap(), answer);
     assert_eq!((rig.text().as_str(), rig.writes()), ("one!\n", 1));
     // Another change under the same name is a mistake.
@@ -859,6 +875,33 @@ async fn an_edit_takes_away_no_name_that_somebody_needs() {
     for name in theirs {
         assert!(left.iter().any(|one| one == name), "{name}: {left:?}");
     }
+    rig.world.server.close().await;
+}
+
+/// Two projects have the same words. The first save arrives and nobody hears of it. Then somebody puts
+/// another project in front, whose status stands where the other one stood.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_behind_a_save_that_nobody_could_compare_goes_nowhere() {
+    let Some(rig) = Rig::new(&["Plan", "A", "Pending"]).await else {
+        return;
+    };
+    let seen = rig.revision().await;
+    let first = rig.steps("a", &seen, vec![typed(0, "Plan", 4, 4, "s")]);
+    rig.google.fault("POST", ":batchUpdate", Does::Lose);
+    let silent = Does::Fail(500, "internalError");
+    rig.google.fault("GET", "/v1/documents/", silent);
+    assert!(rig.send(&first).await.is_err());
+    // Behind "Plans" and its line end.
+    let place = json!({"index": 7, "tabId": "t.0"});
+    rig.theirs(json!([{"insertText": {"location": place, "text": "B\nPending\n"}}]));
+    let (revision, _) = read_again(&rig.send(&first).await.unwrap());
+    let before = rig.text();
+    assert_eq!(before, "Plans\nB\nPending\nA\nPending\n");
+    // It fits, by its number and by its words.
+    let approved = rig.steps("b", &revision, vec![typed(2, "Pending", 0, 7, "Approved")]);
+    let answer = rig.send(&approved).await.unwrap();
+    assert!(matches!(answer, EditedGoogle::Moved { .. }), "{answer:?}");
+    assert_eq!(rig.text(), before);
     rig.world.server.close().await;
 }
 
