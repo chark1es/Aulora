@@ -55,6 +55,9 @@ pub(crate) const STILL_READING: &str =
     "What you typed here before is still being read. Try again in a moment.";
 /// Its places are those of somebody else's version, and what was typed before has others.
 const UNDECIDED_HERE: &str = "Decide first what happens with what you typed before.";
+/// So often the device is asked for what was typed in a file that nobody may see any more. That is
+/// about a quarter of a minute. After that it is erased unread.
+pub(crate) const LAST_TRIES: u32 = 5;
 const READ_ONLY: &str = "You can still read this file, but not change it any more.";
 
 /// What somebody typed before a restart, or nothing if they didn't. An error if nobody can say, also
@@ -117,6 +120,9 @@ pub struct Sheet {
     may: bool,
     /// See [`Sheet::is_apart`].
     apart: bool,
+    /// Access has ended, and nobody knows yet what was typed here: so often the device is still
+    /// asked.
+    tries: Option<u32>,
 }
 
 impl Sheet {
@@ -151,6 +157,7 @@ impl Sheet {
             unknown: false,
             may: false,
             apart: false,
+            tries: None,
         }
     }
 
@@ -199,6 +206,11 @@ impl Sheet {
     /// [`Drive::start_without_draft`](crate::Drive::start_without_draft).
     pub fn is_unknown(&self) -> bool {
         self.unknown
+    }
+
+    /// The device can still say what was typed here. Until then nothing of it may be erased.
+    fn waits(&self) -> bool {
+        self.loading > 0 || self.unread && self.tries != Some(0)
     }
 
     fn knows(&mut self) {
@@ -497,14 +509,18 @@ impl Sheets {
     }
 
     /// The device hasn't said yet what is kept of it, which can be something that nobody has saved.
-    pub fn is_loading(&self, id: &Id) -> bool {
-        self.open.get(id).is_some_and(|sheet| sheet.loading > 0)
+    pub fn is_waiting(&self, id: &Id) -> bool {
+        self.open.get(id).is_some_and(Sheet::waits)
     }
 
     /// All of which that is still open.
-    pub fn loading(&self) -> Vec<Id> {
-        let open = self.open.values().filter(|sheet| sheet.loading > 0);
+    pub fn waiting(&self) -> Vec<Id> {
+        let open = self.open.values().filter(|sheet| sheet.waits());
         open.map(|sheet| sheet.id.clone()).collect()
+    }
+
+    pub fn ids(&self) -> Vec<Id> {
+        self.open.keys().cloned().collect()
     }
 
     /// Whether what was typed here is newer than the content that the device keeps.
@@ -568,6 +584,7 @@ impl Sheets {
             } else {
                 hub.unread(Some(slot.clone()), now);
                 sheet.unknown = true;
+                sheet.tries = sheet.tries.map(|tries| tries.saturating_sub(1));
             }
             if sheet.session.is_none()
                 && let Ok(Some(draft)) = draft
@@ -1101,18 +1118,23 @@ impl Sheets {
     // When things end.
 
     /// Nobody may see it any more, and the device hasn't said yet what was typed there. It
-    /// disappears at once, and [`gone`](Self::gone) does the rest after that.
+    /// disappears at once, and [`gone`](Self::gone) does the rest after that. If the device couldn't
+    /// read it until now, it is asked a few times more.
     pub fn hide(&mut self, hub: &mut Hub, id: &Id, why: &str) {
         if let Some(sheet) = self.open.get_mut(id) {
             (sheet.fresh, sheet.stale) = (Fresh::Gone(why.to_owned()), false);
             (sheet.shown, sheet.current, sheet.versions) = (None, None, None);
             sheet.readings.clear();
+            if sheet.unread && sheet.tries.is_none() {
+                sheet.tries = Some(LAST_TRIES);
+                hub.read_soon(&sheet.slot(EDITS_SLOT));
+            }
             hub.say(Say::File(id.clone()));
         }
     }
 
     /// Access has ended, or it is deleted. Nothing of it stays, except for the words that
-    /// nobody received. Only once it isn't [loading](Self::is_loading) any more.
+    /// nobody received. Only once it isn't [waiting](Self::is_waiting) any more.
     pub fn gone(&mut self, hub: &mut Hub, id: &Id, why: &str) {
         let Some(sheet) = self.open.get_mut(id) else {
             return;
@@ -1159,6 +1181,7 @@ impl Sheets {
             && sheet.fresh.is_gone()
         {
             (sheet.fresh, sheet.stale) = (Fresh::Loading, true);
+            sheet.tries = None;
             hub.want(Want::Leave(stream(id)));
             hub.want(Want::Follow(stream(id)));
             hub.say(Say::File(id.clone()));
@@ -1166,9 +1189,9 @@ impl Sheets {
         }
     }
 
-    /// All but those that are still [`loading`](Self::loading).
+    /// All but those that are still [`waiting`](Self::waiting).
     pub fn all_gone(&mut self, hub: &mut Hub, why: &str) {
-        let all = self.open.values().filter(|sheet| sheet.loading == 0);
+        let all = self.open.values().filter(|sheet| !sheet.waits());
         let all: Vec<Id> = all.map(|sheet| sheet.id.clone()).collect();
         for id in all {
             self.gone(hub, &id, why);

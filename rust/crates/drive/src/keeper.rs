@@ -268,8 +268,12 @@ impl Keeper {
     /// Whether it is on the disk. If not, the text from before still is.
     fn save(&mut self, store: &mut Store, slot: &Slot, text: &str) -> bool {
         if !self.known.contains_key(slot) {
-            let old = self.read(store, slot).ok();
-            if let Some(split) = old.as_deref().and_then(Split::of) {
+            // The parts of a long one that is there must not be written over before the new one is
+            // whole. So nothing is written until it is known.
+            let Ok(old) = self.read(store, slot) else {
+                return false;
+            };
+            if let Some(split) = Split::of(&old) {
                 self.split.insert(slot.clone(), split);
             }
         }
@@ -363,6 +367,25 @@ mod tests {
         assert_eq!(load(&mut keeper, &mut store, &slot), "short again");
         let left = store.drafts("file:a").unwrap().texts;
         assert_eq!(left, ["short again"], "no part stays behind");
+    }
+
+    /// The app could end in the middle of it, and then neither of the two would be whole.
+    #[test]
+    fn nothing_is_written_over_a_text_that_could_not_be_read() {
+        let owner = aulora_storage::Account::new("https://chat.example.org", "mira").unwrap();
+        let (mut store, misses) = aulora_storage::fixtures::on_tired_disk(owner);
+        store.authorize().unwrap();
+        let slot = Slot::new("file:a", "drive/edits");
+        let long = "a".repeat(MAX_DRAFT + 1);
+        assert!(save(&mut Keeper::default(), &mut store, &slot, &long));
+        let mut keeper = Keeper::default();
+        let longer = "b".repeat(MAX_DRAFT + 1);
+        misses.store(1, std::sync::atomic::Ordering::Relaxed);
+        assert!(!save(&mut keeper, &mut store, &slot, &longer));
+        assert!(load(&mut Keeper::default(), &mut store, &slot) == long);
+        // It is tried again, and beside the old one then.
+        assert!(save(&mut keeper, &mut store, &slot, &longer));
+        assert!(load(&mut Keeper::default(), &mut store, &slot) == longer);
     }
 
     #[test]

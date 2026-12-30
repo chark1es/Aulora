@@ -1,7 +1,7 @@
-//! A store for tests whose disk can be full.
+//! Stores for tests: one whose disk can be full, and one whose disk fails now and then.
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering::Relaxed},
+    atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
 };
 
 use crate::{
@@ -14,10 +14,17 @@ use crate::{
 struct Disk {
     cells: MemoryBackend,
     is_full: Arc<AtomicBool>,
+    /// So many of the next reads fail.
+    misses: Arc<AtomicU32>,
 }
 
 impl Backend for Disk {
     fn get(&self, at: &Address) -> Result<Option<Cell>, Error> {
+        let misses = self.misses.load(Relaxed);
+        if misses > 0 {
+            self.misses.store(misses - 1, Relaxed);
+            return Err(Error::Storage("the disk doesn't answer".into()));
+        }
         self.cells.get(at)
     }
 
@@ -83,4 +90,12 @@ pub fn on_disk(account: Account) -> (Store, Arc<AtomicBool>) {
     let is_full = disk.is_full.clone();
     let store = Store::open(disk, Keys, account, Options::default());
     (store.expect("a new store opens"), is_full)
+}
+
+/// A new store, and how many of the next reads of a single record fail. The rest works.
+pub fn on_tired_disk(account: Account) -> (Store, Arc<AtomicU32>) {
+    let disk = Disk::default();
+    let misses = disk.misses.clone();
+    let store = Store::open(disk, Keys, account, Options::default());
+    (store.expect("a new store opens"), misses)
 }

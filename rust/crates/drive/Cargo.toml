@@ -20,3 +20,4 @@ sha2 = "0.10"
 
 [dev-dependencies]
 aulora-account = { path = "../account", features = ["fixtures"] }
+aulora-storage = { path = "../storage", features = ["fixtures"] }
