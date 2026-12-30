@@ -2,8 +2,8 @@
 use super::*;
 use aulora_api::documents::{
     Align, Block, CellContent, CellFormat, CellResult, Content, Geometry, GridEdit, Horizontal,
-    Line, ListItem, ListKind, Mark, Paint, Point, Quad, SheetEdit, SlideEdit, TextEdit, TextFormat,
-    WordEdit,
+    Line, Lined, ListItem, ListKind, Mark, Paint, Point, Quad, SheetEdit, SlideEdit, TextEdit,
+    TextFormat, WordEdit,
 };
 
 /// What a view holds, joined from its parts.
@@ -571,10 +571,18 @@ fn rewritten(
     change: impl Fn(&str, String) -> String,
     more: Option<(&str, &[u8])>,
 ) -> Vec<u8> {
+    altered(blank(format).unwrap(), change, more)
+}
+
+/// The same with any file.
+fn altered(
+    file: Vec<u8>,
+    change: impl Fn(&str, String) -> String,
+    more: Option<(&str, &[u8])>,
+) -> Vec<u8> {
     use std::io::{Cursor, Read as _, Write as _};
     use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
-    let blank = blank(format).unwrap();
-    let mut old = ZipArchive::new(Cursor::new(blank)).unwrap();
+    let mut old = ZipArchive::new(Cursor::new(file)).unwrap();
     let mut new = ZipWriter::new(Cursor::new(Vec::new()));
     let mut put = |name: &str, bytes: &[u8]| {
         new.start_file(name, SimpleFileOptions::default()).unwrap();
@@ -1789,6 +1797,173 @@ fn an_old_text_does_not_take_the_look_of_a_word_away() {
     // It is nothing new for whoever saw it, and another cell has nothing to do with it.
     assert!(mine(&bold, &bold, "A1", "high tide").is_ok());
     assert!(mine(&plain, &bold, "B1", "June").is_ok());
+}
+
+/// The name stands for another cell, and only that cell reads the price that is taken over.
+#[test]
+fn a_name_is_followed_through_the_cells_that_it_stands_for() {
+    let calc = |cell: &str, text: &str| SheetEdit::Set {
+        sheet: "Calc".into(),
+        cell: cell.into(),
+        seen: CellContent::Empty,
+        content: formula(text),
+        number: None,
+    };
+    let start = with_costs(vec![("B2", number(10.0)), ("B3", number(20.0))]);
+    let steps = vec![
+        SheetEdit::AddSheet {
+            name: "Calc".into(),
+            at: 2,
+        },
+        calc("A1", "Costs!B2"),
+        calc("A2", "Costs!B3"),
+    ];
+    let start = made(Format::Xlsx, &start, None, Edits::Workbook(steps)).unwrap();
+    let version = |price: &str, second: f64| {
+        let names = format!(
+            "</sheets><definedNames><definedName name=\"Price\">{price}</definedName></definedNames>"
+        );
+        let change = |name: &str, text: String| match name {
+            "xl/workbook.xml" => text.replace("</sheets>", &names),
+            _ => text,
+        };
+        let steps = vec![
+            costs("B3", number(20.0), number(second)),
+            set("A1", CellContent::Empty, formula("Price")),
+        ];
+        let named = altered(start.clone(), change, None);
+        made(Format::Xlsx, &named, None, Edits::Workbook(steps)).unwrap()
+    };
+    let alice = version("Calc!$A$1", 30.0);
+    let taken = Edits::Workbook(vec![costs("B3", number(25.0), number(30.0))]);
+    let solve = |bob: &[u8]| change::mixed(Format::Xlsx, bob, &alice, &taken);
+    solve(&version("Calc!$A$1", 25.0)).unwrap();
+    match solve(&version("Calc!$A$2", 25.0)) {
+        Err(Refusal::Moved(why)) => assert!(why.contains("Sheet1") && why.contains("A1"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The contents are the same, and the same formula gives something else.
+#[test]
+fn a_formula_also_depends_on_what_no_cell_holds() {
+    let file = |first: f64, third: &str, after: &str, calculates: &str| {
+        let rows = format!(
+            "<sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Costs</t></is></c>\
+             <c r=\"C1\"><f>SUBTOTAL(109,B2:B3)</f></c></row>\
+             <row r=\"2\"><c r=\"B2\"><v>{first}</v></c></row>\
+             <row r=\"3\"{third}><c r=\"B3\"><v>30</v></c></row></sheetData>{after}"
+        );
+        let ends = format!("</sheets>{calculates}");
+        let change = |name: &str, text: String| match name {
+            "xl/workbook.xml" => text.replace("</sheets>", &ends),
+            _ => text.replace("<sheetData/>", &rows),
+        };
+        rewritten(Format::Xlsx, change, None)
+    };
+    let filter = "<autoFilter ref=\"A1:B3\"/>";
+    let shown = "<calcPr fullPrecision=\"0\"/>";
+    let base = file(10.0, "", "", "");
+    let total = || set("D1", CellContent::Empty, formula("SUBTOTAL(109,B2:B3)"));
+    let stale = |base: &[u8], head: &[u8], step| {
+        made(Format::Xlsx, base, Some(head), Edits::Workbook(vec![step]))
+    };
+    let taken = Edits::Workbook(vec![set("B2", number(10.0), number(12.0))]);
+    let solve = |side: &[u8], other: &[u8]| change::mixed(Format::Xlsx, side, other, &taken);
+    assert!(stale(&base, &base, total()).is_ok());
+    solve(&base, &file(12.0, "", "", "")).unwrap();
+    for (third, after, calculates) in [
+        (" hidden=\"1\"", "", ""),
+        (" ht=\"0\" customHeight=\"1\"", "", ""),
+        ("", filter, ""),
+        ("", "", "<calcPr iterate=\"1\"/>"),
+        ("", "", shown),
+    ] {
+        let case = format!("{third}{after}{calculates}");
+        let head = file(10.0, third, after, calculates);
+        assert!(is_moved(&stale(&base, &head, total())), "{case}");
+        match solve(&head, &file(12.0, "", "", "")) {
+            Err(Refusal::Moved(why)) => assert!(why.contains("C1"), "{case}: {why}"),
+            other => panic!("{case}: {other:?}"),
+        }
+        // A value doesn't care.
+        let value = set("D1", CellContent::Empty, number(1.0));
+        assert!(stale(&base, &head, value).is_ok(), "{case}");
+    }
+    // With numbers as they are shown, the format of any cell can change the result.
+    let both = file(10.0, "", "", shown);
+    assert!(is_moved(&stale(&both, &both, total())));
+}
+
+/// What is typed into a cell that isn't there gets the look of its row or its column.
+#[test]
+fn a_number_in_a_cell_that_is_new_is_read_by_the_format_of_its_column() {
+    let file = |columns: &str| {
+        let rows = format!(
+            "{columns}<sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Rate</t></is></c>\
+             </row><row r=\"3\"><c r=\"B3\"/></row><row r=\"4\" s=\"0\" customFormat=\"1\"/></sheetData>"
+        );
+        let percent = "<xf numFmtId=\"9\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" \
+            applyNumberFormat=\"1\"/></cellXfs>";
+        let change = |name: &str, text: String| match name {
+            "xl/styles.xml" => text
+                .replace("<cellXfs count=\"1\">", "<cellXfs count=\"2\">")
+                .replace("</cellXfs>", percent),
+            _ => text.replace("<sheetData/>", &rows),
+        };
+        rewritten(Format::Xlsx, change, None)
+    };
+    let plain = file("");
+    let percent = file("<cols><col min=\"2\" max=\"2\" width=\"9\" style=\"1\"/></cols>");
+    let type_in = |base: &[u8], head: Option<&[u8]>, cell: &str, read: &str| {
+        let step = SheetEdit::Set {
+            sheet: "Sheet1".into(),
+            cell: cell.into(),
+            seen: CellContent::Empty,
+            content: number(5.0),
+            number: Some(read.into()),
+        };
+        made(Format::Xlsx, base, head, Edits::Workbook(vec![step]))
+    };
+    assert!(type_in(&percent, None, "B9", "0%").is_ok());
+    assert!(is_moved(&type_in(&percent, None, "B9", "General")));
+    assert!(type_in(&percent, None, "C9", "General").is_ok());
+    // The cell itself says that it has none, and so does its row.
+    assert!(type_in(&percent, None, "B3", "General").is_ok());
+    assert!(type_in(&percent, None, "B4", "General").is_ok());
+    // Somebody has given the column that format since.
+    assert!(is_moved(&type_in(&plain, Some(&percent), "B9", "General")));
+    assert!(type_in(&plain, Some(&percent), "C9", "General").is_ok());
+    let format = SheetEdit::FormatCells {
+        sheet: "Sheet1".into(),
+        range: "B8:B9".into(),
+        format: CellFormat {
+            number: Some("0.00".into()),
+            ..CellFormat::default()
+        },
+    };
+    let format = Edits::Workbook(vec![format]);
+    let answer = made(Format::Xlsx, &plain, Some(&percent), format);
+    assert!(is_moved(&answer));
+    // The app is told, or it would read 5 as 5 and the cell would show 500%.
+    let Content::Workbook(book) = seen(Format::Xlsx, TextKind::Text, &percent) else {
+        panic!("not a workbook");
+    };
+    let line = |rows, at, format| Lined {
+        sheet: 0,
+        rows,
+        first: at,
+        last: at,
+        format,
+    };
+    assert_eq!(book.lines, [line(true, 4, 0), line(false, 2, 1)]);
+    assert_eq!(book.formats[1].number.as_deref(), Some("0%"));
+    let cells: Vec<&str> = book.cells[0]
+        .cells
+        .iter()
+        .map(|own| own.at.as_str())
+        .collect();
+    assert_eq!(cells, ["A1", "B3"]);
 }
 
 /// Both add a sheet, and each file gives it a number by chance. The steps after that still know

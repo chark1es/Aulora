@@ -268,6 +268,11 @@ pub struct Workbook {
     /// Cells that hold something or have a format, sheet by sheet, row by row. A sheet
     /// can come more than once.
     pub cells: Vec<Cells>,
+    /// Rows and columns that give a format to cells that aren't in `cells`, first the rows. Whatever
+    /// is typed into such a cell gets it, so read a number by it. Where both have one, the row counts.
+    /// Of very many, only the first are here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<Lined>,
     /// Its days are counted from 1 January 1904, as old programs for the Mac did. Otherwise
     /// day 61 is 1 March 1900. Only the format of a cell says that a number is a day.
     pub from_1904: bool,
@@ -286,6 +291,19 @@ pub struct Sheet {
     pub merged: Vec<String>,
     /// Rows and columns that stay in sight.
     pub frozen: (u32, u32),
+}
+
+/// Rows or columns beside each other with the same format for all their cells, counted from one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Lined {
+    /// The sheet's place in the workbook.
+    pub sheet: usize,
+    pub rows: bool,
+    pub first: u32,
+    pub last: u32,
+    /// Its place among the formats.
+    pub format: u32,
 }
 
 /// Columns that have a width of their own or are hidden, counted from one.
@@ -929,6 +947,7 @@ impl Content {
                 all.sheets.extend(next.sheets);
                 all.formats.extend(next.formats);
                 all.cells.extend(next.cells);
+                all.lines.extend(next.lines);
             }
             (Self::Deck(all), Self::Deck(next)) => {
                 all.layouts.extend(next.layouts);

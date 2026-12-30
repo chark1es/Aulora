@@ -126,6 +126,55 @@ fn a_text_with_two_looks_is_known_and_one_with_one_isnt() {
 }
 
 #[test]
+fn a_cell_that_isnt_there_has_the_look_of_its_row_or_its_column() {
+    let rows = "<row r=\"2\" s=\"1\" customFormat=\"1\"/><row r=\"3\" s=\"1\"/>\
+        <row r=\"5\"><c r=\"C5\"/><c r=\"D5\" s=\"2\"/></row>";
+    let columns = "<cols><col min=\"3\" max=\"4\" style=\"2\"/></cols>";
+    let plain = sheet("", &row(1, &[worded("A1", "calm")]), "");
+    let mut book = Book::new(vec![("Tides", sheet(columns, rows, "")), ("Wind", plain)]);
+    book.styles();
+    let bytes = book.build();
+    let found = open(Format::Xlsx, &bytes).inherited().unwrap();
+    let own = |row, column| found[0].style(row, column);
+    assert_eq!((own(2, 1), own(2, 3)), (1, 1), "the row comes first");
+    assert_eq!((own(3, 1), own(3, 3), own(9, 4)), (0, 2, 2));
+    // This one is there, and says that it has none.
+    assert_eq!((own(5, 3), own(5, 5)), (0, 0));
+    assert_eq!(found[0].bare_names().collect::<Vec<_>>(), ["C5"]);
+    assert_eq!(found[1].style(1, 2), 0);
+}
+
+#[test]
+fn hidden_rows_and_filled_areas_are_conditions_of_a_formula() {
+    let row = |hidden: &str| format!("<row r=\"4\"{hidden}><c r=\"A4\"><v>1</v></c></row>");
+    let array = "<row r=\"1\"><c r=\"B1\"><f t=\"array\" ref=\"B1\">SUM(A1:A9*2)</f></c></row>";
+    let once = "<row r=\"1\"><c r=\"B1\"><f>SUM(A1:A9*2)</f></c></row>";
+    let of = |before: &str, rows: String| {
+        let bytes = Book::new(vec![("Tides", sheet(before, &rows, ""))]).build();
+        open(Format::Xlsx, &bytes).conditions().unwrap()
+    };
+    let plain = of("", once.to_owned() + &row(""));
+    assert!(plain.is_exact);
+    assert_eq!(plain, of("", once.to_owned() + &row(" spans=\"1:1\"")));
+    for other in [
+        of("", once.to_owned() + &row(" hidden=\"1\"")),
+        of("", array.to_owned() + &row("")),
+        of(
+            "<sheetFormatPr defaultRowHeight=\"15\" zeroHeight=\"1\"/>",
+            once.to_owned() + &row(""),
+        ),
+    ] {
+        assert_ne!(other.sheets, plain.sheets);
+        assert_eq!(other.file, plain.file);
+    }
+    let older = of(
+        "<sheetPr transitionEvaluation=\"1\"/>",
+        once.to_owned() + &row(""),
+    );
+    assert_ne!(older.file, plain.file);
+}
+
+#[test]
 fn formats_that_have_only_a_number_say_what_they_are() {
     let mut book = Book::new(vec![("Data", sheet("", "", ""))]);
     let as_usual = model(&book.build());
