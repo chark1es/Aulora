@@ -1193,23 +1193,81 @@ fn what_cannot_be_put_over_it_is_not_given_up() {
 /// Somebody else's words are in it already, and stay there.
 #[test]
 fn a_text_that_others_have_changed_elsewhere_gets_the_rest_of_mine() {
-    let mut app = App::online();
-    app.open("a", 1, "red");
-    edit_a(&mut app, "dark ");
+    // Two places of mine, with one of theirs between them.
+    let mut app = the_rest_waits("ONE\ntwo\nTHREE\nfour");
+    assert!(app.sheet("a").can_add());
+    assert!(app.with(|drive, now| drive.put_over(&id("a"), now)));
+    let all = "ONE\nXtwo\nTHREE\nfourY";
+    assert_eq!(app.sheet("a").own_text(), Some(all));
     app.passes(1_000);
-    edit_a(&mut app, "very ");
+    let edit = sent(&app);
+    assert_eq!(edit.base, 3);
+    assert_eq!(made("ONE\ntwo\nTHREE\nfour", &edit.edits), all);
+}
+
+#[test]
+fn nobody_guesses_what_stands_in_a_line_that_both_have_changed() {
+    let mut app = the_rest_waits("ONE\n2\nthree\nfour");
+    let sheet = app.sheet("a");
+    assert!(!sheet.can_add() && sheet.can_put_over());
+    let waits = sheet.unsaved();
+    app.passes(60_000);
+    assert_eq!((app.has("Edit"), app.sheet("a").unsaved()), (0, waits));
+    // Whoever wants their own text all the same says so.
+    assert!(app.with(|drive, now| drive.put_over(&id("a"), now)));
+    app.passes(1_000);
+    let mine = made("ONE\n2\nthree\nfour", &sent(&app).edits);
+    assert_eq!(mine, "ONE\nXtwo\nthree\nfourY");
+}
+
+/// The first change of this person is saved together with somebody else's, and that is the text
+/// `now`. Two more changes were typed meanwhile.
+fn the_rest_waits(now: &str) -> App {
+    let step = |start: usize, seen: &str, new: &str| {
+        Edits::Text(vec![TextEdit {
+            start,
+            end: start + seen.len(),
+            seen: seen.into(),
+            new: new.into(),
+        }])
+    };
+    let mut app = App::online();
+    app.open("a", 1, "one\ntwo\nthree\nfour");
+    let first = step(0, "one", "ONE");
+    app.with(|drive, now| drive.edit(&id("a"), first, now))
+        .unwrap();
+    app.passes(1_000);
+    for next in [step(4, "", "X"), step(19, "", "Y")] {
+        app.with(|drive, now| drive.edit(&id("a"), next, now))
+            .unwrap();
+    }
+    assert_eq!(app.sheet("a").own_text(), Some("ONE\nXtwo\nthree\nfourY"));
     let mut merged = saved(3, 3, None);
     merged["merged"] = json!(true);
     app.answer("Edit", Ok(merged));
     app.answer("Open", Ok(opened(file("a", 3))));
-    app.answer("View", Ok(part(3, 1, "dark red and green")));
+    app.answer("View", Ok(part(3, 1, now)));
     assert!(app.sheet("a").is_apart());
-    assert!(app.with(|drive, now| drive.put_over(&id("a"), now)));
+    app
+}
+
+/// Whoever typed it had it on screen, so nobody has read it.
+#[test]
+fn a_text_that_was_just_saved_can_be_read_for_a_view_that_lost_it() {
+    let mut app = App::online();
+    app.open("a", 1, "red");
+    edit_a(&mut app, "dark ");
     app.passes(1_000);
-    let edit = sent(&app);
-    assert_eq!(edit.base, 3);
-    let both = made("dark red and green", &edit.edits);
-    assert_eq!(both, "very dark red and green");
+    app.answer("Edit", Ok(saved(2, 2, None)));
+    assert!(app.sheet("a").content().is_none());
+    for _ in 0..2 {
+        app.call(|drive, now| drive.read_current(&id("a"), now));
+    }
+    assert_eq!(app.has("View"), 1);
+    app.answer("View", Ok(part(2, 1, "dark red")));
+    assert_eq!(app.text("a"), "dark red");
+    app.call(|drive, now| drive.read_current(&id("a"), now));
+    assert_eq!(app.has("View"), 0);
 }
 
 #[test]
@@ -1825,6 +1883,33 @@ fn a_conflict_is_decided_for_what_was_seen() {
     assert!(app.says.contains(&Say::Acted { act, result }));
     // It is looked at again, since somebody was faster.
     assert!(app.has("Conflicts") >= 1);
+}
+
+/// Its record has no room on the disk, so it would wait there for ever.
+#[test]
+fn a_decision_that_is_too_large_is_refused_at_once() {
+    let mut app = App::online();
+    app.call(|drive, now| drive.open_file(&id("a"), now));
+    app.answer("Open", Ok(opened(file("a", 3))));
+    let conflict = json!([{"id": 7, "base": 1, "tip": 2, "fromDrive": false}]);
+    app.answer("Conflicts", Ok(conflict));
+    let compared = app.sheet("a").compare(7).unwrap();
+    let decide = |app: &mut App, bytes: usize| {
+        let decision = aulora_api::files::Decision::Edited {
+            side: aulora_api::files::Side::Current,
+            edits: typed_word(&"a".repeat(bytes)),
+        };
+        app.with(|drive, now| drive.decide(&compared, decision, now))
+    };
+    let act = decide(&mut app, aulora_storage::MAX_DRAFT);
+    let is_refused = |say: &Say| matches!(say, Say::Acted { act: own, result: Err(why) } if *own == act && why.contains("too large"));
+    assert!(app.says.iter().any(is_refused));
+    assert!(!app.drive.is_saving(&id("a")) && !app.drive.is_unkept());
+    assert_eq!(app.has("Resolve"), 0);
+    // One that somebody may offer arrives.
+    decide(&mut app, MOST_DECIDED - 1_000);
+    assert!(app.drive.is_saving(&id("a")) && !app.drive.is_unkept());
+    assert_eq!(app.has("Resolve"), 1);
 }
 
 /// The version that is being brought back, and over which one.

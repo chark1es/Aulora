@@ -1410,6 +1410,38 @@ fn my_text_is_still_there_to_be_put_over_another_one(cx: &mut TestAppContext) {
     assert!(made.contains("blue") && !made.contains("green"), "{made}");
 }
 
+/// Nobody has read the version that somebody has just typed here.
+#[gpui::test]
+fn a_text_is_there_again_after_a_look_at_an_older_version(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    open_text("tiles", &mut stage, cx);
+    says(&mut stage, "Text of the file", cx);
+    tab_until(&stage, "Text of the file", cx);
+    type_in(stage.window, "blue", cx);
+    settles(cx);
+    let saved = json!({"is": "saved", "merged": false, "staleCharts": false,
+        "saved": {"revision": 2, "head": 2, "conflict": null, "fork": null}});
+    stage.answer("files/edit", &saved, cx);
+    let text = |revision: i64, words: &str| {
+        let content = json!({"kind": "text", "holds": {"kind": "text", "text": [words]}});
+        json!({"revision": revision, "parts": 1, "content": content})
+    };
+    press_on(&stage, "Versions", cx);
+    let version = |revision: i64| {
+        json!({"revision": revision, "parents": [], "author": "mira", "at": 1, "size": 5,
+            "kept": true, "lost": false})
+    };
+    stage.answer("files.history", &json!([version(1), version(2)]), cx);
+    says(&mut stage, "Look, version 1", cx);
+    press_on(&stage, "Look, version 1", cx);
+    stage.answer("files/view", &text(1, "old tiles"), cx);
+    says(&mut stage, "old tiles", cx);
+    press_on(&stage, "Back to the current version", cx);
+    stage.answer("files/view", &text(2, "new tiles"), cx);
+    says(&mut stage, "Text of the file", cx);
+    says(&mut stage, "new tiles", cx);
+}
+
 /// Somebody types while the disk still writes what they typed before, and quits at once.
 #[gpui::test]
 fn the_newest_words_are_on_the_disk_before_the_app_ends(cx: &mut TestAppContext) {

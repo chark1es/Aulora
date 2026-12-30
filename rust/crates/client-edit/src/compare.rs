@@ -124,6 +124,8 @@ pub enum Missing {
     Choice(usize),
     /// This one can't be put into the other version.
     Way(usize, &'static str),
+    /// What would have to be written is larger than what can be sent at once.
+    Room,
 }
 
 /// The units of both sides at one change, as [`key`] has them.
@@ -882,6 +884,16 @@ impl Comparison {
     /// What to send so that the file becomes what was chosen. It begins with the side on which
     /// everything chosen from the other one can be written.
     pub fn decision(&self, picks: &[Option<Side>]) -> Result<Decision, Missing> {
+        self.decision_within(picks, usize::MAX)
+    }
+
+    /// The same if the steps may have only so many bytes. If they are too many on one side, it begins
+    /// with the other: what is large can stand there already.
+    pub fn decision_within(
+        &self,
+        picks: &[Option<Side>],
+        most: usize,
+    ) -> Result<Decision, Missing> {
         let mut chosen = vec![];
         for at in 0..self.len() {
             let pick = picks.get(at).copied().flatten();
@@ -893,13 +905,21 @@ impl Comparison {
             }
         }
         let begin = |side| {
-            self.steps(&chosen, side)
-                .map(|edits| Decision::Edited { side, edits })
+            let edits = self.steps(&chosen, side)?;
+            let size = || serde_json::to_string(&edits).map_or(usize::MAX, |text| text.len());
+            if most < usize::MAX && size() > most {
+                return Err(Missing::Room);
+            }
+            Ok(Decision::Edited { side, edits })
         };
         let from_current = begin(Side::Current);
+        if from_current.is_ok() {
+            return from_current;
+        }
         match begin(Side::Other) {
-            Ok(from_other) if from_current.is_err() => Ok(from_other),
-            _ => from_current,
+            Err(Missing::Room) => Err(Missing::Room),
+            Err(_) => from_current,
+            from_other => from_other,
         }
     }
 
@@ -1211,6 +1231,31 @@ mod tests {
             (unknown.by(0), unknown.first_picks()),
             (By::Unknown, vec![None])
         );
+    }
+
+    #[test]
+    fn a_large_part_is_not_written_if_one_side_has_it_already() {
+        let large = |letter: &str| letter.repeat(6_000);
+        let current = format!("{}\nsame\none\n", large("a"));
+        let other = format!("{}\nsame\ntwo\n", large("b"));
+        let both = compared(&current, &other, None);
+        let picks = [OTHER, CURRENT];
+        let side_of = |decision: Result<Decision, Missing>| match decision {
+            Ok(Decision::Edited { side, .. }) => Ok(side),
+            Ok(other) => panic!("{other:?}"),
+            Err(why) => Err(why),
+        };
+        // The first line of the other one is large, and so is what it would take the place of.
+        assert_eq!(side_of(both.decision(&picks)), Ok(Side::Current));
+        let within = both.decision_within(&picks, 10_000);
+        assert_eq!(side_of(within), Ok(Side::Other));
+        assert_eq!(
+            side_of(both.decision_within(&picks, 10)),
+            Err(Missing::Room)
+        );
+        // One version as a whole needs no steps.
+        let whole = both.decision_within(&[OTHER, OTHER], 10);
+        assert!(matches!(whole, Ok(Decision::Keep { side: Side::Other })));
     }
 
     /// Every choice of every pair of small texts makes a text that has exactly what was chosen.

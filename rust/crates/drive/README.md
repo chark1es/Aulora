@@ -58,6 +58,9 @@ Lists, files and Google documents are opened by each view and closed by each. Al
   (`Sheet::is_apart`) before the person has put theirs over it (`Drive::put_over`), saved it beside, or dropped it. If it can't
   be put over the other one, nothing changes. What they add to a version that is saved beside goes into that one too, and
   only then they are asked to decide.
+- **Nobody guesses what stands in a line that two have changed.** If the server has put others' changes into the first part
+  of what somebody typed, the rest is only added (`Sheet::can_add`) if it is about other lines.
+- **What can't be written down is refused at once.** A record has 1 MB, so `Drive::decide` takes no more than `MOST_DECIDED`.
 - **A download never touches a file that isn't surely its own.** Its record has the place and a sum of what it has written.
   After a restart the app compares both, and if they don't fit it begins again somewhere else.
 - **Everything that is on its way has a record of its own,** with its ID, what it is based on, its place on the disk and
