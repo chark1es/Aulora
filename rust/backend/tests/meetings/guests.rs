@@ -6,9 +6,10 @@ use crate::{
 };
 use aulora_api::{
     Code, Id,
-    calls::{Granted, Relay, SeatState, Silence, VideoCodec},
+    access::{AddChannelMember, Kick, Permission, Permissions, RemoveChannelMember},
+    calls::{Granted, LeaveCall, Relay, RemoveFromCall, SeatState, Silence, VideoCodec},
     guests::*,
-    meetings::{CancelMeeting, JoinMeeting, LockMeeting, MeetingEntry, Meetings},
+    meetings::{CancelMeeting, JoinMeeting, LockMeeting, MeetingEntry, Meetings, UpdateMeeting},
 };
 use aulora_backend::Env;
 use aulora_crypto::{Context, scope};
@@ -65,7 +66,8 @@ async fn a_guest_knocks_waits_and_comes_in() {
     // The answer was lost, so the browser sends it again.
     assert_eq!(guest.knock(&hall, &code_of_link).await.0, 200);
     let change: LobbyChange = event(&mut host, "lobby").await;
-    assert_eq!((change.call, change.lobby.pending.len()), (call.clone(), 1));
+    let there = change.lobby.unwrap();
+    assert_eq!((change.call, there.pending.len()), (call.clone(), 1));
     let view = guest.look(&hall).await;
     assert_eq!(
         (view.status, view.name.as_str()),
@@ -295,6 +297,282 @@ async fn a_link_stops_with_whoever_made_it() {
     hall.run(&boss, &kick).await.unwrap();
     assert_ne!(preview(&theirs).await, 200);
     assert_eq!(preview(&own).await, 200);
+    hall.close().await;
+}
+
+/// Whoever holds this role manages guests from now on.
+async fn doorkeepers(hall: &Hall, role: &str) {
+    let bits = Permissions::of(&[Permission::CreateGuestLinks, Permission::ManageGuestAccess]);
+    let bits = bits.bits();
+    hall.sql(&format!(
+        "UPDATE roles SET permissions = permissions | {bits} WHERE id = '{role}'"
+    ))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_lost_a_channel_lets_nobody_into_its_call() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    doorkeepers(&hall, "planners").await;
+    let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
+    let (boss, owner) = (hall.person("boss").await, hall.person("owner").await);
+    let (call, _, _) = hall.arrive(&theo, "den").await;
+    let link = hall
+        .link(&mira, |link| link.channel = Some(id("den")))
+        .await;
+    let preview = async || {
+        let answer = hall.post(path::PREVIEW, "", &json!({"code": link})).await;
+        answer.0
+    };
+    let mut screen = hall.server.connect(&mira.token).await;
+    open::<Meetings>(&mut screen, "meetings").await;
+    let anna = Guest::new("Anna");
+    assert_eq!(anna.knock(&hall, &link).await.0, 200);
+    let change: LobbyChange = event(&mut screen, "lobby").await;
+    assert_eq!(change.lobby.unwrap().pending[0].name, "Anna");
+    let waiting = hall.lobby(&mira, &call).await.pop().unwrap().guest;
+    let lobby = GetLobby { call: call.clone() };
+    // An owner holds every right and isn't in this channel.
+    assert_eq!(hall.ask(&owner, &lobby).await.unwrap(), None);
+
+    let remove = RemoveChannelMember {
+        channel: id("den"),
+        user: id("mira"),
+    };
+    hall.run(&boss, &remove).await.unwrap();
+    // It goes from the screen that shows it.
+    let gone: LobbyChange = event(&mut screen, "lobby").await;
+    assert_eq!((gone.call, gone.lobby), (call.clone(), None));
+    assert_eq!(hall.ask(&mira, &lobby).await.unwrap(), None);
+    let admit = AdmitGuest {
+        guest: waiting.clone(),
+    };
+    let deny = DenyGuest {
+        guest: waiting.clone(),
+    };
+    let put_out = RemoveGuest { guest: waiting };
+    for person in [&mira, &owner] {
+        assert_eq!(code(hall.run(person, &admit).await), Code::NotFound);
+        assert_eq!(code(hall.run(person, &deny).await), Code::NotFound);
+        assert_eq!(code(hall.run(person, &put_out).await), Code::NotFound);
+    }
+    let of_call = GuestLinks {
+        call: Some(call.clone()),
+        meeting: None,
+    };
+    assert_eq!(code(hall.ask(&mira, &of_call).await), Code::Denied);
+    // Their link leads nowhere, also for whoever waits already.
+    assert_eq!(preview().await, 404);
+    assert_eq!(Guest::new("Mo").knock(&hall, &link).await.0, 404);
+    assert_eq!(code(hall.run(&boss, &admit).await), Code::Conflict);
+    assert_eq!(anna.look(&hall).await.status, GuestStatus::Pending);
+    assert!(links(&hall, &boss, &call).await[0].paused);
+
+    let add = AddChannelMember {
+        channel: id("den"),
+        user: id("mira"),
+    };
+    hall.run(&boss, &add).await.unwrap();
+    let back: LobbyChange = event(&mut screen, "lobby").await;
+    assert_eq!(back.lobby.unwrap().pending.len(), 1);
+    assert_eq!(preview().await, 200);
+    assert!(!links(&hall, &mira, &call).await[0].paused);
+    hall.run(&mira, &admit).await.unwrap();
+    assert_eq!(anna.look(&hall).await.status, GuestStatus::Admitted);
+
+    // Whoever answers for the server ends every link, also one that they can't list.
+    let made = links(&hall, &mira, &call).await.remove(0);
+    assert_eq!(code(hall.ask(&owner, &of_call).await), Code::Denied);
+    hall.run(&owner, &revoke(&made.id)).await.unwrap();
+    assert_eq!(preview().await, 404);
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_goes_with_whoever_let_them_in() {
+    for way in ["channel", "after leaving", "moderator", "kick"] {
+        let Some(hall) = Hall::new().await else {
+            return;
+        };
+        doorkeepers(&hall, "planners").await;
+        let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
+        let boss = hall.person("boss").await;
+        let (call, _, _) = hall.arrive(&theo, "den").await;
+        let (_, generation, _) = hall.arrive(&mira, "den").await;
+        // Whose link it is doesn't matter.
+        let link = hall
+            .link(&boss, |link| link.channel = Some(id("den")))
+            .await;
+        let (own, other) = (Guest::new("Anna"), Guest::new("Kim"));
+        let anna = hall.receive(&mira, &call, &link, &own).await;
+        hall.receive(&boss, &call, &link, &other).await;
+        let token = connect(&hall, &own, "anna").await;
+        if way == "after leaving" {
+            let leave = LeaveCall {
+                call: call.clone(),
+                generation,
+            };
+            hall.run(&mira, &leave).await.unwrap();
+        }
+        assert_eq!(own.look(&hall).await.status, GuestStatus::Admitted, "{way}");
+
+        match way {
+            "moderator" => {
+                let remove = RemoveFromCall {
+                    call: call.clone(),
+                    user: id("mira"),
+                    removed: true,
+                };
+                hall.run(&boss, &remove).await.unwrap();
+            }
+            "kick" => {
+                let kick = Kick { user: id("mira") };
+                hall.run(&boss, &kick).await.unwrap();
+            }
+            _ => {
+                let remove = RemoveChannelMember {
+                    channel: id("den"),
+                    user: id("mira"),
+                };
+                hall.run(&boss, &remove).await.unwrap();
+            }
+        }
+        assert_eq!(own.look(&hall).await.status, GuestStatus::Left, "{way}");
+        assert_eq!(
+            other.look(&hall).await.status,
+            GuestStatus::Admitted,
+            "{way}"
+        );
+        let there = hall.see(&theo, &call).await.participants;
+        let guests: Vec<_> = there.iter().filter_map(|p| p.guest.as_deref()).collect();
+        assert_eq!(guests, ["Kim"], "{way}");
+        hall.jobs().await;
+        assert!(!hall.livekit.connect(&token), "{way}");
+        let log = format!(
+            "SELECT count(*) FROM audit_log WHERE action = 'guestCall.remove'
+                AND actor = 'boss' AND target = '{anna}'
+                AND metadata->>'because' = 'hostLostPlace' AND metadata->>'admittedBy' = 'mira'"
+        );
+        assert_eq!(hall.count(&log).await, 1, "{way}");
+        // The link is somebody else's and works, so they can ask again.
+        assert_eq!(Guest::new("Anna").knock(&hall, &link).await.0, 200, "{way}");
+        hall.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guests_of_a_meeting_concern_only_whoever_may_join_it() {
+    for (channel, refused) in [(None, Code::NotFound), (Some(id("voice")), Code::Denied)] {
+        let Some(hall) = Hall::new().await else {
+            return;
+        };
+        // They manage guests, and aren't invited.
+        doorkeepers(&hall, "ears").await;
+        let (mira, ears) = (hall.person("mira").await, hall.person("ears").await);
+        let meeting = hall
+            .plan(&mira, |plan| {
+                (plan.channel, plan.invite_only) = (channel, true);
+                (plan.people, plan.starts_at) = (vec![id("theo")], plan.starts_at - 6 * MINUTE);
+            })
+            .await;
+        let own = CreateGuestLink {
+            code: secret("agu_"),
+            channel: None,
+            meeting: Some(meeting.clone()),
+            label: None,
+            life_ms: None,
+            max_uses: None,
+        };
+        assert_eq!(code(hall.run(&ears, &own).await), refused);
+        let (call, generation) = hall.enter(&mira, &meeting).await;
+        hall.connect(&mira, &call.id, generation).await;
+        let link = hall
+            .link(&mira, |link| {
+                (link.channel, link.meeting) = (None, Some(meeting.clone()));
+            })
+            .await;
+        let (first, second) = (Guest::new("Sam"), Guest::new("Mo"));
+        // Mira is in the call and made its link.
+        hall.receive(&mira, &call.id, &link, &first).await;
+        assert_eq!(second.knock(&hall, &link).await.0, 200);
+        let guest = hall.lobby(&mira, &call.id).await.pop().unwrap().guest;
+        let admit = AdmitGuest { guest };
+        let lobby = GetLobby {
+            call: call.id.clone(),
+        };
+        assert_eq!(hall.ask(&ears, &lobby).await.unwrap(), None);
+        assert_eq!(code(hall.run(&ears, &admit).await), Code::NotFound);
+
+        // On the list, and off it again.
+        let mut screen = hall.server.connect(&ears.token).await;
+        open::<Meetings>(&mut screen, "meetings").await;
+        let invite = |people: &[&str]| -> UpdateMeeting {
+            let change = json!({"meeting": meeting, "people": people});
+            serde_json::from_value(change).unwrap()
+        };
+        hall.run(&mira, &invite(&["theo", "ears"])).await.unwrap();
+        let there: LobbyChange = event(&mut screen, "lobby").await;
+        let there = there.lobby.unwrap();
+        assert_eq!((there.pending.len(), there.admitted.len()), (1, 1));
+        hall.run(&mira, &invite(&["theo"])).await.unwrap();
+        let gone: LobbyChange = event(&mut screen, "lobby").await;
+        assert_eq!((gone.call, gone.lobby), (call.id.clone(), None));
+        assert_eq!(code(hall.run(&ears, &admit).await), Code::NotFound);
+
+        // Mira manages no guests, and answers for them only from inside.
+        let mut screen = hall.server.connect(&mira.token).await;
+        open::<Meetings>(&mut screen, "meetings").await;
+        hall.run(&mira, &invite(&["theo", "sam"])).await.unwrap();
+        let there: LobbyChange = event(&mut screen, "lobby").await;
+        assert!(there.lobby.is_some());
+        hall.run(&mira, &admit).await.unwrap();
+        let there: LobbyChange = event(&mut screen, "lobby").await;
+        assert_eq!(there.lobby.unwrap().admitted.len(), 2);
+        let leave = LeaveCall {
+            call: call.id.clone(),
+            generation,
+        };
+        hall.run(&mira, &leave).await.unwrap();
+        let gone: LobbyChange = event(&mut screen, "lobby").await;
+        assert_eq!(gone.lobby, None);
+        hall.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_brings_guests_to_a_meeting_that_they_may_not_join() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    doorkeepers(&hall, "ears").await;
+    let (mira, theo) = (hall.person("mira").await, hall.person("theo").await);
+    let (ears, boss) = (hall.person("ears").await, hall.person("boss").await);
+    let meeting = hall
+        .plan(&mira, |plan| {
+            (plan.invite_only, plan.people) = (true, vec![id("theo")]);
+            plan.starts_at -= 6 * MINUTE;
+        })
+        .await;
+    // Nobody has joined the meeting yet, so this is still the call of the channel.
+    let (call, _, _) = hall.arrive(&theo, "voice").await;
+    let link = hall
+        .link(&mira, |link| {
+            (link.channel, link.meeting) = (None, Some(meeting.clone()));
+        })
+        .await;
+    let guest = Guest::new("Anna");
+    assert_eq!(guest.knock(&hall, &link).await.0, 200);
+    let waiting = hall.lobby(&ears, &call).await.pop().unwrap().guest;
+    let admit = AdmitGuest { guest: waiting };
+    assert_eq!(code(hall.run(&ears, &admit).await), Code::Conflict);
+    assert_eq!(guest.look(&hall).await.status, GuestStatus::Pending);
+    hall.run(&boss, &admit).await.unwrap();
+    assert_eq!(guest.look(&hall).await.status, GuestStatus::Admitted);
+    // It is the meeting's now, so the channel isn't enough to see who is there.
+    let lobby = GetLobby { call };
+    assert_eq!(hall.ask(&ears, &lobby).await.unwrap(), None);
     hall.close().await;
 }
 

@@ -1,7 +1,7 @@
 //! Planning, changing and cancelling meetings, and the copies in people's own
 //! calendars.
 use super::{
-    MeetingCopy, MeetingMoment, STREAM,
+    MeetingCopy, MeetingMoment, STREAM, guests,
     store::{self, Invited, Row},
     turn, watch,
 };
@@ -504,6 +504,10 @@ impl Handle for UpdateMeeting {
             calls::settle_call(ctx, call).await?;
         }
         changed(ctx, &meeting.id);
+        if guests_changed && let Some(call) = &call {
+            guests::put_out_with(ctx, None, Some(call)).await?;
+            guests::tell_again(ctx, None, Some(call)).await?;
+        }
         let moved = (meeting.starts_at, meeting.ends_at(), meeting.lead_minutes)
             != (before.starts_at, before.ends_at(), before.lead_minutes);
         if moved || guests_changed {

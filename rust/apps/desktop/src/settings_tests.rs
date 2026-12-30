@@ -1159,7 +1159,7 @@ fn a_file_of_a_bot_gets_another_name_with_the_keyboard(cx: &mut TestAppContext) 
     });
     stage.answer("bots.source", &source, cx);
     let page = stage.page(cx);
-    let words = "Whoever has a bot’s token, writes its code or reads its log";
+    let words = "Whoever has a bot’s token or writes its code can do what the";
     assert!(page.contains(words), "{page}");
     // It can't run like this, and the page says so before anybody deploys it.
     let words = "It starts with main.py, and there is no such file.";

@@ -27,7 +27,7 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
 - **A poor connection** makes a camera smaller and then turns it off, by the rule in [`network`](src/network.rs).
 - **Moderators and hosts** find what they may do about whom in [`moderate`](src/moderate.rs).
 - **Whoever invites guests** finds the rest in [`invite`](src/invite.rs): the code and address of a link, how long it
-  can last, whether it still works, and who waits to be let in.
+  can last, whether it still works or is paused, and who waits to be let in.
 - **A small window** with room for one shows whom [`focus`](src/focus.rs) names.
 - **The stage** in [`stage`](src/stage.rs) keeps everyone in the order in which they came, with a share or whatever
   somebody chose in front. It never sorts by who speaks, and nothing moves while the pointer is over it.

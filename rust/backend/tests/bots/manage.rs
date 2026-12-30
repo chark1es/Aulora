@@ -366,11 +366,14 @@ async fn nobody_reads_a_channel_through_a_bot() {
     run(&server, "admin", new_token()).await.unwrap();
     run(&server, "admin", write("1")).await.unwrap();
     runs("admin", 2).await.unwrap();
-    let report = json!({"botId": bot.id, "status": "crashed", "message": "quoted words"});
-    runner(&server, "POST", "report", Some(report)).await;
-    let line = json!({"stream": "stdout", "text": "quoted words", "at": server.now()});
-    let lines = json!({"botId": bot.id, "lines": [line]});
-    runner(&server, "POST", "logs", Some(lines)).await;
+    let quote = async || {
+        let report = json!({"botId": bot.id, "status": "crashed", "message": "quoted words"});
+        runner(&server, "POST", "report", Some(report)).await;
+        let line = json!({"stream": "stdout", "text": "quoted words", "at": server.now()});
+        let lines = json!({"botId": bot.id, "lines": [line]});
+        runner(&server, "POST", "logs", Some(lines)).await;
+    };
+    quote().await;
     assert_eq!(ask(&server, "admin", logs()).await.unwrap().len(), 1);
 
     let join = format!(
@@ -403,11 +406,12 @@ async fn nobody_reads_a_channel_through_a_bot() {
     };
     refused("admin").await;
     // The owner is in that channel.
-    run(&server, "owner", new_token()).await.unwrap();
-    run(&server, "owner", write("3")).await.unwrap();
     assert_eq!(ask(&server, "owner", logs()).await.unwrap().len(), 1);
     let said = look(&server, &bot.id).await.status_message;
     assert_eq!(said.as_deref(), Some("quoted words"));
+    run(&server, "owner", new_token()).await.unwrap();
+    run(&server, "owner", write("3")).await.unwrap();
+    quote().await;
 
     // The same goes for one that everybody but the caller can read.
     sql(
@@ -532,6 +536,140 @@ async fn nobody_gets_at_files_or_into_calls_through_a_bot() {
             .unwrap();
         run(&server, "admin", new_token()).await.unwrap();
     }
+    server.close().await;
+}
+
+/// Somebody can have a right in the workspace and not in one channel. A bot isn't kept out there by
+/// what is denied to people.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_uses_a_right_through_a_bot_where_they_lack_it() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    // The second one says whether there is something to read with it.
+    let compared = [
+        (Permission::ViewScheduledCalls, true),
+        (Permission::ManageMessages, true),
+        (Permission::ManageChannels, false),
+        (Permission::PinMessages, false),
+        (Permission::MuteMembers, false),
+    ];
+    let all: Vec<Permission> = compared.iter().map(|(right, _)| *right).collect();
+    let all = Permissions::of(&all);
+    let posts = Permissions::of(&[Permission::SendMessages]);
+    let denied = format!(
+        "UPDATE roles SET permissions = permissions | {} WHERE id = 'bots';
+         INSERT INTO overrides VALUES (NULL, 'random', NULL, 'admin', 0, {})",
+        all.bits(),
+        all.with(posts).bits(),
+    );
+    sql(&server, &denied).await;
+    let view = Permissions::of(&[Permission::ViewChannel]);
+    for (right, shows) in compared {
+        let bot = run(&server, "admin", new_bot(&format!("{right:?}")))
+            .await
+            .unwrap();
+        let rights = view.with(Permissions::of(&[right]));
+        let refused = grant(&server, "admin", &bot, rights, None).await;
+        assert_eq!(code(refused), Code::Denied, "{right:?}");
+        grant(&server, "owner", &bot, rights, None).await.unwrap();
+        let new_token = || SetToken {
+            bot: bot.clone(),
+            token: token(TOKEN_PREFIX),
+        };
+        let refused = [
+            run(&server, "admin", new_token()).await,
+            deploy(&server, &bot, 1).await,
+        ];
+        for refused in refused {
+            assert_eq!(code(refused), Code::Denied, "{right:?}");
+        }
+        let logs = Logs {
+            bot: bot.clone(),
+            limit: None,
+        };
+        let log = ask(&server, "admin", logs).await;
+        assert_eq!(log.is_err(), shows, "{right:?}");
+        grant(&server, "admin", &bot, rights, Some(&["general"]))
+            .await
+            .unwrap();
+        run(&server, "admin", new_token()).await.unwrap();
+    }
+    // A bot may post where they only read.
+    let bot = talking(&server, "Speaker").await;
+    give_token(&server, &bot.id).await;
+    server.close().await;
+}
+
+/// Deleting a category opens its channels to those whom it kept out.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_manages_a_category_through_a_bot() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let manage = Permissions::of(&[Permission::ManageChannels]);
+    let closed = format!(
+        "UPDATE roles SET permissions = permissions | {m} WHERE id = 'bots';
+         INSERT INTO categories VALUES ('staff', 'Staff', 0);
+         INSERT INTO overrides VALUES ('staff', NULL, NULL, 'admin', 0, {m})",
+        m = manage.bits(),
+    );
+    sql(&server, &closed).await;
+    let bot = run(&server, "admin", new_bot("Helper")).await.unwrap();
+    let rights = TALKS.with(manage);
+    // Its list of channels says nothing about categories.
+    let general: &[&str] = &["general"];
+    let refused = grant(&server, "admin", &bot, rights, Some(general)).await;
+    assert_eq!(code(refused), Code::Denied);
+    grant(&server, "owner", &bot, rights, Some(general))
+        .await
+        .unwrap();
+    let new_token = || SetToken {
+        bot: bot.clone(),
+        token: token(TOKEN_PREFIX),
+    };
+    let refused = run(&server, "admin", new_token()).await;
+    assert_eq!(code(refused), Code::Denied);
+    grant(&server, "admin", &bot, TALKS, Some(general))
+        .await
+        .unwrap();
+    run(&server, "admin", new_token()).await.unwrap();
+    server.close().await;
+}
+
+/// A log can quote conversations, boards and files that the bot leaves for whoever comes next.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_gets_a_bot_next_finds_an_empty_log() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let bot = talking(&server, "Helper").await;
+    deploy(&server, &bot.id, 1).await.unwrap();
+    let quote = async || {
+        let report = json!({"botId": bot.id, "status": "crashed", "message": "quoted words"});
+        runner(&server, "POST", "report", Some(report)).await;
+        let line = json!({"stream": "stdout", "text": "quoted words", "at": server.now()});
+        let lines = json!({"botId": bot.id, "lines": [line]});
+        runner(&server, "POST", "logs", Some(lines)).await;
+    };
+    let left = async || {
+        let logs = Logs {
+            bot: bot.id.clone(),
+            limit: None,
+        };
+        let lines = ask(&server, "owner", logs).await.unwrap().len();
+        (lines, look(&server, &bot.id).await.status_message.is_some())
+    };
+    quote().await;
+    // `admin` runs its program already.
+    give_token(&server, &bot.id).await;
+    assert_eq!(left().await, (1, true));
+    give_token_as(&server, "owner", &bot.id).await;
+    assert_eq!(left().await, (0, false));
+    // Both of them hold something now.
+    quote().await;
+    give_token_as(&server, "owner", &bot.id).await;
+    assert_eq!(left().await, (1, true));
     server.close().await;
 }
 

@@ -378,6 +378,21 @@ pub(super) async fn logs(
     Ok(answer(StatusCode::OK, json!({"ok": true})))
 }
 
+/// Deletes what the program wrote, also when it crashed, because that can quote what the bot read.
+/// The bot has to be locked, so that nothing from before is added meanwhile.
+pub(super) async fn forget(ctx: &mut Ctx, bot: &Id) -> Result<()> {
+    for sql in [
+        "DELETE FROM bot_logs WHERE bot_id = $1",
+        "UPDATE bots SET status_message = NULL WHERE id = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(bot.as_str())
+            .execute(ctx.db())
+            .await?;
+    }
+    Ok(())
+}
+
 /// The newest lines, oldest first. One that can't be opened is left out.
 pub(super) async fn read_logs(
     state: &State,
@@ -426,7 +441,7 @@ impl Answer for Logs {
         let state = view.state.clone();
         let bot = store::find(view.db(), &self.bot).await?;
         let (user, now) = (view.caller.user.clone(), view.now);
-        Beyond::of(view.db(), &bot, &user, now).await?.check()?;
+        Beyond::of(view.db(), &bot, &user, now).await?.check_log()?;
         read_logs(&state, view.db(), &bot.id, self.limit).await
     }
 }

@@ -211,6 +211,118 @@ async fn whoever_loses_a_channel_loses_the_bot_that_only_sees_it() {
     server.close().await;
 }
 
+/// They still see and read everything there, and lose only one right.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_loses_a_right_in_one_channel_loses_the_bot_that_has_it() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let manage = Permissions::of(&[Permission::ManageMessages]);
+    let moderator = format!(
+        "UPDATE roles SET permissions = permissions | {} WHERE id = 'bots'",
+        manage.bits()
+    );
+    sql(&server, &moderator).await;
+    let (strong, weak) = (
+        talking(&server, "Strong").await,
+        talking(&server, "Weak").await,
+    );
+    grant(&server, "admin", &strong.id, TALKS.with(manage), None)
+        .await
+        .unwrap();
+    let strong = token_of(&server, "admin", &strong.id).await;
+    let weak = token_of(&server, "admin", &weak.id).await;
+    let deny = SetOverrides {
+        scope: Scope::Channel(id("random")),
+        overrides: vec![Override {
+            target: Target::Member(id("admin")),
+            allow: Permissions::NONE,
+            deny: manage,
+        }],
+        before: None,
+    };
+    run(&server, "owner", deny).await.unwrap();
+    assert_eq!(answers(&server, &strong).await, OVER);
+    assert_eq!(answers(&server, &weak).await, WORKS);
+    server.close().await;
+}
+
+/// The server began to compare more rights. What was noted until then says nothing about them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_that_compares_more_stops_no_bot_that_was_let_in() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let manage = Permissions::of(&[Permission::ManageMessages]);
+    let pin = Permissions::of(&[Permission::PinMessages]).bits();
+    let moderator = format!(
+        "UPDATE roles SET permissions = permissions | {} WHERE id = 'bots'",
+        manage.bits()
+    );
+    sql(&server, &moderator).await;
+    let strong = TALKS.with(manage);
+    let bots = [
+        talking(&server, "Invited").await,
+        talking(&server, "Raised").await,
+        talking(&server, "Around").await,
+    ];
+    let [invited, raised, around] = &bots;
+    grant(
+        &server,
+        "owner",
+        &invited.id,
+        strong,
+        Some(&["general", "secret"]),
+    )
+    .await
+    .unwrap();
+    grant(&server, "admin", &around.id, strong, None)
+        .await
+        .unwrap();
+    let mut held = Vec::new();
+    for bot in &bots {
+        held.push(token_of(&server, "admin", &bot.id).await);
+    }
+    // Somebody let the first one into a private channel, and gave the second one a right that
+    // `admin` has nowhere. The third one goes around what `admin` was denied in one channel.
+    let before = format!(
+        "INSERT INTO channel_members VALUES ('secret', '{invited}', 1);
+         UPDATE members SET bot_grants = bot_grants | {pin} WHERE user_id = '{raised}';
+         INSERT INTO overrides VALUES (NULL, 'random', NULL, 'admin', 0, {manage});
+         UPDATE bot_holders SET beyond = ARRAY['channel:10485761:secret'] WHERE bot_id = '{first}';
+         UPDATE bot_holders SET above = {pin} WHERE bot_id = '{second}'",
+        invited = invited.user,
+        raised = raised.user,
+        manage = manage.bits(),
+        first = invited.id,
+        second = raised.id,
+    );
+    sql(&server, &before).await;
+    sql(
+        &server,
+        include_str!("../../migrations/1704_bot_rights.sql"),
+    )
+    .await;
+    drain(&server).await;
+    assert_eq!(answers(&server, &held[0]).await, WORKS);
+    assert_eq!(answers(&server, &held[1]).await, WORKS);
+    assert_eq!(answers(&server, &held[2]).await, OVER);
+    // Nor does a new channel, where the second one has its right again.
+    let news = CreateChannel {
+        kind: ChannelKind::Text,
+        name: "news".into(),
+        topic: None,
+        category: None,
+        private: false,
+        members: vec![],
+        roles: vec![],
+        overrides: vec![],
+    };
+    run(&server, "owner", news).await.unwrap();
+    assert_eq!(answers(&server, &held[1]).await, WORKS);
+    server.close().await;
+}
+
 /// Before that, only channels were compared, and only where a bot could read.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_update_compares_once_what_nobody_compared_before() {

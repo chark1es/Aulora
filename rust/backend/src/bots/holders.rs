@@ -1,16 +1,17 @@
 //! Who can act as a bot, and until when.
 //!
 //! Whoever made its token knows it, and whoever deployed its code decides what it does. Both
-//! open with it what it opens, wherever they are. So what they hold stops in the transaction in which they
-//! stop being a member, or lose a channel, a board, a file or a right that the bot has.
+//! get with it wherever it gets. So what they hold stops in the transaction in which they stop
+//! being a member, or lose a channel, a board, a file or a right that the bot has, also a right
+//! in one channel only.
 //!
 //! What somebody else gave to the bot later stops nothing, such as a private channel that they
 //! let it into: they decided that. It is noted, so that only a loss counts. So whatever names a
 //! bot has to say so with [`let_in`] or [`shared`].
-use super::{changed, reach::Beyond};
+use super::{changed, hosting, reach::Beyond};
 use crate::{
     Ctx, Error, Result,
-    access::{Permission, Permissions, audit},
+    access::{ENTERS, Permission, Permissions, audit},
     identity::end_for_bot,
     mail::{self, About, Letter},
     stored_id,
@@ -39,8 +40,20 @@ impl Held {
 }
 
 /// This person holds it from now on. The caller has checked that they may do all that the bot
-/// does.
+/// does, and has locked the bot. If they held nothing of it until now, they don't get what it
+/// wrote for others.
 pub(super) async fn hold(ctx: &mut Ctx, bot: &Id, held: Held, by: &Id) -> Result<()> {
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM bot_holders
+            WHERE bot_id = $1 AND user_id = $2 AND lost_at IS NULL)",
+    )
+    .bind(bot.as_str())
+    .bind(by.as_str())
+    .fetch_one(ctx.db())
+    .await?;
+    if !known {
+        hosting::forget(ctx, bot).await?;
+    }
     sqlx::query(
         "INSERT INTO bot_holders (bot_id, held, user_id, beyond, above)
          VALUES ($1, $2, $3, '{}', 0) ON CONFLICT (bot_id, held) DO UPDATE
@@ -108,7 +121,7 @@ pub(super) async fn beyond(
     Ok(all)
 }
 
-/// Refuses if somebody who holds the bot would open with it what they couldn't before.
+/// Refuses if somebody who holds the bot would get further with it than before.
 /// `before` is what [`beyond`] said then.
 pub(super) async fn check(
     db: &mut PgConnection,
@@ -121,8 +134,8 @@ pub(super) async fn check(
         if after.since(&before).is_more() {
             return Err(Error::new(
                 Code::Denied,
-                "Whoever made this bot's token or deployed its code can't open everything that it \
-                 would open then. Make a new token or deploy it yourself first.",
+                "Whoever made this bot's token or deployed its code can't do as much in every \
+                 channel as it could then. Make a new token or deploy it yourself first.",
             ));
         }
     }
@@ -236,6 +249,9 @@ pub(super) async fn look_again(ctx: &mut Ctx, user: Option<&Id>, unseen: bool) -
         let is_own = user == Some(&one.account) && one.looked;
         if let Some(before) = one.beyond.as_ref().filter(|_| !is_own) {
             let mut new = found.clone().since(before);
+            // Somebody gave the bot this right although its holder has it nowhere, so it counts in
+            // every channel, also in a new one. That lets nobody into one.
+            new.except(one.above.without(ENTERS));
             if !new.channels.is_empty() {
                 let made = made_now(ctx.db(), &new, now).await?;
                 new.channels.retain(|channel, _| !made.contains(channel));

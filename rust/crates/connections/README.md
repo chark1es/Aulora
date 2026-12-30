@@ -75,7 +75,8 @@ takes it back. `Say::NotOffered` says why one of these didn't work.
 Show that before `make_card`. `ended` has the card's ID. Call `close_making` when the form is gone.
 
 **Guests.** `guests` has who waits at each call that this person answers for. Meetings that they host are asked about
-by themselves, and `open_lobby` is for the call of a channel. A new link is in `made` once and only on this device:
+by themselves, and `open_lobby` is for the call of a channel. Whoever doesn't answer for a call any more loses its
+guests here at once, because the stream says so. A new link is in `made` once and only on this device:
 show it until the person puts it away.
 
 **Transcripts.** Call `open_library` for the list, and `open_transcript` for one, with `leave_transcript` when its tab is

@@ -89,20 +89,23 @@ impl Stream for Feed {
 
     async fn hydrate(view: &mut View, _: &str, events: &[Event]) -> Result<Vec<Option<Value>>> {
         let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
-        let everything = events.iter().rposition(|event| {
-            event.kind == "meetings" && text(event, "user").is_none_or(|id| id == user.as_str())
-        });
+        let is_own = |event: &Event| text(event, "user").is_none_or(|id| id == user.as_str());
+        let everything = events
+            .iter()
+            .rposition(|event| event.kind == "meetings" && is_own(event));
         // Each is read from now, so only the last one about the same thing counts.
         let mut last: HashMap<(&str, &str), usize> = HashMap::new();
         for (at, event) in events.iter().enumerate() {
             let about = match event.kind.as_str() {
                 "meeting" => text(event, "id"),
                 "waiting" => text(event, "meeting"),
-                "lobby" => text(event, "call"),
+                "lobby" if is_own(event) => text(event, "call"),
                 _ => None,
             };
+            // Lobbies aren't in what replaces everything.
+            let counts = event.kind == "lobby" || everything.is_none_or(|before| at > before);
             if let Some(about) = about
-                && everything.is_none_or(|everything| at > everything)
+                && counts
             {
                 last.insert((event.kind.as_str(), about), at);
             }
@@ -147,13 +150,12 @@ impl Stream for Feed {
                     };
                     Some(serde_json::to_value(change)?)
                 }
-                _ => match guests::lobby(&state, view.db(), &user, &id, now).await? {
-                    Some(lobby) => {
-                        let change = LobbyChange { call: id, lobby };
-                        Some(serde_json::to_value(change)?)
-                    }
-                    None => None,
-                },
+                // Also if it isn't theirs, because it may have been until now. An ID says nothing
+                // about the call, and `calls` does the same.
+                _ => {
+                    let lobby = guests::lobby(&state, view.db(), &user, &id, now).await?;
+                    Some(serde_json::to_value(LobbyChange { call: id, lobby })?)
+                }
             });
         }
         Ok(data)

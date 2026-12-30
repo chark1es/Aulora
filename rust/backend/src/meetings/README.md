@@ -34,8 +34,27 @@ Clients follow the stream `meetings`. Each account gets what it may see, and hos
 ## Guests
 
 A member makes a link. The guest gives a name, waits in the lobby, and is let in by someone who answers for
-the call: whoever made one of its links and is in it, or holds `ManageGuestAccess`.
+the call: whoever made one of its links and is in it, or holds `ManageGuestAccess`. Either way they have to be able
+to join that call themselves.
 
+- **Nobody comes back as their own guest.** Whoever can't join a call, such as the owner of the workspace in a private
+  channel that they aren't in, sees none of its guests, lets nobody in and doesn't get the list of its links. Somebody
+  in the call who may let guests in still can, also in an invite-only meeting and in a room of its own.
+- **A link lets people in only while whoever made it may join there.** That is asked at each knock and again when
+  somebody lets the guest in. So it holds for every way of losing a place, also a timeout, and the link works again once
+  they are back. Until then members see it as `paused`. When the membership ends, the link ends for good.
+- **A lobby goes from the screen with the right to see it.** Everybody on the stream `meetings` gets the event `lobby`,
+  without content if they don't answer for that call. `guests::tell_again` sends it when rights, the list of a meeting
+  or who is in the call change.
+- **Every link can be ended** by whoever holds `ManageGuestAccess`, also one to a place that they don't see. The log
+  names each link that somebody made.
+- **Guests who are in stay** when their link ends or pauses. Everybody in the call sees them, and whoever answers for them
+  can put them out.
+- **A guest goes with whoever let them in,** if that person loses their place: the channel, the right to join, the
+  meeting, the membership, or because a moderator put them out of the call. Whom somebody else let in stays, because
+  someone who may be there has vouched for them. It doesn't matter who made the link, or whether that person was in the
+  call, and leaving a call loses nothing. `guests::put_out_with` does it in the same transaction, and the log has
+  `guestCall.remove` with `because: hostLostPlace`. The guest can knock again if their link still works.
 - **A meeting has its own guests.** Once an invite-only meeting has the call of a channel, a link to the channel
   leads nowhere, and nobody lets its guests in. While the door of a meeting is closed, only its hosts let guests in.
 - **The client makes the code and the token,** and the server stores only hashes. A lost answer can

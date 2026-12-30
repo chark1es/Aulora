@@ -155,6 +155,14 @@ impl Book {
         }
     }
 
+    /// Returns the calls that had one. An answer that is on its way counts for nothing.
+    fn forget_lobbies(self) -> Vec<Id> {
+        self.news.update_value(|news| *news += 1);
+        let calls = self.lobbies.with_untracked(Lobbies::calls);
+        self.lobbies.set(Lobbies::default());
+        calls
+    }
+
     fn hear(self, update: &StreamUpdate) {
         match update {
             StreamUpdate::Snapshot { data, .. } => {
@@ -162,6 +170,10 @@ impl Book {
                 if planned.begin(data) {
                     self.closed.set(None);
                     self.planned.set(Some(planned));
+                    // The event that took a lobby away can be among those that are missing.
+                    for call in self.forget_lobbies() {
+                        self.ask_for_guests(call);
+                    }
                 } else {
                     let old = "This page is too old to show meetings. Reload it.";
                     self.closed.set(Some(old.to_owned()));
@@ -175,7 +187,7 @@ impl Book {
                 if kind == "lobby" {
                     if let Some(LobbyChange { call, lobby }) = read::<LobbyChange>(data) {
                         self.news.update_value(|news| *news += 1);
-                        self.lobbies.update(|all| all.set(call, Some(lobby)));
+                        self.lobbies.update(|all| all.set(call, lobby));
                     }
                 } else {
                     self.planned.update(|planned| {
@@ -185,6 +197,7 @@ impl Book {
             }
             StreamUpdate::Closed(failure) => {
                 self.planned.set(None);
+                self.forget_lobbies();
                 self.closed.set(Some(failure.message.clone()));
             }
             _ => return,

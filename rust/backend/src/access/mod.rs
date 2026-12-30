@@ -45,8 +45,8 @@ pub(crate) use settings::{
 };
 #[allow(unused_imports)]
 pub(crate) use store::{
-    Member, allowed, change, compare, effective, enter, hold, insiders_of, look, member,
-    members_among, participant, participates, readable_channels, readers_of, require,
+    At, ENTERS, Member, SHOWS, allowed, change, compare, effective, enter, hold, insiders_of, look,
+    member, members_among, participant, participates, readable_channels, readers_of, require,
     require_owner, viewers_of, visible_channels,
 };
 pub(crate) use stream::superseded;

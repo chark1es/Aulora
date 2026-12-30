@@ -1,7 +1,7 @@
 //! What members do about guests: seeing the lobby, letting in, and putting out.
 use super::{Guest, GuestStatus, find, guest, hash, links, lock, open};
 use crate::{
-    Answer, Ctx, Error, Handle, Result, State, View,
+    Answer, CallInfo, Ctx, Error, Handle, Result, State, View,
     access::{self, Permission, Scope},
     calls::{self, Seating},
     meetings::{
@@ -28,37 +28,59 @@ pub(in crate::meetings) fn lobby_changed(ctx: &mut Ctx, call: &Id) {
     ctx.guests_look(call);
 }
 
-/// Whether this member answers for the guests of a call: with
-/// `ManageGuestAccess`, or by being in the call and having made one of its links
-/// that works. Whoever is in a timeout answers for nobody.
+/// Whether this member answers for the guests of a call: with `ManageGuestAccess`,
+/// or by being in the call and having made one of its links that isn't revoked.
+///
+/// Either way they have to be able to join the call themselves. Otherwise they could let
+/// themselves in as a guest, and would see the names of guests where they aren't welcome. Whoever
+/// is in a timeout answers for nobody.
 pub(super) async fn in_charge(
     db: &mut PgConnection,
     user: &Id,
     call: &Id,
     now: i64,
 ) -> Result<bool> {
-    let workspace = Scope::Workspace;
-    let connect = Permission::Connect;
-    let member = match access::allowed(db, user, connect, &workspace, now).await {
-        Ok(member) => member,
-        Err(Error::Failure(_)) => {
-            // `Connect` isn't needed for whoever manages all guests.
-            let manage = Permission::ManageGuestAccess;
-            return match access::allowed(db, user, manage, &workspace, now).await {
-                Ok(_) => Ok(true),
-                Err(Error::Failure(_)) => Ok(false),
-                Err(e) => Err(e),
-            };
-        }
+    let Some(call) = calls::live_call(&mut *db, call).await? else {
+        return Ok(false);
+    };
+    let (manage, workspace) = (Permission::ManageGuestAccess, Scope::Workspace);
+    let manages = match access::allowed(&mut *db, user, manage, &workspace, now).await {
+        Ok(_) => true,
+        Err(Error::Failure(_)) => false,
         Err(e) => return Err(e),
     };
-    if member.has(Permission::ManageGuestAccess) {
-        return Ok(true);
-    }
-    let people = calls::people_in(db, call).await?;
-    if !people.iter().any(|(id, guest)| id == user && !guest) {
+    let people = calls::people_in(&mut *db, &call.id).await?;
+    let is_there = people.iter().any(|(id, guest)| id == user && !guest);
+    if !manages && !(is_there && has_linked(&mut *db, user, &call.id).await?) {
         return Ok(false);
     }
+    if is_there {
+        // They have come through the door of the meeting.
+        let channel = call.channel.as_ref();
+        return meetings::connects(db, user, channel, Some(&call.id), now).await;
+    }
+    may_be_in(db, user, &call, now).await
+}
+
+/// Whether this member may be in a call themselves: in its channel, and in the meeting that has it.
+pub(super) async fn may_be_in(
+    db: &mut PgConnection,
+    user: &Id,
+    call: &CallInfo,
+    now: i64,
+) -> Result<bool> {
+    let channel = call.channel.as_ref();
+    if !meetings::connects(&mut *db, user, channel, Some(&call.id), now).await? {
+        return Ok(false);
+    }
+    match meetings::of_call(&mut *db, &call.id).await? {
+        Some(meeting) => meetings::is_invited(db, user, &meeting, now).await,
+        None => Ok(channel.is_some()),
+    }
+}
+
+/// Whether this member made a link to a call that nobody has revoked.
+async fn has_linked(db: &mut PgConnection, user: &Id, call: &Id) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM guest_links l WHERE l.created_by = $1
             AND l.revoked_at IS NULL
@@ -136,15 +158,9 @@ async fn answer_for(ctx: &mut Ctx, id: &Id) -> Result<(Guest, links::Link, Id)> 
     let found = find(ctx.db(), id).await?;
     let found = found.ok_or_else(Error::not_found)?;
     let call = found.call.clone().ok_or_else(Error::not_found)?;
-    // Takes the policy lock, so that the answer stays true.
-    let manage = Permission::ManageGuestAccess;
-    let workspace = Scope::Workspace;
-    let manages = match access::require(ctx.db(), &user, manage, &workspace, now).await {
-        Ok(_) => true,
-        Err(Error::Failure(_)) => false,
-        Err(e) => return Err(e),
-    };
-    if !manages && !in_charge(ctx.db(), &user, &call, now).await? {
+    // So that the answer stays true.
+    access::hold(ctx.db()).await?;
+    if !in_charge(ctx.db(), &user, &call, now).await? {
         // Whoever doesn't answer for a guest isn't told that they exist.
         return Err(Error::not_found());
     }
@@ -188,6 +204,12 @@ impl Handle for AdmitGuest {
         if !link.works(now) {
             return Err(links::unusable());
         }
+        if !links::is_backed(ctx.db(), &link, now).await? {
+            return Err(Error::conflict(
+                "Whoever made this guest's link can't join this call any more. Give the guest \
+                 another link.",
+            ));
+        }
         if let Some(meeting) = &link.meeting {
             let meeting = meetings::lock(ctx.db(), meeting).await?;
             let mut meeting = meeting
@@ -196,6 +218,12 @@ impl Handle for AdmitGuest {
             match door::room(ctx.db(), &meeting).await? {
                 door::Room::Own(own) if own == call => {}
                 door::Room::Free(free) if free == call => {
+                    // It becomes the meeting's call, so answering for the channel isn't enough.
+                    if !meetings::may_join(ctx.db(), &user, &meeting, now).await? {
+                        return Err(Error::conflict(
+                            "Only people who may join this meeting can let its guests in.",
+                        ));
+                    }
                     let here = calls::hold_call(ctx, &call, &found.id).await?;
                     let out = door::uninvited(ctx.db(), &meeting, &here, now).await?;
                     if !out.is_empty() {
@@ -216,6 +244,10 @@ impl Handle for AdmitGuest {
         }
         // Held first: a meeting can take the call over at this very moment.
         calls::hold_call(ctx, &call, &found.id).await?;
+        // And its list can have changed until the locks were ours.
+        if !in_charge(ctx.db(), &user, &call, now).await? {
+            return Err(Error::not_found());
+        }
         if let Some(meeting) = meetings::of_call(ctx.db(), &call).await? {
             may_let_in(ctx, &meeting, &link).await?;
         }

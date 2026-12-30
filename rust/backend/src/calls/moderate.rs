@@ -153,6 +153,8 @@ impl Handle for RemoveFromCall {
         // Also for someone who is let in again and isn't here yet: they and the others see
         // it at once.
         store::save(ctx, &mut call).await?;
+        // The guests whom they let in go too, see `Cleanup::access` of meetings.
+        ctx.access_changed(Some(&self.user));
         let about = json!({
             "call": call.id, "channel": call.channel, "removed": self.removed,
         });

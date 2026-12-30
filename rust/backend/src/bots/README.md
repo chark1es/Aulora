@@ -10,15 +10,20 @@ Accounts that a program acts through. The wire types and addresses are in
   nothing from the everyone role. `BLOCKED` lists what no bot ever gets, whoever grants it.
 - **Nobody gives a bot more than they hold,** and nobody changes the code, environment or token of a bot
   that holds more than they do. Otherwise the bot would be a way around the first rule.
-- **Nobody gets further in a channel through a bot than by themselves** ([`reach.rs`](reach.rs)). Compared is what
-  opens something there: `ViewChannel` for the channel and its files, `ReadHistory` for its messages, and `Connect`
-  for its calls. As long as the bot has one of them where somebody doesn't, they can't give it a token, code or
-  variables, deploy it, or read its log. That holds for private channels and for public ones that are closed to
-  them, for owners, and for an AI client with their token. Nor can they let the bot begin to open more than they
-  can, because somebody may have its token already. The answer doesn't name the channel. Limiting the bot to other
-  channels, revoking, taking off the server, switching off and deleting always work.
-- **Writing isn't compared in a channel,** only in the workspace. So somebody can let a bot post in a channel where
-  they may only read, such as one for announcements. Nobody learns anything by that.
+- **Nobody gets further in a channel through a bot than by themselves** ([`reach.rs`](reach.rs)). The rights in the
+  [table below](#which-rights-are-compared-in-each-channel) are compared in every channel. As long as the bot has one of
+  them where somebody doesn't, they can't give it a token, code or variables, or deploy it. That holds for private
+  channels and for public ones that are closed to them, for owners, and for an AI client with their token. Nor can
+  they let the bot begin to do more there than they can, because somebody may have its token already. The answer
+  doesn't name the channel. Limiting the bot to other channels, taking rights from it, revoking, taking off the
+  server, switching off and deleting always work.
+- **`ManageChannels` is compared in every category too,** also for a bot that is limited to some channels. Whoever
+  deletes a category opens its channels to those whom it kept out.
+- **What a bot adds in its own name isn't compared in a channel,** only in the workspace. So somebody can let a bot post
+  in a channel where they may only read, such as one for announcements. `AttachFiles` is among these, and it also lets
+  a bot save new versions of files that others put there. The versions before stay as long
+  as `FILE_RETENTION_DAYS` says, or without it for good.
+- **For the log, only what opens something is compared.** Nobody decides anything by reading it.
 - **Whoever lets a bot into something of theirs lets in those who run it, and nobody who comes later.** With a new
   token, a deployment, or rights with which it opens more there, the bot leaves what the person who does it isn't in:
   - every **conversation**. A line of the kind `bot.token`, `bot.code` or `bot.rights` says so there. A conversation
@@ -26,17 +31,21 @@ Accounts that a program acts through. The wire types and addresses are in
   - every **private board** that names it. The bot is also taken off its cards, and the audit log says so
   - every **file** that is shared with it by name. Nothing says so but the list of people of the file.
 - **What a bot owns stays with it,** such as a file that it made, also if others have worked on it since. It comes
-  with the bot, like its code.
+  with the bot, like its code. **A bot inherits nothing.** When somebody deletes their account, a private file of theirs
+  goes to a person who may edit it, or else with the account. Boards, notes, meetings and webhooks have no owner who
+  could be followed by another.
 - **A limited bot isn't in any private channel outside of its list,** although it is still among the people there.
 - **What somebody holds of a bot stops with their membership** ([`holders.rs`](holders.rs)). `bot_holders` says
   who made the token and who deployed the code. When they are removed, banned or delete their account, the token
   or the hosted program stops in the same transaction, and the bot's sessions end. The same happens when they
-  lose a right in the workspace, or a channel, a private board or a file that the bot still opens, but not in a
-  timeout. A token that somebody else made goes on. Whoever manages bots reads it in the list, in `lost`, and gets
+  lose a right that the bot still has, in the workspace or in one channel, or a channel, a private board or a file that
+  the bot still opens, but not in a timeout. A token that somebody else made goes on. Whoever manages bots reads it in the list, in `lost`, and gets
   a mail.
 - **What others give to a bot later stops nothing,** such as a private channel, a board or a file that they let it
   into. That is noted in `beyond` and `above`, so that only a loss counts. `bots.set_grants` is refused if a holder
-  would open something with the bot that they can't open themselves.
+  would get further in a channel with the bot than by themselves. A right in `above`, which somebody gave the bot
+  although its holder has it nowhere, stops nothing in a new channel either, unless it is one to see it, read there or
+  join its calls.
 - **A new public channel that is closed to a holder** stops what they hold, because nobody let the bot in.
 - **A new feature that names people** has to answer three things, if a bot can be named there: what the bot opens and
   another account doesn't, for `Beyond`, how it leaves, and when somebody is named or taken off, with
@@ -47,6 +56,24 @@ Accounts that a program acts through. The wire types and addresses are in
 - **Switching off, revoking or deleting ends the bot's sessions at once,** by the same rule as for people.
 - **What a bot wrote stays,** also when it is deleted. `bots.names` still has its name.
 - **Files, variables and logs are sealed.** Values of variables go in and never come out, except to the runner.
+- **The log goes when somebody else gets the bot.** Whoever makes its token or deploys its code, and did neither before,
+  finds it empty, and also what the program said when it crashed. The program before may still send lines for some
+  seconds, until the runner has stopped it. Everybody else who may read the log can find words there from
+  conversations, private boards and files that they aren't in. The apps say so beside it.
+
+## Which rights are compared in each channel
+
+`in_channel` in [`store.rs`](../access/store.rs) has every right in one of four groups. It doesn't compile without a new
+one, so whoever adds a right decides this.
+
+| Rights | Compared | Why |
+| --- | --- | --- |
+| `ViewChannel`, `ReadHistory`, `Connect`, `ViewScheduledCalls`, `ManageMessages` | Yes, also for the log | They open something: the channel with its files, its messages, its calls, its planned calls, and the files that were deleted there. `ManageMessages` also deletes what others wrote |
+| `ManageChannels`, `PinMessages`, `MuteMembers`, `MoveMembers`, `ModerateAudio` | Yes | They decide about what others made or do there |
+| `SendMessages`, `SendInThreads`, `CreateThreads`, `AttachFiles`, `AddReactions`, `MentionEveryone`, `Speak`, `Stream`, `UseVideo` | No | They only add something, in the bot's name. They open nothing |
+| Everything about boards, notes, transcripts, guests, planning calls, people, nicknames and invites, and `ViewAuditLog` | No | The server asks for them in the whole workspace. An exception in a channel does nothing, and in the workspace nobody gives a bot more than they hold |
+| `Administrator`, `ManageRoles`, `ManageWorkspace`, `ManageBots`, `ManageWebhooks` | No | No bot can have them (`BLOCKED`) |
+| `ManageEmoji`, `EmbedLinks`, `DeafenMembers` | No | Retired. They do nothing |
 
 ## What a program does
 

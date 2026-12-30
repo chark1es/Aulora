@@ -1,6 +1,7 @@
 //! What a bot's program wrote while it ran on this server.
 use crate::bot::Page;
 use aulora_api::bots::{LogLine, Logs, Output};
+use aulora_client_settings::words;
 use aulora_web_identity::moment;
 use aulora_web_ui::Show;
 use aulora_web_workspace::{asked::Asked, copy};
@@ -51,6 +52,7 @@ fn lines(page: Page) -> AnyView {
 pub fn part(page: Page) -> AnyView {
     let open = RwSignal::new(false);
     let content = view! {
+        <p class="hint">{words::A_LOG_CAN_QUOTE}</p>
         <button
             class="button"
             type="button"

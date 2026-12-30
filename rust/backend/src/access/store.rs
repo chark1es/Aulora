@@ -564,32 +564,18 @@ type ScopedRow = (
     i64,
 );
 
-/// Every channel and conversation that the user sees, with their rights there.
-/// Sorted by ID. Two queries, however many channels there are.
-pub(super) async fn seen(
+/// The overrides that apply to somebody, by `category:<id>` and `channel:<id>`.
+async fn overrides_for(
     db: &mut PgConnection,
     person: &Person,
-) -> Result<Vec<(Place, Permissions)>> {
-    if !person.active() {
-        return Ok(Vec::new());
-    }
-    let user = person.user.as_str();
-    let rows = sqlx::query_as::<_, (String, String, Option<String>, bool, bool, bool)>(
-        "SELECT c.id, c.kind, c.category_id, c.private, c.archived, m.user_id IS NOT NULL
-         FROM channels c
-         LEFT JOIN channel_members m ON m.channel_id = c.id AND m.user_id = $1
-         WHERE m.user_id IS NOT NULL OR NOT (c.private OR c.kind IN ('dm', 'group_dm'))",
-    )
-    .bind(user)
-    .fetch_all(&mut *db)
-    .await?;
+) -> Result<HashMap<String, Vec<Override>>> {
     let roles: Vec<&str> = person.roles.iter().map(|role| role.id.as_str()).collect();
     let mut found: HashMap<String, Vec<Override>> = HashMap::new();
     for (category, channel, role, target, allow, deny) in sqlx::query_as::<_, ScopedRow>(
         "SELECT category_id, channel_id, role_id, user_id, allow, deny FROM overrides
          WHERE user_id = $1 OR role_id = ANY($2)",
     )
-    .bind(user)
+    .bind(person.user.as_str())
     .bind(roles)
     .fetch_all(db)
     .await?
@@ -604,6 +590,56 @@ pub(super) async fn seen(
             .or_default()
             .push(entry((role, target, allow, deny))?);
     }
+    Ok(found)
+}
+
+/// The categories that somebody may change. Everything else that a category allows or denies
+/// shows in its channels.
+async fn managed_categories(db: &mut PgConnection, person: &Person) -> Result<HashSet<Id>> {
+    if !person.active() {
+        return Ok(HashSet::new());
+    }
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM categories")
+        .fetch_all(&mut *db)
+        .await?;
+    let found = overrides_for(db, person).await?;
+    let mut managed = HashSet::new();
+    for id in ids {
+        let overrides = found.get(&format!("category:{id}"));
+        let id = stored_id(id)?;
+        let layers: Vec<Layer> = overrides
+            .into_iter()
+            .map(|overrides| Layer {
+                scope: Scope::Category(id.clone()),
+                overrides,
+            })
+            .collect();
+        if policy::resolve(person, &layers, None).has(Permission::ManageChannels) {
+            managed.insert(id);
+        }
+    }
+    Ok(managed)
+}
+
+/// Every channel and conversation that the user sees, with their rights there.
+/// Sorted by ID. Two queries, however many channels there are.
+pub(super) async fn seen(
+    db: &mut PgConnection,
+    person: &Person,
+) -> Result<Vec<(Place, Permissions)>> {
+    if !person.active() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query_as::<_, (String, String, Option<String>, bool, bool, bool)>(
+        "SELECT c.id, c.kind, c.category_id, c.private, c.archived, m.user_id IS NOT NULL
+         FROM channels c
+         LEFT JOIN channel_members m ON m.channel_id = c.id AND m.user_id = $1
+         WHERE m.user_id IS NOT NULL OR NOT (c.private OR c.kind IN ('dm', 'group_dm'))",
+    )
+    .bind(person.user.as_str())
+    .fetch_all(&mut *db)
+    .await?;
+    let found = overrides_for(db, person).await?;
     let mut seen = Vec::new();
     for (id, name, category, private, archived, joined) in rows {
         let place = Place {
@@ -669,27 +705,119 @@ async fn read(db: &mut PgConnection, person: &Person) -> Result<Vec<Place>> {
     Ok(seen.into_iter().map(|(place, _)| place).collect())
 }
 
-/// What opens something in a channel: its files and its place in lists, its messages, and its
-/// calls. A new one of this kind belongs here, or bots give it to people who don't have it.
-const OPENS: [Permission; 3] = [
+/// What it means in a channel that a bot has a right which somebody else doesn't have there.
+#[derive(Clone, Copy)]
+enum InChannel {
+    /// It opens something: what is there, or what is said.
+    Shows,
+    /// It decides about what others made or do there.
+    Decides,
+    /// It only adds something, in the bot's name.
+    Adds,
+    /// Nothing, because the server asks for it in the whole workspace, or because no bot can
+    /// have it. There nobody gives a bot more than they hold.
+    Nothing,
+}
+
+/// There is no arm for the rest, so that whoever adds a right decides this too. The README of
+/// bots says it for people.
+const fn in_channel(permission: Permission) -> InChannel {
+    use Permission as P;
+    match permission {
+        P::ViewChannel | P::ReadHistory | P::Connect | P::ViewScheduledCalls => InChannel::Shows,
+        // It lists and opens the files that were deleted there.
+        P::ManageMessages => InChannel::Shows,
+        P::ManageChannels | P::PinMessages | P::MuteMembers | P::MoveMembers | P::ModerateAudio => {
+            InChannel::Decides
+        }
+        P::SendMessages
+        | P::SendInThreads
+        | P::CreateThreads
+        | P::AttachFiles
+        | P::AddReactions
+        | P::MentionEveryone
+        | P::Speak
+        | P::Stream
+        | P::UseVideo => InChannel::Adds,
+        P::ManageRoles
+        | P::ManageWorkspace
+        | P::ViewAuditLog
+        | P::CreateInvites
+        | P::ManageEmoji
+        | P::Kick
+        | P::Ban
+        | P::Timeout
+        | P::ChangeOwnNickname
+        | P::ManageNicknames
+        | P::EmbedLinks
+        | P::Administrator
+        | P::DeafenMembers
+        | P::ViewKanban
+        | P::EditKanban
+        | P::CommentKanban
+        | P::ManageKanban
+        | P::ViewNotes
+        | P::CreateNotes
+        | P::EditNotes
+        | P::DeleteNotes
+        | P::ManageNotes
+        | P::DeleteInvites
+        | P::ManageBots
+        | P::ManageWebhooks
+        | P::StartTranscription
+        | P::ViewTranscripts
+        | P::ManageTranscription
+        | P::CreateGuestLinks
+        | P::ManageGuestAccess
+        | P::ScheduleCalls
+        | P::ManageScheduledCalls => InChannel::Nothing,
+    }
+}
+
+const fn all_that(wanted: InChannel) -> Permissions {
+    let mut found = Permissions::NONE;
+    let mut i = 0;
+    while i < Permission::ALL.len() {
+        let permission = Permission::ALL[i];
+        if in_channel(permission) as u8 == wanted as u8 {
+            found = found.with(Permissions::of(&[permission]));
+        }
+        i += 1;
+    }
+    found
+}
+
+/// Rights that open something in a channel.
+pub(crate) const SHOWS: Permissions = all_that(InChannel::Shows);
+/// Everything that a bot mustn't have in a channel where whoever holds it doesn't.
+const COMPARED: Permissions = SHOWS.with(all_that(InChannel::Decides));
+/// What lets somebody into a channel, its messages and its calls at all.
+pub(crate) const ENTERS: Permissions = Permissions::of(&[
     Permission::ViewChannel,
     Permission::ReadHistory,
     Permission::Connect,
-];
+]);
 
-fn opens(permissions: Permissions) -> Permissions {
-    let held = OPENS.into_iter().filter(|one| permissions.has(*one));
-    held.fold(Permissions::NONE, |all, one| {
-        all.with(Permissions::of(&[one]))
-    })
+fn compared(permissions: Permissions) -> Permissions {
+    let held = match permissions.contains(Permission::Administrator) {
+        true => permissions.with(Permissions::ALL),
+        false => permissions,
+    };
+    held.both(COMPARED)
 }
 
-/// A channel where a bot gets further than somebody else.
+pub(crate) enum At {
+    Channel(Id),
+    Conversation(Id),
+    /// Only `ManageChannels` counts there by itself.
+    Category(Id),
+}
+
+/// A place where a bot gets further than somebody else.
 pub(crate) struct Further {
-    pub channel: Id,
-    /// What only the bot opens there.
-    pub opens: Permissions,
-    pub is_direct: bool,
+    pub at: At,
+    /// What only the bot may do there.
+    pub more: Permissions,
 }
 
 /// A bot beside another account.
@@ -717,33 +845,44 @@ pub(crate) async fn compare(
     let theirs: HashMap<Id, Permissions> = seen(&mut *db, &them)
         .await?
         .into_iter()
-        .map(|(place, permissions)| (place.id, opens(permissions)))
+        .map(|(place, permissions)| (place.id, compared(permissions)))
         .collect();
     let grants = account.bot.as_ref().map(|bot| bot.grants);
     account.member = grants.is_some();
     account.banned = false;
-    let further = seen(db, &account)
+    let grants = grants.unwrap_or(Permissions::NONE);
+    let mut further: Vec<Further> = seen(&mut *db, &account)
         .await?
         .into_iter()
         .filter_map(|(place, permissions)| {
-            let own = opens(permissions);
+            let own = compared(permissions);
             let more = match theirs.get(&place.id) {
                 Some(theirs) => own.without(*theirs),
                 // The bot at least knows that it is there, what it is called and who is in it.
                 None => own.with(Permissions::of(&[Permission::ViewChannel])),
             };
-            (!more.is_empty()).then_some(Further {
-                channel: place.id,
-                opens: more,
-                is_direct: place.kind.is_direct(),
-            })
+            let at = match place.kind.is_direct() {
+                true => At::Conversation(place.id),
+                false => At::Channel(place.id),
+            };
+            (!more.is_empty()).then_some(Further { at, more })
         })
         .collect();
+    // A list of channels doesn't limit a bot here. Whoever deletes a category opens its channels
+    // to those whom it kept out.
+    if grants.has(Permission::ManageChannels) {
+        let own = managed_categories(&mut *db, &account).await?;
+        let known = managed_categories(db, &them).await?;
+        further.extend(own.difference(&known).map(|category| Further {
+            at: At::Category(category.clone()),
+            more: Permissions::of(&[Permission::ManageChannels]),
+        }));
+    }
     let seen = theirs.into_iter();
-    let seen = seen.filter(|(_, opens)| opens.contains(Permission::ViewChannel));
+    let seen = seen.filter(|(_, held)| held.contains(Permission::ViewChannel));
     Ok(Compared {
         is_member: them.active(),
-        grants: grants.unwrap_or(Permissions::NONE),
+        grants,
         held: policy::resolve(&them, &[], None),
         further,
         seen: seen.map(|(channel, _)| channel).collect(),
