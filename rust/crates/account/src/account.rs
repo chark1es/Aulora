@@ -567,8 +567,12 @@ impl Account {
             Need::Names(users) => query(&PeopleById {
                 users: users.clone(),
             }),
-            Need::Authors(Kind::Bot) => query(&BotNames {}),
-            Need::Authors(Kind::Webhook) => query(&WebhookNames {}),
+            Need::Authors(Kind::Bot, users) => query(&BotNames {
+                users: users.clone(),
+            }),
+            Need::Authors(Kind::Webhook, users) => query(&WebhookNames {
+                users: users.clone(),
+            }),
             Need::Joining => query(&GetJoining {}),
             Need::Counts(channels, _) => query(&UnreadCounts {
                 channels: channels.clone(),
@@ -623,7 +627,7 @@ impl Account {
             Err(_) => {
                 match need {
                     Need::Counts(wanted, _) => self.counts.unanswered(&wanted),
-                    Need::Authors(kind) => {
+                    Need::Authors(kind, _) => {
                         self.lists.answered_authors(kind, None);
                     }
                     _ => {}
@@ -644,7 +648,7 @@ impl Account {
                 read(&text).map(|page| self.lists.more_preferences(round, page))
             }
             Need::Names(wanted) => read(&text).map(|people| self.lists.found(&wanted, people)),
-            Need::Authors(kind) => Some(self.lists.answered_authors(kind, read(&text))),
+            Need::Authors(kind, _) => Some(self.lists.answered_authors(kind, read(&text))),
             Need::Joining => {
                 self.joining = read(&text);
                 None

@@ -1,7 +1,7 @@
 //! Incoming webhooks through their commands and their public address.
 mod support;
 
-use aulora_api::{Code, Command, Id, Query, access::*, chat::*, webhooks::*};
+use aulora_api::{Code, Command, Id, Query, access::*, chat::*, people::MAX_LOOKUP, webhooks::*};
 use aulora_backend::{Result, execute, modules, query};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
@@ -270,17 +270,26 @@ async fn a_program_posts_texts_and_names_nobody() {
     assert_eq!(first.body.as_deref(), Some("@everyone the build is red"));
     assert_eq!(first.author.as_str(), format!("webhook_{hook}"));
     assert_eq!(first.mentions, Mentions::default());
-    let names = ask(&server, "mira", WebhookNames {}).await.unwrap();
+    let other = run(&server, "admin", create("general", "Newer", &secret())).await;
+    other.unwrap();
+    // Only the one that somebody asks about, however many there are.
+    let users = vec![first.author.clone()];
+    let names = ask(&server, "mira", WebhookNames { users }).await.unwrap();
+    assert_eq!(names.len(), 1);
     assert_eq!(
         (names[0].name.as_str(), &names[0].user),
         ("CI", &first.author)
     );
+    let users = vec![first.author.clone(); MAX_LOOKUP + 1];
+    let many = ask(&server, "mira", WebhookNames { users }).await;
+    assert_eq!(code(many), Code::Invalid);
     // People moderate it like any other message.
     let delete = Delete {
         message: first.id.clone(),
     };
     run(&server, "owner", delete).await.unwrap();
-    let outsider = ask(&server, "stranger", WebhookNames {}).await;
+    let users = vec![first.author.clone()];
+    let outsider = ask(&server, "stranger", WebhookNames { users }).await;
     assert_eq!(code(outsider), Code::Denied);
 
     let unknown = (404, json!({"error": "unknown_webhook"}));
@@ -375,7 +384,8 @@ async fn an_address_works_until_it_is_changed_or_deleted() {
     assert_eq!(say(&server, &path, "x").await.0, 404);
     let messages = history(&server, "general").await;
     let author = &messages.last().unwrap().author;
-    let names = ask(&server, "mira", WebhookNames {}).await.unwrap();
+    let users = vec![author.clone()];
+    let names = ask(&server, "mira", WebhookNames { users }).await.unwrap();
     let name = names.iter().find(|name| name.user == *author).unwrap();
     assert_eq!(name.name, "Gone");
     let actions = "SELECT count(DISTINCT action) FROM audit_log WHERE action LIKE 'webhook.%'";
@@ -454,20 +464,21 @@ async fn only_whoever_sees_a_channel_learns_the_names_of_its_webhooks() {
     let Some(server) = workspace().await else {
         return;
     };
-    run(&server, "admin", create("general", "CI", &secret()))
-        .await
-        .unwrap();
+    let open = run(&server, "admin", create("general", "CI", &secret())).await;
+    let mut users = vec![id(&format!("webhook_{}", open.unwrap()))];
     let mut hidden = Vec::new();
     for name in ["Plans", "Old plans"] {
         let hook = run(&server, "owner", create("secret", name, &secret())).await;
         hidden.push(hook.unwrap());
     }
+    users.extend(hidden.iter().map(|hook| id(&format!("webhook_{hook}"))));
     let webhook = hidden.pop().unwrap();
     run(&server, "owner", DeleteWebhook { webhook })
         .await
         .unwrap();
     let names = async |user: &str| {
-        let names = ask(&server, user, WebhookNames {}).await.unwrap();
+        let users = users.clone();
+        let names = ask(&server, user, WebhookNames { users }).await.unwrap();
         let mut names: Vec<String> = names.into_iter().map(|author| author.name).collect();
         names.sort();
         names

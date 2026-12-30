@@ -934,17 +934,17 @@ impl Workspace {
     async fn ask_authors(&self) {
         let round = self.round.get_value();
         loop {
-            let kinds = self.authors.try_update_value(Authors::due);
-            let kinds = kinds.filter(|_| self.round.get_value() == round);
-            let Some(kinds) = kinds.filter(|kinds| !kinds.is_empty()) else {
+            let due = self.authors.try_update_value(Authors::due);
+            let due = due.filter(|_| self.round.get_value() == round);
+            let Some(due) = due.filter(|due| !due.is_empty()) else {
                 return;
             };
             let mut failed = false;
-            for kind in kinds {
+            for (kind, users) in due {
                 let http = self.shell.http();
                 let found = match kind {
-                    Kind::Bot => http.ask(&BotNames {}).await,
-                    Kind::Webhook => http.ask(&WebhookNames {}).await,
+                    Kind::Bot => http.ask(&BotNames { users }).await,
+                    Kind::Webhook => http.ask(&WebhookNames { users }).await,
                 };
                 if self.round.get_value() != round {
                     return;

@@ -42,8 +42,8 @@ pub enum Need {
     Directs(u32, Option<Cursor>),
     /// More of what this person has hidden or pinned, after this channel.
     Preferences(u32, Option<Id>),
-    /// What all bots or webhooks are called. Not all of them are members.
-    Authors(Kind),
+    /// What these bots or webhooks are called. Not all of them are members.
+    Authors(Kind, Vec<Id>),
     Names(Vec<Id>),
     /// How someone who is outside can get in.
     Joining,
@@ -394,8 +394,8 @@ impl Lists {
         self.ask_authors()
     }
 
-    /// The names of all bots or webhooks, also of those that are gone, or nothing if the server
-    /// refused that.
+    /// The names of the bots or webhooks that were asked for, also of those that are gone, or
+    /// nothing if the server refused that.
     pub fn answered_authors(&mut self, kind: Kind, found: Option<Vec<Author>>) -> Vec<Need> {
         let is_answer = found.is_some();
         self.authors.answered(kind, found);
@@ -407,7 +407,9 @@ impl Lists {
     }
 
     fn ask_authors(&mut self) -> Vec<Need> {
-        self.authors.due().into_iter().map(Need::Authors).collect()
+        let due = self.authors.due().into_iter();
+        due.map(|(kind, users)| Need::Authors(kind, users))
+            .collect()
     }
 
     fn meet(&mut self, person: Person) {
@@ -1129,12 +1131,15 @@ mod tests {
         // A webhook is nobody that the members could have.
         assert_eq!(
             lists.ask_all(all),
-            [Need::Names(people.clone()), Need::Authors(Kind::Webhook)]
+            [
+                Need::Names(people.clone()),
+                Need::Authors(Kind::Webhook, vec![hook.clone()])
+            ]
         );
         assert_eq!(lists.called(&hook), "…");
         let helper = read(&person("bot_b1", "Helper", None)).unwrap();
         let needs = lists.found(&people, vec![helper]);
-        assert_eq!(needs, [Need::Authors(Kind::Bot)]);
+        assert_eq!(needs, [Need::Authors(Kind::Bot, vec![gone.clone()])]);
         let bots = vec![author("bot_b1", "Helper"), author("bot_b2", "Old helper")];
         assert!(lists.answered_authors(Kind::Bot, Some(bots)).is_empty());
         let before = lists.renamed();
@@ -1147,12 +1152,14 @@ mod tests {
         assert_eq!(lists.people().map(|(id, _)| id).collect::<Vec<_>>(), [&bot]);
         // It can have another name after the connection was away.
         let again = lists.snapshot(PEOPLE, &json!({}));
-        assert!(again.contains(&Need::Authors(Kind::Webhook)), "{again:?}");
+        let hooks = Need::Authors(Kind::Webhook, vec![hook.clone()]);
+        assert!(again.contains(&hooks), "{again:?}");
         assert_eq!(lists.called(&hook), "Deploys", "until the answer is here");
         // Without one, the next message asks again.
         lists.answered_authors(Kind::Webhook, None);
         let next = lists.ask_all(vec![id("webhook_w2")]);
-        assert_eq!(next, [Need::Authors(Kind::Webhook)]);
+        let both = vec![hook.clone(), id("webhook_w2")];
+        assert_eq!(next, [Need::Authors(Kind::Webhook, both)]);
         lists.answered_authors(Kind::Webhook, Some(vec![author("webhook_w1", "Releases")]));
         assert_eq!(lists.called(&hook), "Releases");
         assert_eq!(lists.called(&id("webhook_w2")), "Deleted webhook");

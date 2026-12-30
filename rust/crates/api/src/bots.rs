@@ -500,8 +500,11 @@ requests! { Query:
     }
     GetRunner("bots.runner") -> Runner {}
     McpTokens("bots.mcp_tokens") -> Vec<McpToken> {}
-    /// Any member may ask, to label messages. Deleted bots are among them.
-    BotNames("bots.names") -> Vec<Author> {}
+    /// What up to [`MAX_LOOKUP`](crate::people::MAX_LOOKUP) accounts of bots are called, also of
+    /// deleted ones. Any member may ask, to label messages.
+    BotNames("bots.names") -> Vec<Author> {
+        users: Vec<Id>,
+    }
 }
 
 #[cfg(test)]

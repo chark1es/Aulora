@@ -1,6 +1,6 @@
 //! What people who manage bots can do with them.
 use super::{
-    Actor, belongs, changed, digest, hint,
+    Actor, belongs, changed, digest, few, hint,
     holders::{self, Held},
     hosting, managing,
     reach::{Beyond, Change},
@@ -476,7 +476,8 @@ impl Answer for BotNames {
     async fn run(self, view: &mut View) -> Result<Vec<Author>> {
         let (user, now) = (view.caller.user.clone(), view.now);
         belongs(view.db(), &user, now).await?;
-        store::names(view.db()).await
+        few(&self.users)?;
+        store::names(view.db(), &self.users).await
     }
 }
 

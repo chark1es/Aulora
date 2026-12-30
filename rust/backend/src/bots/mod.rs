@@ -25,6 +25,7 @@ use crate::{
 use aulora_api::{
     Id,
     bots::{self as api, BotChange, BotsSnapshot},
+    people::MAX_LOOKUP,
 };
 use aulora_crypto::scope;
 use axum::{
@@ -181,6 +182,14 @@ pub(crate) async fn belongs(db: &mut PgConnection, user: &Id, now: i64) -> Resul
     } else {
         Err(Error::denied())
     }
+}
+
+/// Refuses to look for the names of too many at once.
+pub(crate) fn few(users: &[Id]) -> Result<()> {
+    if users.len() > MAX_LOOKUP {
+        return Err(Error::invalid("Ask for fewer names at once."));
+    }
+    Ok(())
 }
 
 fn changed(ctx: &mut Ctx, bot: &Id) {

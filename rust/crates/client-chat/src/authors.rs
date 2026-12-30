@@ -1,7 +1,7 @@
 //! Names of the bots and webhooks that write messages. The directory of people knows
 //! no webhook, and no bot that was deleted.
 use crate::ById;
-use aulora_api::{Id, bots::Author};
+use aulora_api::{Id, bots::Author, people::MAX_LOOKUP};
 use std::collections::BTreeSet;
 
 /// Who writes and isn't a person. Show it beside the name: anyone who may make a
@@ -65,21 +65,27 @@ impl Authors {
             && self.wanted.insert(user.clone())
     }
 
-    /// What to ask now, one query for each. Give every answer to
-    /// [`answered`](Self::answered), and ask this again then.
-    pub fn due(&mut self) -> Vec<Kind> {
-        let away: BTreeSet<Kind> = self.asked.iter().filter_map(kind).collect();
-        let free = |user: &Id| kind(user).is_some_and(|kind| !away.contains(&kind));
-        let leaving: Vec<Id> = self
-            .wanted
-            .iter()
-            .filter(|user| free(user))
-            .cloned()
-            .collect();
-        self.wanted.retain(|user| !leaving.contains(user));
-        let kinds: BTreeSet<Kind> = leaving.iter().filter_map(kind).collect();
-        self.asked.extend(leaving);
-        kinds.into_iter().collect()
+    /// Whom to ask about now, in one query for each kind. Give every answer to
+    /// [`answered`](Self::answered), and ask this again then: there can be more of them.
+    pub fn due(&mut self) -> Vec<(Kind, Vec<Id>)> {
+        let mut due = vec![];
+        for of in [Kind::Bot, Kind::Webhook] {
+            let own = |user: &&Id| kind(user) == Some(of);
+            if self.asked.iter().any(|user| own(&user)) {
+                continue;
+            }
+            let some = self.wanted.iter().filter(own).take(MAX_LOOKUP);
+            let some: Vec<Id> = some.cloned().collect();
+            if some.is_empty() {
+                continue;
+            }
+            for user in &some {
+                self.wanted.remove(user);
+            }
+            self.asked.extend(some.iter().cloned());
+            due.push((of, some));
+        }
+        due
     }
 
     /// `None` if there was no answer. Wait a while before the next question then.
@@ -147,7 +153,11 @@ mod tests {
         assert!(authors.want(&id("webhook_a")));
         assert!(!authors.want(&id("webhook_a")), "once is enough");
         assert!(authors.want(&id("bot_a")));
-        assert_eq!(authors.due(), [Kind::Bot, Kind::Webhook]);
+        let both = [
+            (Kind::Bot, vec![id("bot_a")]),
+            (Kind::Webhook, vec![id("webhook_a")]),
+        ];
+        assert_eq!(authors.due(), both);
         assert!(authors.due().is_empty(), "both are on their way");
     }
 
@@ -171,7 +181,7 @@ mod tests {
             !authors.want(&id("webhook_gone")),
             "it isn't asked for ever"
         );
-        assert_eq!(authors.due(), [Kind::Webhook]);
+        assert_eq!(authors.due(), [(Kind::Webhook, vec![id("webhook_new")])]);
     }
 
     #[test]
@@ -182,7 +192,8 @@ mod tests {
         authors.due();
         authors.answered(Kind::Bot, None);
         assert_eq!(authors.name(&id("bot_a")), None);
-        assert_eq!(authors.due(), [Kind::Bot], "the other one is still away");
+        let bot = [(Kind::Bot, vec![id("bot_a")])];
+        assert_eq!(authors.due(), bot, "the other one is still away");
     }
 
     #[test]
@@ -194,8 +205,30 @@ mod tests {
         assert!(authors.due().is_empty());
         authors.refresh();
         assert_eq!(authors.name(&id("webhook_a")), Some("Old"));
-        assert_eq!(authors.due(), [Kind::Webhook]);
+        assert_eq!(authors.due(), [(Kind::Webhook, vec![id("webhook_a")])]);
         authors.answered(Kind::Webhook, Some(vec![author("webhook_a", "New")]));
         assert_eq!(authors.name(&id("webhook_a")), Some("New"));
+    }
+
+    /// More than one question can ask about. Nobody is gone before somebody has asked about them.
+    #[test]
+    fn many_are_asked_about_in_groups() {
+        let mut authors = Authors::default();
+        let all: Vec<Id> = (0..=MAX_LOOKUP)
+            .map(|n| id(&format!("webhook_{n:04}")))
+            .collect();
+        for user in &all {
+            authors.want(user);
+        }
+        let first = (Kind::Webhook, all[..MAX_LOOKUP].to_vec());
+        assert_eq!(authors.due(), [first]);
+        let last = all.last().unwrap();
+        authors.answered(Kind::Webhook, Some(vec![author("webhook_0000", "First")]));
+        assert_eq!(authors.name(&all[1]), Some("Deleted webhook"));
+        assert_eq!(authors.name(last), None);
+        assert_eq!(authors.due(), [(Kind::Webhook, vec![last.clone()])]);
+        authors.answered(Kind::Webhook, Some(vec![author(last.as_str(), "Old one")]));
+        assert_eq!(authors.name(last), Some("Old one"));
+        assert!(authors.due().is_empty());
     }
 }
