@@ -571,6 +571,45 @@ fn signing_out_waits_for_what_is_on_its_way_to_the_store(cx: &mut TestAppContext
     assert!(detail.starts_with(lost), "{detail}");
 }
 
+/// The store has said what it has, and gets something more before the question is on the screen. So
+/// the question doesn't name that, and its answer isn't about it.
+#[gpui::test]
+fn an_answer_covers_nothing_that_came_right_before_the_question(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    stage.rests(cx);
+    let asks = |_: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+        cx.emit(AccountRequest::SignOut);
+    };
+    stage.window.update(cx, asks).unwrap();
+    let number = cx.update(|cx| stage.people.read(cx).accounts().all()[0].number);
+    let typed = |cx: &mut TestAppContext| cx.update(|cx| stage.people.read(cx).typed(number));
+    let before = typed(cx);
+    cx.update(|cx| {
+        let access = aulora_feature::numbered(number, cx).unwrap();
+        let write = |store: &mut Store| {
+            let _ = store.save_draft("user:mira", "people.notes", 0, "{\"theo\": {}}");
+        };
+        access.store(write, cx).detach();
+    });
+    // The interface doesn't get its turn until then.
+    for _ in 0..2_000 {
+        if typed(cx) != before {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_ne!(typed(cx), before);
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(!detail.contains(NOTES), "{detail}");
+    cx.simulate_prompt_answer("Sign out");
+    stage.wait("the question again", cx, |_, cx| cx.has_pending_prompt());
+    assert!(is_signed_in(&stage, cx));
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(detail.starts_with(NOTES), "{detail}");
+}
+
 /// Mira answers the question, and has written something in another window since.
 #[gpui::test]
 fn an_answer_about_an_account_covers_nothing_that_was_written_after_it(cx: &mut TestAppContext) {

@@ -111,10 +111,12 @@ impl SecretVault for KeyStore {
 
 /// Whether the store of an account has words that the server doesn't have. Nothing where nobody
 /// knows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Unsaved {
     pub messages: Option<bool>,
     pub places: unsaved::Kept,
+    /// What [`People::typed`] was at that moment.
+    pub typed: Option<BTreeSet<u64>>,
 }
 
 const UNOPENED: &str = "What Aulora has kept of one of your servers on this computer can’t be \
@@ -946,6 +948,7 @@ impl People {
                 Unsaved {
                     messages: messages.ok().filter(|has| *has || whole),
                     places: unsaved::kept(store, &me),
+                    typed: Some(unsaved::typed(store)),
                 }
             };
             self.desk.store(number, look, move |found| {

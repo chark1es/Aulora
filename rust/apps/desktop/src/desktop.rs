@@ -506,7 +506,7 @@ impl Desktop {
         let in_call = calling.is_some_and(|calling| calling.read(cx).is_busy());
         if !goes_on && in_call && self.windows.count() == 0 {
             self.restarting.set(false);
-            self.end(cx);
+            self.end(Stake::default(), cx);
             return true;
         }
         if !goes_on && !waits {
@@ -516,8 +516,9 @@ impl Desktop {
             if self.saving.get() == Some(Waits::Late) {
                 self.give_up_saving();
             }
-            // It goes on until the disk has everything.
-            return self.end(cx);
+            // It goes on until the disk has everything. If there is anything to lose then, nobody
+            // has said yes to that, and the question gets a window.
+            return self.end(Stake::default(), cx);
         }
         goes_on
     }
@@ -1347,6 +1348,10 @@ impl Desktop {
         for (lost, kept) in asked.loss.places.iter_mut().zip(unsaved.places) {
             *lost |= kept == Some(true);
         }
+        // Only what the question can name. The store can have got something else since.
+        if let Some(typed) = unsaved.typed {
+            asked.typed = typed;
+        }
         let deletes = leaves == AccountRequest::Delete;
         let account = people.read(cx).accounts().account(number);
         let lapsed = account.is_some_and(|account| account.lapse().is_some());
@@ -1494,7 +1499,7 @@ impl Desktop {
                 cx,
             );
         }
-        !self.ask(Some(shell), window, cx) && !self.stays_to_save(cx)
+        !self.ask(Some(shell), window, cx) && !self.stays_to_save(Stake::default(), cx)
     }
 
     /// What closing this window would lose now, or else quitting.
@@ -1612,12 +1617,14 @@ impl Desktop {
         servers.flat_map(|id| features::busy(&id, cx)).collect()
     }
 
-    /// The reader knows what goes with the app. True if it still waits: for the call to end, and
-    /// until the disk has what they wrote.
-    fn end(self: &Rc<Self>, cx: &mut App) -> bool {
+    /// The reader knows that this goes with the app, and nothing else: it is what the question was
+    /// about, or nothing if there was none. Don't look again for it here. A store can refuse
+    /// something at any moment, and nobody has agreed to that. True if the app still waits: for the
+    /// call to end, and until the disk has what they wrote. Then it looks, and asks if there is more.
+    fn end(self: &Rc<Self>, agreed: Stake, cx: &mut App) -> bool {
         if self.restarting.take() {
             if !self.in_call(cx) {
-                self.agreed.replace(self.losing(None, cx).1);
+                self.agreed.replace(agreed);
                 let desktop = self.clone();
                 // The window that asked is still busy.
                 cx.defer(move |cx| {
@@ -1632,7 +1639,7 @@ impl Desktop {
         if waits && self.leaving.replace(true) {
             return true;
         }
-        self.agreed.replace(self.losing(None, cx).1);
+        self.agreed.replace(agreed);
         let calling = self.calling.get().cloned();
         let left = calling
             .and_then(|calling| calling.update(cx, |calling, cx| calling.leave_for_good(cx)));
@@ -1848,8 +1855,9 @@ impl Desktop {
     }
 
     /// Whether the window stays because the app ends with it. It says so if saving takes long.
-    /// Whoever closes it once more, after it said that this may never end, doesn't wait.
-    fn stays_to_save(self: &Rc<Self>, cx: &mut App) -> bool {
+    /// Whoever closes it once more, after it said that this may never end, doesn't wait. For what is
+    /// `agreed`, see [`Self::end`].
+    fn stays_to_save(self: &Rc<Self>, agreed: Stake, cx: &mut App) -> bool {
         let last = self.windows.count() <= 1;
         let stays = last && self.writes(cx) && Settings::get(cx).quits_on_close();
         if stays {
@@ -1857,7 +1865,7 @@ impl Desktop {
                 self.give_up_saving();
             }
             self.restarting.set(false);
-            self.end(cx);
+            self.end(agreed, cx);
         }
         stays
     }
@@ -1881,7 +1889,7 @@ impl Desktop {
             return;
         }
         if self.losing(None, cx).1.loss == Loss::default() {
-            self.end(cx);
+            self.end(Stake::default(), cx);
             return;
         }
         session::asks();
@@ -1895,7 +1903,7 @@ impl Desktop {
                 let _ = AnyWindowHandle::from(window).update(cx, |_, window, cx| {
                     window.activate_window();
                     if !desktop.ask(None, window, cx) {
-                        desktop.end(cx);
+                        desktop.end(Stake::default(), cx);
                     }
                 });
             }
@@ -1983,7 +1991,7 @@ impl Desktop {
             let Some(closing) = closing else {
                 return cx.update(|cx| {
                     if asked.covers(&desktop.losing(None, cx).1) {
-                        desktop.end(cx);
+                        desktop.end(asked, cx);
                     } else {
                         desktop.leave(cx);
                     }
@@ -1997,10 +2005,10 @@ impl Desktop {
                 if asked.covers(&now) || !desktop.ask(Some(&shell), window, cx) {
                     // It can have become the last window, which the next one
                     // goes on with.
-                    let work = asked.work.into_iter();
+                    let work = asked.work.clone().into_iter();
                     let work = work.filter(|(id, _)| *id == shell.entity_id());
                     shell.update(cx, |it, _| it.let_go(work.map(|(_, work)| work)));
-                    if !desktop.stays_to_save(cx) {
+                    if !desktop.stays_to_save(asked, cx) {
                         window.remove_window();
                     }
                 }
@@ -2718,6 +2726,8 @@ pub(crate) mod tests {
     thread_local! {
         /// What the editor has on its way.
         pub(crate) static BUSY: Cell<Option<&'static str>> = const { Cell::new(None) };
+        /// Runs each time that the app looks what would be lost, before it asks the stores.
+        pub(crate) static ON_LOOK: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     }
     /// A feature whose screen always has something to lose.
     struct Editor;
@@ -2733,6 +2743,10 @@ pub(crate) mod tests {
             Some("Editor".into())
         }
         fn busy(&self, _: &str, _: &App) -> Option<SharedString> {
+            if let Some(mut looks) = ON_LOOK.take() {
+                looks();
+                ON_LOOK.set(Some(looks));
+            }
             BUSY.get().map(Into::into)
         }
         fn open(&self, _: &Route, _: Host, cx: &mut App) -> Rc<dyn Screen> {
@@ -2892,6 +2906,7 @@ pub(crate) mod tests {
         session::reset();
         MANNER.set(Manner::default());
         BUSY.set(None);
+        ON_LOOK.set(None);
         cx.update(aulora_ui_gpui::init);
         features::register(Editor);
         cx.update(|cx| {
