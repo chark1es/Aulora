@@ -580,9 +580,10 @@ the server.
 
 The desktop asks before it deletes an account, and looks once more after the password: whatever was written since the
 question is asked about again. Between the request and the server's answer, which is mostly less than a second, somebody
-can still write in another window, and those words go with the account. While somebody signs out, the windows show that
-and take nothing. For a deletion that isn't so, because the server can refuse it or not answer, and then the account
-goes on. A cover that goes away again after such an answer would solve it.
+can still write in another window, and those words go with the account. A message that was waiting can also still leave
+then. While somebody signs out, and while the app looks before a deletion, the windows take nothing and nothing leaves.
+After that a deletion needs the connection, and its page for a password: the server can refuse it or not answer, and then
+the account goes on. A cover that goes away again after such an answer would solve it.
 
 ## What a phone's store refused before a session ended
 

@@ -144,14 +144,6 @@ pub fn unwritten_mark(account: u64, cx: &App) -> Option<u64> {
     talking.talks.unwritten_mark()
 }
 
-/// These words themselves, for copying. Also if the session has just ended.
-pub fn unwritten_words(account: u64, cx: &App) -> Vec<String> {
-    let people = cx.try_global::<Everyone>().and_then(|own| own.0.upgrade());
-    let talking = people.as_ref();
-    let talking = talking.and_then(|people| people.read(cx).talking.get(&account));
-    talking.map_or(vec![], |talking| talking.talks.unwritten_words())
-}
-
 /// Call it after everything that can write a draft, so that whoever wants to end the app hears of
 /// it at once and only once.
 fn note_risks(all: &Mutex<Risks>, number: u64, store: &Store) {
@@ -211,7 +203,7 @@ pub struct People {
     /// What waits in each account, from whoever knows more than its lists do.
     waiting: BTreeMap<u64, Total>,
     /// What came of work on a store, in its order.
-    backs: async_channel::Sender<(u64, Vec<Back>, Answer)>,
+    backs: async_channel::Sender<Came>,
     /// How many answers of the stores nobody has heard yet. See [`Self::is_answered`].
     unheard: Rc<Cell<usize>>,
     heard: async_channel::Sender<()>,
@@ -234,6 +226,30 @@ impl Drop for Answer {
     }
 }
 
+/// What came of work on an account's store.
+type Came = (u64, Vec<Back>, Answer);
+
+/// Arrives after everything that came of earlier work, with nothing in it. Also if there is no store
+/// any more, and nobody does the work that this goes along with.
+struct Last(Option<(u64, Answer)>, async_channel::Sender<Came>);
+
+impl Drop for Last {
+    fn drop(&mut self) {
+        if let Some((number, answer)) = self.0.take() {
+            let _ = self.1.try_send((number, vec![], answer));
+        }
+    }
+}
+
+/// The session of these conversations is over. See [`People::let_go`].
+struct Parting {
+    /// Its ID in the shell. Another sign-in has another number, and the same one of these.
+    server: Option<SharedString>,
+    /// So much work the store had been given then, and how often it was asked since.
+    jobs: u64,
+    rounds: u32,
+}
+
 /// Lets whatever waits for its turn go first.
 pub(crate) async fn turn() {
     let mut waited = false;
@@ -250,6 +266,9 @@ pub(crate) async fn turn() {
 /// The open conversations of one account.
 struct Talking {
     talks: Talks,
+    /// Counts the work that the store was given.
+    jobs: u64,
+    parting: Option<Parting>,
     /// Lives beside the store, and only the store's thread uses it.
     drawer: Arc<Mutex<Drawer>>,
     /// How many tabs show each.
@@ -549,6 +568,9 @@ impl People {
         cx.spawn(async move |cx| {
             while let Ok((number, backs, _answer)) = came.recv().await {
                 let taken = this.update(cx, |this, cx| {
+                    if backs.is_empty() {
+                        return this.has_heard_all(number, cx);
+                    }
                     this.talk(number, cx, |talks, accounts, now| {
                         talks.back(accounts, backs, now)
                     });
@@ -760,6 +782,7 @@ impl People {
             cx.notify();
         }
         if !jobs.is_empty() {
+            talking.jobs += 1;
             let (drawer, backs) = (talking.drawer.clone(), self.backs.clone());
             let risks = self.risks.clone();
             let answer = Answer::to(&self.unheard, &self.heard);
@@ -803,13 +826,57 @@ impl People {
         self.follow(dos, cx);
     }
 
+    /// The session of this account is over, and nobody may see its conversations any more. But they go
+    /// only once the store has said what came of everything that it was given: words that it refuses
+    /// are nowhere else, and that can take as long as a disk does.
+    fn let_go(&mut self, number: u64) {
+        let server = self.accounts().account(number).and_then(id_of);
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
+        };
+        let jobs = talking.jobs;
+        let parting = talking.parting.get_or_insert(Parting {
+            server,
+            jobs,
+            rounds: 0,
+        });
+        parting.jobs = jobs;
+        parting.rounds += 1;
+        let answer = Answer::to(&self.unheard, &self.heard);
+        let last = Last(Some((number, answer)), self.backs.clone());
+        self.desk.store(number, |_| (), move |()| drop(last));
+    }
+
+    /// Nothing comes any more of what the store was given before [`Self::let_go`]. An answer can have
+    /// led to more, such as a message that goes back to its draft.
+    fn has_heard_all(&mut self, number: u64, cx: &mut Context<Self>) {
+        const ROUNDS: u32 = 10;
+        let Some(talking) = self.talking.get(&number) else {
+            return;
+        };
+        let Some(parting) = &talking.parting else {
+            return;
+        };
+        if talking.jobs != parting.jobs && parting.rounds < ROUNDS {
+            return self.let_go(number);
+        }
+        // They can have signed in again meanwhile.
+        let account = parting.server.as_ref().and_then(|id| self.account(id));
+        let account = account.map_or(number, |account| account.number);
+        let words = talking.talks.unwritten_words();
+        self.talking.remove(&number);
+        aulora_feature::rescue(account, words, cx);
+        cx.notify();
+    }
+
     /// Everyone who is signed in can talk.
     fn begin_talking(&mut self, cx: &mut Context<Self>) {
         let all = self.accounts().all().iter();
         let all = all.filter(|it| it.lapse().is_none());
         let all: Vec<_> = all.map(|it| (it.number, it.kept.user.clone())).collect();
-        self.talking
-            .retain(|number, _| all.iter().any(|(here, _)| here == number));
+        self.talking.retain(|number, talking| {
+            talking.parting.is_some() || all.iter().any(|(here, _)| here == number)
+        });
         for (number, me) in all {
             if self.talking.contains_key(&number) {
                 continue;
@@ -817,6 +884,8 @@ impl People {
             let (talks, first) = Talks::new(number, me);
             let talking = Talking {
                 talks,
+                jobs: 0,
+                parting: None,
                 drawer: Arc::default(),
                 views: BTreeMap::new(),
                 threads: BTreeMap::new(),
@@ -1545,16 +1614,11 @@ impl People {
             // Its drafts stay for the next sign-in, and it answers nothing until then.
             Told::Lapsed { number, name, why } => {
                 self.waiting.remove(number);
-                let is_new = self.talking.contains_key(number);
-                // The desktop looks first whether anything in there is nowhere else. It was told
-                // before this, so it comes before this too.
-                let (this, gone) = (cx.weak_entity(), *number);
-                cx.defer(move |cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.talking.remove(&gone);
-                        cx.notify();
-                    });
-                });
+                let talking = self.talking.get(number);
+                let is_new = talking.is_some_and(|talking| talking.parting.is_none());
+                if is_new {
+                    self.let_go(*number);
+                }
                 self.follow_calls(cx, Calls::follow_accounts);
                 self.forget_plays(cx);
                 // It can come again with a better reason, which stands on the page.
@@ -1714,6 +1778,24 @@ impl People {
     /// Joins the workspace, with an invite or without one.
     pub fn join(&mut self, number: u64, invite: Option<&str>, cx: &mut Context<Self>) {
         self.run(|accounts, now| accounts.join(number, invite, now), cx);
+    }
+
+    /// Somebody has agreed to sign out, or to delete the account. While the app looks what would be lost,
+    /// nothing leaves and nobody can write there. Then either [`Self::sign_out`] or
+    /// [`Self::release`].
+    pub fn hold(&mut self, number: u64, cx: &mut Context<Self>) {
+        self.desk.hold(number);
+        cx.notify();
+    }
+
+    pub fn is_held(&self, number: u64) -> bool {
+        self.desk.is_held(number)
+    }
+
+    /// The account goes on where it was.
+    pub fn release(&mut self, number: u64, cx: &mut Context<Self>) {
+        self.desk.release(number);
+        cx.notify();
     }
 
     /// Ask first if anything there isn't saved or sent.

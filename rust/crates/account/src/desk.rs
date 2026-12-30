@@ -129,6 +129,8 @@ pub struct Desk<K> {
     waits: RefCell<Vec<Box<dyn Any>>>,
     /// What has to be on the disk before the sign-in is forgotten.
     notes: Notes,
+    /// By the account, what would have left for it, in order. See [`Desk::hold`].
+    held: BTreeMap<u64, Vec<Do>>,
     /// See [`Desk::holds_keys`].
     #[cfg(any(test, feature = "fixtures"))]
     is_held: bool,
@@ -179,6 +181,7 @@ impl<K: KeyProvider + 'static> Desk<K> {
             going: 0,
             waits: RefCell::default(),
             notes,
+            held: BTreeMap::new(),
             #[cfg(any(test, feature = "fixtures"))]
             is_held: false,
         };
@@ -205,6 +208,7 @@ impl<K: KeyProvider + 'static> Desk<K> {
             going: 0,
             waits: RefCell::default(),
             notes: Notes::at_once(),
+            held: BTreeMap::new(),
             is_held: false,
         }
     }
@@ -350,9 +354,10 @@ impl<K: KeyProvider + 'static> Desk<K> {
             if !self.is_held {
                 played.extend(self.hands.plays(&one));
             }
-            match one {
-                Do::Browse(page) => step.browse = Some(page),
-                one => self.hands.carry_out(one),
+            match (self.holder(&one), one) {
+                (_, Do::Browse(page)) => step.browse = Some(page),
+                (Some(number), one) => self.held.entry(number).or_default().push(one),
+                (None, one) => self.hands.carry_out(one),
             }
         }
         #[cfg(any(test, feature = "fixtures"))]
@@ -362,8 +367,45 @@ impl<K: KeyProvider + 'static> Desk<K> {
         for number in self.accounts.parted() {
             step.join(self.part(number));
         }
+        let accounts = &self.accounts;
+        self.held
+            .retain(|number, _| accounts.account(*number).is_some());
         self.let_go();
         (result, step)
+    }
+
+    /// The account that is on hold, if this would carry something of it to its server.
+    fn holder(&self, one: &Do) -> Option<u64> {
+        let held = self.held.keys();
+        let mut held = held.filter_map(|number| self.accounts.account(*number));
+        let own = held.find(|account| match one {
+            Do::Frame { socket, .. } => account.has_socket(*socket),
+            Do::Send { token, .. } => token.as_ref() == Some(&account.kept.token),
+            Do::Put { token, .. } => *token == account.kept.token,
+            _ => false,
+        });
+        own.map(|account| account.number)
+    }
+
+    /// Somebody has agreed that this account goes from here. From now on nothing leaves for it,
+    /// whoever wants to send it and whenever that was begun, while the app looks whether they have
+    /// agreed to all that is lost. Let nobody write anything there either, so that one look is enough.
+    /// Then [`Desk::sign_out`] drops what has gathered, or [`Desk::release`] goes on with it.
+    pub fn hold(&mut self, number: u64) {
+        if self.accounts.account(number).is_some() {
+            self.held.entry(number).or_default();
+        }
+    }
+
+    pub fn is_held(&self, number: u64) -> bool {
+        self.held.contains_key(&number)
+    }
+
+    /// The account stays after all, and nothing is missing.
+    pub fn release(&mut self, number: u64) {
+        for one in self.held.remove(&number).into_iter().flatten() {
+            self.hands.carry_out(one);
+        }
     }
 
     /// Runs `work` on an account's store, in the store's thread. `done` gets what came of it,
@@ -414,6 +456,7 @@ impl<K: KeyProvider + 'static> Desk<K> {
     /// Forgets the sign-in first. The account [is leaving](crate::Account::is_leaving) until the disk
     /// has that, and only then goes. Ask before this if anything isn't saved or sent.
     pub fn sign_out(&mut self, number: u64) -> Step {
+        self.held.remove(&number);
         if let Some(owner) = self.owners.get(&number) {
             // Before the sign-in is forgotten, because nobody looks for the store after that.
             drop(self.mark(owner));
@@ -600,13 +643,14 @@ fn ticks() -> u64 {
 mod tests {
     use std::sync::Mutex;
 
-    use aulora_api::{Id, Server, SessionOver, identity::DeleteAccount};
-    use aulora_api_client::{News, Origin, Secret};
+    use aulora_api::{Config, Id, Server, SessionOver, identity::DeleteAccount};
+    use aulora_api_client::{Gate, News, Origin, Secret};
     use aulora_storage::{KeyError, SqliteBackend, VaultKeys};
+    use serde_json::json;
     use zeroize::Zeroizing;
 
     use super::*;
-    use crate::{Departed, Gone, Kept, Saved, Timer};
+    use crate::{Act, Departed, Gone, Kept, Saved, Timer};
 
     #[test]
     fn a_session_that_the_server_no_longer_knows_is_over() {
@@ -675,6 +719,7 @@ mod tests {
             going: 0,
             waits: RefCell::default(),
             notes: Notes::at_once(),
+            held: BTreeMap::new(),
             is_held: false,
         };
         let saved = Saved {
@@ -1005,6 +1050,122 @@ mod tests {
         assert!(desk.accounts().all().is_empty() && desk.is_leaving());
         // And now the server hears of it.
         while !matches!(happened.recv_timeout(SOON).unwrap().0, What::Revoke(_)) {}
+    }
+
+    /// The app looks whether they have agreed to all that is lost, and work goes on meanwhile.
+    #[test]
+    fn nothing_leaves_for_whoever_has_agreed_to_go() {
+        let (mut desk, _happened, number, _) = online("lea");
+        let ends = |desk: &mut Played, session: &str| {
+            let session = Id::new(session).unwrap();
+            desk.act(|accounts, now| accounts.end_session(number, session, now));
+            desk.act(|accounts, _| accounts.ask_sessions(number));
+        };
+        let left = |desk: &Played| {
+            let all = desk.orders().into_iter();
+            let all = all.filter_map(|one| match one {
+                Do::Frame { text, .. } => Some(text),
+                Do::Send { ask, .. } => Some(ask.path),
+                _ => None,
+            });
+            all.collect::<Vec<_>>()
+        };
+        desk.orders();
+        desk.hold(number);
+        ends(&mut desk, "s8");
+        assert!(left(&desk).is_empty());
+        // They have written something else, and stay for now. Nothing is missing.
+        desk.release(number);
+        let all = left(&desk);
+        assert!(all[0].contains("s8") && all.len() == 2, "{all:?}");
+        ends(&mut desk, "s9");
+        assert_eq!(left(&desk).len(), 2);
+
+        desk.hold(number);
+        ends(&mut desk, "s10");
+        desk.sign_out(number);
+        // Only that the session is over, once the store is blocked.
+        let all = left(&desk);
+        assert!(!all.iter().any(|one| one.contains("s10")), "{all:?}");
+        assert!(!desk.is_held(number));
+    }
+
+    /// Answers the last request of the desk like this.
+    fn answers(desk: &mut Played, body: serde_json::Value) {
+        let sent = |one| match one {
+            Do::Send { ticket, .. } => Some(ticket),
+            _ => None,
+        };
+        let ticket = desk.orders().into_iter().filter_map(sent).next_back();
+        let reply = Some(Reply {
+            status: 200,
+            body: body.to_string(),
+        });
+        desk.hear_of(Event::Replied {
+            ticket: ticket.expect("a request"),
+            reply,
+            refused: None,
+        });
+    }
+
+    /// The key store takes its time to forget them, and they sign in again in another window.
+    #[test]
+    fn whoever_comes_back_while_they_leave_gets_a_store_that_stays() {
+        let (mut desk, _happened, number, _) = online("kim");
+        let write = |store: &mut Store, text: &str| {
+            store.authorize().unwrap();
+            let _ = store.save_draft("chat:general", "", 0, text);
+        };
+        desk.store(number, move |store| write(store, "the old one"), |()| {});
+        assert_eq!(draft(&desk, number), "the old one");
+        desk.holds_keys();
+        desk.sign_out(number);
+        assert!(desk.accounts().account(number).unwrap().is_leaving());
+
+        desk.act(|accounts, _| accounts.begin());
+        let address = Act::Address("chat.example.org");
+        desk.act(|accounts, now| accounts.act(address, now));
+        let checks = desk.orders().into_iter().find_map(|one| match one {
+            Do::Check { ticket, .. } => Some(ticket),
+            _ => None,
+        });
+        let config = Config {
+            api_version: 2,
+            version: "2.0.0".into(),
+            min_client_version: "2.0.0".into(),
+            recommended_client_version: None,
+            capabilities: vec![],
+        };
+        desk.hear_of(Event::Checked {
+            ticket: checks.unwrap(),
+            gate: Gate::Open(Box::new(config)),
+            refused: None,
+        });
+        answers(&mut desk, json!({"claimed": true, "complete": true}));
+        let methods = json!({"local": true, "register": false, "minPasswordLength": 12,
+            "providers": []});
+        answers(&mut desk, methods);
+        let act = Act::Password {
+            email: "kim@example.org",
+            password: "not a real one",
+        };
+        desk.act(|accounts, now| accounts.act(act, now));
+        let session = json!({"type": "session", "user": "kim", "session": "s2", "token": "new"});
+        answers(&mut desk, session);
+
+        let [account] = desk.accounts().all() else {
+            panic!("one of them is still there")
+        };
+        assert!(!account.is_leaving() && account.number != number);
+        let again = account.number;
+        assert_eq!(draft(&desk, again), "", "they had agreed to lose it");
+        desk.store(again, move |store| write(store, "the new one"), |()| {});
+        assert_eq!(draft(&desk, again), "the new one");
+        // The next start deletes every store with a mark.
+        let owner = Owner::new("https://chat.example.org", "kim").unwrap();
+        let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let folder = folder.join(format!("desk-{}", std::process::id()));
+        assert!(!SqliteBackend::marked(&folder).contains(&owner.storage_name()));
     }
 
     #[test]

@@ -1126,7 +1126,9 @@ impl Desktop {
             return;
         };
         let all = people.read(cx).accounts().all().iter();
-        let is_over = |own: &Account| own.lapse().is_some() || own.is_leaving();
+        let known = people.read(cx);
+        let is_over =
+            |own: &Account| own.lapse().is_some() || own.is_leaving() || known.is_held(own.number);
         let all = all.filter_map(|own| Some((id_of(own)?, is_over(own))));
         for (server, lapsed) in all.collect::<Vec<_>>() {
             if lapsed == shell.read(cx).has_stand_in(&server) {
@@ -1408,12 +1410,7 @@ impl Desktop {
             if !agreed {
                 return cx.update(|cx| desktop.go_on(cx));
             }
-            if !deletes {
-                // What was written in a tab that has closed since can still be on its way to the
-                // store, and then nobody else knows of it.
-                let written = cx.update(|cx| people.read(cx).unsaved(number));
-                let _ = written.recv().await;
-            }
+            let agrees = desktop.still_agrees(&server, number, &asked, cx).await;
             cx.update(|cx| {
                 let again = {
                     let (desktop, server) = (Rc::downgrade(&desktop), server.clone());
@@ -1427,21 +1424,54 @@ impl Desktop {
                         });
                     }
                 };
+                if !agrees {
+                    // Someone went on writing before they said yes.
+                    return again(cx);
+                }
                 if deletes {
                     return desktop.delete((server, number), asked, Rc::new(again), cx);
                 }
-                if asked.covers(&desktop.lost_with(&server, cx)) {
-                    return people.update(cx, |people, cx| people.sign_out(number, cx));
-                }
-                // Someone went on writing meanwhile.
-                again(cx);
+                people.update(cx, |people, cx| people.sign_out(number, cx));
             });
         })
         .detach();
     }
 
-    /// Deletes the account if that costs no more than somebody has agreed to, or else asks `again`.
-    /// The server can want a password first. Its page asks for that, and then this looks once more.
+    /// The one look between the yes and what follows from it. It begins at the yes: from then on nobody
+    /// can write anything in this account, in no window, and nothing leaves for it. So whatever they
+    /// have written is in the look, also if it was still on its way to the store, or there was a tab
+    /// that has closed since. If this is true, it costs no more than they have agreed to, and the
+    /// account stays on hold for whatever comes next. Otherwise all goes on.
+    async fn still_agrees(
+        &self,
+        server: &SharedString,
+        number: u64,
+        asked: &Stake,
+        cx: &mut AsyncApp,
+    ) -> bool {
+        let Some(people) = self.people.get().cloned() else {
+            return false;
+        };
+        cx.update(|cx| {
+            // A word that isn't chosen yet counts as written.
+            aulora_ui_gpui::end_word(cx);
+            people.update(cx, |people, cx| people.hold(number, cx));
+        });
+        // The store says it after all that it was given before.
+        let written = cx.update(|cx| people.read(cx).unsaved(number));
+        let _ = written.recv().await;
+        cx.update(|cx| {
+            let agrees = asked.covers(&self.lost_with(server, cx));
+            if !agrees {
+                people.update(cx, |people, cx| people.release(number, cx));
+            }
+            agrees
+        })
+    }
+
+    /// Deletes the account, after [`Self::still_agrees`]. The server can want a password first. Its
+    /// page asks for that, and then this looks once more, and asks `again` if somebody has written
+    /// anything since.
     fn delete(
         self: &Rc<Self>,
         (server, number): (SharedString, u64),
@@ -1449,29 +1479,29 @@ impl Desktop {
         again: Rc<dyn Fn(&mut App)>,
         cx: &mut App,
     ) {
-        let Some(people) = self.people.get() else {
-            return;
-        };
-        // The same as before signing out.
-        let written = people.read(cx).unsaved(number);
-        let desktop = self.clone();
-        cx.spawn(async move |cx| {
-            let _ = written.recv().await;
-            cx.update(|cx| {
-                if !asked.covers(&desktop.lost_with(&server, cx)) {
-                    return again(cx);
-                }
-                let (desktop, name) = (Rc::downgrade(&desktop), server.clone());
-                let looks = move |cx: &mut App| {
-                    if let Some(desktop) = desktop.upgrade() {
-                        let own = (name.clone(), number);
-                        desktop.delete(own, asked.clone(), again.clone(), cx);
+        if let Some(people) = self.people.get().cloned() {
+            // The server decides now, and that page has to be there for a password.
+            people.update(cx, |people, cx| people.release(number, cx));
+        }
+        let (desktop, name) = (Rc::downgrade(self), server.clone());
+        let looks = move |cx: &mut App| {
+            let Some(desktop) = desktop.upgrade() else {
+                return;
+            };
+            let (server, asked, again) = (name.clone(), asked.clone(), again.clone());
+            cx.spawn(async move |cx| {
+                let agrees = desktop.still_agrees(&server, number, &asked, cx).await;
+                cx.update(|cx| {
+                    if agrees {
+                        desktop.delete((server, number), asked, again, cx);
+                    } else {
+                        again(cx);
                     }
-                };
-                aulora_settings_desktop::delete_account(&server, Rc::new(looks), cx);
-            });
-        })
-        .detach();
+                });
+            })
+            .detach();
+        };
+        aulora_settings_desktop::delete_account(&server, Rc::new(looks), cx);
     }
 
     /// Whether the window may close now. If not, a question is on screen.

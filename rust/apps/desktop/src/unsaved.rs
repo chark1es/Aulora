@@ -97,7 +97,9 @@ static PLACES: [Place; COUNT] = [
         store: |_, _| Ok(false),
         mark: |_, _| None,
         unwritten: crate::people::unwritten_mark,
-        words: crate::people::unwritten_words,
+        // The store can still refuse some that are on their way. `People` waits for that, and hands
+        // them over itself.
+        words: |_, _| vec![],
         own: &[],
     },
 ];
