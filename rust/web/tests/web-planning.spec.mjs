@@ -51,15 +51,18 @@ const planned = (id, title) => ({
   copied: false,
 });
 
-/** From now on the page can be told that weeks have gone by: `window.shift` is in milliseconds. */
-const canWait = (page) =>
+/** From now on the clock of the page can be set: `window.shift` is in milliseconds. */
+const hasClock = (page) =>
   page.addInitScript(() => {
     const now = Date.now;
     window.shift = 0;
     Date.now = () => now() + window.shift;
   });
-/** Nothing that is stored can be read any more, until the server says yes again. */
-const weeksPass = (page) => page.evaluate(() => (window.shift = 15 * 24 * 60 * 60 * 1000));
+/**
+ * Nothing that is stored can be read any more until the server says yes again, as after weeks without
+ * it. Not with weeks that go by: then the page connects anew by itself, and nobody knows when.
+ */
+const locksStore = (page) => page.evaluate(() => (window.shift = -60 * 60 * 1000));
 
 class Planner extends Hall {
   async opens() {
@@ -164,22 +167,23 @@ test("a meeting that was refused can be changed, and is another one then", async
 test("a meeting that this browser remembers late leaves the form alone", async ({ page, server }) => {
   const hall = new Planner(server);
   await hall.opens();
-  await canWait(page);
+  await hasClock(page);
   await hall.fails(silence);
   const form = await plan(page, "Trail review");
   await expect.poll(async () => (await hall.tries()).length).toBeGreaterThan(0);
   await page.reload();
   const begin = button(view(page), "Plan a meeting");
   await expect(begin).toBeVisible();
-  // Meetings are off for a while, and after weeks this browser can't read what it had.
+  // Meetings are off for a while, and then this browser can't read what it had.
   await hall.offers([]);
   await expect(begin).toHaveCount(0);
-  await weeksPass(page);
+  await locksStore(page);
   await hall.offers(["scheduledCalls"]);
   await begin.click();
   const title = form.getByRole("textbox", { name: "Title" });
   await expect(title).toHaveValue("");
   await title.fill("Roof review");
+  await form.getByRole("combobox", { name: "Where" }).selectOption("porch");
   await hall.answer("meetings.create", "m1");
   await hall.has([planned("m1", "Roof review")]);
   await server("drop");
@@ -192,7 +196,6 @@ test("a meeting that this browser remembers late leaves the form alone", async (
   // The one from before goes on once this one is done, and is still the same.
   const trail = async () => (await hall.tries()).filter((one) => one.title === "Trail review");
   const before = (await trail()).length;
-  await form.getByRole("combobox", { name: "Where" }).selectOption("porch");
   await button(form, "Plan the meeting").click();
   await expect(form).toHaveCount(0, GIVES_UP);
   await expect.poll(async () => (await trail()).length, GIVES_UP).toBeGreaterThan(before);

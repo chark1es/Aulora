@@ -76,15 +76,18 @@ const canBeFull = (page) =>
     };
   });
 
-/** From now on the page can be told that weeks have gone by: `window.shift` is in milliseconds. */
-const canWait = (page) =>
+/** From now on the clock of the page can be set: `window.shift` is in milliseconds. */
+const hasClock = (page) =>
   page.addInitScript(() => {
     const now = Date.now;
     window.shift = 0;
     Date.now = () => now() + window.shift;
   });
-/** Nothing that is stored can be read any more, until the server says yes again. */
-const weeksPass = (page) => page.evaluate(() => (window.shift = 15 * 24 * 60 * 60 * 1000));
+/**
+ * Nothing that is stored can be read any more until the server says yes again, as after weeks without
+ * it. Not with weeks that go by: then the page connects anew by itself, and nobody knows when.
+ */
+const locksStore = (page) => page.evaluate(() => (window.shift = -60 * 60 * 1000));
 
 /** The workspace of one member. */
 class Hall {
@@ -319,7 +322,7 @@ withHall("an event doesn't leave before this browser has it", async ({ page, hal
 
 withHall("an event that this browser remembers late leaves a newer one alone", async ({ page, hall }) => {
   await hall.opens();
-  await canWait(page);
+  await hasClock(page);
   await start(page, `/calendar/day/${DAY}`);
   const form = dialog(page, "New event");
   const title = form.getByRole("textbox", { name: "Title" });
@@ -329,9 +332,10 @@ withHall("an event that this browser remembers late leaves a newer one alone", a
   await form.getByRole("button", { name: "Close" }).click();
   await expect(unsaved).toBeVisible();
 
-  // Another page is open for weeks, and then this one is drawn anew.
+  // Another page is open for long, and then this one is drawn anew.
   await start(page, "/settings");
-  await weeksPass(page);
+  await expect(view(page)).toBeVisible();
+  await locksStore(page);
   await page.evaluate((path) => {
     const link = document.createElement("a");
     link.href = path;
