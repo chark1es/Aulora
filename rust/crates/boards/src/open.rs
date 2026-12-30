@@ -20,6 +20,8 @@ pub struct NewCard {
     pub number: u64,
     pub column: String,
     pub title: String,
+    /// What somebody wrote for it. A link to GitHub is more than the title that it gets.
+    pub text: String,
     /// Why the server didn't take it. Offer [`Boards::send_again`](crate::Boards::send_again)
     /// and [`Boards::give_up`](crate::Boards::give_up). Nothing while it is on its way.
     pub problem: Option<String>,

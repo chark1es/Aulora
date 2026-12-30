@@ -106,7 +106,7 @@ impl Client {
     /// Where this person can write now, with their account and the group in its list.
     fn places(&self, files: usize) -> Vec<(u64, String, Entry)> {
         let mut places = vec![];
-        for account in self.accounts.all() {
+        for account in self.accounts.all().iter().filter(|own| !own.is_leaving()) {
             for group in account.lists.groups() {
                 for entry in group.channels {
                     let room = Room {

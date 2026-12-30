@@ -230,10 +230,11 @@ fn work(shell: Shell, tray: Tray) -> Desk {
         if tray.most == 1 && !picked.is_empty() {
             tray.held.update(|held| held.retain(|one| !one.failed));
         }
-        let room = tray.most.saturating_sub(tray.held.with_untracked(Vec::len));
+        let count = move || tray.held.with_untracked(Vec::len) + tray.there.get_value();
+        let room = tray.most.saturating_sub(count());
         let batch = Batch::new(desk.number(), picked.len().min(room));
         for Fresh { file, about, care } in picked {
-            if tray.held.with_untracked(Vec::len) >= tray.most {
+            if count() >= tray.most {
                 let most = tray.most;
                 tray.problem.set(Some(if most == 1 {
                     "Only one file can be here.".into()

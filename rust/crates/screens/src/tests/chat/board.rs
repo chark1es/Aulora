@@ -5,7 +5,7 @@ use aulora_api::{
     access::Permission,
     board::{
         Board as ApiBoard, BoardSnapshot, BoardSummary, Card, CardSnapshot, CardSummary,
-        ChecklistItem, Column, Comment, CommentPage, Label, Priority, Timer,
+        ChecklistItem, Column, Comment, CommentPage, Label, MAX_FILES, Priority, Timer,
     },
 };
 use aulora_boards::{BoardSpot, Spot};
@@ -782,6 +782,51 @@ fn what_did_not_get_in_waits_on_the_board() {
     assert_eq!(made["args"]["column"], "todo");
     let state = view(&mut phone.client).status.unwrap();
     assert_eq!(state, "Everything that you wrote is where it belongs.");
+}
+
+#[test]
+fn a_card_from_a_link_keeps_the_link_for_copying() {
+    let link = "https://github.com/acme/app/issues/12";
+    let mut phone = Phone::at_board();
+    let text = Text::Board(id("b"), BoardSpot::NewCard("todo".into()));
+    phone.opens(Pane::Write(text.clone()));
+    phone.writes_in(&text, link, false);
+    phone.does_board(Act::Save(text));
+    phone.client.back();
+    let made = phone.left("board.create_card").remove(0);
+    phone.refuses(&made, Code::Invalid, "Too many cards.");
+    let (account, board) = (phone.account, id("b"));
+    let card = phone.client.walled(account, &board, "todo", 2).unwrap();
+    assert_eq!(card.tile.title, "acme/app #12");
+    phone.act(&card.more.unwrap());
+    assert_eq!(phone.row("What you wrote").detail, link);
+    phone.client.hints();
+    phone.tap("Copy");
+    assert!(phone.client.hints().contains(&Hint::Copy(link.into())));
+}
+
+#[test]
+fn a_card_says_what_is_too_many_before_the_phone_reads_any_of_it() {
+    let mut phone = Phone::at_card();
+    let (account, card) = (phone.account, id("c1"));
+    let mut numbers = vec![];
+    while let Some(file) = phone
+        .client
+        .attach_to_card(account, &card, "ladder.jpg".into())
+    {
+        numbers.push(file);
+        assert!(numbers.len() <= MAX_FILES);
+    }
+    // Each has a number only if the app may read it.
+    assert_eq!(numbers.len(), MAX_FILES);
+    let said = status(&mut phone.client);
+    assert!(said.starts_with("A card can have up to 20 files"), "{said}");
+    // Whoever takes one out has a place again.
+    phone.client.drop_coming(account, numbers[0]);
+    let next = phone
+        .client
+        .attach_to_card(account, &card, "rope.jpg".into());
+    assert!(next.is_some());
 }
 
 #[test]

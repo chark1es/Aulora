@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_account::{Account, Accounts, Do, Now as Clock, Told};
 use aulora_api::{Id, board::SearchCards};
-use aulora_boards::{Back, Boards, Carrier, Now, Out, Picked, Say, Setting, Spot, Step, meanwhile};
+use aulora_boards::{
+    Back, Boards, Carrier, Now, Out, Picked, Say, Setting, Spot, Step, meanwhile, too_many_files,
+};
 use aulora_client_board::{Change, ItemChange, Slot};
 
 use super::{Act, Ask, Pane, Seen, Text, When, columns::Looking};
@@ -888,9 +890,18 @@ impl Client {
 
     /// Someone chose a file for this card. It shows at once. Then the app makes a copy, and
     /// calls [`Client::picked`], [`Client::ask_about`] or [`Client::lost`] with this number,
-    /// as for a file of a message.
+    /// as for a file of a message. Nothing if the card takes no more, which is said. Then don't ask
+    /// for the others that they chose together with it.
     pub fn attach_to_card(&mut self, account: u64, card: &Id, name: String) -> Option<u64> {
+        if self.is_leaving(account) {
+            return None;
+        }
         let desk = self.sections.board.get_mut(account)?;
+        let coming = desk.coming.iter().filter(|own| own.card == *card).count();
+        if desk.boards().file_places(card) <= coming {
+            self.tell(&too_many_files());
+            return None;
+        }
         desk.last += 1;
         desk.coming.push(Coming {
             file: desk.last,

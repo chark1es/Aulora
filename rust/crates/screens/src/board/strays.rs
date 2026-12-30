@@ -81,9 +81,9 @@ impl Seen<'_> {
             let gone = Some("This isn’t here any more.".into());
             return listed(title, gone, list.rows());
         };
-        list.row("text", "What you wrote", new.title.as_str());
+        list.row("text", "What you wrote", new.text.as_str());
         list.tap("again", "Try again", "", Act::Retry(number), "Try again");
-        list.tap("copy", "Copy", "", Act::Copy(new.title.clone()), "Copy");
+        list.tap("copy", "Copy", "", Act::Copy(new.text.clone()), "Copy");
         if let Some(board) = open.board() {
             let ask = Ask::Drop(board.id.clone(), StrayKey::Mail(number));
             let act = Act::Open(Pane::Ask(ask));

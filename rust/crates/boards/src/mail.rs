@@ -122,6 +122,12 @@ fn read(posted: &Posted) -> Option<(Id, What)> {
     Some((board, what))
 }
 
+/// What somebody wrote for a new card.
+fn written(card: &CreateCard) -> String {
+    let link = card.github_link.as_ref();
+    link.unwrap_or(&card.title).clone()
+}
+
 impl Boards {
     fn post(&mut self, board: Id, what: What, replaces: Option<u64>) -> Result<(), String> {
         let id = self.fresh_id()?;
@@ -358,7 +364,7 @@ impl Boards {
                 let spot = BoardSpot::NewCard(card.column.clone());
                 Rescued {
                     what: words::of_board(&spot, board),
-                    text: card.github_link.clone().unwrap_or(card.title.clone()),
+                    text: written(card),
                 }
             }
             What::Comment(comment) => {
@@ -407,6 +413,7 @@ impl Boards {
                     number: mail.number,
                     column: card.column.clone(),
                     title: card.title.clone(),
+                    text: written(card),
                     problem: mail.problem.clone(),
                 }),
                 What::Comment(_) => None,

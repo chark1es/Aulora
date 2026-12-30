@@ -10,8 +10,8 @@ use aulora_api::{
     attachments::Started,
     board::{
         AddComment, ArchiveBoard, ArchiveCard, Card, CardSummary, CreateBoard, DeleteBoard,
-        DeleteCard, DeleteComment, DetachFile, EditComment, GetCard, MoveCard, StartTimer,
-        StopTimer, UpdateCard, github_link,
+        DeleteCard, DeleteComment, DetachFile, EditComment, GetCard, MAX_FILES, MoveCard,
+        StartTimer, StopTimer, UpdateCard, github_link,
     },
 };
 use aulora_client_board::{
@@ -1057,6 +1057,16 @@ impl Boards {
 
     // Files.
 
+    /// How many more files this card takes, with those that are on their way to it. Look before
+    /// anything is read or copied, and say [`too_many_files`](crate::too_many_files) if they are
+    /// too many.
+    pub fn file_places(&self, card: &Id) -> usize {
+        let there = self.seen_card(card);
+        let there = there.map_or(0, |card| card.files.len().max(card.summary.files));
+        let coming = self.uploads.iter().filter(|own| own.card == *card).count();
+        MAX_FILES.saturating_sub(there + coming)
+    }
+
     /// Adds a file to a card. [`Boards::uploads`] says how far it is. Nothing if they may not.
     ///
     /// The app takes out of a photo, a film or a voice where it was recorded, before it calls
@@ -1077,6 +1087,11 @@ impl Boards {
             self.out.wants.push(Want::Free(picked.source));
             return (None, self.finish(now));
         };
+        if self.file_places(card) == 0 {
+            self.out.tell(words::too_many_files());
+            self.out.wants.push(Want::Free(picked.source));
+            return (None, self.finish(now));
+        }
         let number = self.number();
         let sending = Sending::new(number, board, card.clone(), picked, asks);
         self.uploads.push(sending);

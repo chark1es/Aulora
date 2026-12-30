@@ -49,7 +49,7 @@ pub use self::{
     settings::{COLORS, Setting},
     strays::{Stray, StrayKey},
     uploads::Read,
-    words::{github_name, meanwhile, refusal},
+    words::{github_name, meanwhile, refusal, too_many_files},
 };
 
 /// How much of what is shown is true now.
