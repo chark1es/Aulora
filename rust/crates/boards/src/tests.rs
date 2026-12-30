@@ -2016,6 +2016,11 @@ fn new_cards_can_be_typed_one_after_the_other() {
     };
     let problem = open.new_card(number).unwrap().problem.as_deref();
     assert_eq!(problem, Some("That column is full."));
+    let Key::New(second) = rows[3].key else {
+        panic!("{rows:?}");
+    };
+    let second = open.new_card(second).unwrap();
+    assert_eq!((&*second.title, &*second.text), ("acme/app #12", link));
     rig.call(|boards, now| boards.give_up(number, now));
     rig.posts();
     assert_eq!(rig.column("todo"), ["c1", "c2", "acme/app #12"]);
@@ -2280,6 +2285,35 @@ fn started() -> Started {
         part_size: 10,
         parts: 1,
     }
+}
+
+#[test]
+fn a_card_takes_no_more_files_than_the_server_does() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    let card = id("c1");
+    assert_eq!(rig.boards.file_places(&card), aulora_api::board::MAX_FILES);
+    for _ in 0..aulora_api::board::MAX_FILES {
+        rig.attach(false);
+    }
+    assert_eq!(rig.boards.file_places(&card), 0);
+    // Several can have been chosen before anybody knew. The copy goes, and somebody hears why.
+    let mut last = Some(0);
+    rig.call(|boards, now| {
+        let (number, out) = boards.attach(&card, picked(4), false, now);
+        last = number;
+        assert!(
+            out.says.contains(&Say::Tell(too_many_files())),
+            "{:?}",
+            out.says
+        );
+        out
+    });
+    assert_eq!(last, None);
+    assert_eq!(
+        rig.boards.uploads(&card).len(),
+        aulora_api::board::MAX_FILES
+    );
 }
 
 #[test]

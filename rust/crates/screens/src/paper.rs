@@ -122,6 +122,9 @@ impl Client {
 
     /// The field has this now, because someone typed it or because of a [`Field::fill`].
     pub fn wrote_page(&mut self, at: At<'_>, typing: Typing, now: Now) -> Vec<Do> {
+        if self.is_leaving(at.0) {
+            return vec![];
+        }
         let part = self.sections.on_mut(at.1);
         let outcome = part.wrote(&mut self.accounts, at, typing, now);
         let mut out = self.take(outcome);
@@ -149,6 +152,9 @@ impl Client {
 
     /// Someone chose one of [`Field::offers`], by its name.
     pub fn take_offer(&mut self, at: At<'_>, name: &str, now: Now) -> Vec<Do> {
+        if self.is_leaving(at.0) {
+            return vec![];
+        }
         let part = self.sections.on_mut(at.1);
         let outcome = part.take_offer(&mut self.accounts, at, name, now);
         let mut out = self.take(outcome);

@@ -340,7 +340,13 @@ impl Model {
 
     /// Puts files of this computer on a card, without the place where they were taken. If that
     /// can't be taken out, the card asks before anything leaves.
-    pub fn attach(&mut self, card: &Id, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub fn attach(&mut self, card: &Id, mut paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        // Before any of them is read.
+        let places = self.boards(cx).map(|boards| boards.file_places(card));
+        if let Some(places) = places.filter(|places| *places < paths.len()) {
+            paths.truncate(places);
+            cx.emit(Said(Say::Tell(aulora_boards::too_many_files())));
+        }
         for path in paths {
             let card = card.clone();
             let chosen = cx.background_spawn(async move { disk::pick(&path) });

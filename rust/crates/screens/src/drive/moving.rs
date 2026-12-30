@@ -282,6 +282,9 @@ impl Client {
     /// [`picked`](Self::picked) or [`lost`](Self::lost) with this number. Nothing if no more
     /// can go there. If there are too many at once, that is said.
     pub fn add_file(&mut self, account: u64, goes: &Goes, name: String) -> Option<u64> {
+        if self.is_leaving(account) {
+            return None;
+        }
         let desk = self.sections.drive.of_mut(account)?;
         if desk.adding.is_full() {
             self.tell(&format!(

@@ -425,6 +425,25 @@ test("a card takes files and gives them back", async ({ owner }) => {
   await owner.run("board.delete", { board });
 });
 
+test("a card with files says at once which of the next are too many", async ({ owner }) => {
+  await owner.run("access.set_addon", { addon: "kanban", enabled: true });
+  const board = await owner.run("board.create", { name: "Paperwork" });
+  const card = await owner.run("board.create_card", { board, column: "todo", title: "Permits" });
+  const page = await owner.open(`/board/${board}/card/${card}`);
+  const sheet = view(page).getByRole("region", { name: "Permits" });
+  await pick(sheet, [text("permit.txt", "Granted")]);
+  const files = sheet.getByRole("list", { name: "Files", exact: true });
+  await expect(files).toContainText("permit.txt");
+  const more = Array.from({ length: 20 }, (_, at) => text(`page-${at}.txt`, `Page ${at}`));
+  await pick(sheet, more);
+  await expect(sheet.getByText("At most 20 files can be here.")).toBeVisible();
+  // The others still arrive, and the server refuses none of them.
+  const there = async () => (await owner.ask("board.card", { card })).files.length;
+  await expect.poll(there, { timeout: 60_000 }).toBe(20);
+  await expect(tray(page)).toHaveCount(0);
+  await owner.run("board.delete", { board });
+});
+
 test("a sound goes on where it was once its address has ended", async ({ owner, newChannel }) => {
   const id = await newChannel("sounds");
   const page = await owner.open(`/chat/${id}`);

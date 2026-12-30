@@ -426,7 +426,7 @@ impl Client {
     /// There is none if the message is full, which is said.
     pub fn attach(&mut self, room: &Room, name: String, now: Now) -> (Option<u64>, Vec<Do>) {
         let slot = self.slot(room);
-        if matches!(slot, Slot::Edit(_)) {
+        if matches!(slot, Slot::Edit(_)) || self.is_leaving(room.account) {
             return (None, vec![]);
         }
         self.sending.remove(room);

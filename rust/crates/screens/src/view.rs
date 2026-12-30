@@ -231,6 +231,60 @@ pub enum Action {
 }
 
 impl Action {
+    /// The account in which this opens, writes or changes something. Nothing if it has none, or if
+    /// somebody can still do it while they sign out there.
+    pub(crate) fn works_in(&self) -> Option<u64> {
+        match self {
+            Self::OpenAccount(number)
+            | Self::SignInAgain(number)
+            | Self::OpenChannel(number, _)
+            | Self::OpenSearch(number)
+            | Self::SearchFor(number, _)
+            | Self::SearchIn(number, _)
+            | Self::ForgetSearches(number)
+            | Self::ShareIn(number, _)
+            | Self::MoreResults(number)
+            | Self::OpenMessage(number, ..)
+            | Self::SaveFile(number, _)
+            | Self::Play(number, _)
+            | Self::Watch(number, _)
+            | Self::OpenSaved(number, _)
+            | Self::OpenPins(number, _)
+            | Self::MorePins(number, _)
+            | Self::OpenMembers(number, _)
+            | Self::OpenThreads(number)
+            | Self::MoreThreads(number)
+            | Self::OpenThread(number, ..)
+            | Self::OpenCall(number)
+            | Self::OpenTuning(number)
+            | Self::OpenLicences(number)
+            | Self::OpenLicence(number, _)
+            | Self::Board(number, _)
+            | Self::Notes(number, _)
+            | Self::Own(number, _)
+            | Self::Setting(number, _)
+            | Self::People(number, _)
+            | Self::Channels(number, _)
+            | Self::Services(number, _)
+            | Self::Drive(number, _)
+            | Self::OpenForYou(number)
+            | Self::GoTo(number, ..)
+            | Self::OlderThreads(number)
+            | Self::SeeAll(number)
+            | Self::Ask(number, _)
+            | Self::Pick(number, _) => Some(*number),
+            Self::Call(number, act) => {
+                let ends = matches!(act, Act::Leave | Act::Decline(_));
+                (!ends).then_some(*number)
+            }
+            Self::Message(room, ..) | Self::Jump(room, _) | Self::Follow(room, _) => {
+                Some(room.account)
+            }
+            Self::Arriving(number, _) => *number,
+            _ => None,
+        }
+    }
+
     /// Whether a tap on this costs something that nobody can take back: it signs in, says yes to a
     /// question, lets somebody be heard or seen, or sends a file with the place where it was taken.
     /// So it counts only if people see what they press. Another app can lay its window over this

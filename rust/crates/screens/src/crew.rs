@@ -70,6 +70,7 @@ pub(crate) struct Piece {
     work: Box<dyn FnOnce() + Send>,
     give_up: GiveUp,
     pulse: Pulse,
+    is_first: bool,
 }
 
 /// Says that nothing comes of it. Does nothing if something has been said already.
@@ -106,6 +107,7 @@ impl Piece {
             work: Box::new(work),
             give_up: Arc::new(give_up),
             pulse,
+            is_first: false,
         }
     }
 
@@ -157,6 +159,7 @@ impl Shared {
                 work,
                 give_up,
                 pulse,
+                ..
             } = piece;
             own.last += 1;
             let number = own.last;
@@ -252,10 +255,22 @@ impl Crew {
         }))
     }
 
+    /// The same as [`Self::give`], but ahead of everything that came that way and still waits.
+    pub fn give_first(&self, mut piece: Piece) {
+        piece.is_first = true;
+        self.give(piece);
+    }
+
     /// Does this after everything that came before it has at least begun.
     pub fn give(&self, piece: Piece) {
         let mut own = lock(&self.0.queue);
-        own.waits.push_back(piece);
+        let ahead = own.waits.iter().take_while(|one| one.is_first).count();
+        let at = if piece.is_first {
+            ahead
+        } else {
+            own.waits.len()
+        };
+        own.waits.insert(at, piece);
         let refused = self.0.fill(&mut own);
         if !own.is_watched {
             let shared = self.0.clone();
@@ -308,6 +323,27 @@ mod tests {
 
     fn next(said: &Receiver<Said>) -> Said {
         said.recv_timeout(SOON).expect("it says something")
+    }
+
+    #[test]
+    fn a_few_that_somebody_waits_for_go_ahead_of_very_many() {
+        let crew = Crew::new("test", 1, NEVER);
+        let (says, said) = channel();
+        let (goes_on, waits) = channel::<()>();
+        crew.give(piece(0, &says, move |_| {
+            let _ = waits.recv();
+            "done"
+        }));
+        for at in [3, 4] {
+            crew.give(piece(at, &says, |_| "done"));
+        }
+        for at in [1, 2] {
+            crew.give_first(piece(at, &says, |_| "done"));
+        }
+        goes_on.send(()).unwrap();
+        for at in 0..5 {
+            assert_eq!(next(&said), (at, Some("done")));
+        }
     }
 
     #[test]

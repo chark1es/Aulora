@@ -192,6 +192,8 @@ pub struct Tray {
     news: RwSignal<u32>,
     /// Those that are in the tray now, and whether they have arrived.
     held: RwSignal<Vec<Held>>,
+    /// How many are already where the tray's files go, and count for the most of them too.
+    pub there: StoredValue<usize>,
     problem: RwSignal<Option<String>>,
     /// What Escape does in a question about a file.
     pub leave: StoredValue<Option<Callback<()>>>,
@@ -251,6 +253,7 @@ impl Tray {
             picked: StoredValue::new_local(vec![]),
             news: RwSignal::new(0),
             held: RwSignal::new(vec![]),
+            there: StoredValue::new(0),
             problem: RwSignal::new(None),
             leave: StoredValue::new(None),
             list: StoredValue::new(fresh_id("tray")),
