@@ -266,6 +266,70 @@ test("an exception never takes the place of those that aren't here yet", async (
   expect(BigInt(of(roles.cook).deny)).toBe(BigInt(react) | BigInt(pin));
 });
 
+test.describe("one's own texts, without a service worker", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("an answer from before a save puts nothing old back", async ({ member }) => {
+    const theo = await member("Theo Park");
+    await theo.run("people.set_status", { choice: "dnd" });
+    await theo.run("people.set_status_text", { text: "On the ridge", until: null });
+    const [asked, gate] = [Promise.withResolvers(), Promise.withResolvers()];
+    await theo.context.route("**/v2/query/people.status", async (route) => {
+      // The server says it now, and it arrives later.
+      const response = await route.fetch();
+      asked.resolve();
+      await gate.promise;
+      await route.fulfill({ response });
+    });
+    const page = await theo.open("/settings");
+    await asked.promise;
+    await field(view(page), "Status text").fill("In the hut");
+    await view(page).getByRole("button", { name: "Save the status" }).click();
+    await expect(page.locator("body > .quiet")).toContainText("Saved");
+    gate.resolve();
+    // This part of the answer is news, so the answer is here.
+    await expect(view(page).getByRole("combobox", { name: "Status" })).toHaveValue("dnd");
+    await expect(field(view(page), "Status text")).toHaveValue("In the hut");
+    expect((await theo.ask("people.status")).presence.text.text).toBe("In the hut");
+  });
+
+  test("a text that was typed, saved and emptied again replaces none that nobody has read", async ({
+    member,
+  }) => {
+    const theo = await member("Theo Park");
+    await theo.run("people.set_bio", { bio: "Keeps the huts" });
+    const letThrough = await hold(theo, "people.profile");
+    const page = await theo.open("/settings");
+    const about = field(view(page), "About you");
+    await about.fill("Keeps the maps");
+    await view(page).getByRole("button", { name: "Save the text" }).click();
+    await about.fill("");
+    letThrough();
+    await expect(view(page).getByText(OTHERS)).toBeVisible();
+    await expect(view(page).getByText("Keeps the huts", { exact: true })).toBeVisible();
+    await expect(about).toHaveValue("");
+    const bio = async () => (await theo.ask("people.profile", { user: theo.user })).bio;
+    expect(await bio()).toBe("Keeps the huts");
+    await view(page).getByRole("button", { name: "Take theirs" }).click();
+    await expect(about).toHaveValue("Keeps the huts");
+  });
+
+  test("a status that can't be read says so, and can be asked for again", async ({ member }) => {
+    const theo = await member("Theo Park");
+    await theo.run("people.set_status", { choice: "dnd" });
+    const refuse = (route) =>
+      route.fulfill({ status: 503, json: { code: "unavailable", message: "Not today." } });
+    await theo.context.route("**/v2/query/people.status", refuse);
+    const page = await theo.open("/settings");
+    const lost = view(page).getByText("Your status couldn't be loaded.");
+    await expect(lost).toBeVisible();
+    await theo.context.unroute("**/v2/query/people.status", refuse);
+    await view(page).getByRole("button", { name: "Load the status again" }).click();
+    await expect(view(page).getByRole("combobox", { name: "Status" })).toHaveValue("dnd");
+    await expect(lost).toHaveCount(0);
+  });
+});
+
 test.describe("lists, without a service worker", () => {
   // The browser may keep what goes through the worker from the test.
   test.use({ serviceWorkers: "block" });

@@ -16,6 +16,7 @@ pub mod numbers;
 pub mod picture;
 pub mod read;
 pub mod region;
+pub mod same;
 pub mod structure;
 pub mod told;
 pub mod typed;

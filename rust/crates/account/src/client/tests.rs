@@ -388,6 +388,84 @@ fn signing_out_doesnt_wait_for_the_server() {
     assert_eq!(told(&mut all), [Told::Untold]);
 }
 
+/// They have agreed that what waits is lost. The key store can take a while after that, and the
+/// network can come back meanwhile.
+#[test]
+fn nothing_is_sent_for_somebody_who_has_agreed_to_leave() {
+    for is_online in [true, false] {
+        let (mut all, number, socket) = online();
+        if !is_online {
+            let closed = Event::Closed {
+                socket,
+                refused: None,
+            };
+            all.handle(closed, NOW);
+        }
+        let (waits, _) = all.change(number, &DeleteAccount {}, NOW).unwrap();
+        all.told();
+        let out = all.leave(number, NOW);
+        let closes = matches!(out[0], Do::Close { socket: closed } if closed == socket);
+        assert_eq!(closes, is_online);
+        assert!(saved(&out).is_some_and(<[_]>::is_empty));
+        // The app shows that they are leaving, and hears of nothing that failed.
+        let account = all.account(number).unwrap();
+        assert!(account.is_leaving() && !account.is_online());
+        assert_eq!(account.status(), Some(Status::Leaving));
+        let only_link = |told: &[Told]| {
+            let is_link = |one: &Told| {
+                matches!(
+                    one,
+                    Told::News {
+                        news: News::Link(_),
+                        ..
+                    }
+                )
+            };
+            told.iter().all(is_link)
+        };
+        assert!(only_link(&all.told()), "{waits:?}");
+
+        // Everything that opens a connection or sends something by itself, and what a person does.
+        let later = Now {
+            ticks: 600_000,
+            unix: NOW.unix + 600_000,
+        };
+        let welcome = Server::Welcome {
+            epoch: NOW.unix,
+            user: id("mira"),
+            session: id("s1"),
+        };
+        let mut out = vec![];
+        for timer in [
+            Timer::Live(number),
+            Timer::Again(number),
+            Timer::Counts(number),
+        ] {
+            out.extend(all.handle(Event::Woke(timer), later));
+        }
+        out.extend(all.network(false, later));
+        out.extend(all.network(true, later));
+        out.extend(all.shown(false, later));
+        out.extend(all.shown(true, later));
+        out.extend(all.handle(
+            Event::Received {
+                socket,
+                frame: welcome,
+            },
+            later,
+        ));
+        out.extend(all.ask_sessions(number));
+        out.extend(all.join(number, None, later));
+        assert!(out.is_empty(), "{out:?}");
+        assert!(all.change(number, &DeleteAccount {}, later).is_none());
+        assert!(all.ask(number, &GetMe {}).is_none());
+        assert!(all.ask_version(number).is_none());
+        assert!(all.follow(number, "workspace", None, later).is_none());
+        assert!(all.told().is_empty());
+        assert!(all.account(number).unwrap().is_leaving());
+    }
+}
+
 /// Theo signs out, and Mira stays. Only the vault knows what a write that failed has left of them.
 #[test]
 fn whoever_stays_hears_only_what_is_true_for_them() {
@@ -1297,6 +1375,131 @@ fn a_new_channel_takes_the_stream_of_the_quietest() {
         json!({"type": "subscribe", "stream": format!("activity:{new}"), "cursor": 0}),
     ];
     assert_eq!(streams, expected);
+}
+
+/// Each mark asks for the counts of one channel, and each answer would like the others again in a
+/// minute.
+#[test]
+fn whoever_reads_all_the_time_still_hears_of_the_channels_without_a_stream() {
+    const UNREAD: &str = "/v2/query/chat.unread";
+    let (mut all, number, socket) = online();
+    let at = |ticks: u64| Now {
+        ticks,
+        unix: NOW.unix + i64::try_from(ticks).unwrap(),
+    };
+    // As the thread of the timers does it: a newer one replaces the one that runs.
+    let rings = |out: &[Do], now: u64, timer: Timer, before: Option<u64>| {
+        let found = out.iter().rev().find_map(|one| match one {
+            Do::Wake { timer: own, after } if *own == timer => Some(now + after),
+            _ => None,
+        });
+        found.or(before)
+    };
+    let counts = Timer::Counts(number);
+    let member = Server::Snapshot {
+        stream: "user:mira".into(),
+        head: 1,
+        data: user(true, &[], false),
+    };
+    hear(&mut all, socket, member);
+    // One more than there are streams for. Something happened last in the first one.
+    let names: Vec<String> = (100..281).map(|at| format!("c{at}")).collect();
+    let channels: Vec<Value> = names.iter().map(|name| readable(name)).collect();
+    let lists = Server::Snapshot {
+        stream: "workspace".into(),
+        head: 1,
+        data: workspace(&[], &channels),
+    };
+    let ticket = sent(&hear(&mut all, socket, lists), UNREAD);
+    let found = names.iter().zip((100..281).rev()).map(|(name, at)| {
+        let mut one = unread(name, 0, 0, 1, 7);
+        one["lastAt"] = json!(at);
+        one
+    });
+    let found: Vec<Value> = found.collect();
+    let out = all.handle(reply(ticket, json!(found)), at(0));
+    assert_eq!(subscribed(&out).len(), 180);
+    let mut due = rings(&out, 0, counts, None);
+    assert_eq!(due, Some(60_000));
+
+    for (seq, now) in [(2, 25_000), (3, 50_000)] {
+        let read = Server::Event {
+            stream: "user:mira".into(),
+            seq,
+            kind: "read".into(),
+            data: Some(json!({"id": "c100", "seq": seq})),
+        };
+        let frame = Event::Received {
+            socket,
+            frame: read,
+        };
+        let out = all.handle(frame, at(now));
+        due = rings(&out, now, counts, due);
+        let mut one = unread("c100", 0, 0, seq, 7);
+        one["lastAt"] = json!(280);
+        let answer = reply(sent(&out, UNREAD), json!([one]));
+        due = rings(&all.handle(answer, at(now)), now, counts, due);
+    }
+    assert_eq!(due, Some(60_000));
+
+    let out = all.handle(Event::Woke(counts), at(60_000));
+    let asked = out.iter().find_map(|one| match one {
+        Do::Send { ask, .. } if ask.path == UNREAD => ask.body.as_ref(),
+        _ => None,
+    });
+    let asked: Value = serde_json::from_str(asked.unwrap().expose()).unwrap();
+    assert_eq!(asked["channels"], json!(["c280"]));
+    let answer = reply(sent(&out, UNREAD), json!([unread("c280", 1, 1, 1, 8)]));
+    let out = all.handle(answer, at(60_000));
+    let account = all.account(number).unwrap();
+    assert_eq!(account.unread(&id("c280")).unwrap().mentions, 1);
+    // And so on, every minute.
+    assert_eq!(rings(&out, 60_000, counts, None), Some(120_000));
+}
+
+/// The same for what a busy server left open.
+#[test]
+fn a_later_failure_puts_no_question_off() {
+    const UNREAD: &str = "/v2/query/chat.unread";
+    let (mut all, number, socket) = online();
+    let snapshot = |stream: &str, data| Server::Snapshot {
+        stream: stream.into(),
+        head: 1,
+        data,
+    };
+    let member = snapshot("user:mira", user(true, &[], false));
+    hear(&mut all, socket, member);
+    let lists = snapshot("workspace", workspace(&[], &[readable("c1")]));
+    let first = sent(&hear(&mut all, socket, lists), UNREAD);
+    let read = Server::Event {
+        stream: "user:mira".into(),
+        seq: 2,
+        kind: "read".into(),
+        data: Some(json!({"id": "c1", "seq": 4})),
+    };
+    let second = sent(&hear(&mut all, socket, read), UNREAD);
+    let fails = |all: &mut Accounts, ticket, ticks| {
+        let silence = Event::Replied {
+            ticket,
+            reply: None,
+            refused: None,
+        };
+        let out = all.handle(silence, Now { ticks, ..NOW });
+        let again =
+            |one: &Do| matches!(one, Do::Wake { timer: Timer::Again(own), .. } if *own == number);
+        out.iter().any(again)
+    };
+    assert!(fails(&mut all, first, 0));
+    assert!(!fails(&mut all, second, 3_000));
+    let now = Now {
+        ticks: 5_000,
+        ..NOW
+    };
+    let out = all.handle(Event::Woke(Timer::Again(number)), now);
+    let asks = |one: &&Do| matches!(one, Do::Send { ask, .. } if ask.path == UNREAD);
+    assert_eq!(out.iter().filter(asks).count(), 2);
+    // Nothing waits any more, so the next failure sets it again.
+    assert!(fails(&mut all, sent(&out, UNREAD), 6_000));
 }
 
 #[test]

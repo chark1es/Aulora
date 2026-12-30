@@ -51,7 +51,7 @@ struct Server {
     blind: Mutex<u32>,
     /// What it says to our shares, if it doesn't take them.
     rival: Mutex<Option<Result<bool, Refusal>>>,
-    /// It takes the next one, and answers only after this.
+    /// It takes the next one, or the next report about our media, and answers only after this.
     late: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     log: Mutex<Vec<String>>,
     events: Mutex<Option<UnboundedSender<ServerEvent>>>,
@@ -203,7 +203,13 @@ impl CallControl for Control {
             return Box::pin(async { Err(Refusal::Unreachable) });
         }
         self.0.note(format!("muted {}", news.muted));
-        Box::pin(async { Ok(()) })
+        let late = self.0.late.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(late) = late {
+                let _ = late.await;
+            }
+            Ok(())
+        })
     }
     fn share(
         &self,
@@ -1343,6 +1349,31 @@ fn the_end_of_a_share_is_said_even_if_the_next_one_came_and_went_meanwhile() {
             .await;
         rig.engine.send(Command::StopSharing);
         rig.seen("the end of that", || server.count("share-5 false") == 1)
+            .await;
+    });
+}
+
+/// The server puts it off, or the connection is gone. The older one is still on its way then.
+#[test]
+fn a_report_waits_for_the_answer_to_the_one_before_however_long_that_takes() {
+    limited(Clock::Paused, || async {
+        let mut rig = Rig::new(plain());
+        rig.join().await;
+        let server = Arc::clone(&rig.server);
+        rig.engine.send(Command::Mute(true));
+        rig.seen("the first one", || server.count("muted true") == 1)
+            .await;
+        let (answer, late) = tokio::sync::oneshot::channel();
+        *server.late.lock().unwrap() = Some(late);
+        rig.engine.send(Command::Mute(false));
+        rig.seen("the late one", || server.late.lock().unwrap().is_none())
+            .await;
+        rig.engine.send(Command::Mute(true));
+        rig.until("muting", |view| view.media.muted).await;
+        tokio::time::sleep(3 * ATTEMPT).await;
+        assert_eq!(server.count("muted true"), 1, "it can overtake the other");
+        answer.send(()).unwrap();
+        rig.seen("the last one", || server.count("muted true") == 2)
             .await;
     });
 }

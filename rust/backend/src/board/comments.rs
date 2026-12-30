@@ -202,18 +202,21 @@ async fn enter(ctx: &mut Ctx, comment: &Id) -> Result<cards::Card> {
     Ok(card)
 }
 
+/// Another manager may have deleted it during the wait for the board.
+async fn revision(ctx: &mut Ctx, comment: &Id) -> Result<i64> {
+    let find = "SELECT revision FROM card_comments WHERE id = $1";
+    let found: Option<i64> = sqlx::query_scalar(find)
+        .bind(comment.as_str())
+        .fetch_optional(ctx.db())
+        .await?;
+    found.ok_or_else(Error::not_found)
+}
+
 impl Handle for EditComment {
     async fn run(self, ctx: &mut Ctx) -> Result<i64> {
         let card = enter(ctx, &self.comment).await?;
         check_body(&self.body)?;
-        let find = "SELECT revision FROM card_comments WHERE id = $1";
-        // Another manager may have deleted it during the wait for the board.
-        let revision: i64 = sqlx::query_scalar(find)
-            .bind(self.comment.as_str())
-            .fetch_optional(ctx.db())
-            .await?
-            .ok_or_else(Error::not_found)?;
-        if revision != self.revision {
+        if revision(ctx, &self.comment).await? != self.revision {
             return Err(Error::conflict(
                 "This comment was changed meanwhile. Compare it with yours before you save.",
             ));
@@ -243,6 +246,7 @@ impl Handle for EditComment {
 impl Handle for DeleteComment {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let card = enter(ctx, &self.comment).await?;
+        content::as_seen(self.revision, revision(ctx, &self.comment).await?)?;
         let done = sqlx::query("DELETE FROM card_comments WHERE id = $1")
             .bind(self.comment.as_str())
             .execute(ctx.db())

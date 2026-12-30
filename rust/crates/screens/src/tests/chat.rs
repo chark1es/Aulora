@@ -780,6 +780,64 @@ fn words_for_a_conversation_that_is_gone_can_be_copied() {
 }
 
 #[test]
+fn nobody_writes_where_somebody_signs_out() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let (account, room, now) = (phone.account, phone.room(), phone.now());
+    // The phone's disk takes its time, so the account is still there.
+    let out = phone
+        .client
+        .act(&Action::SignOut(account), &Typed::default(), now);
+    let is_covered = |phone: &mut Phone| {
+        let shown = view(&mut phone.client);
+        assert!(phone.client.has(account) && shown.busy);
+        assert_eq!(shown.shape.title, "Ridgeline");
+        assert!(shown.rows.is_empty() && shown.shape.buttons.is_empty());
+        assert!(phone.client.panes.open(&account).is_empty());
+    };
+    is_covered(&mut phone);
+    assert_eq!(status(&mut phone.client), "Signing out…");
+
+    // From a screen that was still there for a moment, from a notice, and from another app.
+    phone.call(|client, now| client.write(&room, "a thought".into(), now));
+    phone.call(|client, now| client.send(&room, now));
+    let talk = phone.client.talk(&room);
+    assert!(talk.is_none_or(|talk| talk.draft(&room.slot()).is_empty()));
+    assert_eq!(phone.client.attach(&room, "a.jpg".into(), now).0, None);
+    let open = Action::OpenChannel(account, id("general"));
+    phone.call(|client, now| client.act(&open, &Typed::default(), now));
+    is_covered(&mut phone);
+    let paper = crate::paper::Paper::People(crate::people::Text::NewChannel);
+    phone.put(&paper, 0, "plans");
+    let page = phone.client.page(account, &paper, now).unwrap();
+    assert!(page.buttons.is_empty(), "{page:?}");
+    phone.call(|client, now| client.share(Some("a link".into()), 0, now));
+    assert!(!titles(&mut phone.client).contains(&"general".to_owned()));
+    phone.client.back();
+
+    // Nobody knows whether the disk has it. The phone tries again, and it stays like that.
+    let ticket = |out: &[Do]| {
+        out.iter().find_map(|one| match one {
+            Do::Keep { ticket, gone, .. } if !gone.is_empty() => Some(*ticket),
+            _ => None,
+        })
+    };
+    let saved = |ticket: Option<u64>, gone: Departed| Event::Saved {
+        ticket: ticket.expect("somebody leaves"),
+        kept: gone == Departed::Gone,
+        gone,
+    };
+    let unsure = saved(ticket(&out), Departed::Unsure);
+    phone.call(|client, now| client.handle(unsure, now));
+    is_covered(&mut phone);
+    let again = phone
+        .client
+        .handle(Event::Woke(aulora_account::Timer::Leave), now);
+    let gone = saved(ticket(&again), Departed::Gone);
+    phone.call(|client, now| client.handle(gone, now));
+    assert!(!phone.client.has(account));
+}
+
+#[test]
 fn a_store_goes_with_its_account_and_not_with_a_password() {
     let mut phone = Phone::with(vec![message(1, "theo")]);
     let account = phone.account;

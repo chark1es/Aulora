@@ -500,12 +500,21 @@ impl Client {
         self.log.sent(out);
     }
 
+    /// Whether somebody signs out there, and the phone's disk hasn't said yet that it knows. What
+    /// anybody wrote there now would go with the account, and nobody would ask them about it.
+    pub(crate) fn is_leaving(&self, account: u64) -> bool {
+        let account = self.accounts.account(account);
+        account.is_some_and(Account::is_leaving)
+    }
+
     /// Whatever leads into an account without a session, such as a notice, ends at its first
-    /// screen. Only its question about removing it is on top of that.
+    /// screen. Only its question about removing it is on top of that. Nothing at all is while
+    /// somebody signs out.
     fn check_lapsed(&mut self) {
         for account in self.accounts.all() {
-            if account.lapse().is_some() {
-                let goes = |pane: &Pane| !matches!(pane, Pane::Ask(_));
+            let leaves = account.is_leaving();
+            if leaves || account.lapse().is_some() {
+                let goes = |pane: &Pane| leaves || !matches!(pane, Pane::Ask(_));
                 self.panes.cut_in(&account.number, goes);
             }
         }
@@ -979,6 +988,11 @@ impl Client {
                 _ => accounts.start_over(now),
             });
         }
+        // From a screen that was still there for a moment.
+        let account = action.works_in();
+        if account.is_some_and(|account| self.is_leaving(account)) {
+            return vec![];
+        }
         self.remember_search(action, now);
         match action {
             Action::Back => {
@@ -1018,8 +1032,10 @@ impl Client {
                 return self.run(now, |accounts| accounts.begin_again(*number, now));
             }
             Action::SignOut(number) => {
+                // Its screen goes at once, and the disk can take long.
+                self.leave_call(*number);
                 self.rooms.errands.push(Errand::Mark(*number));
-                return self.run(now, |accounts| accounts.leave(*number));
+                return self.run(now, |accounts| accounts.leave(*number, now));
             }
             Action::Ask(number, ask) => {
                 self.notice = None;
@@ -1208,7 +1224,8 @@ impl Client {
             };
             return self.run(now, |accounts| accounts.act(act, now));
         }
-        let Some(number) = self.panes.here().copied() else {
+        let here = self.panes.here().copied();
+        let Some(number) = here.filter(|here| !self.is_leaving(*here)) else {
             return vec![];
         };
         match (action, self.panes.top().cloned()) {
@@ -1305,6 +1322,9 @@ impl Client {
     fn first(&mut self, number: u64, notice: Option<String>) -> Option<View> {
         let several = self.has_several();
         let account = self.accounts.account(number)?;
+        if account.is_leaving() {
+            return Some(leaving(account, several, notice));
+        }
         if let Some(why) = account.lapse() {
             return Some(lapsed(account, why, several, notice));
         }
@@ -1711,6 +1731,24 @@ fn joining(account: &Account, authority: &'static str) -> View {
         },
         status,
         busy,
+        rows: vec![],
+    }
+}
+
+/// While somebody signs out. Nothing else of the account is shown any more.
+fn leaving(account: &Account, several: bool, notice: Option<String>) -> View {
+    let switch = several.then(|| Button::other(Action::Switch, "Switch"));
+    let status = account.status().map(|status| status.message().to_owned());
+    View {
+        shape: Shape {
+            title: account.name().to_owned(),
+            text: Some("This phone deletes everything of this workspace.".into()),
+            buttons: switch.into_iter().collect(),
+            goes_back: true,
+            ..Shape::default()
+        },
+        status: notice.or(status),
+        busy: true,
         rows: vec![],
     }
 }

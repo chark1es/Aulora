@@ -15,7 +15,7 @@ use aulora_client_connections::{
     day::{Date, FULL, clock as show_clock, local},
     event::soon,
     invite::{self, Invite},
-    words::length,
+    words::{DRAFTED, length},
 };
 use aulora_connections::{Say, Services, Wish, reply_draft};
 use aulora_ui_gpui::{
@@ -225,7 +225,8 @@ impl CalendarView {
             }
         });
         let zone = read.zone().to_owned();
-        let form = EventForm::new(&look, at, &zone, calendar, cx, Self::changed);
+        let mut form = EventForm::new(&look, at, &zone, calendar, cx, Self::changed);
+        form.keep_up(&offset, cx);
         w.focus(&form.title.focus_handle(cx), cx);
         self.side = Side::Form(Box::new(form));
         cx.notify();
@@ -236,6 +237,11 @@ impl CalendarView {
             return;
         };
         if self.is_taken(w, cx) {
+            if let Side::Form(form) = &mut self.side
+                && !form.is_about(event)
+            {
+                form.problem = Some(DRAFTED.into());
+            }
             return;
         }
         let look = Look::new(&self.host, "calendar", cx);
@@ -253,7 +259,11 @@ impl CalendarView {
         let look = Look::new(&self.host, "calendar", cx);
         let Some(text) = self.draft(cx) else { return };
         match EventForm::restore(&look, &text, cx, Self::changed) {
-            Some(form) => {
+            Some(mut form) => {
+                if let Some(model) = &self.model {
+                    let offset = model.read(cx).offset();
+                    form.keep_up(&offset, cx);
+                }
                 w.focus(&form.title.focus_handle(cx), cx);
                 self.side = Side::Form(Box::new(form));
             }
@@ -336,13 +346,16 @@ impl CalendarView {
             return;
         };
         form.read(cx);
-        form.problem = None;
         let offset = model.read(cx).offset();
+        form.keep_up(&offset, cx);
         // An empty form is nothing to come back to.
         let text = match form.is_changed(&offset) {
             true => form.text(),
             false => String::new(),
         };
+        if form.known != text {
+            form.problem = None;
+        }
         form.known.clone_from(&text);
         model.update(cx, |model, cx| {
             model.drive(cx, |services, accounts, now| {
@@ -1453,11 +1466,14 @@ impl CalendarView {
         } else {
             "Change event"
         };
+        let before = form.before(today(model, cx), &offset);
+        let before = before.map(|words| format!("This changes {words}."));
         let save = cx.listener(|this: &mut Self, _, w, cx| this.save(w, cx));
         let gone = cx.listener(|this: &mut Self, _, _, cx| this.forget(cx));
         let online = services.is_online();
         stack()
             .child(kit::title(look.id("event"), heading))
+            .children(before.map(|words| look.note("event.before", words)))
             .when(!choices.is_empty(), |x| x.child(line().children(choices)))
             .children(besides.map(|words| look.note("event.besides", words)))
             .child(form.title.show(colors, w, cx))

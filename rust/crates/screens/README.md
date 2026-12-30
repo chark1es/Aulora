@@ -174,6 +174,8 @@ keeps one `aulora-settings` for each account, for these screens and for every ot
   `Shape::fields`.
 - **The question for the password** or a code opens on top of whatever is open, and what waited goes on afterwards.
   Going back gives it up.
+- **While someone signs out** the account shows only that, until the phone's disk knows it. Its screens close, its call
+  ends, and it takes no words and no files any more: they would go with it, and nobody would ask.
 - **Before someone signs out or deletes the account,** the question says whether unsent messages will be lost. Open
   conversations know that, and the store is asked about all others when the account's screen opens. Boards know it
   about their own texts, changes and files (`Boards::has_unsaved`). If nobody knows, such as before all channels are
@@ -393,7 +395,7 @@ A touched notice about a card opens the card on its board, and none comes for a 
 **A calendar.** `Shape::day` asks for that of the phone and says where it begins. `choose_day` takes the chosen day.
 
 **Photos and files for a card.** `Hint::Choose` asks to let someone choose. Then it goes as for a message, except that
-`attach_to_card` takes the place of `attach`. `ask_about`, `picked`, `lost` and `read` are the same.
+`attach_to_card` takes the place of `attach`, and stops at the most that a card takes, before anything is read. `ask_about`, `picked`, `lost` and `read` are the same.
 
 ## People and channels
 
@@ -443,6 +445,8 @@ browser, and another one with the name of the account after it. Nothing is conne
 - **An issue or a pull request** is a list of rows: Markdown is [`prose`](src/prose.rs), and so are the lines of a change.
   A row with a link opens it.
 - **A comment** is a draft in the sealed store. After that it stands below the others as not sent, until GitHub has it.
+  Its field is locked until the phone has said what was written there before. If another GitHub account is connected
+  than when it was begun, it goes out only after a question with the new name.
 - **Names of repositories** are never in `Client::place`, because that goes into a plain file.
 
 - **What a link to GitHub leads to** stands below its message, in `Said::cards`, for whoever may see it. Someone who

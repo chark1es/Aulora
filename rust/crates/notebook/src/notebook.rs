@@ -13,7 +13,7 @@ use aulora_api::{
 };
 use aulora_api_client::{Again, Link, News};
 use aulora_client_chat::merge::joined;
-use aulora_client_notes::{Branch, Editing, Order, Shelves, Text, Which, edit::PAUSE_MS};
+use aulora_client_notes::{Branch, Editing, Order, Shelves, Which, edit::PAUSE_MS};
 
 use crate::{
     Back, Doing, Now, Out, Page, Question, Rescued, STREAM, Say, Search, Want,
@@ -85,7 +85,7 @@ pub struct Notebook {
     sees: bool,
     /// Notes that views showed when access ended: how many of them, and whether one looked at the
     /// history. They show it again if access comes back.
-    pub(crate) left: BTreeMap<Id, (usize, bool)>,
+    pub(crate) left: BTreeMap<Id, (usize, usize)>,
     /// The device has said what it has.
     opened: bool,
     /// When to read once more what it couldn't read of that, and how often that has failed.
@@ -119,21 +119,6 @@ pub struct Notebook {
     last: u64,
     pub(crate) search: Search,
     resting: bool,
-}
-
-/// What is written in a note now, and what an earlier start left there, as one text if that can be.
-/// It keeps what the older one began from: if the note is another one by now, a person decides. If
-/// the two exclude each other, both stay, and the person chooses.
-fn together(mut own: Editing, mut left: Editing) -> Editing {
-    let (base, new) = (&own.base, &own.text);
-    let title = joined(&base.title, &new.title, &left.text.title);
-    let body = joined(&base.body, &new.body, &left.text.body);
-    if let (Some(title), Some(body), None) = (title, body, own.earlier()) {
-        left.text = Text { title, body };
-        return left;
-    }
-    own.keeps_beside(left);
-    own
 }
 
 impl Notebook {
@@ -420,7 +405,8 @@ impl Notebook {
         for (note, (views, looks)) in std::mem::take(&mut self.left) {
             let page = self.pages.entry(note.clone()).or_default();
             page.views += views;
-            if looks {
+            page.looks += looks;
+            if looks > 0 {
                 page.history.get_or_insert_default();
             }
             out.say(Say::Note(note));
@@ -576,7 +562,7 @@ impl Notebook {
             let is_unsaved = page.is_unsaved();
             if let Some(own) = page.editing.take_if(|_| is_unsaved) {
                 // Someone has written in it already, without knowing of this.
-                page.editing = Some(together(own, editing));
+                page.editing = Some(own.with(editing, joined));
                 // That is more than a ticked box now.
                 page.quick = false;
                 page.version += 1;
@@ -587,6 +573,7 @@ impl Notebook {
                 *page = Page {
                     views: page.views,
                     note: page.note.take(),
+                    recalled: page.recalled,
                     recalling: page.recalling,
                     loading: page.loading,
                     editing: Some(editing),
@@ -597,6 +584,7 @@ impl Notebook {
                     // An answer about what was given before isn't about this.
                     mark: page.mark + 1,
                     history: page.history.take(),
+                    looks: page.looks,
                     version: page.version + 1,
                     ..Page::default()
                 };
@@ -691,8 +679,7 @@ impl Notebook {
         let words = pages.into_iter().filter_map(|(note, page)| {
             out.say(Say::Note(note.clone()));
             if page.views > 0 {
-                let looks = page.history.is_some();
-                self.left.insert(note.clone(), (page.views, looks));
+                self.left.insert(note.clone(), (page.views, page.looks));
             }
             let text = page.own_words();
             (!text.is_empty()).then_some(Rescued { note, text })
@@ -739,6 +726,13 @@ impl Notebook {
             is_there = true;
         }
         is_there.then(|| mark.finish())
+    }
+
+    /// The lines that these are about, for copying.
+    pub fn unwritten_words(&self) -> Vec<String> {
+        let own = self.unsaved().filter(|(_, page)| !page.is_kept());
+        let words = own.map(|(_, page)| page.own_words());
+        words.filter(|words| !words.trim().is_empty()).collect()
     }
 
     fn standing(&self, whole: bool) -> About {
@@ -852,7 +846,7 @@ impl Notebook {
         if let Some(kept) = kept
             && page.note.is_none()
         {
-            page.note = Some(kept);
+            (page.note, page.recalled) = (Some(kept), true);
             page.version += 1;
             page.weigh();
         }

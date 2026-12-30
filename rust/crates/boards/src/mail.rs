@@ -83,10 +83,10 @@ impl Mail {
     /// What it says, for as long as only this has it and not the outbox.
     pub(crate) fn loose(&self) -> Option<(&Id, &str)> {
         let text = match &self.what {
-            What::Card(card) => &card.title,
+            What::Card(card) => written(card),
             What::Comment(comment) => &comment.body,
         };
-        (!self.stored).then_some((&self.id, text.as_str()))
+        (!self.stored).then_some((&self.id, text))
     }
 
     fn posting(&self) -> Option<Posting> {
@@ -120,6 +120,11 @@ fn read(posted: &Posted) -> Option<(Id, What)> {
     let card = args::<CreateCard>(posted).map(What::Card);
     let what = card.or_else(|| args::<AddComment>(posted).map(What::Comment))?;
     Some((board, what))
+}
+
+/// What somebody wrote for a new card.
+fn written(card: &CreateCard) -> &str {
+    card.github_link.as_deref().unwrap_or(&card.title)
 }
 
 impl Boards {
@@ -358,7 +363,7 @@ impl Boards {
                 let spot = BoardSpot::NewCard(card.column.clone());
                 Rescued {
                     what: words::of_board(&spot, board),
-                    text: card.github_link.clone().unwrap_or(card.title.clone()),
+                    text: written(card).to_owned(),
                 }
             }
             What::Comment(comment) => {
@@ -407,6 +412,7 @@ impl Boards {
                     number: mail.number,
                     column: card.column.clone(),
                     title: card.title.clone(),
+                    text: written(card).to_owned(),
                     problem: mail.problem.clone(),
                 }),
                 What::Comment(_) => None,

@@ -639,7 +639,8 @@ impl Shell {
     /// Goes on where a window that closed to the tray or the Dock left off:
     /// its servers, tabs and closed tabs, with what was typed into them. Call
     /// this after [`Self::join_desktop`] with the same shell, which brings the
-    /// call and the drafts. Returns the work that a new screen refused, in words.
+    /// call and the drafts. Returns the work that a new screen refused, in words, each with the ID of
+    /// its server.
     /// What can't move at all isn't in it, nor what someone has let go: closing
     /// the window asked about both.
     #[must_use]
@@ -648,7 +649,7 @@ impl Shell {
         parked: &Entity<Shell>,
         w: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<SharedString> {
+    ) -> Vec<(SharedString, SharedString)> {
         let old = parked.read(cx);
         let pack = |(server, tab): (usize, Tab)| {
             let mut cargo = old.pack(tab, cx);
@@ -663,7 +664,8 @@ impl Shell {
             }
             let moves = old.unsaved_in(tab, cx) && !old.stuck_in(tab, cx);
             let words = moves.then(|| old.work_in_words(tab, cx)).flatten();
-            (words, cargo)
+            let id = old.profile.read(cx).at(server);
+            (id.map(|own| own.id.clone()).zip(words), cargo)
         };
         let cargo: Vec<_> = old.open_tabs().into_iter().map(pack).collect();
         let part = |(_, tab): (usize, Tab)| {
@@ -1071,7 +1073,9 @@ mod tests {
                     s.join_desktop(Some(&parked), cx);
                     // Closing asked about what can't move, so only the other
                     // kind comes back.
-                    let refused: Vec<&str> = gives.into_iter().collect();
+                    let own = s.shown_server(cx).unwrap();
+                    let refused = gives.map(|words| (own, SharedString::from(words)));
+                    let refused: Vec<_> = refused.into_iter().collect();
                     assert_eq!(s.take_over(&parked, w, cx), refused);
                 })
                 .unwrap();

@@ -681,6 +681,7 @@ impl Handle for DeleteCard {
     /// Also from an archived board, as in 1.x.
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let (_, board, card) = enter(ctx, &self.card, Permission::ManageKanban).await?;
+        content::as_seen(self.revision, card.revision)?;
         let files = texts_of(&card.files);
         sqlx::query("DELETE FROM cards WHERE id = $1")
             .bind(card.id.as_str())

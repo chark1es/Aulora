@@ -439,6 +439,15 @@ requests! { Command:
         bot: Id,
         revision: i64,
     }
+    /// Whoever sends it answers for the revision that runs, in place of `holder`, who is
+    /// [`Bot::deployed_by`]. The program goes on without a pause. If something else runs by now, or
+    /// nothing, or if somebody else took it over, it is a [`Conflict`](crate::Code::Conflict):
+    /// nobody may start again by this what has just been stopped.
+    TakeOver("bots.take_over") -> () {
+        bot: Id,
+        revision: i64,
+        holder: Option<Id>,
+    }
     /// The server stops running it. Its account and API token go on.
     Undeploy("bots.undeploy") -> () {
         bot: Id,

@@ -25,9 +25,6 @@ The measurements above still decide whether it is enough.
   parts. How it plays, and how it goes to a place that isn't here yet, needs the three real computers. If a player can't
   begin with the parts, it begins once all of it is here, as before.
 
-- **On the web, a screen can stay marked as shared** if the server gives no answer to several tries of the message that it
-  ended. The page says that the server didn't answer, and the mark goes with the next share or the end of the call. The
-  desktop and the phones go on trying (`report_share`). The web needs a pause between tries and an end to them for that.
 - **On the web, a channel, a role or a board can be there twice** if the server gave no answer to several tries and
   somebody presses the button again. The page says that the server didn't answer, and sends another operation. The desktop
   and the phones send the same one (`Accounts::change`), and so does the web for new meetings and events (`Once`), also
@@ -270,9 +267,6 @@ run of `ordinary.rs` has to say how long those last.
 - After a takeover, the tests' Drive forgives an upload that is sent again without asking what arrived, if both sends
   have the same millisecond. It can't tell it from the first worker's late bytes there, and would accuse a right engine.
   Without a takeover it notices.
-- Somebody formats the same cells twice, or changes the same width twice, before the first save is back. If others have
-  changed the spreadsheet meanwhile, wherever that was, the second time asks, although nobody else was there. The server
-  keeps what they have typed since they looked, and not which looks they have set. Values just go in.
 - `disk::Save::beside` holds a free name with an empty file until all of a file is there, so that can stay if the app ends.
   Nothing calls it any more: downloads have `download`. Whoever needs it has to do it like that.
 - In a Google spreadsheet, old marks are known by the entry in their value, and not by the journal as in a Doc. They carry
@@ -502,12 +496,6 @@ it with each new token, and the bot's page can't show today which files those ar
 
 **Proposal:** once the apps list what a bot owns, let whoever makes the token choose what goes along.
 
-## Web client: the form for one's status after a failure
-
-If the request for one's status fails, the form stands there as if the status followed the devices, until the page or
-the dialog is opened again (`identity/src/status.rs`). Saving the text asks again first, so nothing is lost. An account
-that isn't a member yet has no status, which has to stay silent, so this needs a look at the reason of the failure.
-
 ## What a page of a PDF says on a phone, after a failure
 
 A screen reader hears the number of a page and the words on it. If the request for the words fails, it hears only the
@@ -574,6 +562,14 @@ GitHub that page only asks for one, so the words aren't shown until somebody con
 page stays open. **Why it stays:** it takes a full disk and a disconnected account within the same moment, and the page
 says already that the browser can't store anything.
 
+## A comment that the server refused, while the disk of a browser is full
+
+A page says that a comment wasn't sent when the server refuses it, and gives the words back. If the browser can't store
+that, and the page closes before it can, the next start only finds that the comment was on its way, and asks the server
+once more under the same ID. If the reason is gone by then, the comment is posted. **Why it stays:** the browser can't
+write down anything at that moment, the page says so and asks not to be closed, and a refused command leaves no trace on
+the server.
+
 ## Words written while an account is being deleted
 
 The desktop asks before it deletes an account, and looks once more after the password: whatever was written since the
@@ -582,6 +578,14 @@ can still write in another window, and those words go with the account. While so
 and take nothing. For a deletion that isn't so, because the server can refuse it or not answer, and then the account
 goes on. A cover that goes away again after such an answer would solve it.
 
+## What a phone's store refused before a session ended
+
+If a phone can't write something down, such as because it is full, the text is only in memory. The desktop keeps such words
+when a session ends, and offers them after the next sign-in. The phones keep them only until then: another sign-in has
+another number, and `Client::forget` drops the words of the old one, also those that were rescued before. They are never
+shown to anybody else. **Why it stays:** it takes a refused write and a lost session before the next try, and the pieces
+would have to be kept by server and person instead of by number, as in the desktop's `Piece`.
+
 ## A mention in one of more than 180 channels
 
 An app follows the counts of 180 channels. Those that somebody is in go first, and of those the ones where something
@@ -589,3 +593,16 @@ happened last, so also a new one. It asks for the others once a minute, and a me
 much later. It isn't lost, and the phones' pushes don't depend on it. **Why it stays:** to be told at once, the server
 would have to write to the person's own stream for each mention and each direct message. That is one more event for
 everybody whom a message calls, so it needs a measurement first.
+
+## Old changes after a restore
+
+Boards, cards, comments, notes, folders and tags count their changes from 0, each by itself. A restore brings the old
+counts back. If a device has a change that it began with a count from after the backup, and others change the same thing
+as often as before, the count fits again. Then the change goes over theirs without a word.
+
+**Why it stays:** it takes a restore, a change that waited on a device, and the same number of changes since. The counts
+can't simply go on behind the current time, as streams and versions of files do. The history of a note goes by them
+(`notes/history.rs` deletes everything a fixed number behind), so the next change of each note would delete all of it.
+
+**Proposal:** the server says since when its data counts (`streams_from`), a client sends that with a change that waited,
+and the server refuses one from before.

@@ -26,6 +26,17 @@ pub(crate) fn color(value: &str) -> Result<String> {
     }
 }
 
+/// Refuses to delete something that isn't any more as the person saw it when they were asked.
+/// Without a revision, an older client asks. Hold the lock or the row until it is deleted.
+pub(crate) fn as_seen(seen: Option<i64>, now: i64) -> Result<()> {
+    if seen.is_none_or(|seen| seen == now) {
+        return Ok(());
+    }
+    Err(Error::conflict(
+        "Someone else has changed this meanwhile. Look at it again before you delete it.",
+    ))
+}
+
 /// Seals a text for the record that it belongs to, as 1.x did.
 pub(crate) fn seal(state: &State, scope: &'static str, record: &Id, text: &str) -> Result<String> {
     let context = Context::new(scope).record(record.as_str());

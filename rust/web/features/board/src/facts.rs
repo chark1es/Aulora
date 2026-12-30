@@ -725,6 +725,7 @@ pub fn Files(whole: Whole) -> impl IntoView {
         .card
         .with_untracked(|card| card.as_ref().map(|card| card.board.clone()));
     let tray = Tray::new(board.map_or(Place::Own, Place::Board), MAX_FILES, Some(add));
+    Effect::new(move |_| tray.there.set_value(ids.with(Vec::len)));
     let heading = fresh_id("files");
     view! {
         <Show when=move || any.get() || adds.get()>

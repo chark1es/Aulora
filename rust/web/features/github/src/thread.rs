@@ -127,7 +127,7 @@ impl Thread {
         fn next<T: aulora_client_connections::github::Named + Clone + Send + Sync + 'static>(
             list: List<T>,
         ) -> Option<u32> {
-            list.pages.with_untracked(|pages| pages.next())
+            list.next()
         }
         if let Some(page) = next(self.comments) {
             self.load_comments(page);
@@ -330,11 +330,7 @@ fn changes(thread: Thread) -> AnyView {
     if !files.pages.with_untracked(|pages| pages.is_begun()) {
         thread.load_files(1);
     }
-    let next = move || {
-        files
-            .pages
-            .with_untracked(|pages| pages.next().unwrap_or(1))
-    };
+    let next = move || files.next().unwrap_or(1);
     let more = Signal::derive(move || {
         files.has_more()
             && (files.problem.with(Option::is_some) || files.pages.with(|pages| pages.is_begun()))
@@ -376,13 +372,19 @@ fn composer(thread: Thread) -> AnyView {
     let slot = format!("comment.{place}#{}", thread.number);
     let draft = Draft::new(shell, stream.clone(), slot.clone());
     let text = draft.text;
-    // The GitHub account of words that came back. Everybody sees who has written a comment, so
+    // The GitHub account that the words were begun with. Everybody sees who has written a comment, so
     // they don't go out under another one by themselves.
     let author = Draft::new(shell, stream, format!("{slot}.author"));
     Effect::new(move |_| {
         let is_empty = text.with(|text| text.trim().is_empty());
-        if is_empty && author.text.with(|author| !author.is_empty()) {
+        let has_author = author.text.with(|author| !author.is_empty());
+        if is_empty && has_author {
             author.text.set(String::new());
+        } else if !is_empty && !has_author {
+            let account = links().active(Service::Github).and_then(|one| one.account);
+            if let Some(account) = account.filter(|account| !account.id.is_empty()) {
+                author.text.set(signed(&account.id));
+            }
         }
     });
     let asks = RwSignal::new(false);
@@ -450,9 +452,11 @@ fn composer(thread: Thread) -> AnyView {
         let Some(account) = account.and_then(|one| one.account) else {
             return problem.set(Some("Connect your GitHub account first.".into()));
         };
-        let is_own = author
-            .text
-            .with_untracked(|author| author.is_empty() || *author == signed(&account.id));
+        // There are two if somebody wrote before this browser could read what it had.
+        let own = signed(&account.id);
+        let is_own = author.text.with_untracked(|author| {
+            author.is_empty() || author.split("\n\n").all(|one| one == own)
+        });
         if !is_own && agreed.as_ref() != Some(&account.id) {
             other.set((account.id, account.name));
             return asks.set(true);

@@ -258,6 +258,31 @@ fn sending() -> (Phone, Value) {
     (phone, call)
 }
 
+/// Whoever writes it on the way and sends it after they have arrived means the same moment.
+#[test]
+fn a_meeting_begins_when_it_was_meant_also_after_a_trip() {
+    let mut phone = planned(&[]);
+    phone.press("Meetings");
+    phone.press("Plan a meeting");
+    phone.put(&FORM, 0, "Roadmap");
+    phone.press("People");
+    let theo = person("theo", "Theo Park", None);
+    phone.answer(DIRECTORY, json!({"items": [theo], "next": null}));
+    phone.press("Theo Park");
+    phone.act(&Action::Back);
+    phone.press("Starts at");
+    phone.press("14:00");
+    phone.press("14:05");
+    phone.client.use_zone("Europe/Berlin".into(), |_| HOUR);
+    phone.press("How long");
+    phone.press("1 h");
+    assert_eq!(phone.row("Starts at").detail, "15:05");
+    phone.button(&FORM, "Plan it");
+    let args = phone.args("meetings.create");
+    assert_eq!(args["startsAt"], NOW.unix + 6 * HOUR + 5 * MINUTE);
+    assert_eq!(args["durationMinutes"], 60);
+}
+
 #[test]
 fn a_meeting_that_was_sent_right_before_the_end_is_planned_once() {
     let (phone, first) = sending();
@@ -461,8 +486,9 @@ fn a_host_changes_a_meeting_and_answers_its_door() {
     let args = phone.args("meetings.update");
     let sent = args.as_object().unwrap().iter();
     let sent: Vec<_> = sent.filter(|(_, value)| !value.is_null()).collect();
-    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent.len(), 3, "{sent:?}");
     assert_eq!(args["durationMinutes"], 45);
+    assert_eq!(args["beforeDurationMinutes"], 30);
     phone.finish("meetings.update", Value::Null);
     assert_eq!(phone.title(), "roadmap");
 

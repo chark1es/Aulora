@@ -7,7 +7,7 @@ use super::{
 use crate::{
     desktop::{
         Desktop,
-        tests::{BUSY, compose, settle, start, type_in, windows},
+        tests::{BUSY, ON_LOOK, compose, settle, start, type_in, windows},
     },
     people::id_of,
     update::tests as update,
@@ -1584,6 +1584,72 @@ fn words_that_the_disk_refuses_at_the_end_are_asked_about(cx: &mut TestAppContex
     // One answer is enough, although it tries once more.
     stage.wait("the end", cx, |_, _| crate::session::has_agreed());
     assert!(!cx.has_pending_prompt());
+}
+
+/// The store refuses something at the worst moment: the app has just looked what would be lost, and
+/// goes ahead. Nobody has agreed to lose that.
+fn refuses_after_the_look(asks: bool, cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    stage.rests(cx);
+    let goes_on = hold_the_disk(&stage, cx);
+    let (tells, told) = std::sync::mpsc::channel();
+    cx.update(|cx| {
+        let number = stage.people.read(cx).accounts().all()[0].number;
+        let access = aulora_feature::numbered(number, cx).unwrap();
+        let write = |store: &mut aulora_storage::Store| {
+            let long = "a".repeat(aulora_storage::MAX_DRAFT + 1);
+            let _ = store.save_draft("user:mira", "people.notes", 0, &long);
+        };
+        access.store(write, cx).detach();
+        // By then everybody can know of that.
+        let next = move |_: &mut aulora_storage::Store| {
+            let _ = tells.send(());
+        };
+        access.store(next, cx).detach();
+    });
+    if asks {
+        BUSY.set(Some("A card is still being moved."));
+        cx.update(|cx| stage.desktop.request_quit(cx));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+    }
+    // The first look finds nothing new. If there is another one before the disk is done, it finds
+    // the refusal.
+    let (mut looks, mut goes_on) = (0, Some(goes_on));
+    ON_LOOK.set(Some(Box::new(move || {
+        looks += 1;
+        if looks == 2 {
+            drop(goes_on.take());
+            told.recv_timeout(Duration::from_secs(20)).unwrap();
+        }
+    })));
+    if asks {
+        cx.simulate_prompt_answer("Quit anyway");
+        cx.run_until_parked();
+    } else {
+        cx.update(|cx| stage.desktop.request_quit(cx));
+    }
+    assert!(!cx.has_pending_prompt());
+    // Now the disk goes on in any case.
+    ON_LOOK.set(None);
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    assert!(!crate::session::has_agreed());
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(question, "Quit Aulora without saving your changes?");
+    let lost = "This computer couldn’t save everything that you wrote, and that will be lost.";
+    assert!(detail.contains(lost), "{detail}");
+    BUSY.set(None);
+}
+
+#[gpui::test]
+fn a_refusal_right_after_the_app_has_looked_is_asked_about(cx: &mut TestAppContext) {
+    refuses_after_the_look(false, cx);
+}
+
+#[gpui::test]
+fn a_refusal_right_after_an_answer_is_asked_about_too(cx: &mut TestAppContext) {
+    refuses_after_the_look(true, cx);
 }
 
 /// Whoever wrote it has tried before, and can say so in words of its own. The system asks at any

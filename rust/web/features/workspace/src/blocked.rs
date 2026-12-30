@@ -6,9 +6,9 @@ use crate::{
 };
 use aulora_api::{
     Id,
-    access::{BlockUsers, GetOverrides, Override, Permission, Scope, Target},
+    access::{BlockUsers, Override, Permission, Target},
 };
-use aulora_web_ui::Show;
+use aulora_web_ui::{For, Show};
 use leptos::prelude::*;
 use std::collections::BTreeSet;
 
@@ -20,13 +20,10 @@ fn out(overrides: &[Override]) -> BTreeSet<Id> {
     own.collect()
 }
 
-/// `changed` runs after every change, because the exceptions of the channel are
-/// others then.
+/// They are among the exceptions of the channel, which `found` has for every section that shows them.
 #[component]
-pub(crate) fn Blocked(channel: Id, changed: Callback<()>) -> impl IntoView {
-    let scope = Scope::Channel(channel.clone());
+pub(crate) fn Blocked(channel: Id, found: Asked<Vec<Override>>) -> impl IntoView {
     let channel = StoredValue::new(channel);
-    let found = Asked::new(workspace().shell(), GetOverrides { scope });
     let people = Memo::new(move |_| found.with(|found| out(found)));
     // Only what changes, so that nobody else's change of the last minutes is lost.
     let set = move |user: Id, keep_out: bool| {
@@ -39,31 +36,29 @@ pub(crate) fn Blocked(channel: Id, changed: Callback<()>) -> impl IntoView {
             block,
             unblock,
         };
-        found.then(command, move |()| {
-            changed.try_run(());
-        });
+        found.run(command);
     };
-    let rows = move || {
+    let named = move || {
         let all = people.get().unwrap_or_default().into_iter();
-        let row = move |id: Id| {
-            let name = workspace().name(&id);
-            let back = button("Let them in again", name.clone(), move || {
-                set(id.clone(), false);
-            });
-            crate::asked::row(name, "", back)
-        };
-        all.map(row).collect_view()
+        let all = all.map(|id| (workspace().name(&id), id));
+        all.collect::<Vec<_>>()
+    };
+    let row = move |(name, id): (String, Id)| {
+        let back = button("Let them in again", name.clone(), move || {
+            set(id.clone(), false);
+        });
+        crate::asked::row(name, "", back)
     };
     view! {
         <section aria-labelledby="blocked-title">
             <h3 id="blocked-title">"Kept out"</h3>
             <p class="hint">"They can't see this channel, whatever their roles allow."</p>
-            {found.state()}
             <Show when=move || people.with(|people| people.as_ref().is_some_and(BTreeSet::is_empty))>
                 <p>"Nobody."</p>
             </Show>
             <ul role="list" class="rows">
-                {rows}
+                // The others stay, so that a click on one of them isn't lost when one goes.
+                <For each=named key=Clone::clone children=row />
             </ul>
             {find("Keep someone out", "", Callback::new(move |id| set(id, true)))}
         </section>

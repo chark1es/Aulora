@@ -137,7 +137,13 @@ pub fn list(shell: Shell) -> AnyView {
                     class="button"
                     type="button"
                     disabled=move || hub.is_busy(None)
-                    on:click=move |_| hub.load_owners(next().unwrap_or(1))
+                    on:click=move |_| {
+                        if hub.problem.with_untracked(Option::is_some) {
+                            hub.retry();
+                        } else {
+                            hub.load_owners(untrack(next).unwrap_or(1));
+                        }
+                    }
                 >
                     {move || {
                         if hub.problem.with(Option::is_some) { "Try again" } else { "Show more owners" }

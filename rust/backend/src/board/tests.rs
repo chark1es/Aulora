@@ -171,7 +171,16 @@ async fn a_file_belongs_to_its_board_until_no_card_shows_it() {
     // The other card still has it.
     assert!(released(&server).await.is_empty());
     let card = cards[1].clone();
-    run(&server, "owner", DeleteCard { card }).await.unwrap();
+    run(
+        &server,
+        "owner",
+        DeleteCard {
+            card,
+            revision: None,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(released(&server).await, [id("one"), id("two")]);
     assert!(!held(&server, "one").await);
     let mut db = server.state.pool().acquire().await.unwrap();
@@ -195,7 +204,16 @@ async fn a_file_belongs_to_its_board_until_no_card_shows_it() {
     // The sweep of the files feature takes what is released, and has its turn first.
     while run_next(&server.state).await.unwrap() {}
     let board = private.clone();
-    run(&server, "owner", DeleteBoard { board }).await.unwrap();
+    run(
+        &server,
+        "owner",
+        DeleteBoard {
+            board,
+            revision: None,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(
         code(readable(&server, "mira", private).await),
         Code::NotFound

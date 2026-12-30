@@ -35,6 +35,8 @@ pub(super) struct Beside {
     at: usize,
     /// So often somebody has chosen something. It is nowhere but here.
     chosen: u64,
+    /// Which comparison this is. The next one can show another change at the same place.
+    round: u64,
 }
 
 impl Beside {
@@ -96,6 +98,7 @@ impl DocView {
             .as_ref()
             .is_some_and(|before| before.of.revision == of.revision);
         let chosen = before.as_ref().map_or(0, |before| before.chosen);
+        let round = before.as_ref().map_or(0, |before| before.round + 1);
         let old = before.and_then(|before| Some((before.own?, before.picks, before.at)));
         let (picks, at) = match (&mut own, old) {
             (Some(own), Some((old, picks, at))) => {
@@ -122,7 +125,17 @@ impl DocView {
             picks,
             at,
             chosen,
+            round,
         });
+    }
+
+    /// Whether a click is for what is shown. A pointer can go down on one comparison and up on the
+    /// next, and then nobody has seen what they would take.
+    fn is_seen(&mut self) -> bool {
+        let round = self.beside.as_ref().map(|beside| beside.round);
+        self.pressed
+            .take()
+            .is_none_or(|pressed| Some(pressed) == round)
     }
 
     fn go_to_change(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -143,7 +156,8 @@ impl DocView {
     }
 
     /// Takes theirs for each cell that has no choice yet and still reads as before. Whoever has
-    /// filled many cells doesn't have to go through all of them.
+    /// filled many cells doesn't have to go through all of them. One that would lose the look of a part
+    /// of its text isn't among them.
     fn take_as_before(&mut self, cx: &mut Context<Self>) {
         if let Some(beside) = &mut self.beside
             && let Some(own) = &beside.own
@@ -233,7 +247,7 @@ impl DocView {
             _ if !is_newest => (OLDER.to_owned(), false),
             (Err(at), 0) => (
                 format!(
-                    "Scroll to {} first. A formula only goes into a cell that you see.",
+                    "Scroll to {} first. This only goes into a cell that you see.",
                     own.place(*at)
                 ),
                 false,
@@ -259,9 +273,11 @@ impl DocView {
                     ready,
                     cx,
                     |this, w, cx| {
-                        // The button goes, and the keyboard stays in the document.
-                        w.focus(&this.focus, cx);
-                        this.save_beside(cx);
+                        if this.is_seen() {
+                            // The button goes, and the keyboard stays in the document.
+                            w.focus(&this.focus, cx);
+                            this.save_beside(cx);
+                        }
                     },
                 ))
         });
@@ -270,6 +286,10 @@ impl DocView {
             .role(Role::Group)
             .aria_label("Yours beside how it is now")
             .when(!own.is_empty(), |x| x.track_focus(&self.beside_focus))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.pressed = this.beside.as_ref().map(|beside| beside.round);
+            }))
+            .capture_key_down(cx.listener(|this, _, _, _| this.pressed = None))
             .flex()
             .flex_col()
             .gap_2()
@@ -310,11 +330,17 @@ impl DocView {
                 marks: own.marks(at, side),
                 label,
             };
-            half::drawn(self, half, cx, move |this, cx| this.take_side(side, cx))
+            half::drawn(self, half, cx, move |this, cx| {
+                if this.is_seen() {
+                    this.take_side(side, cx);
+                }
+            })
         };
         let step = |name: &str, label: &'static str, may: bool, to: usize| {
             self.press(name, label, may, cx, move |this, _, cx| {
-                this.go_to_change(to, cx);
+                if this.is_seen() {
+                    this.go_to_change(to, cx);
+                }
             })
         };
         let last = own.len() - 1;
@@ -342,9 +368,11 @@ impl DocView {
                 .children((as_before > 1).then(|| {
                     let words = "Take yours wherever a cell reads as before";
                     self.press("beside.as-before", words, true, cx, |this, w, cx| {
-                        // The button goes.
-                        w.focus(&this.beside_focus, cx);
-                        this.take_as_before(cx);
+                        if this.is_seen() {
+                            // The button goes.
+                            w.focus(&this.beside_focus, cx);
+                            this.take_as_before(cx);
+                        }
                     })
                 }))
         });

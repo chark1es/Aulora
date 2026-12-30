@@ -461,6 +461,24 @@ def try_installer(app, tool, work):
     if ends_with(trial, "/S", "/UPDATE", stop="taken")[0] == 0:
         fail("the installer didn't notice that the new program is gone")
     stopped(app, "taken", True)
+    # An update was interrupted, and the old one can't come back either: something is in its place.
+    # It has to stay, because it is the only one that starts.
+    kept = app.program.with_name("aulora-desktop.old.exe")
+    app.program.rename(kept)
+    app.program.mkdir()
+    if ends_with(trial, "/S", "/UPDATE")[0] == 0:
+        fail("the installer says that it worked without a place for the program")
+    must_start(kept, "a way back that didn't work")
+    if not is_marked(kept):
+        fail("a way back that didn't work changed the old program")
+    app.program.rmdir()
+    ends_with(trial, "/S", "/UPDATE", stop="beside")
+    stopped(app, "beside, after a way back that didn't work", True)
+    # The same with a new one that doesn't start.
+    app.program.rename(kept)
+    app.program.write_bytes(b"")
+    ends_with(trial, "/S", "/UPDATE", stop="beside")
+    stopped(app, "beside, with a program that doesn't start", True)
 
     with small_disk(work / "small", app.size * 2 + 150 * MB) as place:
         program = place / "Aulora/aulora-desktop.exe"

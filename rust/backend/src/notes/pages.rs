@@ -366,6 +366,12 @@ impl Handle for DeleteNote {
         enter(ctx, Permission::DeleteNotes).await?;
         // Meetings first, as when one gets its note.
         crate::meetings::without_note(ctx, &self.note).await?;
+        let find = "SELECT revision FROM notes WHERE id = $1 FOR UPDATE";
+        let revision: Option<i64> = sqlx::query_scalar(find)
+            .bind(self.note.as_str())
+            .fetch_optional(ctx.db())
+            .await?;
+        content::as_seen(self.revision, revision.ok_or_else(Error::not_found)?)?;
         let gone = sqlx::query("DELETE FROM notes WHERE id = $1")
             .bind(self.note.as_str())
             .execute(ctx.db())

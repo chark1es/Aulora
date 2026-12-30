@@ -49,7 +49,7 @@ pub use self::{
     changes::Change,
     docs::{Cells, Doc},
     drive::{Drive, MOST_DECIDED},
-    file::{Sheet, UNREADABLE},
+    file::{How, PutOver, Sheet, UNREADABLE},
     google::Google,
     keeper::{Back, Job, Keeper},
     lists::List,

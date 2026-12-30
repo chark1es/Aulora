@@ -97,7 +97,7 @@ const LIMITS: &str = "Memory and processor";
 pub(crate) const LICENSE: &str = "Commercial license";
 
 /// What the installer makes up if it isn't set.
-const MADE: &str = "generated";
+pub(crate) const MADE: &str = "generated";
 
 pub const SETTINGS: &[Setting] = &[
     set(

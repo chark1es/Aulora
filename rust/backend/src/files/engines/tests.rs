@@ -1056,11 +1056,16 @@ fn an_old_formula_is_only_written_if_it_reads_the_same_cells() {
     }
     // This one reads nothing there.
     assert!(mine(shifted(), "B2*5").is_ok());
-    // Another amount is still that amount.
-    let other = costs("B2", number(80.0), number(90.0));
-    let done = mine(other, "Costs!B2*5").unwrap();
+    // Nobody looks for what has moved: the same or not the same. That goes for each cell there.
+    let other = || costs("B2", number(80.0), number(90.0));
+    assert!(is_moved(&mine(other(), "Costs!B2*5")));
+    assert!(is_moved(&mine(other(), "Costs!A1")));
+    // Somewhere else it changes nothing.
+    let elsewhere = set("D9", CellContent::Empty, number(1.0));
+    let done = mine(elsewhere, "Costs!B2*5").unwrap();
     let found = cells(&done);
     assert_eq!(found[0].1, formula("Costs!B2*5"));
+    assert!(mine(other(), "TODAY()+1").is_ok());
     let renamed = SheetEdit::RenameSheet {
         sheet: "Costs".into(),
         name: "Other".into(),
@@ -1580,12 +1585,124 @@ fn an_old_formula_does_not_take_the_formula_in_front_for_its_own() {
     let head = made(Format::Xlsx, &base, None, Edits::Workbook(theirs)).unwrap();
     let mine = || Edits::Workbook(vec![set("A1", CellContent::Empty, formula("Costs!B2"))]);
     assert!(is_moved(&made(Format::Xlsx, &base, Some(&head), mine())));
-    // With a word beside it, the last row is known, and another one can come behind it.
+    // With a word beside it, the last row is known, and a value can still go there.
     let base = with_costs(vec![("A1", word("Sum")), ("B1", formula("2*2"))]);
     let theirs = Edits::Workbook(vec![costs("A2", CellContent::Empty, word("More"))]);
     let head = made(Format::Xlsx, &base, None, theirs).unwrap();
-    let mine = Edits::Workbook(vec![set("A1", CellContent::Empty, formula("Costs!B1"))]);
+    let mine = Edits::Workbook(vec![costs("C1", CellContent::Empty, number(1.0))]);
     made(Format::Xlsx, &base, Some(&head), mine).unwrap();
+}
+
+/// The council's: a new first purchase came and the last one went, so as many rows hold a formula as
+/// before, and each of them is another one.
+#[test]
+fn nothing_old_goes_into_rows_that_moved_while_as_many_are_left() {
+    let word = |text: &str| CellContent::Text(text.into());
+    let columns = |columns: &str, comes: bool| {
+        let (sheet, columns) = (String::from("Costs"), columns.into());
+        match comes {
+            true => SheetEdit::InsertColumns { sheet, columns },
+            false => SheetEdit::RemoveColumns { sheet, columns },
+        }
+    };
+    let last_row = SheetEdit::RemoveRows {
+        sheet: "Costs".into(),
+        rows: "5".into(),
+    };
+    for (places, beside, [comes, goes]) in [
+        (["A2", "A3", "A4"], "B2", [rows_in_costs("2"), last_row]),
+        (
+            ["B1", "C1", "D1"],
+            "B2",
+            [columns("B", true), columns("E", false)],
+        ),
+    ] {
+        let mut held = vec![("A1", word("Costs"))];
+        let amounts = ["10*1", "20*1", "30*1"].map(formula);
+        held.extend(places.into_iter().zip(amounts));
+        let base = with_costs(held);
+        let first = costs(places[0], CellContent::Empty, formula("5*1"));
+        // The second time one of those that moved has got a note.
+        let note = match places[1] {
+            "A3" => "B3",
+            _ => "C2",
+        };
+        let note = costs(note, CellContent::Empty, word("Original"));
+        let moves = vec![comes, first, goes];
+        let noted = [moves.clone(), vec![note]].concat();
+        for theirs in [moves, noted] {
+            let head = made(Format::Xlsx, &base, None, Edits::Workbook(theirs)).unwrap();
+            let mine = |step| {
+                let steps = Edits::Workbook(vec![step]);
+                made(Format::Xlsx, &base, Some(&head), steps)
+            };
+            let reads = formula(&format!("Costs!{}", places[0]));
+            assert!(is_moved(&mine(set("A1", CellContent::Empty, reads))));
+            let value = costs(beside, CellContent::Empty, number(1.0));
+            assert!(is_moved(&mine(value)), "{places:?}");
+        }
+    }
+}
+
+/// `Sheet1` with two prices and a sum of what a name stands for.
+fn with_names(second: f64, price: &str, rate: &str) -> Vec<u8> {
+    let rows = format!(
+        "<sheetData><row r=\"1\"><c r=\"C1\"><f>Price*Rate</f></c></row>\
+         <row r=\"2\"><c r=\"A2\" t=\"inlineStr\"><is><t>Old</t></is></c>\
+         <c r=\"B2\"><v>10</v></c></row>\
+         <row r=\"3\"><c r=\"A3\" t=\"inlineStr\"><is><t>New</t></is></c>\
+         <c r=\"B3\"><v>{second}</v></c></row></sheetData>"
+    );
+    let names = format!(
+        "</sheets><definedNames><definedName name=\"Price\">{price}</definedName>\
+         <definedName name=\"Rate\">{rate}</definedName></definedNames>"
+    );
+    let change = |name: &str, text: String| match name {
+        "xl/workbook.xml" => text.replace("</sheets>", &names),
+        _ => text.replace("<sheetData/>", &rows),
+    };
+    rewritten(Format::Xlsx, change, None)
+}
+
+/// A formula can say the same in both versions and mean something else.
+#[test]
+fn a_name_that_stands_for_something_else_is_no_name_for_the_same() {
+    let old = "Sheet1!$B$2";
+    let alice = with_names(30.0, old, "2");
+    let taken = || Edits::Workbook(vec![set("B3", number(25.0), number(30.0))]);
+    let solve = |bob: &[u8]| change::mixed(Format::Xlsx, bob, &alice, &taken());
+    solve(&with_names(25.0, old, "2")).unwrap();
+    // Another price, and another number under a name that is no place at all.
+    for bob in [
+        with_names(25.0, "Sheet1!$B$3", "2"),
+        with_names(25.0, old, "3"),
+    ] {
+        match solve(&bob) {
+            Err(Refusal::Moved(why)) => assert!(why.contains("C1"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        // The same for a formula that was written before the name changed.
+        let mine = Edits::Workbook(vec![set("D1", CellContent::Empty, formula("Rate*2"))]);
+        let base = with_names(25.0, old, "2");
+        assert!(is_moved(&made(Format::Xlsx, &base, Some(&bob), mine)));
+    }
+    // What it reads can itself read what somebody has changed.
+    let base = with_costs(vec![("A1", formula("Sheet1!B9")), ("B1", number(1.0))]);
+    let theirs = Edits::Workbook(vec![set("B9", CellContent::Empty, number(7.0))]);
+    let head = made(Format::Xlsx, &base, None, theirs).unwrap();
+    let third = SheetEdit::AddSheet {
+        name: "Third".into(),
+        at: 2,
+    };
+    let written = SheetEdit::Set {
+        sheet: "Third".into(),
+        cell: "A1".into(),
+        seen: CellContent::Empty,
+        content: formula("Costs!A1"),
+        number: None,
+    };
+    let mine = Edits::Workbook(vec![third, written]);
+    assert!(is_moved(&made(Format::Xlsx, &base, Some(&head), mine)));
 }
 
 /// A day is a number that counts from 1900 or from 1904, as the file says.
@@ -1655,6 +1772,20 @@ fn an_old_text_does_not_take_the_look_of_a_word_away() {
         "A1",
         "high tide"
     )));
+    // The words and the looks are the same, and only where the bold ones end isn't.
+    let ends = |bold: &str, plain: &str| {
+        let words = format!("<r><rPr><b/></rPr><t>{bold}</t></r><r><t>{plain}</t></r>");
+        let rows = format!(
+            "<sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is>{words}</is></c></row></sheetData>"
+        );
+        let change = |_: &str, text: String| text.replace("<sheetData/>", &rows);
+        rewritten(Format::Xlsx, change, None)
+    };
+    for (was, is) in [(("AB", "CD"), ("ABC", "D")), (("ABCD", ""), ("AB", "CD"))] {
+        let (was, is) = (ends(was.0, was.1), ends(is.0, is.1));
+        assert!(is_moved(&mine(&was, &is, "A1", "ABCD")));
+        assert!(mine(&was, &was, "A1", "ABCD").is_ok());
+    }
     // It is nothing new for whoever saw it, and another cell has nothing to do with it.
     assert!(mine(&bold, &bold, "A1", "high tide").is_ok());
     assert!(mine(&plain, &bold, "B1", "June").is_ok());
@@ -1774,9 +1905,16 @@ fn a_solution_of_both_versions_takes_no_formula_that_reads_other_cells() {
         solve(&mine, &shifted, amounts),
         ["Costs", "rows or columns"],
     );
-    // Neither is a problem where only a value was changed.
+    // A formula comes along only if all that it reads is the same.
     let dearer = change(vec![costs("B2", number(80.0), number(90.0))]);
-    solve(&dearer, &mine, taken()).unwrap();
+    refused(solve(&dearer, &mine, taken()), ["Sheet1", "C3"]);
+    let wider = change(vec![SheetEdit::SetColumnWidth {
+        sheet: "Costs".into(),
+        columns: "A".into(),
+        width: Some(30.0),
+    }]);
+    solve(&wider, &mine, taken()).unwrap();
+    // One that stays reads what is changed as well as before.
     solve(&mine, &dearer, costs("B2", number(80.0), number(90.0))).unwrap();
     // What isn't read by it doesn't count.
     solve(&shifted, &mine, set("D1", CellContent::Empty, number(1.0))).unwrap();

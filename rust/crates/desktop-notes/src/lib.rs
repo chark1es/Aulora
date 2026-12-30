@@ -17,6 +17,7 @@ use std::rc::Rc;
 use aulora_api::Id;
 use aulora_client_notes::Which;
 use aulora_feature::account;
+use aulora_notebook::Notebook;
 pub(crate) use aulora_notebook::words::named;
 pub use aulora_notebook::{OWN_SLOTS, has_unsaved};
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register as add};
@@ -25,7 +26,7 @@ use gpui::{App, SharedString};
 use jiff::{Timestamp, tz::TimeZone};
 
 use crate::{
-    model::{Model, Rescue},
+    model::Model,
     view::{NotesScreen, What},
 };
 
@@ -33,10 +34,8 @@ const ID: &str = "notes";
 /// So many notes are in Jump: those that changed last. The search finds the others.
 const JUMP: usize = 50;
 
-/// Adds the feature. Call it once, before the first window opens. `rescue` offers words for
-/// copying that have no place any more, because access to the notes has ended.
-pub fn register(rescue: impl Fn(Vec<String>, &mut App) + 'static, cx: &mut App) {
-    cx.set_global(Rescue(Rc::new(rescue)));
+/// Adds the feature. Call it once, before the first window opens.
+pub fn register() {
     add(Notes);
 }
 
@@ -79,6 +78,13 @@ pub fn unsaved_mark(account: u64, cx: &App) -> Option<u64> {
 pub fn unwritten_mark(account: u64, cx: &App) -> Option<u64> {
     let access = aulora_feature::numbered(account, cx)?;
     Model::known(&access, cx)?.read(cx).book()?.unwritten_mark()
+}
+
+/// The lines themselves, for copying. Also if the session has just ended.
+pub fn unwritten_words(account: u64, cx: &App) -> Vec<String> {
+    let model = Model::numbered(account, cx);
+    let book = model.as_ref().and_then(|model| model.read(cx).book());
+    book.map(Notebook::unwritten_words).unwrap_or_default()
 }
 
 impl Feature for Notes {

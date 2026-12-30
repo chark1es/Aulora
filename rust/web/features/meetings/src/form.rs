@@ -1,7 +1,7 @@
 //! Planning a meeting, and changing one. It is a part of its own, for whoever opens it.
 use crate::{
     has,
-    model::{Book, Draft},
+    model::{Book, Draft, on_change},
     plan::NewMeeting,
     time::{offset, zone},
 };
@@ -12,10 +12,10 @@ use aulora_api::{
 };
 use aulora_client_connections::{
     day::{Date, MINUTE, clock, local, read_clock},
-    meeting::Form,
+    meeting::{Form, Noted},
     words::length,
 };
-use aulora_web_ui::{Choice, For, Show, TextArea, TextField, Toggle, merged};
+use aulora_web_ui::{Choice, For, Show, TextArea, TextField, Toggle};
 use aulora_web_workspace::{choose_people, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use std::collections::BTreeSet;
@@ -88,22 +88,20 @@ struct Fields {
     roles: RwSignal<BTreeSet<Id>>,
     /// The links for guests are shown once it is planned.
     guests: RwSignal<bool>,
+    /// Which moment the start is, see [`Form::keep_up`].
+    noted: StoredValue<Option<Noted>>,
 }
 
-/// What the fields with a text have for this form, in the order of [`Fields::texts`]. The names
-/// are for somebody who has to choose.
-fn written(form: &Form) -> [(&'static str, String); 6] {
+/// What the fields with a text have for this form, in the order of [`Fields::texts`].
+fn written(form: &Form) -> [String; 6] {
     let minutes = form.minutes.map(|minutes| minutes.to_string());
     [
-        ("The title", form.title.clone()),
-        ("The description", form.description.clone()),
-        ("The day", form.first.to_string()),
-        ("The start", clock(form.from)),
-        ("The length in minutes", minutes.unwrap_or_default()),
-        (
-            "How many minutes before people can join",
-            form.lead.to_string(),
-        ),
+        form.title.clone(),
+        form.description.clone(),
+        form.first.to_string(),
+        clock(form.from),
+        minutes.unwrap_or_default(),
+        form.lead.to_string(),
     ]
 }
 
@@ -114,8 +112,7 @@ fn set(ids: &[Id]) -> BTreeSet<Id> {
 impl Fields {
     fn new(form: &Form, guests: bool) -> Self {
         let place = form.channel.as_ref().map(ToString::to_string);
-        let [title, description, date, time, minutes, lead] =
-            written(form).map(|(_, text)| RwSignal::new(text));
+        let [title, description, date, time, minutes, lead] = written(form).map(RwSignal::new);
         Self {
             title,
             description,
@@ -128,6 +125,7 @@ impl Fields {
             people: RwSignal::new(set(&form.people)),
             roles: RwSignal::new(set(&form.roles)),
             guests: RwSignal::new(guests),
+            noted: StoredValue::new(form.noted),
         }
     }
 
@@ -142,32 +140,17 @@ impl Fields {
         ]
     }
 
-    /// Others have made `now` of what this form began with. It takes that over where nothing was
-    /// changed here, and says what was changed on both sides.
-    fn follow(self, was: &Form, now: &Form) -> Vec<String> {
-        let mut both = vec![];
-        let texts = self.texts().into_iter().zip(written(was)).zip(written(now));
-        for ((field, (what, was)), (_, now)) in texts {
-            let own = field.get_untracked();
-            if was == now || own == now {
-                continue;
-            }
-            if own == was {
-                field.set(now);
-            } else {
-                both.push(format!("{what} is “{now}” now."));
+    /// Shows what became of the form when it followed the changes of others, or the clocks.
+    fn show(self, form: &Form) {
+        self.noted.set_value(form.noted);
+        for (field, text) in self.texts().into_iter().zip(written(form)) {
+            if field.with_untracked(|own| *own != text) {
+                field.set(text);
             }
         }
-        if self.invite_only.get_untracked() == was.invite_only {
-            self.invite_only.set(now.invite_only);
-        }
-        for (field, was, now) in [
-            (self.people, &was.people, &now.people),
-            (self.roles, &was.roles, &now.roles),
-        ] {
-            field.update(|own| *own = merged(&set(now), &set(was), own));
-        }
-        both
+        self.invite_only.set(form.invite_only);
+        self.people.set(set(&form.people));
+        self.roles.set(set(&form.roles));
     }
 
     /// Tracks all of them.
@@ -186,7 +169,19 @@ impl Fields {
             invite_only: self.invite_only.get(),
             people: self.people.get().into_iter().collect(),
             roles: self.roles.get().into_iter().collect(),
+            noted: self.noted.get_value(),
         })
+    }
+
+    /// Notes which moment the start is after each change of it. This page can be open while somebody
+    /// travels.
+    fn keep_up(self) {
+        if let Ok(mut form) = self.read() {
+            if form.keep_up(&offset) {
+                self.show(&form);
+            }
+            self.noted.set_value(form.noted);
+        }
     }
 }
 
@@ -197,7 +192,7 @@ pub fn form(book: Book) -> AnyView {
         return ().into_any();
     };
     let mut guests = false;
-    let (form, meeting) = match draft {
+    let (mut form, meeting) = match draft {
         Draft::New(starts_at, minutes) => {
             // One that is still on its way, or that came back, comes first.
             let sent = book.new.get_untracked();
@@ -208,7 +203,9 @@ pub fn form(book: Book) -> AnyView {
         }
         Draft::Change(meeting) => (Form::of(&meeting, &offset), Some(*meeting)),
     };
+    form.keep_up(&offset);
     let fields = Fields::new(&form, guests);
+    on_change(move || fields.keep_up());
     let changes = meeting.is_some();
     let open_end = !changes || form.minutes.is_none();
     let lengths = with_own(&LENGTHS, form.minutes);
@@ -338,9 +335,19 @@ fn invitations(fields: Fields) -> AnyView {
             people.with(|people| people.iter().map(|id| workspace().name(id)).collect());
         names.join(", ")
     };
+    // Other clients can invite everyone with one role. It isn't offered here, but whoever changes
+    // such a meeting has to see it, and can take it back.
+    let has_all = move || roles.with(|roles| roles.iter().any(|role| role.as_str() == EVERYONE));
+    let had_all = untrack(has_all);
     let all = move || {
         let mut all = workspace().roles().get();
-        all.retain(|role| role.id.as_str() != EVERYONE);
+        all.retain_mut(|role| {
+            let is_all = role.id.as_str() == EVERYONE;
+            if is_all {
+                role.name = "Everyone in the workspace".into();
+            }
+            !is_all || had_all || has_all()
+        });
         all
     };
     let there = move || !all().is_empty();
@@ -392,25 +399,26 @@ fn save(
         busy.try_set(false);
         problem.try_set(Some(message));
     };
+    untrack(|| fields.keep_up());
+    let read = move || untrack(|| fields.read());
+    let mut form = match read() {
+        Ok(form) => form,
+        Err(message) => return refuse(message.into()),
+    };
     // Another host can have changed it since the form was opened.
     let newest = meeting
         .with_value(|own| own.as_ref().map(|own| own.id.clone()))
         .and_then(|id| untrack(|| book.meeting(&id)));
     if let (Some(was), Some(newest)) = (meeting.get_value(), newest) {
-        let both = fields.follow(&Form::of(&was, &offset), &Form::of(&newest, &offset));
+        let both = form.follow(&Form::of(&was, &offset), &Form::of(&newest, &offset));
+        fields.show(&form);
         meeting.set_value(Some(newest));
-        if !both.is_empty() {
-            let both = both.join(" ");
-            return refuse(format!(
-                "Somebody else has changed this meanwhile. {both} Save again to put yours in its place."
-            ));
+        if let Some(both) = both {
+            return refuse(both);
         }
+        // As the fields have it, because that is compared when it is saved.
+        form = read().unwrap_or(form);
     }
-    let form = untrack(|| fields.read());
-    let form = match form {
-        Ok(form) => form,
-        Err(message) => return refuse(message.into()),
-    };
     if let Some(meeting) = meeting.get_value() {
         let update = match form.update(&meeting, now, &offset) {
             Ok(Some(update)) => update,
@@ -425,7 +433,7 @@ fn save(
                     // another one.
                     busy.try_set(false);
                     let is_open = !fields.title.is_disposed();
-                    if is_open && untrack(|| fields.read()) == Ok(form) {
+                    if is_open && read() == Ok(form) {
                         book.draft.set(None);
                     }
                     book.shell.say("Saved");

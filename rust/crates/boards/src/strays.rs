@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use aulora_api::Id;
+use aulora_client_chat::seen::{self, Seen};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -141,8 +142,17 @@ impl Boards {
         })
     }
 
-    /// Throws one of them away. Nothing brings it back.
-    pub fn drop_stray(&mut self, board: &Id, key: &StrayKey, now: Now) -> Out {
+    /// Throws one of them away. Nothing brings it back. `seen` stands for its text when somebody
+    /// chose that: they can have written on since, or another text of the same place has followed.
+    pub fn drop_stray(&mut self, board: &Id, key: &StrayKey, seen: Seen, now: Now) -> Out {
+        // What was sent stays as it is.
+        if !matches!(key, StrayKey::Mail(_)) {
+            let there = self.strays(board).into_iter().find(|own| own.key == *key);
+            if !there.is_some_and(|there| seen.is(&there.text)) {
+                self.out.tell(seen::CHANGED);
+                return self.finish(now);
+            }
+        }
         match key {
             StrayKey::Mail(number) => self.give_up(*number, now),
             StrayKey::Board(spot) => self.discard_board(board, spot, now),

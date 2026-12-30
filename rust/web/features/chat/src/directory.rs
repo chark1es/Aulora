@@ -72,7 +72,7 @@ impl Folds {
     fn has(&self, key: &str) -> bool {
         self.0
             .text
-            .with(|text| text.split(' ').any(|own| own == key))
+            .with(|text| text.split_whitespace().any(|own| own == key))
     }
 
     fn fold(&self, key: &str, folded: bool) {
@@ -80,7 +80,8 @@ impl Folds {
             return;
         }
         self.0.text.update(|text| {
-            let kept = text.split(' ').filter(|own| !own.is_empty() && *own != key);
+            // Also over the gap that a draft has where this browser said late what it had.
+            let kept = text.split_whitespace().filter(|own| *own != key);
             let kept: Vec<&str> = kept.chain(folded.then_some(key)).collect();
             *text = kept.join(" ");
         });

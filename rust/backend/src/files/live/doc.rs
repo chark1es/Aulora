@@ -318,8 +318,6 @@ pub(super) struct Unit {
     /// Where it leads, by its place in [`Tab::links`].
     pub link: Option<u32>,
     pub lock: Option<&'static str>,
-    /// This edit types it. How Google dresses it is only a guess.
-    pub fresh: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -377,29 +375,6 @@ impl Par {
     pub fn text(&self) -> String {
         self.units.iter().map(|unit| unit.letter).collect()
     }
-}
-
-/// Whether the letters that were there before an edit look in `b` as in `a`. Both have the same text.
-pub(super) fn same_looks(
-    (a, looks): (&Par, &[TextFormat]),
-    (b, others): (&Par, &[TextFormat]),
-) -> bool {
-    // Not bold is what a letter is that says nothing of it.
-    let plain = |looks: &[TextFormat], unit: &Unit| {
-        let mut look = looks.get(unit.look as usize).cloned().unwrap_or_default();
-        for mark in [
-            &mut look.bold,
-            &mut look.italic,
-            &mut look.underline,
-            &mut look.strike,
-        ] {
-            *mark = mark.filter(|is| *is);
-        }
-        look.color = look.color.map(|color| color.to_ascii_lowercase());
-        look
-    };
-    let mut both = a.units.iter().zip(&b.units);
-    both.all(|(a, b)| a.fresh || plain(looks, a) == plain(others, b))
 }
 
 // --- Reading ---
@@ -497,7 +472,6 @@ impl Reader<'_> {
                     look: 0,
                     link: None,
                     lock: Some(object(&piece.other)),
-                    fresh: false,
                 });
                 continue;
             };
@@ -518,7 +492,6 @@ impl Reader<'_> {
                     look,
                     link,
                     lock: waits.then_some(SUGGESTED),
-                    fresh: false,
                 });
             }
         }
@@ -921,27 +894,6 @@ impl Tab {
         let mut found = Vec::new();
         walk(&self.body, &mut found);
         found
-    }
-
-    /// Whether others have given anything in this tab another look or link than it should have after
-    /// an edit. Both read the same.
-    pub fn is_redressed(&self, now: &Self) -> bool {
-        let link = |tab: &Self, unit: &Unit| {
-            let link = unit.link.and_then(|at| tab.links.get(at as usize));
-            link.cloned()
-        };
-        let differs = |a: &Par, b: &Par| {
-            if !a.touched {
-                return a.whole != b.whole;
-            }
-            let mut both = a.units.iter().zip(&b.units);
-            let same = both.all(|(a, b)| a.fresh || link(self, a) == link(now, b));
-            !same || !same_looks((a, &self.looks), (b, &now.looks))
-        };
-        let (mut own, mut theirs) = (Vec::new(), Vec::new());
-        paragraphs(&self.body, &mut own);
-        paragraphs(&now.body, &mut theirs);
-        own.into_iter().zip(theirs).any(|(a, b)| differs(a, b))
     }
 
     /// Its paragraphs and tables as they stand in each other, in the order that the wire counts

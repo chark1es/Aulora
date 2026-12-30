@@ -132,6 +132,14 @@ pub fn unwritten_mark(account: u64, cx: &App) -> Option<u64> {
         .unwritten_mark()
 }
 
+/// The words themselves, for copying. Also if the session has just ended.
+pub fn unwritten_words(account: u64, cx: &App) -> Vec<String> {
+    let kept = cx.try_global::<Kept>().into_iter().flat_map(|kept| &kept.0);
+    let mut models = kept.map(|model| model.read(cx));
+    let model = models.find(|model| model.access().number() == account);
+    model.map(Model::unwritten_words).unwrap_or_default()
+}
+
 struct Connections;
 impl Feature for Connections {
     fn manifest(&self) -> Manifest {

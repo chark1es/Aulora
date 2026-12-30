@@ -5,7 +5,7 @@ use super::{
     backup::{self, Reference, archive_of, references},
     database::{Accounts, database_exists, quoted, quoted_in},
     replaced::{BEFORE, COPY, FAILED, beside, comment_on, kept_mark, set_aside},
-    store::Store,
+    store::{Digested, Store},
 };
 use crate::{
     Clock, Env, Settings, administration, attachments,
@@ -89,6 +89,16 @@ fn compare(wanted: &BTreeMap<String, Reference>, manifest: &Manifest, report: &m
 /// manifest says nothing. What the database doesn't know can't be wrong.
 fn is_right(object: &Object, reference: Option<&Reference>) -> bool {
     reference.is_none_or(|reference| reference.matches(&object.sha256, object.bytes))
+}
+
+/// Whether the backup's copy may take the place of the other bytes that are in the bucket. Only
+/// what the restored database recorded can say so. What it doesn't know can be a file of the
+/// database that is kept for the way back, and then nothing tells which of the two is damaged.
+fn is_better(object: &Object, there: &Digested, reference: Option<&Reference>) -> bool {
+    reference.is_some_and(|reference| {
+        reference.matches(&object.sha256, object.bytes)
+            && !reference.matches(&there.sha256, there.bytes)
+    })
 }
 
 /// Every key version that some sealed value in the database names. It looks at
@@ -341,6 +351,9 @@ pub(super) async fn returned(pool: &PgPool, now: i64) -> anyhow::Result<Vec<Stri
 /// Makes every client load its streams anew. One that was here while the other database was
 /// live has a cursor that would fit events in this one which it never saw. Behind the current
 /// time no cursor fits, because nobody gets a thousand events each second.
+///
+/// The same goes for bots that ask for their events, which learn that they missed some, and for the
+/// versions of files: a device can still have a change of one that this database never had.
 pub(super) async fn renew_streams(pool: &PgPool) -> anyhow::Result<()> {
     let now = Clock::System.now();
     let mut tx = pool.begin().await?;
@@ -349,6 +362,10 @@ pub(super) async fn renew_streams(pool: &PgPool) -> anyhow::Result<()> {
         "UPDATE stream_heads SET head = greatest(head + 1, $1)",
         // What is older than the new heads would count as a gap anyway.
         "DELETE FROM stream_events WHERE $1::bigint > 0",
+        "UPDATE bot_event_places SET last = greatest(last + 1, $1), pruned = greatest(last + 1, $1)",
+        "DELETE FROM bot_events WHERE $1::bigint > 0",
+        "SELECT setval('file_revisions_id_seq', greatest(last_value + 1, $1))
+         FROM file_revisions_id_seq",
     ] {
         sqlx::query(sql).bind(now).execute(&mut *tx).await?;
     }
@@ -529,14 +546,54 @@ impl<'a> Restore<'a> {
         Ok(gone)
     }
 
-    /// Whose data is live here. `None` without an owner, and on a machine that lost its data.
-    async fn lives_here(&self) -> Option<String> {
-        let pool = self.accounts.server.pool().await.ok()?;
-        let id = sqlx::query_scalar("SELECT id FROM workspace WHERE claimed_at IS NOT NULL")
-            .fetch_optional(&pool)
-            .await;
+    /// Whose data is live here. `None` without an owner, and on a machine that lost its data. An
+    /// error says that there is something, and that nobody can tell whose it is.
+    async fn lives_here(&self) -> anyhow::Result<Option<String>> {
+        let live = &self.accounts.server.database;
+        if !database_exists(&self.admin, live).await? {
+            return Ok(None);
+        }
+        // Its tables belong to this role, also if the serving one has lost its rights.
+        let pool = self.accounts.owner.pool().await?;
+        let id: sqlx::Result<Option<String>> = async {
+            // A setup that never came this far. The catalog can be read without any right.
+            let has_one: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM pg_catalog.pg_class
+                    WHERE relname = 'workspace' AND relkind = 'r')",
+            )
+            .fetch_one(&pool)
+            .await?;
+            if !has_one {
+                return Ok(None);
+            }
+            sqlx::query_scalar("SELECT id FROM workspace WHERE claimed_at IS NOT NULL")
+                .fetch_optional(&pool)
+                .await
+        }
+        .await;
         stopping::close(&pool).await;
-        id.ok().flatten()
+        id.with_context(|| format!("the database {live} doesn't say whose it is"))
+    }
+
+    /// Why this backup may not simply take the place of what is live here. Another server's can
+    /// have the same name, because that is only a time.
+    pub async fn foreign(&self, manifest: &Manifest) -> Option<String> {
+        let theirs = manifest.workspace.as_ref()?;
+        match self.lives_here().await {
+            Ok(ours) => ours.is_some_and(|ours| ours != *theirs).then(|| {
+                format!(
+                    "it is a backup of another server, {}. With --force its data takes the place \
+                     of yours",
+                    manifest.origin
+                )
+            }),
+            Err(e) => Some(format!(
+                "nobody can tell whether it is a backup of this server or of another one, because \
+                 the data that is here can't be read: {e:#}. It is from {}. With --force it takes \
+                 the place of what is here",
+                manifest.origin
+            )),
+        }
     }
 
     async fn remove(&self, database: &str) -> anyhow::Result<()> {
@@ -582,18 +639,11 @@ impl<'a> Restore<'a> {
                 _ => report.notes.push(without.into()),
             }
         }
-        // Another server's can have the same name, because that is only a time.
         let mut foreign = 0;
         if mode == Mode::Replace
-            && let Some(theirs) = &manifest.workspace
-            && let Some(ours) = self.lives_here().await
-            && *theirs != ours
+            && let Some(why) = self.foreign(manifest).await
         {
-            report.problems.push(format!(
-                "it is a backup of another server, {}. With --force its data takes the place of \
-                 yours",
-                manifest.origin
-            ));
+            report.problems.push(why);
             foreign = 1;
         }
         for (keys, what) in [
@@ -767,7 +817,7 @@ impl<'a> Restore<'a> {
         let altered: BTreeSet<&String> = manifest.altered.iter().collect();
         let store = Store::of_server(self.env)?.context("set S3_ENDPOINT_URL first")?;
         store.create().await?;
-        let mut returned = 0;
+        let (mut returned, mut left) = (0, 0);
         for (key, object) in &manifest.objects {
             let reference = wanted.get(key);
             let is_right = !altered.contains(key) && is_right(object, reference);
@@ -781,9 +831,13 @@ impl<'a> Restore<'a> {
                 }
                 continue;
             }
-            if !is_right && (there.is_some() || reference.is_some_and(|r| r.given_up)) {
-                // The backup's copy isn't the right one, so what is there can only be better. And
-                // nobody waits any more for what was given up.
+            let goes = match &there {
+                Some(there) => is_better(object, there, reference),
+                // Nobody waits any more for what was given up.
+                None => is_right || reference.is_none_or(|r| !r.given_up),
+            };
+            if !goes {
+                left += usize::from(there.is_some() && reference.is_none());
                 continue;
             }
             let file = self.archive.object(&object.sha256);
@@ -806,6 +860,12 @@ impl<'a> Restore<'a> {
         report
             .notes
             .push(format!("{returned} stored files were put back"));
+        if left > 0 {
+            report.notes.push(format!(
+                "{left} stored files that this database doesn't know are others here than in the \
+                 backup, and stay as they are"
+            ));
+        }
         Ok(read)
     }
 
@@ -951,9 +1011,7 @@ impl<'a> Restore<'a> {
             ..Report::default()
         };
         let pool = self.accounts.owner.with_database(&name).pool().await?;
-        let whole = self
-            .settle(&pool, force, &Bucket::default(), &mut report)
-            .await;
+        let whole = self.fits(&pool, force, &mut report).await;
         let renewed = renew_streams(&pool).await;
         stopping::close(&pool).await;
         if whole? {
@@ -965,6 +1023,18 @@ impl<'a> Restore<'a> {
             ));
         }
         Ok(report)
+    }
+
+    /// Whether everything is here that the database from before a restore needs, to be live
+    /// again: its keys, which can have been removed since, and its files.
+    async fn fits(&self, pool: &PgPool, force: bool, report: &mut Report) -> anyhow::Result<bool> {
+        let mut used = sealed_versions(pool).await?;
+        used.extend(attachments::sealing_versions(pool).await?);
+        check_keys(&used, &keys::inspect(pool, &self.settings).await?, report);
+        if !report.problems.is_empty() && !force {
+            return Ok(false);
+        }
+        self.settle(pool, force, &Bucket::default(), report).await
     }
 
     /// The databases with this between the live one's name and a time, the oldest first.
@@ -1094,6 +1164,28 @@ mod tests {
         );
         assert!(!is_right(&object("bb"), Some(&given_up("aa"))));
         assert!(is_right(&object("aa"), Some(&given_up("aa"))) && is_right(&object("bb"), None));
+        // Over other bytes goes only what the database knows as right, and never over the right
+        // ones. Without a digest both can be right.
+        let there = |sha: &str| Digested {
+            sha256: sha.into(),
+            bytes: 3,
+        };
+        assert!(is_better(
+            &object("aa"),
+            &there("bb"),
+            Some(&reference("aa"))
+        ));
+        assert!(!is_better(
+            &object("bb"),
+            &there("aa"),
+            Some(&reference("aa"))
+        ));
+        assert!(!is_better(&object("aa"), &there("bb"), None));
+        let unknown = Reference {
+            sha256: None,
+            ..reference("aa")
+        };
+        assert!(!is_better(&object("aa"), &there("bb"), Some(&unknown)));
         assert!(reference("aa").wrong(None) && !reference("aa").wrong(Some(("aa", 3))));
         let wanted = [
             ("good".to_owned(), reference("aa")),

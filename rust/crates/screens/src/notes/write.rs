@@ -109,7 +109,7 @@ impl Seen<'_> {
         let done = Act::Done(id.clone());
         let copy = Act::Copy(id.clone());
         let buttons = if page.is_gone() && page.is_unsaved() {
-            let discard = self.ask(Sure::Discard(id.clone()));
+            let discard = self.ask(Sure::Discard(id.clone(), page.seen()));
             vec![
                 main(Act::AsNew(id.clone()), "Make a new note of it"),
                 other(copy, "Copy"),

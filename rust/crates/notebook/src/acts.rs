@@ -209,7 +209,7 @@ impl Notebook {
                     // Someone can have gone on writing here.
                     let same = |page: &Page| page.title() == text.title && page.body() == text.body;
                     if page.is_some_and(same) {
-                        out = self.discard(&from, now);
+                        out = self.with(&from, now, |page, _| page.give_up(now));
                     }
                     created(&value, &mut out);
                 }

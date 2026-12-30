@@ -153,11 +153,11 @@ pub struct Helper {
     originals: Arc<Copies>,
     desk: Arc<Desk<Done>>,
     events: Receiver<Done>,
-    /// For the files that go to Drive.
+    /// For all the files that somebody chooses.
     crew: Crew,
 }
 
-/// So many files for Drive are opened and copied at the same time.
+/// So many files that somebody chose are opened and copied at the same time.
 const AT_ONCE: usize = 4;
 /// If nothing of a file has come for so long, the app that has it hangs.
 const PATIENCE: Duration = Duration::from_secs(120);
@@ -264,9 +264,9 @@ impl Helper {
     }
 
     /// Does something for a file in another thread. `tell` gets what came of it there, or nothing
-    /// if it broke off, hangs, or could never begin. Files for Drive wait for each other, because
-    /// somebody can pick any number of them, so say its number if it is for one. Everything else
-    /// has a thread of its own: a message takes only a few files, and another app can take its time.
+    /// if it broke off, hangs, or could never begin. Files that somebody chose wait for each
+    /// other, because they can be many and large, so say its number if it is for one. Those for
+    /// messages and cards go ahead of those for Drive. Everything else has a thread of its own.
     pub fn apart<T: 'static>(
         &self,
         file: Option<u64>,
@@ -277,10 +277,10 @@ impl Helper {
     }
 
     fn begin(&self, file: Option<u64>, piece: Piece) {
-        if file.is_some_and(is_original) {
-            self.crew.give(piece);
-        } else {
-            piece.run();
+        match file {
+            Some(file) if is_original(file) => self.crew.give(piece),
+            Some(_) => self.crew.give_first(piece),
+            None => piece.run(),
         }
     }
 
@@ -448,7 +448,8 @@ fn take_file(
     copy
 }
 
-fn lost(error: &io::Error) -> Lost {
+/// Why there is no copy, for somebody to read.
+pub fn lost(error: &io::Error) -> Lost {
     match error.kind() {
         ErrorKind::FileTooLarge => Lost::TooLarge,
         ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Lost::Full,
@@ -1041,7 +1042,7 @@ mod tests {
 
     /// Each of them can be a file that a slow app hands over, and stays open while it is copied.
     #[test]
-    fn hundreds_of_files_for_drive_are_opened_a_few_at_a_time() {
+    fn hundreds_of_files_are_opened_a_few_at_a_time() {
         const ALL: u64 = 200;
         /// It is empty, and says how many of them there are.
         struct Open(Arc<AtomicUsize>);
@@ -1057,33 +1058,38 @@ mod tests {
                 self.0.fetch_sub(1, SeqCst);
             }
         }
-        let phone = Phone::new("many");
-        let helper = phone.helper();
-        let (open, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        for at in 0..ALL {
-            let file = (1 << 62) + at;
-            let whose = helper.whose(file, MIRA.into());
-            let (open, most) = (open.clone(), most.clone());
-            let opens = move || {
-                most.fetch_max(open.fetch_add(1, SeqCst) + 1, SeqCst);
-                Ok(Source::Stream(Box::new(Open(open))))
-            };
-            let mut random = [0; 16];
-            random[..8].copy_from_slice(&at.to_be_bytes());
-            helper.take_for((1, file), whose, opens, None, random);
-        }
-        let end = Instant::now() + Duration::from_secs(20);
-        let mut done = 0_u64;
-        while done < ALL {
-            assert!(Instant::now() < end, "only {done} are copied");
-            thread::sleep(Duration::from_millis(2));
-            for one in helper.events() {
-                assert!(matches!(one, Done::Taken { copy: Ok(_), .. }), "{one:?}");
-                done += 1;
+        // Those for Drive, for a card, and for messages.
+        for (name, first) in [("many", 1 << 62), ("card", (1 << 40) + 1), ("chat", 1)] {
+            let phone = Phone::new(name);
+            let helper = phone.helper();
+            let (open, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+            for at in 0..ALL {
+                let file = first + at;
+                let whose = helper.whose(file, MIRA.into());
+                let (open, most) = (open.clone(), most.clone());
+                let opens = move || {
+                    most.fetch_max(open.fetch_add(1, SeqCst) + 1, SeqCst);
+                    Ok(Source::Stream(Box::new(Open(open))))
+                };
+                let mut random = [0; 16];
+                random[..8].copy_from_slice(&at.to_be_bytes());
+                helper.take_for((1, file), whose, opens, None, random);
             }
+            let end = Instant::now() + Duration::from_secs(20);
+            let mut done = 0_u64;
+            while done < ALL {
+                assert!(Instant::now() < end, "only {done} are copied");
+                thread::sleep(Duration::from_millis(2));
+                for one in helper.events() {
+                    // Only Drive has to take an empty one. Here it counts how many there are at once.
+                    let is_copied = matches!(one, Done::Taken { copy: Ok(_), .. });
+                    assert!(is_copied || name != "many", "{one:?}");
+                    done += 1;
+                }
+            }
+            let most = most.load(SeqCst);
+            assert!((1..=AT_ONCE).contains(&most), "{most} at once for {name}");
         }
-        let most = most.load(SeqCst);
-        assert!((1..=AT_ONCE).contains(&most), "{most} at once");
     }
 
     /// It gives a part, and then nothing more until the other end is gone.

@@ -355,19 +355,23 @@ impl Talks {
         self.finish(step, now)
     }
 
-    /// What nobody has but the memory, because the disk refused it.
+    /// What nobody has but the memory, because the disk refused it: drafts, and the new text of
+    /// messages that are being changed.
     fn unkept(&self) -> impl Iterator<Item = &str> {
-        let texts = self.unkept.values().filter_map(|keep| match keep {
-            Keep::Draft { text, .. } => Some(text.as_str()),
-            _ => None,
+        let texts = self.unkept.values().flat_map(|keep| match keep {
+            Keep::Draft { text, .. } => vec![text.as_str()],
+            Keep::Unfinished(unfinished) => {
+                let edits = unfinished.edits.iter();
+                edits.map(|(_, text)| text.as_str()).collect()
+            }
+            _ => vec![],
         });
         texts.filter(|text| !text.trim().is_empty())
     }
 
-    /// Stands for the words that only the memory has: the store couldn't take them, or hasn't been
-    /// given them, because it can't say yet what is there. Another number after each change, and
-    /// nothing if there are none.
-    pub fn unwritten_mark(&self) -> Option<u64> {
+    /// The words that only the memory has, each with its channel and its place there: the store
+    /// couldn't take them, or hasn't been given them, because it can't say yet what is there.
+    fn unwritten(&self) -> BTreeSet<(Id, String, String)> {
         let mut all = BTreeSet::new();
         let mut add = |channel: &Id, name: String, text: &str| {
             if !text.trim().is_empty() {
@@ -395,12 +399,24 @@ impl Talks {
                 add(channel, slot.name(), text);
             }
         }
-        if all.is_empty() {
-            return None;
-        }
+        all
+    }
+
+    /// Stands for the words that only the memory has. Another number after each change, and nothing
+    /// if there are none.
+    pub fn unwritten_mark(&self) -> Option<u64> {
+        let all = self.unwritten();
         let mut mark = DefaultHasher::new();
         all.hash(&mut mark);
-        Some(mark.finish())
+        (!all.is_empty()).then(|| mark.finish())
+    }
+
+    /// These words, for copying.
+    pub fn unwritten_words(&self) -> Vec<String> {
+        self.unwritten()
+            .into_iter()
+            .map(|(.., text)| text)
+            .collect()
     }
 
     /// The last view of a conversation is gone. What someone wrote in it is kept.

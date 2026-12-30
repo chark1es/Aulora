@@ -31,7 +31,7 @@ use crate::{
     back::{Backs, Gone},
     changes::Changes,
     docs::Docs,
-    file::{EDITS_SLOT, News as Learned, Sheets},
+    file::{EDITS_SLOT, News as Learned, PutOver, Sheets},
     google,
     hub::{Acted, Asked, Hub, NO_CHANCE, OFFLINE, parsed},
     keeper::{Back, Came as Kept, Job, Slot, WORK, Work as Stored},
@@ -544,11 +544,11 @@ impl Drive {
         (result, self.finish(now))
     }
 
-    /// After [`Sheet::stop`]: puts all of this person's text over the version that is shown now. If
-    /// that isn't possible, this is false and nothing has changed. [`Sheet::can_put_over`] says so
-    /// before.
-    pub fn put_over(&mut self, file: &Id, now: Now) -> (bool, Out) {
-        let done = self.sheets.put_over(&mut self.hub, file, now);
+    /// After [`Sheet::stop`]: does what [`Sheet::put_over`] has `offered` with this person's text. If
+    /// there is another version by now, or something else would come of it, this is false and nothing
+    /// has changed: nobody has seen that yet.
+    pub fn put_over(&mut self, file: &Id, offered: PutOver, now: Now) -> (bool, Out) {
+        let done = self.sheets.put_over(&mut self.hub, file, offered, now);
         (done, self.finish(now))
     }
 
@@ -1721,6 +1721,11 @@ impl Drive {
             Asked::OpenDoc(doc) => self.docs.opened(hub, &doc, parsed(answer), now),
             Asked::ReadDoc { doc, round } => {
                 self.docs.read(hub, &doc, round, parsed(answer), now);
+                self.soon(now);
+            }
+            Asked::Known { doc, round } => {
+                self.docs.known(hub, &doc, round, parsed(answer), now);
+                self.soon(now);
             }
             Asked::Cells { doc, round } => {
                 self.docs.cells(hub, &doc, round, parsed(answer), now);

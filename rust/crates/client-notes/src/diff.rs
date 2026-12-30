@@ -32,6 +32,12 @@ fn line<'a>(kind: Kind) -> impl Fn(&&'a str) -> Line<'a> {
     move |&text| Line { kind, text }
 }
 
+/// Whether so many lines are too many to compare one by one. The product can be more than a number
+/// has room for, in a browser with 32 bits.
+fn is_large(old: usize, new: usize) -> bool {
+    old.saturating_mul(new) > MAX_CELLS
+}
+
 /// How many lines two texts have in common at their starts and at their ends.
 fn ends(a: &[&str], b: &[&str]) -> (usize, usize) {
     let start = a.iter().zip(b).take_while(|(a, b)| a == b).count();
@@ -51,7 +57,7 @@ pub fn lines<'a>(before: &'a str, after: &'a str) -> Vec<Line<'a>> {
     let (start, end) = ends(&a, &b);
     let (old, new) = (&a[start..a.len() - end], &b[start..b.len() - end]);
     let mut all: Vec<Line<'a>> = a[..start].iter().map(line(Kind::Same)).collect();
-    if old.len() * new.len() > MAX_CELLS {
+    if is_large(old.len(), new.len()) {
         all.extend(old.iter().map(line(Kind::Removed)));
         all.extend(new.iter().map(line(Kind::Added)));
     } else {
@@ -68,7 +74,7 @@ pub fn added<'a>(before: &'a str, after: &'a str) -> Vec<&'a str> {
     let (a, b) = (split(before), split(after));
     let (start, end) = ends(&a, &b);
     let (old, new) = (&a[start..a.len() - end], &b[start..b.len() - end]);
-    if old.len() * new.len() <= MAX_CELLS {
+    if !is_large(old.len(), new.len()) {
         let all = lines(before, after).into_iter();
         let added = all.filter(|line| line.kind == Kind::Added);
         return added.map(|line| line.text).collect();
@@ -208,6 +214,13 @@ mod tests {
         assert_eq!((all[0].text, all[1201].text), ("start", "end"));
         assert!(all[1..601].iter().all(|line| line.kind == Kind::Removed));
         assert!(all[601..1201].iter().all(|line| line.kind == Kind::Added));
+    }
+
+    #[test]
+    fn more_lines_than_a_number_has_room_for_are_many() {
+        let half = 1 << (usize::BITS / 2);
+        assert!(is_large(half, half) && is_large(usize::MAX, 2));
+        assert!(!is_large(500, 500) && is_large(500, 501) && !is_large(usize::MAX, 0));
     }
 
     #[test]

@@ -292,6 +292,14 @@ impl Segment {
     }
 }
 
+/// Puts a number in its place, once. A stream has few segments, and the browser would have to load
+/// the code of a set for them.
+fn add(numbers: &mut Vec<i64>, number: i64) {
+    if let Err(at) = numbers.binary_search(&number) {
+        numbers.insert(at, number);
+    }
+}
+
 /// One stream's index, fully in memory.
 #[derive(Default)]
 struct Channel {
@@ -503,10 +511,10 @@ impl Store {
             return Ok(None);
         }
         let replaced: HashSet<String> = newest.keys().cloned().collect();
-        let mut removed: BTreeSet<i64> = replaced
-            .iter()
-            .filter_map(|id| channel.places.get(id).map(|place| place.0))
-            .collect();
+        let mut removed: Vec<i64> = vec![];
+        for (number, _) in replaced.iter().filter_map(|id| channel.places.get(id)) {
+            add(&mut removed, *number);
+        }
         let mut groups = vec![];
         // Rewrite each segment that held an older revision, so that edited and
         // deleted words are gone from disk with this commit.
@@ -529,7 +537,7 @@ impl Store {
                 break;
             }
             fresh.extend(channel.segments[&number].entries(&replaced));
-            removed.insert(number);
+            add(&mut removed, number);
         }
         fresh.sort_by_key(|entry| entry.meta.order);
         while fresh.len() > MAX_SEGMENT {
@@ -558,7 +566,7 @@ impl Store {
         Ok(Some(IndexUpdate {
             writes,
             indexed: channel.live - gone + new,
-            removed: removed.into_iter().collect(),
+            removed,
             added,
         }))
     }

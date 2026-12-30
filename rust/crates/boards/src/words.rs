@@ -1,12 +1,17 @@
 //! What a person reads or hears, where every client says the same.
 
-use aulora_api::board::{Board, CardSummary, GithubTarget, github_link};
+use aulora_api::board::{Board, CardSummary, GithubTarget, MAX_FILES, github_link};
 use aulora_client_board::{Live, Refusal};
 
 use crate::{BoardSpot, Spot};
 
 pub(crate) const BOARD_GONE: &str =
     "This board isn’t here any more. It was deleted, or you can’t see it now.";
+/// Beside a card that takes no more of the files that somebody chose for it.
+pub fn too_many_files() -> String {
+    format!("A card can have up to {MAX_FILES} files, so not all of them were added.")
+}
+
 pub(crate) const CARD_GONE: &str = "This card isn’t here any more.";
 pub(crate) const COLUMN_GONE: &str = "Its column isn’t there any more.";
 pub(crate) const LABEL_GONE: &str = "Its label isn’t there any more.";

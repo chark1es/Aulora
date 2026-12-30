@@ -136,6 +136,12 @@ impl Handle for DeleteTag {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         enter(ctx, Permission::DeleteNotes).await?;
         hold(ctx, true).await?;
+        let find = "SELECT revision FROM note_tags WHERE id = $1";
+        let revision: Option<i64> = sqlx::query_scalar(find)
+            .bind(self.tag.as_str())
+            .fetch_optional(ctx.db())
+            .await?;
+        content::as_seen(self.revision, revision.ok_or_else(Error::not_found)?)?;
         let gone = sqlx::query("DELETE FROM note_tags WHERE id = $1")
             .bind(self.tag.as_str())
             .execute(ctx.db())

@@ -34,6 +34,11 @@ python3 -I "$here/owner.py" $api "$(setup_token)" > /dev/null
 client enroll > "$work/factor"
 first=$(backup)
 
+step 'a restore keeps a database that only the first key opens'
+ctl restore "$first" --replace > "$work/output" 2>&1 || { cat "$work/output"; fail 'the restore'; }
+ctl go-live
+proxy_ready
+
 step 'two new local keys, as the guide has it'
 # By hand: the old key goes into the list, and a new one with the next number takes its place.
 new_key() {
@@ -116,8 +121,10 @@ echo '{"1":{"AULORA_ENCRYPTION_KEY":"another"}}' > "$site/old-key-1.json"
 if ctl key remove 1 --yes 2> "$work/errors"; then fail 'it trusts a file that it never looked at'; fi
 grep -q 'is there already' "$work/errors" || { cat "$work/errors"; fail 'it failed otherwise'; }
 mv "$site/old-key-1.json" "$work/another.json"
-ctl key remove 1 --yes
+ctl key remove 1 --yes > "$work/output"
 server_ready
+grep -q '^  aulora_before_' "$work/output" ||
+  { cat "$work/output"; fail 'nobody hears that the way back from the restore needs it'; }
 python3 -I - "$site/old-key-1.json" <<'PY'
 import json, sys
 
@@ -127,6 +134,12 @@ assert names == {"1": ["AULORA_EKM_PROVIDER", "AULORA_ENCRYPTION_KEY"]}, names
 PY
 retired | has '"2"' || fail 'another key went with it'
 if retired | has '"1"'; then fail 'it is still in the settings'; fi
+
+step 'without that key nothing goes back to the database from before the restore'
+if ctl restore --undo > "$work/output" 2>&1; then fail 'it went back to data that nobody can read'; fi
+grep -q "key version 1 can't be read" "$work/output" || { cat "$work/output"; fail 'it failed otherwise'; }
+proxy_ready
+[ "$(active)" = '4 vault' ]
 
 step 'a backup from now needs no key that is gone'
 good=$(backup)

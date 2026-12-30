@@ -191,8 +191,9 @@ The server does that in [`fit`](../../backend/src/files/engines/fit/mod.rs) and 
 Three more questions belong to it. `Document::ids` says what a file knows its slides or its sheets by: two slides can
 look the same, and a sheet can get the name of another one. A new one gets a number by chance. The next one after the
 highest could be that of a slide that somebody has just removed, and other programs do that, so what PowerPoint and Excel
-write into each one is compared too. `Document::reads` says which cells a new
-formula would read, and by which sheets, because only the formulas that were there move along when rows do. What an
+write into each one is compared too. `Document::reads` says which cells a
+formula would read, on which sheets, whether that is all, and whether it goes through a name. What names and tables stand
+for is in `Document::defined`. Only the formulas that were there move along when rows do. What an
 edit puts something else in place of, such as a link or a colour, is in the models.
 
 Files that go through another program in between can differ in their markup alone. They are refused too, and the

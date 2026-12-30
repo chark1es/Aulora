@@ -5,7 +5,7 @@ use aulora_api::{
     access::Permission,
     board::{
         Board as ApiBoard, BoardSnapshot, BoardSummary, Card, CardSnapshot, CardSummary,
-        ChecklistItem, Column, Comment, CommentPage, Label, Priority, Timer,
+        ChecklistItem, Column, Comment, CommentPage, Label, MAX_FILES, Priority, Timer,
     },
 };
 use aulora_boards::{BoardSpot, Spot};
@@ -486,6 +486,37 @@ fn a_card_shows_all_of_it_and_changes_with_a_tap() {
     assert_eq!(sent["dueAt"], json!(1_801_699_199_000_i64));
 }
 
+/// The menu of a line is open while somebody else gives it other words.
+#[test]
+fn a_line_with_new_words_is_not_removed_unseen() {
+    let mut phone = Phone::at_card();
+    let mut card = whole(2, "Card c1");
+    let item = card.checklist[0].id.clone();
+    phone.opens(Pane::Item(id("c1"), item.clone()));
+    assert_eq!(status(&mut phone.client), "Rope");
+    card.checklist[0].text = "Confirm the new room".into();
+    phone.changes("card:c1", 2, "card", value(card));
+    // The finger was on it already.
+    phone.does_board(Act::RemoveItem(id("c1"), item.clone(), "Rope".into()));
+    assert!(phone.left("board.update_card").is_empty());
+    // The menu closes with the tap. On the card the line stands there with its new words.
+    let said = status(&mut phone.client);
+    assert!(said.starts_with("Someone else changed this"), "{said}");
+    assert_eq!(phone.row("Confirm the new room").check, Some(false));
+
+    let menu = Pane::Item(id("c1"), item);
+    phone.opens(menu.clone());
+    assert_eq!(status(&mut phone.client), "Confirm the new room");
+    phone.tap("Remove");
+    let sent = &phone.left("board.update_card")[0]["args"];
+    assert_eq!(sent["checklist"], json!([]));
+    // A refusal that comes while a menu is open leaves there what the menu is about.
+    phone.opens(menu);
+    phone.refuse("board.update_card", Code::Invalid);
+    let said = status(&mut phone.client);
+    assert_eq!(said, "Not like this.\nConfirm the new room");
+}
+
 #[test]
 fn two_people_write_the_same_title() {
     let mut phone = Phone::at_card();
@@ -782,6 +813,51 @@ fn what_did_not_get_in_waits_on_the_board() {
     assert_eq!(made["args"]["column"], "todo");
     let state = view(&mut phone.client).status.unwrap();
     assert_eq!(state, "Everything that you wrote is where it belongs.");
+}
+
+#[test]
+fn a_card_from_a_link_keeps_the_link_for_copying() {
+    let link = "https://github.com/acme/app/issues/12";
+    let mut phone = Phone::at_board();
+    let text = Text::Board(id("b"), BoardSpot::NewCard("todo".into()));
+    phone.opens(Pane::Write(text.clone()));
+    phone.writes_in(&text, link, false);
+    phone.does_board(Act::Save(text));
+    phone.client.back();
+    let made = phone.left("board.create_card").remove(0);
+    phone.refuses(&made, Code::Invalid, "Too many cards.");
+    let (account, board) = (phone.account, id("b"));
+    let card = phone.client.walled(account, &board, "todo", 2).unwrap();
+    assert_eq!(card.tile.title, "acme/app #12");
+    phone.act(&card.more.unwrap());
+    assert_eq!(phone.row("What you wrote").detail, link);
+    phone.client.hints();
+    phone.tap("Copy");
+    assert!(phone.client.hints().contains(&Hint::Copy(link.into())));
+}
+
+#[test]
+fn a_card_says_what_is_too_many_before_the_phone_reads_any_of_it() {
+    let mut phone = Phone::at_card();
+    let (account, card) = (phone.account, id("c1"));
+    let mut numbers = vec![];
+    while let Some(file) = phone
+        .client
+        .attach_to_card(account, &card, "ladder.jpg".into())
+    {
+        numbers.push(file);
+        assert!(numbers.len() <= MAX_FILES);
+    }
+    // Each has a number only if the app may read it.
+    assert_eq!(numbers.len(), MAX_FILES);
+    let said = status(&mut phone.client);
+    assert!(said.starts_with("A card can have up to 20 files"), "{said}");
+    // Whoever takes one out has a place again.
+    phone.client.drop_coming(account, numbers[0]);
+    let next = phone
+        .client
+        .attach_to_card(account, &card, "rope.jpg".into());
+    assert!(next.is_some());
 }
 
 #[test]
@@ -1093,9 +1169,12 @@ fn nothing_is_deleted_without_a_question() {
     assert!(phone.left("board.delete_card").is_empty());
     phone.act(&Action::Back);
     assert_eq!(view(&mut phone.client).shape.title, "Trail");
-    phone.opens(Pane::Ask(Ask::DeleteCard(id("c1"))));
-    phone.does_board(Act::Sure(Ask::DeleteCard(id("c1"))));
-    assert_eq!(phone.left("board.delete_card").len(), 1);
+    let ask = Ask::DeleteCard(id("c1"), 1);
+    phone.opens(Pane::Ask(ask.clone()));
+    phone.does_board(Act::Sure(ask));
+    let sent = phone.left("board.delete_card");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["args"]["revision"], 1);
     // On the board, where the card goes once the server says so.
     assert!(view(&mut phone.client).shape.wall.is_some());
 }

@@ -776,6 +776,14 @@ impl Client {
         sent.is_ok()
     }
 
+    /// Somebody signs out there. Nobody could hang up any more.
+    pub(crate) fn leave_call(&mut self, account: u64) {
+        let view = self.calling.calls.as_ref().and_then(Calls::view);
+        if view.is_some_and(|(number, _)| number == account) {
+            self.do_in_call(account, &Act::Leave);
+        }
+    }
+
     pub(crate) fn do_in_call(&mut self, account: u64, act: &Act) {
         match act {
             Act::Look(channel) => {

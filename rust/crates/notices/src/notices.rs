@@ -381,6 +381,10 @@ impl Notices {
             let said = said.and_then(|said| said.message.as_ref());
             if let Some(seq) = said.map(|message| message.seq) {
                 mark(accounts, one, &SeeThread { thread, seq }, now, &mut step);
+            } else {
+                self.with(accounts, number, &mut step, now, |one, _| {
+                    one.see_thread(&thread);
+                });
             }
         } else {
             let ids = [id.to_owned()];
@@ -602,7 +606,7 @@ fn server(accounts: &dyn Host, number: u64, now: Now) -> i64 {
     time.unwrap_or(now.unix)
 }
 
-fn mark<C: Command>(
+pub(crate) fn mark<C: Command>(
     accounts: &mut dyn Host,
     one: &mut One,
     command: &C,

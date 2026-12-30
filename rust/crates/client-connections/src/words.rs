@@ -2,6 +2,9 @@
 
 use crate::day::{DAY, HOUR, MINUTE, Offset, local};
 
+/// Instead of the form that somebody wanted, because another one isn't finished.
+pub const DRAFTED: &str = "This is a draft that you began before. Save or discard it first.";
+
 pub fn count(number: u64, one: &str, many: &str) -> String {
     if number == 1 {
         format!("1 {one}")

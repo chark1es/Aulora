@@ -19,11 +19,11 @@ use crate::{
     seats::{self, Seat},
 };
 use aulora_api::{
-    Code, Command, Id, Query,
+    Code, Command, Failure, Id, Query,
     calls::{
         CallChange, CallKind, Calls, DeclineCall, GetCall, GetGrant, GetRelay, Granted, JoinCall,
-        LeaveCall, ReportConnected, SetMedia, ShareScreen, ShareState, StartCall, StayInCall,
-        VideoCodec,
+        LeaveCall, Media, ReportConnected, SetMedia, ShareScreen, ShareState, StartCall,
+        StayInCall, VideoCodec,
     },
     meetings::JoinMeeting,
     read,
@@ -34,6 +34,7 @@ use aulora_client_calls::{
     entry, granted, meeting_entry,
     moderate::Powers,
     network::{Network, Step as Saving},
+    newest::Newest,
     scribe::Scribing,
 };
 use aulora_web_call::{
@@ -178,6 +179,10 @@ pub struct Desk {
     floating: StoredValue<Option<(Picture, Size)>>,
     /// What the engine was asked for after both.
     asked: StoredValue<BTreeMap<Picture, Size>>,
+    /// What the server hears about the microphone and the camera, for each seat.
+    reports: StoredValue<Newest<(Id, i64), Media>>,
+    /// Whether a voice stays out of a transcript.
+    choices: StoredValue<Newest<Id, bool>>,
     /// The identity of whoever shares, or nothing.
     sharer: StoredValue<String>,
     stream: StoredValue<Option<Subscription>, LocalStorage>,
@@ -362,6 +367,8 @@ impl Desk {
             shown: StoredValue::new(BTreeMap::new()),
             floating: StoredValue::new(None),
             asked: StoredValue::new(BTreeMap::new()),
+            reports: StoredValue::new(Newest::default()),
+            choices: StoredValue::new(Newest::default()),
             sharer: StoredValue::new(String::new()),
             stream: StoredValue::new_local(None),
             tab: StoredValue::new_local(None),
@@ -861,12 +868,43 @@ impl Desk {
             match live.send(new_id(), order, args).await {
                 Ok(output) => done(Some(output)),
                 Err(failure) => {
-                    // The page says by itself that nobody is signed in any more.
-                    if failure.code != Code::SignInRequired {
-                        self.shell.tell(failure.message);
-                    }
+                    self.complain(failure);
                     done(None);
                 }
+            }
+        });
+    }
+
+    fn complain(self, failure: Failure) {
+        // The page says by itself that nobody is signed in any more.
+        if failure.code != Code::SignInRequired {
+            self.shell.tell(failure.message);
+        }
+    }
+
+    /// Begins or ends a share. An end that has no answer is said again, and the person only hears of
+    /// that after the last time.
+    fn say_share(self, command: ShareScreen) {
+        let (live, round) = (self.shell.live(), self.round.get_value());
+        spawn_local(async move {
+            let args = serde_json::to_value(&command).unwrap_or_default();
+            let order = Order::of::<ShareScreen>();
+            let (state, mut failure) = match live.send(new_id(), order, args).await {
+                Ok(output) => (read::<ShareState>(&output), None),
+                Err(failure) => (None, Some(failure)),
+            };
+            let ShareScreen { share, on, .. } = command;
+            if let Some(failure) = failure.take_if(|_| on) {
+                self.complain(failure);
+            }
+            if self.round.get_value() != round {
+                return;
+            }
+            self.act(|session, now| session.share_told(&share, on, state, now));
+            let is_unheard =
+                |all: &Option<Session>| all.as_ref().is_some_and(Session::is_end_unheard);
+            if let Some(failure) = failure.filter(|_| self.session.with_value(is_unheard)) {
+                self.complain(failure);
             }
         });
     }
@@ -933,35 +971,23 @@ impl Desk {
                 self.follow_media();
                 let is_quiet = media.muted || media.deafened;
                 devices::keep_muted(is_quiet.then_some(&call));
-                let command = SetMedia {
-                    call,
-                    generation,
-                    muted: Some(media.muted || media.deafened),
-                    deafened: Some(media.deafened),
-                    camera: Some(media.camera),
-                };
-                self.run(&command, |_| {});
+                let seat = (call, generation);
+                let say = |all: &mut Newest<_, _>| all.say(seat.clone(), media);
+                if let Some(media) = self.reports.try_update_value(say).flatten() {
+                    self.say_media(seat, media);
+                }
             }
             Step::Share {
                 call,
                 generation,
                 share,
                 on,
-            } => {
-                let command = ShareScreen {
-                    call,
-                    generation,
-                    share: share.clone(),
-                    on,
-                };
-                let round = self.round.get_value();
-                self.run(&command, move |answer| {
-                    if on && self.round.get_value() == round {
-                        let state = answer.as_ref().and_then(read::<ShareState>);
-                        self.act(|session, _| session.share_told(&share, state));
-                    }
-                });
-            }
+            } => self.say_share(ShareScreen {
+                call,
+                generation,
+                share,
+                on,
+            }),
             Step::Leave { call, generation } => {
                 self.run(&LeaveCall { call, generation }, |_| {});
             }
@@ -973,6 +999,26 @@ impl Desk {
                 self.run(&ReportConnected { call, generation }, |_| {});
             }
         }
+    }
+
+    /// Tells the server, and after its answer whatever has changed since.
+    fn say_media(self, seat: (Id, i64), media: Media) {
+        let command = SetMedia {
+            call: seat.0.clone(),
+            generation: seat.1,
+            muted: Some(media.muted || media.deafened),
+            deafened: Some(media.deafened),
+            camera: Some(media.camera),
+        };
+        let round = self.round.get_value();
+        self.run(&command, move |_| {
+            let next = self.reports.try_update_value(|all| all.told(&seat));
+            if let Some(media) = next.flatten()
+                && self.round.get_value() == round
+            {
+                self.say_media(seat, media);
+            }
+        });
     }
 
     /// Asks for a seat, and gives the answer to the session if it is still about the

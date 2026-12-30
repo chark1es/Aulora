@@ -77,8 +77,11 @@ pub enum ItemChange {
         id: String,
         text: Writing,
     },
+    /// Only as long as it says what the person saw when they chose this. They can have opened a
+    /// menu or a dialog long before.
     Remove {
         id: String,
+        text: String,
     },
     /// In front of another one, or to the end.
     Move {
@@ -147,11 +150,6 @@ pub(crate) fn moved<T: Clone + PartialEq>(
     (next != list).then_some(next)
 }
 
-fn text_of<'a>(list: &'a [ChecklistItem], id: &str) -> Option<&'a str> {
-    let item = list.iter().find(|item| item.id == id)?;
-    Some(&item.text)
-}
-
 impl ItemChange {
     /// `Err` means that somebody changed the same line.
     fn over(&self, list: &[ChecklistItem]) -> Result<Option<Vec<ChecklistItem>>, ()> {
@@ -178,7 +176,11 @@ impl ItemChange {
                 }
                 _ => return Err(()),
             },
-            Self::Remove { id } => next.retain(|item| item.id != *id),
+            Self::Remove { id, text } => match find(id) {
+                Some(at) if list[at].text.trim() != text.trim() => return Err(()),
+                Some(at) => drop(next.remove(at)),
+                None => return Ok(None),
+            },
             Self::Move { id, before } => {
                 return Ok(moved(list, |item| &item.id, id, before.as_deref()));
             }
@@ -228,14 +230,6 @@ impl Change {
         match self {
             Self::Title(writing) => write!(title, writing, new.title),
             Self::Notes(writing) => write!(notes, writing, now.notes),
-            // Whoever removes a line means the words that they saw.
-            Self::Item(ItemChange::Remove { id })
-                if text_of(&seen.checklist, id)
-                    .zip(text_of(&now.checklist, id))
-                    .is_some_and(|(old, new)| old != new) =>
-            {
-                return Next::Contested;
-            }
             Self::Item(change) => match change.over(&now.checklist) {
                 Ok(Some(list)) => next.checklist = Some(list),
                 Ok(None) => return Next::Nothing,
@@ -407,15 +401,16 @@ pub(crate) mod tests {
         let (id, before) = ("3".to_owned(), Some("1".to_owned()));
         let next = list(ItemChange::Move { id, before });
         assert_eq!(next.iter().map(|i| &*i.id).collect::<String>(), "312");
-        let id = "1".to_owned();
-        assert_eq!(list(ItemChange::Remove { id }).len(), 2);
+        let (id, text) = ("1".to_owned(), "Ladder".to_owned());
+        assert_eq!(list(ItemChange::Remove { id, text }).len(), 2);
         let (id, text) = ("2".to_owned(), write("Rope", "Long rope"));
         assert_eq!(list(ItemChange::Write { id, text })[1].text, "Long rope");
         // What is gone can't be ticked, and new words for it aren't lost.
         let id = || "gone".to_owned();
         let done = true;
         assert_eq!(over(ItemChange::Tick { id: id(), done }), Next::Nothing);
-        assert_eq!(over(ItemChange::Remove { id: id() }), Next::Nothing);
+        let text = "Ladder".to_owned();
+        assert_eq!(over(ItemChange::Remove { id: id(), text }), Next::Nothing);
         let text = write("Rope", "Long rope");
         assert_eq!(over(ItemChange::Write { id: id(), text }), Next::Contested);
         let (id, text) = ("2".to_owned(), write("Cord", "Long rope"));
@@ -424,17 +419,24 @@ pub(crate) mod tests {
 
     #[test]
     fn a_line_with_new_words_isnt_removed_with_the_old_ones() {
-        let (seen, mut now) = (card(), card());
-        let remove = |id: &str| Change::Item(ItemChange::Remove { id: id.to_owned() });
+        let mut now = card();
+        let remove = |id: &str, text: &str| {
+            let (id, text) = (id.to_owned(), text.to_owned());
+            Change::Item(ItemChange::Remove { id, text })
+        };
         now.checklist[0].text = "Long ladder".into();
         now.checklist[1].done = true;
-        assert_eq!(remove("1").over(&seen, &now), Next::Contested);
-        // Whoever has seen the new words means them.
-        let left = sent(remove("1").over(&now, &now)).checklist.unwrap();
-        assert_eq!(left, [item("2", "Rope", true)]);
-        // A tick changes nothing about what the line says.
-        let left = sent(remove("2").over(&seen, &now)).checklist.unwrap();
-        assert_eq!(left, [item("1", "Long ladder", false)]);
+        // Also if the new words were here already when they chose, in a dialog with the old ones.
+        for seen in [&card(), &now] {
+            assert_eq!(remove("1", "Ladder").over(seen, &now), Next::Contested);
+            // Whoever has seen the new words means them.
+            let left = sent(remove("1", "Long ladder").over(seen, &now));
+            assert_eq!(left.checklist.unwrap(), [item("2", "Rope", true)]);
+            // A tick changes nothing about what the line says.
+            let left = sent(remove("2", "Rope").over(seen, &now));
+            let wanted = [item("1", "Long ladder", false)];
+            assert_eq!(left.checklist.unwrap(), wanted);
+        }
     }
 
     #[test]

@@ -16,6 +16,8 @@ const UNSURE: &str =
     "Aulora doesn’t know whether it was planned. Look for it before you plan it again.";
 const UNANSWERED: &str = "The server hasn’t answered yet. This page asks again by itself, and the \
                           meeting is planned only once.";
+const BEHIND: &str = "You planned another meeting here earlier, and it isn’t done yet. It goes on once you \
+                      have planned or closed this one.";
 
 /// The form and what was made of it are stored together, so that neither is ever there alone.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -38,6 +40,9 @@ pub struct NewMeeting {
     kept: Kept,
     /// Nothing before it is sent. After a refusal it stays until its form is closed.
     pub rough: RwSignal<Option<Rough>>,
+    /// Those from before that, the newest first. This browser can say late that it has one. Each goes
+    /// on once the one before it is done, and nobody writes in the form any more.
+    behind: RwSignal<Vec<Rough>>,
     pub problem: RwSignal<Option<String>>,
     /// Where somebody was when they sent it from this page.
     from: StoredValue<Option<Route>>,
@@ -59,28 +64,47 @@ impl NewMeeting {
             asked,
             kept,
             rough: RwSignal::new(None),
+            behind: RwSignal::new(vec![]),
             problem: RwSignal::new(None),
             from: StoredValue::new(None),
             sending: RwSignal::new(false),
             waits: StoredValue::new(false),
             tries: StoredValue::new(0),
         };
-        // One from before the page was loaded again. This browser can say late what it has. That
-        // comes first then, and what was written meanwhile stands behind it.
-        Effect::new(move |_| {
-            let text = kept.text.get();
-            if text.is_empty() || text == new.words() {
-                return;
-            }
-            let first = text.split("\n\n").next().unwrap_or_default();
-            // One from another version can't be read, and is of no use.
-            if let Some(rough) = aulora_api::decode(first.as_bytes()) {
-                new.rough.set(Some(rough));
-                new.write_down();
-                new.leave(false);
-            }
-        });
+        kept.keeps(move || new.words(), move |left| new.found(left));
         new
+    }
+
+    /// One from before the page was loaded again, or from before a long time without the server.
+    fn found(self, left: &str) {
+        // One from another version can't be read, and is of no use.
+        let Some(left) = aulora_api::decode::<Rough>(left.as_bytes()) else {
+            return;
+        };
+        let is_open = self.is_open();
+        if !is_open && self.rough.with_untracked(Option::is_none) {
+            self.rough.set(Some(left));
+            return self.leave(false);
+        }
+        self.behind.update(|behind| behind.push(left));
+        if is_open {
+            self.problem.set(Some(BEHIND.into()));
+        }
+    }
+
+    /// The last one is done, and its form is gone. One from before that goes on.
+    fn next(self) {
+        let next = self
+            .behind
+            .try_update(|behind| (!behind.is_empty()).then(|| behind.remove(0)));
+        let next = next.flatten();
+        if next.is_none() {
+            return;
+        }
+        self.from.set_value(None);
+        self.tries.set_value(0);
+        self.rough.set(next);
+        self.leave(false);
     }
 
     /// Nobody may change it now, or send another one of it. Tracks it.
@@ -109,22 +133,18 @@ impl NewMeeting {
         }
         self.rough.set(None);
         self.problem.set(None);
-        self.write_down();
+        self.next();
+        self.kept.keeps_now();
     }
 
+    /// What there is to keep, the oldest first, as [`Kept::keeps`] gives it back. Tracks it.
     fn words(self) -> String {
-        let text = self.rough.with_untracked(|rough| {
-            let rough = rough.as_ref()?;
-            serde_json::to_string(rough).ok()
-        });
-        text.unwrap_or_default()
-    }
-
-    fn write_down(self) {
-        let (kept, text) = (self.kept.text, self.words());
-        if kept.with_untracked(|there| *there != text) {
-            kept.set(text);
-        }
+        let text = |rough: &Rough| serde_json::to_string(rough).ok();
+        let mut all: Vec<String> = self
+            .behind
+            .with(|behind| behind.iter().rev().filter_map(text).collect());
+        all.extend(self.rough.with(|rough| rough.as_ref().and_then(text)));
+        all.join("\n\n")
     }
 
     fn is_open(self) -> bool {
@@ -147,7 +167,7 @@ impl NewMeeting {
             return self.back(UNSURE.into());
         }
         self.sending.set(true);
-        self.write_down();
+        self.kept.keeps_now();
         let stored = self.kept.stores();
         // An older one can have left already, so nobody says that of it.
         if is_new && stored.is_none() {
@@ -191,7 +211,7 @@ impl NewMeeting {
                 title.clone_from(&rough.form.title);
             }
         });
-        self.write_down();
+        self.kept.keeps_now();
         if !self.is_open() {
             let title = title.trim();
             self.shell
@@ -206,10 +226,15 @@ impl NewMeeting {
             .with_untracked(|rough| rough.as_ref().is_some_and(|rough| rough.guests));
         self.rough.set(None);
         self.problem.set(None);
-        self.write_down();
+        let from = self.from.get_value();
+        self.from.set_value(None);
         if self.is_open() {
+            // The next one goes on once the form is gone: see [`NewMeeting::closed`].
             self.asked.set(None);
+        } else {
+            self.next();
         }
+        self.kept.keeps_now();
         let Some(meeting) = meeting else {
             return self.shell.tell(UNSURE);
         };
@@ -219,8 +244,6 @@ impl NewMeeting {
         }
         self.shell.say("Your meeting is planned");
         // Only for whoever is still where they sent it.
-        let from = self.from.get_value();
-        self.from.set_value(None);
         if from.is_some() {
             self.shell.follow(from.as_ref(), &Route::Meeting(meeting));
         }

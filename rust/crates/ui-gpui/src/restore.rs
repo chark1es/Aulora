@@ -886,7 +886,7 @@ mod tests {
         window
             .update(&mut v.cx, |s, w, cx| {
                 s.join_desktop(Some(&parked), cx);
-                assert_eq!(s.take_over(&parked, w, cx), [""; 0]);
+                assert!(s.take_over(&parked, w, cx).is_empty());
                 let (_, tab) = s.open_tabs()[0];
                 let title = s.views.boards[&tab].fields()[1];
                 assert_eq!(title.read(cx).content, "Bring a lamp");

@@ -25,6 +25,10 @@ with its seats, rooms and LiveKit, stays in [`calls`](../calls/README.md).
   above their own. Someone with an equal role isn't above, or most hosts couldn't act at all. In any other
   call they have no more rights than before.
 
+- **A change that waited undoes no later one.** `meetings.update` has what the person saw of each thing that they change:
+  texts, lists, the start, the length and how early people can join. If somebody else has made another one of it since,
+  the server refuses. In the forms a day and a time are one start, so two hosts who each change one of them never make a
+  third start of it (`Form::follow` in `aulora-client-connections`).
 - **A meeting can have one note.** `meetings.note` makes it or returns the one there is. It is an ordinary
   [note](../notes/README.md) with the meeting's title: whoever may see notes can read it, also without seeing the
   meeting. Clients say so before the first one is made. `Meeting.note` is only there for people who may see notes.

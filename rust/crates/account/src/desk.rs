@@ -418,14 +418,15 @@ impl<K: KeyProvider + 'static> Desk<K> {
             // Before the sign-in is forgotten, because nobody looks for the store after that.
             drop(self.mark(owner));
         }
-        self.act(|accounts, _| accounts.leave(number))
+        self.act(|accounts, now| accounts.leave(number, now))
     }
 
-    /// Ends the connection, then blocks the store, tells the server, and deletes the key and the
-    /// data.
+    /// Blocks the store, tells the server, and deletes the key and the data.
     fn part(&mut self, number: u64) -> Step {
         let owner = self.owners.remove(&number);
         let shelf = owner.and_then(|owner| self.shelves.remove(&owner));
+        // Before the account goes, or whoever waits for the end is let go in between.
+        self.going += usize::from(shelf.is_some());
         let ends = |one: &Do| matches!(one, Do::Send { ask, .. } if ask.path == path::SIGN_OUT);
         let mut revoke = None;
         let step = self.act(|accounts, now| {
@@ -445,7 +446,6 @@ impl<K: KeyProvider + 'static> Desk<K> {
         self.revoking
             .extend(ticket.map(|ticket| (ticket, (revoke, answers))));
         let (ask, tell) = (self.tell.clone(), self.tell.clone());
-        self.going += 1;
         shelf.sign_out(
             move || {
                 let Some(ticket) = ticket else { return true };
@@ -601,7 +601,7 @@ mod tests {
     use std::sync::Mutex;
 
     use aulora_api::{Id, Server, SessionOver, identity::DeleteAccount};
-    use aulora_api_client::{Origin, Secret};
+    use aulora_api_client::{News, Origin, Secret};
     use aulora_storage::{KeyError, SqliteBackend, VaultKeys};
     use zeroize::Zeroizing;
 
@@ -884,34 +884,57 @@ mod tests {
 
     #[test]
     fn the_end_waits_for_a_sign_out_and_the_word_to_the_server() {
-        let (mut desk, happened, number, _) = online("gina");
-        desk.orders();
-        desk.sign_out(number);
-        let (guard, done) = mpsc::channel::<()>();
-        desk.finish(guard);
-        let mut told = false;
-        while desk.is_leaving() {
-            assert_eq!(done.try_recv(), Err(mpsc::TryRecvError::Empty));
-            desk.handle(happened.recv_timeout(SOON).unwrap());
-            for order in desk.orders() {
-                if let Do::Send { ticket, .. } = order {
-                    told = true;
-                    let reply = Some(Reply {
-                        status: 200,
-                        body: "{}".into(),
-                    });
-                    let refused = None;
-                    desk.hear_of(Event::Replied {
-                        ticket,
-                        reply,
-                        refused,
-                    });
+        for (user, is_slow) in [("gina", false), ("ida", true)] {
+            let (mut desk, happened, number, _) = online(user);
+            desk.orders();
+            if is_slow {
+                desk.holds_keys();
+            }
+            desk.sign_out(number);
+            let (guard, done) = mpsc::channel::<()>();
+            desk.finish(guard);
+            if is_slow {
+                // The store has let go of its guard, so only the sign-out still has one.
+                let (sender, idle) = mpsc::channel();
+                desk.store(number, |_| (), move |()| sender.send(()).unwrap());
+                idle.recv_timeout(SOON).unwrap();
+                let keeps = |one: Do| match one {
+                    Do::Keep { ticket, .. } => Some(ticket),
+                    _ => None,
+                };
+                let ticket = desk.orders().into_iter().find_map(keeps).unwrap();
+                // The key store answers only now, while somebody waits for the end already.
+                desk.hear_of(Event::Saved {
+                    ticket,
+                    kept: true,
+                    gone: Departed::Gone,
+                });
+                assert!(desk.accounts().all().is_empty() && desk.is_leaving());
+            }
+            let mut told = false;
+            while desk.is_leaving() {
+                assert_eq!(done.try_recv(), Err(mpsc::TryRecvError::Empty), "{user}");
+                desk.handle(happened.recv_timeout(SOON).unwrap());
+                for order in desk.orders() {
+                    if let Do::Send { ticket, .. } = order {
+                        told = true;
+                        let reply = Some(Reply {
+                            status: 200,
+                            body: "{}".into(),
+                        });
+                        let refused = None;
+                        desk.hear_of(Event::Replied {
+                            ticket,
+                            reply,
+                            refused,
+                        });
+                    }
                 }
             }
+            assert!(told, "{user}");
+            let ended = done.recv_timeout(SOON);
+            assert_eq!(ended, Err(mpsc::RecvTimeoutError::Disconnected), "{user}");
         }
-        assert!(told);
-        let ended = done.recv_timeout(SOON);
-        assert_eq!(ended, Err(mpsc::RecvTimeoutError::Disconnected));
     }
 
     /// The disk takes a while, or the app ends right after somebody has signed out.
@@ -921,21 +944,32 @@ mod tests {
         desk.orders();
         desk.holds_keys();
         let step = desk.sign_out(number);
-        assert!(step.told.is_empty(), "{:?}", step.told);
+        let is_link = |one: &Told| {
+            matches!(
+                one,
+                Told::News {
+                    news: News::Link(_),
+                    ..
+                }
+            )
+        };
+        assert!(step.told.iter().all(is_link), "{:?}", step.told);
         let is_leaving = |desk: &Played| {
             let account = desk.accounts().account(number);
             account.is_some_and(|account| account.is_leaving())
         };
         assert!(is_leaving(&desk) && desk.is_leaving());
-        // A second click changes nothing, and nobody tells the server yet.
+        // A second click changes nothing, and nobody tells the server yet. Only the connection is
+        // over at once.
         desk.sign_out(number);
         let keeps = |desk: &Played| {
-            let mut all = desk.orders().into_iter().map(|one| match one {
+            let mut all = desk.orders().into_iter().filter_map(|one| match one {
                 Do::Keep {
                     ticket,
                     saved,
                     gone,
-                } => (ticket, saved.accounts.len(), gone),
+                } => Some((ticket, saved.accounts.len(), gone)),
+                Do::Close { .. } => None,
                 other => panic!("{other:?}"),
             });
             let one = all.next();

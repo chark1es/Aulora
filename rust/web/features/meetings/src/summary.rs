@@ -99,12 +99,18 @@ pub fn section(sheet: Sheet) -> AnyView {
         summary().is_some() && detail.with(|one| one.as_ref().is_some_and(may))
     };
     let (asking, editing) = (RwSignal::new(false), RwSignal::new(false));
+    // When the summary had been corrected last as somebody began to ask for a new one. The server
+    // refuses that if there is a newer correction, also if it came while the question was open:
+    // nobody has read it then.
+    let seen = StoredValue::new(None::<i64>);
+    let begin = move |_| {
+        seen.set_value(detail.with_untracked(|one| one.as_ref()?.summary_edited_at));
+        asking.set(true);
+    };
     let ask = Callback::new(move |()| {
         let command = Summarize {
             transcript: sheet.id.get_value(),
-            // The question has said what is lost of this. The server refuses it if there is a newer
-            // correction that this page doesn't know yet.
-            edited_at: detail.with_untracked(|one| one.as_ref()?.summary_edited_at),
+            edited_at: seen.get_value(),
         };
         run(sheet.shell, command, move |()| sheet.ask());
     });
@@ -121,7 +127,7 @@ pub fn section(sheet: Sheet) -> AnyView {
         </Show>
         <div class="actions">
             <Show when=move || button().is_some()>
-                <button class="button" type="button" on:click=move |_| asking.set(true)>
+                <button class="button" type="button" on:click=begin>
                     {button}
                 </button>
             </Show>

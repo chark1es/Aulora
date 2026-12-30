@@ -32,6 +32,10 @@ pub(crate) struct Resolver<'a> {
     memo: HashMap<usize, Option<Rc<Refs>>>,
     /// References still to be followed. At none, nothing more resolves.
     left: usize,
+    /// Whether functions such as `TODAY` count as reading nothing. Their result still changes.
+    pub is_free: bool,
+    /// Whether anything went through a name or a table since this was set back.
+    pub is_named: bool,
 }
 
 impl<'a> Resolver<'a> {
@@ -49,6 +53,8 @@ impl<'a> Resolver<'a> {
             by_table: by_table.map(|(i, t)| (t.name.to_lowercase(), i)).collect(),
             memo: HashMap::new(),
             left: budget,
+            is_free: false,
+            is_named: false,
         }
     }
 
@@ -99,6 +105,7 @@ impl<'a> Resolver<'a> {
         out: &mut Refs,
         depth: usize,
     ) -> Option<()> {
+        self.is_named = true;
         let lower = name.to_lowercase();
         let local = sheet.and_then(|s| self.by_name.get(&(Some(s), lower.clone())));
         let found = local.or_else(|| self.by_name.get(&(None, lower.clone())));
@@ -132,6 +139,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn table(&mut self, table: Option<&str>, spec: &str, home: Home, out: &mut Refs) -> Option<()> {
+        self.is_named = true;
         let found = match table {
             Some(name) => &self.tables[*self.by_table.get(&name.to_lowercase())?],
             None => {
@@ -221,7 +229,8 @@ impl<'a> Resolver<'a> {
                     self.table(table.as_deref(), &spec, home, &mut out)?;
                 }
                 Item::Call { name, token } => {
-                    if !functions::pure(&name) {
+                    let is_free = self.is_free && functions::reads_nothing(&name);
+                    if !is_free && !functions::pure(&name) {
                         return None;
                     }
                     let upper = name.to_ascii_uppercase();

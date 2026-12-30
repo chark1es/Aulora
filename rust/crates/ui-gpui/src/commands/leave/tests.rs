@@ -153,7 +153,7 @@ fn a_window_from_the_tray_goes_on_where_the_last_one_left_off() {
     window
         .update(&mut v.cx, |s, w, cx| {
             s.join_desktop(Some(&parked), cx);
-            assert_eq!(s.take_over(&parked, w, cx), [""; 0]);
+            assert!(s.take_over(&parked, w, cx).is_empty());
             let routes = |s: &Shell| -> Vec<_> {
                 let tabs = s.open_tabs().into_iter();
                 tabs.map(|(on, tab)| (on, s.views.routes[&tab])).collect()

@@ -86,6 +86,9 @@ pub(super) struct Needs {
     /// with a row, the order of the sheets. So it may only be made to the very version that the
     /// person saw.
     pub exact: bool,
+    /// Places are others after it, or something is there that no window shows. So what the person saw
+    /// before it says nothing of what is there afterwards.
+    pub moves: bool,
     /// Rows, or columns, that have to hold the same: only that shows that they are still those.
     /// Where they begin and end.
     pub kept: Vec<(i64, bool, (u32, u32))>,
@@ -97,7 +100,8 @@ pub(super) struct Needs {
     /// Looks that are replaced, where, and which part of them.
     pub looks: Vec<(i64, Area, CellFormat)>,
     /// The widths of columns, or the heights of rows, that are replaced.
-    pub sizes: Vec<(i64, bool, (u32, u32))>,
+    /// With the new one, in pixels.
+    pub sizes: Vec<(i64, bool, (u32, u32), u32)>,
     /// Cells and what was seen in them.
     pub seen: Vec<(i64, u32, u32, CellContent)>,
     /// Rows and columns that a step names.
@@ -171,6 +175,45 @@ fn kind(pattern: &str) -> &'static str {
     } else {
         "NUMBER"
     }
+}
+
+/// What a format makes of a number, part by part: what kind of number it is, and the signs around it.
+/// Google can write the same format in other letters.
+fn meaning(pattern: &str) -> Vec<(&'static str, String)> {
+    let (mut parts, mut plain, mut signs) = (Vec::new(), String::new(), String::new());
+    let mut letters = pattern.chars();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '\\' => signs.extend(letters.next()),
+            '"' => signs.extend(letters.by_ref().take_while(|own| *own != '"')),
+            // `[$€-407]` is a currency, and `[Red]` a colour.
+            '[' => {
+                let inside: String = letters.by_ref().take_while(|own| *own != ']').collect();
+                if let Some(money) = inside.strip_prefix('$') {
+                    signs.push_str(money.split('-').next().unwrap_or_default());
+                }
+            }
+            ';' => {
+                parts.push((kind(&plain), std::mem::take(&mut signs)));
+                plain.clear();
+            }
+            '0'..='9' | '#' | '?' | '.' | ',' | '_' | '*' => {}
+            letter if letter.is_whitespace() => {}
+            // Money can stand there without quotes.
+            letter if !letter.is_ascii() || letter == '$' => signs.push(letter),
+            letter => plain.push(letter),
+        }
+    }
+    parts.push((kind(&plain), signs));
+    for (_, signs) in &mut parts {
+        signs.retain(|letter| !letter.is_whitespace());
+    }
+    parts
+}
+
+/// Whether a number is the same in both formats: the same money, percentage or day.
+pub(super) fn means_same(one: &str, other: &str) -> bool {
+    one == other || meaning(one) == meaning(other)
 }
 
 fn format_json(format: &CellFormat) -> Result<(Value, String), Refusal> {
@@ -403,6 +446,7 @@ impl Plan {
                 | SheetEdit::SetRowHeight { .. }
         );
         self.needs.exact |= !is_told;
+        self.needs.moves |= !is_told;
         match edit {
             SheetEdit::Set {
                 sheet,
@@ -667,7 +711,7 @@ impl Plan {
         if let Some(id) = self.steady(at) {
             let columns = line == Line::Columns;
             self.needs.kept.push((id, columns, which));
-            self.needs.sizes.push((id, columns, which));
+            self.needs.sizes.push((id, columns, which, pixels as u32));
         }
         let range = self.range(at, line, which);
         let properties = json!({"pixelSize": pixels as u32});
@@ -857,6 +901,25 @@ mod tests {
         // 0 1 | 2 3 4 new | 5... and then the first goes.
         let was: Vec<_> = (0..6).map(|line| before(&all, line)).collect();
         assert_eq!(was, [Some(1), None, None, None, Some(2), Some(3)]);
+    }
+
+    #[test]
+    fn a_number_means_the_same_in_other_letters_and_not_in_another_currency() {
+        for (one, other, same) in [
+            ("\"€\"0", "[$€]0", true),
+            ("0.00 \"€\"", "#,##0.00\\ [$€-407]", true),
+            ("$#,##0", "\"$\"0", true),
+            ("0%", "0.00%", true),
+            ("yyyy-mm-dd", "dd.mm.yyyy", true),
+            ("\"€\"0", "\"$\"0", false),
+            ("\"€\"0", "General", false),
+            ("0%", "0\"%\"", false),
+            ("0", "0%", false),
+            ("0", "yyyy-mm-dd", false),
+            ("0;\"€\"0", "0;\"$\"0", false),
+        ] {
+            assert_eq!(means_same(one, other), same, "{one} {other}");
+        }
     }
 
     #[test]

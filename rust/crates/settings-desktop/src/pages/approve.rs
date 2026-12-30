@@ -3,7 +3,7 @@
 
 use aulora_api::{
     Id,
-    bots::{Bot, Bots, Deploy, GetRunner, GetSource, Revision, Source},
+    bots::{Bot, Bots, Deploy, GetRunner, GetSource, Revision, Source, TakeOver},
 };
 use aulora_client_notes::{Kind, Part, folded, lines};
 use aulora_settings::{
@@ -289,7 +289,8 @@ fn approve(view: &mut View, form: &mut Form, bot: &Bot, revision: i64) {
     if !found.hosting {
         return;
     }
-    let action = if bot.deployed == Some(revision) {
+    let runs = bot.deployed == Some(revision);
+    let action = if runs {
         if let Some(by) = &bot.deployed_by {
             let me = about(view, form.cx, |account, _| account.kept.user.clone()).ok();
             if me.as_ref() == Some(by) {
@@ -307,13 +308,21 @@ fn approve(view: &mut View, form: &mut Form, bot: &Bot, revision: i64) {
         "Deploy this revision"
     };
     let can = may(view, form.cx, |rights| rights.bot(bot));
-    let id = bot.id.clone();
+    let (id, holder) = (bot.id.clone(), bot.deployed_by.clone());
     form.guarded("deploy", action, can, move |view, _, cx| {
-        let command = Deploy {
-            bot: id.clone(),
-            revision,
-        };
-        change(view, command, cx);
+        let bot = id.clone();
+        if runs {
+            // As it stands here. By the time that the server reads it, somebody can have stopped it.
+            let holder = holder.clone();
+            let command = TakeOver {
+                bot,
+                revision,
+                holder,
+            };
+            change(view, command, cx);
+        } else {
+            change(view, Deploy { bot, revision }, cx);
+        }
     });
 }
 

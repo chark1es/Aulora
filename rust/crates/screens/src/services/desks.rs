@@ -364,11 +364,12 @@ impl Desk {
             return unknown;
         }
         let words = self.written(draft);
+        // Until then nobody can write, or the first letters would take the place of what is there.
         let is_known = self.services.draft(draft).is_some();
         let over = super::github::over(words);
         let held = self.held.get(&(Text::Comment(draft.to_owned()), 0));
         let mut buttons = vec![];
-        if over == 0 && !words.trim().is_empty() {
+        if is_known && over == 0 && !words.trim().is_empty() {
             let send = action(account, Act::SendComment(subject.clone()));
             buttons.push(Button::main(send, "Comment"));
         }
@@ -379,6 +380,7 @@ impl Desk {
                 None => Held::default().fill(words),
             },
             is_long: true,
+            is_locked: !is_known,
             state: (over > 0).then(|| (format!("This is {over} characters too long."), true)),
             ..paper::Field::default()
         };
@@ -510,12 +512,12 @@ impl Desk {
             self.services.draft(EVENT)?;
         }
         if self.has_event() {
-            let kept = || Writing::read(self.services.draft(EVENT)?)?.rough.of;
-            let of = match &self.event {
-                Some(own) => own.rough.of.clone(),
-                None => kept(),
+            let kept = || Writing::read(self.services.draft(EVENT)?);
+            let is_this = match &self.event {
+                Some(own) => own.is_about(&event),
+                None => kept().is_some_and(|own| own.is_about(&event)),
             };
-            return Some(of.is_none_or(|(id, _)| id != event.event));
+            return Some(!is_this);
         }
         if Change::of(&event, access(&self.services)) != Change::Yes {
             return None;
@@ -921,6 +923,10 @@ impl Desks {
             }));
             desk.adopt();
         }
+        // After each change, and also when the phone is in another time zone by now.
+        if let Some(plan) = desk.plan.as_mut().filter(|plan| plan.sent.is_none()) {
+            plan.form.keep_up(offset);
+        }
         if !open.contains(&Pane::EventForm) {
             desk.event.take_if(|own| !own.is_touched);
         } else if desk.event.is_none()
@@ -928,6 +934,11 @@ impl Desks {
         {
             desk.leave_fields(&Text::Event);
             desk.event = Some(event);
+        }
+        // After every call, so also after each change of its times and once the phone is somewhere
+        // else.
+        if let Some(event) = &mut desk.event {
+            event.rough.form.keep_up(offset);
         }
         if !open.contains(&Pane::Reply) {
             desk.reply = None;
@@ -1039,15 +1050,19 @@ impl Desks {
         &mut self,
         accounts: &mut Accounts,
         account: u64,
-        subject: &Subject,
+        (subject, name): (&Subject, Option<&str>),
         now: Now,
     ) -> Outcome {
         let mut out = self.write_down(accounts, account, now);
-        out.join(
-            self.call(accounts, account, now, |services, accounts, now| {
-                services.comment(accounts, subject, now)
-            }),
-        );
+        out.join(self.call(
+            accounts,
+            account,
+            now,
+            |services, accounts, now| match name {
+                Some(name) => services.comment_as(accounts, subject, name, now),
+                None => services.comment(accounts, subject, now),
+            },
+        ));
         out.closes.push((account, is_comment));
         out
     }
@@ -1554,6 +1569,16 @@ impl Part for Desks {
         let (Paper::Services(text), Some(desk)) = (paper, desk) else {
             return Outcome::default();
         };
+        // What a field says that is locked by now, or wasn't open yet, is about nothing.
+        let is_unread = |draft: &str| desk.services.draft(draft).is_none();
+        let is_early = match text {
+            Text::Comment(draft) => is_unread(draft),
+            Text::Reply => desk.reply.as_ref().is_some_and(|own| is_unread(&own.draft)),
+            Text::Meeting | Text::Event => false,
+        };
+        if is_early {
+            return Outcome::default();
+        }
         let form = desk.plan.as_ref().map(|plan| &plan.form);
         let known = match (text, field, form) {
             (Text::Comment(draft), 0, _) => desk.written(draft).to_owned(),

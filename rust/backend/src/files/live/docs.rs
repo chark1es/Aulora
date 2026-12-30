@@ -6,6 +6,7 @@ use super::{
     journal::Known,
     on_its_way,
     plan::{Plan, STEPS},
+    proof::{Looked, Places, Proof},
     refused, throttle, unknown, unreached,
 };
 use crate::{
@@ -15,7 +16,7 @@ use crate::{
 use aulora_api::{
     Id,
     documents::{Content, Edits, Word, WordEdit},
-    files::{EditedGoogle, GoogleChange, GoogleContent, GoogleTab, ReadGoogle, Review},
+    files::{EditedGoogle, GoogleChange, GoogleContent, GoogleTab, ReadGoogle},
 };
 use aulora_drive_sync::DriveError;
 use aulora_google_drive::undone;
@@ -353,53 +354,31 @@ impl Trip<'_> {
         .await
     }
 
-    /// It is in the document. Reads that back and says what is different. `others` says that it
-    /// was fitted into what somebody else had written, and `sole` that Google made it to nothing but
-    /// the revision that it was planned on, and gave `revision` as the one after it.
-    async fn landed(
-        &self,
-        revision: Option<String>,
-        expected: Option<&Tab>,
-        others: bool,
-        sole: bool,
-    ) -> Result<EditedGoogle> {
+    /// It is in the document. Reads that back and says what is different.
+    async fn landed(&self, proof: Proof, expected: Option<&Tab>) -> Result<EditedGoogle> {
         let found = self.fetch().await.ok();
-        let sole = sole && found.as_ref().map(|(after, _)| after) == revision.as_ref();
-        let (mut merged, mut checked, mut review) = (false, false, Vec::<Review>::new());
+        let mut looked = Looked::default();
         if let (Some((_, doc)), Some(expected)) = (&found, expected) {
             match doc.tabs.iter().find(|tab| tab.id == expected.id) {
                 Some(now) => {
-                    (merged, review) = fit::review(expected, now);
-                    // The next edit starts from here, and could replace a look that somebody has just
-                    // given to it and that this person hasn't seen.
-                    merged |= !merged && !sole && expected.is_redressed(now);
-                    checked = true;
+                    (looked.differs, looked.review) = fit::review(expected, now);
+                    looked.checked = true;
                 }
                 // Somebody removed the tab in the same moment.
-                None => merged = true,
+                None => looked.differs = true,
             }
         }
-        let revision = found.map(|(revision, _)| revision).or(revision);
-        let answer = EditedGoogle::Saved {
-            revision,
-            merged: merged || others,
-            checked,
-            review,
-        };
+        let found = found.map(|(revision, _)| revision);
+        let answer = proof.saved(found, Places::Counted, looked);
         self.edit.done(answer).await
     }
 
     /// An earlier try got no answer. The document says whether it is in.
-    async fn settle(
-        &self,
-        base: &str,
-        at: i64,
-        expected: Option<&Tab>,
-        others: bool,
-    ) -> Result<Settled> {
+    async fn settle(&self, base: &str, at: i64, expected: Option<&Tab>) -> Result<Settled> {
         let (revision, doc) = self.fetch().await?;
         if has_mark(&doc, &self.mark) {
-            let answer = self.landed(Some(revision), expected, others, false).await?;
+            // Whoever wrote after it could do so unseen.
+            let answer = self.landed(Proof::Missing, expected).await?;
             return Ok(Settled::Answer(answer));
         }
         if self.edit.state.now() < at + LATE_MS {
@@ -428,7 +407,7 @@ impl Trip<'_> {
                 return Err(expired());
             }
             Known::New => {}
-            Known::Sent { base, at } => match self.settle(&base, at, None, false).await? {
+            Known::Sent { base, at } => match self.settle(&base, at, None).await? {
                 Settled::Answer(answer) => return Ok(answer),
                 Settled::Again => before = Some(at),
             },
@@ -449,11 +428,15 @@ impl Trip<'_> {
         if doc.revision.is_none() {
             return Err(Error::denied());
         }
-        for last in [false, true] {
+        // Google can put new letters together with what others have just written, and says nothing of
+        // that. So it is asked first to take them for this revision alone: then it is proven that there
+        // was nothing else.
+        let (mut together, mut last) = (false, false);
+        loop {
             if has_mark(&doc, &self.mark) {
                 // From before this server forgot it, such as before a restore.
                 if self.edit.send(&revision, before, state.now()).await? {
-                    return self.landed(Some(revision), None, false, false).await;
+                    return self.landed(Proof::Missing, None).await;
                 }
             }
             let made = {
@@ -471,7 +454,8 @@ impl Trip<'_> {
             if !self.edit.send(&revision, before, at).await? {
                 return Err(on_its_way());
             }
-            let control = match prepared.replaces {
+            let only = prepared.replaces || !together;
+            let control = match only {
                 true => json!({"requiredRevisionId": revision}),
                 false => json!({"targetRevisionId": revision}),
             };
@@ -480,21 +464,15 @@ impl Trip<'_> {
             let call = call(self.connection, WRITE_MS);
             let sent = adapter.change_document(&call, self.drive_file, &body);
             let e = match sent.await {
-                Ok(revision) => {
-                    return self
-                        .landed(
-                            revision,
-                            prepared.expected.as_ref(),
-                            last,
-                            prepared.replaces,
-                        )
-                        .await;
+                Ok(made) => {
+                    let proof = Proof::of(only && revision == asked, made);
+                    return self.landed(proof, prepared.expected.as_ref()).await;
                 }
                 Err(e) => e,
             };
             if !undone(e) {
                 let settled = self
-                    .settle(&revision, at, prepared.expected.as_ref(), last)
+                    .settle(&revision, at, prepared.expected.as_ref())
                     .await?;
                 return match settled {
                     Settled::Answer(answer) => Ok(answer),
@@ -512,6 +490,10 @@ impl Trip<'_> {
             if now == revision {
                 return Err(unreached(e));
             }
+            if !together && !prepared.replaces {
+                together = true;
+                continue;
+            }
             if last {
                 return Ok(moved(now, "others are writing there right now"));
             }
@@ -524,9 +506,8 @@ impl Trip<'_> {
                 Err(Refusal::Moved(why)) => return Ok(moved(now, why)),
                 Err(why) => return Err(refused(why)),
             };
-            (revision, doc) = (now, theirs);
+            (revision, doc, last) = (now, theirs, true);
         }
-        Ok(moved(revision, "others are writing there right now"))
     }
 }
 

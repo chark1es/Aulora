@@ -10,7 +10,7 @@ use aulora_client_connections::{
     day::{Date, Offset, clock as show_clock, local, read_clock},
     event::soon,
     meeting::{Door, ELSEWHERE, Form, NEWER, NO_BASE, NOTE_FOR_ALL, Note, invitees},
-    words::length,
+    words::{DRAFTED, length},
 };
 use aulora_connections::{Hosted, Loaded, Meetings, Say, Services};
 use aulora_ui_gpui::{
@@ -113,6 +113,21 @@ fn typed(form: &Form) -> [String; 4] {
 }
 
 impl Rough {
+    /// Notes which moment the typed start is, as [`Form::keep_up`] says. If the draft was written in
+    /// another time zone, the same moment is shown by the clocks here. A start that is only typed in
+    /// part isn't one yet.
+    fn keep_up(&mut self, offset: Offset) {
+        let [day, from, ..] = &self.typed;
+        let Some(start) = Date::parse(day.trim()).zip(read_clock(from)) else {
+            return;
+        };
+        (self.form.first, self.form.from) = start;
+        if self.form.keep_up(offset) {
+            let [day, from, ..] = typed(&self.form);
+            (self.typed[0], self.typed[1]) = (day, from);
+        }
+    }
+
     /// Takes over what was typed, or says what isn't right.
     fn settle(&mut self) -> Result<(), &'static str> {
         let [day, from, minutes, lead] = &self.typed;
@@ -386,6 +401,11 @@ impl MeetingsView {
         if self.draft(cx).is_some() {
             // Another one must not take its place.
             self.begin(w, cx);
+            if let Some(plan) = &mut self.plan
+                && plan.rough.of.as_ref() != Some(&meeting.id)
+            {
+                plan.problem = Some(DRAFTED.into());
+            }
             return;
         }
         let Some(model) = &self.model else { return };
@@ -400,7 +420,10 @@ impl MeetingsView {
         self.show(rough, w, cx);
     }
 
-    fn show(&mut self, rough: Rough, w: &mut Window, cx: &mut Context<Self>) {
+    fn show(&mut self, mut rough: Rough, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(model) = &self.model {
+            rough.keep_up(&clock(model, cx).0);
+        }
         let look = Look::new(&self.host, "meetings", cx);
         let mut plan = Plan::new(&look, rough, cx);
         plan.known = self.draft(cx).unwrap_or_default();
@@ -417,6 +440,7 @@ impl MeetingsView {
         plan.read(cx);
         if plan.rough != before {
             plan.problem = None;
+            plan.rough.keep_up(&clock(model, cx).0);
             keep(model, plan, cx);
         }
         cx.notify();
@@ -1090,6 +1114,7 @@ fn send(
     now: i64,
     cx: &mut App,
 ) -> Result<Option<Id>, String> {
+    plan.rough.keep_up(offset);
     plan.rough.settle()?;
     if plan.rough.form.lead > MAX_LEAD {
         return Err("People can join at most two hours before the start.".into());
@@ -1312,6 +1337,7 @@ impl Render for MeetingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aulora_client_connections::day::HOUR;
 
     #[test]
     fn what_was_typed_becomes_a_meeting_or_a_reason() {
@@ -1323,6 +1349,11 @@ mod tests {
             was: None,
         };
         assert_eq!(rough.typed, ["2027-03-01", "10:00", "30", "5"]);
+        // Typed in London, and opened again two hours further east.
+        rough.keep_up(&|_| 0);
+        rough.keep_up(&|_| 2 * HOUR);
+        assert_eq!(rough.typed, ["2027-03-01", "12:00", "30", "5"]);
+        rough.keep_up(&|_| 0);
         assert_eq!(rough.settle(), Ok(()));
         rough.typed[2] = " ".into();
         assert_eq!(rough.settle(), Ok(()));

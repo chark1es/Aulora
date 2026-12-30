@@ -9,7 +9,7 @@ use crate::{
     Ctx, Error, Handle, Result, State,
     access::{self, Member, Permission, Scope},
     calls,
-    seen::{check_list, check_text},
+    seen::{check_list, check_seen, check_text},
 };
 use aulora_api::{
     Code, Id,
@@ -399,17 +399,25 @@ impl Handle for UpdateMeeting {
         // Only what really changes is checked, so that a meeting that has started
         // can still get another title.
         if let Some(starts_at) = self.starts_at.filter(|at| *at != meeting.starts_at) {
+            let seen = self.before_starts_at.as_ref();
+            check_seen(seen, &meeting.starts_at, &starts_at)?;
             check_start(starts_at, now)?;
             meeting.starts_at = starts_at;
             fields.push("startsAt");
         }
         if self.duration_minutes.is_some() && self.duration_minutes != meeting.duration_minutes {
             check_duration(self.duration_minutes)?;
+            let now = meeting.duration_minutes.unwrap_or_default();
+            let wanted = self.duration_minutes.unwrap_or_default();
+            check_seen(self.before_duration_minutes.as_ref(), &now, &wanted)?;
             meeting.duration_minutes = self.duration_minutes;
             fields.push("durationMinutes");
         }
         if let Some(lead) = self.lead_minutes {
-            meeting.lead_minutes = lead.clamp(0, MAX_LEAD);
+            let lead = lead.clamp(0, MAX_LEAD);
+            let seen = self.before_lead_minutes.as_ref();
+            check_seen(seen, &meeting.lead_minutes, &lead)?;
+            meeting.lead_minutes = lead;
             fields.push("leadMinutes");
         }
         if let Some(name) = &self.title {

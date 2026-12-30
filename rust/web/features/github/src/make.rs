@@ -9,7 +9,7 @@ use aulora_api::{
 use aulora_client_connections::card::question;
 use aulora_web_client::StreamUpdate;
 use aulora_web_identity::act;
-use aulora_web_shell::{Route, Shell};
+use aulora_web_shell::{Draft, Route, Shell};
 use aulora_web_ui::{Choice, Dialog, Show, TextField};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::Value;
@@ -42,10 +42,39 @@ fn form(shell: Shell, open: RwSignal<bool>, url: String) -> AnyView {
     let boards = RwSignal::new(None::<Options>);
     let columns = RwSignal::new(Options::new());
     let (board, column) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
+    // A title that somebody wrote, for as long as it is another one than GitHub has.
+    let user = shell.user().get_untracked();
+    let stream = format!("user:{}", user.as_ref().map(Id::as_str).unwrap_or_default());
+    let draft = Draft::new(shell, stream, format!("card.{url}"));
     let title = RwSignal::new(String::new());
     let preview = RwSignal::new(None::<Preview>);
     let problem = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
+    let is_usual = move |own: &str| {
+        preview.with(|preview| {
+            let preview = preview.as_ref();
+            preview.is_some_and(|one| one.shared.title == own)
+        })
+    };
+    draft.keeps(
+        move || {
+            Some(title.get())
+                .filter(|own| !is_usual(own))
+                .unwrap_or_default()
+        },
+        move |left| {
+            if left.is_empty() {
+                return;
+            }
+            if title.with(|own| own.is_empty() || is_usual(own)) {
+                return title.set(left.to_owned());
+            }
+            // Something newer is in the field.
+            problem.set(Some(format!(
+                "You wrote “{left}” here earlier, and no card was made of it."
+            )));
+        },
+    );
     let fetch = GetPreview { url: url.clone() };
     spawn_local(async move {
         match get(shell, &fetch).await {
@@ -131,8 +160,12 @@ fn form(shell: Shell, open: RwSignal<bool>, url: String) -> AnyView {
             github_link: Some(url.get_value()),
         };
         busy.set(true);
+        let forgets = draft.forgets();
         spawn_local(async move {
             let card = act(shell, &command).await;
+            if card.is_some() {
+                forgets();
+            }
             if busy.try_set(false).is_none()
                 && let Some(card) = card
             {

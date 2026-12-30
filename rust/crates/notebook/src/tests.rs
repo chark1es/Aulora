@@ -9,7 +9,8 @@ use aulora_api::{
     },
 };
 use aulora_api_client::{Link, News};
-use aulora_client_notes::{Kind, Which};
+use aulora_client_chat::seen;
+use aulora_client_notes::{Kind, Text, Which};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -468,7 +469,8 @@ fn a_person_decides_about_the_same_part() {
             assert_eq!(update.revision, 2);
             assert_eq!(update.body.as_deref(), Some("mine"));
         } else {
-            hand.call(|book, now| book.take_theirs(&id("a"), now));
+            let seen = hand.page("a").seen();
+            hand.call(|book, now| book.take_theirs(&id("a"), seen, now));
             assert_eq!(hand.page("a").body(), "theirs");
             assert_eq!(hand.saving("a"), Saving::Saved);
             assert!(hand.change().is_none());
@@ -607,7 +609,13 @@ fn nothing_but_writing_works_offline() {
     hand.hear(&News::Link(Link::Offline));
     assert_eq!(hand.book.age(), Age::Since(START + 7000));
     let now = hand.now();
-    let (act, out) = hand.book.act(DeleteNote { note: id("a") }, now);
+    let (act, out) = hand.book.act(
+        DeleteNote {
+            note: id("a"),
+            revision: Some(1),
+        },
+        now,
+    );
     let result = Err(words::OFFLINE.to_owned());
     assert_eq!(out.says, [Say::Acted { act, result }]);
     hand.write("a", "two");
@@ -694,7 +702,8 @@ fn an_earlier_version_is_compared_and_comes_back() {
     let refused =
         |say: &Say| matches!(say, Say::Acted { result: Err(why), .. } if why == words::SAVE_FIRST);
     assert!(out.says.iter().any(refused));
-    hand.call(|book, now| book.discard(&id("a"), now));
+    let seen = hand.page("a").seen();
+    hand.call(|book, now| book.discard(&id("a"), seen, now));
     let (act, out) = hand.restore(2, now);
     hand.take(out);
     let (_, update) = hand.update();
@@ -899,6 +908,115 @@ fn notes_whose_end_comes_late_are_asked_for_again() {
     assert_eq!(hand.page("a").body(), "one");
     hand.pass(600_000);
     assert_eq!(asks(&hand), 1);
+}
+
+/// The question names a text, and the yes comes after somebody has written on or saved another one,
+/// such as in another window. Nothing that nobody has seen is thrown away.
+#[test]
+fn a_yes_throws_away_only_what_the_question_was_about() {
+    for is_mine in [true, false] {
+        let mut hand = Hand::new(library(vec![summary("a", 1)]));
+        hand.open(&note("a", 1, "one"));
+        hand.write("a", "mine");
+        let theirs = |hand: &mut Hand, revision: i64, body: &str| {
+            let change = NoteChange {
+                id: id("a"),
+                note: Some(summary("a", revision)),
+            };
+            hand.event(9 + revision, change);
+            hand.answer(&note("a", revision, body));
+        };
+        theirs(&mut hand, 2, "theirs");
+        assert!(hand.page("a").is_contested());
+        let seen = hand.page("a").seen();
+        if is_mine {
+            hand.write("a", "mine and more");
+        } else {
+            theirs(&mut hand, 3, "theirs and more");
+        }
+        let body = hand.page("a").body().to_owned();
+        hand.says.clear();
+        hand.call(|book, now| book.take_theirs(&id("a"), seen, now));
+        hand.call(|book, now| book.discard(&id("a"), seen, now));
+        assert_eq!(hand.page("a").body(), body);
+        assert!(hand.page("a").is_contested());
+        let tells = |say: &&Say| matches!(say, Say::Tell { why, .. } if why == seen::CHANGED);
+        assert_eq!(hand.says.iter().filter(tells).count(), 2);
+        // They look again.
+        let seen = hand.page("a").seen();
+        hand.call(|book, now| book.take_theirs(&id("a"), seen, now));
+        assert!(hand.page("a").body().starts_with("theirs"));
+        assert!(!hand.page("a").is_unsaved());
+    }
+}
+
+/// Somebody closes the history while its list is on the way, and opens it again.
+#[test]
+fn an_older_list_of_changes_never_takes_the_place_of_a_newer_one() {
+    for closes_all in [true, false] {
+        let mut hand = Hand::new(library(vec![summary("a", 2)]));
+        hand.open(&note("a", 2, "two"));
+        hand.call(|book, now| book.look_back(&id("a"), now));
+        let (late, _) = hand.question();
+        if closes_all {
+            hand.call(|book, now| book.close(&id("a"), now));
+            hand.open(&note("a", 2, "two"));
+        } else {
+            hand.call(|book, now| book.look_away(&id("a"), now));
+        }
+        hand.call(|book, now| book.look_back(&id("a"), now));
+        hand.answer(&[entry(3), entry(2)]);
+        let old = serde_json::to_string(&[entry(2)]).unwrap();
+        hand.call(|book, now| book.answered(late, Ok(old), now));
+        let history = hand.page("a").history().unwrap();
+        assert_eq!(history.entries().unwrap().len(), 2);
+    }
+}
+
+/// Two windows show the history of one note, and one of them closes it.
+#[test]
+fn the_history_stays_for_as_long_as_a_view_shows_it() {
+    let mut hand = Hand::new(library(vec![summary("a", 2)]));
+    hand.open(&note("a", 2, "two"));
+    hand.call(|book, now| book.open(&id("a"), now));
+    hand.call(|book, now| book.look_back(&id("a"), now));
+    hand.answer(&[entry(2), entry(1)]);
+    hand.call(|book, now| book.look_back(&id("a"), now));
+    hand.call(|book, now| book.look_away(&id("a"), now));
+    let history = hand.page("a").history().unwrap();
+    assert_eq!(history.entries().unwrap().len(), 2);
+    hand.call(|book, now| book.look_away(&id("a"), now));
+    assert!(hand.page("a").history().is_none());
+}
+
+/// A field had `Room 一`. While somebody composes another sign there, somebody else saves, and the
+/// page has that already when the word is done.
+#[test]
+fn a_word_that_took_a_while_never_stands_beside_somebody_elses() {
+    let text = |body: &str| Text {
+        title: "Title of a".into(),
+        body: body.into(),
+    };
+    let mut hand = Hand::new(library(vec![summary("a", 1)]));
+    hand.open(&note("a", 1, "Room 一"));
+    hand.call(|book, now| book.begin_writing(&id("a"), now));
+    let change = NoteChange {
+        id: id("a"),
+        note: Some(summary("a", 2)),
+    };
+    hand.event(11, change);
+    hand.answer(&note("a", 2, "Room 二"));
+    assert_eq!(hand.page("a").body(), "Room 二");
+    let (had, mine) = (text("Room 一"), text("Room 三"));
+    hand.call(|book, now| book.typed_apart(&id("a"), had, mine, now));
+    assert_eq!(hand.page("a").body(), "Room 三");
+    assert_eq!(hand.saving("a"), Saving::Contested);
+    hand.pass(60_000);
+    assert!(hand.change().is_none());
+    // Whoever wants theirs loses nothing else.
+    let seen = hand.page("a").seen();
+    hand.call(|book, now| book.take_theirs(&id("a"), seen, now));
+    assert_eq!(hand.page("a").body(), "Room 二");
 }
 
 /// Two windows share the history. While one asks whether to bring a version back, the other one

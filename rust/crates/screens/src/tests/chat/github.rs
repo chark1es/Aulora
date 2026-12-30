@@ -311,6 +311,64 @@ fn a_comment_goes_out_under_another_name_only_after_a_yes() {
     assert_eq!(phone.row("Your comment").detail, "Not sent yet");
 }
 
+/// It was never sent, and the phone has another account by the time that somebody goes on with it.
+#[test]
+fn a_comment_that_was_begun_with_another_account_waits_for_a_yes() {
+    let paper = Paper::Services(Text::Comment(comment_draft(&subject())));
+    let mut phone = Phone::connected();
+    phone.at_the_pull();
+    phone.press("Comment");
+    let text = view(&mut phone.client).shape.text.unwrap();
+    assert!(text.ends_with("You write as mira-gh."), "{text}");
+    phone.put(&paper, 0, "Fine.");
+    phone.is_left();
+
+    let other = json!({"id": "8", "name": "mira-work"});
+    let mut phone = phone
+        .again()
+        .with_connections(connection_of("active", "c2", other));
+    phone.at_the_pull();
+    phone.press("Comment");
+    phone.button(&paper, "Comment");
+    assert_eq!(phone.title(), "Send it as mira-work?");
+    phone.act(&Action::Back);
+    assert!(phone.left("github.comment").is_empty());
+    phone.button(&paper, "Comment");
+    phone.press("Send as mira-work");
+    assert_eq!(phone.title(), "maps#7");
+    let args = phone.args("github.comment");
+    assert_eq!(
+        (&args["account"], &args["body"]),
+        (&json!("8"), &json!("Fine."))
+    );
+}
+
+/// The phone's disk says only after the first letters what somebody wrote there before.
+#[test]
+fn a_comment_from_before_is_there_before_anybody_writes_on() {
+    let paper = Paper::Services(Text::Comment(comment_draft(&subject())));
+    let mut phone = Phone::connected();
+    phone.at_the_pull();
+    phone.press("Comment");
+    phone.put(&paper, 0, "A long thought");
+    phone.is_left();
+    let stores = phone.stores.into_iter();
+    let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
+    let mut phone = Phone::start_as(stores.collect(), true).with_github("active");
+    phone.at_the_pull();
+    phone.press("Comment");
+    let page = phone.sheet(&paper);
+    assert!(page.fields[0].is_locked && page.buttons.is_empty());
+    // A letter that was on its way when the field was locked.
+    phone.put(&paper, 0, "A");
+    phone.is_slow = false;
+    phone.settle(vec![]);
+    phone.pass(400);
+    let field = phone.sheet(&paper).fields.remove(0);
+    assert!(!field.is_locked);
+    assert_eq!(field.fill.unwrap().text, "A long thought");
+}
+
 #[test]
 fn a_connection_ends_only_after_a_question() {
     let mut phone = Phone::connected();

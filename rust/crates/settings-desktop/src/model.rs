@@ -37,7 +37,7 @@ impl Model {
                 let number = this.access.number();
                 let left = std::mem::replace(&mut this.settings, Settings::new(number));
                 let words = left.leave();
-                Self::say(
+                this.say(
                     Say::Lost {
                         pages: vec![],
                         words,
@@ -98,18 +98,18 @@ impl Model {
             })
         });
         for say in step.says {
-            Self::say(say, cx);
+            self.say(say, cx);
         }
         cx.notify();
     }
 
     /// Words that nobody can save any more go to whoever offers them for copying. No page keeps them:
     /// it can be another one by then, or gone.
-    fn say(say: Say, cx: &mut Context<Self>) {
+    fn say(&self, say: Say, cx: &mut Context<Self>) {
         if let Say::Lost { words, .. } = &say {
             let words = words.iter().map(|own| own.text.clone());
             let words = words.filter(|text| !text.trim().is_empty()).collect();
-            cx.defer(move |cx| crate::rescue(words, cx));
+            aulora_feature::rescue(self.access.number(), words, cx);
         }
         cx.emit(say);
     }

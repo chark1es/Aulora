@@ -169,6 +169,17 @@ impl Screen {
         bell.next().await;
     }
 
+    /// Shows it with two buttons, and waits until somebody presses one. True for the first.
+    pub async fn choose(self, first: &str, second: &str) -> bool {
+        let bell = Bell::new();
+        let (yes, no) = (bell.clone(), bell.clone());
+        let first = button(first, "button primary", move || yes.ring(true));
+        let second = button(second, "button", move || no.ring(false));
+        put(&self.main, &[&first, &second]);
+        self.show();
+        bell.next().await
+    }
+
     /// Takes the place of what was there.
     pub fn show(&self) {
         let Some(body) = document().body() else {

@@ -438,6 +438,9 @@ type Report = Option<(CallId, Generation, MediaNews)>;
 
 /// Sends one report at a time, so that an old one can't arrive last. What
 /// changed meanwhile is sent once, in its newest state.
+///
+/// Nothing here has a time limit. Whoever sends it goes on until there is an answer, and one that was
+/// given up here could still arrive after the next one.
 async fn report_media(control: Arc<dyn CallControl>, mut newest: watch::Receiver<Report>) {
     while newest.changed().await.is_ok() {
         loop {
@@ -445,8 +448,7 @@ async fn report_media(control: Arc<dyn CallControl>, mut newest: watch::Receiver
             let Some((call, seat, news)) = report else {
                 break;
             };
-            let answer = tokio::time::timeout(ATTEMPT, control.media(call, seat, news)).await;
-            if !matches!(answer, Err(_) | Ok(Err(Refusal::Unreachable))) {
+            if control.media(call, seat, news).await != Err(Refusal::Unreachable) {
                 break;
             }
             tokio::time::sleep(REPORT_AGAIN).await;
@@ -484,11 +486,8 @@ async fn report_share(
             {
                 name = first.clone();
             }
-            let asking = control.share(call, seat, name.clone(), on);
-            let answer = tokio::time::timeout(ATTEMPT, asking).await;
-            if let Ok(answer) = answer
-                && answer != Err(Refusal::Unreachable)
-            {
+            let answer = control.share(call, seat, name.clone(), on).await;
+            if answer != Err(Refusal::Unreachable) {
                 if on {
                     let _ = done.send(Done::ShareTold(name, answer));
                 }
@@ -516,11 +515,8 @@ async fn report_choice(
             let Some((transcript, out)) = newest.borrow_and_update().clone() else {
                 break;
             };
-            let asking = control.opt_out(transcript.clone(), out);
-            let answer = tokio::time::timeout(ATTEMPT, asking).await;
-            if let Ok(answer) = answer
-                && answer != Err(Refusal::Unreachable)
-            {
+            let answer = control.opt_out(transcript.clone(), out).await;
+            if answer != Err(Refusal::Unreachable) {
                 let _ = done.send(Done::OptedOut(transcript, out, answer.is_ok()));
                 break;
             }

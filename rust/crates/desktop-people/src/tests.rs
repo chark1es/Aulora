@@ -10,7 +10,7 @@ use aulora_feature::{
 use gpui::{App, AppContext as _, Context, Entity, TestAppContext};
 use serde_json::{Value, json};
 
-use crate::{Rescue, model::Model};
+use crate::model::Model;
 
 struct Stage {
     server: Entity<Played>,
@@ -24,8 +24,8 @@ impl Stage {
         let rescued: Rc<RefCell<Vec<String>>> = Rc::default();
         let words = rescued.clone();
         cx.update(|cx| {
-            let rescue = move |own: Vec<String>, _: &mut App| words.borrow_mut().extend(own);
-            cx.set_global(Rescue(Rc::new(rescue)));
+            let rescue = move |_, own, _: &mut App| words.borrow_mut().extend::<Vec<String>>(own);
+            aulora_feature::on_rescue(rescue, cx);
         });
         cx.run_until_parked();
         Self { server, rescued }
@@ -159,6 +159,8 @@ fn a_note_that_is_not_kept_yet_outlives_the_last_view(cx: &mut TestAppContext) {
         let mark = cx.update(|cx| crate::unsaved_mark(access.number(), cx));
         assert!(mark.is_some());
         assert!(!is_kept(&access, cx));
+        let words = cx.update(|cx| crate::unwritten_words(access.number(), cx));
+        assert_eq!(words, ["Knows the boat house"]);
         // And so is whoever quits.
         assert!(
             cx.update(|cx| crate::unwritten_mark(access.number(), cx))

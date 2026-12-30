@@ -2,7 +2,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    rc::Rc,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -12,13 +11,6 @@ use aulora_api::Id;
 use aulora_feature::Access;
 use aulora_notebook::{Keeper, Notebook, Now, Out, Runner, Say, Step};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription, Task};
-
-type Offer = dyn Fn(Vec<String>, &mut App);
-
-/// Offers words for copying that have no other place.
-#[derive(Clone)]
-pub(crate) struct Rescue(pub Rc<Offer>);
-impl Global for Rescue {}
 
 /// The notes of every account that anybody has asked about. They stay while the account does,
 /// so that what isn't saved goes on without a tab.
@@ -43,8 +35,12 @@ impl EventEmitter<Say> for Model {}
 impl Model {
     /// The one for this account, if there is one yet.
     pub fn known(access: &Access, cx: &App) -> Option<Entity<Self>> {
-        let books = cx.try_global::<Books>()?;
-        books.0.get(&access.number()).cloned()
+        Self::numbered(access.number(), cx)
+    }
+
+    /// The same by the number of the account, also if its session has just ended.
+    pub fn numbered(number: u64, cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<Books>()?.0.get(&number).cloned()
     }
 
     /// Nothing once nobody is signed in there.
@@ -123,7 +119,7 @@ impl Model {
         self.wake = None;
         let words = runner.leave().into_iter().map(|own| own.text);
         if rescues {
-            Self::rescue(words.collect(), cx);
+            aulora_feature::rescue(self.access.number(), words.collect(), cx);
         }
         let number = self.access.number();
         // This is one of them.
@@ -132,15 +128,6 @@ impl Model {
         });
         cx.emit(Say::Library);
         cx.notify();
-    }
-
-    fn rescue(words: Vec<String>, cx: &mut Context<Self>) {
-        if !words.is_empty()
-            && let Some(rescue) = cx.try_global::<Rescue>().cloned()
-        {
-            // Whoever shows them can want to read this.
-            cx.defer(move |cx| rescue.0(words, cx));
-        }
     }
 
     /// Jump asks for the titles while it is drawn. They come behind it: until then it has what
@@ -226,7 +213,8 @@ impl Model {
         for say in says {
             match say {
                 Say::Rescue(words) => {
-                    Self::rescue(words.into_iter().map(|own| own.text).collect(), cx);
+                    let words = words.into_iter().map(|own| own.text).collect();
+                    aulora_feature::rescue(self.access.number(), words, cx);
                 }
                 say => cx.emit(say),
             }

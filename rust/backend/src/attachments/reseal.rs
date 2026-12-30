@@ -32,6 +32,16 @@ pub(crate) async fn sealed_by(db: &mut PgConnection, version: &str) -> Result<i6
     .await?)
 }
 
+/// The versions that the parts need, as far as anybody has looked.
+pub(crate) async fn sealing_versions(pool: &sqlx::PgPool) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT key_version FROM attachment_objects
+         WHERE state = 'stored' AND key_version IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await
+}
+
 /// Replaced objects stay in the bucket for some days. This bounds how much more it
 /// holds because of that, and keeps uploads away from their limit.
 async fn has_room(state: &State, bytes: i64) -> Result<bool> {

@@ -63,6 +63,8 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
     let first = untrack(unfinished);
     // False if the server doesn't say it.
     let look = move || async move {
+        let all = [sender, host, port, username, provider, tls];
+        let asked = all.map(Text::ask);
         let found = match shell.http().ask(&GetMailSettings {}).await {
             Ok(found) => found,
             Err(failure) => {
@@ -75,16 +77,27 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
             Tls::Starttls => "starttls",
             Tls::None => "none",
         };
-        sender.follow(found.sender.clone());
-        host.follow(found.host.clone());
-        port.follow(found.port.to_string());
-        username.follow(found.username.clone());
-        tls.follow(encryption.into());
-        match found.provider {
-            Some(MailProvider::Smtp) => provider.follow("smtp".into()),
-            Some(MailProvider::Resend) => provider.follow("resend".into()),
-            None => {}
+        let [
+            of_sender,
+            of_host,
+            of_port,
+            of_username,
+            of_provider,
+            of_tls,
+        ] = asked;
+        // It was saved since, or asked for again. Somebody still wants to know what came of this.
+        if !sender.answer(of_sender, found.sender.clone()) {
+            return !sender.value.is_disposed();
         }
+        host.answer(of_host, found.host.clone());
+        port.answer(of_port, found.port.to_string());
+        username.answer(of_username, found.username.clone());
+        tls.answer(of_tls, encryption.into());
+        match found.provider {
+            Some(MailProvider::Smtp) => provider.answer(of_provider, "smtp".into()),
+            Some(MailProvider::Resend) => provider.answer(of_provider, "resend".into()),
+            None => false,
+        };
         // Nothing if the page is gone.
         held.try_set(Some(found)).is_none()
     };

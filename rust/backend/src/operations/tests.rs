@@ -3,7 +3,7 @@
 use super::{
     archive::Manifest,
     backup, coolify, database, host, jobs, may_delete_objects,
-    replaced::{comment_on, kept_mark, set_aside},
+    replaced::{comment_on, kept_mark, put_aside, set_aside},
     replaced_since,
     restore::{Restore, end_own_run, exchange, quiet, renew_streams, returned, sealed_versions},
     why_it_matters,
@@ -457,6 +457,122 @@ async fn two_restores_at_once_never_take_each_others_database() {
     place.remove().await;
 }
 
+/// The key went once nothing in the live database needed it. The one from before a restore does.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_way_back_from_a_restore_needs_the_key_of_then() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let origin = "https://team.example";
+    // The first start notes a proof of the first key.
+    let state = place.begin(origin).await.unwrap();
+    state.pool().close().await;
+    let live = format!("db_{}", place.suffix);
+    let kept = format!("{live}_before_20261228t030000z");
+    let restore = place.restore().await;
+    let copy = restore.scratch().await.unwrap();
+    exchange(&place.admin, &live, &copy.name, &kept)
+        .await
+        .unwrap();
+    restore.discard(copy).await.unwrap();
+    // Whoever removes a key reads about it.
+    let pool = place.connect().await;
+    assert_eq!(put_aside(&pool).await.unwrap(), std::slice::from_ref(&kept));
+    pool.close().await;
+
+    let another = aulora_operator::install::random_key().unwrap();
+    let without = place
+        .env
+        .with("AULORA_ENCRYPTION_KEY", &another)
+        .with("AULORA_ENCRYPTION_KEY_VERSION", "2");
+    let undo = async |env: Env| {
+        let settings = Settings {
+            env,
+            ..place.settings(origin)
+        };
+        let restore = Restore::with(&place.env, settings).await.unwrap();
+        restore.undo(false).await.unwrap()
+    };
+    let report = undo(without.clone()).await;
+    assert!(!report.exchanged, "{report:?}");
+    assert!(
+        report.problems.iter().any(|p| p.contains("key version 1")),
+        "{report:?}"
+    );
+    assert!(
+        database::database_exists(&place.admin, &kept)
+            .await
+            .unwrap()
+    );
+    // With what `auloractl key remove` saved, it goes.
+    let saved = json!({"1": {"AULORA_ENCRYPTION_KEY": KEY}}).to_string();
+    let report = undo(without.with("AULORA_RETIRED_KEYS", &saved)).await;
+    assert!(report.exchanged, "{report:?}");
+    let state = place.begin(origin).await.unwrap();
+    assert_eq!(state.keys().active_version().as_deref(), Some("1"));
+    state.pool().close().await;
+    assert_eq!(place.restore().await.forget().await.unwrap().len(), 1);
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_never_replaces_data_of_which_nobody_can_tell_whose_it_is() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let restore = place.restore().await;
+    let foreign = async |workspace: &str| {
+        let sha = "ab".repeat(32);
+        let manifest: Manifest = serde_json::from_value(json!({
+            "format": 1, "name": "20261218T030000Z", "createdAt": 0, "serverVersion": "2.0.0",
+            "origin": "https://other.example", "workspace": workspace, "migration": 1,
+            "keys": [], "missing": [], "dump": {"sha256": sha, "bytes": 100}, "objects": {},
+        }))
+        .unwrap();
+        restore.foreign(&manifest).await
+    };
+    // It has no owner yet.
+    assert_eq!(foreign("another").await, None);
+    place.claim().await;
+    assert_eq!(foreign("synthetic").await, None);
+    let said = foreign("another").await.unwrap();
+    assert!(
+        said.contains("another server") && said.contains("other.example"),
+        "{said}"
+    );
+
+    let owner = database::Connection::from_env(&place.env, "AULORA_MIGRATION_DATABASE_URL");
+    let owner = owner.unwrap().pool().await.unwrap();
+    let revoke = async |role: &str| {
+        let sql = format!("REVOKE ALL ON workspace FROM {role}_{}", place.suffix);
+        sqlx::raw_sql(AssertSqlSafe(sql))
+            .execute(&owner)
+            .await
+            .unwrap()
+    };
+    // The serving role isn't the only one that can tell.
+    revoke("server").await;
+    assert_eq!(foreign("synthetic").await, None);
+    revoke("owner").await;
+    for workspace in ["synthetic", "another"] {
+        let said = foreign(workspace).await.unwrap();
+        assert!(said.contains("can't be read"), "{said}");
+    }
+    owner.close().await;
+
+    // A machine that lost its data has nothing to protect.
+    let live = format!("db_{}", place.suffix);
+    let gone = format!("gone_{}", place.suffix);
+    exchange(&place.admin, &gone, &live, "unused")
+        .await
+        .unwrap();
+    assert_eq!(foreign("another").await, None);
+    exchange(&place.admin, &live, &gone, "unused")
+        .await
+        .unwrap();
+    place.remove().await;
+}
+
 /// Coolify has no `auloractl` to say which backups lead back.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_way_back_stays_until_the_next_version_has_proved_itself() {
@@ -604,6 +720,76 @@ async fn after_a_restore_no_cursor_fits_any_more() {
     assert!(publish("new").await > before);
     renew_streams(pool).await.unwrap();
     assert!(publish("old").await > first + 1);
+    let version = "SELECT nextval('file_revisions_id_seq')";
+    let version = sqlx::query_scalar::<_, i64>(version).fetch_one(pool);
+    assert!(version.await.unwrap() > before);
+    server.close().await;
+}
+
+/// It has heard of more than the backup knows. By the time that it asks again, new events have the
+/// same places as those that it had.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_learns_that_a_backup_took_the_place_of_what_it_knew() {
+    use crate::bots::poll;
+    use aulora_api::{
+        bots::{Ask, Happened},
+        chat::{Mentions, SendMessage},
+    };
+    let Some(server) = claimed().await else {
+        return;
+    };
+    let pool = server.state.pool();
+    let (bot, _) = server.sign_in("bot_b").await;
+    sqlx::raw_sql(
+        "INSERT INTO members (user_id, joined_at, bot_grants)
+            VALUES ('bot_b', 1, (1::bigint << 0) | (1::bigint << 21));
+         INSERT INTO bots (id, user_id, name, created_by, created_at, revision, status_at)
+            VALUES ('b', 'bot_b', 'Helper', 'owner', 1, 1, 1);
+         INSERT INTO channels (id, kind, private, created_at) VALUES ('c', 'text', false, 1)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let say = async |body: &str| {
+        let message = SendMessage {
+            channel: Id::new("c").unwrap(),
+            body: body.into(),
+            thread: None,
+            reply_to: None,
+            attachments: vec![],
+            mentions: Mentions::default(),
+        };
+        run(&server, "owner", &message).await.unwrap();
+    };
+    let hear = async |cursor: i64| {
+        let ask = Ask {
+            cursor: Some(cursor),
+            limit: None,
+        };
+        let heard = poll(&server.state, &bot, ask).await.unwrap();
+        let posted = heard
+            .events
+            .into_iter()
+            .filter_map(|event| match event.what {
+                Happened::Posted { message } => message.body,
+                _ => None,
+            });
+        (posted.collect::<Vec<_>>(), heard.cursor, heard.missed)
+    };
+    say("in the backup").await;
+    let (heard, last, missed) = hear(0).await;
+    assert_eq!((heard, missed), (vec!["in the backup".to_owned()], false));
+    renew_streams(pool).await.unwrap();
+    for body in ["one", "two", "three"] {
+        say(body).await;
+    }
+    // Two more came to it before the restore.
+    let (heard, next, missed) = hear(last + 2).await;
+    assert_eq!(
+        (heard.join(" "), missed),
+        ("one two three".to_owned(), true)
+    );
+    assert_eq!(hear(next).await, (vec![], next, false));
     server.close().await;
 }
 

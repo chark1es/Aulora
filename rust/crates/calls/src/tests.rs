@@ -743,6 +743,19 @@ fn calls_go_on_while_no_window_is_shown() {
     assert!(!stage.frames.iter().any(rests), "{:?}", stage.frames);
 }
 
+/// The device can take a while to forget them after that.
+#[test]
+fn nobody_who_signs_out_stays_in_a_call() {
+    let mut stage = Stage::new();
+    let number = stage.number(0);
+    assert!(stage.calls.of(number).is_some());
+    drop(stage.accounts.leave(number, now()));
+    drop(stage.calls.follow_accounts(&mut stage.accounts, now()));
+    assert!(stage.accounts.account(number).is_some());
+    assert!(stage.calls.of(number).is_none());
+    assert!(stage.calls.of(stage.number(1)).is_some());
+}
+
 #[test]
 fn without_an_engine_nothing_starts_and_calls_are_still_known() {
     let mut stage = Stage::new();

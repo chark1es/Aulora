@@ -100,6 +100,10 @@ In that process nobody knows the channels, so the title has only the person's na
   another device at the same time isn't lost.
 - **What waits is the same on every device.** Missed calls, cards, meetings, reviews and lost connections are on the
   server's list, `for_you:<user>`, with what was seen of them, and so are notices of files. A mark that can't be sent now is stored and sent later.
+- **Words in the list are never older than the last question about them.** They are asked for again when somebody opens
+  the list, when anything is heard of their channel or thread, and each minute that the list is open, because an edit
+  is told only to those who have the conversation open. What was there stays until the answer, and nothing that isn't in
+  that answer stays, also none of the older threads. An answer to an earlier question counts no more.
 - **Offline the last list is there,** also after a restart, and says with `as_of` how old it is. Then only what is on
   the server's list can be marked. Messages have marks of their own, which need a connection.
 

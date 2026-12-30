@@ -5,13 +5,13 @@
 //! They belong to the open channel, also those of a thread, so closing the thread stops
 //! nothing. The files are only in the page: before a reload the browser asks. The words are
 //! a draft of their own until the message is on its way, and come back into the field.
-use crate::{outbox::outbox, room::Room};
+use crate::{outbox::outbox, parts, room::Room};
 use aulora_api::{
     Id, attachments,
     chat::{MAX_ATTACHMENTS, Message, SendMessage},
 };
 use aulora_web_attachments::{Load, Tray};
-use aulora_web_shell::Draft;
+use aulora_web_shell::{Draft, piece};
 use aulora_web_ui::{For, Show};
 use aulora_web_workspace::chat_stream;
 use leptos::{html::Textarea, prelude::*, reactive::owner::WeakOwner};
@@ -117,21 +117,38 @@ impl Parcels {
         (draft, Some(left).filter(|left| !left.is_empty()))
     }
 
-    /// Puts back what an earlier page had to leave behind.
-    pub fn restore(&self, room: Room, thread: Option<&Id>, draft: Draft) {
-        let (kept, left) = self.kept(room, thread);
-        let Some(left) = left else { return };
-        draft.text.update(|text| {
-            if !text.trim().is_empty() {
-                text.push_str("\n\n");
+    /// Puts back what an earlier page had to leave behind, also if this browser says late that
+    /// there is something.
+    pub fn restore(&self, room: Room, thread: Option<Id>, draft: Draft) {
+        let (kept, left) = self.kept(room, thread.as_ref());
+        let back = move |left: &str| {
+            draft.text.update(|text| {
+                if !text.trim().is_empty() {
+                    text.push_str("\n\n");
+                }
+                text.push_str(left);
+            });
+            room.shell.tell(LOST);
+        };
+        if let Some(left) = left {
+            back(&left);
+            kept.text.set(String::new());
+        }
+        let parcels = *self;
+        Effect::new(move |_| {
+            let there = kept.text.get();
+            let words = untrack(|| parcels.words(thread.as_ref()));
+            let left = there.strip_suffix(words.as_str()).unwrap_or_default();
+            let left = left.trim_end().to_owned();
+            if !left.is_empty() {
+                kept.text.set(words);
+                untrack(|| back(&left));
             }
-            text.push_str(&left);
         });
-        kept.text.set(String::new());
-        room.shell.tell(LOST);
     }
 
-    fn keep(&self, room: Room, thread: Option<&Id>) {
+    /// What waits here.
+    fn words(&self, thread: Option<&Id>) -> String {
         let words: Vec<String> = self.all.with_untracked(|all| {
             let bodies = all.iter().map(|one| {
                 one.written.with_value(|written| {
@@ -141,7 +158,11 @@ impl Parcels {
             });
             bodies.flatten().filter(|body| !body.is_empty()).collect()
         });
-        self.kept(room, thread).0.text.set(words.join("\n\n"));
+        words.join("\n\n")
+    }
+
+    fn keep(&self, room: Room, thread: Option<&Id>) {
+        self.kept(room, thread).0.text.set(self.words(thread));
     }
 
     /// Takes a message whose files aren't all there. The tray goes along.
@@ -237,14 +258,66 @@ impl Parcel {
         self.written == other.written
     }
 
+    /// Whether it goes to this thread, or to the channel itself.
+    fn is_in(&self, thread: Option<&Id>) -> bool {
+        self.written
+            .with_value(|written| written.message.thread.as_ref() == thread)
+    }
+
     fn end(self) {
         later(move || self.tray.end());
     }
 }
 
-/// What waits in the channel, or in one of its threads.
+/// What the part has to draw. It finds this in the context.
+#[derive(Clone)]
+struct Waits {
+    room: Room,
+    thread: Option<Id>,
+    field: Field,
+}
+
+/// What waits in the channel, or in one of its threads. Nothing waits without a file, so what
+/// draws it is in the part that draws the files, and that is there by then.
 #[component]
 pub fn WaitingForFiles(
+    room: Room,
+    #[prop(optional_no_strip)] thread: Option<Id>,
+    field: Field,
+) -> impl IntoView {
+    let waits = Waits {
+        room,
+        thread,
+        field,
+    };
+    let own = waits.clone();
+    let is_used = Memo::new(move |_| {
+        let here = |one: &Parcel| one.is_in(own.thread.as_ref());
+        room.parcels.all.with(|all| all.iter().any(here))
+    });
+    move || {
+        is_used.get().then(|| {
+            provide_context(waits.clone());
+            piece(room.shell, parts().waiting, "waiting")
+        })
+    }
+}
+
+/// Draws that. Only for the part.
+pub fn waiting() -> AnyView {
+    let Some(waits) = use_context::<Waits>() else {
+        return ().into_any();
+    };
+    let Waits {
+        room,
+        thread,
+        field,
+    } = waits;
+    view! { <Waiting room thread field /> }.into_any()
+}
+
+#[component]
+fn Waiting(
     room: Room,
     #[prop(optional_no_strip)] thread: Option<Id>,
     field: Field,
@@ -253,7 +326,7 @@ pub fn WaitingForFiles(
     let own = Memo::new_with_compare(
         move |_| {
             parcels.all.with(|all| {
-                let here = |one: &&Parcel| one.written.with_value(|w| w.message.thread == thread);
+                let here = |one: &&Parcel| one.is_in(thread.as_ref());
                 all.iter().filter(here).copied().collect::<Vec<_>>()
             })
         },

@@ -438,9 +438,27 @@ impl Seen<'_> {
             .letters()
             .iter()
             .filter(|letter| match &letter.wish {
-                Wish::Update { event: id, .. }
-                | Wish::Delete { event: id, .. }
-                | Wish::Respond { event: id, .. } => *id == event.event,
+                Wish::Update {
+                    calendar,
+                    event: id,
+                    at,
+                    reach,
+                    ..
+                }
+                | Wish::Delete {
+                    calendar,
+                    event: id,
+                    at,
+                    reach,
+                    ..
+                }
+                | Wish::Respond {
+                    calendar,
+                    event: id,
+                    at,
+                    reach,
+                    ..
+                } => invite::concerns(event, (calendar, id), at.as_ref(), *reach),
                 Wish::Create { .. } | Wish::Comment { .. } => false,
             });
         self.on_the_way(own, &mut list);
@@ -623,6 +641,9 @@ impl Seen<'_> {
         let (times, is_new) = (&rough.form.times, rough.of.is_none());
         let today = self.today();
         let mut list = self.list(numbers, "event form");
+        if let Some(words) = rough.form.before(today, self.offset) {
+            list.row("before", "What you change", words);
+        }
         if !rough.reaches.is_empty() {
             list.heading("What changes");
         }

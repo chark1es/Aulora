@@ -490,40 +490,30 @@ impl Desk {
         else {
             return Ok((about, Source::Stream(Box::new(from))));
         };
-        let mut bytes = Vec::new();
-        let read = from.by_ref().take(LARGEST_PICTURE).read_to_end(&mut bytes);
-        read.map_err(|_| Lost::Unreadable)?;
-        if bytes.len() as u64 == LARGEST_PICTURE {
-            // It is larger than the other app said. What was read comes first.
-            let all = io::Cursor::new(bytes).chain(from);
-            return Ok((about, Source::Stream(Box::new(all))));
-        }
-        // Few others can show these.
-        let turns = matches!(mime.as_str(), "image/heic" | "image/heif");
-        let mut small = None;
-        // One that this phone can't read goes as it is.
-        if let Ok(photo) = with_env(|env| photo(env, &bytes, turns)) {
-            about.dimensions = Some(format!("{}x{}", photo.size.0, photo.size.1));
-            about.thumbnail_size = photo.small.as_ref().map(|small| small.len() as u64);
-            small = photo.small;
-            if let Some(jpeg) = photo.jpeg {
-                bytes = jpeg;
-                about.mime = Some("image/jpeg".into());
-                about.name = about.name.as_deref().map(as_jpeg);
-            }
-        }
         let name: String = chosen.random.iter().map(|b| format!("{b:02x}")).collect();
         let path = drafts.join(name);
-        let written = fs::create_dir_all(drafts).and_then(|()| fs::write(&path, &bytes));
-        if written.is_err() {
-            let _ = fs::remove_file(&path);
-            return Err(Lost::Full);
-        }
-        let source = match small {
-            Some(small) => Source::Picture(path, small),
-            None => Source::File(path),
+        // Whoever has it can take long, and meanwhile others can come. So it waits on the disk, not
+        // in memory.
+        let aside = fs::create_dir_all(drafts)
+            .and_then(|()| File::create(&path))
+            .map_err(|_| Lost::Full)
+            .and_then(|mut into| {
+                let mut first = from.by_ref().take(LARGEST_PICTURE);
+                io::copy(&mut first, &mut into).map_err(|error| chores::lost(&error))
+            });
+        let made = match aside {
+            // It is larger than the other app said.
+            Ok(LARGEST_PICTURE) => {
+                let all = with_first(&path, from).map_err(|_| Lost::Unreadable);
+                all.map(|all| Source::Stream(Box::new(all)))
+            }
+            Ok(_) => made(&mut about, &path, &mime),
+            Err(why) => Err(why),
         };
-        Ok((about, source))
+        if made.is_err() {
+            let _ = fs::remove_file(&path);
+        }
+        made.map(|source| (about, source))
     }
 
     /// Any app can name any address. One of this app itself, or a plain path into its
@@ -585,6 +575,37 @@ impl Desk {
         found.close(env)?;
         Ok(about)
     }
+}
+
+/// What was put into this file, and then the rest. The file goes at once.
+fn with_first<R: io::Read>(path: &Path, rest: R) -> io::Result<io::Chain<File, R>> {
+    let first = File::open(path)?;
+    fs::remove_file(path)?;
+    Ok(first.chain(rest))
+}
+
+/// Makes what others get of the picture in this file. All of it is in memory for that, so there is
+/// only ever one.
+fn made(about: &mut About, path: &Path, mime: &str) -> std::result::Result<Source, Lost> {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let bytes = fs::read(path).map_err(|_| Lost::Unreadable)?;
+    // Few others can show these.
+    let turns = matches!(mime, "image/heic" | "image/heif");
+    // One that this phone can't read goes as it is.
+    let Ok(photo) = with_env(|env| photo(env, &bytes, turns)) else {
+        return Ok(Source::File(path.to_owned()));
+    };
+    about.dimensions = Some(format!("{}x{}", photo.size.0, photo.size.1));
+    about.thumbnail_size = photo.small.as_ref().map(|small| small.len() as u64);
+    if let Some(jpeg) = photo.jpeg {
+        fs::write(path, jpeg).map_err(|_| Lost::Full)?;
+        about.mime = Some("image/jpeg".into());
+        about.name = about.name.as_deref().map(as_jpeg);
+    }
+    Ok(match photo.small {
+        Some(small) => Source::Picture(path.to_owned(), small),
+        None => Source::File(path.to_owned()),
+    })
 }
 
 /// Opens a photo that has been taken. Its name goes at once, and the photo itself once it has
@@ -657,8 +678,8 @@ struct Photo {
     small: Option<Vec<u8>>,
 }
 
+/// Call it only while it is one's [`TURN`].
 fn photo(env: &mut Env, bytes: &[u8], turns: bool) -> Result<Photo> {
-    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let small = decode(env, bytes, SMALL, Reading::Own)?;
     let mut size = measured().ok_or(Error::NullPtr("the size of a picture"))?;
     let mut jpeg = None;
@@ -817,5 +838,16 @@ mod tests {
         assert_eq!(as_jpeg("IMG_0001.HEIC"), "IMG_0001.jpg");
         assert_eq!(as_jpeg("a.b.heif"), "a.b.jpg");
         assert_eq!(as_jpeg("photo"), "photo.jpg");
+    }
+
+    #[test]
+    fn a_picture_that_is_larger_than_it_said_stays_whole() {
+        let path = std::env::temp_dir().join(format!("aulora-first-{}", std::process::id()));
+        fs::write(&path, "a large ").unwrap();
+        let mut all = with_first(&path, &b"picture"[..]).unwrap();
+        assert!(!path.exists());
+        let mut read = String::new();
+        all.read_to_string(&mut read).unwrap();
+        assert_eq!(read, "a large picture");
     }
 }

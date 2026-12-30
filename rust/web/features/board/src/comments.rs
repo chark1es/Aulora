@@ -12,7 +12,7 @@ use aulora_client_board::Detail;
 use aulora_client_chat::{Names, Token, text::trimmed};
 use aulora_web_identity::{act, moment, run};
 use aulora_web_shell::{Rewrite, Route, Shell};
-use aulora_web_ui::{Composer, Confirm, Dialog, For, Show, TextArea};
+use aulora_web_ui::{Composer, Dialog, For, Question, Show, TextArea};
 use aulora_web_workspace::{Naming, Suggestions, named, workspace};
 use leptos::{html::Textarea, prelude::*, task::spawn_local};
 use std::collections::BTreeSet;
@@ -288,15 +288,16 @@ fn EditForm(
     let draft = whole.draft(&format!("edit:{}", own.id), "Change to a comment on", None);
     let rewrite = Rewrite::new(draft, own.body.clone().unwrap_or_default());
     // Nobody knows any more what it said when they began, so they see what it says now.
-    let earlier = own.body.clone().filter(|_| rewrite.is_restored);
-    let earlier = earlier.map(|body| {
-        view! {
+    let body = own.body.clone();
+    let earlier = move || {
+        let body = body.clone().filter(|_| rewrite.is_restored.get())?;
+        Some(view! {
             <p class="hint">
                 "You began this change earlier. It isn't saved yet. The comment says now:"
             </p>
             <p class="text">{body}</p>
-        }
-    });
+        })
+    };
     // What the text goes over: the comment as someone saw it last.
     let seen = RwSignal::new(own);
     let now = move || {
@@ -430,23 +431,25 @@ fn EditForm(
 #[component]
 fn DeleteDialog(whole: Whole, deleting: RwSignal<Option<Comment>>) -> impl IntoView {
     let open = RwSignal::new(false);
-    let chosen = StoredValue::new(None::<Id>);
+    let chosen = StoredValue::new(None::<(Id, i64)>);
     Effect::new(move |_| {
         if let Some(own) = deleting.get() {
-            chosen.set_value(Some(own.id));
+            chosen.set_value(Some((own.id, own.revision)));
             deleting.set(None);
             open.set(true);
         }
     });
     view! {
-        <Confirm
+        <Question
             open
             title="Delete the comment?"
             text="It can't be brought back."
             action="Delete"
-            on_yes=Callback::new(move |()| {
-                if let Some(comment) = chosen.get_value() {
-                    run(whole.open.shell, DeleteComment { comment }, |()| {});
+            about=Callback::new(move |()| chosen.get_value())
+            on_yes=Callback::new(move |seen: Option<(Id, i64)>| {
+                if let Some((comment, revision)) = seen {
+                    let revision = Some(revision);
+                    run(whole.open.shell, DeleteComment { comment, revision }, |()| {});
                 }
             })
         />

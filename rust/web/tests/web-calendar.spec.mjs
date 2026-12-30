@@ -76,6 +76,19 @@ const canBeFull = (page) =>
     };
   });
 
+/** From now on the clock of the page can be set: `window.shift` is in milliseconds. */
+const hasClock = (page) =>
+  page.addInitScript(() => {
+    const now = Date.now;
+    window.shift = 0;
+    Date.now = () => now() + window.shift;
+  });
+/**
+ * Nothing that is stored can be read any more until the server says yes again, as after weeks without
+ * it. Not with weeks that go by: then the page connects anew by itself, and nobody knows when.
+ */
+const locksStore = (page) => page.evaluate(() => (window.shift = -60 * 60 * 1000));
+
 /** The workspace of one member. */
 class Hall {
   constructor(server) {
@@ -305,6 +318,54 @@ withHall("an event doesn't leave before this browser has it", async ({ page, hal
   await page.evaluate(() => (window.full = false));
   await expect(form).toHaveCount(0, { timeout: 60_000 });
   expect((await hall.operations("calendar.create")).length).toBe(1);
+});
+
+withHall("an event that this browser remembers late leaves a newer one alone", async ({ page, hall }) => {
+  await hall.opens();
+  await hasClock(page);
+  // On a phone, what the page says about its locked store can stand above the button.
+  await page.addLocatorHandler(page.getByRole("button", { name: "Dismiss" }), (one) => one.click());
+  await start(page, `/calendar/day/${DAY}`);
+  const form = dialog(page, "New event");
+  const title = form.getByRole("textbox", { name: "Title" });
+  const unsaved = view(page).getByText("You have an event that isn’t saved.");
+  await button(page, "New event").click();
+  await title.fill("Survey");
+  await form.getByRole("button", { name: "Close" }).click();
+  await expect(unsaved).toBeVisible();
+
+  // Another page is open for long, and then this one is drawn anew.
+  await start(page, "/settings");
+  await expect(view(page)).toBeVisible();
+  await locksStore(page);
+  await page.evaluate((path) => {
+    const link = document.createElement("a");
+    link.href = path;
+    document.querySelector("[data-view]:not([inert])").append(link);
+    link.click();
+    link.remove();
+  }, `/calendar/day/${DAY}`);
+  await button(page, "New event").click();
+  await expect(title).toHaveValue("");
+  await title.fill("Repairs");
+  await hall.server("drop");
+  await expect(form.getByRole("alert")).toContainText("You began another event here earlier", {
+    timeout: 30_000,
+  });
+  await expect(title).toHaveValue("Repairs");
+
+  // Both are still there after a reload, one after the other.
+  await form.getByRole("button", { name: "Close" }).click();
+  await page.reload();
+  await button(page, "Go on").click();
+  await expect(title).toHaveValue("Repairs");
+  await form.getByRole("button", { name: "Discard" }).click();
+  await expect(form).toHaveCount(0);
+  await button(page, "Go on").click();
+  await expect(title).toHaveValue("Survey");
+  await form.getByRole("button", { name: "Discard" }).click();
+  await expect(form).toHaveCount(0);
+  await expect(unsaved).toHaveCount(0);
 });
 
 withHall("a question that fails once is asked again", async ({ page, hall }) => {
@@ -573,6 +634,30 @@ withHall("a change of a series says which times it is for", async ({ page, hall 
   await expect
     .poll(() => hall.sent("calendar.delete"))
     .toMatchObject({ reach: "all", notify: false });
+});
+
+withHall("a draft for one time of a series isn't taken for another", async ({ page, hall }) => {
+  await hall.opens();
+  const of = (from, to) =>
+    event("e1", "Standup", at(from), at(to), { series: "e1", reaches: ["one", "later", "all"] });
+  await hall.events([of("09:00", "09:15"), of("13:00", "13:15")]);
+  await start(page, `/calendar/day/${DAY}`);
+  const entry = (clock) =>
+    view(page).getByRole("button", { name: new RegExp(`^Standup, .*${clock} to`) });
+  const change = () => dialog(page, "Standup").getByRole("button", { name: "Change" }).click();
+  await entry("09:00").click();
+  await change();
+  const form = dialog(page, "Change event");
+  await expect(form).toContainText(/This changes “Standup” · .*09:00 to 09:15\./);
+  await form.getByRole("textbox", { name: "Title" }).fill("Sit-down");
+  await form.getByRole("button", { name: "Close" }).click();
+  await expect(form).toHaveCount(0);
+
+  await entry("13:00").click();
+  await change();
+  await expect(form.getByRole("alert")).toContainText("This is a draft that you began before.");
+  await expect(form).toContainText("09:00 to 09:15.");
+  await expect(form.getByRole("textbox", { name: "Title" })).toHaveValue("Sit-down");
 });
 
 withHall("a calendar can only say when somebody is busy", async ({ page, hall }) => {

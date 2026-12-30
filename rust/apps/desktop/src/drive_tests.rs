@@ -769,9 +769,10 @@ fn what_was_typed_while_others_were_faster_is_taken_change_by_change(cx: &mut Te
     assert!(!stage.page(cx).contains("Yours beside how it is now"));
     let now = read("r2", &["Plan", "Tiles or wood"]);
     stage.answer("google/read", &now, cx);
-    says(&mut stage, "Change 1 of 1, Paragraph 2.", cx);
+    // Somebody has put a line above it and changed it, so nobody can say that it is still the same one.
+    says(&mut stage, "Change 1 of 1, Paragraph 2, after “Plan”.", cx);
     let page = stage.page(cx);
-    assert!(page.contains("Others have changed this too. Choose one."));
+    assert!(page.contains("This can be another place by now. Choose one."));
     assert!(page.contains("Now: “ or wood”. Yours: “ and slate”. Nothing is chosen yet."));
     assert!(page.contains("One change has no choice yet."));
     assert!(page.contains("Copy what I typed"));
@@ -784,7 +785,8 @@ fn what_was_typed_while_others_were_faster_is_taken_change_by_change(cx: &mut Te
         "end": 13, "new": "and slate"}]);
     assert_eq!(step(&mut stage, "r2", cx), own);
 
-    // Somebody is faster once more. What nobody else has touched is chosen already.
+    // Somebody is faster once more. It is still at its place, and what nobody else has touched is
+    // chosen already.
     stage.answer("google/edit", &moved, cx);
     let now = read("r3", &["Plan", "Tiles or stone"]);
     stage.answer("google/read", &now, cx);
@@ -904,6 +906,79 @@ fn a_formula_goes_into_no_other_row_by_itself(cx: &mut TestAppContext) {
     let formulas: Vec<_> = steps.iter().map(|step| step["content"].clone()).collect();
     let wanted = ["B6*2", "B7*2"].map(|own| json!(CellContent::Formula(own.into())));
     assert_eq!(formulas, wanted);
+}
+
+/// Somebody saves a formula and has the next cell open while the sheet is read again. Then this is
+/// how it reads, with so many rows.
+fn types_while_it_is_read_again(size: u32, now: &[(&str, &str)], cx: &mut TestAppContext) -> Stage {
+    let mut stage = Stage::new(cx);
+    stage.go("drive/google/plan", cx);
+    let opened = json!({
+        "file": {"id": "plan", "name": "Plan", "kind": "spreadsheet", "modifiedAt": 1,
+            "addedAt": 1, "connected": true},
+        "trashed": false, "formats": [], "copies": [],
+    });
+    stage.answer("google/open", &opened, cx);
+    let read = |revision: &str, size: u32, content: Value| {
+        json!({"revision": revision, "canEdit": true, "tab": "Costs", "parts": 1,
+            "tabs": [{"id": "Costs", "title": "Costs", "level": 0, "size": [size, 40]}],
+            "content": content})
+    };
+    let first = read("r1", 1_000, costs(&[("A1", "first")]));
+    stage.answer("google/read", &first, cx);
+    says(&mut stage, "A1: first", cx);
+    tab_until(&stage, "Table Costs", cx);
+    stage.press("down", cx);
+    stage.press("enter", cx);
+    type_in(stage.window, "=B6*2", cx);
+    stage.press("enter", cx);
+    settles(cx);
+    let saved = json!({"is": "saved", "revision": "r2+", "merged": false, "checked": true,
+        "review": []});
+    stage.answer("google/edit", &saved, cx);
+    stage.press("down", cx);
+    stage.press("enter", cx);
+    assert!(stage.focused(cx).starts_with("Content of A"));
+    type_in(stage.window, "=B7*2", cx);
+    let mut content = costs(now);
+    let cells = content["holds"]["cells"][0]["cells"]
+        .as_array_mut()
+        .unwrap();
+    // The formula from before stands in the last of them.
+    cells.last_mut().unwrap()["holds"] = json!(CellContent::Formula("B6*2".into()));
+    let now = read("r2", size, content);
+    stage.answer("google/read", &now, cx);
+    // The letters stay, whatever has come.
+    assert!(stage.focused(cx).starts_with("Content of A"));
+    stage.press("enter", cx);
+    settles(cx);
+    assert!(stage.question("google/edit").is_none());
+    stage.answer("google/read", &now, cx);
+    stage
+}
+
+#[gpui::test]
+fn a_formula_from_an_open_cell_is_saved_without_a_question(cx: &mut TestAppContext) {
+    let now = [("A1", "first"), ("A2", "")];
+    let mut stage = types_while_it_is_read_again(1_000, &now, cx);
+    stage.wait("the second formula", cx, |this, _| {
+        this.question("google/edit").is_some()
+    });
+    let sent = stage.question("google/edit").unwrap();
+    assert_eq!(sent["revision"], json!("r2"), "{sent}");
+    let step = &sent["change"]["edits"]["steps"][0];
+    assert_eq!(step["content"], json!(CellContent::Formula("B7*2".into())));
+    assert!(!stage.page(cx).contains("Yours beside how it is now"));
+}
+
+#[gpui::test]
+fn a_formula_from_an_open_cell_is_asked_about_after_a_new_row(cx: &mut TestAppContext) {
+    let now = [("A1", "new"), ("A2", "first"), ("A3", "")];
+    let mut stage = types_while_it_is_read_again(1_001, &now, cx);
+    says(&mut stage, "Change 1 of 1, Costs, A", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Yours: “=B7*2”"), "{page}");
+    assert!(stage.question("google/edit").is_none());
 }
 
 /// The rows that Jump or the window's search offers, and whether each is chosen.
@@ -1408,6 +1483,49 @@ fn my_text_is_still_there_to_be_put_over_another_one(cx: &mut TestAppContext) {
     let edits: Edits = serde_json::from_value(edit["edits"].clone()).unwrap();
     let made = aulora_client_edit::look::with_steps("green", &edits).unwrap();
     assert!(made.contains("blue") && !made.contains("green"), "{made}");
+}
+
+/// The pointer goes down on the button, and the file is another one before it goes up.
+#[gpui::test]
+fn a_click_counts_only_for_the_version_that_was_shown(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    open_text("red", &mut stage, cx);
+    says(&mut stage, "Text of the file", cx);
+    tab_until(&stage, "Text of the file", cx);
+    type_in(stage.window, "blue", cx);
+    settles(cx);
+    let moved = json!({"is": "moved", "head": 2, "why": "Theo has changed the same line."});
+    stage.answer("files/edit", &moved, cx);
+    let reads = |stage: &mut Stage, revision: i64, words: &'static str, cx: &mut TestAppContext| {
+        let opened = json!({"file": file(revision), "way": "edit_original", "reason": null,
+            "url": "/v2/files/content/a", "links": []});
+        stage.answer("files.open", &opened, cx);
+        let content = json!({"kind": "text", "holds": {"kind": "text", "text": [words]}});
+        let part = json!({"revision": revision, "parts": 1, "content": content});
+        stage.answer("files/view", &part, cx);
+        says(stage, words, cx);
+    };
+    reads(&mut stage, 2, "green", cx);
+    says(&mut stage, "Put my text over it", cx);
+    let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+    let there = view.debug_bounds("put-mine").unwrap().center();
+    let (left, plain) = (MouseButton::Left, Modifiers::default());
+    view.simulate_mouse_down(there, left, plain);
+    let news = json!({"file": file(3), "conflicts": []});
+    stage.snapshot("file:lake", 2, news, cx);
+    reads(&mut stage, 3, "yellow", cx);
+    says(&mut stage, "Put my text over it", cx);
+    view.simulate_mouse_up(there, left, plain);
+    settles(cx);
+    assert!(stage.question("files/edit").is_none());
+    assert!(stage.page(cx).contains("Put my text over it"));
+    // Whoever has seen it clicks once more.
+    let there = view.debug_bounds("put-mine").unwrap().center();
+    view.simulate_click(there, plain);
+    stage.wait("an edit", cx, |this, _| {
+        this.question("files/edit").is_some()
+    });
+    assert_eq!(stage.question("files/edit").unwrap()["base"], 3);
 }
 
 /// Nobody has read the version that somebody has just typed here.

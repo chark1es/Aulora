@@ -1,7 +1,10 @@
 //! Files that someone adds: what they are, what they say about where they were taken, and the
 //! question that comes before others can read them.
 
-use std::path::{Path, PathBuf};
+use std::{
+    hash::{DefaultHasher, Hash as _, Hasher as _},
+    path::{Path, PathBuf},
+};
 
 use aulora_api::{
     Id,
@@ -151,13 +154,18 @@ pub fn question<V: 'static>(
         Some(name) => format!("{name}: {}", ask.text),
         None => ask.text.clone(),
     };
+    // An answer is for this very question. Another one can come while a pointer is down.
+    let mut own = DefaultHasher::new();
+    words.hash(&mut own);
+    let own = own.finish();
     let answers = ask.answers.map(|(take, words)| {
         let name = match take {
             Take::Clean => "ask.clean",
             Take::AsItIs => "ask.as-it-is",
             Take::Leave => "ask.leave",
         };
-        kit::button(colors, id(name), words, Kind::Other, true)
+        let name = format!("{name}.{own:x}");
+        kit::button(colors, id(&name), words, Kind::Other, true)
             .on_click(cx.listener(move |this, _, w, cx| act(this, Some(take), w, cx)))
     });
     let own = id("ask");

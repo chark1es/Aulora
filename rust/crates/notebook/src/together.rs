@@ -523,9 +523,12 @@ fn what_the_device_has_not_confirmed_is_only_in_memory() {
     app.write("a", "one two three");
     app.call(Notebook::pause);
     assert!(app.book().unwritten_mark().is_some());
+    let words = app.book().unwritten_words().join("\n");
+    assert!(words.contains("three"), "{words}");
     app.broken = false;
     app.call(Notebook::pause);
     assert_eq!(app.book().unwritten_mark(), None);
+    assert!(app.book().unwritten_words().is_empty());
 }
 
 /// The disk is full in the moment in which the draft has to go. The next start would save it.
@@ -659,11 +662,12 @@ fn two_drafts_that_exclude_each_other_never_become_a_third_one() {
             assert_eq!(app.saving("a"), Saving::Earlier);
             assert_eq!(app.page("a").body(), now);
             assert!(app.command("notes.update").is_none());
+            let seen = app.page("a").seen();
             let choose = |app: &mut App| {
                 if keeps {
-                    app.call(|book, now| book.keep_this(&id("a"), now));
+                    app.call(|book, now| book.keep_this(&id("a"), seen, now));
                 } else {
-                    app.call(|book, now| book.take_earlier(&id("a"), now));
+                    app.call(|book, now| book.take_earlier(&id("a"), seen, now));
                 }
             };
             choose(&mut app);
@@ -674,7 +678,7 @@ fn two_drafts_that_exclude_each_other_never_become_a_third_one() {
             app.done(&op, json!(2));
             // Another window answers the same question later, and nothing happens.
             choose(&mut app);
-            app.call(|book, now| book.take_theirs(&id("a"), now));
+            app.call(|book, now| book.take_theirs(&id("a"), seen, now));
             app.pass(5_000);
             assert_eq!(app.page("a").body(), chosen);
             assert!(app.command("notes.update").is_none());
@@ -682,6 +686,50 @@ fn two_drafts_that_exclude_each_other_never_become_a_third_one() {
             assert!(!has_unsaved(&app.store).unwrap());
         }
     }
+}
+
+/// Somebody else has ticked the box that Mira had ticked in a draft that couldn't be read at first.
+/// Mira has seen theirs, and cleared it again.
+#[test]
+fn a_change_back_to_an_older_text_is_still_a_change() {
+    let (open, done) = ("- [ ] Tent", "- [x] Tent");
+    let mut app = App::with(&library(vec![summary("a", 1)]));
+    app.open("a");
+    app.answer("note", &note("a", 1, open));
+    app.cut();
+    app.write("a", done);
+    app.pass(1000);
+    app.time.0.fetch_add(15 * 24 * 60 * 60 * 1000, Relaxed);
+    app.restart();
+    app.open("a");
+    app.reconnect(START + 1);
+    app.belongs(true);
+    app.has(20, &library(vec![summary("a", 2)]));
+    app.answer("note", &note("a", 2, done));
+    app.cut();
+    app.write("a", open);
+    app.pass(5_000);
+    app.store.authorize().unwrap();
+    app.pass(330_000);
+    assert!(app.book().knows_unsaved());
+    assert_eq!(app.page("a").body(), open);
+    assert_eq!(app.saving("a"), Saving::Offline);
+    app.restart();
+    assert_eq!(app.page("a").body(), open);
+    app.open("a");
+    app.reconnect(START + 2);
+    app.belongs(true);
+    app.has(30, &library(vec![summary("a", 2)]));
+    // What this device had of the note can be the first one.
+    if app.asked.iter().any(|(_, to)| to.ends_with("notes.note")) {
+        app.answer("note", &note("a", 2, done));
+    }
+    app.pass(60_000);
+    let (_, args) = app.command("notes.update").unwrap();
+    assert_eq!(
+        (&args["body"], &args["revision"]),
+        (&json!(open), &json!(2))
+    );
 }
 
 #[test]

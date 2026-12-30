@@ -12,6 +12,8 @@ mod source;
 mod store;
 mod token;
 
+#[cfg(test)]
+pub(crate) use events::poll;
 pub(crate) use holders::{held_by, holders_of, let_in, shared, waiting};
 pub(crate) use import::token as imported_token;
 pub(crate) use manage::name;
@@ -105,6 +107,7 @@ pub fn module() -> Module {
         .command::<api::SaveFiles>()
         .command::<api::SetEnv>()
         .command::<api::Deploy>()
+        .command::<api::TakeOver>()
         .command::<api::Undeploy>()
         .command::<api::RestartBot>()
         .command::<api::SetToken>()

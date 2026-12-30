@@ -118,13 +118,71 @@ async fn somebody_else_takes_over_what_runs() {
     run(&server, "nora", deploy(1)).await.unwrap();
     assert_eq!(look(&server, &bot.id).await.deployed_by, Some(id("nora")));
     let before = runs().await;
-    run(&server, "admin", deploy(1)).await.unwrap();
+    run(&server, "admin", take_over(&bot.id, 1, Some("nora")))
+        .await
+        .unwrap();
     assert_eq!(look(&server, &bot.id).await.deployed_by, Some(id("admin")));
     run(&server, "owner", Kick { user: id("nora") })
         .await
         .unwrap();
     assert_eq!(runs().await, before);
     assert!(look(&server, &bot.id).await.lost.is_empty());
+    server.close().await;
+}
+
+fn take_over(bot: &Id, revision: i64, holder: Option<&str>) -> TakeOver {
+    TakeOver {
+        bot: bot.clone(),
+        revision,
+        holder: holder.map(id),
+    }
+}
+
+/// Whoever takes it over has looked at something that can be over by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_takes_over_what_has_changed_meanwhile() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    manager(&server, "nora").await;
+    let bot = talking(&server, "Helper").await;
+    let written = save(&bot.id, vec![file("a.ts", "x")]);
+    assert_eq!(run(&server, "nora", written).await.unwrap(), 2);
+    let deploy = |revision| Deploy {
+        bot: bot.id.clone(),
+        revision,
+    };
+    let now = async || {
+        let bot = look(&server, &bot.id).await;
+        (bot.deployed, bot.deployed_by)
+    };
+    let refused = async || {
+        let before = now().await;
+        let late = run(&server, "admin", take_over(&bot.id, 1, Some("nora"))).await;
+        assert_eq!(code(late), Code::Conflict, "{before:?}");
+        assert_eq!(now().await, before);
+    };
+    // A newer revision runs, or somebody has stopped it.
+    run(&server, "nora", deploy(1)).await.unwrap();
+    run(&server, "nora", deploy(2)).await.unwrap();
+    refused().await;
+    let stop = Undeploy {
+        bot: bot.id.clone(),
+    };
+    run(&server, "nora", stop).await.unwrap();
+    refused().await;
+    assert_eq!(now().await, (None, None));
+    // It is somebody else's by then.
+    run(&server, "nora", deploy(1)).await.unwrap();
+    run(&server, "owner", take_over(&bot.id, 1, Some("nora")))
+        .await
+        .unwrap();
+    refused().await;
+    // The answer got lost, and it goes out once more.
+    run(&server, "owner", take_over(&bot.id, 1, Some("nora")))
+        .await
+        .unwrap();
+    assert_eq!(now().await, (Some(1), Some(id("owner"))));
     server.close().await;
 }
 

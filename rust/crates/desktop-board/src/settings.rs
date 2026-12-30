@@ -13,8 +13,8 @@ use aulora_ui_gpui::{
     kit::{self, Kind},
 };
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, PromptButton, PromptLevel,
-    SharedString, Subscription, Window, div, prelude::*,
+    App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, SharedString, Subscription,
+    Window, div, prelude::*,
 };
 
 use crate::{
@@ -359,7 +359,7 @@ impl SettingsView {
                     }))
                 })
         };
-        let gone = column.id.clone();
+        let gone = (column.id.clone(), column.name.clone());
         let own = self.limits.get(&column.id).map(|own| {
             let different = own.field.value(cx).trim() != own.saved.as_ref();
             let column = column.id.clone();
@@ -410,8 +410,8 @@ impl SettingsView {
                         kit::button(colors, id("remove"), "Remove", Kind::Quiet, true)
                             .aria_label(format!("Remove the column {}", column.name))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let id = gone.clone();
-                                this.set(Setting::RemoveColumn { id }, cx);
+                                let (id, name) = gone.clone();
+                                this.set(Setting::RemoveColumn { id, name }, cx);
                             })),
                     ),
             )
@@ -433,7 +433,8 @@ impl SettingsView {
         let id = |part: &str| self.desk.id(&format!("set.label.{part}.{}", own.id));
         let spot = BoardSpot::Label(own.id.clone());
         let choosing = self.coloring.as_ref() == Some(&own.id);
-        let (colored, gone) = (own.id.clone(), own.id.clone());
+        let colored = own.id.clone();
+        let gone = (own.id.clone(), own.name.clone());
         let options = COLORS.iter().filter(|_| choosing).map(|(name, color)| {
             let chosen = own.color.eq_ignore_ascii_case(color);
             let label_id = own.id.clone();
@@ -474,8 +475,8 @@ impl SettingsView {
                         kit::button(colors, id("remove"), "Remove", Kind::Quiet, true)
                             .aria_label(format!("Remove the label {}", own.name))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let id = gone.clone();
-                                this.set(Setting::RemoveLabel { id }, cx);
+                                let (id, name) = gone.clone();
+                                this.set(Setting::RemoveLabel { id, name }, cx);
                             })),
                     ),
             )
@@ -593,26 +594,20 @@ impl SettingsView {
     }
 
     fn ask_to_delete(&self, w: &mut Window, cx: &mut Context<Self>) {
-        let answers = [
-            PromptButton::cancel("Cancel"),
-            PromptButton::new("Delete everything"),
-        ];
-        let answer = w.prompt(
-            PromptLevel::Warning,
+        let boards = self.desk.boards(cx);
+        let board = boards.and_then(|boards| boards.board(&self.id)?.board());
+        let Some(seen) = board.map(|board| board.revision) else {
+            return;
+        };
+        let words = (
             "Delete this board?",
-            Some("All its cards, comments and files go with it. It can’t be brought back."),
-            &answers,
-            cx,
+            "All its cards, comments and files go with it. It can’t be brought back.",
+            "Delete everything",
         );
-        cx.spawn(async move |this, cx| {
-            if matches!(answer.await, Ok(1)) {
-                let _ = this.update(cx, |this, cx| {
-                    let (desk, id) = (this.desk.clone(), this.id.clone());
-                    desk.with(cx, |boards, now| boards.delete_board(&id, now));
-                });
-            }
-        })
-        .detach();
+        let (desk, id) = (self.desk.clone(), self.id.clone());
+        kit::ask(words, seen, w, cx, move |seen, cx| {
+            desk.with(cx, |boards, now| boards.delete_board(&id, seen, now));
+        });
     }
 }
 

@@ -88,6 +88,21 @@ pub fn unwritten_mark(account: u64, cx: &App) -> Option<u64> {
     Some(mark.finish())
 }
 
+/// The words themselves, for copying. Also if the session has just ended.
+pub fn unwritten_words(account: u64, cx: &App) -> Vec<String> {
+    let known = cx
+        .try_global::<Known>()
+        .and_then(|known| known.0.get(&account));
+    let Some(model) = known.and_then(WeakEntity::upgrade) else {
+        return vec![];
+    };
+    let model = model.read(cx);
+    let boards = model.carrier.as_ref().map(Carrier::boards);
+    let words = boards.map(Boards::unwritten_words).unwrap_or_default();
+    let rescued = model.rescued.iter().map(|own| own.text.clone());
+    words.into_iter().chain(rescued).collect()
+}
+
 impl Model {
     /// The one of this account, which every tab shares.
     pub fn of(access: &Access, cx: &mut App) -> Entity<Self> {
@@ -340,7 +355,13 @@ impl Model {
 
     /// Puts files of this computer on a card, without the place where they were taken. If that
     /// can't be taken out, the card asks before anything leaves.
-    pub fn attach(&mut self, card: &Id, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub fn attach(&mut self, card: &Id, mut paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        // Before any of them is read.
+        let places = self.boards(cx).map(|boards| boards.file_places(card));
+        if let Some(places) = places.filter(|places| *places < paths.len()) {
+            paths.truncate(places);
+            cx.emit(Said(Say::Tell(aulora_boards::too_many_files())));
+        }
         for path in paths {
             let card = card.clone();
             let chosen = cx.background_spawn(async move { disk::pick(&path) });

@@ -255,7 +255,10 @@ pub fn ThreadList(shell: Shell) -> impl IntoView {
     // Whether the list is being brought up to date, and whether something has happened since.
     let busy = StoredValue::new((false, false));
     let again = RwSignal::new(0_u32);
+    // Whether the last question was about the next page.
+    let asked_more = StoredValue::new(false);
     let load = move |more: bool| {
+        asked_more.set_value(more);
         let (next, held) = found.with_untracked(|found| {
             let found = found.as_ref();
             found.map_or((None, 0), |f| (f.next.clone(), f.items.len()))
@@ -287,6 +290,9 @@ pub fn ThreadList(shell: Shell) -> impl IntoView {
             if round.try_get_value() != Some(own) {
                 return;
             }
+            if page.is_ok() {
+                problem.set(None);
+            }
             match page {
                 Ok(next) if more => found.update(|held| {
                     if let Some(held) = held {
@@ -298,10 +304,7 @@ pub fn ThreadList(shell: Shell) -> impl IntoView {
                         held.next = next;
                     }
                 }),
-                Ok(next) => {
-                    problem.set(None);
-                    found.set(Some(ThreadPage { items, next }));
-                }
+                Ok(next) => found.set(Some(ThreadPage { items, next })),
                 Err(failure) => problem.set(Some(failure.message)),
             }
         });
@@ -380,7 +383,7 @@ pub fn ThreadList(shell: Shell) -> impl IntoView {
     };
     view! {
         <div>
-            {failed(shell, move || problem.get(), move || load(false))}
+            {failed(shell, move || problem.get(), move || load(asked_more.get_value()))}
             // The same words in the same place as before this part was here.
             <Show when=move || found.with(Option::is_none) && problem.with(Option::is_none)>
                 <p class="hint" role="status">

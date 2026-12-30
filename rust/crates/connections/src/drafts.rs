@@ -5,9 +5,11 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use aulora_api::Id;
 use aulora_storage::{Result, Store};
+use serde_json::Value;
 
 use crate::{
     Ctx, Part,
+    authors::SLOT as AUTHORS,
     cabinet::{Came, Job, stream},
     letters::has_refused,
 };
@@ -21,7 +23,7 @@ const WRITTEN: &str = "connections.drafts";
 const ON_ITS_WAY: &str = "connections.draft.meeting.once";
 /// Where this crate keeps something of its own among the drafts. Nobody has written that: the words
 /// of a meeting on its way are in its draft too, and nobody has to hear of them twice.
-pub const OWN_SLOTS: [&str; 2] = [WRITTEN, ON_ITS_WAY];
+pub const OWN_SLOTS: [&str; 3] = [WRITTEN, ON_ITS_WAY, AUTHORS];
 const UNKEPT: &str = "What you write here can’t be saved on this device. It’s gone when you quit.";
 const AGAIN: &str = "What you began here before is back.";
 /// What a view says while [`Services::is_draft_unknown`](crate::Services::is_draft_unknown).
@@ -106,6 +108,30 @@ fn is_text(slot: &str) -> bool {
     TEXTS.iter().any(|kind| slot.starts_with(kind))
 }
 
+/// What somebody has written in the form for an event or a meeting, for copying. Not its days, its
+/// people and the like, and not what was there before they changed it.
+fn written_in(rough: &Value) -> String {
+    // What people call it, its name in the form, and that in an event as the server has it.
+    const TYPED: [(&str, &str, &str); 3] = [
+        ("Title", "title", "title"),
+        ("Place", "place", "location"),
+        ("Description", "description", "description"),
+    ];
+    let form = &rough["form"];
+    let texts = TYPED.iter().filter_map(|(label, name, old)| {
+        let text = form[*name].as_str()?;
+        // An event has it in its form, and a meeting beside it.
+        let was = form["was"][*old].as_str().or(rough["was"][*name].as_str());
+        (!text.trim().is_empty() && was != Some(text)).then_some((label, text))
+    });
+    let texts: Vec<_> = texts.collect();
+    if let [(_, text)] = texts[..] {
+        return text.to_owned();
+    }
+    let lines = texts.iter().map(|(label, text)| format!("{label}: {text}"));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 /// Both of them, as nobody has seen them together.
 fn join(slot: &str, before: &str, now: &str) -> String {
     if now.is_empty() || now == before {
@@ -154,6 +180,22 @@ impl Drafts {
                 .map(move |text| (slot.as_str(), text))
         });
         all.filter(|(_, text)| !text.is_empty())
+    }
+
+    /// The same for somebody to read and copy.
+    pub fn unwritten_words(&self) -> Vec<String> {
+        // The words of a meeting on its way are in its draft too.
+        let all = self.unwritten().filter(|(slot, _)| *slot != ON_ITS_WAY);
+        let all = all.map(|(slot, text)| {
+            let name = slot.strip_prefix(PREFIX).unwrap_or(slot);
+            // Everything else is plain text, whatever it looks like.
+            let form = FORMS.contains(&name).then(|| serde_json::from_str(text));
+            match form {
+                Some(Ok(form)) => written_in(&form),
+                _ => text.to_owned(),
+            }
+        });
+        all.filter(|text| !text.trim().is_empty()).collect()
     }
 
     /// The list has a draft for at least as long as it is there. Nobody writes over one that

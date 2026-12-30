@@ -109,6 +109,8 @@ struct Core {
     again: StoredValue<bool>,
     /// A command of this page has just worked, and the next answer knows of it.
     clicked: StoredValue<bool>,
+    /// The question under way left before that, so its answer can be from before it too.
+    is_late: StoredValue<bool>,
     /// Which one is the newest, so that only one of them goes on asking.
     turn: StoredValue<u32>,
     /// Whether anyone looks at the page. Nobody asks again while nobody does.
@@ -128,6 +130,7 @@ impl Core {
             asking: StoredValue::new(false),
             again: StoredValue::new(false),
             clicked: StoredValue::new(false),
+            is_late: StoredValue::new(false),
             turn: StoredValue::new(0),
             seen: StoredValue::new(None),
             problem: RwSignal::new(None),
@@ -211,6 +214,11 @@ impl Core {
             // Nobody looks at it any more.
             if self.asking.try_get_value().is_none() {
                 return;
+            }
+            if self.is_late.try_get_value() == Some(true) {
+                self.is_late.try_set_value(false);
+                self.again.try_set_value(false);
+                continue;
             }
             let answer = answer.and_then(|answer| self.found(answer));
             let fresh = answer.is_ok();
@@ -415,6 +423,8 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Asked<T> {
         run(core.shell, command, move |output| {
             done(output);
             core.clicked.try_set_value(true);
+            core.is_late
+                .try_set_value(core.asking.try_get_value() == Some(true));
             core.load();
         });
     }
@@ -433,6 +443,8 @@ pub struct Paged<T: 'static> {
     known: RwSignal<bool>,
     /// An answer to an older question comes too late.
     round: Turn,
+    /// What the last question was about.
+    before: StoredValue<Option<Cursor>>,
     ask: StoredValue<AskFrom, LocalStorage>,
 }
 
@@ -460,6 +472,7 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Paged<T> {
             problem: RwSignal::new(None),
             known: RwSignal::new(false),
             round: Turn::default(),
+            before: StoredValue::new(None),
             ask: StoredValue::new_local(ask),
         };
         list.load();
@@ -520,6 +533,7 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Paged<T> {
             return;
         }
         let round = self.round.begin();
+        self.before.set_value(before.clone());
         let first = before.is_none();
         // Whoever has asked for more doesn't lose their place when the list is read again.
         let wanted = match first {
@@ -614,8 +628,10 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Paged<T> {
         };
         let failed = Signal::derive(move || self.problem.with(Option::is_some));
         let waits = move || !self.known.get() && !failed.get();
+        // The page that didn't come, and not the whole list instead of it.
+        let again = move || self.fetch(self.before.get_value());
         view! {
-            {trouble(self.problem, failed, move || self.load())}
+            {trouble(self.problem, failed, again)}
             <Show when=waits>
                 <p class="hint" role="status">
                     "Loading…"

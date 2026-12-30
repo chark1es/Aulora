@@ -16,7 +16,9 @@ there gets the owner's account at once. Without one, the installer prints a toke
 in the app. It makes up every other password and key. It ends with a test mail, and until a relay has accepted one nobody but the owner
 can join (exit code 3). A restored copy and a rehearsal send nothing on purpose: there it skips the
 letter and says what comes next. Run it again to repair an installation or finish the setup: it keeps the
-settings and the version that are there, and takes `compose.yaml` from that version's image. [SETTINGS.md](SETTINGS.md) lists every setting.
+settings and the version that are there, and takes `compose.yaml` from that version's image. The same answers do no harm
+then: an empty one never replaces a password or key that is there, and another root key is refused.
+[SETTINGS.md](SETTINGS.md) lists every setting.
 
 Every value arrives as it was given, also with `$`, `#`, quotes and spaces. In a file for `--answers`, put
 one with spaces or `#` into single quotes. A variable that your shell has exported is no answer: only
@@ -282,8 +284,11 @@ auloractl go-live
 - **Files that are lost are named, and stop a restore.** The server keeps the data that it had. `--force`
   goes on without them, for good: their versions then say that they are lost, and older ones can be
   brought back. The same goes for `--undo` and for `auloractl rollback --restore-backup`. Both read every file whole,
-  so with many files they take a while.
-- **The backup of another server** needs `--force`, because its data would take the place of yours.
+  so with many files they take a while. `--undo` also stops if a root key isn't here that the old database needs.
+- **Over a file that is there, a restore writes only what its database knows as the right one.** Others stay as they
+  are, because the replaced database may need them, and the report says how many.
+- **The backup of another server** needs `--force`, because its data would take the place of yours. So does any backup
+  if the data that is here can't be read, because then nobody can tell whose it is.
 - **A storage limit counts right after a restore.** Files from after the backup take up space without
   belonging to anyone, so they count as deleted ones. If those are more than the limit, nobody can upload
   until `--forget`, or until an owner raises the limit.
@@ -439,9 +444,9 @@ with. The file has that key in it and no other secret, unless the old key was in
 also has what opens that. If a file with this name is there and has something else in it, nothing is changed. With Coolify, run `aulora remove-key 1` in the server and take it out of the variables by
 hand.
 
-> **Every backup from before still needs the old key.** Without it nobody can open them, and nobody can help.
-> Keep `old-key-1.json` on another machine for as long as you keep one of those backups. To restore one, put
-> the file's content into `AULORA_RETIRED_KEYS` first.
+> **Every backup from before still needs the old key, and so can a database that a restore has replaced.** Without it
+> nobody can open them, and nobody can help. `auloractl key remove` names both. Keep `old-key-1.json` on another machine
+> for as long as you keep one of them. To go back to one, put the file's content into `AULORA_RETIRED_KEYS` first.
 
 If some values can't be opened, the overview says how many, and the old key stays in use.
 

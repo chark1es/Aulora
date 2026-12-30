@@ -160,7 +160,10 @@ pub fn ChannelPeople(open: RwSignal<bool>, channel: Id) -> impl IntoView {
     let turn = Turn::default();
     let (adding, added) = (RwSignal::new(false), RwSignal::new(BTreeSet::<Id>::new()));
     let load = move || {
-        let channel = id.get_value();
+        // A command can have its answer after this dialog is gone.
+        let Some(channel) = id.try_get_value() else {
+            return;
+        };
         let private = place.with_untracked(|c| c.as_ref().is_some_and(|c| c.private));
         let own = turn.begin();
         spawn_local(async move {
@@ -385,8 +388,6 @@ pub fn ChannelSettings(open: RwSignal<bool>, channel: Id) -> impl IntoView {
         open.get() && (name.is_changed() || topic.is_changed())
     }));
     let turn = Turn::of(open);
-    // They are read again when someone is kept out, which is one of them.
-    let exceptions = Trigger::new();
     let under_way = RwSignal::new(false);
     let read = move |part: fn(&Channel) -> bool| {
         Signal::derive(move || place.with(|c| c.as_ref().is_some_and(part)))
@@ -516,13 +517,24 @@ pub fn ChannelSettings(open: RwSignal<bool>, channel: Id) -> impl IntoView {
                     run(shell, ArchiveChannel { channel, archived }, |()| {});
                 })
             />
-            <Blocked
-                channel=id.get_value()
-                changed=Callback::new(move |()| exceptions.notify())
-            />
-            <Overrides scope=Scope::Channel(id.get_value()) again=exceptions under_way />
+            {
+                // Whoever is kept out is one of them, so both sections have one list.
+                let scope = Scope::Channel(id.get_value());
+                let found = exceptions(scope.clone());
+                view! {
+                    {found.state()}
+                    <Blocked channel=id.get_value() found />
+                    <Overrides scope found under_way />
+                }
+            }
         </Dialog>
     }
+}
+
+/// The exceptions in a channel or a category, for as long as a view of them. Whoever draws it shows
+/// its state once. It follows what others do to them, and what another section does.
+pub(crate) fn exceptions(scope: Scope) -> Asked<Vec<Override>> {
+    Asked::new(workspace().shell(), GetOverrides { scope }).follow("workspace", &["access"])
 }
 
 async fn exceptions_of(shell: Shell, scope: Scope) -> Result<Vec<Override>, Failure> {
@@ -541,20 +553,17 @@ pub(crate) fn merged(theirs: Exception, before: Exception, ours: Exception) -> E
 }
 pub(crate) type Exception = (Permissions, Permissions);
 
-/// Exceptions for a role or a person, in a channel or a whole category. `again` says that
-/// something else has changed them. `under_way` is true while somebody changes one, so that
+/// Exceptions for a role or a person, in a channel or a whole category. `found` has them from
+/// [`exceptions`]. `under_way` is true while somebody changes one, so that
 /// nothing else closes the dialog around it.
 #[component]
 pub fn Overrides(
     scope: Scope,
-    #[prop(optional)] again: Option<Trigger>,
+    found: Asked<Vec<Override>>,
     under_way: RwSignal<bool>,
 ) -> impl IntoView {
     let shell = workspace().shell();
-    let question = GetOverrides {
-        scope: scope.clone(),
-    };
-    let list = Asked::new(shell, question);
+    let list = found;
     let scope = StoredValue::new(scope);
     let problem = RwSignal::new(None::<String>);
     let editing = RwSignal::new(None::<Target>);
@@ -566,14 +575,6 @@ pub fn Overrides(
     let before = StoredValue::new(Exception::default());
     // One can go back to the same role while the first change of it is on its way.
     let turn = Turn::default();
-    if let Some(again) = again {
-        Effect::new(move |first: Option<()>| {
-            again.track();
-            if first.is_some() {
-                list.load();
-            }
-        });
-    }
     let name = |target: &Target| match target {
         Target::Member(user) => workspace().name(user),
         Target::Role(role) => workspace().roles().with(|roles| {
@@ -657,7 +658,6 @@ pub fn Overrides(
     view! {
         <section aria-label="Exceptions">
             <h3>"Exceptions for roles and people"</h3>
-            {list.state()}
             <p class="problem" role="alert">
                 {move || problem.get()}
             </p>

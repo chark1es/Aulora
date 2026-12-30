@@ -76,7 +76,7 @@ pub(crate) fn BanDialog(open: RwSignal<bool>, user: Id, gone: Callback<()>) -> i
         };
         run(shell, command, move |()| {
             open.try_set(false);
-            gone.run(());
+            gone.try_run(());
         });
     };
     view! {

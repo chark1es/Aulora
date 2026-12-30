@@ -201,6 +201,7 @@ impl Plan {
         now: i64,
         offset: Offset,
     ) -> Result<Option<Command>, String> {
+        self.form.keep_up(offset);
         let Some(of) = &self.of else {
             let new = self.form.create(now, offset)?;
             return Ok(Some(Command::New(Box::new(new))));

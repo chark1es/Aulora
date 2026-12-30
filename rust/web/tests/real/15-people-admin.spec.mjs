@@ -261,6 +261,36 @@ test("someone is kept out of a channel, and let in again", async ({ owner, membe
   await expect.poll(out).toBe(0);
 });
 
+test("who is kept out follows their exception", async ({ owner, member, newChannel }) => {
+  const channel = await newChannel("loft");
+  const [theo, nina] = [await member(unique("Theo")), await member(unique("Nina"))];
+  const names = await owner.ask("people.by_id", { users: [theo.user, nina.user] });
+  const called = (user) => names.find((one) => one.user === user).name;
+  await owner.run("access.block_users", { channel, block: [theo.user], unblock: [] });
+  const page = await owner.open(`/chat/${channel}`);
+  await view(page).getByRole("button", { name: "Channel menu" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Channel settings" }).click();
+  const back = (user) => dialog.getByRole("button", { name: `Let them in again: ${called(user)}` });
+  await expect(back(theo.user)).toBeVisible();
+
+  // Taken back below, it is gone above too.
+  const exceptions = dialog.getByRole("region", { name: "Exceptions" });
+  const own = exceptions.getByRole("listitem").filter({ hasText: called(theo.user) });
+  await own.getByRole("button", { name: "Change" }).click();
+  await exceptions
+    .getByRole("combobox", { name: "See channels" })
+    .selectOption({ label: "As elsewhere" });
+  await exceptions.getByRole("button", { name: "Save this exception" }).click();
+  await expect(back(theo.user)).toHaveCount(0);
+  await expect(dialog.getByText("Nobody.", { exact: true })).toBeVisible();
+
+  // And what another manager does shows in both.
+  await owner.run("access.block_users", { channel, block: [nina.user], unblock: [] });
+  await expect(back(nina.user)).toBeVisible();
+  await expect(exceptions.getByRole("listitem").filter({ hasText: called(nina.user) })).toBeVisible();
+});
+
 test("the reason for a right is a role or an exception", async ({ owner, member, newChannel }) => {
   const channel = await newChannel("archive");
   const theo = await member("Theo Park");

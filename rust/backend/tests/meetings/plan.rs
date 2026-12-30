@@ -149,6 +149,7 @@ async fn a_meeting_has_one_note_that_is_found_again() {
     open::<Meetings>(&mut socket, "meetings").await;
     let gone = DeleteNote {
         note: first.clone(),
+        revision: None,
     };
     hall.run(&mira, &gone).await.unwrap();
     let change: MeetingChange = event(&mut socket, "meeting").await;
@@ -400,6 +401,9 @@ fn update(meeting: &Id) -> UpdateMeeting {
         invite_only: None,
         before_title: None,
         before_description: None,
+        before_starts_at: None,
+        before_duration_minutes: None,
+        before_lead_minutes: None,
         before_people: None,
         before_roles: None,
     }
@@ -458,6 +462,75 @@ async fn a_moved_meeting_opens_at_its_new_time() {
         ..update(&meeting)
     };
     assert_eq!(code(hall.run(&mira, &past).await), Code::Invalid);
+    hall.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_time_that_waited_undoes_no_later_one() {
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let mira = hall.person("mira").await;
+    let start = hall.now() + 24 * HOUR;
+    let meeting = hall.plan(&mira, |plan| plan.starts_at = start).await;
+    let look = GetMeeting {
+        meeting: meeting.clone(),
+    };
+    // On one device all three were changed without a connection.
+    let waited = [
+        UpdateMeeting {
+            starts_at: Some(start + HOUR),
+            before_starts_at: Some(start),
+            ..update(&meeting)
+        },
+        UpdateMeeting {
+            duration_minutes: Some(45),
+            before_duration_minutes: Some(30),
+            ..update(&meeting)
+        },
+        UpdateMeeting {
+            lead_minutes: Some(15),
+            before_lead_minutes: Some(5),
+            ..update(&meeting)
+        },
+    ];
+    // Meanwhile another host makes something else of them.
+    let theirs = UpdateMeeting {
+        starts_at: Some(start + 2 * HOUR),
+        duration_minutes: Some(60),
+        lead_minutes: Some(10),
+        ..update(&meeting)
+    };
+    hall.run(&mira, &theirs).await.unwrap();
+    for late in &waited {
+        assert_eq!(code(hall.run(&mira, late).await), Code::Conflict);
+    }
+    let there = hall.ask(&mira, &look).await.unwrap();
+    assert_eq!(
+        (there.starts_at, there.duration_minutes, there.lead_minutes),
+        (start + 2 * HOUR, Some(60), 10)
+    );
+    // Who has seen that decides, and whoever wants the same is in nobody's way.
+    let knows = UpdateMeeting {
+        starts_at: Some(start + HOUR),
+        before_starts_at: Some(start + 2 * HOUR),
+        lead_minutes: Some(10),
+        before_lead_minutes: Some(5),
+        ..update(&meeting)
+    };
+    hall.run(&mira, &knows).await.unwrap();
+    let there = hall.ask(&mira, &look).await.unwrap();
+    assert_eq!(there.starts_at, start + HOUR);
+
+    // No fixed end is something that somebody saw, too.
+    let open = hall.plan(&mira, |plan| plan.duration_minutes = None).await;
+    let ends = |before| UpdateMeeting {
+        duration_minutes: Some(45),
+        before_duration_minutes: Some(before),
+        ..update(&open)
+    };
+    assert_eq!(code(hall.run(&mira, &ends(30)).await), Code::Conflict);
+    hall.run(&mira, &ends(0)).await.unwrap();
     hall.close().await;
 }
 

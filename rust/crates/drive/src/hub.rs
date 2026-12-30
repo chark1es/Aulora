@@ -97,6 +97,11 @@ pub(crate) enum Asked {
         doc: Id,
         round: u64,
     },
+    /// Cells that somebody has seen, read again before something is saved.
+    Known {
+        doc: Id,
+        round: u64,
+    },
     /// A Google document as a whole.
     Overview {
         doc: Id,

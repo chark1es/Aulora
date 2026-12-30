@@ -130,11 +130,17 @@ impl Sheet {
 
     /// The summary isn't in the stream.
     pub fn ask(self) {
+        let next = |asked: &mut u32| {
+            *asked += 1;
+            *asked
+        };
+        // A command can have its answer after this view is gone.
+        let Some(own) = self.asked.try_update_value(next) else {
+            return;
+        };
         let question = GetTranscript {
             transcript: self.id.get_value(),
         };
-        self.asked.update_value(|asked| *asked += 1);
-        let own = self.asked.get_value();
         spawn_local(async move {
             let answer = self.shell.http().ask(&question).await;
             if self.asked.try_get_value() != Some(own) {

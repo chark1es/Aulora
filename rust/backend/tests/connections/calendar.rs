@@ -590,6 +590,29 @@ async fn a_notification_brings_the_change_and_channels_are_renewed() {
     world.server.close().await;
 }
 
+/// Stopping many channels can take minutes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_end_spares_a_connection_that_was_made_meanwhile() {
+    let Some((world, mira)) = world(Access::Read).await else {
+        return;
+    };
+    let service = Service::GoogleCalendar;
+    world.disconnect(&mira, service).await;
+    let held = world.net.hold("/channels/stop", 0);
+    let again = async {
+        held.has_left().await;
+        world.connect(&mira, service, Access::Read, MIRA).await;
+        held.arrives();
+    };
+    tokio::join!(world.drain(), again);
+    world.drain().await;
+    assert_eq!(world.net.count("oauth2.googleapis.com/revoke"), 0);
+    let connection = world.connection(&mira, service).await;
+    assert_eq!(connection.state, State::Active);
+    assert_eq!(events(&world, &mira).await.len(), 2);
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn without_notifications_it_polls() {
     let Some((world, mira)) = prepared().await else {

@@ -13,7 +13,7 @@ use aulora_api::{
 };
 use aulora_client_chat::merge::joined;
 use aulora_client_edit::{
-    look::{text_change, with_steps, without_steps},
+    look::{text_changes, with_steps, without_steps},
     structure::{is_structure, waits},
 };
 use aulora_client_files::{
@@ -68,6 +68,24 @@ pub(crate) fn recalled(text: Option<&str>) -> Result<Option<Draft>, ()> {
         Some("") => Ok(None),
         Some(text) => serde_json::from_str(text).map(Some).map_err(drop),
     }
+}
+
+/// What becomes of the version that is shown, if somebody puts their text over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// What others have changed stays, and the rest of this person's changes comes to it.
+    Add,
+    /// This person's whole text stands there instead.
+    Replace,
+    /// Nobody else has changed anything. The same is tried once more.
+    Again,
+}
+
+/// What a button offers, for the version that somebody sees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PutOver {
+    pub revision: i64,
+    pub how: How,
 }
 
 /// An open file.
@@ -358,20 +376,26 @@ impl Sheet {
         }
     }
 
-    /// The steps that put this person's text over the version that is shown, and the text after
-    /// them. Nothing if one of the two isn't here, and then nothing may be given up.
-    fn over(&self) -> Option<(Option<Edits>, String)> {
+    /// The steps that put this person's text over the version that is shown, the text after them, and
+    /// what that does. Nothing if one of the two isn't here, and then nothing may be given up.
+    fn over(&self) -> Option<(Option<Edits>, String, How)> {
         let session = self.session.as_ref().filter(|_| self.may)?;
         let (stop, whole) = (session.stop()?, session.whole()?);
         let unsaved = session.unsaved()?;
         if !self.apart {
             // Nobody else has changed anything, so the same can be tried once more.
             let same = matches!(stop, Stop::Refused(_)) && self.current == base_of(session);
-            return same.then(|| (Some(unsaved), whole.to_owned()));
+            return same.then(|| (Some(unsaved), whole.to_owned(), How::Again));
         }
         let there = self.text_of(self.current?)?;
-        let text = self.with_the_rest().unwrap_or_else(|| whole.to_owned());
-        Some((text_change(&there, &text), text))
+        let (text, how) = match self.with_the_rest() {
+            Some(text) => (text, How::Add),
+            None => (whole.to_owned(), How::Replace),
+        };
+        // Places in it are counted from here on, so it has to be the very text of the server.
+        let (steps, text) = text_changes(&there, &text)?;
+        let edits = (!steps.is_empty()).then_some(Edits::Text(steps));
+        Some((edits, text, how))
     }
 
     /// The server has put others' changes into what was saved first. This is that version with the
@@ -387,15 +411,12 @@ impl Sheet {
         joined(&before, whole, &self.text_of(self.current?)?)
     }
 
-    /// Whether [`Drive::put_over`](crate::Drive::put_over) keeps what others have changed, and only
-    /// adds to it. Otherwise it puts this person's whole text in its place.
-    pub fn can_add(&self) -> bool {
-        self.with_the_rest().is_some()
-    }
-
-    /// Whether [`Drive::put_over`](crate::Drive::put_over) can be offered.
-    pub fn can_put_over(&self) -> bool {
-        self.over().is_some()
+    /// What [`Drive::put_over`](crate::Drive::put_over) would do now, if it can be offered. Give it
+    /// back as it was shown.
+    pub fn put_over(&self) -> Option<PutOver> {
+        let (_, _, how) = self.over()?;
+        let revision = self.current?;
+        Some(PutOver { revision, how })
     }
 
     /// All that was typed and isn't known to be saved, in the order of typing. The first step
@@ -1092,14 +1113,21 @@ impl Sheets {
     }
 
     /// Puts all of this person's text over the version that is shown now. False if that isn't
-    /// possible, and then nothing has changed.
-    pub fn put_over(&mut self, hub: &mut Hub, id: &Id, now: Now) -> bool {
+    /// possible, or isn't what was `offered`, and then nothing has changed.
+    pub fn put_over(&mut self, hub: &mut Hub, id: &Id, offered: PutOver, now: Now) -> bool {
         let Some(sheet) = self.open.get_mut(id) else {
             return false;
         };
-        let (Some((edits, text)), Some(base)) = (sheet.over(), sheet.current) else {
+        let (Some((edits, text, how)), Some(base)) = (sheet.over(), sheet.current) else {
             return false;
         };
+        if (PutOver {
+            revision: base,
+            how,
+        }) != offered
+        {
+            return false;
+        }
         let Some(session) = &mut sheet.session else {
             return false;
         };

@@ -24,7 +24,7 @@ use crate::{
     board_stream,
     cabinet::{Came, Edit, Kept, KeptCard, Left, Piece, Words, Work, pieces},
     card_stream,
-    edits::{Doing, Edits},
+    edits::{Doing, Edits, Held},
     forms::Forms,
     mail::Mail,
     open::Sent,
@@ -86,6 +86,13 @@ pub(crate) struct Unkept {
     again: Option<u64>,
 }
 
+impl Unkept {
+    /// The store couldn't take it.
+    pub(crate) fn is_refused(&self) -> bool {
+        self.tries > 0
+    }
+}
+
 /// One for each account.
 pub struct Boards {
     /// For what someone makes. Each is used once.
@@ -114,6 +121,8 @@ pub struct Boards {
     /// Those of `left` that the store doesn't have yet, and those that it still has although they
     /// are gone from there.
     pub(crate) unkept: BTreeMap<(Id, Words), Unkept>,
+    /// What leaves once the store has it.
+    pub(crate) held: BTreeSet<Held>,
     /// Someone knows that this device can't keep what they write.
     warned: bool,
     /// The store has said what is in there.
@@ -161,6 +170,7 @@ impl Boards {
             given_up: BTreeSet::new(),
             left: BTreeMap::new(),
             unkept: BTreeMap::new(),
+            held: BTreeSet::new(),
             warned: false,
             knows_left: false,
             unread: 0,
@@ -1684,6 +1694,7 @@ impl Boards {
         }
         self.write_down(now, false);
         self.write_again(now, false);
+        self.go_held(now);
         self.look_for_strays();
         self.sweep(now);
         let boards = self.boards.values().flat_map(|open| {

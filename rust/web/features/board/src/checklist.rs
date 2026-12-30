@@ -119,6 +119,7 @@ struct Lines {
 }
 
 const UNSURE: &str = "The page was closed before the server had this.";
+const EARLIER: &str = "You wrote this earlier, and it wasn't added.";
 
 impl Lines {
     fn stored(lines: &[Line], typed: Typed) -> String {
@@ -153,19 +154,35 @@ impl Lines {
 #[component]
 fn NewItem(whole: Whole, items: Memo<Vec<ChecklistItem>>) -> impl IntoView {
     let draft = whole.draft("lines", "Checklist of", Some("words"));
-    let (left, typed) = Lines::restored(&draft.text.get_untracked());
-    let (text, problem) = (RwSignal::new(typed.text), RwSignal::new(typed.why));
-    let lines = RwSignal::new(left);
-    Effect::new(move |_| {
-        let typed = Typed {
-            text: text.get(),
-            why: problem.get(),
-        };
-        let kept = lines.with(|lines| Lines::stored(lines, typed));
-        if draft.text.with_untracked(|text| *text != kept) {
-            draft.text.set(kept);
-        }
-    });
+    let (text, problem) = (RwSignal::new(String::new()), RwSignal::new(None::<String>));
+    let lines = RwSignal::new(Vec::<Line>::new());
+    draft.keeps(
+        move || {
+            let typed = Typed {
+                text: text.get(),
+                why: problem.get(),
+            };
+            lines.with(|lines| Lines::stored(lines, typed))
+        },
+        move |left| {
+            let (mut left, typed) = Lines::restored(left);
+            if text.with(String::is_empty) {
+                text.set(typed.text);
+                problem.set(typed.why);
+            } else if !typed.text.trim().is_empty() {
+                // Something newer is in the field.
+                left.push(Line {
+                    id: new_id().to_string(),
+                    text: typed.text,
+                    why: typed.why.or_else(|| Some(EARLIER.into())),
+                });
+            }
+            lines.update(|lines| {
+                left.append(lines);
+                *lines = left;
+            });
+        },
+    );
     // The answer to one from an earlier page got lost, or comes with the card. One that is on
     // its way is shown among the items too, and waits for its answer.
     Effect::new(move |_| {
@@ -314,7 +331,22 @@ pub fn ItemDialog(
             Some(item.text.clone())
         })
     });
+    // Each time that this opens, it is about another line.
+    let slot = move || {
+        let id = changing.get_untracked().unwrap_or_default();
+        (format!("item:{id}"), "Checklist line of")
+    };
+    // What the line said when this was opened, or what this person has made of it here.
+    let seen = StoredValue::new(String::new());
+    let problem = RwSignal::new(None::<String>);
+    Effect::new(move |_| {
+        if changing.with(Option::is_some) {
+            seen.set_value(now.get_untracked().unwrap_or_default());
+            problem.set(None);
+        }
+    });
     let write = Callback::new(move |text: Writing| {
+        seen.set_value(text.text.clone());
         let id = changing.get_untracked().unwrap_or_default();
         Change::Item(ItemChange::Write { id, text })
     });
@@ -350,9 +382,19 @@ pub fn ItemDialog(
         }
     };
     let remove = move |_| {
-        if let Some(id) = changing.get_untracked() {
-            whole.apply(Change::Item(ItemChange::Remove { id }));
+        let Some(id) = changing.get_untracked() else {
+            return open.set(false);
+        };
+        let text = seen.get_value();
+        let there = now.get_untracked();
+        if let Some(there) = there.filter(|there| there.trim() != text.trim()) {
+            // The field still has the old words, so nobody has seen these.
+            problem.set(Some(format!(
+                "The line says “{there}” now. Remove it again if you mean that."
+            )));
+            return seen.set_value(there);
         }
+        whole.apply(Change::Item(ItemChange::Remove { id, text }));
         open.set(false);
     };
     view! {
@@ -360,10 +402,16 @@ pub fn ItemDialog(
             <LineForm
                 whole
                 label="Text"
+                at=slot()
                 now
                 change=write
                 close=Callback::new(move |()| open.set(false))
             />
+            <Show when=move || problem.with(Option::is_some)>
+                <p class="problem" role="alert">
+                    {move || problem.get()}
+                </p>
+            </Show>
             <div class="actions">
                 {mover("Up", true)} {mover("Down", false)}
                 <button class="button danger" type="button" on:click=remove>

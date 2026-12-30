@@ -49,6 +49,9 @@ use parts::Parts;
 use std::collections::{HashMap, HashSet};
 use write::{Change, Changes};
 
+/// The parts of a text, each with its look, by the address of the cell.
+pub type Dressed = HashMap<String, Vec<(String, String)>>;
+
 /// Why something was not done. The message can be shown to a user: it is one
 /// of a fixed set and carries nothing from the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, thiserror::Error)]
@@ -266,7 +269,7 @@ impl<'a> Document<'a> {
 
     /// The looks that a workbook's texts have themselves, apart from their cells: by the address,
     /// for each sheet in order. Setting such a cell drops them.
-    pub fn dressed(&self) -> Result<Vec<HashMap<String, String>>, Refusal> {
+    pub fn dressed(&self) -> Result<Vec<Dressed>, Refusal> {
         self.parts.reset();
         if self.format != Format::Xlsx {
             return Err(Refusal("not a workbook"));
@@ -275,7 +278,7 @@ impl<'a> Document<'a> {
         let looks = all.map(|own| {
             let own = own.into_iter();
             own.map(|(address, dress)| (address, dress.parts))
-                .collect::<HashMap<_, _>>()
+                .collect::<Dressed>()
         });
         Ok(looks.collect())
     }
@@ -321,15 +324,28 @@ impl<'a> Document<'a> {
         }
     }
 
-    /// What new formulas would read: a sheet and a formula in it, without its `=`. **Compare that
-    /// before a formula that was written for one version is put into another.** None for a sheet
-    /// that isn't there.
-    pub fn reads(&self, formulas: &[(&str, &str)]) -> Result<Vec<Option<Reads>>, Refusal> {
+    /// What formulas would read: a sheet, the row and the column of a cell in it, from 1 on, and the
+    /// formula there, without its `=`. **Compare that before a formula that was written for one
+    /// version is put into another.** None for a sheet that isn't there.
+    pub fn reads(
+        &self,
+        formulas: &[(&str, (u32, u32), &str)],
+    ) -> Result<Vec<Option<Reads>>, Refusal> {
         self.parts.reset();
         if matches!(self.format, Format::Docx | Format::Pptx) {
             return Err(Refusal("not a workbook"));
         }
         sheet::reads(&self.parts, self.main, formulas)
+    }
+
+    /// What each name and each table of a workbook stands for. It counts for every formula that
+    /// [goes through one](Reads::by_name).
+    pub fn defined(&self) -> Result<Vec<String>, Refusal> {
+        self.parts.reset();
+        if self.format != Format::Xlsx {
+            return Err(Refusal("not a workbook"));
+        }
+        sheet::defined(&self.parts, self.main)
     }
 
     /// All the edits or none. Addresses and what was seen refer to the file as

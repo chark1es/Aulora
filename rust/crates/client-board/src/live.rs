@@ -173,7 +173,10 @@ impl Live {
         let card = self.cards.get(&own.card);
         let at = order.cards.iter().position(|card| *card == own.card);
         let next = at.map(|at| order.cards.get(at + 1));
-        card.is_some_and(|card| card.column == order.column) && next == Some(own.to.before.as_ref())
+        // The end of one column looks like the end of another.
+        own.to.column == order.column
+            && card.is_some_and(|card| card.column == order.column)
+            && next == Some(own.to.before.as_ref())
     }
 
     /// A card that is deleted or archived doesn't move any more.
@@ -456,6 +459,19 @@ pub(crate) mod tests {
             live.column_changed(order("doing", &["d", "a"]), 5);
             assert_eq!(on(&live, "doing"), "da");
         }
+    }
+
+    /// The card is last in its old column and goes to the end of another one. Then somebody sorts the
+    /// old one, and that isn't the answer.
+    #[test]
+    fn the_end_of_another_column_is_no_place_of_a_move() {
+        let mut live = live();
+        live.go(&id("c"), slot("done", None)).unwrap();
+        live.column_changed(order("todo", &["b", "a", "c"]), 2);
+        assert_eq!(
+            (on(&live, "todo"), on(&live, "done")),
+            ("ba".into(), "c".into())
+        );
     }
 
     #[test]

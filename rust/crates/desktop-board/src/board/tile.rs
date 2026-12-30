@@ -8,8 +8,8 @@ use aulora_boards::{Key, NewCard};
 use aulora_client_board::{Change, Slot, Step};
 use aulora_ui_gpui::kit::{self, Kind};
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, KeyboardButton, PromptButton,
-    PromptLevel, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, KeyboardButton, SharedString,
+    Window, div, prelude::*, px,
 };
 
 use super::{
@@ -432,19 +432,16 @@ impl BoardView {
 
 /// Asks before a card goes for good.
 pub(crate) fn delete(desk: &crate::desk::Desk, card: &Id, w: &mut Window, cx: &mut App) {
-    let answers = [PromptButton::cancel("Cancel"), PromptButton::new("Delete")];
-    let answer = w.prompt(
-        PromptLevel::Warning,
+    let Some(seen) = desk.boards(cx).and_then(|boards| boards.revision_of(card)) else {
+        return;
+    };
+    let words = (
         "Delete this card?",
-        Some("Its comments and files go with it. It can’t be brought back."),
-        &answers,
-        cx,
+        "Its comments and files go with it. It can’t be brought back.",
+        "Delete",
     );
     let (desk, card) = (desk.clone(), card.clone());
-    cx.spawn(async move |cx| {
-        if matches!(answer.await, Ok(1)) {
-            cx.update(|cx| desk.with(cx, |boards, now| boards.delete_card(&card, now)));
-        }
-    })
-    .detach();
+    kit::ask(words, seen, w, cx, move |seen, cx| {
+        desk.with(cx, |boards, now| boards.delete_card(&card, seen, now));
+    });
 }

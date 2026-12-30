@@ -38,7 +38,8 @@ Tell it what happens:
   lost, nobody knows whether a comment arrived: it says so, and the person looks and sends it again or not. What was
   refused stays on the device with its reason, also after a restart, until someone calls `try_again` or `give_up`.
   `Wish::text` is what they wrote, for copying it.
-- **It keeps what someone writes** with `open_draft`, `draft` and `typed`. A form is JSON. `has_drafts` says whether
+- **It keeps what someone writes** with `open_draft`, `draft` and `typed`. A form is JSON. The title of a card from an
+  issue (`card_draft`) is only there if somebody wrote another one than GitHub has. `has_drafts` says whether
   anything is written or was refused anywhere, for the question before someone signs out.
 - **Words are in the draft or in the outbox, and never in neither.** The outbox takes them out of the draft in the
   same step. If it can't, they are back in the draft. While `is_sending` is true, nobody may send that form again,
@@ -50,6 +51,9 @@ Tell it what happens:
   `start_without_draft`. The store is asked again by itself, and nothing is written over it before.
 - **A comment names its GitHub account,** because everybody sees who has written it. `try_again` keeps it. If another
   one is connected by now, `other_author` has its name: ask with that name before `send_as`.
+- **A comment is begun with one account,** and `aulora-connections` keeps which one beside its draft. `commenter` has
+  the name to show where somebody writes. If `other_commenter` has one, ask with it before `comment_as`: `comment` sends
+  nothing then.
 - **It asks before `agree`,** with the name of the account, from `connect::confirm`.
 
 A meeting is planned and changed with `plan` and `replan`. Its draft has the name `meeting` in every client. They return
@@ -70,6 +74,10 @@ people would come into a channel where others read it. Say `meeting::ELSEWHERE`,
 **A form that changes a meeting keeps what it began from,** as `was`, also in its draft. Before it is saved,
 `Form::follow` takes over what others have changed since, and says what was changed on both sides. Without that, an old
 form would invite somebody again who was taken out on another device.
+
+**A form also keeps which moment its start is.** Whoever writes it in one time zone and sends it in another means the same
+moment. Call `Form::keep_up` when the form is opened or shown again, after each change of the start, and before it is
+sent. After a trip it shows that moment by the clocks there, and says so with `true`.
 
 **The note of an answer** is a draft with the name `reply_draft`. `invite::keep` of `aulora-client-connections` says
 what is in it: a note that somebody emptied isn't the same as no draft. Nobody discards one or sends an answer before

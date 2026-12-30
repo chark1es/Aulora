@@ -125,6 +125,15 @@ available" until the first snapshot is here. `again` beside it is the same for w
 What a view asks for once can fail too, while the connection stays. `failed` there says why, with "Try again", and asks
 again by itself. No view may say "Loading…" when nothing is on its way any more.
 
+A view can be gone when an answer comes: it goes once five others were opened after it, and a command waits for the
+connection. Then `get`, `with`, `get_value`, `with_value`, `update_untracked` and `Callback::run` stop the whole
+client, and `set`, `update` and their like do nothing. So after an `.await`, in what `run` calls and in a timer, begin
+with a `try_` form and return if there is nothing.
+
+[`Draft`](crates/shell/src/draft.rs) keeps what somebody writes. This browser can say late what it has. A form that is
+kept as JSON uses `Draft::keeps`, which gives it what comes late, and never reads the text once and writes over it.
+If two forms can't become one, as with an event or a new meeting, the older one waits behind the one that is open.
+
 [`Drag`](crates/ui/src/drag.rs) follows a pointer that moves something.
 
 Use these from the features that are there already:
@@ -185,7 +194,7 @@ anything in it. The rail's icons are in [`glyph`](crates/shell/src/frame.rs), by
 - **One's own messages** stand on the left like all others, or on the right for whoever chooses that in the
   settings. The choice stays in this browser.
 - **Files on their way.** A message whose files haven't all arrived [waits](features/chat/src/parcel.rs) above the
-  field with them, and later messages go ahead of it. Closing its thread stops nothing. A reload loses the files,
+  field with them, and later messages go ahead of it. What draws it comes with the part that uploads. Closing its thread stops nothing. A reload loses the files,
   so the browser asks first, and the words come back into the field.
 - **Emojis.** [`aulora-client-emoji`](../crates/client-emoji/README.md) has the list. The
   [picker](features/workspace/src/emoji_picker.rs) and the list are a part that loads when someone opens the
@@ -457,7 +466,10 @@ So a single call can cost much more than itself: a button on a card only asked w
 the card then loaded a shared file of 14 kB for it. Leave such things to the part that opens later. A type that only
 bigger parts use costs as much: a signal of `Option<&'static str>` brought 16 kB, and a `NodeRef` for a heading 6 kB.
 A map with a new kind of value brings its own copy of the code for maps: one from numbers to routes was 4.5 kB of the
-first screen. For a few entries, take a list.
+first screen. For a few entries, take a list: the readers of a stream, the rows on screen and the names of drafts
+are in one. The crates that the apps share count too, because the first screen has the store and the connection.
+`tests/weigh.sh` compresses each group by itself. Together with everything else it takes less: nine kilobytes of
+functions taken at random were 4.2 kB by themselves, and the first screen lost 1 to 1.8 kB with them.
 
 One card is the largest of them, because it opens beside its board. It grew by 17 kB when boards began to draw in
 steps and `--request-cost` went from 4 to 2 kB: the first screen stays small that way, and a card loads 29 files

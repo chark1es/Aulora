@@ -243,7 +243,7 @@ pub async fn ask(http: Http, code: &str) -> Result<String, End> {
                     client: store::browser(),
                     decodes: aulora_web_call::decodes(),
                 };
-                store::keep_token(&secret);
+                store::keep_token(&secret, code);
                 CHOICES.with(|all| store::keep_background(choices::id(&all.background.borrow())));
                 let answer = http.call_as::<()>(&secret, path::KNOCK, &knock).await;
                 match answer {
@@ -300,6 +300,22 @@ struct Seen {
     version: String,
     status: GuestStatus,
     name: String,
+}
+
+/// Whether somebody still waits with this secret, or is in a call. Without an answer they may.
+pub async fn goes_on(http: Http, token: &str) -> bool {
+    let watch = Watch { known: None };
+    let answer = http.call_as::<Value>(token, path::WATCH, &watch).await;
+    match answer {
+        Ok(view) => read::<Seen>(&view).is_none_or(|seen| end(seen.status, false).is_none()),
+        Err(failure) => !is_gone(&failure),
+    }
+}
+
+/// Gives a visit up that began in this tab before.
+pub async fn give_up(http: Http, token: &str) {
+    let _ = http.call_as::<()>(token, path::LEAVE, &()).await;
+    store::forget_token();
 }
 
 enum News {

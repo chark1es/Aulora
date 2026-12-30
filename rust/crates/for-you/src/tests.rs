@@ -270,7 +270,8 @@ fn settings_are_kept_and_closing_takes_notices_away(cx: &mut TestAppContext) {
     stage.say(cx);
     assert!(stage.told.cues.borrow().is_empty());
     assert_eq!(stage.titles().len(), 1);
-    stage.model.update(cx, |model, cx| model.close(cx));
+    let waits = stage.model.update(cx, |model, cx| model.close(cx));
+    assert!(waits.is_none(), "this one hides them at once");
     assert!(stage.titles().is_empty());
 }
 

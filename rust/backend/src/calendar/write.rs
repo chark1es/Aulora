@@ -657,6 +657,7 @@ impl Job for Deliver {
             notify,
         };
         let version = version.as_deref();
+        let before = sync::progress(state, &calendar).await?;
         let changed = change(state, &target, version, content, &zone, &mut steps);
         let last = run.attempt >= Self::ATTEMPTS;
         let done = match changed.await {
@@ -677,22 +678,15 @@ impl Job for Deliver {
             Err(trouble) => Done::Failed(Error::from(trouble).into_failure().message),
         };
         let mut ctx = run.begin().await?;
-        let now = ctx.now;
-        let (standing, message) = match done {
-            Done::Made(events) => {
-                for (id, value) in events {
-                    let change = match value {
-                        Some(value) => entry(&value, &zone),
-                        None => Some(Entry::Gone(id)),
-                    };
-                    if let Some(change) = change {
-                        sync::apply(&mut ctx, &calendar, change).await?;
-                    }
-                }
-                ("done", None)
-            }
-            Done::Failed(message) => ("failed", Some(message)),
+        let (events, standing, message) = match done {
+            Done::Made(events) => (events, "done", None),
+            Done::Failed(message) => (vec![], "failed", Some(message)),
         };
+        let changes = events.into_iter().filter_map(|(id, value)| match value {
+            Some(value) => entry(&value, &zone),
+            None => Some(Entry::Gone(id)),
+        });
+        sync::apply(&mut ctx, &calendar, before.as_ref(), changes.collect()).await?;
         sqlx::query(
             "UPDATE calendar_writes SET state = $2, message = $3, draft = NULL WHERE id = $1",
         )
@@ -701,8 +695,6 @@ impl Job for Deliver {
         .bind(message)
         .execute(ctx.db())
         .await?;
-        let calendar = stored_id(calendar)?;
-        sync::ask(&mut ctx, &calendar, now).await?;
         let stream = personal(&stored_id(user)?);
         ctx.emit(stream.clone(), "calendar.write", json!({"id": self.id}));
         ctx.emit(stream, "calendar", json!({"calendar": calendar}));

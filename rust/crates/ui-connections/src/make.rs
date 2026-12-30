@@ -1,7 +1,7 @@
 //! The form for a card that is made from an issue or pull request.
 
 use aulora_api::Id;
-use aulora_connections::Making;
+use aulora_connections::{Making, card_draft};
 use aulora_ui_gpui::{
     Field,
     features::{Host, Place},
@@ -31,8 +31,12 @@ pub struct MakeCard {
     model: Entity<Model>,
     url: String,
     title: Field,
-    /// The title of the issue is in the field, or somebody wrote another one.
-    has_title: bool,
+    /// The name of the draft with the title, for as long as it is another one than GitHub has.
+    draft: String,
+    /// The draft as the field has it. Nothing until the device has said what it has.
+    known: Option<String>,
+    /// The title at GitHub as the field has it, while there is no draft.
+    usual: String,
     sent: Option<(Id, AnyWindowHandle)>,
     problem: Option<SharedString>,
     _follows: [Subscription; 3],
@@ -59,7 +63,7 @@ impl MakeCard {
             let title = Field::line(look.id("title"), "Title of the card", cx);
             let follows = [
                 title.observe(cx, |this: &mut Self, cx| {
-                    this.has_title |= !this.title.value(cx).is_empty();
+                    this.typed(cx);
                     cx.notify();
                 }),
                 cx.observe(&model, |this, _, cx| this.follow(cx)),
@@ -75,9 +79,11 @@ impl MakeCard {
             Self {
                 host: host.clone(),
                 model,
+                draft: card_draft(&url),
                 url,
                 title,
-                has_title: false,
+                known: None,
+                usual: String::new(),
                 sent: None,
                 problem: None,
                 _follows: follows,
@@ -91,6 +97,65 @@ impl MakeCard {
         self.model.read(cx).services(cx)?.making(&self.url)
     }
 
+    /// Someone typed. The title from GitHub isn't theirs, so nobody keeps it.
+    fn typed(&mut self, cx: &mut Context<Self>) {
+        let mut text = self.title.value(cx).to_string();
+        if text == self.usual {
+            text.clear();
+        }
+        if self.known.as_ref() == Some(&text) || (self.known.is_none() && text.is_empty()) {
+            return;
+        }
+        self.write(text, cx);
+    }
+
+    fn write(&mut self, text: String, cx: &mut Context<Self>) {
+        self.known = Some(text.clone());
+        let name = self.draft.clone();
+        self.model.update(cx, |model, cx| {
+            model.drive(cx, |services, accounts, now| {
+                services.typed(accounts, &name, text, now)
+            });
+        });
+    }
+
+    /// GitHub has said its title, or the draft is another one: it was read, or written in another
+    /// window.
+    fn take(&mut self, draft: String, usual: String, cx: &mut Context<Self>) {
+        fn shown<'a>(draft: &'a str, usual: &'a str) -> &'a str {
+            if draft.is_empty() { usual } else { draft }
+        }
+        if self.known.as_ref() == Some(&draft) && self.usual == usual {
+            return;
+        }
+        let before = shown(self.known.as_deref().unwrap_or_default(), &self.usual);
+        // A letter that was typed right now comes first. It is reported in a moment.
+        let is_untouched = *self.title.value(cx) == *before;
+        let now = shown(&draft, &usual).to_owned();
+        (self.known, self.usual) = (Some(draft), usual);
+        if is_untouched {
+            self.title.set_value(now, cx);
+        }
+    }
+
+    /// It is on its way, maybe from another window or from a tab that is closed by now.
+    fn is_going(&self, cx: &App) -> bool {
+        let services = self.model.read(cx).services(cx);
+        self.sent.is_some() || services.is_some_and(|services| services.is_sending(&self.draft))
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        // What is on its way comes back if it is refused.
+        let has_own = self.known.as_ref().is_some_and(|own| !own.is_empty());
+        if has_own && !self.is_going(cx) {
+            self.write(String::new(), cx);
+            // Or the field gives it to the draft once more.
+            self.usual.clear();
+            self.title.set_value(String::new(), cx);
+        }
+        cx.emit(Closed::Left);
+    }
+
     fn follow(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let Some(making) = self.making(cx) else {
@@ -98,11 +163,11 @@ impl MakeCard {
             cx.emit(Closed::Left);
             return;
         };
-        if let Some(title) = making.title().map(str::to_owned)
-            && !self.has_title
-        {
-            self.has_title = true;
-            self.title.set_value(title, cx);
+        let usual = making.title().unwrap_or(&self.usual).to_owned();
+        let services = self.model.read(cx).services(cx);
+        let draft = services.and_then(|services| services.draft(&self.draft));
+        if let Some(draft) = draft.map(str::to_owned) {
+            self.take(draft, usual, cx);
         }
         let Some((op, window)) = self.sent.clone() else {
             return;
@@ -129,9 +194,10 @@ impl MakeCard {
     }
 
     fn make(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.sent.is_some() {
+        if self.is_going(cx) {
             return;
         }
+        self.typed(cx);
         let (url, title) = (self.url.clone(), self.title.value(cx).to_string());
         let op = self.model.update(cx, |model, cx| {
             model.fill_in(cx, |services, accounts, now| {
@@ -200,12 +266,16 @@ impl Render for MakeCard {
         let Some(making) = self.making(cx) else {
             return stack();
         };
-        let online = (self.model.read(cx).services(cx)).is_some_and(|all| all.is_online());
+        let services = self.model.read(cx).services(cx);
+        let online = services.is_some_and(|all| all.is_online());
+        let unknown = services.and_then(|all| look.unknown(&self.model, all, &self.draft));
+        let going = self.is_going(cx);
         let question = making.question();
         let ready = question.is_some()
             && making.column().is_some()
             && !self.title.value(cx).trim().is_empty()
-            && self.sent.is_none();
+            && unknown.is_none()
+            && !going;
         let title = self.title.value(cx).to_string();
         let problem = self.problem.clone();
         let problem = problem.or_else(|| Some(making.problem()?.message.clone().into()));
@@ -216,7 +286,7 @@ impl Render for MakeCard {
         } else {
             look.waiting("yes", words)
         };
-        let close = cx.listener(|_: &mut Self, _, _, cx| cx.emit(Closed::Left));
+        let close = cx.listener(|this: &mut Self, _, _, cx| this.cancel(cx));
         let waits = if online {
             "Looking what others will see…"
         } else {
@@ -229,9 +299,10 @@ impl Render for MakeCard {
             .child(kit::section(look.id("section"), "Make a card"))
             .child(self.boards(&look, making))
             // Nobody changes it on its way, because the card has what was sent.
-            .child(match &self.sent {
-                None => stack().child(self.title.show(look.colors, w, cx)),
-                Some(_) => stack().child(look.text("title.sent", title)),
+            .child(match (unknown, going) {
+                (Some(unknown), _) => unknown,
+                (None, false) => stack().child(self.title.show(look.colors, w, cx)),
+                (None, true) => stack().child(look.text("title.sent", title)),
             })
             .children(problem.map(|words| look.problem("problem", words)))
             .children(sees.map(|words| look.status("question", words)))

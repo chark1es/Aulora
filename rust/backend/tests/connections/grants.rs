@@ -638,6 +638,51 @@ async fn a_late_revocation_spares_a_new_grant() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_slow_end_at_github_spares_a_connection_that_was_made_meanwhile() {
+    let Some((world, mira)) = world().await else {
+        return;
+    };
+    let github = Service::Github;
+    let live = || world.net.octo.lock().unwrap().live(7);
+    world.connect(&mira, github, Access::Write, MIRA).await;
+    world.drain().await;
+    // The end needs a new token first, and that takes long.
+    world.advance(9 * HOUR);
+    world.disconnect(&mira, github).await;
+    let held = world.net.hold("/login/oauth/access_token", 0);
+    let again = async {
+        held.has_left().await;
+        world.connect(&mira, github, Access::Write, MIRA).await;
+        held.arrives();
+    };
+    tokio::join!(world.drain(), again);
+    world.drain().await;
+    // Only the old token ended.
+    assert_eq!((live(), world.net.count("/grant?")), (1, 0));
+    assert_eq!(state(&world, &mira, github).await, State::Active);
+
+    // Now everything of the account ends, and the request is on its way.
+    world.disconnect(&mira, github).await;
+    let held = world.net.hold("/grant", 0);
+    let again = async {
+        held.has_left().await;
+        let pending = world.pending(&mira, github, Access::Write, MIRA).await;
+        world.activate(&mira, &pending).await.refused("unavailable");
+        held.arrives();
+        pending
+    };
+    let ((), pending) = tokio::join!(world.drain(), again);
+    // What they agreed to meanwhile has ended with it, so nobody connects something dead.
+    assert_eq!(live(), 0);
+    world.activate(&mira, &pending).await.refused("invalid");
+    world.connect(&mira, github, Access::Write, MIRA).await;
+    world.drain().await;
+    assert_eq!(live(), 1);
+    assert_eq!(state(&world, &mira, github).await, State::Active);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_limit_is_remembered_and_respected() {
     let Some((world, mira)) = world().await else {
         return;

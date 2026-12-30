@@ -131,7 +131,7 @@ async fn give_places(state: &State) -> Result<()> {
 type Row = (i64, String, String, String, String, Option<String>, i64);
 
 /// The next events that this bot may know about at this moment.
-pub(super) async fn poll(state: &State, caller: &Caller, wanted: Ask) -> Result<Events> {
+pub(crate) async fn poll(state: &State, caller: &Caller, wanted: Ask) -> Result<Events> {
     give_places(state).await?;
     let mut view = View::open(state, caller).await?;
     let (user, now) = (caller.user.clone(), view.now);

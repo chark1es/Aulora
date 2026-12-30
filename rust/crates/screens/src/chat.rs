@@ -614,6 +614,9 @@ impl Client {
         now: Now,
         decide: impl FnOnce(&mut Conversation, Clock) -> Out,
     ) -> Vec<Do> {
+        if self.is_leaving(room.account) {
+            return vec![];
+        }
         let mut out = self.rooms.with(&mut self.accounts, room.at(), now, decide);
         self.settled(&mut out, now);
         out
@@ -1095,6 +1098,9 @@ impl Client {
 
     /// The field has this text now, because someone typed it or because of [`Field::fill`].
     pub fn write(&mut self, room: &Room, text: String, now: Now) -> Vec<Do> {
+        if self.is_leaving(room.account) {
+            return vec![];
+        }
         let slot = self.slot(room);
         if self.talk(room).is_none_or(|talk| talk.draft(&slot) != text) {
             // They aren't done with it yet.
@@ -1114,6 +1120,9 @@ impl Client {
 
     /// The button beside the field.
     pub fn send(&mut self, room: &Room, now: Now) -> Vec<Do> {
+        if self.is_leaving(room.account) {
+            return vec![];
+        }
         self.notice = None;
         let slot = self.slot(room);
         if let Slot::Edit(message) = &slot {

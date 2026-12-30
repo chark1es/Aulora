@@ -368,9 +368,15 @@ impl Desk {
 
     /// All of it is small, so everything is asked for again whatever has happened.
     fn load(self) {
+        let next = |round: &mut u32| {
+            *round += 1;
+            *round
+        };
+        // A command can have its answer after this view is gone.
+        let Some(own) = self.round.try_update_value(next) else {
+            return;
+        };
         let http = self.shell.http();
-        self.round.update_value(|round| *round += 1);
-        let own = self.round.get_value();
         let is_last = move || self.round.try_get_value() == Some(own);
         spawn_local(async move {
             let picks = http.call(GetPicked::PATH, &GetPicked {}).await;

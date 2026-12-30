@@ -3,8 +3,8 @@
 use super::super::super::edit::Refusal;
 use super::{LOOK, LOST, Names, in_place, kept, moved, open};
 use aulora_documents::{
-    BookModel, CellContent, CellEdit, CellFormat, Document, Edit, Format as Office, Outline, Sheet,
-    SheetEdit, SheetModel,
+    BookModel, CellContent, CellEdit, CellFormat, Document, Dressed, Edit, Format as Office,
+    Outline, Reads, Sheet, SheetEdit, SheetModel,
 };
 use std::{
     cell::OnceCell,
@@ -16,6 +16,8 @@ const SHEET: &str = "somebody renamed or removed that sheet";
 const SHEETS: &str = "somebody added, moved or removed sheets";
 const SHIFTED: &str = "somebody added or removed rows or columns there";
 const READS: &str = "somebody changed the cells or names that the formula uses";
+const UNTOLD: &str = "somebody changed the file, and nobody can tell all that the formula reads";
+const DIFFERS: &str = "reads something that can't be told or isn't the same in both versions";
 const SIZE: &str = "somebody changed that size too";
 const MERGED: &str = "somebody merged or split cells there";
 const NUMBER: &str =
@@ -40,45 +42,60 @@ fn letters(text: &str) -> Option<u32> {
 }
 
 const DAYS: &str = "the file counts its days from another year now, so a date would be another one";
-/// What any formula counts as where rows are compared.
-const FORMULA: &str = "=";
-
 /// The cells of one row or column that hold something, in order.
 type Line = Vec<(u32, String)>;
 
-/// The rows of a sheet, or its columns, that hold something: which one, and what. A
-/// formula counts as one whatever it says, because it changes when others move.
+/// The rows of a sheet, or its columns, that hold something: which one, and what. A formula counts
+/// as it is written, although it changes when what it reads moves elsewhere: better too often no.
 fn lines(sheet: &Sheet, rows: bool) -> BTreeMap<u32, Line> {
     let mut found: BTreeMap<u32, Line> = BTreeMap::new();
     for cell in &sheet.cells {
         let Some((row, column)) = address(&cell.address) else {
             continue;
         };
-        let holds = match &cell.content {
-            CellContent::Empty => continue,
-            CellContent::Formula(_) | CellContent::Unreadable => FORMULA.to_owned(),
-            other => format!("{other:?}"),
-        };
+        if cell.content == CellContent::Empty {
+            continue;
+        }
+        let holds = format!("{:?}", cell.content);
         let (line, across) = if rows { (row, column) } else { (column, row) };
         found.entry(line).or_default().push((across, holds));
     }
     found
 }
 
+/// Whether what stood only once in a column stands in another row now, or the other way round. Then
+/// that row can have moved, whatever else was changed in it.
+fn wandered(old: &BTreeMap<u32, Line>, new: &BTreeMap<u32, Line>) -> bool {
+    type Once<'a> = HashMap<&'a (u32, String), Option<u32>>;
+    fn once(lines: &BTreeMap<u32, Line>) -> Once<'_> {
+        let mut found = Once::new();
+        for (at, line) in lines {
+            for cell in line {
+                let known = found.entry(cell);
+                known.and_modify(|known| *known = None).or_insert(Some(*at));
+            }
+        }
+        found
+    }
+    let now = once(new);
+    once(old).into_iter().any(|(cell, was)| {
+        let is = now.get(cell).copied().flatten();
+        was.zip(is).is_some_and(|(was, is)| was != is)
+    })
+}
+
 /// Whether every row and column is certainly where it was, and it is the sheet that it was:
 /// other programs give the number of a removed one to the next.
 ///
-/// If others hold something than before, only the last one shows that none came in between. Any
-/// formula looks like any other, and one that was filled down reads the same in the next row. So the
-/// last one has to be the very same, and hold something besides formulas.
+/// If others hold something than before, only the last one shows that none came in between. A formula
+/// that was filled down reads the same in the next row, so it has to hold something else, too.
 fn stands(own: &Sheet, theirs: &Sheet) -> bool {
     let still = |rows: bool| {
         let (old, new) = (lines(own, rows), lines(theirs, rows));
-        let is_told = |(at, line): (&u32, &Line)| {
-            let is_in = |row: u32, column: u32| *at == if rows { row } else { column };
-            line.iter().any(|(_, holds)| holds != FORMULA) && alike(own, theirs, is_in)
-        };
+        let is_formula = |holds: &str| holds.starts_with("Formula(") || holds == "Unreadable";
+        let is_told = |(_, line): (&u32, &Line)| line.iter().any(|own| !is_formula(&own.1));
         in_place(&old, &new)
+            && !wandered(&old, &new)
             && (old.keys().eq(new.keys()) || old.last_key_value().is_none_or(is_told))
     };
     still(true) && still(false) && is_same(own, theirs)
@@ -111,6 +128,32 @@ fn alike(own: &Sheet, theirs: &Sheet, inside: impl Fn(u32, u32) -> bool) -> bool
     held(own) == held(theirs)
 }
 
+/// All that a formula can see of a sheet: what each cell holds, and whether one that holds nothing
+/// itself is filled by a formula elsewhere.
+type Held<'a> = BTreeMap<(u32, u32), (&'a CellContent, bool)>;
+
+fn held(sheet: &Sheet) -> Held<'_> {
+    let cells = sheet.cells.iter().filter_map(|cell| {
+        let is_empty = cell.content == CellContent::Empty;
+        let is_filled = is_empty && cell.cached.is_some();
+        let own = (address(&cell.address)?, (&cell.content, is_filled));
+        (!is_empty || is_filled).then_some(own)
+    });
+    cells.collect()
+}
+
+/// A formula with its sheet and its place there.
+type Written = (String, (u32, u32), String);
+
+fn as_asked(all: &[Written]) -> Vec<(&str, (u32, u32), &str)> {
+    let all = all.iter();
+    all.map(|(sheet, at, text)| (sheet.as_str(), *at, text.as_str()))
+        .collect()
+}
+
+/// What an edit puts into cells, by the sheet in small letters and the place.
+type Set<'a> = HashMap<(String, Option<(u32, u32)>), &'a CellContent>;
+
 /// `3:4` or `B:D` as a stretch.
 fn stretch(text: &str, read: fn(&str) -> Option<u32>) -> Option<Range<u32>> {
     let text = text.replace('$', "");
@@ -137,7 +180,7 @@ struct Book<'a> {
     /// Its looks, read if they are asked for.
     model: OnceCell<BookModel>,
     /// The looks inside of texts, for each sheet by the address.
-    dressed: OnceCell<Vec<HashMap<String, String>>>,
+    dressed: OnceCell<Vec<Dressed>>,
 }
 
 impl<'a> Book<'a> {
@@ -177,7 +220,7 @@ impl<'a> Book<'a> {
         let Some(sheet) = self.called(&cell.sheet) else {
             return Ok(None);
         };
-        let wanted = address(&cell.cell.to_uppercase().replace('$', ""));
+        let wanted = placed_at(cell);
         let mut cells = self.sheets[sheet].cells.iter();
         let found = cells.find(|own| address(&own.address) == wanted);
         let style = found.map_or(0, |own| own.style as usize);
@@ -186,14 +229,14 @@ impl<'a> Book<'a> {
     }
 
     /// How the text in a cell says that it looks, such as with one bold word.
-    fn dress(&self, cell: &CellEdit) -> Result<Option<&str>, Refusal> {
+    fn dress(&self, cell: &CellEdit) -> Result<Option<&[(String, String)]>, Refusal> {
         if self.dressed.get().is_none() {
             let _ = self.dressed.set(self.file.dressed()?);
         }
         let sheet = self.called(&cell.sheet);
         let own = sheet.and_then(|sheet| self.dressed.get()?.get(sheet));
         let address = cell.cell.to_uppercase().replace('$', "");
-        Ok(own.and_then(|own| own.get(&address)).map(String::as_str))
+        Ok(own.and_then(|own| own.get(&address)).map(Vec::as_slice))
     }
 
     /// How the cells of a range look in what `wanted` says, but for those that look as a cell
@@ -245,6 +288,10 @@ fn said(wanted: &CellFormat, held: &CellFormat) -> CellFormat {
     }
 }
 
+fn is_told(reads: &Option<Reads>) -> bool {
+    reads.as_ref().is_some_and(|reads| reads.is_told)
+}
+
 struct Books<'a> {
     own: Book<'a>,
     theirs: Book<'a>,
@@ -282,29 +329,65 @@ impl Books<'_> {
         Ok(both)
     }
 
-    /// Whether new formulas read the same cells by the same names. Moving with the cells is for
-    /// formulas that were there when those moved.
-    fn formulas(&mut self, edits: &[Edit]) -> Result<(), Refusal> {
-        let all = edits.iter().filter_map(|edit| match edit {
-            Edit::Cell(cell) => match &cell.content {
-                CellContent::Formula(text) => Some((cell.sheet.as_str(), text.as_str())),
-                _ => None,
-            },
-            _ => None,
-        });
-        let all: Vec<(&str, &str)> = all.collect();
-        if all.is_empty() {
+    /// Whether names and tables stand for the same in both.
+    fn same_names(&self) -> Result<bool, Refusal> {
+        Ok(self.own.file.defined()? == self.theirs.file.defined()?)
+    }
+
+    /// Whether **nothing** that these formulas can read differs: no cell of the sheets that they name,
+    /// no name and no table, and the same for each formula on those sheets. `set` is what comes into
+    /// `own` only.
+    ///
+    /// Whether a place still holds the row that somebody meant can't be told for certain, and three
+    /// cleverer rules have each missed a case. So this only knows the same and not the same.
+    fn unchanged(&self, mut open: Vec<Written>, set: &Set<'_>) -> Result<(), Refusal> {
+        if open.is_empty() {
             return Ok(());
         }
-        let own = self.own.file.reads(&all)?;
-        if own != self.theirs.file.reads(&all)? {
+        // A date is a number, and which day that is depends on the file.
+        if self.own.model()?.from_1904 != self.theirs.model()?.from_1904 {
             return moved(READS);
         }
-        let sheets = own.into_iter().flatten().flat_map(|reads| reads.sheets);
-        let sheets: HashSet<String> = sheets.collect();
-        for name in sheets {
-            if self.stood(&name).is_err() {
+        let mut known = HashSet::new();
+        while !open.is_empty() {
+            let all = as_asked(&open);
+            let (own, theirs) = (self.own.file.reads(&all)?, self.theirs.file.reads(&all)?);
+            if !own.iter().chain(&theirs).all(is_told) {
+                return moved(UNTOLD);
+            }
+            let by_name = own.iter().flatten().any(|reads| reads.by_name);
+            if own != theirs || by_name && !self.same_names()? {
                 return moved(READS);
+            }
+            open.clear();
+            for name in own.into_iter().flatten().flat_map(|reads| reads.sheets) {
+                let small = name.to_lowercase();
+                if known.contains(&small) {
+                    continue;
+                }
+                let Ok(both) = self.named(&name) else {
+                    return moved(READS);
+                };
+                let (here, there) = self.sheets(both);
+                let (mut here, there) = (held(here), held(there));
+                for ((_, at), content) in set.iter().filter(|(place, _)| place.0 == small) {
+                    let Some(at) = at else { continue };
+                    match content {
+                        CellContent::Empty => here.remove(at),
+                        _ => here.insert(*at, (*content, false)),
+                    };
+                }
+                if here != there {
+                    return moved(READS);
+                }
+                for (at, (content, _)) in &there {
+                    match content {
+                        CellContent::Unreadable => return moved(UNTOLD),
+                        CellContent::Formula(text) => open.push((name.clone(), *at, text.clone())),
+                        _ => {}
+                    }
+                }
+                known.insert(small);
             }
         }
         Ok(())
@@ -477,7 +560,7 @@ pub(super) fn fit(
             _ => return moved(SHEET),
         }
     }
-    books.formulas(edits)?;
+    books.unchanged(new_formulas(edits), &Set::new())?;
     let Books {
         own, theirs, names, ..
     } = books;
@@ -510,6 +593,26 @@ pub(in crate::files::engines) fn numbered(
     Ok(())
 }
 
+/// The formulas that an edit writes, each with its sheet.
+fn new_formulas(edits: &[Edit]) -> Vec<Written> {
+    let all = edits.iter().filter_map(|edit| match edit {
+        Edit::Cell(cell) => match &cell.content {
+            CellContent::Formula(text) => {
+                let at = placed_at(cell).unwrap_or_default();
+                Some((cell.sheet.clone(), at, text.clone()))
+            }
+            _ => None,
+        },
+        _ => None,
+    });
+    all.collect()
+}
+
+/// Where a cell is that somebody writes into.
+fn placed_at(cell: &CellEdit) -> Option<(u32, u32)> {
+    address(&cell.cell.to_uppercase().replace('$', ""))
+}
+
 /// The sheet that a change names, if it changes anything in it.
 fn sheet_of(edit: &Edit) -> Option<&str> {
     match edit {
@@ -534,9 +637,11 @@ fn sheet_of(edit: &Edit) -> Option<&str> {
 }
 
 /// Whether one version may be made of both: `side` with changes that take over what `other` has.
-/// Each cell was compared with the one of the same name, and a formula reads others. So the
-/// sheets have to have the same rows and columns, and every formula that comes along, or that
-/// stays and reads what is changed, has to read the same in both.
+/// Each cell was compared with the one of the same name, and a formula reads others. So
+///
+/// - the sheets that are changed have to have the same rows and columns,
+/// - a formula that comes along finds everything in the new version as it was in `other`,
+/// - and one that stays and reads what is changed reads the same places in both, by the same names.
 pub(in crate::files::engines) fn mixed(
     side: &[u8],
     other: &[u8],
@@ -551,6 +656,24 @@ pub(in crate::files::engines) fn mixed(
         stood: HashSet::new(),
     };
     let refuse = |why: String| Err(Refusal::Moved(why.into()));
+    // Then a place in one version is another one in the other.
+    let shifts = |edit: &Edit| match edit {
+        Edit::SheetStructure(change) => !matches!(
+            change,
+            SheetEdit::FormatCells { .. }
+                | SheetEdit::SetColumnWidth { .. }
+                | SheetEdit::SetRowHeight { .. }
+                | SheetEdit::MergeCells { .. }
+                | SheetEdit::UnmergeCells { .. }
+        ),
+        _ => false,
+    };
+    if edits.iter().any(shifts) {
+        return moved("rows, columns and sheets can't come or go while one version is made of two");
+    }
+    if books.own.model()?.from_1904 != books.theirs.model()?.from_1904 {
+        return moved("the two versions count their days from different years");
+    }
     let touched: HashSet<&str> = edits.iter().filter_map(sheet_of).collect();
     for sheet in &touched {
         let both = books.own.called(sheet).is_some() && books.theirs.called(sheet).is_some();
@@ -561,60 +684,63 @@ pub(in crate::files::engines) fn mixed(
         }
     }
     let touched: HashSet<String> = touched.iter().map(|name| name.to_lowercase()).collect();
-    // Formulas that come along, and those that stay and aren't in the other version.
-    let (mut formulas, mut set) = (Vec::new(), HashSet::new());
+    let (mut set, mut comes) = (Set::new(), Vec::new());
     for edit in edits {
         let Edit::Cell(cell) = edit else { continue };
-        set.insert((
-            cell.sheet.to_lowercase(),
-            address(&cell.cell.to_uppercase()),
-        ));
-        if let CellContent::Formula(text) = &cell.content {
-            formulas.push((cell.sheet.clone(), cell.cell.clone(), text.clone(), true));
+        set.insert((cell.sheet.to_lowercase(), placed_at(cell)), &cell.content);
+        if let CellContent::Formula(_) = cell.content {
+            comes.push(format!("the formula in “{}”, {}", cell.sheet, cell.cell));
         }
     }
+    match books.unchanged(new_formulas(edits), &set) {
+        Err(Refusal::Moved(_)) => {
+            return refuse(match comes.as_slice() {
+                [one] => format!("{one} {DIFFERS}"),
+                _ => format!(
+                    "one of {} formulas that would come along {DIFFERS}",
+                    comes.len()
+                ),
+            });
+        }
+        answer => answer?,
+    }
+    let (mut stays, mut called) = (Vec::new(), Vec::new());
     for sheet in &books.own.sheets {
-        let there = books.theirs.called(&sheet.name);
-        let there = there.map(|at| books.theirs.sheets[at].cells.iter());
-        let there = there.into_iter().flatten();
-        let there: HashMap<&str, &CellContent> = there
-            .map(|cell| (cell.address.as_str(), &cell.content))
-            .collect();
         for cell in &sheet.cells {
-            let CellContent::Formula(text) = &cell.content else {
-                continue;
+            let text = match &cell.content {
+                CellContent::Formula(text) => Some(text),
+                CellContent::Unreadable => None,
+                _ => continue,
             };
             let place = (sheet.name.to_lowercase(), address(&cell.address));
-            if there.get(cell.address.as_str()) != Some(&&cell.content) && !set.contains(&place) {
-                formulas.push((
-                    sheet.name.clone(),
-                    cell.address.clone(),
-                    text.clone(),
-                    false,
-                ));
+            if set.contains_key(&place) {
+                continue;
             }
+            let name = format!("the formula in “{}”, {}", sheet.name, cell.address);
+            let Some(text) = text else {
+                // It could read anything.
+                return refuse(format!("{name} {DIFFERS}"));
+            };
+            let at = place.1.unwrap_or_default();
+            stays.push((sheet.name.clone(), at, text.clone()));
+            called.push(name);
         }
     }
-    let all = formulas.iter();
-    let all: Vec<(&str, &str)> = all
-        .map(|(sheet, _, text, _)| (sheet.as_str(), text.as_str()))
-        .collect();
+    let all = as_asked(&stays);
     let (here, there) = (books.own.file.reads(&all)?, books.theirs.file.reads(&all)?);
-    for ((sheet, cell, _, comes), (own, other)) in formulas.iter().zip(here.iter().zip(&there)) {
-        let sheets = own.iter().flat_map(|reads| &reads.sheets);
-        let sheets: Vec<&String> = sheets.collect();
-        // One that stays reads what it always did, unless that is changed.
-        let is_reached = sheets
-            .iter()
-            .any(|name| touched.contains(&name.to_lowercase()));
-        if !*comes && !is_reached {
+    let same_names = books.same_names()?;
+    for (formula, (own, other)) in called.iter().zip(here.iter().zip(&there)) {
+        let both = own.iter().chain(other);
+        let sheets: HashSet<&String> = both.flat_map(|reads| &reads.sheets).collect();
+        // One that reads nothing of what is changed gives what it gave.
+        let mut names = sheets.iter();
+        if !names.any(|name| touched.contains(&name.to_lowercase())) {
             continue;
         }
-        let stands = sheets.iter().all(|name| books.stood(name).is_ok());
-        if own.is_none() || own != other || !stands {
-            return refuse(format!(
-                "the formula in “{sheet}”, {cell} would read other cells than in the version it is from"
-            ));
+        let by_name = own.as_ref().is_some_and(|reads| reads.by_name);
+        let same = is_told(own) && own == other && (same_names || !by_name);
+        if !same || !sheets.iter().all(|name| books.stood(name).is_ok()) {
+            return refuse(format!("{formula} {DIFFERS}"));
         }
     }
     Ok(())

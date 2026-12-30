@@ -490,6 +490,7 @@ async fn folders_never_form_a_circle_and_only_empty_ones_go() {
     }
     let gone = |folder: &Id| DeleteFolder {
         folder: folder.clone(),
+        revision: None,
     };
     assert_eq!(
         code(run(&server, "mira", gone(&root)).await),
@@ -510,9 +511,16 @@ async fn folders_never_form_a_circle_and_only_empty_ones_go() {
         code(run(&server, "mira", gone(&grandchild)).await),
         Code::Conflict
     );
-    run(&server, "mira", DeleteNote { note: page })
-        .await
-        .unwrap();
+    run(
+        &server,
+        "mira",
+        DeleteNote {
+            note: page,
+            revision: None,
+        },
+    )
+    .await
+    .unwrap();
     for folder in [&grandchild, &child, &root] {
         run(&server, "mira", gone(folder)).await.unwrap();
     }
@@ -625,9 +633,16 @@ async fn tags_come_off_every_note_and_limits_hold() {
     ] {
         assert_eq!(code(run(&server, "mira", bad).await), Code::Invalid);
     }
-    run(&server, "mira", DeleteTag { tag: label })
-        .await
-        .unwrap();
+    run(
+        &server,
+        "mira",
+        DeleteTag {
+            tag: label,
+            revision: None,
+        },
+    )
+    .await
+    .unwrap();
     let stored = read(&server, &page).await.summary;
     assert_eq!((stored.tags, stored.revision), (vec![], 0));
     assert_eq!(code(run(&server, "mira", tagged).await), Code::NotFound);
@@ -718,10 +733,73 @@ async fn a_search_leads_to_the_oldest_note() {
         page.hits.len()
     };
     assert_eq!(found().await, 1);
-    run(&server, "mira", DeleteNote { note: first })
-        .await
-        .unwrap();
+    run(
+        &server,
+        "mira",
+        DeleteNote {
+            note: first,
+            revision: None,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(found().await, 0);
+    server.close().await;
+}
+
+/// Between the question and the yes, somebody else can write something that nobody has seen yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_deleted_that_was_changed_since_the_question() {
+    let Some(server) = workspace().await else {
+        return;
+    };
+    let page = note(&server, "Trip", "Bring a map").await;
+    let shelf = folder(&server, "Trips", None).await;
+    let label = run(&server, "mira", tag("Soon", "#ff0000")).await.unwrap();
+    let edit = UpdateNote {
+        body: Some("Bring a tent".into()),
+        ..UpdateNote::new(page.clone(), 0)
+    };
+    run(&server, "mira", edit).await.unwrap();
+    let rename = RenameFolder {
+        folder: shelf.clone(),
+        revision: 0,
+        name: "Long trips".into(),
+    };
+    run(&server, "mira", rename).await.unwrap();
+    let rename = UpdateTag {
+        tag: label.clone(),
+        revision: 0,
+        name: Some("Later".into()),
+        color: None,
+    };
+    run(&server, "mira", rename).await.unwrap();
+
+    for (seen, is_done) in [(0, false), (1, true)] {
+        let revision = Some(seen);
+        let page = DeleteNote {
+            note: page.clone(),
+            revision,
+        };
+        let shelf = DeleteFolder {
+            folder: shelf.clone(),
+            revision,
+        };
+        let label = DeleteTag {
+            tag: label.clone(),
+            revision,
+        };
+        for done in [
+            run(&server, "mira", page).await,
+            run(&server, "mira", shelf).await,
+            run(&server, "mira", label).await,
+        ] {
+            assert_eq!(done.is_ok(), is_done);
+            if !is_done {
+                assert_eq!(code(done), Code::Conflict);
+            }
+        }
+    }
     server.close().await;
 }
 
@@ -743,9 +821,16 @@ async fn the_library_is_followed_resumed_and_closed() {
         ..UpdateNote::new(page.clone(), 0)
     };
     run(&server, "mira", edit).await.unwrap();
-    run(&server, "mira", DeleteNote { note: gone.clone() })
-        .await
-        .unwrap();
+    run(
+        &server,
+        "mira",
+        DeleteNote {
+            note: gone.clone(),
+            revision: None,
+        },
+    )
+    .await
+    .unwrap();
     let mut viewer = server.connect(&token).await;
     viewer.subscribe("notes", Some(cursor)).await;
     let mut seen: Vec<(String, Value)> = Vec::new();
@@ -845,7 +930,10 @@ async fn a_deleted_note_goes_once_and_its_history_survives_a_dead_worker() {
         ),
     )
     .await;
-    let delete = || DeleteNote { note: page.clone() };
+    let delete = || DeleteNote {
+        note: page.clone(),
+        revision: None,
+    };
     let (a, b) = tokio::join!(
         run(&server, "mira", delete()),
         run(&server, "theo", delete())

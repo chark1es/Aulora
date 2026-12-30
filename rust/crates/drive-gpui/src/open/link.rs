@@ -177,7 +177,8 @@ impl FileView {
         let step = asked.step();
         let ready = online && own.act.is_none();
         let end = self.press(
-            &format!("{name}.yes"),
+            // It says what is open now. If that changes, it is another question.
+            &format!("{name}.yes.{step:?}"),
             asked.end,
             ready,
             cx,
@@ -292,8 +293,9 @@ impl FileView {
 
     fn offered(&self, name: &str, link: &Id, all: Vec<Offer>, cx: &Context<Self>) -> Div {
         let online = self.files.read(cx).drive(cx).is_some_and(Drive::is_online);
-        let buttons = all.into_iter().enumerate().map(|(at, offer)| {
-            let (name, link) = (format!("{name}.{at}"), link.clone());
+        let buttons = all.into_iter().map(|offer| {
+            // Named by what it does. What is offered can change while a pointer is down on it.
+            let (name, link) = (format!("{name}.{offer:?}"), link.clone());
             match offer {
                 Offer::Step(step) => {
                     self.press(&name, step_words(&step), online, cx, move |this, _, cx| {

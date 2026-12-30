@@ -76,9 +76,13 @@ pub struct Desktop {
     /// The last window's shell after it closed to the background. It keeps
     /// the call and everything typed for the window that comes next.
     parked: RefCell<Option<Entity<Shell>>>,
-    /// Work that the next window's screens refused, in words. Each piece stays
-    /// until someone has copied it or let it go.
-    refused: RefCell<Vec<SharedString>>,
+    /// Work that has no place any more, in words. Each piece stays until someone has copied it or let
+    /// it go, or its account goes.
+    refused: RefCell<Vec<Piece>>,
+    /// The servers of those that nobody may read at the last look.
+    hidden: RefCell<BTreeSet<SharedString>>,
+    /// The server of the one that is on screen now.
+    offered: RefCell<Option<SharedString>>,
     /// Someone has put that off. It comes back with the next window, when they
     /// come back to one, and before the app ends.
     later: Cell<bool>,
@@ -121,6 +125,15 @@ pub struct Desktop {
     /// Ends that waiting.
     gives_up: RefCell<Option<Sender<()>>>,
     events: Sender<Event>,
+}
+
+/// Words that only the app has, for copying. They are their account's: nobody else sees them, nobody
+/// at all while its session is over, and they go with it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Piece {
+    /// The account's server in the shell. That stays the same after another sign-in.
+    server: SharedString,
+    text: SharedString,
 }
 
 /// What ends with a window or with the app. Ask before either (I-14 Window).
@@ -191,6 +204,21 @@ impl Stake {
         let own = own.chain(self.loss.refused.then_some(REFUSED));
         let all: Vec<&str> = own.chain(self.busy.iter().map(|words| &**words)).collect();
         (!all.is_empty()).then(|| all.join(" "))
+    }
+
+    /// Adds what only the memory has: messages, and everything else. Before the stores have `answered`
+    /// most of it is on its way, so nobody has to hear of it. But whoever hears already that some of
+    /// that kind is lost isn't asked about the same words twice. Nothing is added that the question
+    /// doesn't name.
+    fn add_unwritten(&mut self, answered: bool, [messages, others]: [Vec<u64>; 2]) {
+        self.loss.drafts |= answered && !messages.is_empty();
+        self.loss.refused |= answered && !others.is_empty();
+        if self.loss.drafts {
+            self.texts.extend(messages);
+        }
+        if self.loss.refused {
+            self.texts.extend(others);
+        }
     }
 
     /// Whether whoever agreed to this has agreed to `now` as well. It can have
@@ -371,6 +399,8 @@ impl Desktop {
             faces: RefCell::default(),
             parked: RefCell::default(),
             refused: RefCell::default(),
+            hidden: RefCell::default(),
+            offered: RefCell::default(),
             later: Cell::default(),
             notices: RefCell::default(),
             kept: Cell::default(),
@@ -447,10 +477,12 @@ impl Desktop {
         // By now every model has handed over what it had.
         app.update(|cx| {
             let saved = answered && people.is_none_or(|people| people.read(cx).is_saved(SOON));
+            // These are two lists, and both are there without anything in them.
+            let all_written = self.unwritten(cx).iter().all(Vec::is_empty);
             if loses(cx) {
                 // The disk didn't take it.
                 Ends::Asks
-            } else if saved && disk::is_quiet(cx) && self.unwritten(cx).is_empty() {
+            } else if saved && disk::is_quiet(cx) && all_written {
                 Ends::Now
             } else {
                 Ends::AfterSaving
@@ -474,7 +506,7 @@ impl Desktop {
         let in_call = calling.is_some_and(|calling| calling.read(cx).is_busy());
         if !goes_on && in_call && self.windows.count() == 0 {
             self.restarting.set(false);
-            self.end(cx);
+            self.end(Stake::default(), cx);
             return true;
         }
         if !goes_on && !waits {
@@ -484,8 +516,9 @@ impl Desktop {
             if self.saving.get() == Some(Waits::Late) {
                 self.give_up_saving();
             }
-            // It goes on until the disk has everything.
-            return self.end(cx);
+            // It goes on until the disk has everything. If there is anything to lose then, nobody
+            // has said yes to that, and the question gets a window.
+            return self.end(Stake::default(), cx);
         }
         goes_on
     }
@@ -568,7 +601,7 @@ impl Desktop {
     pub fn attach(
         self: &Rc<Self>,
         shell: &Entity<Shell>,
-        refused: Vec<SharedString>,
+        refused: Vec<(SharedString, SharedString)>,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -584,6 +617,8 @@ impl Desktop {
         }
         // Closing its window asked about whatever can't move at all.
         self.parked.take();
+        let refused = refused.into_iter();
+        let refused = refused.map(|(server, text)| Piece { server, text });
         self.refused.borrow_mut().extend(refused);
         let desktop = self.clone();
         cx.observe(shell, move |_, cx| desktop.refresh(cx)).detach();
@@ -731,16 +766,22 @@ impl Desktop {
         };
         cx.set_global(aulora_desktop_board::FromGitHub(Box::new(choose)));
         let desktop = Rc::downgrade(self);
-        let rescue = move |words: Vec<String>, cx: &mut App| {
+        let rescue = move |number, words, cx: &mut App| {
             if let Some(desktop) = desktop.upgrade() {
-                let words = words.into_iter().map(SharedString::from);
-                desktop.refused.borrow_mut().extend(words);
-                desktop.go_on(cx);
+                desktop.rescue(number, words, cx);
             }
         };
-        aulora_settings_desktop::register(rescue.clone(), cx);
-        aulora_desktop_people::register(rescue.clone(), cx);
-        aulora_desktop_notes::register(rescue, cx);
+        aulora_feature::on_rescue(rescue, cx);
+        let desktop = Rc::downgrade(self);
+        let keep = move |number, cx: &mut App| {
+            if let Some(desktop) = desktop.upgrade() {
+                desktop.keep_unwritten(number, cx);
+            }
+        };
+        aulora_feature::on_lapse(keep, cx);
+        aulora_settings_desktop::register();
+        aulora_desktop_people::register();
+        aulora_desktop_notes::register();
         let desktop = Rc::downgrade(self);
         let mut kept: Vec<u64> = vec![];
         let mut away: Vec<u64> = vec![];
@@ -777,9 +818,8 @@ impl Desktop {
             if let (Some(desktop), Say::Rescue { words, .. }) = (desktop.upgrade(), &heard.say) {
                 // The same notice as for other work that has no place any more. It is asked
                 // for each piece, and nothing goes before that.
-                let words = words.iter().map(|one| one.text.clone().into());
-                desktop.refused.borrow_mut().extend(words);
-                desktop.go_on(cx);
+                let words = words.iter().map(|one| one.text.clone()).collect();
+                desktop.rescue(heard.number, words, cx);
             }
         })
         .detach();
@@ -897,9 +937,10 @@ impl Desktop {
         self.once_saved(cx, move |cx| {
             let now = desktop.losing(None, cx).1;
             if !desktop.in_call(cx) && desktop.agreed.borrow().covers(&now) {
-                desktop.close_alerts(cx);
-                session::agree();
-                cx.restart();
+                desktop.close_alerts(cx, |cx| {
+                    session::agree();
+                    cx.restart();
+                });
             } else {
                 // The new version comes with the next start.
                 desktop.release(cx);
@@ -908,9 +949,10 @@ impl Desktop {
     }
 
     fn quit_now(&self, cx: &mut App) {
-        self.close_alerts(cx);
-        session::agree();
-        cx.quit();
+        self.close_alerts(cx, |cx| {
+            session::agree();
+            cx.quit();
+        });
     }
 
     /// Shows a new window what the others show. The first one leaves the sample.
@@ -962,6 +1004,7 @@ impl Desktop {
         let Some(people) = self.people.get().cloned() else {
             return;
         };
+        self.look_after_pieces(&people, cx);
         if let Some(updating) = self.updating.get() {
             let online = people.read(cx).accounts().all().iter();
             let online = online.filter(|account| account.is_online());
@@ -1100,6 +1143,114 @@ impl Desktop {
         }
     }
 
+    /// Takes words of this account that have no place any more. Whoever has left takes theirs along.
+    fn rescue(self: &Rc<Self>, number: u64, words: Vec<String>, cx: &mut App) {
+        let people = self.people.get().map(|people| people.read(cx).accounts());
+        let account = people.and_then(|all| all.account(number));
+        let account = account.filter(|own| !own.is_leaving());
+        let Some(server) = account.and_then(id_of) else {
+            return;
+        };
+        let words = words.into_iter().filter(|text| !text.trim().is_empty());
+        self.refused.borrow_mut().extend(words.map(|text| Piece {
+            server: server.clone(),
+            text: text.into(),
+        }));
+        if !self.may_read(&server, cx) {
+            self.hidden.borrow_mut().insert(server);
+        }
+        self.go_on(cx);
+    }
+
+    /// The session of this account has just ended, and the features are about to let go of all that
+    /// they have. Whatever no store took is offered once somebody has signed in again.
+    fn keep_unwritten(self: &Rc<Self>, number: u64, cx: &mut App) {
+        let Some(people) = self.people.get().cloned() else {
+            return;
+        };
+        let words = unsaved::words_of(number, cx);
+        let server = people.read(cx).accounts().account(number).and_then(id_of);
+        let Some(server) = server.filter(|_| !words.is_empty()) else {
+            return;
+        };
+        self.rescue(number, words.clone(), cx);
+        let desktop = self.clone();
+        cx.spawn(async move |cx| {
+            // Some of it was only on its way, or is given to the store right after this. Then it is
+            // there again by itself.
+            let has = cx.update(|cx| people.read(cx).stored(number, words));
+            let has = has.recv().await.unwrap_or_default();
+            let is_there =
+                |own: &Piece| own.server == server && has.iter().any(|it| *own.text == **it);
+            desktop.refused.borrow_mut().retain(|own| !is_there(own));
+        })
+        .detach();
+    }
+
+    /// Whether somebody is signed in to this server, and so may read what was written there.
+    fn may_read(&self, server: &str, cx: &App) -> bool {
+        // Without accounts there is only the sample.
+        self.people.get().is_none_or(|people| {
+            let account = people.read(cx).account(server);
+            account.is_some_and(|own| own.lapse().is_none() && !own.is_leaving())
+        })
+    }
+
+    /// The pieces that somebody may read now.
+    fn pieces(&self, cx: &App) -> Vec<Piece> {
+        let all = self.refused.borrow();
+        let all = all.iter().filter(|own| self.may_read(&own.server, cx));
+        all.cloned().collect()
+    }
+
+    /// Stands for each piece, or for those of this server.
+    fn piece_marks(&self, server: Option<&str>) -> Vec<u64> {
+        let all = self.refused.borrow();
+        let all = all
+            .iter()
+            .filter(|own| server.is_none_or(|it| *own.server == *it));
+        let marks = all.map(|own| {
+            let mut mark = DefaultHasher::new();
+            own.hash(&mut mark);
+            mark.finish()
+        });
+        marks.collect()
+    }
+
+    /// Somebody can have left, have to sign in again, or have done that.
+    fn look_after_pieces(self: &Rc<Self>, people: &Entity<People>, cx: &mut App) {
+        if !people.read(cx).accounts().is_ready() {
+            return;
+        }
+        self.refused.borrow_mut().retain(|own| {
+            let account = people.read(cx).account(&own.server);
+            account.is_some_and(|own| !own.is_leaving())
+        });
+        let there: BTreeSet<_> = {
+            let all = self.refused.borrow();
+            all.iter().map(|own| own.server.clone()).collect()
+        };
+        let (open, hidden): (BTreeSet<_>, _) = there
+            .into_iter()
+            .partition(|server| self.may_read(server, cx));
+        let before = self.hidden.replace(hidden);
+        if !open.is_disjoint(&before) {
+            self.later.set(false);
+            let desktop = self.clone();
+            cx.defer(move |cx| {
+                desktop.tell(cx);
+            });
+        }
+        let offered = self.offered.borrow().clone();
+        if let Some(window) = self.asking.get()
+            && offered.is_some_and(|server| !self.may_read(&server, cx))
+        {
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, w, cx| aulora_ui_gpui::withdraw_question(w, cx));
+            });
+        }
+    }
+
     /// What signing out of a server would lose, in every window.
     fn lost_with(&self, server: &str, cx: &App) -> Stake {
         let mut stake = Stake::default();
@@ -1128,6 +1279,9 @@ impl Desktop {
             stake.loss.places = there;
             stake.texts.extend(marks);
         }
+        let pieces = self.piece_marks(Some(server));
+        stake.loss.work |= !pieces.is_empty();
+        stake.texts.extend(pieces);
         stake.busy = features::busy(server, cx);
         stake.loss.busy = !stake.busy.is_empty();
         stake
@@ -1194,6 +1348,10 @@ impl Desktop {
         for (lost, kept) in asked.loss.places.iter_mut().zip(unsaved.places) {
             *lost |= kept == Some(true);
         }
+        // Only what the question can name. The store can have got something else since.
+        if let Some(typed) = unsaved.typed {
+            asked.typed = typed;
+        }
         let deletes = leaves == AccountRequest::Delete;
         let account = people.read(cx).accounts().account(number);
         let lapsed = account.is_some_and(|account| account.lapse().is_some());
@@ -1250,6 +1408,12 @@ impl Desktop {
             if !agreed {
                 return cx.update(|cx| desktop.go_on(cx));
             }
+            if !deletes {
+                // What was written in a tab that has closed since can still be on its way to the
+                // store, and then nobody else knows of it.
+                let written = cx.update(|cx| people.read(cx).unsaved(number));
+                let _ = written.recv().await;
+            }
             cx.update(|cx| {
                 let again = {
                     let (desktop, server) = (Rc::downgrade(&desktop), server.clone());
@@ -1264,7 +1428,7 @@ impl Desktop {
                     }
                 };
                 if deletes {
-                    return desktop.delete(server, asked, Rc::new(again), cx);
+                    return desktop.delete((server, number), asked, Rc::new(again), cx);
                 }
                 if asked.covers(&desktop.lost_with(&server, cx)) {
                     return people.update(cx, |people, cx| people.sign_out(number, cx));
@@ -1280,21 +1444,34 @@ impl Desktop {
     /// The server can want a password first. Its page asks for that, and then this looks once more.
     fn delete(
         self: &Rc<Self>,
-        server: SharedString,
+        (server, number): (SharedString, u64),
         asked: Stake,
         again: Rc<dyn Fn(&mut App)>,
         cx: &mut App,
     ) {
-        if !asked.covers(&self.lost_with(&server, cx)) {
-            return again(cx);
-        }
-        let (desktop, name) = (Rc::downgrade(self), server.clone());
-        let looks = move |cx: &mut App| {
-            if let Some(desktop) = desktop.upgrade() {
-                desktop.delete(name.clone(), asked.clone(), again.clone(), cx);
-            }
+        let Some(people) = self.people.get() else {
+            return;
         };
-        aulora_settings_desktop::delete_account(&server, Rc::new(looks), cx);
+        // The same as before signing out.
+        let written = people.read(cx).unsaved(number);
+        let desktop = self.clone();
+        cx.spawn(async move |cx| {
+            let _ = written.recv().await;
+            cx.update(|cx| {
+                if !asked.covers(&desktop.lost_with(&server, cx)) {
+                    return again(cx);
+                }
+                let (desktop, name) = (Rc::downgrade(&desktop), server.clone());
+                let looks = move |cx: &mut App| {
+                    if let Some(desktop) = desktop.upgrade() {
+                        let own = (name.clone(), number);
+                        desktop.delete(own, asked.clone(), again.clone(), cx);
+                    }
+                };
+                aulora_settings_desktop::delete_account(&server, Rc::new(looks), cx);
+            });
+        })
+        .detach();
     }
 
     /// Whether the window may close now. If not, a question is on screen.
@@ -1322,7 +1499,7 @@ impl Desktop {
                 cx,
             );
         }
-        !self.ask(Some(shell), window, cx) && !self.stays_to_save(cx)
+        !self.ask(Some(shell), window, cx) && !self.stays_to_save(Stake::default(), cx)
     }
 
     /// What closing this window would lose now, or else quitting.
@@ -1392,20 +1569,10 @@ impl Desktop {
         // These belong to no window. They only go with the app.
         if ends {
             self.add_risks(&mut stake, cx);
-            // Until then most of it is only on its way. But whoever hears already that something is
-            // lost isn't asked about the same words twice.
-            let is_settled = self.settled.get();
-            if is_settled || !stake.risks.is_empty() {
-                let unwritten = self.unwritten(cx);
-                stake.loss.refused |= is_settled && !unwritten.is_empty();
-                stake.texts.extend(unwritten);
-            }
-            for text in &*self.refused.borrow() {
-                let mut mark = DefaultHasher::new();
-                text.hash(&mut mark);
-                stake.texts.insert(mark.finish());
-                stake.loss.work = true;
-            }
+            stake.add_unwritten(self.settled.get(), self.unwritten(cx));
+            let pieces = self.piece_marks(None);
+            stake.loss.work |= !pieces.is_empty();
+            stake.texts.extend(pieces);
         }
         (ending, stake)
     }
@@ -1429,12 +1596,17 @@ impl Desktop {
         }
     }
 
-    /// Stands for the words of everyone here that only the memory has.
-    fn unwritten(&self, cx: &App) -> Vec<u64> {
+    /// Stands for the words of everyone here that only the memory has: messages, and everything else.
+    fn unwritten(&self, cx: &App) -> [Vec<u64>; 2] {
         let accounts = self.people.get().map(|people| people.read(cx).accounts());
-        let accounts = accounts.into_iter().flat_map(Accounts::all);
-        let all = accounts.flat_map(|account| unsaved::unwritten(account.number, cx));
-        all.collect()
+        let mut all = [vec![], vec![]];
+        for account in accounts.into_iter().flat_map(Accounts::all) {
+            let own = unsaved::unwritten(account.number, cx);
+            for (all, own) in all.iter_mut().zip(own) {
+                all.extend(own);
+            }
+        }
+        all
     }
 
     /// What features still have on its way, for everyone who is signed in.
@@ -1445,12 +1617,14 @@ impl Desktop {
         servers.flat_map(|id| features::busy(&id, cx)).collect()
     }
 
-    /// The reader knows what goes with the app. True if it still waits: for the call to end, and
-    /// until the disk has what they wrote.
-    fn end(self: &Rc<Self>, cx: &mut App) -> bool {
+    /// The reader knows that this goes with the app, and nothing else: it is what the question was
+    /// about, or nothing if there was none. Don't look again for it here. A store can refuse
+    /// something at any moment, and nobody has agreed to that. True if the app still waits: for the
+    /// call to end, and until the disk has what they wrote. Then it looks, and asks if there is more.
+    fn end(self: &Rc<Self>, agreed: Stake, cx: &mut App) -> bool {
         if self.restarting.take() {
             if !self.in_call(cx) {
-                self.agreed.replace(self.losing(None, cx).1);
+                self.agreed.replace(agreed);
                 let desktop = self.clone();
                 // The window that asked is still busy.
                 cx.defer(move |cx| {
@@ -1465,7 +1639,7 @@ impl Desktop {
         if waits && self.leaving.replace(true) {
             return true;
         }
-        self.agreed.replace(self.losing(None, cx).1);
+        self.agreed.replace(agreed);
         let calling = self.calling.get().cloned();
         let left = calling
             .and_then(|calling| calling.update(cx, |calling, cx| calling.leave_for_good(cx)));
@@ -1681,8 +1855,9 @@ impl Desktop {
     }
 
     /// Whether the window stays because the app ends with it. It says so if saving takes long.
-    /// Whoever closes it once more, after it said that this may never end, doesn't wait.
-    fn stays_to_save(self: &Rc<Self>, cx: &mut App) -> bool {
+    /// Whoever closes it once more, after it said that this may never end, doesn't wait. For what is
+    /// `agreed`, see [`Self::end`].
+    fn stays_to_save(self: &Rc<Self>, agreed: Stake, cx: &mut App) -> bool {
         let last = self.windows.count() <= 1;
         let stays = last && self.writes(cx) && Settings::get(cx).quits_on_close();
         if stays {
@@ -1690,7 +1865,7 @@ impl Desktop {
                 self.give_up_saving();
             }
             self.restarting.set(false);
-            self.end(cx);
+            self.end(agreed, cx);
         }
         stays
     }
@@ -1714,7 +1889,7 @@ impl Desktop {
             return;
         }
         if self.losing(None, cx).1.loss == Loss::default() {
-            self.end(cx);
+            self.end(Stake::default(), cx);
             return;
         }
         session::asks();
@@ -1728,7 +1903,7 @@ impl Desktop {
                 let _ = AnyWindowHandle::from(window).update(cx, |_, window, cx| {
                     window.activate_window();
                     if !desktop.ask(None, window, cx) {
-                        desktop.end(cx);
+                        desktop.end(Stake::default(), cx);
                     }
                 });
             }
@@ -1787,8 +1962,9 @@ impl Desktop {
             Ending::LastWindow => Settings::get(cx).quits_on_close(),
             Ending::Window => false,
         };
-        if ends && !self.refused.borrow().is_empty() {
-            // One by one first. After that this goes on with the rest.
+        if ends && !self.pieces(cx).is_empty() {
+            // One by one first. After that this goes on with the rest. Those that nobody may read now
+            // are only in the question itself.
             self.quitting.set(true);
             return self.show_refused(None, window, cx);
         }
@@ -1815,7 +1991,7 @@ impl Desktop {
             let Some(closing) = closing else {
                 return cx.update(|cx| {
                     if asked.covers(&desktop.losing(None, cx).1) {
-                        desktop.end(cx);
+                        desktop.end(asked, cx);
                     } else {
                         desktop.leave(cx);
                     }
@@ -1829,10 +2005,10 @@ impl Desktop {
                 if asked.covers(&now) || !desktop.ask(Some(&shell), window, cx) {
                     // It can have become the last window, which the next one
                     // goes on with.
-                    let work = asked.work.into_iter();
+                    let work = asked.work.clone().into_iter();
                     let work = work.filter(|(id, _)| *id == shell.entity_id());
                     shell.update(cx, |it, _| it.let_go(work.map(|(_, work)| work)));
-                    if !desktop.stays_to_save(cx) {
+                    if !desktop.stays_to_save(asked, cx) {
                         window.remove_window();
                     }
                 }
@@ -1998,12 +2174,15 @@ impl Desktop {
     ) -> bool {
         /// Enough to recognize it. Copy has all of it.
         const SHOWN: usize = 1_000;
-        let left = self.refused.borrow().len();
-        let Some(text) = self.refused.borrow().first().cloned() else {
+        let all = self.pieces(cx);
+        let left = all.len();
+        let Some(piece) = all.into_iter().next() else {
             return false;
         };
+        let text = piece.text.clone();
         let handle = window.window_handle();
         self.asking.set(Some(handle));
+        self.offered.replace(Some(piece.server.clone()));
         self.later.set(false);
         let stays = match left {
             1 => "One piece is left. It stays here until you copy or discard it.".to_owned(),
@@ -2028,29 +2207,33 @@ impl Desktop {
         );
         let desktop = self.clone();
         cx.spawn(async move |cx| {
-            let said = match answer.await {
+            let answer = answer.await;
+            desktop.offered.take();
+            let said = match answer {
                 Ok(1) => {
                     // On Wayland the clipboard goes with the app.
                     desktop.give_up();
                     Some(if copy(&text, cx).await {
-                        desktop.drop_refused(&text);
+                        desktop.drop_refused(&piece);
                         "The last piece is on the clipboard. Paste it before you copy this one."
                     } else {
                         "This couldn’t be copied. Try it again."
                     })
                 }
                 Ok(2) => {
-                    desktop.drop_refused(&text);
+                    desktop.drop_refused(&piece);
                     if !desktop.quitting.get() {
                         // The system can have asked in the meantime.
                         session::stay();
                     }
                     None
                 }
-                // Escape, or its window closed.
+                // Escape, or its window closed. Or nobody may read it any more, and then the others
+                // still can be.
                 _ => {
                     desktop.give_up();
-                    desktop.later.set(true);
+                    let puts_off = cx.update(|cx| desktop.may_read(&piece.server, cx));
+                    desktop.later.set(puts_off);
                     None
                 }
             };
@@ -2067,9 +2250,9 @@ impl Desktop {
         true
     }
 
-    fn drop_refused(&self, text: &SharedString) {
+    fn drop_refused(&self, piece: &Piece) {
         let mut refused = self.refused.borrow_mut();
-        if let Some(at) = refused.iter().position(|it| it == text) {
+        if let Some(at) = refused.iter().position(|it| it == piece) {
             refused.remove(at);
         }
     }
@@ -2206,11 +2389,18 @@ impl Desktop {
         self.alerts.get().cloned()
     }
 
-    /// The notices of an app that ends would lead nowhere.
-    fn close_alerts(&self, cx: &mut App) {
-        if let Some(alerts) = self.alerts() {
-            alerts.update(cx, |alerts, cx| alerts.close(cx));
-        }
+    /// The notices of an app that ends would lead nowhere. Calls `then` once they are gone.
+    fn close_alerts(&self, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+        let alerts = self.alerts();
+        let gone = alerts.and_then(|alerts| alerts.update(cx, |alerts, cx| alerts.close(cx)));
+        let Some(gone) = gone else {
+            return then(cx);
+        };
+        cx.spawn(async move |cx| {
+            gone.await;
+            cx.update(then);
+        })
+        .detach();
     }
 
     /// The number on the app's icon. False if it is what it was.
@@ -2479,6 +2669,37 @@ pub(crate) mod tests {
         assert!(!stake(false, Some(1)).covers(&stake(true, Some(1))));
     }
 
+    /// The disk refused a message, and couldn't say what notes there are. The first question only
+    /// names messages, and a new note only turns out to be lost once the disk has answered.
+    #[test]
+    fn a_question_about_messages_covers_no_note() {
+        let refused = |answered: bool, others: Vec<u64>| {
+            let mut stake = Stake {
+                loss: Loss {
+                    drafts: true,
+                    ..Loss::default()
+                },
+                ..Stake::default()
+            };
+            stake.add_unwritten(answered, [vec![1], others]);
+            stake
+        };
+        let asked = refused(false, vec![2]);
+        assert_eq!(
+            asked.detail().as_deref(),
+            Some("Unsent messages will be lost.")
+        );
+        // The same message is no news.
+        assert!(asked.covers(&refused(true, vec![])));
+        let now = refused(true, vec![2]);
+        assert!(!asked.covers(&now));
+        assert!(now.detail().unwrap().contains(REFUSED));
+        // Before the disk has answered, nobody is told that something is lost.
+        let mut early = Stake::default();
+        early.add_unwritten(false, [vec![1], vec![2]]);
+        assert_eq!(early, Stake::default());
+    }
+
     /// How the screen behaves, for the test on this thread.
     #[derive(Clone, Copy)]
     struct Manner {
@@ -2505,6 +2726,8 @@ pub(crate) mod tests {
     thread_local! {
         /// What the editor has on its way.
         pub(crate) static BUSY: Cell<Option<&'static str>> = const { Cell::new(None) };
+        /// Runs each time that the app looks what would be lost, before it asks the stores.
+        pub(crate) static ON_LOOK: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     }
     /// A feature whose screen always has something to lose.
     struct Editor;
@@ -2520,6 +2743,10 @@ pub(crate) mod tests {
             Some("Editor".into())
         }
         fn busy(&self, _: &str, _: &App) -> Option<SharedString> {
+            if let Some(mut looks) = ON_LOOK.take() {
+                looks();
+                ON_LOOK.set(Some(looks));
+            }
             BUSY.get().map(Into::into)
         }
         fn open(&self, _: &Route, _: Host, cx: &mut App) -> Rc<dyn Screen> {
@@ -2679,6 +2906,7 @@ pub(crate) mod tests {
         session::reset();
         MANNER.set(Manner::default());
         BUSY.set(None);
+        ON_LOOK.set(None);
         cx.update(aulora_ui_gpui::init);
         features::register(Editor);
         cx.update(|cx| {
@@ -2953,7 +3181,10 @@ pub(crate) mod tests {
         window.update(cx, leave_call).unwrap();
         in_the_tray(cx);
         assert!(close(window, cx));
-        let pieces = pieces.iter().map(|it| SharedString::from(*it));
+        let pieces = pieces.iter().map(|it| Piece {
+            server: "studio".into(),
+            text: (*it).into(),
+        });
         desktop.refused.borrow_mut().extend(pieces);
         desktop
     }

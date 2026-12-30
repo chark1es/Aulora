@@ -28,6 +28,7 @@ pub use dialogs::dialog;
 pub use here::here;
 pub use jump::{above, jump};
 pub use linked::{Linked, shared};
+pub use parcel::waiting;
 
 use aulora_web_shell::{Badge, Feature, Part, Place, Route, Shell, View, piece};
 use aulora_web_workspace::for_members;
@@ -50,6 +51,8 @@ pub struct Parts {
     pub dialogs: Part,
     /// Draws what is under a message with a link to GitHub, from [`Linked`].
     pub cards: Part,
+    /// Draws [`waiting`]. It has to be the same part as that of a tray.
+    pub waiting: Part,
 }
 
 thread_local! {

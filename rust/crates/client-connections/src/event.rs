@@ -3,7 +3,10 @@
 use aulora_api::calendar::{Draft, Event, When};
 use serde::{Deserialize, Serialize};
 
-use crate::day::{Date, FULL, MINUTE, Moment, Offset, local, moment};
+use crate::{
+    calendar::Span,
+    day::{Date, FULL, MINUTE, Moment, Offset, local, moment},
+};
 
 /// What the server takes, in characters.
 pub const MAX_TITLE: usize = 1024;
@@ -95,6 +98,27 @@ impl Times {
     }
 }
 
+/// The moments that days and clock times stood for when somebody wrote them. A form can be open for
+/// long, and the clocks of whoever travels meanwhile say something else then.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Meant {
+    times: Times,
+    start: When,
+    end: When,
+    /// How far the clocks were ahead at both.
+    ahead: (i64, i64),
+}
+
+fn ahead(start: &When, end: &When, offset: Offset) -> (i64, i64) {
+    let of = |when: &When| match when {
+        When::Time { at, .. } => offset(*at),
+        // A day is the same one everywhere.
+        When::Day { .. } => 0,
+    };
+    (of(start), of(end))
+}
+
 /// Saved as a draft of the reader's own, so that nothing is lost when the app ends.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -107,6 +131,9 @@ pub struct Form {
     zone: String,
     /// How it was before, for an event that exists.
     was: Option<Draft>,
+    /// See [`Form::keep_up`].
+    #[serde(default)]
+    meant: Option<Meant>,
 }
 
 /// What is wrong with a form.
@@ -138,6 +165,7 @@ impl Form {
             times: Times::new(first, from),
             zone: zone.into(),
             was: None,
+            meant: None,
         }
     }
 
@@ -151,14 +179,58 @@ impl Form {
             start: event.start.clone(),
             end: event.end.clone(),
         };
-        Some(Self {
+        let mut form = Self {
             title: was.title.clone(),
             place: was.location.clone(),
             description: was.description.clone(),
             times: Times::of(&event.start, &event.end, offset)?,
             zone: zone.into(),
             was: Some(was),
-        })
+            meant: None,
+        };
+        form.keep_up(offset);
+        Some(form)
+    }
+
+    /// Notes which moments the days and clock times stand for. If the clocks are others by now than
+    /// when they were written, such as after a journey, it shows the same moments as these clocks do,
+    /// and returns true.
+    ///
+    /// Call it when a form begins or is opened again, and after every change of its times.
+    pub fn keep_up(&mut self, offset: Offset) -> bool {
+        let meant = self.meant.take();
+        let Some(mut meant) = meant.filter(|meant| meant.times == self.times) else {
+            self.meant = self.moments(offset).ok().map(|(start, end)| Meant {
+                times: self.times.clone(),
+                ahead: ahead(&start, &end, offset),
+                start,
+                end,
+            });
+            return false;
+        };
+        // Not what they show: a time that the clocks skip would become another one by itself.
+        let now = ahead(&meant.start, &meant.end, offset);
+        let times = Times::of(&meant.start, &meant.end, offset);
+        let times = times.filter(|_| now != meant.ahead);
+        let is_other = times.is_some();
+        if let Some(times) = times {
+            self.times.clone_from(&times);
+            (meant.times, meant.ahead) = (times, now);
+        }
+        self.meant = Some(meant);
+        is_other
+    }
+
+    /// Which event it changes, as that was: its title and when. All times of a series look alike
+    /// otherwise, and a draft can be from long ago. Nothing for a new one.
+    pub fn before(&self, today: Date, offset: Offset) -> Option<String> {
+        let was = self.was.as_ref()?;
+        let title = match was.title.trim() {
+            "" => "No title",
+            title => title,
+        };
+        let span = Span::of(&was.start, &was.end)?;
+        Some(format!("“{title}” · {}", span.words(today, offset)))
     }
 
     /// Whether anything would be lost with it.
@@ -197,6 +269,9 @@ impl Form {
 
     fn moments(&self, offset: Offset) -> Result<(When, When), Problem> {
         let times = &self.times;
+        if let Some(meant) = self.meant.as_ref().filter(|meant| meant.times == *times) {
+            return Ok((meant.start.clone(), meant.end.clone()));
+        }
         if let Some(was) = &self.was {
             // Seconds and the zone it was planned in don't show, so they must not get lost.
             let shown = Times::of(&was.start, &was.end, offset);
@@ -358,6 +433,70 @@ mod tests {
             panic!("no time");
         };
         assert_eq!(zone, "Etc/UTC");
+    }
+
+    /// Two hours ahead of [`utc`], at any time.
+    fn ahead_of_utc(_: i64) -> i64 {
+        2 * HOUR
+    }
+
+    #[test]
+    fn whoever_travels_with_a_form_moves_nothing() {
+        let from = at("2027-06-24", 600) + 12_345;
+        let event = timed("Call", from, from + HOUR);
+        let mut form = Form::of(&event, ZONE, &utc).unwrap();
+        form.title = "Call Liv".into();
+        // The app ends, and starts again somewhere else.
+        let text = serde_json::to_string(&form).unwrap();
+        let mut form: Form = serde_json::from_str(&text).unwrap();
+        for _ in 0..2 {
+            let draft = form.draft(&ahead_of_utc).unwrap();
+            assert_eq!(
+                (draft.start, draft.end),
+                (event.start.clone(), event.end.clone())
+            );
+            assert!(!form.moves(&ahead_of_utc));
+            // It shows them as the clocks do there.
+            form.keep_up(&ahead_of_utc);
+            assert_eq!((form.times.from, form.times.to), (720, 780));
+        }
+        assert!(!form.keep_up(&ahead_of_utc));
+
+        // What somebody chooses there counts there.
+        form.times.begin(date("2027-06-24"), 780);
+        form.keep_up(&ahead_of_utc);
+        let When::Time { at: moved, .. } = form.draft(&utc).unwrap().start else {
+            panic!("no time");
+        };
+        assert_eq!(moved, at("2027-06-24", 660));
+
+        // A new one that somebody has begun keeps its moment too, and whole days stay days.
+        let mut new = Form::new(date("2027-06-24"), 600, ZONE);
+        new.keep_up(&utc);
+        assert!(new.keep_up(&ahead_of_utc) && new.times.from == 720);
+        new.times.take_whole(true);
+        new.keep_up(&ahead_of_utc);
+        assert!(!new.keep_up(&utc) && new.times.first == date("2027-06-24"));
+    }
+
+    #[test]
+    fn a_time_that_the_clocks_skip_stays_as_it_was_written() {
+        let mut form = Form::new(date("2027-03-28"), 150, ZONE);
+        form.keep_up(&berlin);
+        assert!(!form.keep_up(&berlin));
+        assert!(form.times.from == 150 && form.is_shifted(&berlin));
+    }
+
+    #[test]
+    fn a_form_says_which_event_it_changes() {
+        let from = at("2027-06-24", 600);
+        let form = Form::of(&timed("Call", from, from + HOUR), ZONE, &utc).unwrap();
+        let words = form.before(date("2027-06-23"), &utc).unwrap();
+        assert!(words.starts_with("“Call” · Tomorrow"), "{words}");
+        assert_eq!(
+            Form::new(date("2027-06-24"), 600, ZONE).before(date("2027-06-23"), &utc),
+            None
+        );
     }
 
     #[test]
