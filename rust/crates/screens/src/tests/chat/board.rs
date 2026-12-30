@@ -497,14 +497,24 @@ fn a_line_with_new_words_is_not_removed_unseen() {
     card.checklist[0].text = "Confirm the new room".into();
     phone.changes("card:c1", 2, "card", value(card));
     // The finger was on it already.
-    phone.does_board(Act::RemoveItem(id("c1"), item, "Rope".into()));
+    phone.does_board(Act::RemoveItem(id("c1"), item.clone(), "Rope".into()));
     assert!(phone.left("board.update_card").is_empty());
+    // The menu closes with the tap. On the card the line stands there with its new words.
     let said = status(&mut phone.client);
-    assert!(said.contains("Someone else changed this"), "{said}");
-    assert!(said.ends_with("\nConfirm the new room"), "{said}");
+    assert!(said.starts_with("Someone else changed this"), "{said}");
+    assert_eq!(phone.row("Confirm the new room").check, Some(false));
+
+    let menu = Pane::Item(id("c1"), item);
+    phone.opens(menu.clone());
+    assert_eq!(status(&mut phone.client), "Confirm the new room");
     phone.tap("Remove");
     let sent = &phone.left("board.update_card")[0]["args"];
     assert_eq!(sent["checklist"], json!([]));
+    // A refusal that comes while a menu is open leaves there what the menu is about.
+    phone.opens(menu);
+    phone.refuse("board.update_card", Code::Invalid);
+    let said = status(&mut phone.client);
+    assert_eq!(said, "Not like this.\nConfirm the new room");
 }
 
 #[test]

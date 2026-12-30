@@ -527,7 +527,7 @@ impl Client {
         self.numbers = numbers;
         let mut view = view?;
         view.status = match (notice, view.status) {
-            // What the menu is about stays there: the notice can be that somebody has changed it.
+            // What the menu is about stays there, whatever is told while it is open.
             (Some(notice), Some(words)) if matches!(pane, Pane::Item(..) | Pane::Comment(..)) => {
                 Some(format!("{notice}\n{words}"))
             }
