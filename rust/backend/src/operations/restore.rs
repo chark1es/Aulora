@@ -341,6 +341,9 @@ pub(super) async fn returned(pool: &PgPool, now: i64) -> anyhow::Result<Vec<Stri
 /// Makes every client load its streams anew. One that was here while the other database was
 /// live has a cursor that would fit events in this one which it never saw. Behind the current
 /// time no cursor fits, because nobody gets a thousand events each second.
+///
+/// The same goes for bots that ask for their events, which learn that they missed some, and for the
+/// versions of files: a device can still have a change of one that this database never had.
 pub(super) async fn renew_streams(pool: &PgPool) -> anyhow::Result<()> {
     let now = Clock::System.now();
     let mut tx = pool.begin().await?;
@@ -349,6 +352,10 @@ pub(super) async fn renew_streams(pool: &PgPool) -> anyhow::Result<()> {
         "UPDATE stream_heads SET head = greatest(head + 1, $1)",
         // What is older than the new heads would count as a gap anyway.
         "DELETE FROM stream_events WHERE $1::bigint > 0",
+        "UPDATE bot_event_places SET last = greatest(last + 1, $1), pruned = greatest(last + 1, $1)",
+        "DELETE FROM bot_events WHERE $1::bigint > 0",
+        "SELECT setval('file_revisions_id_seq', greatest(last_value + 1, $1))
+         FROM file_revisions_id_seq",
     ] {
         sqlx::query(sql).bind(now).execute(&mut *tx).await?;
     }

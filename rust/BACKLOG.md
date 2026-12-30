@@ -589,3 +589,16 @@ happened last, so also a new one. It asks for the others once a minute, and a me
 much later. It isn't lost, and the phones' pushes don't depend on it. **Why it stays:** to be told at once, the server
 would have to write to the person's own stream for each mention and each direct message. That is one more event for
 everybody whom a message calls, so it needs a measurement first.
+
+## Old changes after a restore
+
+Boards, cards, comments, notes, folders and tags count their changes from 0, each by itself. A restore brings the old
+counts back. If a device has a change that it began with a count from after the backup, and others change the same thing
+as often as before, the count fits again. Then the change goes over theirs without a word.
+
+**Why it stays:** it takes a restore, a change that waited on a device, and the same number of changes since. The counts
+can't simply go on behind the current time, as streams and versions of files do. The history of a note goes by them
+(`notes/history.rs` deletes everything a fixed number behind), so the next change of each note would delete all of it.
+
+**Proposal:** the server says since when its data counts (`streams_from`), a client sends that with a change that waited,
+and the server refuses one from before.

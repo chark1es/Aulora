@@ -29,6 +29,10 @@ async fn nothing_works_without_the_right_for_it() {
         ("bots.save_files", json!({"bot": bot})),
         ("bots.set_env", json!({"bot": bot})),
         ("bots.deploy", json!({"bot": bot, "revision": 1})),
+        (
+            "bots.take_over",
+            json!({"bot": bot, "revision": 1, "holder": null}),
+        ),
         ("bots.undeploy", json!({"bot": bot})),
         ("bots.restart", json!({"bot": bot})),
         (

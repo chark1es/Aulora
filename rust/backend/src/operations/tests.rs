@@ -604,6 +604,76 @@ async fn after_a_restore_no_cursor_fits_any_more() {
     assert!(publish("new").await > before);
     renew_streams(pool).await.unwrap();
     assert!(publish("old").await > first + 1);
+    let version = "SELECT nextval('file_revisions_id_seq')";
+    let version = sqlx::query_scalar::<_, i64>(version).fetch_one(pool);
+    assert!(version.await.unwrap() > before);
+    server.close().await;
+}
+
+/// It has heard of more than the backup knows. By the time that it asks again, new events have the
+/// same places as those that it had.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_learns_that_a_backup_took_the_place_of_what_it_knew() {
+    use crate::bots::poll;
+    use aulora_api::{
+        bots::{Ask, Happened},
+        chat::{Mentions, SendMessage},
+    };
+    let Some(server) = claimed().await else {
+        return;
+    };
+    let pool = server.state.pool();
+    let (bot, _) = server.sign_in("bot_b").await;
+    sqlx::raw_sql(
+        "INSERT INTO members (user_id, joined_at, bot_grants)
+            VALUES ('bot_b', 1, (1::bigint << 0) | (1::bigint << 21));
+         INSERT INTO bots (id, user_id, name, created_by, created_at, revision, status_at)
+            VALUES ('b', 'bot_b', 'Helper', 'owner', 1, 1, 1);
+         INSERT INTO channels (id, kind, private, created_at) VALUES ('c', 'text', false, 1)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let say = async |body: &str| {
+        let message = SendMessage {
+            channel: Id::new("c").unwrap(),
+            body: body.into(),
+            thread: None,
+            reply_to: None,
+            attachments: vec![],
+            mentions: Mentions::default(),
+        };
+        run(&server, "owner", &message).await.unwrap();
+    };
+    let hear = async |cursor: i64| {
+        let ask = Ask {
+            cursor: Some(cursor),
+            limit: None,
+        };
+        let heard = poll(&server.state, &bot, ask).await.unwrap();
+        let posted = heard
+            .events
+            .into_iter()
+            .filter_map(|event| match event.what {
+                Happened::Posted { message } => message.body,
+                _ => None,
+            });
+        (posted.collect::<Vec<_>>(), heard.cursor, heard.missed)
+    };
+    say("in the backup").await;
+    let (heard, last, missed) = hear(0).await;
+    assert_eq!((heard, missed), (vec!["in the backup".to_owned()], false));
+    renew_streams(pool).await.unwrap();
+    for body in ["one", "two", "three"] {
+        say(body).await;
+    }
+    // Two more came to it before the restore.
+    let (heard, next, missed) = hear(last + 2).await;
+    assert_eq!(
+        (heard.join(" "), missed),
+        ("one two three".to_owned(), true)
+    );
+    assert_eq!(hear(next).await, (vec![], next, false));
     server.close().await;
 }
 

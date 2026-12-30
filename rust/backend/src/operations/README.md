@@ -56,7 +56,7 @@ Backups, restores, updates and what an operator asks at the machine. The
 - **Two databases change places in one transaction,** with the comment that says which of them is kept. So a power cut leaves both names or neither, and
   `setup-database` creates no empty database while one from before a restore is there.
 - **After a restore every stream begins behind the current time.** A client keeps its cursors, and an old
-  number would fit events that it never saw.
+  number would fit events that it never saw. The same goes for the events of bots and the versions of files.
 - **Requests are rows that the runner claims,** with a beat. A silent one counts as failed after two
   minutes, and a missed night is made up for.
 - **Nobody deletes an object while a replaced database is kept,** or on a held copy. Both databases use one
