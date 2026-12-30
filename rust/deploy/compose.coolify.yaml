@@ -191,6 +191,9 @@ services:
     command: ["setup-database"]
     environment:
       <<: [*owner, *serving, *reading, *storage]
+      # It refuses to begin if these name the bucket of the files.
+      BACKUP_S3_ENDPOINT_URL: ${BACKUP_S3_ENDPOINT_URL:-}
+      BACKUP_BUCKET: ${BACKUP_BUCKET:-aulora-backups}
       # Coolify makes a password only if it is the whole value of something.
       GENERATED_POSTGRES: ${SERVICE_PASSWORD_64_POSTGRES}
       GENERATED_DBOWNER: ${SERVICE_PASSWORD_64_DBOWNER}

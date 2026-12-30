@@ -477,7 +477,50 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
             "the second copy of backups needs BACKUP_S3_ACCESS_KEY and BACKUP_S3_SECRET_KEY".into(),
         );
     }
+    if let Some(second) = get("BACKUP_S3_ENDPOINT_URL") {
+        // Without these, the Compose file takes the bundled store.
+        let files = (
+            get("S3_ENDPOINT_URL").unwrap_or("http://minio:9000"),
+            get("S3_BUCKET").unwrap_or("aulora"),
+        );
+        let second = (second, get("BACKUP_BUCKET").unwrap_or("aulora-backups"));
+        if is_same_bucket(files, second) {
+            problems.push(SAME_BUCKET.into());
+        }
+    }
     problems
+}
+
+/// Why the second copy of backups can't be where the files are.
+pub const SAME_BUCKET: &str = "the second copy of backups would be in the bucket that also has the \
+     uploaded files. Every backup copies that bucket, so each would contain all the ones before, \
+     and they would never stop growing. Give BACKUP_BUCKET and BACKUP_S3_ENDPOINT_URL a bucket that \
+     is for backups only, best at another provider";
+
+/// Whether two addresses, each with a bucket, are the same one. A store with two names isn't
+/// noticed here, but by the backup itself before it copies anything.
+pub fn is_same_bucket(one: (&str, &str), other: (&str, &str)) -> bool {
+    let place = |(endpoint, bucket): (&str, &str)| {
+        let url = Url::parse(endpoint.trim()).ok()?;
+        let host = url.host_str()?.trim_end_matches('.').to_owned();
+        let path = format!("{}/{bucket}", url.path());
+        let path = path.split('/').filter(|part| !part.is_empty());
+        let path: Vec<String> = path.map(str::to_owned).collect();
+        Some(if host.ends_with(".amazonaws.com") {
+            // Each region has several names, and no two buckets there have the same one.
+            ("amazonaws.com".into(), None, path)
+        } else {
+            // Nothing for the usual port of http and of https, which lead to the same store.
+            (host, url.port(), path)
+        })
+    };
+    let (Some((host, port, path)), Some((there, its_port, its_path))) = (place(one), place(other))
+    else {
+        return false;
+    };
+    // An address can name the bucket already, and then the other name is only a folder in it.
+    let shorter = path.len().min(its_path.len());
+    host == there && port == its_port && path[..shorter] == its_path[..shorter]
 }
 
 /// Settings that nothing reads, which are often typing mistakes.
@@ -1035,6 +1078,54 @@ mod tests {
         env.set("NODE_IP", "10.0.0.1");
         env.set("COMPOSE_PROFILES", "vault");
         assert_eq!(wrong_address(&fake, &env), None);
+    }
+
+    #[test]
+    fn the_second_copy_never_goes_where_the_files_are() {
+        let files = ("https://s3.example.com", "aulora");
+        for (endpoint, bucket, same) in [
+            ("https://s3.example.com", "aulora", true),
+            ("https://S3.example.com./", "aulora", true),
+            ("https://s3.example.com:443", "aulora", true),
+            ("http://s3.example.com", "aulora", true),
+            // The bucket is in the address, and the backups would be in a folder of it.
+            ("https://s3.example.com/aulora", "backups", true),
+            ("https://s3.example.com", "aulora-backups", false),
+            ("https://s3.example.com:9000", "aulora", false),
+            ("https://s3.example.com/other", "aulora", false),
+            ("https://s3.example.org", "aulora", false),
+            ("nonsense", "aulora", false),
+        ] {
+            let found = is_same_bucket(files, (endpoint, bucket));
+            assert_eq!(found, same, "{endpoint} {bucket}");
+            assert_eq!(
+                is_same_bucket((endpoint, bucket), files),
+                same,
+                "{endpoint}"
+            );
+        }
+        // Two addresses of one region.
+        let amazon = |host: &str, bucket: &str| {
+            let one = ("https://s3.eu-central-1.amazonaws.com", "aulora");
+            is_same_bucket(one, (host, bucket))
+        };
+        assert!(amazon(
+            "https://s3.dualstack.eu-central-1.amazonaws.com",
+            "aulora"
+        ));
+        assert!(!amazon("https://s3.eu-central-1.amazonaws.com", "backups"));
+
+        // As the installer sees it, also with what only the Compose file says.
+        let mut env = EnvFile::default();
+        env.set("BACKUP_S3_ENDPOINT_URL", "http://minio:9000");
+        let refused = |env: &EnvFile| problems(env).iter().any(|it| it == SAME_BUCKET);
+        assert!(!refused(&env), "it has a bucket of its own there");
+        env.set("BACKUP_BUCKET", "aulora");
+        assert!(refused(&env));
+        env.set("S3_ENDPOINT_URL", "https://s3.example.com");
+        assert!(!refused(&env));
+        env.set("BACKUP_S3_ENDPOINT_URL", "https://s3.example.com/");
+        assert!(refused(&env));
     }
 
     #[test]

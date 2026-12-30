@@ -296,6 +296,12 @@ ctl backup
 name=$(newest)
 [ "$(sql "SELECT one_disk FROM backup_runs WHERE name = '$name'")" = f ]
 ctl backup list | has "$name (off site)"
+# In the bucket with the files, every backup would contain all the ones before. Without auloractl
+# only this looks before anything starts.
+if compose run --rm -T -e BACKUP_S3_ENDPOINT_URL=http://minio:9000 -e BACKUP_BUCKET=aulora setup > "$work/same" 2>&1; then
+  fail 'setup lets the backups go into the bucket with the files'
+fi
+grep -q 'a bucket that is for backups only' "$work/same" || { cat "$work/same"; fail 'it failed otherwise'; }
 # only <name>...: exactly these are on this machine.
 only() {
   ctl backup list | grep -v 'off site' | sort > "$work/here"

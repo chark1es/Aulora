@@ -1,6 +1,7 @@
 //! Object storage for backups: whole objects between a bucket and the disk.
 use crate::Env;
 use anyhow::{Context, anyhow, bail, ensure};
+use aulora_operator::check::{SAME_BUCKET, is_same_bucket};
 use reqwest::{Response, StatusCode, redirect::Policy};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle, actions::ListObjectsV2};
 use sha2::{Digest, Sha256};
@@ -11,6 +12,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const SIGNED_FOR: Duration = Duration::from_secs(300);
 /// Without a byte.
 const SILENCE: Duration = Duration::from_secs(60);
+/// The buckets if the settings name none.
+const BUCKET: &str = "aulora";
+const BACKUPS: &str = "aulora-backups";
 
 /// What a file on disk or an object holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +28,20 @@ pub(super) struct Store {
     credentials: Credentials,
     client: reqwest::Client,
     host: String,
+}
+
+/// Fails if the settings give the second copy of backups the bucket that has the files.
+pub(super) fn check(env: &Env) -> anyhow::Result<()> {
+    let files = (
+        env.get("S3_ENDPOINT_URL").unwrap_or_default(),
+        env.get("S3_BUCKET").unwrap_or(BUCKET),
+    );
+    let second = (
+        env.get("BACKUP_S3_ENDPOINT_URL").unwrap_or_default(),
+        env.get("BACKUP_BUCKET").unwrap_or(BACKUPS),
+    );
+    ensure!(!is_same_bucket(files, second), "{SAME_BUCKET}");
+    Ok(())
 }
 
 fn failed(error: reqwest::Error) -> anyhow::Error {
@@ -78,7 +96,7 @@ impl Store {
         };
         Self::new(
             endpoint,
-            env.get("S3_BUCKET").unwrap_or("aulora"),
+            env.get("S3_BUCKET").unwrap_or(BUCKET),
             env.get("S3_REGION").unwrap_or("us-east-1"),
             env.get("S3_ACCESS_KEY").context("set S3_ACCESS_KEY")?,
             env.get("S3_SECRET_KEY").context("set S3_SECRET_KEY")?,
@@ -93,7 +111,7 @@ impl Store {
         };
         Self::new(
             endpoint,
-            env.get("BACKUP_BUCKET").unwrap_or("aulora-backups"),
+            env.get("BACKUP_BUCKET").unwrap_or(BACKUPS),
             env.get("BACKUP_S3_REGION").unwrap_or("us-east-1"),
             env.get("BACKUP_S3_ACCESS_KEY")
                 .context("set BACKUP_S3_ACCESS_KEY")?,
@@ -248,16 +266,35 @@ impl Store {
         accepted(sent, "store an object").map(drop)
     }
 
+    async fn put(&self, key: &str, bytes: Vec<u8>) -> anyhow::Result<()> {
+        let url = self
+            .bucket
+            .put_object(Some(&self.credentials), key)
+            .sign(SIGNED_FOR);
+        let sent = self.client.put(url).body(bytes).send().await;
+        accepted(sent.map_err(failed)?, "store an object").map(drop)
+    }
+
+    /// Fails if what is stored here is in the other bucket too, whatever the two are called.
+    /// `key` is a place for a few bytes. They can be there still if the last time was cut off.
+    pub async fn apart_from(&self, other: &Self, key: &str) -> anyhow::Result<()> {
+        let bytes = format!("{:032x}", rand::random::<u128>()).into_bytes();
+        let mark = hex(&Sha256::digest(&bytes));
+        self.put(key, bytes).await?;
+        let seen = other.digest(key).await;
+        self.delete(key).await?;
+        ensure!(
+            seen?.is_none_or(|seen| seen.sha256 != mark),
+            "{SAME_BUCKET}"
+        );
+        Ok(())
+    }
+
     /// Stores, reads and removes a few bytes.
     pub async fn probe(&self, prefix: &str) -> anyhow::Result<()> {
         let key = format!("{prefix}{:032x}", rand::random::<u128>());
         let bytes = key.clone().into_bytes();
-        let url = self
-            .bucket
-            .put_object(Some(&self.credentials), &key)
-            .sign(SIGNED_FOR);
-        let sent = self.client.put(url).body(bytes.clone()).send().await;
-        accepted(sent.map_err(failed)?, "store an object")?;
+        self.put(&key, bytes.clone()).await?;
         let back = self.digest(&key).await;
         self.delete(&key).await?;
         let want = hex(&Sha256::digest(&bytes));
@@ -306,6 +343,22 @@ pub(super) async fn digest_file(path: &Path) -> anyhow::Result<Digested> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_settings_never_give_both_the_same_bucket() {
+        let env = Env::new([
+            ("S3_ENDPOINT_URL", "http://minio:9000"),
+            ("BACKUP_S3_ENDPOINT_URL", "http://minio:9000/"),
+        ]);
+        check(&Env::default()).unwrap();
+        check(&env).unwrap();
+        let same = env.with("BACKUP_BUCKET", "aulora");
+        let refused = check(&same).unwrap_err();
+        assert!(
+            refused.to_string().contains("for backups only"),
+            "{refused}"
+        );
+    }
 
     /// An operator reads this in the doctor's answer. The URL has a signature, so it isn't in it.
     #[tokio::test]

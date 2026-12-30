@@ -179,8 +179,24 @@ impl<'a> OffSite<'a> {
         }
     }
 
-    /// Sends a run, the manifest last, and prunes there too.
-    pub async fn upload(
+    /// Sends a run, the manifest last, and prunes there too. `files` is the server's own bucket,
+    /// which is never the same one, whatever the addresses say.
+    pub async fn upload_apart(
+        &self,
+        files: Option<&Store>,
+        archive: &Archive,
+        manifest: &Manifest,
+        keep: usize,
+    ) -> anyhow::Result<()> {
+        if let Some(files) = files {
+            self.store.create().await?;
+            let mark = format!("{}apart", self.own()?);
+            self.store.apart_from(files, &mark).await?;
+        }
+        self.upload(archive, manifest, keep).await
+    }
+
+    async fn upload(
         &self,
         archive: &Archive,
         manifest: &Manifest,
@@ -638,6 +654,32 @@ mod tests {
         for server in [one, two] {
             std::fs::remove_dir_all(server.root).unwrap();
         }
+    }
+
+    /// The settings have two names for one store, so only the store itself can tell.
+    #[tokio::test]
+    async fn nothing_is_sent_into_the_bucket_with_the_files() {
+        let ((copies, objects), (files, theirs)) = (store().await, store().await);
+        let one = Server::new("one", "https://team.example.com");
+        let manifest = one.back_up(NIGHT, &["mine"]).await;
+        let place = one.off_site(&copies);
+        let same = place.upload_apart(Some(&copies), &one.archive, &manifest, 1);
+        let refused = same.await.unwrap_err();
+        assert!(
+            refused.to_string().contains("for backups only"),
+            "{refused}"
+        );
+        assert!(objects.lock().unwrap().is_empty(), "something stayed there");
+        // What an attempt that was cut off left in the files says nothing.
+        let mark = format!("{}apart", place.own().unwrap());
+        theirs
+            .lock()
+            .unwrap()
+            .insert(mark, Bytes::from_static(b"x"));
+        let other = place.upload_apart(Some(&files), &one.archive, &manifest, 1);
+        other.await.unwrap();
+        one.comes_back(&copies, NIGHT, &manifest).await;
+        std::fs::remove_dir_all(one.root).unwrap();
     }
 
     #[tokio::test]
