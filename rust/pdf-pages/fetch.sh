@@ -14,7 +14,8 @@ get() {
   local expected sum
   expected=$(awk -v name="$1" '$2 == name { print $1 }' "$here/pdfium.sha256")
   [[ -n "$expected" ]] || { echo "no checksum for $1" >&2; exit 1; }
-  curl -fsSL --retry 5 --retry-all-errors -o "$1" "$2"
+  # A server that answers "too many requests" wants more than a few seconds. The pauses double.
+  curl -fsSL --retry 8 --retry-max-time 300 --retry-all-errors -o "$1" "$2"
   if command -v sha256sum > /dev/null; then sum=$(sha256sum < "$1"); else sum=$(shasum -a 256 < "$1"); fi
   [[ "${sum%% *}" == "$expected" ]] || { echo "$1 has another checksum" >&2; exit 1; }
 }
