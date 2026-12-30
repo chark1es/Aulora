@@ -311,6 +311,8 @@ async fn a_letter_that_waited_is_about_what_is_wrong_now() {
     office.drain().await;
     let waits = "SELECT count(*) FROM jobs WHERE kind = 'mail.send'";
     assert_eq!(office.number(waits).await, 5);
+    // What the relay refused so far.
+    office.letters();
 
     // Another fault takes the place of the first, and somebody has seen to one of the bots. The
     // relay is back before the server looks at itself again.
