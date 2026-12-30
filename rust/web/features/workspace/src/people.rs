@@ -21,7 +21,7 @@ use aulora_api::{
 use aulora_client_settings::{terms::TIMEOUTS, words};
 use aulora_web_identity::{act, moment, run};
 use aulora_web_shell::{Feature, Place, Route, Shell, View};
-use aulora_web_ui::{Confirm, For, Show, TextArea, TextField, Toggle};
+use aulora_web_ui::{Confirm, For, Saves, Show, TextArea, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
 
 pub struct People;
@@ -252,26 +252,12 @@ fn person(shell: Shell, id: Id) -> AnyView {
         }
         false
     };
-    let (saving, next) = (StoredValue::new(false), StoredValue::new(None::<String>));
+    let saves = Saves::default();
     let save_note = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        // As it is with this click, and not what is typed after it.
-        let body = note.value.get_untracked();
-        if saving.get_value() {
-            // Only the answer says which version this one replaces.
-            next.set_value(Some(body));
-            return;
-        }
-        saving.set_value(true);
-        spawn_local(async move {
-            let mut body = Some(body);
-            while let Some(now) = body {
-                let is_saved = save(now).await;
-                let waits = next.try_update_value(Option::take).flatten();
-                body = waits.filter(|_| is_saved);
-            }
-            saving.try_set_value(false);
-        });
+        // As it is with this click, and not what is typed after it. Only the answer to the one
+        // before says which version this one replaces.
+        saves.run(note.value.get_untracked(), save);
     };
     let meanwhile = move || {
         theirs.get().map(|text| {

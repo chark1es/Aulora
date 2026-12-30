@@ -93,7 +93,8 @@ request and Pull request review. It needs no private key.
 - **Revoking never ends a grant in use.** Google can only revoke an account's whole grant. So a
   revocation is dropped if the account is connected again, or used by someone else here. At GitHub
   only the old token ends then. Who uses the account is asked right before the service hears of the
-  end, and until that is over nobody connects the account.
+  end, and until that is over nobody connects the account. A grant that was made before that and comes
+  here only after it is dead, so its visit doesn't take it.
 - **Everyone sees only their own.** Live reads use the caller's token, and membership is checked
   before and after each request. The ETag cache belongs to one connection, and GitHub confirms every
   answer from it.

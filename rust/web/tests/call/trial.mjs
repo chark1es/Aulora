@@ -654,6 +654,35 @@ const scenarios = {
     return `${how}, and moved in ${took} ms. ${pace}`;
   },
 
+  /** It goes out on the track of the one before, and nothing was shared when they came. */
+  async "the next share in what everybody can show by then"(room) {
+    await room.enter(["a", "b"]);
+    const seat = (name) => room.seats.get(name);
+    const chromium = (name) => seat(name).about.chromium;
+    const [sharer, viewer] = chromium("b") && !chromium("a") ? ["b", "a"] : ["a", "b"];
+    const shows = await seat(viewer).run("can_show", "video/vp9");
+    const sharp = shows && chromium(sharer) && (await seat(sharer).run("can_send", "video/vp9"));
+    const arrives = (kind) =>
+      until(`the share arrives in ${kind}`, async () => {
+        const codec = await room.do(viewer, "codec", room.id(sharer), "share");
+        return codec === kind || codec;
+      });
+    await room.call(sharer, "codecs", shows ? ["vp8", "vp9"] : ["vp8"]);
+    await room.color(sharer, "share", 1280, 720);
+    await room.show(viewer, sharer, "share", 1280, 720);
+    await room
+      .sees(viewer, sharer, { source: "share", most: 25_000 })
+      .catch(explained(room, viewer, sharer, "share", false));
+    await arrives(sharp ? "video/vp9" : "video/vp8");
+    await room.call(sharer, "stop", "share");
+    await room.told(viewer, sharer, "share", "off");
+    await room.call(sharer, "codecs", ["vp8"]);
+    await room.color(sharer, "share", 1280, 720);
+    await arrives("video/vp8");
+    await room.sees(viewer, sharer, { source: "share" });
+    return sharp ? "from VP9 to VP8" : "in VP8 both times";
+  },
+
   /** Whoever chose it has to be heard, whatever becomes of the network. */
   async "a voice goes through the network that takes noise away"(room) {
     await room.enter(["a", "b"]);

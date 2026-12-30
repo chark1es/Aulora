@@ -451,10 +451,48 @@ impl Writer {
         self.lost.with(Option::is_some)
     }
 
+    /// Gives up the text of [`Writer::left_over`]. If this person wrote another one here earlier, it
+    /// takes the place of that, because nobody has said anything about it yet.
+    fn discard(self) {
+        let next = self.editing.try_update(|own| {
+            let own = own.as_mut();
+            own.is_some_and(|own| own.take_earlier(None))
+        });
+        if next != Some(true) {
+            self.close();
+        }
+    }
+
     pub fn close(self) {
         self.editing.set(None);
         self.state.set(State::Saved);
         self.lost.set(None);
+    }
+}
+
+/// What was written in a note that is gone, one text after the other.
+#[component]
+pub fn LeftOver(writer: Writer) -> impl IntoView {
+    let text = Memo::new(move |_| writer.left_over());
+    let has_more = move || {
+        let earlier = |own: &Option<Editing>| own.as_ref().is_some_and(|o| o.earlier().is_some());
+        writer.editing.with(earlier)
+    };
+    view! {
+        <Show when=move || text.with(Option::is_some)>
+            <p>"This is what you wrote, and it wasn't saved. Copy what you need."</p>
+            <pre tabindex="0" role="group" aria-label="What you wrote">
+                {move || text.get()}
+            </pre>
+            <Show when=has_more>
+                <p class="hint">
+                    "You wrote something else here earlier. It is shown once you discard this."
+                </p>
+            </Show>
+            <button class="button" type="button" on:click=move |_| writer.discard()>
+                "Discard it"
+            </button>
+        </Show>
     }
 }
 

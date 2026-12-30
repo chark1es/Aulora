@@ -14,6 +14,12 @@ pub const MAX_COMMENT: usize = 65_536;
 pub const UNSURE: &str = "GitHub didn’t answer, so your comment may be there already. Look there \
     before you send it again.";
 
+/// Everybody at GitHub sees who has written a comment. So these stand in the question before one goes
+/// out with the account that is connected now, if it was begun with another one.
+pub const OTHER_AUTHOR: &str = "You wrote this with another GitHub account.";
+/// The same if this device can't say with which one.
+pub const UNKNOWN_AUTHOR: &str = "Aulora doesn’t know with which GitHub account you began this.";
+
 /// What has an identity in a list.
 pub trait Named {
     type Name: PartialEq;

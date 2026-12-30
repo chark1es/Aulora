@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use super::*;
 use crate::{
-    board::{Act, Ask, Pane, Pick, Sift, Source, State, Text, When},
+    board::{Act, Pane, Pick, Sift, Source, State, Text, When},
     chat::Hint,
     files::{Chore, Picked, REMOVE, SEND, WARNING},
     paper::{Field, Page, Paper, Typing},
@@ -95,6 +95,7 @@ fn summary(name: &str, column: &str) -> CardSummary {
         created_at: 1,
         updated_at: 1,
         revision: 1,
+        changes: 0,
         damaged: false,
     }
 }
@@ -917,6 +918,36 @@ fn a_photo_that_says_where_it_was_taken_waits_for_an_answer() {
     }
 }
 
+/// The app goes on with a file for a moment after someone has stopped it.
+#[test]
+fn a_file_that_was_stopped_while_it_was_prepared_leaves_nothing() {
+    let mut phone = Phone::at_card();
+    let account = phone.account;
+    let file = phone
+        .client
+        .attach_to_card(account, &id("c1"), "ladder.dng".into())
+        .unwrap();
+    phone.tap("ladder.dng");
+    assert!(!titles(&mut phone.client).contains(&"ladder.dng".to_owned()));
+    phone.client.chores();
+    phone.client.hints();
+    let picked = Picked {
+        source: "copy1".into(),
+        name: "ladder.dng".into(),
+        mime: "image/x-adobe-dng".into(),
+        size: 5,
+        modified: None,
+        dimensions: None,
+        thumbnail_size: None,
+    };
+    phone.client.ask_about(account, file, picked);
+    let owner = phone.client.owner(account).unwrap().to_owned();
+    let source = "copy1".into();
+    assert_eq!(phone.client.chores(), [Chore::Free { owner, source }]);
+    // Nobody hears a question that can't be answered.
+    assert!(phone.client.hints().is_empty());
+}
+
 #[test]
 fn lost_access_takes_the_board_and_leaves_the_own_words() {
     let mut phone = Phone::at_card();
@@ -1169,12 +1200,33 @@ fn nothing_is_deleted_without_a_question() {
     assert!(phone.left("board.delete_card").is_empty());
     phone.act(&Action::Back);
     assert_eq!(view(&mut phone.client).shape.title, "Trail");
-    let ask = Ask::DeleteCard(id("c1"), 1);
-    phone.opens(Pane::Ask(ask.clone()));
-    phone.does_board(Act::Sure(ask));
+    // Somebody else writes a comment while the question is there.
+    phone.tap("Delete…");
+    let yes = view(&mut phone.client).shape.buttons[0].action.clone();
+    let mut theirs = whole(1, "Card c1");
+    theirs.summary.changes = 1;
+    let change = json!({"id": "c1", "card": value(&theirs.summary)});
+    phone.changes("board:b", 2, "card", change);
+    phone.changes("card:c1", 2, "card", value(theirs));
+    phone.act(&yes);
+    assert!(phone.left("board.delete_card").is_empty());
+    let said = status(&mut phone.client);
+    assert!(
+        said.contains("This has changed since you were asked"),
+        "{said}"
+    );
+
+    phone.opens(Pane::Choices(id("c1")));
+    phone.tap("Delete…");
+    let yes = view(&mut phone.client).shape.buttons[0].action.clone();
+    phone.act(&yes);
     let sent = phone.left("board.delete_card");
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0]["args"]["revision"], 1);
+    let args = &sent[0]["args"];
+    assert_eq!(
+        (&args["revision"], &args["changes"]),
+        (&json!(1), &json!(1))
+    );
     // On the board, where the card goes once the server says so.
     assert!(view(&mut phone.client).shape.wall.is_some());
 }

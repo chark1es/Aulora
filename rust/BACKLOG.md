@@ -475,6 +475,12 @@ camera of someone who hid their room elsewhere stays off until they have agreed 
 `crates/person` a phone could do it too. First measure its time and warmth on real ones, and leave out every other
 picture as computers do.
 
+## The hour that comes twice in autumn
+
+A form for an event or a meeting keeps the exact moment that it began with. Whoever chooses another time in the hour that
+the clocks show twice gets the first of the two, on every client, and nothing asks which one they mean. That is one hour
+of one night in a year. If somebody needs it, the form can offer both where `day::moment` says `Moment::Twice`.
+
 ## A meeting that another host opens to everybody
 
 Somebody writes the description of a meeting for invited people, and another host opens it to its whole channel
@@ -574,9 +580,10 @@ the server.
 
 The desktop asks before it deletes an account, and looks once more after the password: whatever was written since the
 question is asked about again. Between the request and the server's answer, which is mostly less than a second, somebody
-can still write in another window, and those words go with the account. While somebody signs out, the windows show that
-and take nothing. For a deletion that isn't so, because the server can refuse it or not answer, and then the account
-goes on. A cover that goes away again after such an answer would solve it.
+can still write in another window, and those words go with the account. A message that was waiting can also still leave
+then. While somebody signs out, and while the app looks before a deletion, the windows take nothing and nothing leaves.
+After that a deletion needs the connection, and its page for a password: the server can refuse it or not answer, and then
+the account goes on. A cover that goes away again after such an answer would solve it.
 
 ## What a phone's store refused before a session ended
 

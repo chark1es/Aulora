@@ -383,13 +383,16 @@ jobs:
       && needs.server.outputs.built != ''
     strategy:
       fail-fast: false
-      # Each has a workspace of its own and should end within 25 minutes. WebKit is slower, so it
-      # does half of the files at a time. Playwright's Firefox can't be a phone.
+      # Each has a workspace of its own, does half of the files, and should end within 25 minutes.
+      # Playwright's Firefox can't be a phone.
       matrix:
         include:
-          - { browser: chromium, size: desktop }
-          - { browser: chromium, size: phone }
-          - { browser: firefox, size: desktop }
+          - { browser: chromium, size: desktop, half: 1 }
+          - { browser: chromium, size: desktop, half: 2 }
+          - { browser: chromium, size: phone, half: 1 }
+          - { browser: chromium, size: phone, half: 2 }
+          - { browser: firefox, size: desktop, half: 1 }
+          - { browser: firefox, size: desktop, half: 2 }
           - { browser: webkit, size: desktop, half: 1 }
           - { browser: webkit, size: desktop, half: 2 }
           - { browser: webkit, size: phone, half: 1 }
@@ -441,7 +444,7 @@ jobs:
           chmod +x ../../server/aulora
           ../trust.sh ../../results
           export NODE_EXTRA_CA_CERTS="$PWD/../../results/ca.pem"
-          ../../node_modules/.bin/playwright test --project "$PROJECT" ${HALF:+--shard="$HALF/2"}
+          ../../node_modules/.bin/playwright test --project "$PROJECT" --shard="$HALF/2"
       - name: Print the measurements
         if: always()
         run: node rust/web/tests/report.mjs rust/web/results rust/web/dist/web | tee -a "$GITHUB_STEP_SUMMARY"

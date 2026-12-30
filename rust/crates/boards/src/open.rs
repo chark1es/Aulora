@@ -278,14 +278,16 @@ impl Open {
 
     /// What was written over something that has another text now, or that is gone.
     pub(crate) fn meet(&mut self, now: u64) {
+        let is_fresh = self.fresh == Fresh::Now;
         if let Some(live) = &self.live {
             let board = live.board();
             let column = |id: &str| board.columns.iter().any(|own| own.id == id);
-            self.forms.meet_new(&BoardSpot::NewColumn, column, now);
+            self.forms
+                .meet_new(&BoardSpot::NewColumn, column, is_fresh, now);
             let label = |id: &str| board.labels.iter().any(|own| own.id == id);
-            self.forms.meet_new(&BoardSpot::NewLabel, label, now);
+            self.forms
+                .meet_new(&BoardSpot::NewLabel, label, is_fresh, now);
         }
-        let is_fresh = self.fresh == Fresh::Now;
         let spots: Vec<BoardSpot> = self.forms.iter().map(|(spot, _)| spot.clone()).collect();
         for spot in spots {
             // The words stay if the place is gone. Saving them then says why it can't be.

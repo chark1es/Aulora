@@ -213,6 +213,7 @@ impl One {
 
     pub(super) fn all_threads(&mut self, page: ThreadPage, cx: &mut Cx<'_>) {
         self.second.clone_from(&page.next);
+        let behind = page.next.clone();
         self.threads = page.items;
         // Those after them can have gone too, or be others. As many as someone sees are asked for
         // again, and an answer for the list from before counts no more.
@@ -241,6 +242,7 @@ impl One {
         let last = self.threads.iter().map(|one| replied(&one.root).1).max();
         self.threads_looked = Some(last.map_or(from, |last| last.max(from)));
         self.look_at_replies(from, cx);
+        self.look_behind(behind, from.max(self.behind_looked));
         // Seen on another device.
         let seen = self.threads.iter().filter(|one| !one.mentioned);
         let seen: Vec<Id> = seen.map(|one| one.root.id.clone()).collect();
@@ -250,6 +252,46 @@ impl One {
             }
             _ => false,
         });
+    }
+
+    /// Threads with a mention that nobody has seen come first, however old it is. So the last reply
+    /// can be in a thread that isn't on the page. `next` is where that ends.
+    fn look_behind(&mut self, next: Option<ThreadCursor>, from: i64) {
+        let Some(mut next) = next else { return };
+        if next.last.at <= from {
+            if !next.mentioned {
+                return;
+            }
+            // None of the others with a mention has news. Those without one begin with the latest.
+            next.mentioned = false;
+            next.last.at = i64::MAX;
+        }
+        self.want(Question::Behind(next, from));
+    }
+
+    pub(super) fn behind(&mut self, page: &ThreadPage, from: i64, cx: &Cx<'_>) {
+        let server = cx.server(self.number);
+        let mut asks = vec![];
+        for one in &page.items {
+            let last = replied(&one.root).1;
+            self.behind_looked = self.behind_looked.max(last);
+            if last > from && self.wants_replies(one, server) {
+                asks.push((one.root.id.clone(), one.mentioned));
+            }
+        }
+        for (thread, mentioned) in asks {
+            // Only to announce them. What the list shows of it has a question of its own.
+            self.turn += 1;
+            let burst = Burst::default();
+            self.want(Question::Thread(thread, from, mentioned, self.turn, burst));
+        }
+        self.look_behind(page.next.clone(), from);
+    }
+
+    fn wants_replies(&self, one: &Followed, server: i64) -> bool {
+        let channel = Some(&one.root.channel);
+        self.is_wanted(Reason::Message, channel, server)
+            || one.mentioned && self.is_wanted(Reason::Mention, channel, server)
     }
 
     /// Asks for the replies after this time, and for the words that the list shows of a thread.
@@ -262,9 +304,7 @@ impl One {
         for one in self.threads.iter().chain(self.older.iter().flatten()) {
             let id = &one.root.id;
             let now = replied(&one.root);
-            let channel = Some(&one.root.channel);
-            let wanted = self.is_wanted(Reason::Message, channel, server)
-                || one.mentioned && self.is_wanted(Reason::Mention, channel, server);
+            let wanted = self.wants_replies(one, server);
             let said = self.said.get(id);
             let is_same = said.is_some_and(|said| said.of == now && said.turn.is_some());
             let for_list = self.listed && !is_same && (one.mentioned || said.is_some());
@@ -708,6 +748,29 @@ impl One {
         self.hide(cx, |one| one.id == id);
     }
 
+    /// The queue can be that of another GitHub account from now on. What waits there already is no
+    /// news.
+    pub(super) fn other_queue(&mut self) {
+        self.requested = None;
+        // What is on its way was asked for the account before.
+        let old = self.asks.iter().filter_map(|(ticket, asked)| {
+            matches!(asked, Asked::Own(Question::Queue)).then_some(*ticket)
+        });
+        if let (Some(last), Some(at)) = (old.max(), Question::Queue.whole()) {
+            self.newest[at] = last + 1;
+        }
+        if self.asked_queue {
+            self.want(Question::Queue);
+        }
+    }
+
+    /// Whether the server hasn't said yet which accounts are connected.
+    pub(super) fn asks_whose(&self) -> bool {
+        let is_it = |one: &Question| *one == Question::Connections;
+        let mut asks = self.asks.values();
+        self.todo.iter().any(is_it) || asks.any(|one| matches!(one, Asked::Own(one) if is_it(one)))
+    }
+
     pub(super) fn all_reviews(&mut self, queue: Queue, cx: &mut Cx<'_>) {
         let server = cx.server(self.number);
         let items = queue.items;
@@ -758,6 +821,16 @@ impl One {
     pub(super) fn all_connections(&mut self, all: Vec<Connection>, cx: &mut Cx<'_>) {
         let server = cx.server(self.number);
         let first = self.connections.is_none();
+        let github = |all: &[Connection]| {
+            let own = all.iter().find(|one| one.service == Service::Github);
+            own.and_then(|one| one.id.clone())
+        };
+        let before = self.connections.as_deref().map(github);
+        if before.is_some_and(|before| before != github(&all)) {
+            self.queue = None;
+            self.hide(cx, |one| one.id.starts_with("review:"));
+            self.other_queue();
+        }
         let there: Vec<String> = all.iter().filter_map(lost).collect();
         self.hide(cx, |one| {
             one.id.starts_with("connection:") && !there.contains(&one.id)

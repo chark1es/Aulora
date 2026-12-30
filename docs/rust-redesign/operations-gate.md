@@ -85,8 +85,8 @@ first installation or this page. **They haven't passed yet**, so "Proved ◦" me
 | Damage that keeps the length of a file stops the way back | Proved ◆: stack `backup` |
 | A copy of Vault's storage that went bad never gets into a backup | Proved ◆: crate `vault.rs`; stack `keys` |
 | A restore never puts bytes that were given up, or that its database doesn't know, over a file that was repaired | Proved ◆: crate `restore.rs`; stack `backup` |
-| The database from before a restore is named before an old key goes, and nobody goes back to it without that key | Proved ◆: crate `key.rs` and `operations/tests.rs`; stack `keys` |
-| A backup needs `--force` if nobody can tell whose data is here | Proved ◆: crate `operations/tests.rs` |
+| The database from before a restore is named before an old key goes, and nobody goes back to it without that key, also not with `--force` | Proved ◆: crate `key.rs` and `operations/tests.rs`; stack `keys` |
+| A backup needs `--force` if nobody can tell whose data is here, or if its server had no owner yet | Proved ◆: crate `operations/tests.rs` |
 | Installing again with the same answers keeps every key, also where an answer is empty | Proved ◆: crate `install.rs`; stack `install` |
 | `--undo` and `--forget` touch no database that only has a fitting name | Proved ◆: crate `operations/tests.rs`; stack `backup` |
 | A database and a storage on another machine | Proved ◆: stack `outside` |

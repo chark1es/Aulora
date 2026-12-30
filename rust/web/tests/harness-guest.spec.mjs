@@ -299,9 +299,15 @@ test("another invitation in the same tab asks before it takes the place of the f
   await page.goto(`/call/guest#${other}`);
   await expect(heading(page)).toHaveText(asks);
   expect(page.url()).not.toContain("agu_");
+  // Whoever loads the page again has answered nothing yet.
+  await page.reload();
+  await expect(heading(page)).toHaveText(asks);
   await button(page, "Stay with the one before").click();
   await expect(heading(page)).toHaveText("Waiting to be let in");
   expect(await visit.sent("leave")).toEqual([]);
+  // And who has answered isn't asked again.
+  await page.reload();
+  await expect(heading(page)).toHaveText("Waiting to be let in");
 
   // From a mail that was open in this tab.
   await page.goto("about:blank");

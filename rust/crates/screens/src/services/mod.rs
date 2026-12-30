@@ -248,10 +248,10 @@ pub(crate) fn action(account: u64, act: Act) -> Action {
 }
 
 /// Everybody sees who has written a comment, so nobody becomes that by itself.
-fn send_as(name: &str, then: Action) -> Ask {
+fn send_as((name, why): (&str, &str), then: Action) -> Ask {
     Ask {
         title: format!("Send it as {name}?"),
-        text: "You wrote this with another GitHub account.".into(),
+        text: why.into(),
         word: format!("Send as {name}"),
         is_danger: false,
         then,
@@ -556,9 +556,9 @@ impl Client {
             Act::SendComment(subject) => {
                 let desk = self.sections.services.of(account);
                 let other = desk.and_then(|desk| desk.services.other_commenter(subject));
-                if let Some(name) = other.map(str::to_owned) {
-                    let then = action(account, Act::CommentAs(subject.clone(), name.clone()));
-                    let ask = send_as(&name, then);
+                if let Some((name, why)) = other {
+                    let then = Act::CommentAs(subject.clone(), name.to_owned());
+                    let ask = send_as((name, why), action(account, then));
                     self.panes.push(account, crate::Pane::Ask(Box::new(ask)));
                     return vec![];
                 }

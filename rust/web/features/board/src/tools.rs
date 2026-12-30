@@ -12,7 +12,7 @@ use crate::{
 };
 use aulora_api::{
     Id,
-    board::{ChecklistItem, Comment, Label},
+    board::{Card, ChecklistItem, Comment, Label},
 };
 use aulora_client_board::{Change, Filter, Writing};
 use aulora_web_shell::{Part, Shell, on_first_use, piece};
@@ -101,7 +101,9 @@ pub fn tools(picker: Part) -> AnyView {
         Tool::Title { whole, now, close } => {
             let change = Callback::new(Change::Title);
             let at = ("title".to_owned(), "Title of");
-            view! { <LineForm whole label="Title" at now change close /> }.into_any()
+            let title = |card: &Card| Some(card.summary.title.clone());
+            let held = Signal::derive(move || whole.held(title));
+            view! { <LineForm whole label="Title" at now held change close /> }.into_any()
         }
         Tool::Notes {
             whole,

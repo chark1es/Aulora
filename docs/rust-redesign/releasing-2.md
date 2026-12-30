@@ -99,8 +99,10 @@ If an app is built without calls, the summary of the run begins with that, and s
 for apps. The desktop has them if `FEATURES` in `rust-release-desktop.yml` names `calls`, and the phones if the
 repository's variable `AULORA_RELEASE_CALLS` is `true`.
 
-`rust-ios-server.yml` tries the iPhone's app against a real server. It isn't among the required workflows, because it has
-never been green. **Once it has been, add it** to `WORKFLOWS` in `release.py`.
+**Which workflows have to pass first** is in `WORKFLOWS` in [`release.py`](../../rust/deploy/release/release.py), and
+`NOT_ASKED_FOR` says why the others don't. A test wants each new one in one of the two. Calls have to pass also if the
+apps of this version are built without them. `rust-release-desktop.yml` is there because only a run of its own lets an
+installed app become the next version.
 
 A dry run signs the desktop apps with a key of its own, unless somebody ticks `signed`.
 It ends before `sign` and keeps `release-files` and `release-images` for 30 days. That `auloractl` believes what

@@ -17,7 +17,10 @@ use aulora_api::{
 };
 use aulora_client_connections::{
     day::read_moment,
-    github::{Said, change, check, mergeable, no_lines, size, state, talk, threads, verdict},
+    github::{
+        OTHER_AUTHOR, Said, UNKNOWN_AUTHOR, change, check, mergeable, no_lines, size, state, talk,
+        threads, verdict,
+    },
     patch::{self, lines},
     words::ago,
 };
@@ -375,12 +378,19 @@ fn composer(thread: Thread) -> AnyView {
     // The GitHub account that the words were begun with. Everybody sees who has written a comment, so
     // they don't go out under another one by themselves.
     let author = Draft::new(shell, stream, format!("{slot}.author"));
+    // Whether what stands here was begun in this view. It is stored apart from its account, so words
+    // from before can be there without one. Then nobody knows whose they are, and somebody is asked.
+    let is_begun_here = StoredValue::new(false);
     Effect::new(move |_| {
         let is_empty = text.with(|text| text.trim().is_empty());
         let has_author = author.text.with(|author| !author.is_empty());
-        if is_empty && has_author {
-            author.text.set(String::new());
-        } else if !is_empty && !has_author {
+        if is_empty {
+            // Not before this browser has said what it has.
+            is_begun_here.set_value(untrack(|| draft.keep()));
+            if has_author {
+                author.text.set(String::new());
+            }
+        } else if !has_author && is_begun_here.get_value() {
             let account = links().active(Service::Github).and_then(|one| one.account);
             if let Some(account) = account.filter(|account| !account.id.is_empty()) {
                 author.text.set(signed(&account.id));
@@ -388,8 +398,8 @@ fn composer(thread: Thread) -> AnyView {
         }
     });
     let asks = RwSignal::new(false);
-    // The ID and the name of the account that the question is about.
-    let other = RwSignal::new((String::new(), String::new()));
+    // The ID and the name of the account that the question is about, and why somebody is asked.
+    let other = RwSignal::new((String::new(), String::new(), OTHER_AUTHOR));
     // What is on its way to GitHub.
     let going = RwSignal::new(None::<Id>);
     // First this browser stores it.
@@ -426,6 +436,7 @@ fn composer(thread: Thread) -> AnyView {
         let is_same = text.with_untracked(|text| text.is_empty() || text.trim() == one.body);
         if is_same {
             text.set(one.body);
+            is_begun_here.set_value(false);
             author.text.set(signed(&one.account));
             // They are a draft before they go from there, or a page that closes now loses them.
             if author.keep() && draft.keep() {
@@ -454,11 +465,15 @@ fn composer(thread: Thread) -> AnyView {
         };
         // There are two if somebody wrote before this browser could read what it had.
         let own = signed(&account.id);
-        let is_own = author.text.with_untracked(|author| {
-            author.is_empty() || author.split("\n\n").all(|one| one == own)
-        });
+        let begun = author.text.get_untracked();
+        let is_own = begun.split("\n\n").all(|one| one == own);
         if !is_own && agreed.as_ref() != Some(&account.id) {
-            other.set((account.id, account.name));
+            let why = if begun.is_empty() {
+                UNKNOWN_AUTHOR
+            } else {
+                OTHER_AUTHOR
+            };
+            other.set((account.id, account.name, why));
             return asks.set(true);
         }
         let command = SendComment {
@@ -581,11 +596,11 @@ fn composer(thread: Thread) -> AnyView {
         </form>
         <Confirm
             open=asks
-            title=Signal::derive(move || other.with(|(_, name)| format!("Send it as {name}?")))
-            text="You wrote this with another GitHub account."
-            action=Signal::derive(move || other.with(|(_, name)| format!("Send as {name}")))
+            title=Signal::derive(move || other.with(|(_, name, _)| format!("Send it as {name}?")))
+            text=Signal::derive(move || other.with(|(_, _, why)| (*why).to_owned()))
+            action=Signal::derive(move || other.with(|(_, name, _)| format!("Send as {name}")))
             on_yes=Callback::new(move |()| {
-                let (id, _) = other.get_untracked();
+                let (id, _, _) = other.get_untracked();
                 send(Some(id));
             })
         />

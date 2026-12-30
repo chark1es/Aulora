@@ -50,11 +50,20 @@ pub(super) struct Report {
     /// Whether the databases changed places.
     pub exchanged: bool,
     pub notes: Vec<String>,
+    /// The key that the database seals with isn't here. No server starts without it, and none can
+    /// change to another one, so this is no loss that somebody can put up with.
+    #[serde(skip)]
+    pub locked: bool,
 }
 
 impl Report {
     pub fn passed(&self) -> bool {
         self.problems.is_empty() && self.lost.is_empty()
+    }
+
+    /// Whether it may take the place of the live data.
+    fn may_go_on(&self, force: bool) -> bool {
+        self.passed() || (force && !self.locked)
     }
 }
 
@@ -161,7 +170,13 @@ fn file_versions(archive: &Archive, manifest: &Manifest) -> (BTreeSet<String>, u
 
 fn check_keys(used: &BTreeSet<String>, ring: &Keyring, report: &mut Report) {
     let ready = ring.readiness();
-    for version in used {
+    let active = ring.active_version();
+    report.locked = ready.iter().any(|key| {
+        active.as_ref() == Some(&key.version) && matches!(key.state, KeyState::Blocked(_))
+    });
+    // The active one is needed also where nothing is sealed yet.
+    let unused = active.as_ref().filter(|version| !used.contains(*version));
+    for version in used.iter().chain(unused) {
         match ready.iter().find(|key| key.version == *version) {
             None => report.problems.push(format!(
                 "data is sealed with key version {version}, which isn't registered"
@@ -578,16 +593,22 @@ impl<'a> Restore<'a> {
     /// Why this backup may not simply take the place of what is live here. Another server's can
     /// have the same name, because that is only a time.
     pub async fn foreign(&self, manifest: &Manifest) -> Option<String> {
-        let theirs = manifest.workspace.as_ref()?;
-        match self.lives_here().await {
-            Ok(ours) => ours.is_some_and(|ours| ours != *theirs).then(|| {
+        match (self.lives_here().await, &manifest.workspace) {
+            (Ok(None), _) => None,
+            (Ok(Some(ours)), Some(theirs)) => (ours != *theirs).then(|| {
                 format!(
                     "it is a backup of another server, {}. With --force its data takes the place \
                      of yours",
                     manifest.origin
                 )
             }),
-            Err(e) => Some(format!(
+            // Like the one of a new machine, from before somebody brought the data back.
+            (Ok(Some(_)), None) => Some(format!(
+                "the server that it is from, {}, had no owner yet, so nothing of yours is in it. \
+                 With --force that empty server takes the place of yours",
+                manifest.origin
+            )),
+            (Err(e), _) => Some(format!(
                 "nobody can tell whether it is a backup of this server or of another one, because \
                  the data that is here can't be read: {e:#}. It is from {}. With --force it takes \
                  the place of what is here",
@@ -673,7 +694,7 @@ impl<'a> Restore<'a> {
         }
         // Whose it is says nothing about its files. A way back looks at none of them.
         let is_whole = (mode == Mode::Replace).then_some(report.problems.len() == foreign);
-        if !report.passed() && !force {
+        if !report.may_go_on(force) {
             return Ok(report);
         }
         let pool = self.accounts.owner.with_database(copy).pool().await?;
@@ -1031,7 +1052,7 @@ impl<'a> Restore<'a> {
         let mut used = sealed_versions(pool).await?;
         used.extend(attachments::sealing_versions(pool).await?);
         check_keys(&used, &keys::inspect(pool, &self.settings).await?, report);
-        if !report.problems.is_empty() && !force {
+        if !report.may_go_on(force) {
             return Ok(false);
         }
         self.settle(pool, force, &Bucket::default(), report).await
@@ -1114,6 +1135,16 @@ mod tests {
             ..Report::default()
         };
         assert!(!report.passed());
+    }
+
+    #[test]
+    fn nobody_can_put_up_with_a_database_that_no_server_opens() {
+        let mut report = Report::default();
+        assert!(report.may_go_on(false));
+        report.problems.push("an older key isn't here".into());
+        assert!(!report.may_go_on(false) && report.may_go_on(true));
+        report.locked = true;
+        assert!(!report.may_go_on(true));
     }
 
     #[test]

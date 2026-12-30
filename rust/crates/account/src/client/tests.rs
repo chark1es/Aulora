@@ -285,6 +285,36 @@ fn a_second_sign_in_to_the_same_account_replaces_the_first() {
     assert!(all.account(before[0]).is_none() && all.account(before[1]).is_some());
 }
 
+/// The key store takes its time to forget them.
+#[test]
+fn whoever_signs_in_again_while_they_leave_has_left_first() {
+    let mira = kept("https://chat.example.org", "mira");
+    let (mut all, _) = started(vec![mira]);
+    let number = all.all()[0].number;
+    all.leave(number, NOW);
+    told(&mut all);
+    let session = json!({"type": "session", "user": "mira", "session": "s2", "token": "newer"});
+    let out = sign_in(&mut all, session);
+    // So whoever has something of the old one lets go of it before the new one begins.
+    let told = told(&mut all);
+    assert!(
+        matches!(
+            told[..],
+            [
+                Told::Left { number: gone, why: Gone::SignedOut, .. },
+                Told::SignedIn { number: new, .. },
+            ] if gone == number && new != number
+        ),
+        "{told:?}"
+    );
+    assert!(!all.all()[0].is_leaving());
+    let [Do::Keep { saved, gone, .. }, ..] = &out[..] else {
+        panic!("{out:?}")
+    };
+    assert_eq!(saved.accounts[0].session, id("s2"));
+    assert_eq!(*gone, [id("s1")]);
+}
+
 #[test]
 fn one_account_that_ends_leaves_the_others_alone() {
     let mira = kept("https://chat.example.org", "mira");

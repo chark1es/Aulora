@@ -427,8 +427,10 @@ pub fn waits(unsaved: Option<&Edits>, new: &Edits) -> Option<&'static str> {
         .then_some("Wait a moment until your last change is saved.")
 }
 
-/// Whether these steps for a Google Sheet only mean something in the very version that somebody has
-/// read: a formula names cells by their places. The server takes them for no other one.
+/// Whether these steps for a Google Sheet have a formula. That names cells by their places, so it only
+/// means something in the version that somebody has read, or in one that is read again and says the
+/// same. **For [`is_structure`] that isn't enough:** a column that goes takes along what is in it
+/// further down, where nobody has looked. The server refuses that, and then only a person says it.
 pub fn needs_version(edits: &Edits) -> bool {
     let is_formula = |step: &SheetEdit| {
         let content = match step {
@@ -438,7 +440,7 @@ pub fn needs_version(edits: &Edits) -> bool {
         matches!(content, Some(CellContent::Formula(_)))
     };
     match edits {
-        Edits::Workbook(steps) => is_structure(edits) || steps.iter().any(is_formula),
+        Edits::Workbook(steps) => !is_structure(edits) && steps.iter().any(is_formula),
         _ => false,
     }
 }

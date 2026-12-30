@@ -185,7 +185,8 @@ impl Seen<'_> {
             let words = if board.archived { "Restore" } else { "Archive" };
             let act = Act::ArchiveBoard(id.clone(), !board.archived);
             list.tap("archive", words, "", act, words);
-            let ask = Pane::Ask(Ask::DeleteBoard(id.clone(), board.revision));
+            let saw = self.boards.board_seen(id).unwrap_or_default();
+            let ask = Pane::Ask(Ask::DeleteBoard(id.clone(), saw));
             list.tap("delete", "Delete…", "", Act::Open(ask), "Delete")
                 .is_danger = true;
         }

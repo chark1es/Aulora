@@ -1770,6 +1770,7 @@ async fn a_card_wakes_whom_it_is_for_and_hardly_anyone_else() {
             board::DeleteCard {
                 card: card.clone(),
                 revision: None,
+                changes: None,
             },
         )
         .await
@@ -2125,6 +2126,7 @@ async fn a_change_arrives_alone_and_a_deleted_card_goes() {
             board::DeleteCard {
                 card,
                 revision: None,
+                changes: None,
             },
         )
         .await

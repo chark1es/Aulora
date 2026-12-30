@@ -3,8 +3,8 @@
 use super::super::super::edit::Refusal;
 use super::{LOOK, LOST, Names, in_place, kept, moved, open};
 use aulora_documents::{
-    BookModel, CellContent, CellEdit, CellFormat, Document, Dressed, Edit, Format as Office,
-    Outline, Reads, Sheet, SheetEdit, SheetModel,
+    BookModel, CellContent, CellEdit, CellFormat, Conditions, Document, Dressed, Edit,
+    Format as Office, Inherited, Outline, Reads, Sheet, SheetEdit, SheetModel,
 };
 use std::{
     cell::OnceCell,
@@ -15,7 +15,7 @@ use std::{
 const SHEET: &str = "somebody renamed or removed that sheet";
 const SHEETS: &str = "somebody added, moved or removed sheets";
 const SHIFTED: &str = "somebody added or removed rows or columns there";
-const READS: &str = "somebody changed the cells or names that the formula uses";
+const READS: &str = "somebody changed cells, names or hidden rows that the formula uses";
 const UNTOLD: &str = "somebody changed the file, and nobody can tell all that the formula reads";
 const DIFFERS: &str = "reads something that can't be told or isn't the same in both versions";
 const SIZE: &str = "somebody changed that size too";
@@ -42,6 +42,9 @@ fn letters(text: &str) -> Option<u32> {
 }
 
 const DAYS: &str = "the file counts its days from another year now, so a date would be another one";
+/// Excel has no more columns.
+const WIDEST: u32 = 16_384;
+
 /// The cells of one row or column that hold something, in order.
 type Line = Vec<(u32, String)>;
 
@@ -181,6 +184,10 @@ struct Book<'a> {
     model: OnceCell<BookModel>,
     /// The looks inside of texts, for each sheet by the address.
     dressed: OnceCell<Vec<Dressed>>,
+    /// How cells look that aren't there, for each sheet.
+    inherited: OnceCell<Vec<Inherited>>,
+    /// What changes the results of formulas besides contents.
+    conditions: OnceCell<Conditions>,
 }
 
 impl<'a> Book<'a> {
@@ -194,6 +201,8 @@ impl<'a> Book<'a> {
             sheets,
             model: OnceCell::new(),
             dressed: OnceCell::new(),
+            inherited: OnceCell::new(),
+            conditions: OnceCell::new(),
         })
     }
 
@@ -207,6 +216,21 @@ impl<'a> Book<'a> {
             let _ = self.model.set(self.file.workbook()?);
         }
         self.model.get().map_or_else(|| moved(SHEET), Ok)
+    }
+
+    fn inherited(&self, sheet: usize) -> Result<&Inherited, Refusal> {
+        if self.inherited.get().is_none() {
+            let _ = self.inherited.set(self.file.inherited()?);
+        }
+        let own = self.inherited.get().and_then(|all| all.get(sheet));
+        own.map_or_else(|| moved(SHEET), Ok)
+    }
+
+    fn conditions(&self) -> Result<&Conditions, Refusal> {
+        if self.conditions.get().is_none() {
+            let _ = self.conditions.set(self.file.conditions()?);
+        }
+        self.conditions.get().map_or_else(|| moved(SHEET), Ok)
     }
 
     fn form(&self, sheet: usize) -> Result<&SheetModel, Refusal> {
@@ -223,8 +247,13 @@ impl<'a> Book<'a> {
         let wanted = placed_at(cell);
         let mut cells = self.sheets[sheet].cells.iter();
         let found = cells.find(|own| address(&own.address) == wanted);
-        let style = found.map_or(0, |own| own.style as usize);
-        let format = self.model()?.formats.get(style);
+        let style = match (found, wanted) {
+            (Some(own), _) => own.style,
+            // Whatever is written there gets the look of its row or its column.
+            (None, Some((row, column))) => self.inherited(sheet)?.style(row, column),
+            (None, None) => return Ok(None),
+        };
+        let format = self.model()?.formats.get(style as usize);
         Ok(format.and_then(|format| format.number.as_deref()))
     }
 
@@ -240,7 +269,7 @@ impl<'a> Book<'a> {
     }
 
     /// How the cells of a range look in what `wanted` says, but for those that look as a cell
-    /// that nobody has given a look.
+    /// that nobody has given a look. If whole rows or columns look in some way, all of them count.
     fn looks(&self, sheet: usize, range: &str, wanted: &CellFormat) -> Result<Looks, Refusal> {
         let formats = &self.model()?.formats;
         let look = |style: usize| {
@@ -248,20 +277,50 @@ impl<'a> Book<'a> {
             said(wanted, &held.cloned().unwrap_or_default())
         };
         let (plain, area) = (look(0), area(range));
+        let under = self.inherited(sheet)?;
+        let is_row = |row: &u32| area.as_ref().is_none_or(|area| area.0.contains(row));
+        let is_column = |column: &u32| area.as_ref().is_none_or(|area| area.1.contains(column));
+        let own = under.rows.iter().filter(|own| is_row(&own.0));
+        let mut rows: BTreeMap<u32, CellFormat> = own
+            .map(|(row, style)| (*row, look(*style as usize)))
+            .collect();
+        let mut columns = BTreeMap::new();
+        for (first, last, style) in &under.columns {
+            for column in (*first..=(*last).min(WIDEST)).filter(is_column) {
+                let own = columns.entry(column);
+                own.or_insert_with(|| look(*style as usize));
+            }
+        }
+        if rows
+            .values()
+            .chain(columns.values())
+            .all(|own| *own == plain)
+        {
+            rows.clear();
+            columns.clear();
+        }
+        let is_lined = !rows.is_empty() || !columns.is_empty();
         let mut cells = BTreeMap::new();
+        for (row, column) in under.bare() {
+            if is_lined && is_row(row) && is_column(column) {
+                cells.insert((*row, *column), plain.clone());
+            }
+        }
         for cell in &self.sheets[sheet].cells {
             let Some((row, column)) = address(&cell.address) else {
                 continue;
             };
-            let inside = |(rows, columns): &(Range<u32>, Range<u32>)| {
-                rows.contains(&row) && columns.contains(&column)
-            };
             let format = look(cell.style as usize);
-            if area.as_ref().is_none_or(inside) && format != plain {
+            if is_row(&row) && is_column(&column) && (is_lined || format != plain) {
                 cells.insert((row, column), format);
             }
         }
-        Ok(Looks { plain, cells })
+        Ok(Looks {
+            plain,
+            cells,
+            rows,
+            columns,
+        })
     }
 }
 
@@ -269,6 +328,8 @@ impl<'a> Book<'a> {
 struct Looks {
     plain: CellFormat,
     cells: BTreeMap<(u32, u32), CellFormat>,
+    rows: BTreeMap<u32, CellFormat>,
+    columns: BTreeMap<u32, CellFormat>,
 }
 
 /// What a format says of the things that `wanted` would set.
@@ -334,9 +395,15 @@ impl Books<'_> {
         Ok(self.own.file.defined()? == self.theirs.file.defined()?)
     }
 
-    /// Whether **nothing** that these formulas can read differs: no cell of the sheets that they name,
-    /// no name and no table, and the same for each formula on those sheets. `set` is what comes into
-    /// `own` only.
+    /// Whether the same formulas give the same on a sheet with the same contents.
+    fn same_conditions(&self, (own, theirs): (usize, usize)) -> Result<bool, Refusal> {
+        let (here, there) = (self.own.conditions()?, self.theirs.conditions()?);
+        Ok(here.sheets.get(own) == there.sheets.get(theirs))
+    }
+
+    /// Whether **nothing** that these formulas can read differs, and nothing else that changes their
+    /// results: no cell of the sheets that they name, no hidden row, no name and no table, and the same
+    /// for each formula on those sheets. `set` is what comes into `own` only.
     ///
     /// Whether a place still holds the row that somebody meant can't be told for certain, and three
     /// cleverer rules have each missed a case. So this only knows the same and not the same.
@@ -344,8 +411,11 @@ impl Books<'_> {
         if open.is_empty() {
             return Ok(());
         }
-        // A date is a number, and which day that is depends on the file.
-        if self.own.model()?.from_1904 != self.theirs.model()?.from_1904 {
+        let (here, there) = (self.own.conditions()?, self.theirs.conditions()?);
+        if !here.is_exact || !there.is_exact {
+            return moved(UNTOLD);
+        }
+        if here.file != there.file {
             return moved(READS);
         }
         let mut known = HashSet::new();
@@ -368,6 +438,9 @@ impl Books<'_> {
                 let Ok(both) = self.named(&name) else {
                     return moved(READS);
                 };
+                if !self.same_conditions(both)? {
+                    return moved(READS);
+                }
                 let (here, there) = self.sheets(both);
                 let (mut here, there) = (held(here), held(there));
                 for ((_, at), content) in set.iter().filter(|(place, _)| place.0 == small) {
@@ -728,22 +801,61 @@ pub(in crate::files::engines) fn mixed(
     }
     let all = as_asked(&stays);
     let (here, there) = (books.own.file.reads(&all)?, books.theirs.file.reads(&all)?);
+    let read = |(own, other): (&Option<Reads>, &Option<Reads>)| -> HashSet<String> {
+        let both = own.iter().chain(other).flat_map(|reads| &reads.sheets);
+        both.map(|name| name.to_lowercase()).collect()
+    };
+    let reads: Vec<HashSet<String>> = here.iter().zip(&there).map(read).collect();
+    let changed = reached(&stays, &reads, touched);
     let same_names = books.same_names()?;
-    for (formula, (own, other)) in called.iter().zip(here.iter().zip(&there)) {
-        let both = own.iter().chain(other);
-        let sheets: HashSet<&String> = both.flat_map(|reads| &reads.sheets).collect();
-        // One that reads nothing of what is changed gives what it gave.
-        let mut names = sheets.iter();
-        if !names.any(|name| touched.contains(&name.to_lowercase())) {
+    let (own, other) = (books.own.conditions()?, books.theirs.conditions()?);
+    let same_file = own.file == other.file && own.is_exact && other.is_exact;
+    for (at, formula) in called.iter().enumerate() {
+        // One that reads nothing of what is changed, through no other either, gives what it gave.
+        if reads[at].is_disjoint(&changed) {
             continue;
         }
+        let (own, other) = (&here[at], &there[at]);
         let by_name = own.as_ref().is_some_and(|reads| reads.by_name);
-        let same = is_told(own) && own == other && (same_names || !by_name);
-        if !same || !sheets.iter().all(|name| books.stood(name).is_ok()) {
+        let mut same = same_file && is_told(own) && own == other && (same_names || !by_name);
+        for name in &reads[at] {
+            same = same
+                && match books.stood(name) {
+                    Ok(both) => books.same_conditions(both)?,
+                    Err(_) => false,
+                };
+        }
+        if !same {
             return refuse(format!("{formula} {DIFFERS}"));
         }
     }
     Ok(())
+}
+
+/// The sheets on which anything can come to something else: those that are changed, and each with a
+/// formula that reads one of those. `reads` has the sheets for each formula.
+fn reached(
+    formulas: &[Written],
+    reads: &[HashSet<String>],
+    changed: HashSet<String>,
+) -> HashSet<String> {
+    let mut readers: HashMap<&str, HashSet<String>> = HashMap::new();
+    for ((on, ..), reads) in formulas.iter().zip(reads) {
+        for name in reads {
+            let on = on.to_lowercase();
+            readers.entry(name).or_default().insert(on);
+        }
+    }
+    let mut open: Vec<String> = changed.iter().cloned().collect();
+    let mut found = changed;
+    while let Some(name) = open.pop() {
+        for on in readers.get(name.as_str()).into_iter().flatten() {
+            if found.insert(on.clone()) {
+                open.push(on.clone());
+            }
+        }
+    }
+    found
 }
 
 #[cfg(test)]

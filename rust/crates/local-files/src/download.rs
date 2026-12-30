@@ -58,7 +58,8 @@ pub fn reserve(target: &Path) -> io::Result<String> {
     let path = target.with_file_name(own);
     let words = path.to_str().ok_or(ErrorKind::InvalidInput)?;
     let file = File::create_new(&path)?;
-    Ok(format!("{}:{words}", owner(&file.metadata()?)))
+    // Without a number, only the bytes say later that it is this one.
+    Ok(format!("{}:{words}", owner(&file).unwrap_or_default()))
 }
 
 /// Where a file with this name goes in a folder. The name can come from anyone.
@@ -130,7 +131,7 @@ fn find(place: &str, got: Got<'_>) -> io::Result<Option<(File, PathBuf)>> {
     let about = file.metadata()?;
     // Not every disk numbers its files for good. Then the bytes say it, or that there are none.
     let is_own = has_one_name(&about)
-        && (owner(&about) == made
+        && (owner(&file).is_some_and(|own| own == made)
             || match got.bytes {
                 0 => about.len() == 0,
                 _ => holds(&mut file, got)?,

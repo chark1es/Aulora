@@ -90,8 +90,8 @@ same thing there. Otherwise the answer is `Moved`, with the reason, and the app 
 
 1. **Where is it now?** Something that others look like is never guessed at.
 2. **What would be overwritten or removed?** That has to be as the person saw it.
-3. **What does it name elsewhere?** Nothing that a formula can read may have changed at all, see `unchanged` in
-   [`fit/book.rs`](fit/book.rs). Whether a place still holds the same row is a guess there, and a wrong one gives a wrong
+3. **What does it name elsewhere?** Nothing that a formula can read may have changed at all, and nothing
+   else that changes its result, such as a hidden row: see `unchanged` in [`fit/book.rs`](fit/book.rs). Whether a place still holds the same row is a guess there, and a wrong one gives a wrong
    number.
 
 | What | Is found again if |
@@ -115,5 +115,5 @@ The engine then compares what the edit says it saw, as for every other edit.
 
 **One version made of two** goes through the same questions. The edits are made for one side of a conflict and take over
 what the other side has, so the worker gets both. In a workbook everything that a formula
-reads that comes along has to be in the new version as it was in its own. One that stays and reads a changed sheet has to
-read the same places by the same names in both.
+reads that comes along has to be in the new version as it was in its own. One that stays and reads a changed sheet, also
+through other formulas, has to read the same places by the same names in both.

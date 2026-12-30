@@ -118,6 +118,7 @@ pub(super) async fn read(
     let tab = tab.ok_or_else(|| Error::invalid("The document has no such tab any more."))?;
     let tabs = doc.tabs.iter().map(|tab| GoogleTab {
         id: tab.id.clone(),
+        sheet: None,
         title: tab.title.clone(),
         level: tab.level,
         size: None,

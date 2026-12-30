@@ -382,8 +382,7 @@ impl MeetingsView {
             return cx.notify();
         }
         let rough = kept.unwrap_or_else(|| {
-            let (first, from) = soon(now, &offset);
-            let form = Form::new(first, from);
+            let form = Form::at(soon(now, &offset), &offset);
             Rough {
                 typed: typed(&form),
                 form,

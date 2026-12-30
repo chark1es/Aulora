@@ -575,8 +575,7 @@ impl Desk {
         if self.has_draft() {
             return Some(true);
         }
-        let (first, start) = local(from, offset);
-        let mut form = Form::new(first, start);
+        let mut form = Form::at(from, offset);
         form.title = entry.title;
         if to > from {
             let minutes = (to - from) / MINUTE;
@@ -760,15 +759,14 @@ impl Desk {
         let kept = self.services.draft(EVENT)?;
         Writing::read(kept).or_else(|| {
             let calendar = writable(calendars(&self.services)).first()?.id.clone();
-            let near = soon(now, &zone.offset);
             let today = local(now, &zone.offset).0;
             // The next half hour says nothing on another day.
             let chosen = self.begins.filter(|day| *day != today);
-            let (first, from) = chosen.map_or(near, |day| (day, MORNING));
-            Some(Writing::new(
-                event::Form::new(first, from, &zone.name),
-                calendar,
-            ))
+            let form = match chosen {
+                Some(day) => event::Form::new(day, MORNING, &zone.name),
+                None => event::Form::at(soon(now, &zone.offset), &zone.name, &zone.offset),
+            };
+            Some(Writing::new(form, calendar))
         })
     }
 }
@@ -917,10 +915,8 @@ impl Desks {
                 .take_if(|plan| !plan.is_touched && plan.sent.is_none());
         } else if desk.plan.is_none() && desk.services.draft(DRAFT).is_some() {
             desk.leave_fields(&Text::Meeting);
-            desk.plan = Some(desk.kept().unwrap_or_else(|| {
-                let (first, from) = soon(server, offset);
-                Plan::new(Form::new(first, from))
-            }));
+            let new = || Plan::new(Form::at(soon(server, offset), offset));
+            desk.plan = Some(desk.kept().unwrap_or_else(new));
             desk.adopt();
         }
         // After each change, and also when the phone is in another time zone by now.
@@ -1560,7 +1556,7 @@ impl Part for Desks {
 
     fn wrote(
         &mut self,
-        _: &mut Accounts,
+        accounts: &mut Accounts,
         (account, paper, field): At<'_>,
         typing: Typing,
         now: Now,
@@ -1602,6 +1598,11 @@ impl Part for Desks {
         if let Text::Comment(draft) = text {
             desk.comments.insert(draft.clone(), both);
             desk.keep_at.get_or_insert(now.ticks + SOON);
+            if known.is_empty() {
+                // The first letter doesn't wait: a comment belongs to the GitHub account that is
+                // connected when somebody begins it.
+                return self.write_down(accounts, account, now);
+            }
         } else if *text == Text::Reply {
             if let Some(reply) = &mut desk.reply {
                 reply.note = both;

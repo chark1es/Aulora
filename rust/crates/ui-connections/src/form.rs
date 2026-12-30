@@ -103,13 +103,11 @@ impl EventForm {
 
     pub fn new<T: 'static>(
         look: &Look,
-        (first, from): (Date, u16),
-        zone: &str,
+        form: Form,
         calendar: Id,
         cx: &mut Context<T>,
         changed: impl Fn(&mut T, &mut Context<T>) + Clone + 'static,
     ) -> Self {
-        let form = Form::new(first, from, zone);
         let rough = Rough {
             typed: typed(&form),
             form,

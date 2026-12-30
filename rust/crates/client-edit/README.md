@@ -43,6 +43,8 @@ number loses what it was. So a cell takes something for a number, money, a day o
   part for amounts below nought.
 - **A number says by which format it was read.** `20` is something else in a cell for dollars, for percentages and for
   days. If others have given the cell another format meanwhile, the server doesn't take the number.
+- **A cell that isn't there has the format of its row or its column** (`Workbook::lines`), as in Excel. `5` in a column of
+  percentages is 5% also in a cell that nobody has filled yet.
 - **A percent sign counts only where it means that.** `25` is 25% in a cell with the format `0%`, and stays 25 with
   `0"%"`, where the sign is only a word. Each part of a format says it for the numbers that it shows.
 - **Two versions of a workbook are compared by the number and by what it is of.** If one has another amount and the other
@@ -92,21 +94,20 @@ nobody can say who has changed something, so every place needs a choice.
 A Google document has no versions here, but each step names the words that it was made for. `Meanwhile::new` takes the
 steps that weren't saved and the document as it is now. Read that after the saving stopped: `Doc::is_beside` says when.
 
-1. Begin with `first_picks`. What nobody else has touched in a paragraph is chosen, if that still stands at its place and
-   nothing else looks like it. Where others have changed the same words, somebody has to say. **The same words elsewhere can
-   be another paragraph, or another box of a slide.** So up to four places are offered then, each with what stands before it,
-   and none is chosen. That it says so elsewhere already never counts as done. Letters of several looks aren't replaced
-   without a word either. What only others have changed is no choice and always stays. A number whose cell shows numbers in another way by now brings the format along that it
-   was typed in.
-   **No cell is chosen by itself**, also if it reads as before: after a new row the same name is another cell, and a
-   formula reads others. `is_as_before` says for which ones a client can offer one button. A text with
-   several looks isn't one of them: whatever is typed over it has one. After `Stop::Unsure`, call
-   `doubt_all`: what was typed can have arrived, and somebody can have taken it back.
+1. Begin with `first_picks`. **No place is chosen by itself,** also if it still reads as before: a paragraph and a box of a
+   slide are known by their number and their words, and after another one went, the next can have both. `place` says what
+   stands before each. If the same words stand elsewhere too, up to four places are offered.
+   That it says so elsewhere already never counts as done. Letters of several looks aren't replaced without a word either.
+   What only others have changed is no choice and always stays. A number whose cell shows numbers in another way by now
+   brings the format along that it was typed in.
+   The same goes for a cell that reads as before: after a new row the same name is another cell, and a formula reads
+   others. `is_as_before` says for which ones a client can offer one button. A text with
+   several looks isn't one of them: whatever is typed over it has one.
 2. Read out `spoken`, and mark what `marks` says in both texts.
 3. Show `there`, which is in the document already, and `rest`, which has no place any more. Offer to copy the rest: it is
    gone once somebody goes on.
 4. Give `steps` to `Drive::go_on_doc`. It names a formula for a cell that isn't on screen as missing, too, and
-   the same number there: it can be shown in another currency by now. If somebody
+   the same number or a text there: it can be shown in another currency by now, or have parts that look different. If somebody
    is faster once more, nothing is saved and it all comes back.
 5. If other cells of the same revision are here, make a new one, `recall` the old one and `carry` the choices over. So
    a choice for a cell stays when somebody scrolls away from it. Of a newer revision, only `carry` them over, and then

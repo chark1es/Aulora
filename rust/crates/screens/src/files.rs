@@ -477,12 +477,17 @@ impl Client {
         }
         self.coming.fetched.remove(&(account, file));
         let name = clean(&picked.name);
-        if Self::is_for_card(file) {
-            self.ask_about_for_card(account, file, picked);
+        let is_wanted = if Self::is_for_card(file) {
+            self.ask_about_for_card(account, file, picked)
         } else {
+            // If nobody wants it any more, its copy goes with the next chores.
             self.coming.asking.insert((account, file), picked);
+            let talks = self.rooms.talks(account);
+            talks.is_some_and(|talks| talks.has(file))
+        };
+        if is_wanted {
+            self.hints.push(Hint::Say(format!("{name}. {WARNING}")));
         }
-        self.hints.push(Hint::Say(format!("{name}. {WARNING}")));
     }
 
     /// Someone sends the file all the same.

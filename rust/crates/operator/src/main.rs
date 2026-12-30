@@ -22,7 +22,7 @@ The installation is in ./aulora unless --dir says otherwise.
 
   install                  set up a server, or repair one
       --set NAME=VALUE     answer a question. SETTINGS.md lists every name
-      --answers <file>     the same from a file of NAME=VALUE lines
+      --answers <file>     the same from a file of NAME=VALUE lines. An empty line changes nothing
       --cert, --key <file> let the bundled proxy use this certificate
       --calls              add LiveKit
       --relay              add LiveKit and a call relay
@@ -233,15 +233,19 @@ impl Args {
             }
             None => EnvFile::default(),
         };
+        let mut open: Vec<String> = answers.names().map(str::to_owned).collect();
+        open.retain(|name| answers.exact(name).is_none());
         for (_, pair) in self.values.iter().filter(|(name, _)| name == "--set") {
             let (name, value) = pair
                 .split_once('=')
                 .filter(|(name, _)| is_name(name))
                 .context("--set needs NAME=VALUE")?;
             answers.set(name, value);
+            open.retain(|other| other != name);
         }
         Ok(Options {
             answers,
+            open,
             unattended: self.has("--yes"),
             dry_run: self.has("--dry-run"),
             no_start: self.has("--no-start"),
@@ -572,6 +576,23 @@ mod tests {
         ] {
             assert!(parse(unfit).unwrap().fit().is_err(), "{unfit:?}");
         }
+    }
+
+    #[test]
+    fn an_empty_line_in_a_file_is_an_open_question_and_an_empty_option_is_an_answer() {
+        let name = format!("auloractl-answers-{}", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        std::fs::write(
+            &file,
+            "SMTP_USER=\nSMTP_PASSWORD=''\nOWNER_NAME=\nSMTP_HOST=mail\n",
+        )
+        .unwrap();
+        let path = file.to_str().unwrap();
+        let given = parse(&["install", "--answers", path, "--set", "OWNER_NAME="]).unwrap();
+        let options = given.options().unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(options.open, ["SMTP_USER", "SMTP_PASSWORD"]);
+        assert_eq!(options.answers.names().count(), 4);
     }
 
     #[test]

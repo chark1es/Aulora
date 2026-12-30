@@ -595,6 +595,28 @@ withHall("an earlier answer leaves a newer note alone", async ({ page, hall }) =
   await expect(note).toHaveValue("");
 });
 
+withHall("whoever changes only the end keeps the second of two hours", async ({ page, hall }) => {
+  // The clocks in Berlin show half past two twice that night. This is the second time.
+  const from = Date.parse("2027-10-31T01:30:00Z");
+  await hall.opens();
+  await hall.events([event("e1", "Watch", from, from + HOUR)]);
+  await start(page, "/calendar/day/2027-10-31");
+  await view(page)
+    .getByRole("button", { name: /^Watch, / })
+    .click();
+  await dialog(page, "Watch").getByRole("button", { name: "Change" }).click();
+  const form = dialog(page, "Change event");
+  await expect(form.getByLabel("Starts at")).toHaveValue("02:30");
+  await form.getByLabel("Ends at").fill("04:00");
+  await form.getByLabel("Ends at").blur();
+  await hall.answer("calendar.update", { id: "w1", event: "e1" });
+  await hall.answer("calendar.write", { state: "done" });
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(form).toHaveCount(0);
+  const { draft } = await hall.sent("calendar.update");
+  expect(draft).toMatchObject({ start: time(from), end: time(from + 1.5 * HOUR) });
+});
+
 withHall("a change of a series says which times it is for", async ({ page, hall }) => {
   await hall.opens();
   const guests = [{ email: "mira@example.com", name: "Mira", answer: "accepted", own: false }];

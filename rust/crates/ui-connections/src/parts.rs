@@ -1,9 +1,9 @@
 //! What the pages here have in common.
 
 use aulora_api::Failure;
-use aulora_client_connections::github::Named;
 use aulora_client_connections::{
     day::{Offset, local},
+    github::{Named, OTHER_AUTHOR},
     words::{ago, as_of},
 };
 use aulora_connections::{Letter, List, Loaded, Services, Standing, UNREADABLE, Wish};
@@ -222,9 +222,8 @@ impl Look {
             .zip(model.read(cx).question())
             .filter(|(now, (op, name))| *op == letter.op && now == name);
         if let Some((name, _)) = asked {
-            let words = "You wrote this with another GitHub account.";
             let send = format!("Send as {name}");
-            let title = format!("{words} Send it as {name}?");
+            let title = format!("{OTHER_AUTHOR} Send it as {name}?");
             let id = format!("letter.{}", letter.op);
             let keep = model.clone();
             // The first button is where the one was that asked, so pressing twice sends nothing.

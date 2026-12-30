@@ -4,7 +4,7 @@ use aulora_api::{
     Id,
     board::{ArchiveBoard, Board, Column, DeleteBoard, Label, MAX_COLUMNS, MAX_LABELS, ShareBoard},
 };
-use aulora_client_board::{reordered, rights::Refusal};
+use aulora_client_board::{Live, reordered, rights::Refusal};
 use aulora_web_client::new_id;
 use aulora_web_identity::run;
 use aulora_web_shell::{Part, Route, piece};
@@ -541,11 +541,12 @@ fn Ending(open: Open, archived: Memo<bool>) -> impl IntoView {
             run(shell, ArchiveBoard { board, archived }, |()| {});
         }
     };
-    let revision = Callback::new(move |()| open.read(|live| live.board().revision));
-    let delete = Callback::new(move |revision: Option<i64>| {
-        if let (Some(board), Some(_)) = (board.get_value(), revision) {
+    // With every card that is on it at the question.
+    let seen = Callback::new(move |()| open.read(Live::deletion));
+    let delete = Callback::new(move |seen: Option<DeleteBoard>| {
+        if let Some(seen) = seen {
             let from = shell.route().get_untracked();
-            run(shell, DeleteBoard { board, revision }, move |()| {
+            run(shell, seen, move |()| {
                 shell.follow(from.as_ref(), &Route::Boards);
             });
         }
@@ -561,7 +562,7 @@ fn Ending(open: Open, archived: Memo<bool>) -> impl IntoView {
         </div>
         <Question
             open=asking
-            about=revision
+            about=seen
             title="Delete this board?"
             text="All its cards, comments and files go with it. It can't be brought back."
             action="Delete everything"

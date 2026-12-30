@@ -1,7 +1,7 @@
 //! The page of an account whose session is over: with another password, after a long time, or if
 //! the server doesn't know it any more. What this computer has kept stays sealed until somebody
-//! signs in again, or removes it. It is also there for the moment that signing out takes, so that
-//! nobody writes anything that goes with it.
+//! signs in again, or removes it. It is also there from the yes to signing out until that is done, so
+//! that nobody writes anything that goes with it.
 
 use aulora_ui_gpui::{
     AccountRequest, Shell,
@@ -19,6 +19,8 @@ const KEPT: &str = "What you haven’t sent is still on this computer. It is the
 
 const LEAVING: &str = "Signing out… Until this is gone, don’t end Aulora or turn this computer off, or \
                        you could be signed in again.";
+
+const LOOKS: &str = "One moment. Aulora looks whether anything would be lost.";
 
 pub struct Lapsed {
     people: Entity<People>,
@@ -76,18 +78,22 @@ impl Render for Lapsed {
         let colors = colors.unwrap_or(aulora_tokens::Scheme::Dark.palette());
         let people = self.people.read(cx);
         let account = people.account(&self.server);
-        let leaving = account.filter(|own| own.is_leaving());
+        let is_held = account.is_some_and(|own| people.is_held(own.number));
+        let leaving = account.filter(|own| own.is_leaving() || is_held);
         let leaving = leaving.map(|own| {
+            let words = if own.is_leaving() { LEAVING } else { LOOKS };
             div()
                 .flex()
                 .flex_col()
                 .gap_4()
                 .child(kit::title("lapsed.title", people.name_of(own)))
-                .child(kit::status(colors, "lapsed.why", LEAVING, false))
+                .child(kit::status(colors, "lapsed.why", words, false))
         });
-        let known = account.filter(|own| !own.is_leaving());
+        let known = account.filter(|own| !own.is_leaving() && !is_held);
         let known = known.and_then(|own| Some((people.name_of(own), own.lapse()?)));
-        let title = if leaving.is_some() {
+        let title = if is_held {
+            "One moment"
+        } else if leaving.is_some() {
             "Signing out"
         } else {
             "Signed out"

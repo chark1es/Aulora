@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    day::{Date, MINUTE, Moment, Offset, clock, local, moment},
+    day::{Date, MINUTE, Moment, Offset, clock, local, moment, whole_minute},
     words::ahead,
 };
 
@@ -402,6 +402,10 @@ pub struct Noted {
     at: i64,
     /// How far the clocks were ahead of UTC.
     ahead: i64,
+    /// Which moment the form began with. The clocks can show it twice, so whoever goes back to that
+    /// time means this one.
+    #[serde(default)]
+    began: Option<i64>,
 }
 
 /// The form for a meeting. Days and times are the reader's.
@@ -464,6 +468,23 @@ impl Form {
         }
     }
 
+    /// A new one that starts at this very moment. When the clocks go back, a day and a time are two
+    /// of them.
+    pub fn at(at: i64, offset: Offset) -> Self {
+        let at = whole_minute(at, offset);
+        let (first, from) = local(at, offset);
+        Self {
+            noted: Some(Noted {
+                first,
+                from,
+                at,
+                ahead: offset(at),
+                began: Some(at),
+            }),
+            ..Self::new(first, from)
+        }
+    }
+
     pub fn of(meeting: &Meeting, offset: Offset) -> Self {
         let (first, from) = local(meeting.starts_at, offset);
         Self {
@@ -482,6 +503,7 @@ impl Form {
                 from,
                 at: meeting.starts_at,
                 ahead: offset(meeting.starts_at),
+                began: Some(meeting.starts_at),
             }),
         }
     }
@@ -497,7 +519,7 @@ impl Form {
     /// as after a trip, it shows the same moment by these, and returns true.
     pub fn keep_up(&mut self, offset: Offset) -> bool {
         let chosen = self.chosen();
-        let at = chosen.map_or_else(|| self.starts_at(offset), |it| it.at);
+        let at = self.starts_at(offset);
         let ahead = offset(at);
         // The clocks are compared, and not what they show: a time that they skip stays as it is.
         let is_elsewhere = chosen.is_some_and(|it| it.ahead != ahead);
@@ -509,6 +531,7 @@ impl Form {
             from: self.from,
             at,
             ahead,
+            began: self.noted.and_then(|it| it.began),
         });
         is_elsewhere
     }
@@ -571,9 +594,14 @@ impl Form {
         // A day and a time are one start. One of each would be a start that nobody has chosen.
         if self.starts_with(was) {
             (self.first, self.from, self.noted) = (now.first, now.from, now.noted);
-        } else if !was.starts_with(now) && !self.starts_with(now) {
-            let (day, time) = (now.first, clock(now.from));
-            both.push(format!("It starts on {day} at {time} now."));
+        } else {
+            if !was.starts_with(now) && !self.starts_with(now) {
+                let (day, time) = (now.first, clock(now.from));
+                both.push(format!("It starts on {day} at {time} now."));
+            }
+            if let Some((own, now)) = self.noted.as_mut().zip(now.noted) {
+                own.began = now.began;
+            }
         }
         if follow(&mut self.minutes, &was.minutes, &now.minutes) {
             both.push(match now.minutes {
@@ -603,8 +631,11 @@ impl Form {
     }
 
     fn starts_at(&self, offset: Offset) -> i64 {
-        let chosen = self.chosen().map(|it| it.at);
-        chosen.unwrap_or_else(|| moment(self.first, self.from, offset).first())
+        let start = (self.first, self.from);
+        let began = self.noted.and_then(|it| it.began);
+        let began = began.filter(|at| local(*at, offset) == start);
+        let known = self.chosen().map(|it| it.at).or(began);
+        known.unwrap_or_else(|| moment(self.first, self.from, offset).first())
     }
 
     /// The clocks skip that time, so the meeting starts a bit later. Say so.
@@ -695,8 +726,13 @@ impl Form {
         let was = Self::of(meeting, offset);
         let mut here = self.clone();
         here.keep_up(offset);
-        let moved = (here.first, here.from) != (was.first, was.from);
-        let starts_at = moved.then(|| here.starts_at(offset));
+        let starts_at = here.starts_at(offset);
+        let moved = match self.noted {
+            // The clocks can show two moments alike.
+            Some(_) => starts_at != meeting.starts_at,
+            None => (here.first, here.from) != (was.first, was.from),
+        };
+        let starts_at = moved.then_some(starts_at);
         if let Some(at) = starts_at {
             Self::check_start(at, now)?;
         }
@@ -1062,6 +1098,50 @@ mod tests {
         let mut old = json!(form);
         old.as_object_mut().unwrap().remove("noted");
         assert_eq!(serde_json::from_value::<Form>(old).unwrap().noted, None);
+    }
+
+    #[test]
+    fn a_start_can_be_in_the_second_of_two_hours() {
+        // The clocks in Berlin show half past two twice that night.
+        let (first, second) = (at("2027-10-31", 30), at("2027-10-31", 90));
+        let now = first - 600 * MINUTE;
+        let mut form = Form::at(second, &berlin);
+        (form.title, form.people) = ("Roadmap".into(), vec![id("mira")]);
+        assert_eq!((form.first, form.from), (date("2027-10-31"), 150));
+        for _ in 0..2 {
+            assert_eq!(form.create(now, &berlin).unwrap().starts_at, second);
+            form.keep_up(&berlin);
+        }
+        // Whoever goes back to that time means that one.
+        form.from = 165;
+        form.keep_up(&berlin);
+        assert_eq!(
+            form.create(now, &berlin).unwrap().starts_at,
+            first + 15 * MINUTE
+        );
+        form.from = 150;
+        form.keep_up(&berlin);
+        assert_eq!(form.create(now, &berlin).unwrap().starts_at, second);
+
+        // An hour later looks the same after a trip, and is still another start.
+        let meeting = meeting("Roadmap", first, 30);
+        let was = Form::of(&meeting, &berlin);
+        let mut form = Form::of(&meeting, &utc);
+        form.from += 60;
+        form.keep_up(&utc);
+        form.keep_up(&berlin);
+        assert_eq!((form.first, form.from), (was.first, was.from));
+        assert_eq!(form.follow(&was, &was), None);
+        let update = form.update(&meeting, now, &berlin).unwrap().unwrap();
+        assert_eq!(update.starts_at, Some(second));
+        // And one that nobody has moved stays where it is.
+        let late = Meeting {
+            starts_at: second,
+            ..meeting
+        };
+        let mut form = Form::of(&late, &berlin);
+        form.keep_up(&berlin);
+        assert_eq!(form.update(&late, now, &berlin), Ok(None));
     }
 
     #[test]

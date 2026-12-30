@@ -321,6 +321,53 @@ withHall("only what didn't come is asked for again", async ({ page, hall }) => {
   expect(asked.map(({ body }) => body.page)).toEqual([1]);
 });
 
+withHall("a list begins anew once access is back", async ({ page, hall }) => {
+  await hall.opens();
+  let may = true;
+  const pages = (first, second) => ({ page }) => {
+    if (page === 1) return page1([first], true);
+    return may ? page1([second]) : { code: "not_found", message: "That doesn’t exist there." };
+  };
+  const owner = (id, account) => ({ id, account, selected: true, suspended: false });
+  const owners = pages(owner(3, "ridgeline"), owner(4, "summit"));
+  hall.github.installations = (body) => ({ ...owners(body), installUrl: null });
+  hall.github.items = pages(item(), item({ number: 8, title: "Slow tiles" }));
+  const asked = (name) =>
+    hall.asked.filter((one) => one.name === name).map(({ body }) => body.page);
+  await start(page, "/github/ridgeline/maps");
+  const list = view(page).getByRole("list", { name: "Pull request (Open)" });
+  await expect(list.getByRole("link")).toHaveCount(1);
+  may = false;
+  await button(page, "Show more").click();
+  await expect(view(page).getByText("That doesn’t exist there.")).toBeVisible();
+  await expect(list.getByRole("link")).toHaveCount(0);
+  may = true;
+  await button(page, "Try again").click();
+  await expect(list.getByRole("link")).toHaveCount(1);
+  await button(page, "Show more").click();
+  await expect(list.getByRole("link")).toHaveCount(2);
+  expect(asked("items")).toEqual([1, 2, 1, 2]);
+
+  // The same for the owners. One whose repositories don't come is in nobody's way.
+  const [maps] = hall.github.repositories.items;
+  hall.github.repositories = ({ installation }) =>
+    installation === 3 ? { code: "unavailable", message: "GitHub is resting." } : page1([maps]);
+  hall.asked.length = 0;
+  await start(page, "/github");
+  const directory = page.getByRole("navigation", { name: "Repositories" }).filter({ visible: true });
+  await expect(directory.getByText("GitHub is resting.")).toBeVisible();
+  may = false;
+  await directory.getByRole("button", { name: "Show more owners" }).click();
+  await expect(directory.getByText("That doesn’t exist there.")).toBeVisible();
+  await expect(directory.getByRole("heading", { name: "ridgeline" })).toHaveCount(0);
+  may = true;
+  await directory.getByRole("button", { name: "Try again" }).click();
+  await expect(directory.getByRole("heading", { name: "ridgeline" })).toBeVisible();
+  await directory.getByRole("button", { name: "Show more owners" }).click();
+  await expect(directory.getByRole("heading", { name: "summit" })).toBeVisible();
+  expect(asked("installations")).toEqual([1, 2, 1, 2]);
+});
+
 withHall("words that GitHub refuses come back to be sent again", async ({ page, hall }) => {
   await hall.opens();
   await start(page, "/github/ridgeline/maps/pull/7");
@@ -413,6 +460,28 @@ withHall("a comment goes out only after a yes as somebody else than it was begun
   await button(page, "Comment").click();
   const question = dialog(page, "Send it as eli-work?");
   await expect(question).toContainText("You wrote this with another GitHub account.");
+  expect(await count()).toBe(0);
+  await question.getByRole("button", { name: "Send as eli-work", exact: true }).click();
+  await expect(field).toHaveValue("");
+  await expect.poll(count).toBe(1);
+});
+
+withHall("a comment from before that names no account asks for a yes", async ({ page, hall }) => {
+  await hall.opens();
+  // GitHub hasn't said yet whose this connection is.
+  await hall.connected(true, null);
+  await start(page, "/github/ridgeline/maps/pull/7");
+  const field = view(page).getByRole("textbox", { name: "Write a comment" });
+  await field.fill("Ship it");
+  await hall.connected(true, { id: "8", name: "eli-work" }, "c2");
+  await page.reload();
+  await expect(field).toHaveValue("Ship it");
+  await hall.answer("github.comment", "m1");
+  await hall.answer("github.sent", { state: "sent", url: PULL });
+  const count = counts(hall);
+  await button(page, "Comment").click();
+  const question = dialog(page, "Send it as eli-work?");
+  await expect(question).toContainText("Aulora doesn’t know with which GitHub account");
   expect(await count()).toBe(0);
   await question.getByRole("button", { name: "Send as eli-work", exact: true }).click();
   await expect(field).toHaveValue("");

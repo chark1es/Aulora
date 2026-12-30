@@ -25,7 +25,10 @@ use aulora_api_client::{Gate, Origin, check};
 use rustls::crypto::CryptoProvider;
 use tokio::{
     runtime::Runtime,
-    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    sync::{
+        mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+        oneshot,
+    },
     task::{AbortHandle, LocalSet, spawn_local},
     time::sleep,
 };
@@ -244,6 +247,13 @@ fn run<V: Vault, T: Trust + 'static>(
     LocalSet::new().block_on(runtime, worker.serve(orders));
 }
 
+/// A live connection. Dropping it closes that at once: nothing that still waits leaves any more. What
+/// has to arrive all the same is sent again over the next one.
+struct Line {
+    frames: UnboundedSender<String>,
+    _open: oneshot::Sender<()>,
+}
+
 struct Worker<V, T> {
     version: &'static str,
     agent: String,
@@ -252,8 +262,7 @@ struct Worker<V, T> {
     trust: fn(&CryptoProvider) -> T,
     /// By origin. Each has connections that later requests use again.
     servers: BTreeMap<String, Rc<Server>>,
-    /// Where to put the frames for a live connection. Dropping it closes that.
-    sockets: BTreeMap<u64, UnboundedSender<String>>,
+    sockets: BTreeMap<u64, Line>,
     timers: BTreeMap<Timer, AbortHandle>,
 }
 
@@ -399,7 +408,12 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
                 token,
             } => {
                 let (frames, waiting) = unbounded_channel();
-                self.sockets.insert(socket, frames);
+                let (open, closed) = oneshot::channel();
+                let line = Line {
+                    frames,
+                    _open: open,
+                };
+                self.sockets.insert(socket, line);
                 let server = self.server(&origin);
                 let owed = self.owe(Event::Closed {
                     socket,
@@ -412,7 +426,7 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
                     let held = Arc::default();
                     let received =
                         |frame, size| desk.received(Event::Received { socket, frame }, size, &held);
-                    match server.live(&token, waiting, received).await {
+                    match server.live(&token, waiting, closed, received).await {
                         End::Asked => owed.cancel(),
                         End::Closed(refused) => owed.pay(Event::Closed { socket, refused }),
                         End::Unauthorized(reason) => {
@@ -422,9 +436,9 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
                 });
             }
             Do::Frame { socket, text } => {
-                if let Some(frames) = self.sockets.get(&socket) {
+                if let Some(line) = self.sockets.get(&socket) {
                     // It says by itself when it has ended.
-                    let _ = frames.send(text);
+                    let _ = line.frames.send(text);
                 }
             }
             Do::Close { socket } => {
@@ -441,7 +455,7 @@ impl<V: Vault, T: Trust + 'static> Worker<V, T> {
             }
             Do::Browse(_) => {}
         }
-        self.sockets.retain(|_, frames| !frames.is_closed());
+        self.sockets.retain(|_, line| !line.frames.is_closed());
     }
 }
 
@@ -460,6 +474,7 @@ mod tests {
         client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
         pki_types::{CertificateDer, ServerName, UnixTime},
     };
+    use tokio_tungstenite::tungstenite::{Message, accept_with_config, protocol::WebSocketConfig};
 
     use super::*;
     use crate::{Ask, Bytes, Refusal};
@@ -821,6 +836,60 @@ mod tests {
             wait(&net, 1)[..],
             [Event::Closed { socket: 2, .. }]
         ));
+    }
+
+    /// Such as for somebody who signs out while a large change is stuck on a slow line.
+    #[test]
+    fn what_still_waits_leaves_no_connection_that_is_closed() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let origin = Origin::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+        let (go, wait_for) = channel();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let all = WebSocketConfig::default()
+                .max_message_size(None)
+                .max_frame_size(None);
+            let mut socket = accept_with_config(stream, Some(all)).unwrap();
+            let pong = serde_json::to_string(&aulora_api::Server::Pong).unwrap();
+            socket.send(Message::text(pong)).unwrap();
+            // It reads nothing before the other end has closed it.
+            wait_for.recv().unwrap();
+            let mut heard = vec![];
+            while let Ok(message) = socket.read() {
+                if let Message::Text(text) = message {
+                    heard.push(text.len());
+                }
+            }
+            heard
+        });
+        let net = start(|| true);
+        net.order(Do::Open {
+            socket: 1,
+            origin,
+            token: Secret::new("t0ken"),
+        });
+        assert!(matches!(
+            wait(&net, 1)[..],
+            [Event::Received { socket: 1, .. }]
+        ));
+        // More than the system takes from the app at once.
+        for text in ["x".repeat(64 * 1024 * 1024), "late".to_owned()] {
+            net.order(Do::Frame { socket: 1, text });
+        }
+        let pause = |after| {
+            let timer = Timer::Live(1);
+            net.order(Do::Wake { timer, after });
+            assert!(matches!(wait(&net, 1)[..], [Event::Woke(_)]));
+        };
+        pause(300);
+        net.order(Do::Close { socket: 1 });
+        pause(300);
+        go.send(()).unwrap();
+        let heard = server.join().unwrap();
+        assert!(!heard.contains(&"late".len()), "{heard:?}");
+        // Windows takes the first frame whole, however large it is, and nobody gets it back.
+        assert!(cfg!(windows) || heard.is_empty(), "{heard:?}");
     }
 
     #[test]

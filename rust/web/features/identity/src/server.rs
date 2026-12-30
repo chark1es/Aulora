@@ -5,7 +5,7 @@ use aulora_api::identity::{
     Probe, Setting, Setup, SignInSettings, Source, Switch, TestMail, Tls, path,
 };
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Choice, Show, Text, TextField, Toggle, set_back};
+use aulora_web_ui::{Choice, Saves, Show, Taken, Text, TextField, Toggle, set_back};
 use leptos::{prelude::*, task::spawn_local};
 
 fn choices(list: &'static [(&'static str, &'static str)]) -> Signal<Vec<(String, String)>> {
@@ -107,77 +107,79 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
     if let Some(own) = crate::account().me().get_untracked() {
         to.set(own.email);
     }
+    let all = [sender, host, port, username, provider, tls];
+    type Clicked = ([Taken; 6], Option<String>, Option<String>);
+    let save = move |(taken, given_password, given_key): Clicked| async move {
+        // They go together, and nothing says that another owner has changed one. So this
+        // asks before.
+        if !look().await {
+            return true;
+        }
+        let ready: Vec<Option<String>> = all
+            .into_iter()
+            .zip(&taken)
+            .map(|(text, taken)| text.ready_as(taken))
+            .collect();
+        // Of a field that nobody had touched before the answer, what the server has.
+        let ready: Option<Vec<String>> = ready.into_iter().collect();
+        let sent = ready.and_then(|all| <[String; 6]>::try_from(all).ok());
+        let Some(sent) = sent else {
+            problem.try_set(Some("Choose first which of both to keep.".into()));
+            return true;
+        };
+        let [sender, host, port, username, provider, tls] = sent.clone();
+        let Ok(number) = port.trim().parse::<u16>() else {
+            problem.try_set(Some("The port is a number, usually 587 or 465.".into()));
+            return true;
+        };
+        let change = ChangeMail {
+            provider: if provider == "smtp" {
+                MailProvider::Smtp
+            } else {
+                MailProvider::Resend
+            },
+            sender,
+            host,
+            port: number,
+            tls: match tls.as_str() {
+                "implicit" => Tls::Implicit,
+                "none" => Tls::None,
+                _ => Tls::Starttls,
+            },
+            username,
+            password: given_password,
+            resend_key: given_key,
+        };
+        let http = shell.http();
+        let saved = with_proof(|| http.call::<()>(path::MAIL, &change)).await;
+        match saved {
+            Ok(()) => {
+                for (text, sent) in all.into_iter().zip(sent) {
+                    text.saved(sent);
+                }
+                for (field, sent) in [(password, &change.password), (key, &change.resend_key)] {
+                    // Not one that somebody has begun meanwhile.
+                    if field.try_get_untracked() == *sent {
+                        field.try_set(String::new());
+                    }
+                }
+                problem.try_set(None);
+                done.try_set(Some("Saved. Send a test now."));
+                look().await;
+            }
+            Err(failure) => {
+                problem.try_set(Some(failure.message));
+            }
+        }
+        true
+    };
+    let saves = Saves::default();
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         done.set(None);
         // As it was with the click, and not what is typed while this asks.
         let given = |text: RwSignal<String>| Some(text.get_untracked()).filter(|t| !t.is_empty());
-        let (given_password, given_key) = (given(password), given(key));
-        let all = [sender, host, port, username, provider, tls];
-        let taken = all.map(Text::take);
-        spawn_local(async move {
-            // They go together, and nothing says that another owner has changed one. So this
-            // asks before.
-            if !look().await {
-                return;
-            }
-            let ready: Vec<Option<String>> = all
-                .into_iter()
-                .zip(&taken)
-                .map(|(text, taken)| text.ready_as(taken))
-                .collect();
-            // Of a field that nobody had touched before the answer, what the server has.
-            let ready: Option<Vec<String>> = ready.into_iter().collect();
-            let sent = ready.and_then(|all| <[String; 6]>::try_from(all).ok());
-            let Some(sent) = sent else {
-                problem.set(Some("Choose first which of both to keep.".into()));
-                return;
-            };
-            let [sender, host, port, username, provider, tls] = sent.clone();
-            let Ok(number) = port.trim().parse::<u16>() else {
-                problem.set(Some("The port is a number, usually 587 or 465.".into()));
-                return;
-            };
-            let change = ChangeMail {
-                provider: if provider == "smtp" {
-                    MailProvider::Smtp
-                } else {
-                    MailProvider::Resend
-                },
-                sender,
-                host,
-                port: number,
-                tls: match tls.as_str() {
-                    "implicit" => Tls::Implicit,
-                    "none" => Tls::None,
-                    _ => Tls::Starttls,
-                },
-                username,
-                password: given_password,
-                resend_key: given_key,
-            };
-            let http = shell.http();
-            let saved = with_proof(|| http.call::<()>(path::MAIL, &change)).await;
-            match saved {
-                Ok(()) => {
-                    for (text, sent) in all.into_iter().zip(sent) {
-                        text.saved(sent);
-                    }
-                    for (field, sent) in [(password, &change.password), (key, &change.resend_key)] {
-                        // Not one that somebody has begun meanwhile.
-                        if field.try_get_untracked() == *sent {
-                            field.try_set(String::new());
-                        }
-                    }
-                    problem.try_set(None);
-                    done.try_set(Some("Saved. Send a test now."));
-                    look().await;
-                }
-                Err(failure) => {
-                    problem.try_set(Some(failure.message));
-                }
-            }
-        });
+        saves.run((all.map(Text::take), given(password), given(key)), save);
     };
     let test = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();

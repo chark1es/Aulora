@@ -4,7 +4,10 @@ use crate::{
     tools::{Tool, dialog},
     words::LineForm,
 };
-use aulora_api::{board::ChecklistItem, decode};
+use aulora_api::{
+    board::{Card, ChecklistItem},
+    decode,
+};
 use aulora_client_board::{Change, ItemChange, Writing};
 use aulora_web_client::new_id;
 use aulora_web_ui::{Dialog, For, Show, TextField, Toggle, icon, icons};
@@ -75,7 +78,7 @@ pub fn Checklist(whole: Whole) -> impl IntoView {
                 <For each=move || items.get() key=|item| item.id.clone() children=row />
             </ul>
             <Show when=move || may.get()>
-                <NewItem whole items />
+                <NewItem whole />
             </Show>
             {dialog(
                 whole.open,
@@ -104,6 +107,11 @@ struct Line {
 /// What the field has: the next line, or one that the server refused.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Typed {
+    /// The line gets it when it is sent. It is stored with the first letter. So if this browser
+    /// can't keep any more that the line was sent, the next page still knows what became of it. A
+    /// draft from before there was one has none.
+    #[serde(default)]
+    id: String,
     text: String,
     why: Option<String>,
 }
@@ -152,27 +160,37 @@ impl Lines {
 
 /// The field is free at once for the next line. One that the server refuses comes back.
 #[component]
-fn NewItem(whole: Whole, items: Memo<Vec<ChecklistItem>>) -> impl IntoView {
+fn NewItem(whole: Whole) -> impl IntoView {
     let draft = whole.draft("lines", "Checklist of", Some("words"));
     let (text, problem) = (RwSignal::new(String::new()), RwSignal::new(None::<String>));
     let lines = RwSignal::new(Vec::<Line>::new());
+    // Of the line in the field.
+    let next = RwSignal::new(new_id().to_string());
+    // What an earlier page left in the field.
+    let before = StoredValue::new(String::new());
     draft.keeps(
         move || {
             let typed = Typed {
+                id: next.get(),
                 text: text.get(),
                 why: problem.get(),
             };
             lines.with(|lines| Lines::stored(lines, typed))
         },
         move |left| {
-            let (mut left, typed) = Lines::restored(left);
+            let (mut left, mut typed) = Lines::restored(left);
+            if typed.id.is_empty() {
+                typed.id = new_id().to_string();
+            }
             if text.with(String::is_empty) {
+                next.set(typed.id);
+                before.set_value(typed.text.clone());
                 text.set(typed.text);
                 problem.set(typed.why);
             } else if !typed.text.trim().is_empty() {
                 // Something newer is in the field.
                 left.push(Line {
-                    id: new_id().to_string(),
+                    id: typed.id,
                     text: typed.text,
                     why: typed.why.or_else(|| Some(EARLIER.into())),
                 });
@@ -183,13 +201,24 @@ fn NewItem(whole: Whole, items: Memo<Vec<ChecklistItem>>) -> impl IntoView {
             });
         },
     );
-    // The answer to one from an earlier page got lost, or comes with the card. One that is on
-    // its way is shown among the items too, and waits for its answer.
+    // The answer to one from an earlier page or form got lost, or comes with the card. Being shown
+    // among the items says nothing: one that is on its way is there too, and can be refused.
+    let held: Memo<Vec<String>> = Memo::new(move |_| {
+        let ids = |card: &Card| Some(card.checklist.iter().map(|item| item.id.clone()).collect());
+        whole.held(ids).unwrap_or_default()
+    });
     Effect::new(move |_| {
-        let is_there = |line: &Line| {
-            line.why.is_some() && items.with(|items| items.iter().any(|item| item.id == line.id))
-        };
-        items.with(|_| ());
+        let has = |id: &String| held.with(|held| held.contains(id));
+        // It was sent, and this browser has it from before that. If somebody has typed on here, that
+        // is another line.
+        if next.with(has) {
+            next.set(new_id().to_string());
+            if before.with_value(|before| text.with_untracked(|text| text == before)) {
+                text.set(String::new());
+                problem.set(None);
+            }
+        }
+        let is_there = |line: &Line| line.why.is_some() && has(&line.id);
         if lines.with_untracked(|lines| lines.iter().any(is_there)) {
             lines.update(|lines| lines.retain(|line| !is_there(line)));
         }
@@ -247,7 +276,8 @@ fn NewItem(whole: Whole, items: Memo<Vec<ChecklistItem>>) -> impl IntoView {
         }
         problem.set(None);
         text.set(String::new());
-        let id = new_id().to_string();
+        let id = next.get_untracked();
+        next.set(new_id().to_string());
         lines.update(|lines| {
             lines.push(Line {
                 id: id.clone(),
@@ -331,6 +361,13 @@ pub fn ItemDialog(
             Some(item.text.clone())
         })
     });
+    let held = Signal::derive(move || {
+        let id = changing.get()?;
+        whole.held(|card| {
+            let item = card.checklist.iter().find(|item| item.id == id)?;
+            Some(item.text.clone())
+        })
+    });
     // Each time that this opens, it is about another line.
     let slot = move || {
         let id = changing.get_untracked().unwrap_or_default();
@@ -404,6 +441,7 @@ pub fn ItemDialog(
                 label="Text"
                 at=slot()
                 now
+                held
                 change=write
                 close=Callback::new(move |()| open.set(false))
             />

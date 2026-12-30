@@ -508,7 +508,7 @@ impl Accounts {
         self.visit = None;
         let removed = session.removed.clone();
         let kept = Kept::from(session);
-        let mut out = vec![];
+        let (mut out, mut gone) = (vec![], vec![]);
         let same = |account: &Account| {
             account.kept.origin == kept.origin && account.kept.user == kept.user
         };
@@ -519,6 +519,12 @@ impl Accounts {
             if old.lapse().is_none() {
                 out.push(old.send(sign_out(), Asked::Nothing, &mut self.tickets));
             }
+            if old.is_leaving() {
+                // They have signed out here before, and this device was only slow to forget it. What it
+                // has kept is marked to go, so this ends first, and the new sign-in begins with nothing.
+                self.goes(&old, Gone::SignedOut);
+                gone.push(old.kept.session);
+            }
         }
         let before = self.told.len();
         let (number, more) = self.add(kept, now);
@@ -526,7 +532,7 @@ impl Accounts {
         // to have a store for it.
         self.told.insert(before, Told::SignedIn { number, removed });
         // Before anything else, in case the app ends now.
-        out.insert(0, self.keep(Asked::Nothing));
+        out.insert(0, self.keep_without(gone, Asked::Nothing));
         out.extend(more);
         out
     }

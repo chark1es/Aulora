@@ -343,6 +343,26 @@ fn a_comment_that_was_begun_with_another_account_waits_for_a_yes() {
     );
 }
 
+/// The phone writes down most letters a moment later. Another account is connected before that.
+#[test]
+fn a_comment_belongs_to_the_account_of_its_first_letter() {
+    let paper = Paper::Services(Text::Comment(comment_draft(&subject())));
+    let mut phone = Phone::connected();
+    phone.at_the_pull();
+    phone.press("Comment");
+    phone.put(&paper, 0, "F");
+    phone.tell("user:mira", "connection", json!({}));
+    let other = json!({"id": "8", "name": "mira-work"});
+    assert!(phone.answer(LIST, connection_of("active", "c2", other)));
+    phone.put(&paper, 0, "Fine.");
+    phone.button(&paper, "Comment");
+    let shape = view(&mut phone.client).shape;
+    assert_eq!(shape.title, "Send it as mira-work?");
+    let why = "You wrote this with another GitHub account.";
+    assert_eq!(shape.text.as_deref(), Some(why));
+    assert!(phone.left("github.comment").is_empty());
+}
+
 /// The phone's disk says only after the first letters what somebody wrote there before.
 #[test]
 fn a_comment_from_before_is_there_before_anybody_writes_on() {

@@ -18,7 +18,7 @@ use aulora_api::{
 use aulora_crypto::scope;
 use serde_json::json;
 use sqlx::PgConnection;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 const MAX_DESCRIPTION: usize = 5000;
 
@@ -430,10 +430,36 @@ impl Handle for ArchiveBoard {
     }
 }
 
+/// Refuses to delete a card that the person didn't see, or something in one that came since. The
+/// board is held, so nothing more comes.
+async fn check_seen(ctx: &mut Ctx, board: &Id, seen: BTreeMap<Id, i64>) -> Result<()> {
+    let (cards, changes): (Vec<String>, Vec<i64>) = seen
+        .into_iter()
+        .map(|(card, changes)| (card.to_string(), changes))
+        .unzip();
+    let is_more: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM cards c
+            LEFT JOIN unnest($2::text[], $3::bigint[]) AS s(id, changes) ON s.id = c.id
+            WHERE c.board_id = $1 AND s.changes IS DISTINCT FROM c.changes)",
+    )
+    .bind(board.as_str())
+    .bind(cards)
+    .bind(changes)
+    .fetch_one(ctx.db())
+    .await?;
+    if is_more {
+        return Err(content::unseen());
+    }
+    Ok(())
+}
+
 impl Handle for DeleteBoard {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let (_, board) = enter(ctx, &self.board, Permission::ManageKanban).await?;
         content::as_seen(self.revision, board.revision)?;
+        if let Some(seen) = self.cards {
+            check_seen(ctx, &board.id, seen).await?;
+        }
         timer::stop_board(ctx, &board.id).await?;
         let now = ctx.now;
         // From here on nobody can see it. The rest goes in batches.

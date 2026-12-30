@@ -9,7 +9,7 @@ use crate::{
     tools::{Tool, form},
     words::Description,
 };
-use aulora_api::Id;
+use aulora_api::{Id, board::DeleteCard};
 use aulora_web_shell::Route;
 use aulora_web_ui::{Show, fresh_id};
 use leptos::prelude::*;
@@ -191,15 +191,15 @@ fn Ending(whole: Whole, board: StoredValue<Id>) -> impl IntoView {
     let archive = move |_| {
         archive(shell, whole.id.get_value(), !archived.get_untracked());
     };
-    let revision = Callback::new(move |()| {
+    let card = Callback::new(move |()| {
         whole
             .card
-            .with(|card| card.as_ref().map(|card| card.summary.revision))
+            .with(|card| card.as_ref().map(|card| DeleteCard::seen(&card.summary)))
     });
-    let on_yes = Callback::new(move |revision: Option<i64>| {
-        // Without one, the card has gone meanwhile.
-        if let Some(revision) = revision {
-            delete(shell, board.get_value(), whole.id.get_value(), revision);
+    let on_yes = Callback::new(move |seen: Option<DeleteCard>| {
+        // Without it, the card has gone meanwhile.
+        if let Some(seen) = seen {
+            delete(shell, board.get_value(), seen);
         }
     });
     view! {
@@ -222,6 +222,6 @@ fn Ending(whole: Whole, board: StoredValue<Id>) -> impl IntoView {
                 </button>
             </Show>
         </div>
-        <AskToDelete open=asking revision on_yes />
+        <AskToDelete open=asking card on_yes />
     }
 }

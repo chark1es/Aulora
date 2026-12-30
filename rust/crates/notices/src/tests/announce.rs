@@ -409,6 +409,48 @@ fn a_reply_in_a_channel_without_a_stream_is_announced_too() {
     }
 }
 
+/// Threads with a mention that nobody has seen come first, and a page has room for two.
+#[test]
+fn a_reply_is_announced_although_older_mentions_fill_the_page() {
+    for mentions in [1, 3] {
+        let mut app = App::world(|world| world.page = 2);
+        let mut threads = vec![];
+        for _ in 0..mentions + 2 {
+            let root = app.say("general", "mira", "who comes?");
+            app.world.threads.insert(root.clone(), 0);
+            threads.push(root);
+        }
+        let quiet = threads.split_off(mentions);
+        let reply = |app: &mut App, root: &str, text: &str, named: bool| {
+            app.write("general", "nina", text, |message| {
+                message.thread = Some(id(root));
+                message.mentions_me = named;
+            });
+        };
+        for root in &threads {
+            reply(&mut app, root, "@Mira you?", true);
+        }
+        app.pass(5 * MINUTE);
+        assert_eq!(app.shown.len(), mentions);
+        reply(&mut app, &quiet[0], "one", false);
+        reply(&mut app, &quiet[1], "two", false);
+        app.pass(3_000);
+        let bodies = |app: &App| {
+            let new = app.shown[mentions..].iter();
+            let mut bodies: Vec<String> = new.map(|one| one.body.clone()).collect();
+            bodies.sort();
+            bodies
+        };
+        assert_eq!(bodies(&app), ["one", "two"], "{mentions}");
+        // Nothing comes twice, and the next one comes too.
+        reply(&mut app, &quiet[0], "three", false);
+        app.pass(3_000);
+        app.emit("user:mira", "threads", json!({}));
+        app.pass(3_000);
+        assert_eq!(bodies(&app), ["one", "three", "two"], "{mentions}");
+    }
+}
+
 #[test]
 fn a_followed_thread_needs_no_joined_channel() {
     let mut app = App::world(|world| world.channels[0]["joined"] = json!(false));
@@ -666,6 +708,24 @@ fn hundreds_of_reviews_that_were_there_before_are_no_news() {
     assert_eq!(shown, ["ridge/maps#900: Draw the north trail"]);
 }
 
+/// The answer from before somebody asked for the second one is still on its way.
+#[test]
+fn an_older_answer_takes_no_review_away() {
+    let mut app = App::start();
+    let review = super::world::review;
+    app.slow.insert("github.queue");
+    app.world.queue = json!([]);
+    app.emit("user:mira", "github.queue", json!({}));
+    app.slow.clear();
+    app.world.queue = json!([review(1)]);
+    app.emit("user:mira", "github.queue", json!({}));
+    assert_eq!(app.screen.len(), 1);
+    app.answer_all();
+    assert_eq!(app.screen.len(), 1);
+    app.emit("user:mira", "github.queue", json!({}));
+    assert_eq!((app.screen.len(), app.shown.len()), (1, 1));
+}
+
 #[test]
 fn what_waits_when_github_is_connected_is_no_news() {
     let mut app = App::world(|world| world.synced_at = json!(null));
@@ -679,6 +739,78 @@ fn what_waits_when_github_is_connected_is_no_news() {
     assert!(app.shown.is_empty());
     queue(&mut app, json!([review(1), review(2), review(3)]));
     assert_eq!(app.shown.len(), 1);
+}
+
+#[test]
+fn what_waits_for_another_github_account_is_no_news() {
+    let review = super::world::review;
+    let connected = |id: &str| {
+        let mut one = super::world::connection("active");
+        one["id"] = json!(id);
+        json!([one])
+    };
+    let mut app = App::world(|world| {
+        world.queue = json!([review(1)]);
+        world.connections = connected("g1");
+    });
+    app.world.queue = json!([review(1), review(2)]);
+    app.emit("user:mira", "github.queue", json!({}));
+    assert_eq!((app.shown.len(), app.rows().len()), (1, 2));
+
+    // The server only says that the connection is another one. What waited there goes at once.
+    app.world.connections = json!([]);
+    (app.world.queue, app.world.synced_at) = (json!([]), json!(null));
+    app.emit("user:mira", "connection", json!({"service": "github"}));
+    assert!(app.rows().is_empty() && app.screen.is_empty());
+
+    // Another account is connected, and its queue comes a moment later.
+    app.world.connections = connected("g2");
+    app.emit("user:mira", "connection", json!({"service": "github"}));
+    (app.world.queue, app.world.synced_at) = (json!([review(3), review(4)]), json!(1));
+    app.emit("user:mira", "github.queue", json!({}));
+    assert_eq!((app.shown.len(), app.rows().len()), (1, 2));
+    app.world.queue = json!([review(3), review(4), review(5)]);
+    app.emit("user:mira", "github.queue", json!({}));
+    assert_eq!(app.shown.len(), 2);
+
+    // The same while this device was away for so long that the server doesn't repeat it.
+    app.cut();
+    app.world.connections = connected("g3");
+    app.world.queue = json!([review(6), review(7)]);
+    app.emit("user:mira", "connection", json!({"service": "github"}));
+    app.world.kept_from = 100;
+    app.reconnect();
+    assert_eq!((app.shown.len(), app.rows().len()), (2, 2));
+}
+
+/// It was asked for before somebody connected another account, and is answered after that.
+#[test]
+fn a_late_answer_about_another_github_account_changes_nothing() {
+    let review = super::world::review;
+    let connected = |id: &str| {
+        let mut one = super::world::connection("active");
+        one["id"] = json!(id);
+        json!([one])
+    };
+    for late in [App::answer_all, App::too_busy] {
+        let mut app = App::world(|world| {
+            world.queue = json!([review(1), review(2)]);
+            world.connections = connected("g1");
+        });
+        app.slow.insert("github.queue");
+        app.emit("user:mira", "github.queue", json!({}));
+        app.slow.clear();
+        app.world.connections = connected("g2");
+        app.world.queue = json!([review(3)]);
+        app.emit("user:mira", "connection", json!({"service": "github"}));
+        assert_eq!((app.shown.len(), app.rows().len()), (0, 1));
+        late(&mut app);
+        app.pass(6_000);
+        assert_eq!((app.shown.len(), app.rows().len()), (0, 1));
+        app.world.queue = json!([review(3), review(4)]);
+        app.emit("user:mira", "github.queue", json!({}));
+        assert_eq!((app.shown.len(), app.rows().len()), (1, 2));
+    }
 }
 
 #[test]

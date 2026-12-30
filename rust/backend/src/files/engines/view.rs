@@ -3,12 +3,14 @@ use super::super::edit::Refusal;
 use super::to_wire;
 use aulora_api::{
     documents::{
-        self as wire, Cell, CellResult, Cells, Content, Deck, Grid, Pdf, Picture, Text, TextKind,
-        Word, Workbook,
+        self as wire, Cell, CellContent, CellResult, Cells, Content, Deck, Grid, Lined, Pdf,
+        Picture, Text, TextKind, Word, Workbook,
     },
     files::Format,
 };
-use aulora_documents::{Calculated, Document, Format as Office, Outcome, Outline, Scope};
+use aulora_documents::{
+    Calculated, Document, Format as Office, Inherited, Outcome, Outline, Scope,
+};
 use aulora_plain::{CsvLimits, ImageLimits, TextFile, TextLimits};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -88,6 +90,40 @@ fn result(
     }))
 }
 
+/// More of them could make a part of any size. Whoever types into a row behind these is told that
+/// the cell shows numbers in another way, and nothing is saved wrongly.
+const LINES: usize = 10_000;
+
+/// The rows and columns that have a format, those beside each other with the same one as one.
+fn lines(inherited: &[Inherited]) -> Vec<Lined> {
+    let mut all: Vec<Lined> = Vec::new();
+    for (sheet, own) in inherited.iter().enumerate() {
+        let rows = own
+            .rows
+            .iter()
+            .map(|(row, style)| (true, *row, *row, *style));
+        let columns = own.columns.iter().map(|own| (false, own.0, own.1, own.2));
+        for (rows, first, last, format) in rows.chain(columns) {
+            let joins = |before: &&mut Lined| {
+                (before.sheet, before.rows, before.format) == (sheet, rows, format)
+                    && before.last + 1 == first
+            };
+            match all.last_mut().filter(joins) {
+                Some(before) => before.last = last,
+                None => all.push(Lined {
+                    sheet,
+                    rows,
+                    first,
+                    last,
+                    format,
+                }),
+            }
+        }
+    }
+    all.truncate(LINES);
+    all
+}
+
 fn workbook(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
     let document = Document::open(Office::Xlsx, bytes, limits())?;
     let model = document.workbook()?;
@@ -100,6 +136,7 @@ fn workbook(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
         .map(|found| ((found.sheet.as_str(), found.cell.as_str()), found))
         .collect();
     let parted = document.parted()?;
+    let inherited = document.inherited()?;
     let mut all = Vec::new();
     for (index, sheet) in outline.iter().enumerate() {
         for cell in &sheet.cells {
@@ -114,7 +151,19 @@ fn workbook(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
             let is_parted = own.is_some_and(|own| own.contains(&cell.address));
             all.push((index, made, is_parted));
         }
+        // In a row or a column with a format, one without any says something, too.
+        let bare = inherited.get(index).into_iter();
+        for at in bare.flat_map(Inherited::bare_names) {
+            let made = Cell {
+                at,
+                holds: CellContent::Empty,
+                result: None,
+                format: 0,
+            };
+            all.push((index, made, false));
+        }
     }
+    let mut lines = lines(&inherited);
     let mut sheets: Vec<wire::Sheet> = to_wire(&model.sheets)?;
     let mut formats: Vec<wire::CellFormat> = to_wire(&model.formats)?;
     let each = split(all)?.into_iter().map(|part| {
@@ -137,6 +186,7 @@ fn workbook(bytes: &[u8]) -> Result<Vec<Content>, Refusal> {
             sheets: std::mem::take(&mut sheets),
             formats: std::mem::take(&mut formats),
             cells,
+            lines: std::mem::take(&mut lines),
             from_1904: model.from_1904,
         })
     });

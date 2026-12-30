@@ -1853,7 +1853,7 @@ fn the_system_stops_waiting_before_somebody_is_asked(cx: &mut TestAppContext) {
 }
 
 /// Keeps the store busy until the test says something, or is over.
-fn hold_the_disk(stage: &Stage, cx: &mut TestAppContext) -> std::sync::mpsc::Sender<()> {
+pub(crate) fn hold_the_disk(stage: &Stage, cx: &mut TestAppContext) -> std::sync::mpsc::Sender<()> {
     let server = stage.server(cx);
     let access = cx.update(|cx| aulora_feature::account(&server, cx).unwrap());
     let (goes_on, waits) = std::sync::mpsc::channel::<()>();

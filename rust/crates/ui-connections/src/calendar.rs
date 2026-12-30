@@ -13,7 +13,7 @@ use aulora_client_connections::{
         writable,
     },
     day::{Date, FULL, clock as show_clock, local},
-    event::soon,
+    event::{Form, soon},
     invite::{self, Invite},
     words::{DRAFTED, length},
 };
@@ -216,16 +216,13 @@ impl CalendarView {
         let Some(calendar) = calendar else { return };
         let (offset, now) = (read.offset(), read.access().server_time(cx));
         // The chosen day, unless nobody chose one.
-        let at = at.unwrap_or_else(|| {
-            let (day, minutes) = soon(now, &offset);
-            if self.on == local(now, &offset).0 {
-                (day, minutes)
-            } else {
-                (self.on, 9 * 60)
-            }
-        });
-        let zone = read.zone().to_owned();
-        let mut form = EventForm::new(&look, at, &zone, calendar, cx, Self::changed);
+        let other = (self.on != local(now, &offset).0).then_some((self.on, MORNING));
+        let zone = read.zone();
+        let new = match at.or(other) {
+            Some((day, from)) => Form::new(day, from, zone),
+            None => Form::at(soon(now, &offset), zone, &offset),
+        };
+        let mut form = EventForm::new(&look, new, calendar, cx, Self::changed);
         form.keep_up(&offset, cx);
         w.focus(&form.title.focus_handle(cx), cx);
         self.side = Side::Form(Box::new(form));

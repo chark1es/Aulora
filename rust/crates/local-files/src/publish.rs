@@ -2,7 +2,7 @@
 //! be done at the same moment, and an empty file is somebody's file too.
 
 use std::{
-    fs::{self, Metadata},
+    fs::{self, File},
     io::{self, ErrorKind},
     path::Path,
     time::UNIX_EPOCH,
@@ -96,15 +96,33 @@ fn second_name(_: &Path, _: &Path) -> io::Result<()> {
 
 /// Says which file it is, whatever its name: its number on the disk, and when it was made. Another
 /// file at the same place has another one. Some disks for cameras and sticks give a file another
-/// number each time, so the same file can have another one too.
-pub fn owner(about: &Metadata) -> String {
-    #[cfg(unix)]
-    let number = std::os::unix::fs::MetadataExt::ino(about);
-    #[cfg(not(unix))]
-    let number = 0_u64;
-    let made = about.created().ok();
+/// number each time, so the same file can have another one too. Nothing if the disk gives no numbers:
+/// the time alone doesn't tell two files apart. Windows gives a file the time of the one whose place it
+/// has just taken.
+pub fn owner(file: &File) -> Option<String> {
+    let number = number(file)?;
+    let made = file.metadata().ok()?.created().ok();
     let made = made.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
-    format!("{number:x}-{:x}", made.map_or(0, |at| at.as_nanos()))
+    Some(format!("{number}-{:x}", made.map_or(0, |at| at.as_nanos())))
+}
+
+#[cfg(unix)]
+fn number(file: &File) -> Option<String> {
+    let about = file.metadata().ok()?;
+    Some(format!("{:x}", std::os::unix::fs::MetadataExt::ino(&about)))
+}
+
+/// With that of the disk.
+#[cfg(windows)]
+fn number(file: &File) -> Option<String> {
+    let about = winapi_util::file::information(file).ok()?;
+    let number = Some(about.file_index()).filter(|number| *number != 0)?;
+    Some(format!("{:x}-{number:x}", about.volume_serial_number()))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn number(_: &File) -> Option<String> {
+    None
 }
 
 #[cfg(test)]
@@ -141,6 +159,31 @@ mod tests {
         fs::write(path("new"), "tiles").unwrap();
         fs::create_dir(path("trip")).unwrap();
         assert!(!publish(&path("new"), &path("trip")).unwrap());
+    }
+
+    #[test]
+    fn a_file_is_known_under_any_name_and_no_other_one_is_taken_for_it() {
+        let folder = Folder::new("owner");
+        let (one, two) = (folder.0.join("one"), folder.0.join("two"));
+        let open = |path: &Path| fs::OpenOptions::new().write(true).open(path).unwrap();
+        fs::write(&one, "tiles").unwrap();
+        fs::write(&two, "tiles").unwrap();
+        // As if the second one had taken the place of the first.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileTimesExt as _;
+            let times =
+                fs::FileTimes::new().set_created(UNIX_EPOCH + std::time::Duration::from_secs(9));
+            for path in [&one, &two] {
+                open(path).set_times(times).unwrap();
+            }
+        }
+        let own = owner(&open(&one)).unwrap();
+        assert_ne!(owner(&open(&two)).unwrap(), own);
+        // Written into, and under another name.
+        fs::write(&one, "slate and tiles").unwrap();
+        fs::rename(&one, folder.0.join("three")).unwrap();
+        assert_eq!(owner(&open(&folder.0.join("three"))).unwrap(), own);
     }
 
     /// To hold the name for it could leave an empty file with that name.

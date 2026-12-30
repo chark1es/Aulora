@@ -35,8 +35,8 @@ pub use session::{Done, Session};
 /// A row that says something of itself. Word's table rows are [`RowModel`].
 pub use sheet::RowModel as SheetRow;
 pub use sheet::{
-    BookModel, Calculated, Cell, CellContent, CellEdit, CellFormat, ColumnModel, Horizontal,
-    Outcome, Reads, Scope, Sheet, SheetEdit, SheetModel,
+    BookModel, Calculated, Cell, CellContent, CellEdit, CellFormat, ColumnModel, Conditions,
+    Horizontal, Inherited, Outcome, Reads, Scope, Sheet, SheetEdit, SheetModel,
 };
 pub use slides::{Shape, Slide};
 pub use text::{Locked, Paragraph, TextChange};
@@ -346,6 +346,24 @@ impl<'a> Document<'a> {
             return Err(Refusal("not a workbook"));
         }
         sheet::defined(&self.parts, self.main)
+    }
+
+    /// What changes the results of a workbook's formulas besides contents, names and tables.
+    pub fn conditions(&self) -> Result<Conditions, Refusal> {
+        self.parts.reset();
+        if self.format != Format::Xlsx {
+            return Err(Refusal("not a workbook"));
+        }
+        sheet::conditions(&self.parts, self.main)
+    }
+
+    /// How cells look that a workbook doesn't have, for each sheet in order.
+    pub fn inherited(&self) -> Result<Vec<Inherited>, Refusal> {
+        self.parts.reset();
+        if self.format != Format::Xlsx {
+            return Err(Refusal("not a workbook"));
+        }
+        sheet::inherited_styles(&self.parts, self.main)
     }
 
     /// All the edits or none. Addresses and what was seen refer to the file as

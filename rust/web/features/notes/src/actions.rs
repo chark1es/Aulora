@@ -161,7 +161,14 @@ fn follow<T: Clone + Send + Sync + 'static>(chosen: RwSignal<Option<T>>) -> RwSi
 
 /// Folder, tags, archive and deletion of one note.
 #[component]
-pub fn NoteDialog(shelf: Shelf, chosen: RwSignal<Option<Id>>) -> impl IntoView {
+pub fn NoteDialog(
+    shelf: Shelf,
+    chosen: RwSignal<Option<Id>>,
+    /// The revision of the text that stands beside this. It can come after what the list knows, and
+    /// nobody deletes a text that they haven't seen.
+    #[prop(optional)]
+    shown: Option<Signal<Option<i64>>>,
+) -> impl IntoView {
     let shell = shelf.shell;
     let open = follow(chosen);
     let note = Memo::new(move |_| chosen.get().and_then(|id| shelf.note(&id)));
@@ -196,7 +203,8 @@ pub fn NoteDialog(shelf: Shelf, chosen: RwSignal<Option<Id>>) -> impl IntoView {
     let sure = follow(asking);
     let about = Callback::new(move |()| {
         let note = shelf.note(&asking.get()?)?;
-        Some((note.id, note.revision))
+        let shown = shown.and_then(|shown| shown.get());
+        Some((note.id, shown.unwrap_or(note.revision)))
     });
     let delete = Callback::new(move |seen: Option<(Id, i64)>| {
         let Some((note, revision)) = seen else {

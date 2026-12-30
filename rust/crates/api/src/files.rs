@@ -794,7 +794,11 @@ pub struct GoogleContent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GoogleTab {
+    /// Of a sheet it is its name.
     pub id: String,
+    /// Google's own number of a sheet. Another one can get the name of one that was removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<i64>,
     pub title: String,
     /// 0 for one that is inside no other. Those inside a tab follow it.
     pub level: u32,

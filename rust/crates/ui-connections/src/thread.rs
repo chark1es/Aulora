@@ -39,8 +39,8 @@ pub struct ThreadView {
     host: Host,
     subject: Subject,
     comment: Written,
-    /// Somebody wants to send it, and has begun it with another GitHub account than the one with this
-    /// name. It waits for their yes.
+    /// Somebody wants to send it, and it wasn't surely begun with the GitHub account of this name. It
+    /// waits for their yes.
     asks: Option<String>,
     /// Whether the changes are shown instead of the conversation.
     changes: bool,
@@ -120,17 +120,19 @@ impl ThreadView {
         cx.notify();
     }
 
-    /// The name of the GitHub account that is connected now, if this comment was begun with another.
-    fn other_name(&self, model: &Entity<Model>, cx: &App) -> Option<String> {
+    /// The name of the GitHub account that is connected now, and why somebody has to be asked before
+    /// this comment goes out with it.
+    fn other_name(&self, model: &Entity<Model>, cx: &App) -> Option<(String, &'static str)> {
         let services = model.read(cx).services(cx)?;
-        services.other_commenter(&self.subject).map(str::to_owned)
+        let (name, why) = services.other_commenter(&self.subject)?;
+        Some((name.to_owned(), why))
     }
 
     /// Asks first if somebody else would be its author. Pressing twice sends nothing then.
     fn send(&mut self, cx: &mut Context<Self>) {
         let Some(model) = &self.model else { return };
         self.comment.typed(model, cx);
-        self.asks = self.other_name(model, cx);
+        self.asks = self.other_name(model, cx).map(|(name, _)| name);
         if self.asks.is_none() {
             self.leave(None, cx);
         }
@@ -546,12 +548,8 @@ impl ThreadView {
                 .child(unknown);
         }
         let other = self.other_name(model, cx);
-        if let Some(name) = self
-            .asks
-            .clone()
-            .filter(|name| other.as_ref() == Some(name))
-        {
-            let words = format!("You wrote this with another GitHub account. Send it as {name}?");
+        if let Some((name, why)) = other.filter(|(name, _)| self.asks.as_ref() == Some(name)) {
+            let words = format!("{why} Send it as {name}?");
             let send = format!("Send as {name}");
             let keep = cx.listener(|this: &mut Self, _, _, cx| {
                 this.asks = None;

@@ -160,7 +160,7 @@ impl Handle for AddComment {
         .bind(now)
         .execute(ctx.db())
         .await?;
-        cards::touched(ctx, &card).await?;
+        cards::added(ctx, &card).await?;
         ctx.emit(card_stream(&card.id), "comment", json!({"id": id}));
         activity(ctx, &card.id, "Added a comment").await?;
         // One comment is one notice for each person.
@@ -232,7 +232,7 @@ impl Handle for EditComment {
         .bind(now)
         .fetch_one(ctx.db())
         .await?;
-        cards::touched(ctx, &card).await?;
+        cards::added(ctx, &card).await?;
         ctx.emit(
             card_stream(&card.id),
             "comment",

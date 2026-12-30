@@ -177,6 +177,7 @@ async fn a_file_belongs_to_its_board_until_no_card_shows_it() {
         DeleteCard {
             card,
             revision: None,
+            changes: None,
         },
     )
     .await
@@ -210,6 +211,7 @@ async fn a_file_belongs_to_its_board_until_no_card_shows_it() {
         DeleteBoard {
             board,
             revision: None,
+            cards: None,
         },
     )
     .await

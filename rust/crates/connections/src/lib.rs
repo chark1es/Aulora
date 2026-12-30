@@ -6,7 +6,6 @@
 //! `aulora-client-connections`.
 
 mod agenda;
-mod authors;
 mod cabinet;
 mod cards;
 mod drafts;

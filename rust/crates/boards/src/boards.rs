@@ -1692,6 +1692,7 @@ impl Boards {
             self.files_due(now);
             self.look_for_lost(now);
         }
+        self.name_new();
         self.write_down(now, false);
         self.write_again(now, false);
         self.go_held(now);

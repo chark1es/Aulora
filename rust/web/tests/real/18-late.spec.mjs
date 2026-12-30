@@ -314,6 +314,71 @@ test.describe("one's own texts, without a service worker", () => {
     await expect(about).toHaveValue("Keeps the huts");
   });
 
+  /** The first answer to this question after the call waits until what comes back is called. */
+  async function holdOne(person, question) {
+    const [asked, gate] = [Promise.withResolvers(), Promise.withResolvers()];
+    const one = async (route) => {
+      const response = await route.fetch();
+      asked.resolve();
+      await gate.promise;
+      await route.fulfill({ response });
+    };
+    await person.context.route(`**/v2/query/${question}`, one, { times: 1 });
+    return { asked: asked.promise, letThrough: gate.resolve };
+  }
+
+  test("an earlier save never replaces a later text about oneself", async ({ member }) => {
+    const theo = await member("Theo Park");
+    await theo.run("people.set_bio", { bio: "Keeps the huts" });
+    const page = await theo.open("/settings");
+    const about = field(view(page), "About you");
+    await expect(about).toHaveValue("Keeps the huts");
+    const save = () => view(page).getByRole("button", { name: "Save the text" }).click();
+    const bio = async () => (await theo.ask("people.profile", { user: theo.user })).bio;
+    const { asked, letThrough } = await holdOne(theo, "people.profile");
+    await about.fill("Keeps the maps");
+    await save();
+    await asked;
+    await about.fill("Keeps the boats");
+    await save();
+    // Time enough for the second one, if it didn't wait for the first.
+    await page.waitForTimeout(1_000);
+    letThrough();
+    await expect.poll(bio).toBe("Keeps the boats");
+    await page.waitForTimeout(1_000);
+    expect(await bio()).toBe("Keeps the boats");
+    await expect(about).toHaveValue("Keeps the boats");
+    await expect(view(page).getByText(OTHERS)).toHaveCount(0);
+  });
+
+  test("an earlier save never replaces later mail settings", async ({ owner }) => {
+    const saved = await owner.ask("mail.settings");
+    const { provider, sender, host, port, tls, username } = saved;
+    const now = async () => (await owner.ask("mail.settings")).sender;
+    const page = await owner.open("/admin/mail");
+    const own = field(view(page), "Sender");
+    await expect(own).toHaveValue(sender);
+    const save = () => view(page).getByRole("button", { name: "Save", exact: true }).click();
+    try {
+      const { asked, letThrough } = await holdOne(owner, "mail.settings");
+      await own.fill("Trail desk <trail@example.test>");
+      await save();
+      await asked;
+      await own.fill("Hut desk <hut@example.test>");
+      await save();
+      await page.waitForTimeout(1_000);
+      letThrough();
+      await expect.poll(now).toBe("Hut desk <hut@example.test>");
+      await page.waitForTimeout(1_000);
+      expect(await now()).toBe("Hut desk <hut@example.test>");
+      await expect(own).toHaveValue("Hut desk <hut@example.test>");
+    } finally {
+      await owner.post("/v2/admin/mail", { provider, sender, host, port, tls, username });
+      // Nobody gets a letter before a test has gone out.
+      await owner.post("/v2/admin/mail/test", { to: OWNER.email });
+    }
+  });
+
   test("a status that can't be read says so, and can be asked for again", async ({ member }) => {
     const theo = await member("Theo Park");
     await theo.run("people.set_status", { choice: "dnd" });

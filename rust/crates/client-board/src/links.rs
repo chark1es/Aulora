@@ -136,6 +136,7 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             revision: 1,
+            changes: 0,
             damaged: false,
         };
         let card = Card {

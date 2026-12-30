@@ -18,21 +18,32 @@ use serde::{Deserialize, Serialize};
 struct Kept {
     base: String,
     text: String,
+    /// What was sent, while the form that sent it knew no answer. The server can have it by now,
+    /// and then everything else is a change of that, also the text from before.
+    #[serde(default)]
+    sent: Option<String>,
     /// Why it isn't saved. Nothing while nobody has said that.
     why: Option<String>,
 }
 
 const EARLIER: &str = "You began this change earlier. It isn't saved yet.";
 
-/// One line to change, in place of what it shows. `now` is the text as it is
-/// saved, or `None` if it is gone. `at` is the place of its draft on the card, and what that is
-/// about, such as "Title of".
+/// The server takes the blanks around a line away.
+fn is_line(there: Option<&String>, own: &str) -> bool {
+    there.is_some_and(|there| there.trim() == own.trim())
+}
+
+/// One line to change, in place of what it shows. `now` is the text as the card shows it, or `None`
+/// if it is gone. A change that is on its way is in there already, and not in `held`, which is what
+/// the server has. `at` is the place of its draft on the card, and what that is about, such as
+/// "Title of".
 #[component]
 pub fn LineForm(
     whole: Whole,
     label: &'static str,
     at: (String, &'static str),
     #[prop(into)] now: Signal<Option<String>>,
+    held: Signal<Option<String>>,
     change: Callback<Writing, Change>,
     close: Callback<()>,
 ) -> impl IntoView {
@@ -42,6 +53,9 @@ pub fn LineForm(
     let problem = RwSignal::new(None::<String>);
     let base = move || writing.with_value(|writing| writing.base.clone());
     let saving = RwSignal::new(false);
+    // What has no answer yet, from here or from a form of this line that was closed meanwhile.
+    let sent = RwSignal::new(None::<String>);
+    let is_busy = Memo::new(move |_| saving.get() || now.get() != held.get());
     // Something was written after what was saved last.
     let left = RwSignal::new(false);
     let draft = whole.draft(&at.0, at.1, Some("text"));
@@ -49,27 +63,38 @@ pub fn LineForm(
         move || {
             // What it began from is another text after each save.
             saving.track();
-            let (base, why) = (base(), problem.get());
-            let kept = text.with(|text| {
-                let text = (*text != base).then(|| text.clone())?;
-                serde_json::to_string(&Kept { base, text, why }).ok()
-            });
-            kept.unwrap_or_default()
+            let (base, sent, why) = (base(), sent.get(), problem.get());
+            let text = text.get();
+            if text == base && sent.is_none() {
+                return String::new();
+            }
+            let kept = Kept {
+                base,
+                text,
+                sent,
+                why,
+            };
+            serde_json::to_string(&kept).unwrap_or_default()
         },
         move |kept| {
             if kept.is_empty() {
                 // Another form of the same line was open when the server took it.
-                text.set(base());
-                return close.run(());
+                sent.set(None);
+                if text.with(|text| *text != base()) {
+                    text.set(base());
+                    close.run(());
+                }
+                return;
             }
             let Some(kept) = decode::<Kept>(kept.as_bytes()) else {
                 return;
             };
-            // It got there before the page was closed.
-            if now.with(|now| {
-                now.as_ref()
-                    .is_some_and(|now| now.trim() == kept.text.trim())
-            }) {
+            let there = held.get();
+            // It got there before the page or that form was closed.
+            let is_in = |own: &String| is_line(there.as_ref(), own);
+            let is_saved = kept.sent.as_ref().is_some_and(is_in);
+            let is_open = kept.sent.is_some() && !is_saved;
+            if is_in(&kept.text) && !is_open {
                 return;
             }
             if text.with(|text| *text != base()) {
@@ -79,10 +104,14 @@ pub fn LineForm(
                     "You wrote “{words}” here earlier, and it wasn't saved."
                 )));
             }
-            problem.set(kept.why.or_else(|| Some(EARLIER.into())));
+            let base = there.filter(|_| is_saved).unwrap_or(kept.base);
+            if kept.text != base {
+                problem.set(kept.why.or_else(|| Some(EARLIER.into())));
+            }
+            sent.set(kept.sent.filter(|_| is_open));
             text.set(kept.text.clone());
             writing.set_value(Writing {
-                base: kept.base,
+                base,
                 text: kept.text,
             });
         },
@@ -90,11 +119,27 @@ pub fn LineForm(
     // Nothing is left of it as a draft either.
     let finish = move || {
         text.set(base());
+        sent.set(None);
         draft.clear();
         close.run(());
     };
+    // The server has what a closed form sent. That is this person's own, and nobody else's.
+    Effect::new(move |_| {
+        let (own, there) = (sent.get(), held.get());
+        let Some(own) = own.filter(|own| !saving.get() && is_line(there.as_ref(), own)) else {
+            return;
+        };
+        writing.update_value(|writing| writing.accept(&there.unwrap_or_default()));
+        problem.set(None);
+        if text.with_untracked(|text| text.trim() == own.trim()) {
+            finish();
+        } else {
+            left.set(true);
+            sent.set(None);
+        }
+    });
     let said = move || {
-        if saving.get() {
+        if is_busy.get() {
             "Saving…"
         } else if left.get() {
             "That is saved. What you wrote since then isn't."
@@ -102,14 +147,14 @@ pub fn LineForm(
             ""
         }
     };
-    whole
-        .open
-        .shell
-        .protect(Signal::derive(move || text.with(|text| *text != base())));
+    whole.open.shell.protect(Signal::derive(move || {
+        saving.get() || text.with(|text| *text != base())
+    }));
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        // One after the other. What is typed meanwhile stays in the field.
-        if saving.get_untracked() {
+        // One after the other, also after one from a form that is closed. What is typed meanwhile
+        // stays in the field.
+        if is_busy.get_untracked() {
             return;
         }
         writing.update_value(|writing| writing.text = text.get_untracked());
@@ -117,12 +162,17 @@ pub fn LineForm(
         left.set(false);
         saving.set(true);
         let mine = writing.get_value();
+        sent.set(Some(mine.text.clone()));
         let change = change.run(mine.clone());
         let shell = whole.open.shell;
         let user = shell.user().get_untracked();
         let words = mine.text.clone();
         let forgets = draft.forgets_form(move |kept| {
             decode::<Kept>(kept.as_bytes()).is_some_and(|kept| kept.text == words)
+        });
+        // Nothing has changed if somebody went back to the old text and the server took no other.
+        let gives_up = draft.forgets_form(|kept| {
+            decode::<Kept>(kept.as_bytes()).is_some_and(|kept| kept.text == kept.base)
         });
         spawn_local(async move {
             let done = whole.change(change).await;
@@ -133,12 +183,14 @@ pub fn LineForm(
                     Err(Unsaved::Refused(why)) => why,
                     Err(Unsaved::Contested) => "Someone else changed it meanwhile.".into(),
                 };
+                gives_up();
                 if shell.user().get_untracked() == user {
                     shell.tell(format!("“{}” wasn't saved. {why}", mine.text));
                 }
                 return;
             }
             saving.set(false);
+            sent.set(None);
             match done {
                 Ok(()) if text.with_untracked(|text| *text == mine.text) => {
                     writing.update_value(|writing| writing.accept(&mine.text));
@@ -168,7 +220,7 @@ pub fn LineForm(
         <form on:submit=save>
             <TextField label value=text />
             <p class="problem" role="alert">
-                {move || problem.get()}
+                {move || problem.get().filter(|_| !is_busy.get())}
             </p>
             <p class="hint" role="status">
                 {said}

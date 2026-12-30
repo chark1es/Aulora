@@ -132,22 +132,28 @@ pub fn list(shell: Shell) -> AnyView {
                     "Aulora can’t see any repository yet. Install its GitHub App where yours are."
                 </p>
             </Show>
-            <Show when=move || next().is_some() || hub.problem.with(Option::is_some)>
+            <Show when=move || hub.problem.with(Option::is_some)>
                 <button
                     class="button"
                     type="button"
                     disabled=move || hub.is_busy(None)
-                    on:click=move |_| {
-                        if hub.problem.with_untracked(Option::is_some) {
-                            hub.retry();
-                        } else {
-                            hub.load_owners(untrack(next).unwrap_or(1));
-                        }
-                    }
+                    on:click=move |_| hub.retry()
                 >
-                    {move || {
-                        if hub.problem.with(Option::is_some) { "Try again" } else { "Show more owners" }
-                    }}
+                    "Try again"
+                </button>
+            </Show>
+            // Also while something else doesn't come, however long that lasts.
+            <Show when=move || {
+                let has_problem = hub.problem.with(Option::is_some);
+                next().is_some() && !(has_problem && hub.misses_owners())
+            }>
+                <button
+                    class="button"
+                    type="button"
+                    disabled=move || hub.is_busy(None)
+                    on:click=move |_| hub.load_owners(untrack(next).unwrap_or(1))
+                >
+                    "Show more owners"
                 </button>
             </Show>
             {move || {

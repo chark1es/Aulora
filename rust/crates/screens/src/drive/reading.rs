@@ -755,6 +755,7 @@ mod tests {
             sheets,
             formats: vec![percent],
             cells: vec![cells(0, "A1"), cells(1, "A1"), cells(2, "B5")],
+            lines: vec![],
             from_1904: false,
         };
         let mut reading = read(&Content::Workbook(book), Viewer::Workbook);

@@ -154,7 +154,18 @@ impl Job for Revoke {
                 provider::revoke(state, &config, service, &tokens, only_this).await?;
                 if !only_this {
                     // It took along what somebody has agreed to since, and couldn't activate
-                    // meanwhile. They begin again.
+                    // meanwhile. They begin again. So does whoever's code is just being traded:
+                    // nobody knows yet whose account that is, so their visit remembers this one,
+                    // and doesn't take a grant of it any more.
+                    sqlx::query(
+                        "UPDATE connection_visits SET account_id = $2
+                         WHERE service = $1 AND gift IS NULL AND ticket_hash IS NULL
+                            AND state_hash IS NULL",
+                    )
+                    .bind(service_name(service))
+                    .bind(&account)
+                    .execute(state.pool())
+                    .await?;
                     sqlx::query(
                         "DELETE FROM connection_visits
                          WHERE service = $1 AND account_id = $2 AND gift IS NOT NULL",
