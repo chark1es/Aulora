@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::mpsc::Sender,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use aulora_account::{Chance, Do, Now, thread::Net};
@@ -114,6 +114,10 @@ const NO_AUTHENTICATOR: &str = "No authenticator app is on this phone. Type the 
 const NO_BROWSER: &str = "No app on this phone opens that link";
 /// Where people get a newer version, as in 1.x.
 const STORE: &str = "https://play.google.com/store/apps/details?id=dev.spwnd.aulora";
+
+/// How long Android waits at most, when somebody leaves the app, until everything is written down.
+/// It would call the app stuck after five seconds.
+const LAST_WORDS: Duration = Duration::from_secs(1);
 
 /// How often the controls of a player are brought up to date, in milliseconds.
 const BEAT: u64 = 250;
@@ -1839,6 +1843,9 @@ impl App {
         }
         self.run(env, |client, now| client.shown(shown, now))?;
         if !shown {
+            // Android can end the app as soon as this returns, and says nothing before it does. What
+            // somebody has just written only takes a moment.
+            self.stores.borrow().settle(LAST_WORDS);
             return Ok(());
         }
         // All of these can be others since someone last looked.

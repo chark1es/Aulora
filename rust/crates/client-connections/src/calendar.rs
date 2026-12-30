@@ -466,6 +466,11 @@ fn reminders(entries: &[Entry], minutes: u16) -> impl Iterator<Item = (&Entry, i
     starts.map(move |(entry, from)| (entry, from, from - early))
 }
 
+/// Those that someone can be reminded of at all, whenever they begin.
+pub fn remindable(entries: &[Entry]) -> impl Iterator<Item = &Entry> {
+    reminders(entries, 0).map(|(entry, ..)| entry)
+}
+
 /// The reminders that are still to come, with their moment and the next one first. For a system
 /// that takes them before the app is stopped.
 pub fn ahead(entries: &[Entry], minutes: u16, now: i64) -> Vec<(i64, &Entry)> {

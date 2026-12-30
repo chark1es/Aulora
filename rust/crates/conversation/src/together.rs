@@ -1199,6 +1199,14 @@ fn what_couldnt_be_written_is_said_and_tried_again() {
     app.restart();
     assert_eq!(app.draft("c"), "a thought that goes on");
 
+    // Whoever leaves the app doesn't wait for the next try. The system can end it before that.
+    app.is_full.store(true, Relaxed);
+    app.write("c", "the last word");
+    app.is_full.store(false, Relaxed);
+    app.call(|talks, _, now| talks.write_again(now));
+    app.restart();
+    assert_eq!(app.draft("c"), "the last word");
+
     // What was sent meanwhile doesn't come back as a draft.
     app.is_full.store(true, Relaxed);
     app.write("c", "and so it goes");
