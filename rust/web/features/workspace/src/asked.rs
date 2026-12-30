@@ -433,6 +433,8 @@ pub struct Paged<T: 'static> {
     known: RwSignal<bool>,
     /// An answer to an older question comes too late.
     round: Turn,
+    /// What the last question was about.
+    before: StoredValue<Option<Cursor>>,
     ask: StoredValue<AskFrom, LocalStorage>,
 }
 
@@ -460,6 +462,7 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Paged<T> {
             problem: RwSignal::new(None),
             known: RwSignal::new(false),
             round: Turn::default(),
+            before: StoredValue::new(None),
             ask: StoredValue::new_local(ask),
         };
         list.load();
@@ -520,6 +523,7 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Paged<T> {
             return;
         }
         let round = self.round.begin();
+        self.before.set_value(before.clone());
         let first = before.is_none();
         // Whoever has asked for more doesn't lose their place when the list is read again.
         let wanted = match first {
@@ -614,8 +618,10 @@ impl<T: Clone + DeserializeOwned + Send + Sync + 'static> Paged<T> {
         };
         let failed = Signal::derive(move || self.problem.with(Option::is_some));
         let waits = move || !self.known.get() && !failed.get();
+        // The page that didn't come, and not the whole list instead of it.
+        let again = move || self.fetch(self.before.get_value());
         view! {
-            {trouble(self.problem, failed, move || self.load())}
+            {trouble(self.problem, failed, again)}
             <Show when=waits>
                 <p class="hint" role="status">
                     "Loading…"

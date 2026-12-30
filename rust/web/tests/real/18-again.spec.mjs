@@ -111,6 +111,39 @@ for (const [what, question, make] of THINGS) {
   });
 }
 
+test("the threads that didn't come are asked for again, and not the first ones", async ({
+  owner,
+  newChannel,
+}) => {
+  const [id, words] = [await newChannel("next"), only("Which map")];
+  const { id: thread } = await owner.say(id, words);
+  await owner.say(id, "The one with contour lines", { thread });
+  let rests = true;
+  await owner.context.route("**/v2/query/chat.threads", async (route) => {
+    const isNext = Boolean(route.request().postDataJSON().before);
+    if (isNext && rests) return route.fulfill({ status: 503, json: RESTS });
+    const response = await route.fetch({ postData: "{}" });
+    const { items } = await response.json();
+    const one = items.find(({ root }) => root.id === thread);
+    const older = { ...one, root: { ...one.root, id: "older", body: "An older thread" } };
+    const next = { mentioned: false, last: { at: 1, id: "older" } };
+    await route.fulfill({ json: isNext ? { items: [older], next: null } : { items: [one], next } });
+  });
+  const page = await owner.open("/chat");
+  const list = view(page).getByRole("region", { name: "Your threads" });
+  await expect(list).toContainText(words);
+  await list.getByRole("button", { name: "Show more" }).click();
+  await expect(list.getByText(RESTS.message)).toBeVisible();
+  rests = false;
+  const again = list.getByRole("button", { name: "Try again" });
+  await expect(async () => {
+    if (await again.isVisible()) await again.click({ timeout: 1_000 });
+    await expect(list).toContainText("An older thread", { timeout: 2_000 });
+  }).toPass();
+  await expect(list).toContainText(words);
+  await expect(list.getByText(RESTS.message)).toHaveCount(0);
+});
+
 test("a page that nobody touches asks again by itself", async ({ owner }) => {
   const { id, title } = await note(owner);
   let rests = true;

@@ -37,7 +37,9 @@ pub struct Hub {
     /// By the ID of their installation.
     pub repositories: RwSignal<BTreeMap<u64, Pages<Repository>>>,
     busy: RwSignal<BTreeSet<u64>>,
+    /// Why some of these couldn't be read, and which: each by what `busy` calls it, with its page.
     pub problem: RwSignal<Option<String>>,
+    lost: StoredValue<BTreeMap<u64, u32>>,
     /// Comments that GitHub may still refuse, and those that it did.
     pub going: RwSignal<Vec<Going>>,
     /// What came of a comment, by its name here.
@@ -83,6 +85,7 @@ impl Hub {
             repositories: RwSignal::new(BTreeMap::new()),
             busy: RwSignal::new(BTreeSet::new()),
             problem: RwSignal::new(None),
+            lost: StoredValue::new(BTreeMap::new()),
             going: RwSignal::new(vec![]),
             sent: RwSignal::new(None),
             waits: StoredValue::new(BTreeSet::new()),
@@ -129,6 +132,7 @@ impl Hub {
         self.repositories.set(BTreeMap::new());
         self.busy.set(BTreeSet::new());
         self.problem.set(None);
+        self.lost.set_value(BTreeMap::new());
         self.going.set(vec![]);
     }
 
@@ -178,11 +182,38 @@ impl Hub {
             .with(|busy| busy.contains(&what.unwrap_or(OWNERS)))
     }
 
+    /// This page didn't come.
+    fn failed(self, what: u64, page: u32, why: String) {
+        self.lost.update_value(|lost| {
+            lost.insert(what, page);
+        });
+        self.problem.set(Some(why));
+    }
+
+    /// It is here.
+    fn came(self, what: u64) {
+        self.lost.update_value(|lost| {
+            lost.remove(&what);
+        });
+        if self.lost.with_value(BTreeMap::is_empty) {
+            self.problem.set(None);
+        }
+    }
+
+    /// Asks again for everything that didn't come.
+    pub fn retry(self) {
+        for (what, page) in self.lost.get_value() {
+            match what {
+                OWNERS => self.load_owners(page),
+                installation => self.load(installation, page),
+            }
+        }
+    }
+
     pub fn load_owners(self, page: u32) {
         let Some(round) = self.begin(OWNERS) else {
             return;
         };
-        self.problem.set(None);
         spawn_local(async move {
             let found = get(self.shell, &Installations { page }).await;
             if !self.end(OWNERS, round) {
@@ -194,10 +225,12 @@ impl Hub {
                     if hides(&failure) {
                         self.owners.set(Pages::default());
                         self.repositories.set(BTreeMap::new());
+                        self.lost.set_value(BTreeMap::new());
                     }
-                    return self.problem.set(Some(failure.message));
+                    return self.failed(OWNERS, page, failure.message);
                 }
             };
+            self.came(OWNERS);
             self.install.set(found.install_url);
             let new: Vec<u64> = found.items.iter().map(|one| one.id).collect();
             let (items, more) = (found.items, found.more);
@@ -221,16 +254,19 @@ impl Hub {
                 return;
             }
             match found {
-                Ok(found) => self.repositories.update(|all| {
-                    all.entry(installation).or_default().take(page, found);
-                }),
+                Ok(found) => {
+                    self.came(installation);
+                    self.repositories.update(|all| {
+                        all.entry(installation).or_default().take(page, found);
+                    });
+                }
                 Err(failure) => {
                     if hides(&failure) {
                         self.repositories.update(|all| {
                             all.remove(&installation);
                         });
                     }
-                    self.problem.set(Some(failure.message));
+                    self.failed(installation, page, failure.message);
                 }
             }
         });

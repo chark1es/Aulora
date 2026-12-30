@@ -127,7 +127,7 @@ impl Thread {
         fn next<T: aulora_client_connections::github::Named + Clone + Send + Sync + 'static>(
             list: List<T>,
         ) -> Option<u32> {
-            list.pages.with_untracked(|pages| pages.next())
+            list.next()
         }
         if let Some(page) = next(self.comments) {
             self.load_comments(page);
@@ -330,11 +330,7 @@ fn changes(thread: Thread) -> AnyView {
     if !files.pages.with_untracked(|pages| pages.is_begun()) {
         thread.load_files(1);
     }
-    let next = move || {
-        files
-            .pages
-            .with_untracked(|pages| pages.next().unwrap_or(1))
-    };
+    let next = move || files.next().unwrap_or(1);
     let more = Signal::derive(move || {
         files.has_more()
             && (files.problem.with(Option::is_some) || files.pages.with(|pages| pages.is_begun()))
