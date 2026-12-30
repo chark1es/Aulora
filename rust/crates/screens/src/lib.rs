@@ -1019,7 +1019,7 @@ impl Client {
             }
             Action::SignOut(number) => {
                 self.rooms.errands.push(Errand::Mark(*number));
-                return self.run(now, |accounts| accounts.leave(*number));
+                return self.run(now, |accounts| accounts.leave(*number, now));
             }
             Action::Ask(number, ask) => {
                 self.notice = None;

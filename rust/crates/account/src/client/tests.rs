@@ -388,6 +388,84 @@ fn signing_out_doesnt_wait_for_the_server() {
     assert_eq!(told(&mut all), [Told::Untold]);
 }
 
+/// They have agreed that what waits is lost. The key store can take a while after that, and the
+/// network can come back meanwhile.
+#[test]
+fn nothing_is_sent_for_somebody_who_has_agreed_to_leave() {
+    for is_online in [true, false] {
+        let (mut all, number, socket) = online();
+        if !is_online {
+            let closed = Event::Closed {
+                socket,
+                refused: None,
+            };
+            all.handle(closed, NOW);
+        }
+        let (waits, _) = all.change(number, &DeleteAccount {}, NOW).unwrap();
+        all.told();
+        let out = all.leave(number, NOW);
+        let closes = matches!(out[0], Do::Close { socket: closed } if closed == socket);
+        assert_eq!(closes, is_online);
+        assert!(saved(&out).is_some_and(<[_]>::is_empty));
+        // The app shows that they are leaving, and hears of nothing that failed.
+        let account = all.account(number).unwrap();
+        assert!(account.is_leaving() && !account.is_online());
+        assert_eq!(account.status(), Some(Status::Leaving));
+        let only_link = |told: &[Told]| {
+            let is_link = |one: &Told| {
+                matches!(
+                    one,
+                    Told::News {
+                        news: News::Link(_),
+                        ..
+                    }
+                )
+            };
+            told.iter().all(is_link)
+        };
+        assert!(only_link(&all.told()), "{waits:?}");
+
+        // Everything that opens a connection or sends something by itself, and what a person does.
+        let later = Now {
+            ticks: 600_000,
+            unix: NOW.unix + 600_000,
+        };
+        let welcome = Server::Welcome {
+            epoch: NOW.unix,
+            user: id("mira"),
+            session: id("s1"),
+        };
+        let mut out = vec![];
+        for timer in [
+            Timer::Live(number),
+            Timer::Again(number),
+            Timer::Counts(number),
+        ] {
+            out.extend(all.handle(Event::Woke(timer), later));
+        }
+        out.extend(all.network(false, later));
+        out.extend(all.network(true, later));
+        out.extend(all.shown(false, later));
+        out.extend(all.shown(true, later));
+        out.extend(all.handle(
+            Event::Received {
+                socket,
+                frame: welcome,
+            },
+            later,
+        ));
+        out.extend(all.ask_sessions(number));
+        out.extend(all.join(number, None, later));
+        assert!(out.is_empty(), "{out:?}");
+        assert!(all.change(number, &DeleteAccount {}, later).is_none());
+        assert!(all.ask(number, &GetMe {}).is_none());
+        assert!(all.ask_version(number).is_none());
+        assert!(all.follow(number, "workspace", None, later).is_none());
+        assert!(all.told().is_empty());
+        assert!(all.account(number).unwrap().is_leaving());
+    }
+}
+
 /// Theo signs out, and Mira stays. Only the vault knows what a write that failed has left of them.
 #[test]
 fn whoever_stays_hears_only_what_is_true_for_them() {

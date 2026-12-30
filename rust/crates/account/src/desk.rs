@@ -418,11 +418,10 @@ impl<K: KeyProvider + 'static> Desk<K> {
             // Before the sign-in is forgotten, because nobody looks for the store after that.
             drop(self.mark(owner));
         }
-        self.act(|accounts, _| accounts.leave(number))
+        self.act(|accounts, now| accounts.leave(number, now))
     }
 
-    /// Ends the connection, then blocks the store, tells the server, and deletes the key and the
-    /// data.
+    /// Blocks the store, tells the server, and deletes the key and the data.
     fn part(&mut self, number: u64) -> Step {
         let owner = self.owners.remove(&number);
         let shelf = owner.and_then(|owner| self.shelves.remove(&owner));
@@ -602,7 +601,7 @@ mod tests {
     use std::sync::Mutex;
 
     use aulora_api::{Id, Server, SessionOver, identity::DeleteAccount};
-    use aulora_api_client::{Origin, Secret};
+    use aulora_api_client::{News, Origin, Secret};
     use aulora_storage::{KeyError, SqliteBackend, VaultKeys};
     use zeroize::Zeroizing;
 
@@ -945,21 +944,32 @@ mod tests {
         desk.orders();
         desk.holds_keys();
         let step = desk.sign_out(number);
-        assert!(step.told.is_empty(), "{:?}", step.told);
+        let is_link = |one: &Told| {
+            matches!(
+                one,
+                Told::News {
+                    news: News::Link(_),
+                    ..
+                }
+            )
+        };
+        assert!(step.told.iter().all(is_link), "{:?}", step.told);
         let is_leaving = |desk: &Played| {
             let account = desk.accounts().account(number);
             account.is_some_and(|account| account.is_leaving())
         };
         assert!(is_leaving(&desk) && desk.is_leaving());
-        // A second click changes nothing, and nobody tells the server yet.
+        // A second click changes nothing, and nobody tells the server yet. Only the connection is
+        // over at once.
         desk.sign_out(number);
         let keeps = |desk: &Played| {
-            let mut all = desk.orders().into_iter().map(|one| match one {
+            let mut all = desk.orders().into_iter().filter_map(|one| match one {
                 Do::Keep {
                     ticket,
                     saved,
                     gone,
-                } => (ticket, saved.accounts.len(), gone),
+                } => Some((ticket, saved.accounts.len(), gone)),
+                Do::Close { .. } => None,
                 other => panic!("{other:?}"),
             });
             let one = all.next();

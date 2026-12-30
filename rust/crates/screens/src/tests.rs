@@ -480,10 +480,10 @@ fn signing_out_forgets_the_account_even_if_the_server_is_away() {
         let mut all = out.iter();
         all.any(|one| matches!(one, Do::Close { socket: closed } if *closed == socket))
     };
-    assert!(!closes(&out));
+    // But nothing is sent for them from here on.
+    assert!(closes(&out));
     forgets(&mut client, &mut out, NOW);
     assert!(!client.has(number));
-    assert!(closes(&out));
     let (ticket, _) = only(&out, "/v2/auth/sign-out");
     assert_eq!(status(&mut client), "");
     client.handle(silence(ticket), NOW);

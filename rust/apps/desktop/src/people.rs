@@ -1686,6 +1686,7 @@ impl People {
     pub fn sign_out(&mut self, number: u64, cx: &mut Context<Self>) {
         let step = self.desk.sign_out(number);
         self.follow(step, cx);
+        self.follow_calls(cx, Calls::follow_accounts);
         cx.notify();
     }
 }
