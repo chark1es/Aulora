@@ -22,7 +22,7 @@ use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen};
 use aulora_workspace::{Restore, Route};
 use gpui::{AnyView, App, AppContext as _, Entity, Global, SharedString, Window};
 
-pub use self::model::{Model, Said, Saving, unsaved_mark};
+pub use self::model::{Model, Said, Saving, unsaved_mark, unwritten_mark};
 use self::page::{Page, PageScreen, Target};
 pub use aulora_boards::{OWN_SLOTS, has_unsaved};
 

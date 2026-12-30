@@ -77,7 +77,7 @@ impl Of {
 
 /// Words that were handed to the store, and that it hasn't kept yet.
 #[derive(Debug, Default)]
-struct Unkept {
+pub(crate) struct Unkept {
     /// Of the last time. An answer under another one is about older words.
     mark: u64,
     /// How often the store has failed.
@@ -110,10 +110,10 @@ pub struct Boards {
     pub(crate) given_up: BTreeSet<Id>,
     /// Every text that someone hasn't finished, as the store keeps it, also on boards and cards
     /// that nobody has open. When access ends, the store is empty before anyone can ask it.
-    left: BTreeMap<(Id, Words), String>,
+    pub(crate) left: BTreeMap<(Id, Words), String>,
     /// Those of `left` that the store doesn't have yet, and those that it still has although they
     /// are gone from there.
-    unkept: BTreeMap<(Id, Words), Unkept>,
+    pub(crate) unkept: BTreeMap<(Id, Words), Unkept>,
     /// Someone knows that this device can't keep what they write.
     warned: bool,
     /// The store has said what is in there.

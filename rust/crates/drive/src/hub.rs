@@ -344,6 +344,11 @@ impl Hub {
         self.ledger.is_behind()
     }
 
+    /// See [`Ledger::behind`].
+    pub fn behind(&self) -> impl Iterator<Item = (&Slot, u64)> {
+        self.ledger.behind()
+    }
+
     /// The app is about to end, so the store gets all that waits.
     pub fn rest(&mut self) {
         for job in self.ledger.rest() {

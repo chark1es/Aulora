@@ -7,7 +7,7 @@ use aulora_api::Id;
 use aulora_api_client::Secret;
 use aulora_desktop_people::Model as Known;
 use aulora_feature::HostAccount as _;
-use aulora_settings::{Area, Field, Filter, How, Page, Rescued, Say, Settings, Step};
+use aulora_settings::{Area, Field, Filter, How, Page, Say, Settings, Step};
 use aulora_ui_gpui::{
     Field as Input,
     features::{Host, Screen},
@@ -68,8 +68,6 @@ pub(crate) struct View {
     picked: BTreeMap<&'static str, String>,
     /// What a revision of a bot changes.
     pub compared: Option<Rc<Compared>>,
-    /// Words that nobody can save any more.
-    lost: Vec<Rescued>,
     /// What came of the last change, if there is more to say than that it's saved.
     notice: Option<SharedString>,
     /// What screen readers say next.
@@ -115,7 +113,6 @@ impl View {
             typed: BTreeMap::new(),
             picked: BTreeMap::new(),
             compared: None,
-            lost: vec![],
             notice: None,
             spoken: "".into(),
             wanted: None,
@@ -254,7 +251,6 @@ impl View {
         self.typed.clear();
         self.picked.clear();
         self.compared = None;
-        self.lost.clear();
         self.notice = None;
         self.scroll.set_offset(gpui::Point::default());
         self.wanted = Some(Wanted::Page);
@@ -287,11 +283,11 @@ impl View {
             Say::Reveal(page) if self.page.as_ref() == Some(page) => {
                 self.spoken = "Something is here that is shown only once.".into();
             }
-            Say::Lost { pages, words } => {
+            // The model offers the words themselves, whoever shows what.
+            Say::Lost { pages, .. } => {
                 let own = self.page.as_ref();
                 if pages.is_empty() || own.is_some_and(|own| pages.contains(own)) {
                     self.typed.clear();
-                    self.lost.extend(words.iter().cloned());
                     self.wanted = Some(Wanted::Page);
                 }
             }
@@ -606,22 +602,6 @@ impl View {
         model.is_some_and(|model| model.read(cx).settings.is_changed(page))
     }
 
-    /// What this person had typed on a page that they can't see any more.
-    fn rescued(&self, form: &mut Form) {
-        if self.lost.is_empty() {
-            return;
-        }
-        form.status(
-            "lost",
-            "You can’t save this here any more. Copy what you still need.",
-            true,
-        );
-        for (at, one) in self.lost.iter().enumerate() {
-            let text = one.text.clone();
-            form.copyable(&format!("lost.{at}"), one.page.title(), &text);
-        }
-    }
-
     /// The dialog that asks for the password again. It takes the place of the page.
     fn proof(&mut self, how: Option<How>, busy: bool, problem: Option<String>, form: &mut Form) {
         form.title("Confirm that it’s you");
@@ -655,7 +635,6 @@ impl View {
 
     fn body(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut form = Form::new(self.host.clone(), w, cx);
-        self.rescued(&mut form);
         let Some(model) = self.model.clone() else {
             form.text(NOBODY);
             return form.done();

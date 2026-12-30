@@ -87,6 +87,12 @@ pub fn unsaved_mark(account: u64, cx: &App) -> Option<u64> {
     known(account, cx)?.read(cx).drive(cx)?.unsaved_mark()
 }
 
+/// The same for what only the memory has. Ask after [`aulora_feature::rest`], and once the store is
+/// done with it.
+pub fn unwritten_mark(account: u64, cx: &App) -> Option<u64> {
+    known(account, cx)?.read(cx).drive(cx)?.unwritten_mark()
+}
+
 /// The account isn't in the workspace any more. Erases what this computer keeps of its files, also
 /// if nobody has looked at any since the start. It can be called again and again.
 pub fn left(account: u64, cx: &mut App) {

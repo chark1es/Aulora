@@ -1544,6 +1544,11 @@ impl Conversation {
         self.finish(out, now)
     }
 
+    /// Words that wait for the store to say what is there. Nothing has written them down.
+    pub(crate) fn waiting_words(&self) -> impl Iterator<Item = (&Slot, &String)> {
+        self.waiting.iter()
+    }
+
     /// The last view goes, and this with it. What still waits for an answer of the store has
     /// to be kept until that comes.
     pub(crate) fn leave_waiting(&mut self) -> BTreeMap<Slot, String> {

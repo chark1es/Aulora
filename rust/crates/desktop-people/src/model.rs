@@ -185,10 +185,16 @@ impl Model {
 
     /// Writes the notes that aren't saved into the store, if they are others than before.
     fn keep_notes(&mut self, cx: &mut Context<Self>) {
-        let Some(people) = self.people.as_ref().filter(|_| self.is_open) else {
+        let Some(people) = &self.people else {
             return;
         };
         let text = people.keep().unwrap_or_default();
+        if !self.is_open {
+            // Older notes can be there, and nobody can read them yet. So these are only here, and
+            // stay for as long as that is so.
+            self.holds = (!text.is_empty()).then(|| cx.entity());
+            return;
+        }
         if self.sent.as_ref().or(self.kept.as_ref()) == Some(&text) {
             if self.sent.is_none() {
                 self.holds = None;
@@ -256,10 +262,15 @@ impl Model {
         }));
     }
 
-    /// The store couldn't take a note, so it is nowhere but in memory.
-    pub(crate) fn is_refused(&self) -> bool {
-        let has_words = self.people().is_some_and(|people| people.keep().is_some());
-        has_words && self.holds.is_some() && self.sent.is_none()
+    /// Stands for the notes that the store hasn't confirmed, for whatever reason. Another number
+    /// after each change.
+    pub(crate) fn unwritten_mark(&self) -> Option<u64> {
+        let text = self.people()?.keep()?;
+        (self.kept.as_ref() != Some(&text)).then(|| {
+            let mut mark = DefaultHasher::new();
+            text.hash(&mut mark);
+            mark.finish()
+        })
     }
 
     /// Stands for the notes about people that aren't saved. Another number after each change.

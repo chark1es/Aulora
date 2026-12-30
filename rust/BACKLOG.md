@@ -503,3 +503,11 @@ small things are left as they are:
 - **Drafts of comments and forms for Google and GitHub:** if two changes wait for the store when it finds older words,
   the second one is written over them there. The app has them in memory by then and writes both a moment later, so they
   are lost only if it ends in between. Refusing the second write would join the older words twice.
+
+## Words written while an account is being deleted
+
+The desktop asks before it deletes an account, and looks once more after the password: whatever was written since the
+question is asked about again. Between the request and the server's answer, which is mostly less than a second, somebody
+can still write in another window, and those words go with the account. While somebody signs out, the windows show that
+and take nothing. For a deletion that isn't so, because the server can refuse it or not answer, and then the account
+goes on. A cover that goes away again after such an answer would solve it.

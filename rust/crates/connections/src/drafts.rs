@@ -72,6 +72,8 @@ struct Draft {
     unknown: bool,
     /// How many writes are on their way.
     writing: usize,
+    /// The device couldn't take the last one.
+    lost: bool,
     /// Only one at a time. What is typed meanwhile is the next draft, and is stored like any other:
     /// the store does everything in its order, so the outbox has taken the words before that.
     sending: Option<Sending>,
@@ -138,6 +140,20 @@ impl Drafts {
 
     pub fn changes(&self) -> u64 {
         self.changes
+    }
+
+    /// The words that the device hasn't confirmed, with their slots.
+    pub fn unwritten(&self) -> impl Iterator<Item = (&str, &str)> {
+        let all = self.all.iter().flat_map(|(slot, draft)| {
+            let is_open = draft.writing > 0 || draft.lost || draft.early;
+            let own = draft.text.as_deref().filter(|_| is_open);
+            // The outbox hasn't said that it has these.
+            let going = draft.sending.as_ref().map(|sending| sending.text.as_str());
+            own.into_iter()
+                .chain(going)
+                .map(move |text| (slot.as_str(), text))
+        });
+        all.filter(|(_, text)| !text.is_empty())
     }
 
     /// The list has a draft for at least as long as it is there. Nobody writes over one that
@@ -354,15 +370,16 @@ impl Drafts {
             Came::Unread { .. } => draft.unknown = draft.text.is_none(),
             Came::Kept => {
                 draft.writing = draft.writing.saturating_sub(1);
-                draft.early = false;
+                (draft.early, draft.lost) = (false, false);
             }
             Came::Other(text) => {
                 draft.writing = draft.writing.saturating_sub(1);
-                draft.early = false;
+                (draft.early, draft.lost) = (false, false);
                 self.both(ctx, slot, &text);
             }
             Came::Lost => {
                 draft.writing = draft.writing.saturating_sub(1);
+                draft.lost = true;
                 if !self.said {
                     self.said = true;
                     ctx.tell(UNKEPT);

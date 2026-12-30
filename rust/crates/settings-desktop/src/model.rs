@@ -1,18 +1,22 @@
 //! The settings of one account, for all tabs and windows that show some of them.
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use aulora_account::{Accounts, Now, Told};
-use aulora_api::Id;
+use aulora_api::{Command, Id, identity::DeleteAccount};
 use aulora_feature::Access;
 use aulora_settings::{Field, Page, Say, Settings, Step};
 use gpui::{App, Context, Entity, EventEmitter, Subscription, Task};
+
+type Again = Rc<dyn Fn(&mut App)>;
 
 pub(crate) struct Model {
     pub access: Access,
     pub settings: Settings,
     /// How many tabs there are. With the last one goes what isn't saved.
     pub views: usize,
+    /// Goes on with deleting the account, after another look at what that costs.
+    pub again: Option<Again>,
     wake: Option<Task<()>>,
     _hears: Subscription,
     _watches: Subscription,
@@ -33,12 +37,28 @@ impl Model {
                 let number = this.access.number();
                 let left = std::mem::replace(&mut this.settings, Settings::new(number));
                 let words = left.leave();
-                cx.emit(Say::Lost {
-                    pages: vec![],
-                    words,
-                });
+                Self::say(
+                    Say::Lost {
+                        pages: vec![],
+                        words,
+                    },
+                    cx,
+                );
                 cx.notify();
                 return;
+            }
+            // They have confirmed that it's them, and that can have taken a while. Before the
+            // account goes, somebody has to look whether anything was written since.
+            if let Told::Answer {
+                ticket,
+                answer: Ok(_),
+                ..
+            } = told
+                && this.settings.is_confirming(*ticket)
+                && this.settings.take_back(DeleteAccount::NAME)
+                && let Some(again) = this.again.clone()
+            {
+                cx.defer(move |cx| again(cx));
             }
             this.drive(cx, |settings, accounts, now| {
                 settings.told(accounts, told, now)
@@ -50,6 +70,7 @@ impl Model {
             settings: Settings::new(access.number()),
             access,
             views: 0,
+            again: None,
             wake: None,
             _hears: hears,
             _watches: watches,
@@ -77,9 +98,20 @@ impl Model {
             })
         });
         for say in step.says {
-            cx.emit(say);
+            Self::say(say, cx);
         }
         cx.notify();
+    }
+
+    /// Words that nobody can save any more go to whoever offers them for copying. No page keeps them:
+    /// it can be another one by then, or gone.
+    fn say(say: Say, cx: &mut Context<Self>) {
+        if let Say::Lost { words, .. } = &say {
+            let words = words.iter().map(|own| own.text.clone());
+            let words = words.filter(|text| !text.trim().is_empty()).collect();
+            cx.defer(move |cx| crate::rescue(words, cx));
+        }
+        cx.emit(say);
     }
 
     pub fn write(&mut self, page: &Page, field: Field, text: String, cx: &mut Context<Self>) {
