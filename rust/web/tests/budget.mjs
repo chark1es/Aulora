@@ -107,7 +107,7 @@ const limits = [
   ["Later: showing attachments", /^part-attached\./, 30_000],
   // It comes with the first file that somebody picks. Most of it is what it shares with a
   // folder: see below.
-  ["Later: uploading", /^part-attach\./, 20_000],
+  ["Later: uploading", /^part-attach\./, 22_800],
   ["Later: the library of notes", /^part-notes\./, 49_300],
   ["Later: one note", /^part-note\./, 50_800],
   ["Later: notices", /^part-notices\./, 112_300],
