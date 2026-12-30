@@ -838,6 +838,89 @@ fn a_reminder_whose_moment_has_come_says_nothing_that_somebody_has_forbidden() {
     }
 }
 
+/// Android can be late with one, and the calendar is on this phone. What its event is now decides
+/// whether it may still come.
+#[test]
+fn a_late_reminder_goes_with_its_event_and_with_the_choice_for_the_calendar() {
+    // Its reminder was due a minute ago.
+    let start = NOW.unix + 9 * MINUTE;
+    let own = standup_at(start);
+    let (list, late) = {
+        let mut phone = Phone::new().with_events("read", std::slice::from_ref(&own));
+        phone.act(&Action::Services(phone.account, Act::Remind(Some(5))));
+        let mut phone = phone.reminding();
+        let (id, list) = the_only_one(&mut phone);
+        listed_at(&list, &id, -MINUTE)
+    };
+    let mut declined = own.clone();
+    declined["guests"][0]["answer"] = json!("declined");
+    let mut partly = events(&[trip()]);
+    partly["more"] = json!(true);
+    let answers = [
+        ("the same", events(std::slice::from_ref(&own)), true),
+        ("deleted", events(&[trip()]), false),
+        ("declined", events(&[declined]), false),
+        ("moved", events(&[standup_at(start + HOUR)]), false),
+        ("perhaps among those that are missing", partly, true),
+    ];
+    let begun = |answer: Value| {
+        let mut phone = Phone::new().with_calendar();
+        phone.links("active", "read");
+        phone.answer(CALENDARS, work());
+        phone.answer(EVENTS, answer);
+        phone.reminding_after(Some(&list))
+    };
+    for (what, answer, stays) in answers {
+        let mut phone = begun(answer);
+        let wanted = if stays { vec![] } else { vec![late.id.clone()] };
+        assert_eq!(phone.taken(), wanted, "{what}");
+    }
+
+    let never = |phone: &mut Phone| {
+        assert!(phone.taken().is_empty());
+        phone.act(&Action::Services(phone.account, Act::Remind(None)));
+        assert_eq!(phone.taken(), std::slice::from_ref(&late.id));
+    };
+    never(&mut begun(events(std::slice::from_ref(&own))));
+    // Nothing of the calendar is there, such as offline after a start.
+    let mut phone = Phone::new().with_calendar();
+    phone.client.use_notices(None, 0);
+    let kept = serde_json::from_str(&list).unwrap();
+    phone.client.use_reminders(kept);
+    phone.call(|client, now| client.allowed(Allowed::Yes, now));
+    never(&mut phone);
+}
+
+/// The person has said on the server that nothing may disturb them now.
+#[test]
+fn a_late_reminder_does_not_come_into_do_not_disturb() {
+    let start = NOW.unix + 9 * MINUTE;
+    let own = standup_at(start);
+    let mut phone = Phone::new().with_events("read", std::slice::from_ref(&own));
+    phone.act(&Action::Services(phone.account, Act::Remind(Some(5))));
+    let mut phone = phone.reminding();
+    let (id, list) = the_only_one(&mut phone);
+    let (list, late) = listed_at(&list, &id, -MINUTE);
+
+    let mut phone = Phone::new().with_events("read", std::slice::from_ref(&own));
+    phone.client.use_notices(None, 0);
+    let kept = serde_json::from_str(&list).unwrap();
+    phone.client.use_reminders(kept);
+    phone.call(|client, now| client.allowed(Allowed::Yes, now));
+    let chosen = json!({"workspace": {}, "dnd": "everything", "noReviews": false,
+        "noConnections": false, "channels": [], "next": null});
+    assert!(phone.answer("/v2/query/notifications.preferences", chosen));
+    let status = json!({"choice": "dnd",
+        "presence": {"user": "mira", "status": "dnd", "text": null, "version": 1}});
+    assert!(phone.answer("/v2/query/people.status", status));
+    let (alerts, new) = phone.carried(true);
+    // It may lie there already, and then it stays.
+    let is_back = |alert: &Alert| matches!(alert, Alert::TakeBack(_));
+    assert!(!alerts.iter().any(is_back));
+    let new: Reminders = serde_json::from_str(&new.expect("another list")).unwrap();
+    assert!(!new.allows(&late.id, late.at, late.mark));
+}
+
 /// What outlives the app: its two files, and what the system has.
 #[derive(Clone, Default)]
 struct Outside {

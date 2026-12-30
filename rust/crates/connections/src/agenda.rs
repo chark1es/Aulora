@@ -1,12 +1,14 @@
 //! The calendars at Google, and what is in them.
 
+use std::collections::BTreeSet;
+
 use aulora_api::{
     Failure, Id,
     calendar::{Calendar, Calendars, Event, EventList, Events},
     meetings::Meeting,
 };
 use aulora_client_connections::{
-    calendar::{Entry, REMIND, Span, ahead, entries, remind},
+    calendar::{Entry, REMIND, Span, ahead, entries, remind, remindable},
     day::{DAY, HOUR, Offset, start_of},
 };
 use serde::{Deserialize, Serialize};
@@ -163,6 +165,8 @@ impl Agenda {
 
     pub(crate) fn set_reminder(&mut self, ctx: &mut Ctx<'_>, minutes: Option<u16>) {
         self.minutes = minutes;
+        // Also if the store hasn't said yet what it was before.
+        self.chosen = true;
         // Nothing comes at once because of another setting.
         self.checked = ctx.server;
         let text = minutes.map_or("never".into(), |minutes| minutes.to_string());
@@ -237,7 +241,7 @@ impl Agenda {
     pub(crate) fn came(&mut self, ctx: &mut Ctx<'_>, slot: &str, came: &Came) {
         let Came::Found(text) = came else { return };
         match slot {
-            REMINDER => {
+            REMINDER if !self.chosen => {
                 match text.as_str() {
                     "" => {}
                     "never" => self.minutes = None,
@@ -308,6 +312,17 @@ impl Agenda {
         all.into_iter()
             .map(|(at, entry)| (at, entry.clone()))
             .collect()
+    }
+
+    /// The marks of all events that someone can be reminded of, as in [`Entry::key`], and since when
+    /// the device knows all of them. An event that isn't among them is gone, moved or declined.
+    /// Nothing if some are missing in what the server has sent.
+    pub fn remindable(&self) -> Option<(i64, BTreeSet<String>)> {
+        let list = self.near.get().filter(|list| !list.more && !list.limited)?;
+        let since = list.since.map_or(self.around.0, |at| at.max(self.around.0));
+        let entries = self.near_entries();
+        let marks = remindable(&entries).map(|entry| entry.key.mark());
+        Some((since, marks.collect()))
     }
 
     /// Only times matter for these, so any zone does.

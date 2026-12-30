@@ -476,6 +476,9 @@ It is in the same module too: the person's own events at Google and the meetings
   off and less to read take back every reminder, even if its moment has come: Android can be late. No sound and a pause
   take back those that are to come. One whose moment has come may lie there already, so it stays, but it can't come any
   more. They come back with the calendar.
+- **A reminder goes with its event,** also if its moment has come and the system is only late: once the event is deleted,
+  moved or declined, its calendar isn't shown any more, or somebody chooses "Never". That needs no connection either.
+  While Do Not Disturb silences it, one that lies there stays, and one that is late doesn't come any more.
 
 ## Files of a workspace
 
