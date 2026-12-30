@@ -394,6 +394,32 @@ fn after_a_restart_the_words_are_there_unless_they_were_saved() {
     app.settings.restore(&page, "not something this app wrote");
 }
 
+/// The device couldn't read what was left, because it was offline for too long.
+#[test]
+fn words_that_come_back_late_stand_beside_the_new_ones() {
+    let page = Page::Workspace;
+    let app = || {
+        let mut app = App::member(false, &[Permission::ManageWorkspace]);
+        app.server.insert("access.settings", settings(&[]));
+        app.open(&page);
+        app
+    };
+    let mut before = app();
+    before.write(&page, Field::Name, "Ridge");
+    before.write(&page, Field::About, "A hill");
+    let kept = before.settings.keep(&page).unwrap();
+
+    let mut app = app();
+    app.write(&page, Field::Name, "Harbour");
+    app.write(&page, Field::About, "By the sea");
+    app.settings.restore(&page, &kept);
+    let about = app.field(&page, &Field::About);
+    assert!(about.text.contains("A hill") && about.text.contains("By the sea"));
+    assert_eq!(about.meanwhile, None);
+    // A name is one value, and they have just given another one.
+    assert_eq!(app.field(&page, &Field::Name).text, "Harbour");
+}
+
 #[test]
 fn when_the_right_is_gone_the_page_empties_and_hands_back_the_words() {
     let mut app = App::member(false, &[Permission::ManageWorkspace]);

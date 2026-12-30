@@ -6,7 +6,10 @@ use std::sync::{
 };
 
 use aulora_settings::{Field, Page};
-use aulora_storage::{MAX_DRAFT, fixtures::on_disk};
+use aulora_storage::{
+    MAX_DRAFT,
+    fixtures::{Lease, on_disk, with_lease},
+};
 
 use super::*;
 use crate::{
@@ -24,6 +27,15 @@ impl Phone {
         let account = one_account().0.accounts.all()[0].number;
         let stores = BTreeMap::from([(account, (store, Hands::default()))]);
         (Self::start(stores), is_full)
+    }
+
+    /// Its store can't be read any more once the lease has run out.
+    fn with_lease() -> (Self, Lease) {
+        let owner = Owner::new("https://chat.example.org", "mira").unwrap();
+        let (store, lease) = with_lease(owner);
+        let account = one_account().0.accounts.all()[0].number;
+        let stores = BTreeMap::from([(account, (store, Hands::default()))]);
+        (Self::start(stores), lease)
     }
 
     fn opens_note(&mut self) -> Paper {
@@ -123,6 +135,42 @@ fn a_setting_that_is_not_saved_is_written_down_later_too() {
     let phone = phone.again();
     let desk = phone.client.sections.setting.of(phone.account).unwrap();
     assert!(desk.keep(&Page::Profile).unwrap().contains("Likes huts"));
+}
+
+/// The phone was without a connection for so long that nothing on it may be read at the start.
+#[test]
+fn older_words_stand_beside_those_from_before_they_could_be_read() {
+    let (mut phone, lease) = Phone::with_lease();
+    let note = Paper::People(Text::Note(id("theo")));
+    let reason = Paper::People(Text::Reason(id("theo")));
+    let profile = Paper::Setting(Page::Profile, vec![Field::Name, Field::About]);
+    phone.put(&note, 0, "Moves in May");
+    phone.put(&reason, 0, "Too loud");
+    phone.put(&profile, 1, "Likes huts");
+    phone.pass(400);
+
+    lease.runs_out();
+    let mut phone = phone.again_without_network();
+    phone.put(&note, 0, "Has a boat");
+    phone.put(&reason, 0, "Again");
+    phone.put(&profile, 1, "And maps");
+    phone.pass(400);
+    // With the connection, the store may be read again.
+    phone.hear(welcome());
+    phone.pass(5_000);
+    phone.pass(5_000);
+    let mut phone = phone.again();
+    let account = phone.account;
+    let about = phone.client.sections.setting.of(account).unwrap();
+    assert!(
+        about
+            .keep(&Page::Profile)
+            .unwrap()
+            .contains("Likes huts And maps")
+    );
+    assert_eq!(phone.note(), "Moves in May Has a boat");
+    let fill = phone.sheet(&reason).fields.remove(0).fill;
+    assert_eq!(fill.unwrap().text, "Too loud Again");
 }
 
 /// Before the store has said what an earlier run left.

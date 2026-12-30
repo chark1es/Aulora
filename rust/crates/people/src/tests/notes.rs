@@ -188,6 +188,23 @@ fn words_survive_a_restart_and_no_connection() {
     assert_eq!(app.people.keep(), None);
 }
 
+/// The device couldn't read what was left, because it was offline for too long.
+#[test]
+fn words_that_come_back_late_stand_beside_the_new_ones() {
+    let mut app = opened(Some("old"));
+    app.write("old, moves in May");
+    let kept = app.people.keep().unwrap();
+
+    let mut app = App::new();
+    app.write("Has a boat");
+    app.people.restore(&kept);
+    let text = app.note().text;
+    assert!(text.contains("moves in May") && text.contains("Has a boat"));
+    app.open_note();
+    app.answer("people.note", 200, &note(Some("old")));
+    assert_eq!(app.note().meanwhile, None);
+}
+
 #[test]
 fn a_note_that_cant_be_opened_isnt_an_empty_one() {
     let mut app = App::new();

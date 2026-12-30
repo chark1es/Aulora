@@ -57,7 +57,8 @@ code, and then what waited goes on by itself. `Settings::dismiss_proof` gives it
 **Shown once.** After `Say::Reveal`, `Settings::revealed` has a link, a token or backup codes, and
 `Settings::enrolling` the key for an authenticator app. They go when the page is closed.
 
-**When the app ends.** Keep `Settings::keep` for each page with changes, and give it to `Settings::restore`. A phone also
+**When the app ends.** Keep `Settings::keep` for each page with changes, and give it to `Settings::restore`,
+also if it could be read only later: a text typed meanwhile then stands beside the older one. A phone also
 keeps `Settings::visit` in its secure storage while the browser is in front.
 
 ## What it holds to
