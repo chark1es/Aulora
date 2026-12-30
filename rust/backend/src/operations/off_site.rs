@@ -570,6 +570,7 @@ mod tests {
                 origin: self.site.into(),
                 workspace: Some(self.workspace.into()),
                 migration: 1,
+                shape: None,
                 dump: File::from(dump),
                 vault: Some(File::from(vault)),
                 without_vault: false,

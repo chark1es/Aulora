@@ -274,7 +274,8 @@ auloractl go-live
   file is deleted from it, also not after the usual 30 days**. `doctor` and the owners' overview say so
   from the first day, and owners get a mail after 14 days and then each week. What a failed update left
   behind holds up nothing, and `--forget` removes it too. A restore works in a database `aulora_restore_<time>`, with a
-  comment that says so. What only has such a name is never removed.
+  comment that says so, and one that is kept has another. What only has such a name is never removed, and `--undo` never
+  goes back to it. If the first previews kept it, both commands say how to tell Aulora so.
 - **Files that are lost are named, and stop a restore.** The server keeps the data that it had. `--force`
   goes on without them, for good: their versions then say that they are lost, and older ones can be
   brought back. The same goes for `--undo` and for `auloractl rollback --restore-backup`. Both read every file whole,
@@ -449,7 +450,8 @@ the old key stays [until nothing needs it](#changing-the-root-key). Move
 the key.
 
 **What a new machine needs, if this one is lost:** `.env`, `vault-unseal.json`, and a backup from the second store. `.env` has the root key only wrapped, and what unwraps it is in Vault's storage alone. So every backup has a copy of
-that storage, closed as it is on the disk. The service `vault-copy` makes it, and it is always from after the dump.
+that storage, closed as it is on the disk. The service `vault-copy` makes it, and it is always from after the dump. It
+unpacks each new copy once and compares it with the storage, and makes a new one if the copy changed since.
 Backups from before `vault setup`, and those of the first previews, don't have it. So run `auloractl backup` after the setup. `auloractl check` warns if the newest backup lacks it. If one from after the setup does, owners also read so in the server settings and get mail.
 Such a backup pushes no other out, and the last ones that have the storage stay.
 `auloractl restore <name> --replace` puts it back first, opens Vault, and only then goes on with the data. It never

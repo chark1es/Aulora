@@ -499,7 +499,9 @@ impl Updater<'_> {
 
     /// Opens the new version. Running it again is safe, and it never goes back.
     fn accept(&self, update: Update) -> anyhow::Result<()> {
-        let schema_changed = Some(self.operator(&["schema"])?) != update.schema;
+        let schema = self.operator(&["schema"])?;
+        let before = update.schema.as_deref();
+        let schema_changed = before.is_none_or(|before| !is_same_schema(before, &schema));
         self.step("The new version is well. Starting everything else");
         self.end_trial()?;
         self.up(&["--remove-orphans"])?;
@@ -698,7 +700,8 @@ impl Updater<'_> {
         // knows, and then this stops: an earlier version of this program could have let people
         // in already, with the same words in the journal.
         let schema = self.operator(&["schema"])?;
-        if Some(&schema) != update.schema.as_ref() {
+        let before = update.schema.as_deref();
+        if before.is_none_or(|before| !is_same_schema(before, &schema)) {
             self.step("Restoring the database");
             self.operator(&["restore", backup, "--rewind"])?;
         }
@@ -863,8 +866,10 @@ impl Updater<'_> {
             self.compose(&["rm", "--stop", "--force", "server", "backup"])?;
             rollback.old.put(self.folder)?;
             let mut refused = None;
-            let as_before =
-                |schema: &String| Ok::<_, anyhow::Error>(self.operator(&["schema"])? == *schema);
+            let as_before = |schema: &String| {
+                let now = self.operator(&["schema"])?;
+                Ok::<_, anyhow::Error>(is_same_schema(schema, &now))
+            };
             // After a power cut it may be in place already.
             if let Some(schema) = &rollback.schema
                 && as_before(schema)?
@@ -1016,6 +1021,13 @@ impl Updater<'_> {
         self.compose(&["restart", "server"])?;
         self.gate()
     }
+}
+
+/// Whether two answers of `aulora schema` are about the same migrations. The two can be from
+/// different versions, and a later one may say more at the end. What both say has to agree.
+fn is_same_schema(one: &str, other: &str) -> bool {
+    let mut parts = one.trim().split(':').zip(other.trim().split(':'));
+    parts.all(|(one, other)| one == other)
 }
 
 /// Where a server with these settings looks for new versions.
@@ -1387,6 +1399,17 @@ mod tests {
             .keep_only_offered(&release::example("2.1.0"))
             .unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_migration_with_a_lower_number_is_another_schema() {
+        assert!(is_same_schema("1751:120:aa", "1751:120:aa"));
+        // One came between the others, or one took the place of another.
+        assert!(!is_same_schema("1751:120:aa", "1751:121:bb"));
+        assert!(!is_same_schema("1751:120:aa", "1751:120:bb"));
+        // The version before didn't say as much. That alone is no change.
+        assert!(is_same_schema("1751:120", "1751:120:aa"));
+        assert!(!is_same_schema("1751:119", "1751:120:aa") && !is_same_schema("", "1751:120"));
     }
 
     #[test]

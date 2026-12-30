@@ -165,7 +165,14 @@ proxy_ready
 [ "$(kept)" = 2 ]
 ctl restore --forget
 [ "$(kept)" = 0 ]
-if ctl restore --undo; then fail 'it went back to nothing'; fi
+# Somebody's own, with a fitting name and the same owner.
+own=aulora_before_20200101t000000z
+DATABASE=postgres sql "CREATE DATABASE $own OWNER aulora_owner"
+if ctl restore --undo > "$work/output" 2>&1; then fail 'it went back to a database that it never kept'; fi
+grep -q "the database $own has a name like" "$work/output" || { cat "$work/output"; fail 'it does not name it'; }
+ctl restore --forget
+[ "$(kept)" = 1 ] || fail 'it removed a database that it never kept'
+DATABASE=postgres sql "DROP DATABASE $own"
 server_ready
 proxy_ready
 aulora doctor > "$work/doctor" || true
@@ -272,6 +279,31 @@ ctl backup
 [ "$(result)" = 'succeeded 1' ] || { result; fail 'nobody hears that it is gone once more'; }
 object -f -T "$work/two" "$(url files/two)"
 sleep 1
+ctl backup
+[ "$(result)" = 'succeeded 0' ]
+
+step 'a file that was given up and repaired since survives a restore'
+# Its only copies are damaged, from before the first backup on.
+object -f -T "$work/spoiled" "$(url files/four)"
+sql "INSERT INTO ci_files VALUES ('files/four', '\\x$(sha256sum "$work/three" | cut -d' ' -f1)', 10)"
+ctl backup
+[ "$(result)" = 'incomplete 1' ] || { result; fail 'the damage is no news'; }
+ctl restore "$(newest)" --replace --force > "$work/output" 2>&1 || { cat "$work/output"; fail 'force is not enough'; }
+ctl go-live
+ctl restore --forget
+ctl backup
+between=$(newest)
+[ "$(result)" = 'succeeded 0' ] || { result; fail 'it still misses what was given up'; }
+in_backups "cat /backup/runs/$between/manifest.json" > "$work/manifest"
+if grep -q '"files/four"' "$work/manifest"; then fail 'it takes the damaged bytes for a copy'; fi
+# Somebody finds the right one, and restores for another reason before the next backup.
+object -f -T "$work/three" "$(url files/four)"
+ctl restore "$between" --replace > "$work/output" 2>&1 || { cat "$work/output"; fail 'the restore'; }
+object -f "$(url files/four)" | cmp - "$work/three" || fail 'the restore put damaged bytes over the right ones'
+ctl go-live
+ctl restore --forget
+object -f -X DELETE "$(url files/four)"
+sql "DELETE FROM ci_files WHERE key = 'files/four'"
 ctl backup
 before=$(newest)
 [ "$(result)" = 'succeeded 0' ]

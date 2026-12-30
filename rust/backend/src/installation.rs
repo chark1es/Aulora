@@ -1,6 +1,6 @@
 //! Which installation a database belongs to, and whether it may act outside.
 use crate::Settings;
-use sqlx::{PgPool, migrate::Migration};
+use sqlx::{PgConnection, PgPool, migrate::Migration};
 use std::collections::BTreeMap;
 
 /// The database's migrations next to the server's.
@@ -52,6 +52,18 @@ pub(crate) async fn schema(pool: &PgPool, known: &[Migration]) -> anyhow::Result
         .map(|step| (step.version, step.checksum.as_ref()))
         .collect();
     Ok(compare(&known, &ran.into_iter().collect()))
+}
+
+/// Tells databases of different versions apart. Each migration that ran is in it with its contents,
+/// because the highest number stays the same if a version brings one with a lower number.
+pub(crate) async fn fingerprint(db: &mut PgConnection) -> sqlx::Result<String> {
+    sqlx::query_scalar(
+        "SELECT encode(sha256(convert_to(coalesce(string_agg(
+                version || ':' || encode(checksum, 'hex'), ',' ORDER BY version), ''), 'UTF8')), 'hex')
+         FROM _sqlx_migrations WHERE success",
+    )
+    .fetch_one(db)
+    .await
 }
 
 /// Why this server must not send anything, if it is a copy. A database that

@@ -82,6 +82,11 @@ pub fn module() -> Module {
             "dump schema",
             include_str!("../../migrations/1610_dump_schema.sql"),
         )
+        .migration(
+            1611,
+            "dump shape",
+            include_str!("../../migrations/1611_dump_shape.sql"),
+        )
         .kept("host_updates")
         .query::<Backups>()
         .command::<RequestBackup>()
