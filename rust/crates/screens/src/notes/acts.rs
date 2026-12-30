@@ -6,7 +6,7 @@ use aulora_api::notes::{
     MoveFolder, RenameFolder,
 };
 use aulora_client_notes::{Retag, Shelves, Which};
-use aulora_notebook::{Act as Command, Against, Doing, Notebook, Now, Out, words};
+use aulora_notebook::{Act as Command, Against, Doing, Notebook, Now, Out, Page, words};
 
 use super::{
     Act, Name, Pane, Seen, Sure,
@@ -343,9 +343,11 @@ impl Client {
                 self.close_notes(account, &Pane::Conflict(note.clone()));
                 self.with_notes(account, now, |book, now| book.take_theirs(note, now))
             }
-            Sure::Restore(note, seen) => {
+            Sure::Restore(note, version, seen) => {
                 self.ask_notes(account, now, After::Nothing, |book, now| {
-                    book.restore(note, *seen, now)
+                    let history = book.page(note).and_then(Page::history);
+                    let version = history.and_then(|history| history.version(*version));
+                    book.restore(note, version, *seen, now)
                 })
             }
         }

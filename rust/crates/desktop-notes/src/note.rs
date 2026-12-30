@@ -822,17 +822,21 @@ impl NoteView {
             _ => None,
         };
         let may = self.book(cx)?.may(Doing::Edit, self.now(cx)).is_ok();
-        let restore = (may && history.version().is_some()).then(|| {
+        let restore = (may && history.version(number).is_some()).then(|| {
             self.button(
                 "restore",
                 "Bring this version back",
                 Kind::Main,
                 cx,
-                |this, w, cx| {
-                    let note = this.page(cx).and_then(Page::note);
+                move |this, w, cx| {
+                    let page = this.page(cx);
+                    let note = page.and_then(Page::note);
                     let Some(seen) = note.map(|note| note.summary.revision) else {
                         return;
                     };
+                    // Another window can look at another version, or at none, before the answer.
+                    let version = page.and_then(Page::history);
+                    let version = version.and_then(|history| history.version(number));
                     let ask = (
                         "Bring this version back?",
                         "The note gets this title and text again. What it has now stays in the \
@@ -840,7 +844,9 @@ impl NoteView {
                         "Bring it back",
                     );
                     this.ask(ask, w, cx, move |this, cx| {
-                        this.act(cx, move |book, note, now| book.restore(note, seen, now));
+                        this.act(cx, move |book, note, now| {
+                            book.restore(note, version, seen, now)
+                        });
                     });
                 },
             )

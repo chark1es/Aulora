@@ -45,8 +45,8 @@ pub enum Sure {
     /// Throws away what someone wrote in a note that is gone.
     Discard(Id),
     TakeTheirs(Id),
-    /// Brings back the version of a note that someone looks at, over this revision of the note.
-    Restore(Id, i64),
+    /// Brings back this version of a note, over this revision of the note.
+    Restore(Id, i64, i64),
 }
 
 /// What can be open of notes, on top of a workspace's first screen.
