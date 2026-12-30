@@ -164,6 +164,24 @@ What it would take:
 - **What can be done meanwhile.** Writing and sending would wait, as they do in an open page. Everything else would have to
   say why it can't.
 
+## Web client: a new room of a call while the window has no focus
+
+Every line to a call opens the microphone anew. Firefox answers `getUserMedia` only once its window has the focus, as
+[its own report](https://bugzilla.mozilla.org/show_bug.cgi?id=1195654) says. That one is old, and nobody has tried a
+Firefox of today. If it is still so, and the server moves a call to another room, or a line has to be made again, while
+somebody works in another program, nobody hears them until they come back, and neither side is told. Found by reading on
+30 December 2026. Our tests can't show it, because Playwright's pages always have the focus.
+
+Left open, because the cure changes who holds the device: `Desk` would open the microphone once for each call and lend
+it to its lines, as the guest page does with `Call::send`. The filter, muting, another device and switching it off after
+the call all hang on that, so it needs a try with a real Firefox first.
+
+## Web client: a correction of a transcript when its reader loses it
+
+Whoever may not read a transcript any more loses what they were just writing in "Correct what was said" without a word.
+Everything else that somebody writes comes back to be copied. It is one spoken sentence, and the page asks before it
+closes, so 2.0 doesn't wait for it.
+
 ## Files section of the native apps
 
 1.x has none of these, and the feature audit asks for none.
