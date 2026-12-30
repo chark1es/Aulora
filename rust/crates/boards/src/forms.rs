@@ -38,6 +38,10 @@ pub(crate) struct Forms<S> {
     /// What is on its way to take the place of a text, while nobody knows whether the server has
     /// it. Then the text from before is a change, too.
     going: BTreeMap<S, String>,
+    /// For a text that makes something new, such as a line of a checklist: the ID that this gets,
+    /// and what was sent with it. Whoever sends the same again sends the same ID, or there would be
+    /// two of them.
+    tried: BTreeMap<S, (String, String)>,
     /// As it was handed to the store last. [`Boards`](crate::Boards) sees to it that the store
     /// takes it.
     kept: String,
@@ -50,6 +54,7 @@ impl<S> Default for Forms<S> {
         Self {
             all: BTreeMap::new(),
             going: BTreeMap::new(),
+            tried: BTreeMap::new(),
             kept: String::new(),
             due: None,
         }
@@ -66,6 +71,8 @@ struct Line<S> {
     /// What was on its way, if something else was typed since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     going: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tried: Option<(String, String)>,
 }
 
 impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
@@ -107,6 +114,7 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
             // As it was. Then there is nothing to save, and nothing to lose.
             if form.writing.text == form.writing.base && !self.going.contains_key(&spot) {
                 self.all.remove(&spot);
+                self.tried.remove(&spot);
             }
         }
         self.touch(now);
@@ -131,6 +139,45 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
         }
     }
 
+    /// The ID that this text was sent with before.
+    pub(crate) fn tried(&self, spot: &S, text: &str) -> Option<String> {
+        let (id, sent) = self.tried.get(spot)?;
+        (sent == text).then(|| id.clone())
+    }
+
+    /// It is on its way, and makes something new with this ID.
+    pub(crate) fn tries(&mut self, spot: &S, id: &str, text: &str, now: u64) {
+        self.set(spot, FormState::Saving, now);
+        let tried = (id.to_owned(), text.to_owned());
+        self.tried.insert(spot.clone(), tried);
+        // If the app ends before the answer, the next start has to know which one it is.
+        self.due = Some(now);
+    }
+
+    /// The server has what this text once made, by the ID of that. So an earlier start got that
+    /// far, or an answer was lost. `is_there` knows the IDs that the server has. True if a view
+    /// looks different for it.
+    pub(crate) fn meet_new(&mut self, spot: &S, is_there: impl Fn(&str) -> bool, now: u64) -> bool {
+        let Some((_, sent)) = self.tried.get(spot).filter(|(id, _)| is_there(id)) else {
+            return false;
+        };
+        let Some(form) = self.all.get(spot) else {
+            return false;
+        };
+        // Its answer says more.
+        if form.state == FormState::Saving {
+            return false;
+        }
+        if form.writing.text.trim() == sent {
+            self.remove(spot, now);
+        } else {
+            // Something else was typed since, and that makes another one.
+            self.tried.remove(spot);
+            self.set(spot, FormState::Writing, now);
+        }
+        true
+    }
+
     pub(crate) fn set(&mut self, spot: &S, state: FormState, now: u64) {
         self.going.remove(spot);
         if let Some(form) = self.all.get_mut(spot) {
@@ -141,6 +188,7 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
 
     pub(crate) fn remove(&mut self, spot: &S, now: u64) -> Option<Form> {
         self.going.remove(spot);
+        self.tried.remove(spot);
         let gone = self.all.remove(spot);
         if gone.is_some() {
             self.touch(now);
@@ -175,6 +223,7 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
 
     /// The server has this text, and the next one begins empty, as with comments.
     pub(crate) fn sent(&mut self, spot: &S, text: &str, now: u64) {
+        self.tried.remove(spot);
         let Some(form) = self.all.get_mut(spot) else {
             return;
         };
@@ -265,6 +314,9 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
             if let Some(going) = line.going {
                 self.going.insert(line.spot.clone(), going);
             }
+            if let Some(tried) = line.tried {
+                self.tried.insert(line.spot.clone(), tried);
+            }
             self.all.insert(line.spot, Form { writing, state });
         }
         self.kept = kept;
@@ -305,6 +357,7 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
                 writing: form.writing.clone(),
                 sent: matches!(form.state, FormState::Saving | FormState::Unsure),
                 going: self.other(spot, &form.writing.text).cloned(),
+                tried: self.tried.get(spot).cloned(),
             })
             .collect();
         if lines.is_empty() {
@@ -344,6 +397,7 @@ impl<S: Ord + Clone + Serialize + DeserializeOwned> Forms<S> {
         self.due = None;
         self.kept.clear();
         self.going.clear();
+        self.tried.clear();
         std::mem::take(&mut self.all)
             .into_iter()
             .filter(|(_, form)| {
@@ -483,6 +537,38 @@ mod tests {
         forms.set(&spot(), FormState::Saving, 0);
         forms.write(spot(), "", String::new(), 1);
         assert!(!forms.has_unsaved());
+    }
+
+    #[test]
+    fn what_was_added_before_the_app_ended_is_not_added_again() {
+        let mut forms = forms();
+        forms.write(spot(), "", " Ladder".into(), 0);
+        forms.tries(&spot(), "i1", "Ladder", 1);
+        assert!(!forms.meet_new(&spot(), |_| true, 1), "its answer says it");
+        // It is written down at once, because the app can end here.
+        let kept = forms.keep(1, false).unwrap();
+        let again = || {
+            let mut again = self::forms();
+            again.found(kept.clone());
+            assert_eq!(again.get(&spot()).unwrap().state, FormState::Unsure);
+            again
+        };
+        let mut there = again();
+        assert!(there.meet_new(&spot(), |id| id == "i1", 2));
+        assert_eq!(there.get(&spot()), None);
+        // It never got there, and goes with the same ID. Another text is something else.
+        let mut lost = again();
+        assert!(!lost.meet_new(&spot(), |id| id == "i2", 2));
+        assert_eq!(lost.tried(&spot(), "Ladder").as_deref(), Some("i1"));
+        assert_eq!(lost.tried(&spot(), "Long ladder"), None);
+        // Something else was typed over it, and the first one got there.
+        let mut more = again();
+        more.write(spot(), "", "Rope".into(), 2);
+        assert!(more.meet_new(&spot(), |id| id == "i1", 2));
+        let form = more.get(&spot()).unwrap();
+        assert_eq!(form.writing.text, "Rope");
+        assert_eq!(form.state, FormState::Writing);
+        assert_eq!(more.tried(&spot(), "Ladder"), None);
     }
 
     #[test]

@@ -497,6 +497,7 @@ impl Boards {
             return Ok(());
         }
         let writing = form.writing.clone();
+        let tried = sheet.forms.tried(spot, writing.text.trim());
         let text = writing.text.clone();
         let trimmed = Writing {
             base: writing.base.clone(),
@@ -516,10 +517,14 @@ impl Boards {
             }),
             Spot::NewItem if trimmed.text.is_empty() => return Ok(()),
             Spot::NewItem => {
-                let id = self.fresh_id()?.to_string();
+                let id = self.new_or(tried)?;
                 let text = trimmed.text;
                 Change::Item(ItemChange::Add { id, text })
             }
+        };
+        let adds = match &change {
+            Change::Item(ItemChange::Add { id, text }) => Some((id.clone(), text.clone())),
+            _ => None,
         };
         self.edit(card, change, Some((spot.clone(), text)), now)?;
         // Unless it is over already, because the card was that way.
@@ -528,13 +533,20 @@ impl Boards {
             queue.any(|one| one.from.as_ref().is_some_and(|(own, _)| own == spot))
         });
         if waits && let Some(sheet) = self.cards.get_mut(card) {
-            if *spot == Spot::NewItem {
-                sheet.forms.set(spot, FormState::Saving, now.ticks);
-            } else {
-                sheet.forms.sends(spot, now.ticks);
+            match adds {
+                Some((id, text)) => sheet.forms.tries(spot, &id, &text, now.ticks),
+                None => sheet.forms.sends(spot, now.ticks),
             }
         }
         Ok(())
+    }
+
+    /// The ID for something new: the one that it was sent with before, or a fresh one.
+    fn new_or(&mut self, tried: Option<String>) -> Result<String, String> {
+        match tried {
+            Some(id) => Ok(id),
+            None => Ok(self.fresh_id()?.to_string()),
+        }
     }
 
     // Comments.
@@ -788,10 +800,11 @@ impl Boards {
         let before = open.changing.iter();
         let seen = before.fold(live.board().clone(), |board, own| own.setting.after(board));
         if let Some(spot) = &spot {
-            if matches!(spot, BoardSpot::NewColumn | BoardSpot::NewLabel) {
-                open.forms.set(spot, FormState::Saving, now.ticks);
-            } else {
-                open.forms.sends(spot, now.ticks);
+            match &setting {
+                Setting::AddColumn { id, name } | Setting::AddLabel { id, name, .. } => {
+                    open.forms.tries(spot, id, name, now.ticks);
+                }
+                _ => open.forms.sends(spot, now.ticks),
             }
         }
         open.changing.push_back(Changing {
@@ -972,6 +985,7 @@ impl Boards {
             base: form.writing.base.clone(),
             text: form.writing.text.trim().to_owned(),
         };
+        let tried = open.forms.tried(spot, &writing.text);
         if writing.text.is_empty() && *spot != BoardSpot::Description {
             return Err(NO_NAME.to_owned());
         }
@@ -984,7 +998,7 @@ impl Boards {
                 name: writing,
             },
             BoardSpot::NewColumn => Setting::AddColumn {
-                id: self.fresh_id()?.to_string(),
+                id: self.new_or(tried)?,
                 name: writing.text,
             },
             BoardSpot::Label(id) => Setting::RenameLabel {
@@ -992,7 +1006,7 @@ impl Boards {
                 name: writing,
             },
             BoardSpot::NewLabel => Setting::AddLabel {
-                id: self.fresh_id()?.to_string(),
+                id: self.new_or(tried)?,
                 name: writing.text,
                 color: None,
             },

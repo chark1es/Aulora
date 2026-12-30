@@ -925,6 +925,47 @@ fn a_new_line_of_the_checklist_leaves_an_empty_field() {
     assert_eq!(rig.sheet().text(&Spot::Item("rope".into())), "Long rope");
 }
 
+/// The app ends before the answer, and nobody knows whether the server has the line.
+#[test]
+fn a_line_that_was_sent_before_a_restart_is_there_once() {
+    for got_there in [true, false] {
+        let mut rig = Rig::ready();
+        rig.open_card();
+        rig.write(Spot::NewItem, "Ladder ");
+        rig.save(Spot::NewItem);
+        let (_, sent) = rig.sent();
+        let lines = updated(&sent).checklist.clone().unwrap();
+        rig.restart();
+        rig.enter();
+        rig.open();
+        rig.hears_board(9, snapshot());
+        rig.call(|boards, now| boards.open_card(&id("c1"), None, now));
+        assert_eq!(rig.state(&Spot::NewItem), Some(&FormState::Unsure));
+        let mut now = card();
+        if got_there {
+            now.checklist.clone_from(&lines);
+            now.summary.revision = 2;
+        }
+        rig.arrives("card:c1", 9, whole(now));
+        if got_there {
+            assert_eq!(rig.state(&Spot::NewItem), None);
+            assert_eq!(rig.sheet().text(&Spot::NewItem), "");
+            continue;
+        }
+        // The same line, so also if the first one is only late.
+        rig.save(Spot::NewItem);
+        let (act, sent) = rig.sent();
+        assert_eq!(updated(&sent).checklist.as_ref(), Some(&lines));
+        rig.done(act, 2);
+        rig.write(Spot::NewItem, "Ladder");
+        rig.save(Spot::NewItem);
+        let (_, sent) = rig.sent();
+        let again = updated(&sent).checklist.as_ref().unwrap();
+        assert_eq!(again.len(), 3);
+        assert_ne!(again[1].id, again[2].id, "whoever wants two gets two");
+    }
+}
+
 #[test]
 fn two_windows_share_what_someone_writes() {
     let mut rig = Rig::ready();
@@ -1951,6 +1992,43 @@ fn a_setting_waits_for_the_board_that_was_newer() {
     let open = rig.boards.board(&id("b")).unwrap();
     assert_eq!(open.board().unwrap().columns[1].wip_limit, Some(5));
     assert!(rig.told().is_empty());
+}
+
+#[test]
+fn a_column_or_label_that_was_sent_before_a_restart_is_there_once() {
+    for (spot, got_there) in [
+        (BoardSpot::NewColumn, true),
+        (BoardSpot::NewColumn, false),
+        (BoardSpot::NewLabel, true),
+        (BoardSpot::NewLabel, false),
+    ] {
+        let mut rig = Rig::ready();
+        let save = |rig: &mut Rig| {
+            rig.call(|boards, now| boards.save_board(&id("b"), &spot, now));
+            match rig.sent().1 {
+                Act::UpdateBoard(sent) => (sent.columns, sent.labels),
+                other => panic!("{other:?}"),
+            }
+        };
+        rig.call(|boards, now| boards.write_board(&id("b"), &spot, "Later".into(), now));
+        let sent = save(&mut rig);
+        rig.restart();
+        rig.enter();
+        rig.open();
+        let mut now = snapshot();
+        if got_there {
+            now.board.revision = 2;
+            let (columns, labels) = sent.clone();
+            now.board.columns = columns.unwrap_or(now.board.columns);
+            now.board.labels = labels.unwrap_or(now.board.labels);
+        }
+        rig.hears_board(9, now);
+        let form = rig.boards.board(&id("b")).unwrap().form(&spot).cloned();
+        assert_eq!(form.is_none(), got_there, "{spot:?}: {form:?}");
+        if !got_there {
+            assert_eq!(save(&mut rig), sent, "the same ID");
+        }
+    }
 }
 
 #[test]

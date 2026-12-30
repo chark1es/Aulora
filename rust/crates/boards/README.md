@@ -116,6 +116,8 @@ Each of these has a test:
 - Words come back whatever ended the access: also those on cards that nobody has open, and those in the outbox.
 - A new card or a comment is in the store until the outbox has it, and in the outbox until the server has it or the
   person throws it away.
+- A new line of a checklist, a new column and a new label keep their ID until the server has them. So the same text
+  sent again, also after a restart, makes no second one.
 - An event that comes twice counts once, and the answer to an earlier search doesn't show.
 
 ## In the store
