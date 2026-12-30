@@ -38,7 +38,8 @@ Tell it what happens:
   lost, nobody knows whether a comment arrived: it says so, and the person looks and sends it again or not. What was
   refused stays on the device with its reason, also after a restart, until someone calls `try_again` or `give_up`.
   `Wish::text` is what they wrote, for copying it.
-- **It keeps what someone writes** with `open_draft`, `draft` and `typed`. A form is JSON. `has_drafts` says whether
+- **It keeps what someone writes** with `open_draft`, `draft` and `typed`. A form is JSON. The title of a card from an
+  issue (`card_draft`) is only there if somebody wrote another one than GitHub has. `has_drafts` says whether
   anything is written or was refused anywhere, for the question before someone signs out.
 - **Words are in the draft or in the outbox, and never in neither.** The outbox takes them out of the draft in the
   same step. If it can't, they are back in the draft. While `is_sending` is true, nobody may send that form again,

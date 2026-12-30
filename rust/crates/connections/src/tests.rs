@@ -1774,6 +1774,46 @@ fn a_card_is_made_after_reading_what_others_will_see() {
 }
 
 #[test]
+fn the_title_of_a_card_outlasts_its_form_until_the_card_is_there() {
+    let mut app = App::connected();
+    let name = card_draft(PULL);
+    let open = |app: &mut App| {
+        app.call(|services, accounts, now| services.open_making(accounts, PULL, now));
+    };
+    open(&mut app);
+    assert_eq!(app.services.draft(&name), Some(""));
+    let title = "Print the maps";
+    app.call(|services, accounts, now| services.typed(accounts, &name, title.into(), now));
+    // Its tab is closed.
+    app.call(|services, accounts, now| services.close_making(accounts, PULL, now));
+    assert!(app.services.making(PULL).is_none());
+    assert_eq!(app.services.has_drafts(), Some(true));
+    open(&mut app);
+    assert_eq!(app.services.draft(&name), Some(title));
+
+    let board = json!({"id": "b", "name": "Trail", "private": false, "archived": false,
+        "updatedAt": 1});
+    app.snapshot("boards", json!([board]));
+    let columns = json!({"board": {"columns": [{"id": "todo", "name": "To do"}]}, "cards": []});
+    app.snapshot("board:b", columns);
+    let preview = json!({"id": "p1", "private": true, "shared": pull("Faster maps")});
+    app.answer("github/preview", preview);
+    app.call(|services, accounts, now| services.make_card(accounts, PULL, title, now).1);
+    assert!(app.services.is_sending(&name));
+    // The tab is closed again before the server has answered.
+    app.call(|services, accounts, now| services.close_making(accounts, PULL, now));
+    assert_eq!(app.services.draft(&name), Some(title));
+    app.done("board.create_card", json!("c7"));
+    assert_eq!(app.services.draft(&name), Some(""));
+    assert_eq!(app.services.has_drafts(), Some(false));
+
+    app.call(|services, accounts, now| services.typed(accounts, &name, title.into(), now));
+    app.restart();
+    assert!(has_unsaved(&app.store, &id("mira")).unwrap());
+    assert_eq!(app.services.draft(&name), Some(title));
+}
+
+#[test]
 fn a_calendar_without_a_connection_shows_what_it_knows_and_reminds_once() {
     let mut app = App::connected();
     let from = START + 2 * HOUR;

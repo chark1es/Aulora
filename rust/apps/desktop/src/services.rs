@@ -391,6 +391,64 @@ fn a_card_is_made_from_a_pull_request_after_reading_who_sees_it(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn the_title_of_a_card_outlasts_its_tab(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let rights = [Permission::ViewKanban, Permission::EditKanban];
+    may(&stage, &["github", "kanban"], &rights, cx);
+    stage.answer("connections.list", &connection("active"), cx);
+    // The window keeps what was in its last tab, so there has to be another one.
+    stage.go("for-you", cx);
+    cx.run_until_parked();
+    stage.go("github/pull/ridgeline~maps~7", cx);
+    let url = "https://github.com/ridgeline/maps/pull/7";
+    let detail = json!({
+        "item": {
+            "repository": "ridgeline/maps", "number": 7, "kind": "pull", "title": "Faster maps",
+            "state": "open", "draft": false, "url": url, "author": "eli", "labels": [],
+            "updatedAt": "2027-01-15T08:00:00Z",
+        },
+        "body": "", "createdAt": "2027-01-15T08:00:00Z", "assignees": [], "comments": 0,
+        "pull": null,
+    });
+    stage.answer("github/item", &detail, cx);
+    stage.page(cx);
+    stage.tab_to("Make a card", cx);
+    stage.press("enter", cx);
+    let preview = json!({"id": "p1", "private": true, "shared": {
+        "url": url, "title": "Faster maps", "kind": "pull", "state": "open",
+    }});
+    stage.answer("github/preview", &preview, cx);
+    stage.page(cx);
+    stage.tab_to("Title of the card", cx);
+    type_in(stage.window, " for print", cx);
+    assert!(stage.page(cx).contains("for print"));
+    stage.rests(cx);
+    let close = match cfg!(target_os = "macos") {
+        true => "cmd-w",
+        false => "ctrl-w",
+    };
+    stage.press(close, cx);
+    assert!(!stage.page(cx).contains("for print"));
+
+    stage.go("github/pull/ridgeline~maps~7", cx);
+    stage.page(cx);
+    stage.tab_to("Make a card", cx);
+    stage.press("enter", cx);
+    stage.wait("the title", cx, |this, cx| {
+        this.page(cx).contains("for print")
+    });
+    // Nobody wants it any more.
+    stage.tab_to("Cancel", cx);
+    stage.press("enter", cx);
+    stage.page(cx);
+    stage.tab_to("Make a card", cx);
+    stage.press("enter", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Title of the card"), "{page}");
+    assert!(!page.contains("for print"), "{page}");
+}
+
+#[gpui::test]
 fn a_meeting_gets_a_note_after_reading_who_sees_it(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     let rights = [

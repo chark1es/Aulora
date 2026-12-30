@@ -939,9 +939,11 @@ impl Services {
     }
 
     /// Begins a card from an issue or pull request. [`Services::making`] has what to show. Several
-    /// views can have a form for the same link, and share what they chose.
+    /// views can have a form for the same link, and share what they chose. A title that somebody wrote
+    /// is the draft [`card_draft`].
     pub fn open_making(&mut self, accounts: &mut Accounts, url: &str, now: Now) -> Step {
         self.act(accounts, now, |this, ctx| {
+            this.drafts.open(ctx, &card_draft(url));
             match this.making.iter_mut().find(|making| making.url() == url) {
                 Some(making) => making.join(ctx),
                 None => this.making.push(Making::open(ctx, url)),
@@ -1006,7 +1008,10 @@ impl Services {
     ) -> (Option<Id>, Step) {
         let making = self.making(url);
         match making.and_then(|making| making.command(title)) {
-            Some(command) => self.fill_in(accounts, now, &command, Part::GitHub, ""),
+            Some(command) => {
+                let draft = card_draft(url);
+                self.fill_in(accounts, now, &command, Part::GitHub, &draft)
+            }
             None => (None, self.nothing(accounts, now)),
         }
     }
@@ -1541,4 +1546,10 @@ pub fn reply_draft(key: &Key) -> String {
 pub fn comment_draft(subject: &Subject) -> String {
     let repository = subject.repository.to_lowercase();
     format!("comment.{repository}#{}", subject.number)
+}
+
+/// The name of the draft for the title of a card from this link, if somebody wrote another one than
+/// GitHub has. It is empty for that one, because nobody has written it.
+pub fn card_draft(url: &str) -> String {
+    format!("card.{url}")
 }
