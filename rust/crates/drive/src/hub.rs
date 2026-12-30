@@ -266,6 +266,13 @@ impl Hub {
         self.unread.remove(what);
     }
 
+    /// Access to it has ended, so it is only asked for a few times more, and soon.
+    pub fn read_soon(&mut self, slot: &Slot) {
+        if let Some((tries, at)) = self.unread.get_mut(&Some(slot.clone())) {
+            (*tries, *at) = (0, at.map(|_| 0));
+        }
+    }
+
     pub fn read_again(&mut self) {
         for (_, at) in self.unread.values_mut() {
             *at = at.map(|_| 0);

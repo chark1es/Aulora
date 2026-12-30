@@ -76,6 +76,9 @@ Lists, files and Google documents are opened by each view and closed by each. Al
 - **What the device can't read isn't nothing.** Such a draft is `Sheet::is_unknown`: it is asked for again, after a while and
   with each connection, and nothing takes its place. Only `Drive::start_without_draft` gives it up, after somebody has
   chosen that. As long as nobody knows what was on its way before a restart, nothing new is written down either.
+- **Words are read before they are erased.** If access ends while a draft can't be read, the file disappears from the screen
+  at once, and the device is asked five times more, for about a quarter of a minute. Only then the draft goes unread, and the
+  person is told. This is also so for all files of a workspace that somebody has left.
 - **Before the app ends, call `Drive::rest`,** and wait until the store has done all of its jobs. The newest words can
   still wait for the write before them, and then they are in the last of these jobs.
 - **When access ends, everything goes at once,** on screen and on the device. Only `News::Closed`, "not found" and

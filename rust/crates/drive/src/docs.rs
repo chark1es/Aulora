@@ -21,7 +21,7 @@ use aulora_client_files::{
 use crate::{
     Fresh, Now, Rescued, Say,
     back::Gone,
-    file::{EDITS_SLOT, PERHAPS_LOST, STILL_READING, UNREADABLE, UNSENT, recalled},
+    file::{EDITS_SLOT, LAST_TRIES, PERHAPS_LOST, STILL_READING, UNREADABLE, UNSENT, recalled},
     hub::{Asked, Hub, NO_CHANCE, is_gone, later},
     keeper::Slot,
     words::{refusal, typed},
@@ -103,6 +103,8 @@ pub struct Doc {
     unknown: bool,
     /// It was gone before that, and why.
     late: Option<String>,
+    /// So often the device is still asked for the draft then.
+    tries: Option<u32>,
     look_at: Option<u64>,
     looking: bool,
 }
@@ -340,6 +342,7 @@ impl Docs {
                 loading: true,
                 unknown: false,
                 late: None,
+                tries: None,
                 look_at: None,
                 looking: false,
             };
@@ -385,6 +388,9 @@ impl Docs {
             doc.unknown = false;
             hub.give_up(doc.slot());
             hub.say(Say::Doc(id.clone()));
+            if let Some(why) = doc.late.take() {
+                return self.gone(hub, id, &why);
+            }
             self.sweep(id);
         }
     }
@@ -400,6 +406,7 @@ impl Docs {
         doc.unknown = doc.session.is_none() && draft.is_err();
         if doc.unknown {
             hub.unread(Some(slot.clone()), now);
+            doc.tries = doc.tries.map(|tries| tries.saturating_sub(1));
         } else {
             hub.was_read(&Some(slot.clone()));
         }
@@ -529,6 +536,7 @@ impl Docs {
                 doc.problem = opened.trashed.then(|| TRASHED.to_owned());
                 doc.opened = Some(opened);
                 doc.fresh = Fresh::Now;
+                (doc.late, doc.tries) = (None, None);
                 // Whoever types here hears of others' changes with the answer. Whoever compares
                 // what they typed needs the newest one.
                 let waits = doc.unsaved().is_none() || doc.stop().is_some();
@@ -791,13 +799,33 @@ impl Docs {
         }
     }
 
-    /// What this person typed and nobody has saved is offered to them, once it is here.
+    /// It disappears at once, also if the rest has to wait.
+    pub fn hide(&mut self, hub: &mut Hub, id: &Id, why: &str) {
+        if let Some(doc) = self.open.get_mut(id) {
+            doc.fresh = Fresh::Gone(why.to_owned());
+            (doc.reading, doc.next, doc.cells) = (None, None, None);
+            (doc.all, doc.round) = (All::default(), 0);
+            hub.say(Say::Doc(id.clone()));
+        }
+    }
+
+    pub fn ids(&self) -> Vec<Id> {
+        self.open.keys().cloned().collect()
+    }
+
+    /// What this person typed and nobody has saved is offered to them, once it is here. If the
+    /// device couldn't read it until now, it is asked a few times more.
     pub fn gone(&mut self, hub: &mut Hub, id: &Id, why: &str) {
         let Some(doc) = self.open.get_mut(id) else {
             return;
         };
-        if doc.loading {
+        if (doc.loading || doc.unknown) && doc.tries != Some(0) {
             doc.late = Some(why.to_owned());
+            if doc.tries.is_none() {
+                doc.tries = Some(LAST_TRIES);
+                hub.read_soon(&doc.slot());
+                self.hide(hub, id, why);
+            }
             return;
         }
         let text = doc.unsaved().map(|edits| typed(&edits));
@@ -822,13 +850,14 @@ impl Docs {
         // An answer that is still on its way belongs to nothing.
         (doc.all, doc.round) = (All::default(), 0);
         doc.fresh = Fresh::Gone(why.to_owned());
+        doc.tries = None;
         hub.say(Say::Doc(id.clone()));
         self.sweep(id);
     }
 
     /// Those that are gone, and that a view still shows.
     pub fn missed(&self) -> impl Iterator<Item = Gone> {
-        let missed = |doc: &&Doc| doc.views > 0 && doc.fresh.is_gone();
+        let missed = |doc: &&Doc| doc.views > 0 && doc.fresh.is_gone() && doc.late.is_none();
         let all = self.open.values().filter(missed);
         all.map(|doc| Gone::Doc(doc.id.clone()))
     }
@@ -843,8 +872,7 @@ impl Docs {
     }
 
     pub fn all_gone(&mut self, hub: &mut Hub, why: &str) {
-        let all: Vec<Id> = self.open.keys().cloned().collect();
-        for id in all {
+        for id in self.ids() {
             self.gone(hub, &id, why);
         }
     }

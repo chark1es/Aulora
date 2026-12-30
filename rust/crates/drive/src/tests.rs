@@ -21,7 +21,10 @@ use aulora_storage::{
     Account, DataKey, DraftSave, KeyError, KeyProvider, MemoryBackend, Options, Store,
 };
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering::Relaxed},
+};
 
 use crate::{keeper::Work, *};
 
@@ -124,6 +127,8 @@ struct App {
     works: bool,
     /// The disk refuses everything.
     full: bool,
+    /// It can't be read, and takes what it gets.
+    blind: bool,
 }
 
 impl App {
@@ -157,6 +162,7 @@ impl App {
             jobs: std::collections::VecDeque::new(),
             works: false,
             full: false,
+            blind: false,
         };
         this.take(first);
         this
@@ -195,7 +201,8 @@ impl App {
     }
 
     fn store(&mut self, job: Job) {
-        let back = if self.full {
+        let reads = matches!(job.0, Work::Load(_) | Work::Scan);
+        let back = if self.full || self.blind && reads {
             job.lost()
         } else {
             self.keeper.run(&mut self.store, job)
@@ -765,6 +772,194 @@ fn a_draft_that_cannot_be_read_is_not_taken_for_none() {
         assert_eq!(typed(&app.doc().unsaved().unwrap()), "red ");
         store = app.store;
     }
+}
+
+/// How often somebody was told that words may be lost.
+fn fears(app: &App) -> usize {
+    let lost = Say::Tell(crate::file::PERHAPS_LOST.into());
+    app.says.iter().filter(|say| **say == lost).count()
+}
+
+/// What somebody typed into a file and into a Google document, as the store has it.
+fn typed_into_both() -> Store {
+    let mut app = App::online();
+    app.open("a", 1, "tiles");
+    edit_a(&mut app, "blue ");
+    app.open_doc("tiles");
+    app.type_into_doc("tiles", "red ");
+    app.passes(5_000);
+    app.store
+}
+
+/// The disk doesn't answer just when access ends, and does a moment later.
+#[test]
+fn words_are_still_read_for_a_while_after_access_has_ended() {
+    for failed_before in [true, false] {
+        let mut app = App::beginning(typed_into_both());
+        app.blind = true;
+        app.slow = !failed_before;
+        app.welcome(2);
+        app.call(|drive, now| drive.open_file(&id("a"), now));
+        app.call(|drive, now| drive.open_doc(&id("plan"), now));
+        if failed_before {
+            app.catch_up();
+            assert!(app.sheet("a").is_unknown() && app.doc().is_unknown());
+        }
+        app.answer("Open", no(Code::NotFound));
+        app.answer("OpenGoogle", no(Code::NotFound));
+        app.slow = false;
+        app.catch_up();
+        // Nothing of it is on screen, and nothing is erased.
+        assert!(app.sheet("a").fresh().is_gone() && app.doc().fresh().is_gone());
+        app.passes(2_000);
+        assert!(
+            app.rescued().is_empty() && fears(&app) == 0,
+            "{failed_before}"
+        );
+        app.blind = false;
+        app.passes(10_000);
+        let mut words = app.rescued();
+        words.sort();
+        assert_eq!(words, ["blue ", "red "], "{failed_before}");
+        assert_eq!(fears(&app), 0);
+        let mut app = app.restart();
+        app.welcome(3);
+        app.passes(5_000);
+        assert!(app.rescued().is_empty() && app.drive.unsaved_mark().is_none());
+    }
+}
+
+#[test]
+fn a_draft_that_stays_unreadable_goes_in_the_end_and_that_is_said() {
+    const SLOTS: [&str; 2] = ["file:a", "google:plan"];
+    let mut store = typed_into_both();
+    for stream in SLOTS {
+        let old = store.draft(stream, "drive/edits").unwrap().revision;
+        let saved = store.save_draft(stream, "drive/edits", old, "{later");
+        assert!(matches!(saved, Ok(DraftSave::Saved(_))));
+    }
+    let mut app = App::on(store);
+    app.welcome(2);
+    app.call(|drive, now| drive.open_file(&id("a"), now));
+    app.call(|drive, now| drive.open_doc(&id("plan"), now));
+    app.answer("Open", no(Code::NotFound));
+    app.answer("OpenGoogle", no(Code::NotFound));
+    let kept = |app: &App| {
+        SLOTS.map(|stream| {
+            let draft = app.store.draft(stream, "drive/edits");
+            draft.is_ok_and(|draft| !draft.text.is_empty())
+        })
+    };
+    app.passes(14_000);
+    assert_eq!((fears(&app), kept(&app)), (0, [true; 2]));
+    app.passes(2_000);
+    assert_eq!((fears(&app), kept(&app)), (2, [false; 2]));
+    assert!(app.rescued().is_empty());
+    // That was the last time.
+    app.passes(100_000);
+    assert_eq!(fears(&app), 2);
+}
+
+/// The file is also one of those that the device keeps for reading, which all go then.
+#[test]
+fn whoever_leaves_the_workspace_gets_words_that_are_read_a_moment_later() {
+    let mut app = App::beginning(typed_into_both());
+    while !app.drive.is_ready() {
+        let job = app.jobs.pop_front().unwrap();
+        app.store(job);
+    }
+    assert!(app.drive.kept(&id("a")).is_some());
+    (app.blind, app.slow) = (true, false);
+    app.catch_up();
+    app.call(Drive::leave);
+    app.passes(2_000);
+    assert!(app.rescued().is_empty() && fears(&app) == 0);
+    app.blind = false;
+    app.passes(10_000);
+    let mut words = app.rescued();
+    words.sort();
+    assert_eq!(words, ["blue ", "red "]);
+    assert!(app.drive.kept(&id("a")).is_none() && fears(&app) == 0);
+}
+
+#[test]
+fn nothing_of_a_workspace_stays_on_screen_until_the_disk_answers() {
+    let mut app = App::beginning(typed_into_both());
+    (app.blind, app.slow) = (true, false);
+    app.catch_up();
+    app.welcome(2);
+    app.call(|drive, now| drive.open_list(&Shelf::Mine, now));
+    let page = json!({"files": [file("b", 1)], "next": null});
+    app.snapshot("files:user:mira", page);
+    app.open("b", 1, "secret");
+    assert_eq!(app.names(&Shelf::Mine), ["b"]);
+    app.close_stream("workspace");
+    assert!(!app.drive.is_ready() && app.names(&Shelf::Mine).is_empty());
+    assert!(app.sheet("b").fresh().is_gone() && app.sheet("b").content().is_none());
+    app.blind = false;
+    app.passes(60_000);
+    let mut words = app.rescued();
+    words.sort();
+    assert_eq!(words, ["blue ", "red "]);
+}
+
+/// Long without a connection, the store gives nothing out until the server has spoken.
+#[test]
+fn words_from_before_a_long_time_offline_are_still_there_after_it() {
+    #[derive(Clone)]
+    struct Wall(Arc<AtomicU64>);
+    impl aulora_storage::Clock for Wall {
+        fn unix_ms(&self) -> u64 {
+            self.0.load(Relaxed)
+        }
+        fn monotonic(&self) -> std::time::Duration {
+            std::time::Duration::ZERO
+        }
+    }
+    let wall = Wall(Arc::new(AtomicU64::new(START as u64)));
+    let owner = Account::new("https://chat.example.org", "mira").unwrap();
+    let (cells, options) = (MemoryBackend::default(), Options::default());
+    let store = Store::open_with_clock(cells, NoKeys, owner, options, wall.clone());
+    let mut store = store.unwrap();
+    store.authorize().unwrap();
+    let mut app = App::on(store);
+    app.welcome(1);
+    app.open("a", 1, "tiles");
+    app.cut();
+    edit_a(&mut app, "blue ");
+
+    wall.0.fetch_add(20 * 24 * 60 * 60 * 1_000, Relaxed);
+    let mut app = app.restart();
+    app.passes(10_000);
+    app.welcome(2);
+    app.open("a", 1, "tiles");
+    let new = |app: &mut App| app.with(|drive, now| drive.edit(&id("a"), typed_word("dark "), now));
+    assert_eq!(new(&mut app).unwrap_err(), UNREADABLE);
+    app.passes(5_000);
+    assert!(app.sheet("a").is_unknown() && app.has("Edit") == 0);
+    app.store.authorize().unwrap();
+    app.passes(70_000);
+    assert_eq!(typed(&app.sheet("a").unsaved().unwrap()), "blue ");
+    new(&mut app).unwrap();
+    let app = app.restart();
+    let words = typed(&app.sheet("a").unsaved().unwrap());
+    assert!(
+        words.contains("blue ") && words.contains("dark "),
+        "{words}"
+    );
+}
+
+/// Which files have words is written in a list, and this version doesn't understand it.
+#[test]
+fn a_list_that_nobody_understands_is_not_taken_for_an_empty_one() {
+    let mut store = typed_into_both();
+    let old = store.draft("user:mira", "drive/waiting").unwrap();
+    assert!(old.text.contains("plan"));
+    let saved = store.save_draft("user:mira", "drive/waiting", old.revision, "{later");
+    assert!(matches!(saved, Ok(DraftSave::Saved(_))));
+    let app = App::on(store);
+    let told = |say: &Say| matches!(say, Say::Tell(words) if words.contains("was on its way"));
+    assert!(app.says.iter().any(told));
 }
 
 #[test]
