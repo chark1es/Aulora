@@ -689,9 +689,15 @@ fn labels(client: &mut Client) -> Vec<String> {
 }
 
 fn tap(client: &mut Client, action: Action) -> Vec<Do> {
-    let mut out = client.act(&action, &Typed::default(), NOW);
-    if matches!(action, Action::SignOut(_)) {
-        forgets(client, &mut out, NOW);
+    acts(client, &action, &Typed::default(), NOW)
+}
+
+/// What a tap does on a phone whose key store answers at once if somebody leaves with it.
+fn acts(client: &mut Client, action: &Action, typed: &Typed, now: Now) -> Vec<Do> {
+    let mut out = client.act(action, typed, now);
+    let leaves = |one: &Do| matches!(one, Do::Keep { gone, .. } if !gone.is_empty());
+    if out.iter().any(leaves) {
+        forgets(client, &mut out, now);
     }
     out
 }

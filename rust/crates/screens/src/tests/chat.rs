@@ -250,13 +250,7 @@ impl Phone {
     }
 
     fn act(&mut self, action: &Action) {
-        self.call(|client, now| {
-            let mut out = client.act(action, &Typed::default(), now);
-            if matches!(action, Action::SignOut(_)) {
-                forgets(client, &mut out, now);
-            }
-            out
-        });
+        self.call(|client, now| acts(client, action, &Typed::default(), now));
     }
 
     /// What the next screen says before the phone's own disk has answered, and what after that.

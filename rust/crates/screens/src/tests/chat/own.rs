@@ -105,7 +105,7 @@ impl Phone {
         let action = action.or_else(|| taps.next());
         let action = action.unwrap_or_else(|| panic!("no {words} on {shown:?}"));
         let typed = typed(fields);
-        self.call(|client, now| client.act(&action, &typed, now));
+        self.call(|client, now| acts(client, &action, &typed, now));
     }
 
     pub(super) fn title(&mut self) -> String {
