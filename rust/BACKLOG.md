@@ -582,6 +582,14 @@ can still write in another window, and those words go with the account. While so
 and take nothing. For a deletion that isn't so, because the server can refuse it or not answer, and then the account
 goes on. A cover that goes away again after such an answer would solve it.
 
+## What a phone's store refused before a session ended
+
+If a phone can't write something down, such as because it is full, the text is only in memory. The desktop keeps such words
+when a session ends, and offers them after the next sign-in. The phones keep them only until then: another sign-in has
+another number, and `Client::forget` drops the words of the old one, also those that were rescued before. They are never
+shown to anybody else. **Why it stays:** it takes a refused write and a lost session before the next try, and the pieces
+would have to be kept by server and person instead of by number, as in the desktop's `Piece`.
+
 ## A mention in one of more than 180 channels
 
 An app follows the counts of 180 channels. Those that somebody is in go first, and of those the ones where something
