@@ -25,9 +25,6 @@ The measurements above still decide whether it is enough.
   parts. How it plays, and how it goes to a place that isn't here yet, needs the three real computers. If a player can't
   begin with the parts, it begins once all of it is here, as before.
 
-- **On the web, a screen can stay marked as shared** if the server gives no answer to several tries of the message that it
-  ended. The page says that the server didn't answer, and the mark goes with the next share or the end of the call. The
-  desktop and the phones go on trying (`report_share`). The web needs a pause between tries and an end to them for that.
 - **On the web, a channel, a role or a board can be there twice** if the server gave no answer to several tries and
   somebody presses the button again. The page says that the server didn't answer, and sends another operation. The desktop
   and the phones send the same one (`Accounts::change`), and so does the web for new meetings and events (`Once`), also

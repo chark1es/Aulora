@@ -7,6 +7,7 @@ use aulora_api::{
 };
 use aulora_client_calls::{
     Session,
+    newest::Newest,
     scribe::{Refusal, Scribing, Stopped},
     transcript::obstacle,
 };
@@ -32,26 +33,10 @@ impl Clerk for AtDesk {
 
     fn tell(&self, transcript: Id, out: bool) {
         let desk = self.0;
-        spawn_local(async move {
-            let command = OptOut {
-                transcript: transcript.clone(),
-                out,
-            };
-            // It goes on until there is an answer, also over a lost connection.
-            let done = desk.shell.live().run(&command).await;
-            if out {
-                return;
-            }
-            if let Some(writer) = desk.writer.get_value() {
-                writer.told(&transcript, done.is_ok());
-            }
-            match done {
-                Err(failure) if failure.code != Code::SignInRequired => {
-                    desk.shell.tell(failure.message);
-                }
-                _ => {}
-            }
-        });
+        let say = |all: &mut Newest<_, _>| all.say(transcript.clone(), out);
+        if let Some(out) = desk.choices.try_update_value(say).flatten() {
+            desk.say_choice(transcript, out);
+        }
     }
 
     fn changed(&self) {
@@ -61,6 +46,37 @@ impl Clerk for AtDesk {
 }
 
 impl Desk {
+    /// Tells the server, and after its answer whatever this person has chosen since.
+    fn say_choice(self, transcript: Id, out: bool) {
+        let round = self.round.get_value();
+        spawn_local(async move {
+            let command = OptOut {
+                transcript: transcript.clone(),
+                out,
+            };
+            // It goes on until there is an answer, also over a lost connection.
+            let done = self.shell.live().run(&command).await;
+            let next = self.choices.try_update_value(|all| all.told(&transcript));
+            if self.round.get_value() != round {
+                return;
+            }
+            if !out {
+                if let Some(writer) = self.writer.get_value() {
+                    writer.told(&transcript, done.is_ok());
+                }
+                match done {
+                    Err(failure) if failure.code != Code::SignInRequired => {
+                        self.shell.tell(failure.message);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(out) = next.flatten() {
+                self.say_choice(transcript, out);
+            }
+        });
+    }
+
     pub(super) fn fit_writer(self) {
         self.inside(|inside| (inside.writer)(self));
     }

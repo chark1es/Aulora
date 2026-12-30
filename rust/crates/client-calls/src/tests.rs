@@ -632,6 +632,8 @@ fn a_share_ends_when_somebody_else_shares_and_not_before_the_server_knew_ours() 
     assert_eq!(hear(&mut session, over, 0), [Effect::StopShare]);
     // One that its owner ends is said, and what comes of that ends nothing.
     session.share(true);
+    let shares = Some(ShareState::Shares);
+    assert_eq!(session.share_told(&id("share-3"), true, shares, 0), []);
     assert_eq!(session.share(false), [share(3, false)]);
     let own = shared(8, None, Some("share-3"));
     assert_eq!(hear(&mut session, own, 0), []);
@@ -647,21 +649,87 @@ fn a_share_that_the_server_does_not_take_ends_at_once() {
     ] {
         let mut session = seated();
         session.share(true);
-        let shares = Some(ShareState::Shares);
-        assert_eq!(session.share_told(&id("share-1"), shares), []);
-        assert!(session.media().sharing);
-        let over = session.share_told(&id("share-1"), state);
+        let over = session.share_told(&id("share-1"), true, state, 0);
+        assert!(!session.media().sharing);
         // The server may have it if nobody knows what it said.
         let wanted = match state {
-            None => vec![share(1, false), Effect::StopShare],
+            None => vec![Effect::StopShare, share(1, false)],
             Some(_) => vec![Effect::StopShare],
         };
         assert_eq!(over, wanted, "{state:?}");
+        let ended = session.share_told(&id("share-1"), false, Some(ShareState::Over), 0);
+        assert_eq!(ended, []);
         // A late answer about it says nothing about the next one.
-        session.share(true);
-        assert_eq!(session.share_told(&id("share-1"), state), []);
+        assert_eq!(session.share(true), [share(2, true)]);
+        assert_eq!(session.share_told(&id("share-1"), true, state, 0), []);
         assert!(session.media().sharing);
     }
+}
+
+/// The server is busy, so the start is sent again after a while. Its end may not come first.
+#[test]
+fn the_end_of_a_share_waits_for_the_answer_to_its_start() {
+    let mut session = seated();
+    assert_eq!(session.share(true), [share(1, true)]);
+    assert_eq!(session.share(false), []);
+    assert!(!session.media().sharing);
+    // Whoever shares once more and ends that too says nothing about it: nobody has heard of it.
+    assert_eq!(session.share(true), []);
+    assert_eq!(session.share(false), []);
+    let shares = Some(ShareState::Shares);
+    let end = session.share_told(&id("share-1"), true, shares, 0);
+    assert_eq!(end, [share(1, false)]);
+    // The next one waits for that, too.
+    assert_eq!(session.share(true), []);
+    let over = Some(ShareState::Over);
+    let next = session.share_told(&id("share-1"), false, over, 0);
+    assert_eq!(next, [share(3, true)]);
+    assert_eq!(session.share_told(&id("share-3"), true, shares, 0), []);
+    assert!(session.media().sharing);
+
+    // The list of calls can say first that the start is done.
+    let mut session = seated();
+    session.share(true);
+    session.share(false);
+    let mut known = call(2);
+    known.sharer = Some(id("me"));
+    known.participants[1].share = Some(id("share-1"));
+    assert_eq!(hear(&mut session, known, 0), [share(1, false)]);
+    assert_eq!(session.share_told(&id("share-1"), true, shares, 0), []);
+}
+
+#[test]
+fn an_end_without_an_answer_is_said_again_and_not_for_ever() {
+    let begun = || {
+        let mut session = seated();
+        session.share(true);
+        session.share_told(&id("share-1"), true, Some(ShareState::Shares), 0);
+        assert_eq!(session.share(false), [share(1, false)]);
+        session
+    };
+    let mut session = begun();
+    let mut now = 0;
+    for pause in PAUSES_MS {
+        assert_eq!(session.share_told(&id("share-1"), false, None, now), []);
+        assert_eq!(session.tick(now + pause - 1), []);
+        now += pause;
+        assert_eq!(session.tick(now), [share(1, false)]);
+        assert_eq!(session.tick(now), []);
+    }
+    assert_eq!(session.share_told(&id("share-1"), false, None, now), []);
+    assert_eq!(session.tick(now + 60_000), []);
+    // One that begins meanwhile takes its place, and there is nothing left to end.
+    let mut session = begun();
+    session.share_told(&id("share-1"), false, None, 0);
+    assert_eq!(session.share(true), [share(2, true)]);
+    assert_eq!(session.tick(60_000), []);
+    // Nor is there once the server says that nobody shares.
+    let mut session = begun();
+    session.share_told(&id("share-1"), false, None, 0);
+    let mut nobody = call(2);
+    nobody.participants[1].share = Some(id("share-1"));
+    assert_eq!(hear(&mut session, nobody, 0), []);
+    assert_eq!(session.tick(60_000), []);
 }
 
 #[test]

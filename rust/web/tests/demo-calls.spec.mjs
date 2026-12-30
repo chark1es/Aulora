@@ -553,6 +553,32 @@ test("a screen is shared until somebody else shares or the browser ends it", asy
   expect((await calls.pictures(1)).at(-1)).toEqual(["share", 15]);
 });
 
+test("a share that the server puts off is over once it is stopped", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const can = await page.evaluate(() => Boolean(navigator.mediaDevices?.getDisplayMedia));
+  if (!can) return;
+  const share = button(page, "Share screen");
+  const said = async () => (await calls.sent("calls.share")).map(({ on }) => on);
+  await calls.server("answer", {
+    name: "calls.share",
+    failure: { code: "unavailable", message: "Busy.", retryAfterMs: 4_000 },
+    once: true,
+  });
+  await share.click();
+  await expect(share).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(said).toEqual([true]);
+  await share.click();
+  await expect(share).toHaveAttribute("aria-pressed", "false");
+  // The start is sent again, and only then the end. The other way round everybody would go on
+  // seeing it.
+  await expect.poll(said, { timeout: 15_000 }).toEqual([true, true, false]);
+});
+
 test("without the right to a camera or a share there is no button", async ({
   page,
   server,

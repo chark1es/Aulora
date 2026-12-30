@@ -13,6 +13,9 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
 - **A share** has a name, and is no part of what is said about microphone and camera. The server keeps the name in
   our row. Once it has ours, any other `sharer` ends it, also nobody. Saying the same one again takes the screen
   from nobody.
+- **One report after the other.** The server can put a command off and take the next one first. So the end of a share
+  waits for the answer to its start, and is said a few more times if it gets none itself. For what replaces itself, such
+  as the microphone and the camera, [`newest`](src/newest.rs) keeps one on its way and then sends the newest.
 - **Muted stays muted** until the person unmutes. Whoever may not speak is muted, and a right that comes back opens
   no microphone.
 - **A guest's visit** is in [`guest`](src/guest.rs): the link, the name, each way in which it can end with its words,

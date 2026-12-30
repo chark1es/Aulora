@@ -18,6 +18,7 @@ pub mod guest;
 pub mod invite;
 pub mod moderate;
 pub mod network;
+pub mod newest;
 pub mod scribe;
 mod service;
 pub mod stage;
@@ -107,7 +108,7 @@ pub enum Effect {
         media: Media,
     },
     /// Begins or ends one share, until there is an answer. That goes to
-    /// [`Session::share_told`].
+    /// [`Session::share_told`], also if it was the end. There is never a second one on its way.
     Share {
         call: Id,
         generation: i64,
@@ -228,6 +229,13 @@ struct Seat {
     reported_at: Option<u64>,
     /// The share that runs, by the name that the server knows it by.
     share: Option<Id>,
+    /// The last one whose start has left. The server can run it until it has said that it doesn't.
+    begun: Option<Id>,
+    /// What is on its way about a share, and whether it begins one.
+    saying: Option<(Id, bool)>,
+    /// When to say once more that it is over, and how often that had no answer.
+    end_again_at: Option<u64>,
+    unheard: usize,
     transcript: Option<Id>,
     /// No sound leaves before the notice of the transcript has stood.
     held: bool,
@@ -581,39 +589,77 @@ impl Session {
             return vec![];
         }
         self.media.sharing = on;
-        let share = if on {
+        seat.share = None;
+        if on {
             self.shares += 1;
             seat.share = Id::new(format!("share-{}", self.shares));
-            seat.share.clone()
-        } else {
-            seat.share.take()
+        }
+        self.say_share().into_iter().collect()
+    }
+
+    /// What the server has to hear about shares next. Nothing before the answer to the last one:
+    /// it can put a start off and take the end first, and then the start would come after it.
+    fn say_share(&mut self) -> Option<Effect> {
+        let seat = self.seat.as_mut().filter(|seat| seat.saying.is_none())?;
+        let (share, on) = match (&seat.share, &seat.begun) {
+            // It takes the place of any other of ours.
+            (Some(own), begun) if begun.as_ref() != Some(own) => (own.clone(), true),
+            (None, Some(begun)) if seat.end_again_at.is_none() => (begun.clone(), false),
+            _ => return None,
         };
-        let effect = share.map(|share| Effect::Share {
+        if on {
+            seat.begun = Some(share.clone());
+            (seat.end_again_at, seat.unheard) = (None, 0);
+        }
+        seat.saying = Some((share.clone(), on));
+        Some(Effect::Share {
             call: seat.call.clone(),
             generation: seat.generation,
             share,
             on,
-        });
-        effect.into_iter().collect()
+        })
     }
 
-    /// What the server said to an [`Effect::Share`] that began one, or `None` if it refused or
-    /// never answered. An answer about another share says nothing about the present one.
-    pub fn share_told(&mut self, share: &Id, state: Option<ShareState>) -> Vec<Effect> {
-        let is_present = |seat: &Seat| seat.share.as_ref() == Some(share);
-        if state == Some(ShareState::Shares) || !self.seat.as_ref().is_some_and(is_present) {
+    /// What the server said to an [`Effect::Share`], or `None` if it refused or never answered.
+    /// An answer about another share says nothing about the present one.
+    pub fn share_told(
+        &mut self,
+        share: &Id,
+        on: bool,
+        state: Option<ShareState>,
+        now: u64,
+    ) -> Vec<Effect> {
+        let is_it = |(own, begins): &mut (Id, bool)| *own == *share && *begins == on;
+        let Some(seat) = &mut self.seat else {
+            return vec![];
+        };
+        if seat.saying.take_if(is_it).is_none() {
             return vec![];
         }
-        // Without an answer it can run there all the same, and everybody would see it.
-        let mut effects = match state {
-            None => self.share(false),
-            Some(_) => vec![],
-        };
-        effects.extend(self.lose_share());
+        let is_lost = on && state != Some(ShareState::Shares) && seat.share.as_ref() == Some(share);
+        match state {
+            Some(ShareState::Shares) if on => {}
+            Some(_) => seat.begun = None,
+            // It can run there all the same, and everybody would see it.
+            None if on => {}
+            None => {
+                let pause = PAUSES_MS.get(seat.unheard);
+                seat.unheard += 1;
+                seat.end_again_at = pause.map(|pause| now + pause);
+                if pause.is_none() {
+                    seat.begun = None;
+                }
+            }
+        }
+        let mut effects = vec![];
+        if is_lost {
+            effects = self.lose_share();
+        }
+        effects.extend(self.say_share());
         effects
     }
 
-    /// The server knows already that it is over.
+    /// Ends it here. Whether the server still has to hear that, [`Self::say_share`] knows.
     fn lose_share(&mut self) -> Vec<Effect> {
         if let Some(seat) = &mut self.seat {
             seat.share = None;
@@ -692,6 +738,10 @@ impl Session {
             allowed: vec![],
             reported_at: None,
             share: None,
+            begun: None,
+            saying: None,
+            end_again_at: None,
+            unheard: 0,
             transcript: None,
             held: false,
             notice: Standing::default(),
@@ -1007,7 +1057,17 @@ impl Session {
         // The server knows ours, and somebody else has the screen or nobody. No state has to have
         // shown ours for that: the stream leaves out some in between.
         let is_known = seat.share.is_some() && own.share == seat.share;
-        let is_replaced = is_known && call.sharer.as_ref() != Some(&self.me);
+        let is_ours = call.sharer.as_ref() == Some(&self.me);
+        let is_replaced = is_known && !is_ours;
+        if own.share.is_some() && own.share == seat.begun {
+            // Its start is done, so that can't come any later, even without an answer.
+            if seat.saying.as_ref().is_some_and(|(_, on)| *on) {
+                seat.saying = None;
+            }
+            if !is_ours {
+                (seat.begun, seat.end_again_at) = (None, None);
+            }
+        }
         let is_over = is_replaced || (seat.share.is_some() && !rights.share);
         if media != self.media {
             self.media = media;
@@ -1016,6 +1076,7 @@ impl Session {
         if is_over {
             effects.extend(self.lose_share());
         }
+        effects.extend(self.say_share());
         effects.extend(self.report(now));
         effects
     }
@@ -1063,6 +1124,9 @@ impl Session {
                 line: seat.line,
                 identities: seat.allowed.clone(),
             });
+        }
+        if seat.end_again_at.take_if(|at| now >= *at).is_some() {
+            effects.extend(self.say_share());
         }
         effects.extend(self.report(now));
         effects

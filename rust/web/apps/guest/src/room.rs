@@ -19,6 +19,7 @@ use aulora_client_calls::{
     Effect, Link, Session,
     devices::{Background, Uncovered},
     guest,
+    newest::Newest,
     scribe::{Refusal, Scribing},
     stage::{Kind, Pointer, Stage, Tile},
 };
@@ -90,6 +91,8 @@ pub struct Room {
     /// What the server last said about it, and how often the guest has decided.
     opted_out: Cell<bool>,
     choice: Cell<u32>,
+    /// What the server hears about the microphone and the camera.
+    reports: RefCell<Newest<(), GuestMedia>>,
     stage: RefCell<Stage>,
     pointer: Cell<Pointer>,
     views: RefCell<BTreeMap<Tile, View>>,
@@ -222,6 +225,7 @@ pub fn enter(entry: Entry, view: &Value) -> Option<Rc<dyn Running>> {
             writer: Voice::new(Rc::new(Desk(me.clone()))),
             opted_out: Cell::new(false),
             choice: Cell::new(0),
+            reports: RefCell::default(),
             stage: RefCell::default(),
             pointer: Cell::default(),
             views: RefCell::default(),
@@ -392,6 +396,21 @@ impl Room {
         });
     }
 
+    /// Tells the server, and after its answer whatever has changed since.
+    fn say_media(&self, mut media: GuestMedia) {
+        let (me, http, token) = (self.me.clone(), self.http, self.token.clone());
+        spawn_local(async move {
+            loop {
+                let sent = http.call_as::<SeatState>(&token, path::MEDIA, &media);
+                let _ = sent.await;
+                let Some(room) = me.upgrade() else { return };
+                let next = room.reports.borrow_mut().told(&());
+                let Some(next) = next else { return };
+                media = next;
+            }
+        });
+    }
+
     fn carry_out(&self, effect: Effect) {
         match effect {
             Effect::Connect(number) => self.connect(number),
@@ -419,7 +438,10 @@ impl Room {
                     deafened: None,
                     camera: Some(media.camera),
                 };
-                self.post(path::MEDIA, wanted);
+                let now = self.reports.borrow_mut().say((), wanted);
+                if let Some(media) = now {
+                    self.say_media(media);
+                }
             }
             Effect::Report { .. } => self.post(path::REPORT, ()),
             // A guest shares nothing, and gets in and out through the lobby.
