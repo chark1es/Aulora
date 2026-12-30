@@ -56,6 +56,8 @@ const BURST: usize = 400;
 const SOON: u64 = 300;
 /// Something changed in a channel, perhaps a reply in a thread.
 const PERHAPS: u64 = 2_000;
+/// The store can't be read, and notices go on without what it has. How long until the next try.
+const LATER: u64 = 30_000;
 /// How long to wait before a question that the server couldn't answer is asked again.
 const AGAIN: u64 = 5_000;
 /// How long a notice waits for the name of its person.
@@ -244,6 +246,8 @@ pub(crate) struct One {
     pub(crate) dirty: bool,
     /// The cursor moved since the last save, at that time.
     noted: Option<u64>,
+    /// The store has said what it has. Before that nothing takes the place of it.
+    pub(crate) is_read: bool,
     /// When to try to read the book again, and how often that failed.
     reopen: Option<u64>,
     tries: u8,
@@ -370,6 +374,7 @@ impl One {
             book: None,
             dirty: false,
             noted: None,
+            is_read: false,
             reopen: None,
             tries: 0,
             begins: None,
@@ -474,20 +479,54 @@ impl One {
     // What happened.
 
     pub fn opened(&mut self, book: Option<Box<Book>>, list: Kept, cx: &mut Cx<'_>) {
-        if self.book.is_some() {
+        if self.is_read {
             return;
         }
-        let book = match book {
-            Some(book) => *book,
-            None if self.tries < 2 => {
-                self.tries += 1;
-                self.reopen = Some(cx.now.ticks + AGAIN);
-                return;
+        let Some(book) = book else {
+            let is_late = self.tries >= 2;
+            self.tries = self.tries.saturating_add(1);
+            self.reopen = Some(cx.now.ticks + if is_late { LATER } else { AGAIN });
+            if is_late && self.book.is_none() {
+                // Notices don't wait any longer. Until it can be read, this lasts as long as the app.
+                self.begin_with(Book::default(), list, cx);
             }
-            // Without a store it lasts until the app ends.
-            None => Book::default(),
+            return;
         };
+        self.is_read = true;
         self.reopen = None;
+        if self.book.is_some() {
+            self.found_late(*book, list, cx);
+        } else {
+            self.begin_with(*book, list, cx);
+        }
+    }
+
+    /// The store can be read now, and what it has was never here. What was decided since then
+    /// stays.
+    fn found_late(&mut self, mut found: Book, list: Kept, cx: &mut Cx<'_>) {
+        let Some(book) = &mut self.book else {
+            return;
+        };
+        // As in [`One::begin_with`], but the app can have said the same again by now.
+        let shown = mem::take(&mut found.shown).into_iter();
+        let (own, shown): (Vec<_>, Vec<_>) = shown.partition(|one| one.id.starts_with(OWN));
+        found.shown = shown;
+        let gone = own
+            .into_iter()
+            .filter(|old| book.shown.iter().all(|one| one.id != old.id));
+        let hides = gone.map(|one| format!("{}{}", self.prefix, one.id));
+        cx.step.hides.extend(hides);
+        book.cursor = book.cursor.or(found.cursor);
+        book.join(found);
+        self.dirty = true;
+        // The marks in it are still to be sent, and then it is stored as it is now.
+        self.kept_before(list);
+        self.touch(cx);
+        self.keep_list(cx);
+        cx.step.changed = true;
+    }
+
+    fn begin_with(&mut self, book: Book, list: Kept, cx: &mut Cx<'_>) {
         self.book = Some(book);
         self.kept_before(list);
         // The app knows only in memory what it said, so after a crash nobody could take these
@@ -556,7 +595,13 @@ impl One {
             self.touch(cx);
         }
         match news {
-            News::Welcome { .. } => self.pause = 0,
+            News::Welcome { .. } => {
+                self.pause = 0;
+                if !self.is_read {
+                    // The server allows the store to be read again, and that takes a moment.
+                    self.reopen = Some(cx.now.ticks + SOON);
+                }
+            }
             News::Snapshot { stream, head, data } => {
                 if *stream == self.stream() {
                     // Whatever was said in between is unknown.
@@ -1459,7 +1504,8 @@ impl One {
     fn save(&mut self, cx: &mut Cx<'_>) {
         let ticks = cx.now.ticks;
         let note = self.noted.is_some_and(|at| ticks >= at + NOTE);
-        if let Some(book) = self.book.as_ref().filter(|_| self.dirty || note) {
+        let book = self.book.as_ref().filter(|_| self.is_read);
+        if let Some(book) = book.filter(|_| self.dirty || note) {
             let mut job = self.job(Work::Keep(Box::new(book.clone())));
             job.takes_in = mem::take(&mut self.takes_in);
             self.taking += u32::from(job.takes_in);
