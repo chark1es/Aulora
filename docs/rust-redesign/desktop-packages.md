@@ -194,10 +194,18 @@ things are stricter than in 1.x:
 - **A `.deb` asks for the password only through the system** (`pkexec`). 1.x also asked in a window of its own, and passed
   the password on. Without `pkexec` the app says that the package has to be installed by hand.
 
-**While the system waits for a password, another program of the same person could swap the package.** So the administrator's
-shell first copies it to a folder that nobody else can open, compares the copy with the digest of what the app has
-checked, and uses only the copy. That goes for the `.deb` and for a Mac app that belongs to an administrator. The window
-therefore names `/bin/sh` and not `dpkg`. The app never tells anybody to install the file from its own folder either.
+**While the system waits for a password, another program of the same person could swap the package.** So whatever
+runs as the administrator first copies it to a folder that nobody else can open, compares the copy with the digest of
+what the app has checked, and uses only the copy. That goes for the `.deb` and for a Mac app that belongs to an
+administrator. The app never tells anybody to install the file from its own folder either.
+
+**The window says "Aulora wants to install its update".** On a Mac the app passes these words on. The `.deb` brings
+[a small program](../../rust/apps/desktop/packaging/install-update.sh) for the administrator, and
+[an action](../../rust/apps/desktop/packaging/dev.spwnd.aulora.policy) by which the system knows it. It asks for the
+password every time. Any other program can show the same question, so that small program takes only a `.deb` that is
+signed with [our key](../../rust/apps/desktop/packaging/update-key), and never an older version than the one that is
+there. If it is missing, because an update was interrupted, the app does the same with `/bin/sh`, and then the window
+names that.
 
 The job `exchange` tries this on each system with a feed on that machine: a good package, a changed one, one with the
 signature of another file, a genuine one of another kind, and an old one that calls itself new. It also ends an update
