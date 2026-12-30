@@ -330,10 +330,14 @@ mod tests {
         let crew = Crew::new("test", 1, NEVER);
         let (says, said) = channel();
         let (goes_on, waits) = channel::<()>();
+        let (begins, begun) = channel::<()>();
         crew.give(piece(0, &says, move |_| {
+            begins.send(()).unwrap();
             let _ = waits.recv();
             "done"
         }));
+        // Until then it waits like the others, and they would go ahead of it.
+        begun.recv_timeout(SOON).unwrap();
         for at in [3, 4] {
             crew.give(piece(at, &says, |_| "done"));
         }
