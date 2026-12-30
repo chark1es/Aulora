@@ -135,6 +135,8 @@ pub struct Account {
     refused: Option<Refusal>,
     /// Keeps the account's own stream open.
     _own: Option<Reader>,
+    /// The last event of it that was heard, or that a snapshot knew of.
+    own_at: Option<i64>,
     /// Those of the workspace and of names.
     shared: Vec<Reader>,
     /// Questions to ask again.
@@ -171,6 +173,7 @@ impl Account {
             socket: None,
             refused: None,
             _own: None,
+            own_at: None,
             shared: vec![],
             again: vec![],
             news: vec![],
@@ -413,7 +416,13 @@ impl Account {
                 Effect::Tell(news) => {
                     let gone = self.count(&news, tickets, &mut out);
                     let changes_lists = self.changes_lists(&news);
-                    for need in self.hear(news) {
+                    let has_missed = self.has_missed(&news);
+                    let mut needs = self.hear(news);
+                    if has_missed {
+                        needs.extend(self.lists.renew());
+                        self.count_all(&mut out);
+                    }
+                    for need in needs {
                         effects.extend(self.provide(need, now, tickets, &mut out));
                     }
                     if let Some(reader) = gone {
@@ -471,15 +480,38 @@ impl Account {
                         out.extend(self.ask_counts(vec![mark.id], tickets));
                     }
                 }
-                "threads" if !self.counts.stale => {
-                    self.counts.stale = true;
-                    out.push(self.wake_counts(counts::SOON));
-                }
+                "threads" => self.count_all(out),
                 _ => {}
             },
             _ => {}
         }
         None
+    }
+
+    /// Whether this says that events of the person's own stream were missed. After a long time
+    /// without a connection a snapshot takes their place. One that another view asked for has
+    /// nothing new.
+    fn has_missed(&mut self, news: &News) -> bool {
+        let own = self.own_stream();
+        match news {
+            News::Snapshot { stream, head, .. } if *stream == own => {
+                self.own_at.replace(*head).is_some_and(|at| at != *head)
+            }
+            News::Event { stream, seq, .. } if *stream == own => {
+                self.own_at = self.own_at.max(Some(*seq));
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Asks for all channels once, and soon. Also for those with a stream of their own: that says
+    /// nothing of what was read elsewhere.
+    fn count_all(&mut self, out: &mut Vec<Do>) {
+        if !self.counts.stale {
+            self.counts.stale = true;
+            out.push(self.wake_counts(counts::SOON));
+        }
     }
 
     fn wake_counts(&self, after: u64) -> Do {

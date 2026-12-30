@@ -5,7 +5,7 @@ use aulora_api::{
     connections::{Connection, Connections, Service, State},
 };
 use aulora_web_shell::Shell;
-use aulora_web_workspace::workspace;
+use aulora_web_workspace::{MISSED, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use std::cell::Cell;
 
@@ -56,7 +56,7 @@ impl Links {
             }
         });
         workspace().hear(move |kind, _| {
-            if kind == "connection" {
+            if matches!(kind, "connection" | MISSED) {
                 links.refresh();
             }
         });

@@ -1289,6 +1289,67 @@ fn a_thread_that_was_seen_elsewhere_stays_seen() {
     assert_eq!(threads(&all), Some(0));
 }
 
+/// Their phone was busy for weeks while this device was off. So a snapshot takes the place of the
+/// person's own events, and the other streams go on from where they were.
+#[test]
+fn a_later_snapshot_of_the_person_asks_for_rights_and_all_counts() {
+    const UNREAD: &str = "/v2/query/chat.unread";
+    let (mut all, number, socket) = online();
+    let snapshot = |stream: &str, head, data| Server::Snapshot {
+        stream: stream.into(),
+        head,
+        data,
+    };
+    let hears = |all: &mut Accounts, stream: &str, head, data| {
+        hear(all, socket, snapshot(stream, head, data))
+    };
+    let out = hears(&mut all, "user:mira", 1, user(true, &[], false));
+    assert!(!out.iter().any(is_counting), "nothing was missed yet");
+    let channels = [readable("c1")];
+    let out = hears(&mut all, "workspace", 1, workspace(&[], &channels));
+    let ticket = sent(&out, UNREAD);
+    let out = all.handle(reply(ticket, json!([unread("c1", 3, 1, 4, 7)])), NOW);
+    assert_eq!(subscribed(&out), [("activity:c1".into(), json!(7))]);
+
+    // Another view asks for the same once more, and nothing was missed.
+    let event = Server::Event {
+        stream: "user:mira".into(),
+        seq: 2,
+        kind: "note".into(),
+        data: Some(json!({"id": "theo"})),
+    };
+    hear(&mut all, socket, event);
+    let out = hears(&mut all, "user:mira", 2, user(true, &[], false));
+    assert!(out.is_empty(), "{out:?}");
+
+    let out = hears(&mut all, "user:mira", 9_000, user(true, &[], false));
+    assert!(out.iter().any(is_counting));
+    let rights = sent(&out, "/v2/query/access.channels");
+    let mut page = access(&channels, false);
+    page["me"]["owner"] = json!(true);
+    all.handle(reply(rights, page), NOW);
+    // It has a stream of its own, which says nothing of what was read on the phone.
+    let out = all.handle(Event::Woke(Timer::Counts(number)), NOW);
+    let ticket = sent(&out, UNREAD);
+    all.handle(reply(ticket, json!([unread("c1", 0, 0, 9, 7)])), NOW);
+    let account = all.account(number).unwrap();
+    assert!(account.lists.me().unwrap().owner);
+    assert_eq!(account.unread(&id("c1")).unwrap().unread, 0);
+    // Once is enough.
+    let out = all.handle(Event::Woke(Timer::Counts(number)), NOW);
+    assert!(out.is_empty(), "{out:?}");
+}
+
+fn is_counting(one: &Do) -> bool {
+    matches!(
+        one,
+        Do::Wake {
+            timer: Timer::Counts(_),
+            ..
+        }
+    )
+}
+
 #[test]
 fn what_someone_has_hidden_is_asked_for_until_all_of_it_is_here() {
     const MORE: &str = "/v2/query/access.preferences";

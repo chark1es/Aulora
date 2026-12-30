@@ -54,6 +54,12 @@ impl Coming {
         }
     }
 
+    /// Whether this one is still on its way, and none has begun since.
+    pub fn is_awaited(&mut self, list: List, turn: u32) -> bool {
+        let one = self.of(list);
+        one.is_on && one.turn == turn
+    }
+
     /// All of it is here. Returns what was heard of since it began, or `None` if another one
     /// has begun since.
     pub fn end(&mut self, list: List, turn: u32) -> Option<BTreeSet<Id>> {
@@ -97,10 +103,13 @@ mod tests {
         let turn = coming.begin(List::Channels);
         coming.hear(List::Channels, &id("b"));
         coming.hear(List::Preferences, &id("c"));
+        assert!(!coming.is_awaited(List::Channels, old));
+        assert!(coming.is_awaited(List::Channels, turn));
         assert_eq!(coming.end(List::Channels, old), None);
         let heard = coming.end(List::Channels, turn);
         assert_eq!(heard, Some(BTreeSet::from([id("b")])));
         assert_eq!(coming.end(List::Channels, turn), None);
+        assert!(!coming.is_awaited(List::Channels, turn));
     }
 
     #[test]

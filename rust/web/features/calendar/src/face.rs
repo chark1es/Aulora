@@ -16,7 +16,7 @@ use aulora_client_connections::{
 use aulora_web_client::StreamUpdate;
 use aulora_web_connections::{hides, links, offset, page_owner};
 use aulora_web_shell::{Draft, Place, Route, Shell, follow_stream};
-use aulora_web_workspace::workspace;
+use aulora_web_workspace::{MISSED, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use std::{cell::Cell, collections::BTreeMap, time::Duration};
 
@@ -57,6 +57,10 @@ fn news() -> News {
     workspace().hear(move |kind, _| match kind {
         "calendar" => news.events.update(|count| *count += 1),
         "calendar.write" => news.writes.update(|count| *count += 1),
+        MISSED => {
+            news.events.update(|count| *count += 1);
+            news.writes.update(|count| *count += 1);
+        }
         _ => {}
     });
     NEWS.set(Some(news));

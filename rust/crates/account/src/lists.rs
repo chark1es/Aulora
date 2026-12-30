@@ -277,6 +277,16 @@ impl Lists {
         }
     }
 
+    /// Events for this person alone were missed, and one of them can have said that they have other
+    /// rights. No snapshot of their own stream says that, and the workspace has none if nothing else
+    /// happened there. So ask.
+    pub fn renew(&mut self) -> Vec<Need> {
+        if self.standing != Standing::Member {
+            return vec![];
+        }
+        vec![Need::Channels(self.channel_pages.restart(vec![]), None)]
+    }
+
     pub fn event(&mut self, kind: &str, data: &Value) -> Vec<Need> {
         self.changes += 1;
         // Whatever was on its way when access ended.
@@ -337,6 +347,11 @@ impl Lists {
         self.changes += 1;
         if round != self.channel_pages.round {
             return vec![];
+        }
+        if page.me.is_some() {
+            // Each page has the rights as they are now.
+            self.me = page.me;
+            self.set_direct_rights();
         }
         let more = page.more && !page.channels.is_empty();
         let found = &mut self.channel_pages.found;
@@ -924,6 +939,56 @@ mod tests {
         // And they lose it again.
         lists.event("access", &with(READS, access(&channels, false)));
         assert!(!may(&lists, "d1") && !may(&lists, "d2"));
+    }
+
+    #[test]
+    fn rights_are_asked_for_when_nobody_heard_of_them() {
+        let with = |rights: &[Permission], channels: &[Value], more: bool| {
+            let mut data = access(channels, more);
+            data["me"]["permissions"] = json!(Permissions::of(rights));
+            data
+        };
+        let mut lists = joined();
+        let all = [channel("a", "text", 0), channel("b", "text", 0)];
+        let needs = lists.snapshot(WORKSPACE, &workspace(&[], &all));
+        assert!(needs.is_empty(), "{needs:?}");
+        lists.event("direct", &direct("d1", &["mira"]));
+        let needs = lists.renew();
+        let [Need::Channels(round, None)] = needs[..] else {
+            panic!("{needs:?}")
+        };
+        assert!(!lists.has_all_channels(), "nobody knows yet");
+        // Said after the question, so the answer can be older.
+        let mut renamed = channel("a", "text", 0);
+        renamed["name"] = json!("renamed");
+        lists.event("channel", &renamed);
+        let page = with(&[Permission::SendMessages], &all[..1], true);
+        let needs = lists.more_channels(round, read(&page).unwrap());
+        assert_eq!(needs, [Need::Channels(round, Some(id("a")))]);
+        let may = |lists: &Lists| {
+            let me = lists.me().unwrap().permissions;
+            let direct = lists.channel(&id("d1")).unwrap().permissions;
+            assert_eq!(me, direct);
+            me.has(Permission::SendMessages)
+        };
+        assert!(may(&lists));
+        let last = with(&[Permission::SendMessages], &all[1..], false);
+        lists.more_channels(round, read(&last).unwrap());
+        assert!(lists.has_all_channels());
+        assert_eq!(shown(&lists)[1..3], ["renamed", "b"]);
+
+        // What the server says by itself meanwhile is newer than the answer.
+        let needs = lists.renew();
+        let [Need::Channels(late, None)] = needs[..] else {
+            panic!("{needs:?}")
+        };
+        lists.event("access", &with(&[], &all, false));
+        let page = with(&[Permission::SendMessages], &all, false);
+        let needs = lists.more_channels(late, read(&page).unwrap());
+        assert!(needs.is_empty(), "{needs:?}");
+        assert!(!may(&lists));
+        lists.lost();
+        assert!(lists.renew().is_empty(), "whoever is outside has none");
     }
 
     #[test]

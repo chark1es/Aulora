@@ -15,7 +15,7 @@ use aulora_client_connections::github::{Pages, UNSURE};
 use aulora_web_connections::{hides, links, page_owner};
 use aulora_web_identity::End;
 use aulora_web_shell::{Shell, settled};
-use aulora_web_workspace::workspace;
+use aulora_web_workspace::{MISSED, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use std::{
     cell::Cell,
@@ -106,6 +106,10 @@ impl Hub {
                     hub.tries.set_value(0);
                     hub.look_at(id);
                 }
+            }
+            MISSED if links().grant_untracked(Service::Github).is_some() => {
+                hub.refresh();
+                hub.follow();
             }
             _ => {}
         });

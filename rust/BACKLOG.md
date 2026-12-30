@@ -483,6 +483,16 @@ it with each new token, and the bot's page can't show today which files those ar
 
 **Proposal:** once the apps list what a bot owns, let whoever makes the token choose what goes along.
 
+## What is said to one person while another view joins
+
+If a second view begins to follow the person's own stream, the connection asks for a snapshot, and takes no event of that
+stream until it comes. An event in those milliseconds is in no snapshot. Rights, conversations and counts are asked for again
+then, and so are notices. A connected account, an event at Google or a comment on its way is read again with the next event
+or the next connection.
+
+**Proposal:** let `Connection::subscribe` go on with the events that it has a place for, also while it waits for a snapshot
+that only the new view needs. Every view already skips what it has.
+
 ## What a device can't read of its own words
 
 A store that can't be read for a while counts as unread. Nothing is written over what it has, and it is read again. Five
