@@ -11,7 +11,7 @@ pub mod diagnostics;
 mod dialog;
 #[cfg(target_os = "linux")]
 pub use activation::activate_with;
-pub use dialog::use_own_dialogs;
+pub use dialog::{use_own_dialogs, withdraw_question};
 mod document;
 mod drafts;
 pub mod features;

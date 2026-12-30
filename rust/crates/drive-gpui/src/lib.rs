@@ -93,6 +93,12 @@ pub fn unwritten_mark(account: u64, cx: &App) -> Option<u64> {
     known(account, cx)?.read(cx).drive(cx)?.unwritten_mark()
 }
 
+/// The words themselves, for copying. Also if the session has just ended.
+pub fn unwritten_words(account: u64, cx: &App) -> Vec<String> {
+    let files = known(account, cx);
+    files.map_or(vec![], |files| files.read(cx).unwritten_words())
+}
+
 /// The account isn't in the workspace any more. Erases what this computer keeps of its files, also
 /// if nobody has looked at any since the start. It can be called again and again.
 pub fn left(account: u64, cx: &mut App) {

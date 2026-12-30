@@ -15,11 +15,7 @@ use aulora_notebook::{Notebook, State};
 use gpui::{App, Context, Entity, TestAppContext};
 use serde_json::json;
 
-use crate::{
-    attend,
-    list::rows,
-    model::{Model, Rescue},
-};
+use crate::{attend, list::rows, model::Model};
 use aulora_client_notes::{Order, Which};
 
 struct Stage {
@@ -54,8 +50,8 @@ impl Stage {
         let rescued: Rc<RefCell<Vec<String>>> = Rc::default();
         let words = rescued.clone();
         cx.update(|cx| {
-            let rescue = move |own: Vec<String>, _: &mut App| words.borrow_mut().extend(own);
-            cx.set_global(Rescue(Rc::new(rescue)));
+            let rescue = move |_, own, _: &mut App| words.borrow_mut().extend::<Vec<String>>(own);
+            aulora_feature::on_rescue(rescue, cx);
         });
         let access = cx.update(|cx| account(SERVER, cx).unwrap());
         let mut place = workspace(&[], &[]);

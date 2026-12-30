@@ -142,6 +142,14 @@ pub fn unwritten_mark(account: u64, cx: &App) -> Option<u64> {
     talking.talks.unwritten_mark()
 }
 
+/// These words themselves, for copying. Also if the session has just ended.
+pub fn unwritten_words(account: u64, cx: &App) -> Vec<String> {
+    let people = cx.try_global::<Everyone>().and_then(|own| own.0.upgrade());
+    let talking = people.as_ref();
+    let talking = talking.and_then(|people| people.read(cx).talking.get(&account));
+    talking.map_or(vec![], |talking| talking.talks.unwritten_words())
+}
+
 /// Call it after everything that can write a draft, so that whoever wants to end the app hears of
 /// it at once and only once.
 fn note_risks(all: &Mutex<Risks>, number: u64, store: &Store) {
@@ -947,6 +955,20 @@ impl People {
         answer
     }
 
+    /// Which of these texts the store has in its drafts, once it is done with all that it was given
+    /// before. No answer comes without a store.
+    pub fn stored(&self, number: u64, words: Vec<String>) -> async_channel::Receiver<Vec<String>> {
+        let (sender, answer) = async_channel::bounded(1);
+        let look = move |store: &mut Store| {
+            let has = words.into_iter().filter(|own| unsaved::holds(store, own));
+            has.collect::<Vec<_>>()
+        };
+        self.desk.store(number, look, move |found| {
+            let _ = sender.try_send(found);
+        });
+        answer
+    }
+
     /// Puts text below what is written in a slot, also of a conversation that no tab shows.
     pub fn add_text(
         &mut self,
@@ -1520,7 +1542,16 @@ impl People {
             // Its drafts stay for the next sign-in, and it answers nothing until then.
             Told::Lapsed { number, name, why } => {
                 self.waiting.remove(number);
-                let is_new = self.talking.remove(number).is_some();
+                let is_new = self.talking.contains_key(number);
+                // The desktop looks first whether anything in there is nowhere else. It was told
+                // before this, so it comes before this too.
+                let (this, gone) = (cx.weak_entity(), *number);
+                cx.defer(move |cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.talking.remove(&gone);
+                        cx.notify();
+                    });
+                });
                 self.follow_calls(cx, Calls::follow_accounts);
                 self.forget_plays(cx);
                 // It can come again with a better reason, which stands on the page.

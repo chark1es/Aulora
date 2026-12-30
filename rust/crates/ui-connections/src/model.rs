@@ -122,6 +122,11 @@ impl Model {
         self.services.as_ref()?.unwritten_mark()
     }
 
+    pub fn unwritten_words(&self) -> Vec<String> {
+        let services = self.services.as_ref();
+        services.map(Services::unwritten_words).unwrap_or_default()
+    }
+
     pub fn notice(&self) -> Option<SharedString> {
         self.notice.clone()
     }

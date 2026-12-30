@@ -14,7 +14,7 @@ use aulora_feature::account;
 use aulora_settings::{Area, Page};
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register as add};
 use aulora_workspace::{Restore, Route};
-use gpui::{App, AppContext as _, Global, SharedString};
+use gpui::{App, AppContext as _, SharedString};
 
 use crate::{
     model::Model,
@@ -24,23 +24,8 @@ use crate::{
 const ACCOUNT: &str = "account";
 const ADMINISTRATION: &str = "administration";
 
-type Rescues = Rc<dyn Fn(Vec<String>, &mut App)>;
-
-/// Offers words for copying whose place is gone.
-struct Rescue(Rescues);
-impl Global for Rescue {}
-
-pub(crate) fn rescue(words: Vec<String>, cx: &mut App) {
-    let rescue = cx.try_global::<Rescue>().map(|rescue| rescue.0.clone());
-    if let Some(rescue) = rescue.filter(|_| !words.is_empty()) {
-        rescue(words, cx);
-    }
-}
-
-/// Adds both features. Call it once, before the first window opens. `rescue` gets words that
-/// somebody has typed and nobody can save any more.
-pub fn register(rescue: impl Fn(Vec<String>, &mut App) + 'static, cx: &mut App) {
-    cx.set_global(Rescue(Rc::new(rescue)));
+/// Adds both features. Call it once, before the first window opens.
+pub fn register() {
     add(Pages {
         id: ACCOUNT,
         name: "Account",

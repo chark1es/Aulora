@@ -17,9 +17,7 @@ use std::rc::Rc;
 use aulora_api::Id;
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register as add};
 use aulora_workspace::{Restore, Route};
-use gpui::{
-    AnyView, App, AppContext as _, Entity, FocusHandle, Focusable, Global, Render, SharedString,
-};
+use gpui::{AnyView, App, AppContext as _, Entity, FocusHandle, Focusable, Render, SharedString};
 
 pub use self::model::{Model, has_unsaved};
 use self::{begin::BeginView, channels::ChannelsView, members::MembersView, person::PersonView};
@@ -27,22 +25,8 @@ use self::{begin::BeginView, channels::ChannelsView, members::MembersView, perso
 const ID: &str = "people";
 const PEOPLE: &str = "People";
 
-type Rescues = Rc<dyn Fn(Vec<String>, &mut App)>;
-
-/// Offers words for copying whose place is gone.
-struct Rescue(Rescues);
-impl Global for Rescue {}
-
-pub(crate) fn rescue(words: Vec<String>, cx: &mut App) {
-    let rescue = cx.try_global::<Rescue>().map(|rescue| rescue.0.clone());
-    if let Some(rescue) = rescue.filter(|_| !words.is_empty()) {
-        rescue(words, cx);
-    }
-}
-
 /// Adds the feature. Call it once, before the first window opens.
-pub fn register(rescue: impl Fn(Vec<String>, &mut App) + 'static, cx: &mut App) {
-    cx.set_global(Rescue(Rc::new(rescue)));
+pub fn register() {
     add(People(jump::Jump::default()));
 }
 
@@ -60,6 +44,12 @@ pub fn unwritten_mark(account: u64, cx: &App) -> Option<u64> {
     let access = aulora_feature::numbered(account, cx)?;
     let model = access.shared::<Model>(model::SHARED, cx)?;
     model.read(cx).unwritten_mark()
+}
+
+/// Those notes themselves, for copying. Also if the session has just ended.
+pub fn unwritten_words(account: u64, cx: &App) -> Vec<String> {
+    let model = aulora_feature::shared::<Model>(account, model::SHARED, cx);
+    model.map_or(vec![], |model| model.read(cx).unwritten_words())
 }
 
 /// Everybody.

@@ -90,10 +90,11 @@ impl Model {
                     this.again = None;
                     this.holds = None;
                     this.faces.clear(cx);
-                    // The store has the notes of somebody who only has to sign in again.
+                    // The store has the notes of somebody who only has to sign in again, and the app
+                    // has taken those that it couldn't keep.
                     if !this.access.is_lapsed(cx) {
                         let words = people.leave();
-                        cx.defer(move |cx| crate::rescue(words, cx));
+                        aulora_feature::rescue(this.access.number(), words, cx);
                     }
                 }
                 // The logo can be another one.
@@ -273,6 +274,12 @@ impl Model {
         })
     }
 
+    /// These notes, for copying.
+    pub(crate) fn unwritten_words(&self) -> Vec<String> {
+        let people = self.people().filter(|_| self.unwritten_mark().is_some());
+        people.map_or(vec![], |people| people.unsaved_words().collect())
+    }
+
     /// Stands for the notes about people that aren't saved. Another number after each change.
     pub(crate) fn unsaved_mark(&self) -> Option<u64> {
         let mut mark = DefaultHasher::new();
@@ -338,8 +345,7 @@ impl Model {
             match &say {
                 Say::Tell(words) => self.notice = Some(words.clone().into()),
                 Say::Lost(words) => {
-                    let words = words.clone();
-                    cx.defer(move |cx| crate::rescue(words, cx));
+                    aulora_feature::rescue(self.access.number(), words.clone(), cx);
                 }
                 Say::Open(_) | Say::Saved(_) => {}
             }

@@ -106,6 +106,17 @@ fn is_text(slot: &str) -> bool {
     TEXTS.iter().any(|kind| slot.starts_with(kind))
 }
 
+/// Every text in a form, one on each line.
+fn read_out(form: &serde_json::Value, to: &mut Vec<String>) {
+    use serde_json::Value;
+    match form {
+        Value::String(text) if !text.trim().is_empty() => to.push(text.clone()),
+        Value::Array(all) => all.iter().for_each(|one| read_out(one, to)),
+        Value::Object(all) => all.values().for_each(|one| read_out(one, to)),
+        _ => {}
+    }
+}
+
 /// Both of them, as nobody has seen them together.
 fn join(slot: &str, before: &str, now: &str) -> String {
     if now.is_empty() || now == before {
@@ -154,6 +165,22 @@ impl Drafts {
                 .map(move |text| (slot.as_str(), text))
         });
         all.filter(|(_, text)| !text.is_empty())
+    }
+
+    /// The same for somebody to read and copy. Of a form that is everything typed in it.
+    pub fn unwritten_words(&self) -> Vec<String> {
+        let all = self.unwritten().map(|(slot, text)| {
+            let form = (!is_text(slot)).then(|| serde_json::from_str(text).ok());
+            match form.flatten() {
+                Some(form) => {
+                    let mut lines = vec![];
+                    read_out(&form, &mut lines);
+                    lines.join("\n")
+                }
+                None => text.to_owned(),
+            }
+        });
+        all.filter(|text| !text.trim().is_empty()).collect()
     }
 
     /// The list has a draft for at least as long as it is there. Nobody writes over one that

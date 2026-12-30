@@ -21,7 +21,8 @@ channels to join. [`aulora-people`](../people/README.md) decides everything, als
 | `people/new/conversation` | A new conversation |
 | `people/channels/all` | Channels to join |
 
-The app calls `register` once. `rescue` gets the notes that nobody could save before access ended, for copying.
+The app calls `register` once. `aulora_feature::rescue` gets the notes that nobody could save before access ended, for
+copying.
 
 ## A picture beside a name
 

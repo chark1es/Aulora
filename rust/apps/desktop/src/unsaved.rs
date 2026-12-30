@@ -1,8 +1,9 @@
 //! What somebody wrote and no server has, in every feature. Signing out and deleting the account
 //! take all of it from this computer, so the question before that names it. Everything else
-//! leaves it where it is, except for what only the memory has: that goes with the app.
+//! leaves it where it is, except for what only the memory has: that goes with the app. If a session
+//! ends, the features let go of it too, and the app keeps it for whoever signs in again.
 //!
-//! **Whoever keeps words has a [`Place`] here,** and each has to say both. A test looks through the
+//! **Whoever keeps words has a [`Place`] here,** and each has to say all of it. A test looks through the
 //! code for others.
 use aulora_api::Id;
 use aulora_conversation::is_written;
@@ -34,6 +35,9 @@ struct Place {
     /// say what is there, so that nobody gave it anything. The store itself can't know of that. It is
     /// asked once every model has handed over all that it had, and has heard what came of it.
     unwritten: fn(u64, &App) -> Option<u64>,
+    /// These words themselves, for copying. Also if the session has just ended, and then it may be
+    /// something too that the store is only about to take.
+    words: fn(u64, &App) -> Vec<String>,
     /// The slots of its drafts that nobody has written.
     own: &'static [&'static str],
 }
@@ -46,6 +50,7 @@ static PLACES: [Place; COUNT] = [
         store: |store, _| aulora_desktop_notes::has_unsaved(store),
         mark: aulora_desktop_notes::unsaved_mark,
         unwritten: aulora_desktop_notes::unwritten_mark,
+        words: aulora_desktop_notes::unwritten_words,
         own: &aulora_desktop_notes::OWN_SLOTS,
     },
     // Those about people.
@@ -55,6 +60,7 @@ static PLACES: [Place; COUNT] = [
         store: |store, me| aulora_desktop_people::has_unsaved(store, &format!("user:{me}")),
         mark: aulora_desktop_people::unsaved_mark,
         unwritten: aulora_desktop_people::unwritten_mark,
+        words: aulora_desktop_people::unwritten_words,
         own: &[],
     },
     Place {
@@ -63,6 +69,7 @@ static PLACES: [Place; COUNT] = [
         store: |store, _| aulora_desktop_board::has_unsaved(store),
         mark: aulora_desktop_board::unsaved_mark,
         unwritten: aulora_desktop_board::unwritten_mark,
+        words: aulora_desktop_board::unwritten_words,
         own: &aulora_desktop_board::OWN_SLOTS,
     },
     Place {
@@ -71,6 +78,7 @@ static PLACES: [Place; COUNT] = [
         store: |store, _| aulora_drive::has_unsaved(store),
         mark: aulora_drive_gpui::unsaved_mark,
         unwritten: aulora_drive_gpui::unwritten_mark,
+        words: aulora_drive_gpui::unwritten_words,
         own: &aulora_drive::OWN_SLOTS,
     },
     Place {
@@ -79,6 +87,7 @@ static PLACES: [Place; COUNT] = [
         store: aulora_ui_connections::has_unsaved,
         mark: aulora_ui_connections::unsaved_mark,
         unwritten: aulora_ui_connections::unwritten_mark,
+        words: aulora_ui_connections::unwritten_words,
         own: &aulora_ui_connections::OWN_SLOTS,
     },
     // Messages. The question before signing out has words of its own for them.
@@ -88,6 +97,7 @@ static PLACES: [Place; COUNT] = [
         store: |_, _| Ok(false),
         mark: |_, _| None,
         unwritten: crate::people::unwritten_mark,
+        words: crate::people::unwritten_words,
         own: &[],
     },
 ];
@@ -118,10 +128,34 @@ fn told_apart(account: u64, marks: [Option<u64>; COUNT]) -> Vec<u64> {
     marks.collect()
 }
 
-/// The marks of all that only the memory has, in the same way.
-pub fn unwritten(account: u64, cx: &App) -> Vec<u64> {
+/// The marks of all that only the memory has, in the same way: first of messages, and then of
+/// everything else.
+pub fn unwritten(account: u64, cx: &App) -> [Vec<u64>; 2] {
     let marks = PLACES.each_ref();
-    told_apart(account, marks.map(|place| (place.unwritten)(account, cx)))
+    let marks = marks.map(|place| Some((place.names, (place.unwritten)(account, cx)?)));
+    [true, false].map(|messages| {
+        let own = marks.map(|mark| {
+            let (names, mark) = mark?;
+            (names.is_empty() == messages).then_some(mark)
+        });
+        told_apart(account, own)
+    })
+}
+
+/// All words that only the memory has.
+pub fn words_of(account: u64, cx: &App) -> Vec<String> {
+    let all = PLACES.iter();
+    all.flat_map(|place| (place.words)(account, cx)).collect()
+}
+
+/// Whether the store has exactly this text in a draft that was saved since the start, alone or as one
+/// text of a form. Call it in the store's thread.
+pub fn holds(store: &Store, words: &str) -> bool {
+    let quoted = serde_json::to_string(words).ok();
+    store.typed().any(|(stream, slot, _)| {
+        let draft = store.long_draft(stream, slot).unwrap_or_default();
+        draft == words || quoted.as_ref().is_some_and(|quoted| draft.contains(quoted))
+    })
 }
 
 /// Nobody has written what is in this slot.

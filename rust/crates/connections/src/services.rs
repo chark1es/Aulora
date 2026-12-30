@@ -1483,6 +1483,11 @@ impl Services {
         })
     }
 
+    /// The words themselves, for copying.
+    pub fn unwritten_words(&self) -> Vec<String> {
+        self.drafts.unwritten_words()
+    }
+
     /// Whether what was written there is on its way, such as from another window. Then nobody may
     /// send it a second time.
     pub fn is_sending(&self, name: &str) -> bool {
