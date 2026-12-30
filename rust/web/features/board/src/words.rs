@@ -53,9 +53,20 @@ pub fn LineForm(
         saving.set(true);
         let mine = writing.get_value();
         let change = change.run(mine.clone());
+        let shell = whole.open.shell;
+        let user = shell.user().get_untracked();
         spawn_local(async move {
             let done = whole.change(change).await;
             if text.is_disposed() {
+                // The card is closed, and this with it. Nobody else reads it.
+                let why = match done {
+                    Ok(()) => return,
+                    Err(Unsaved::Refused(why)) => why,
+                    Err(Unsaved::Contested) => "Someone else changed it meanwhile.".into(),
+                };
+                if shell.user().get_untracked() == user {
+                    shell.tell(format!("“{}” wasn't saved. {why}", mine.text));
+                }
                 return;
             }
             saving.set(false);

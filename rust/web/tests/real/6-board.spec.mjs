@@ -711,6 +711,49 @@ withBoard("an open board and its card come back with the right", async ({ owner,
   await expect.poll(() => titles(page, "To do")).toContain("Repair the roof");
 });
 
+withBoard("what arrives after its card was closed isn't written twice", async ({ owner, trail }) => {
+  const page = await owner.open(`/board/${trail.id}/card/${trail.cards["Buy tar"]}`);
+  const own = sheet(page, "Buy tar");
+  const field = own.getByRole("textbox", { name: "Comment on this card" });
+  const open = () => card(page, "Buy tar").getByRole("link", { name: "Buy tar", exact: true }).click();
+  const outage = (on) => stage(owner.context, "outage", on ? { on, only: "sync" } : { on });
+  const late = { timeout: 45_000 };
+  // The card is open again before the comment arrives, and only after that.
+  for (const [text, isEarly] of [["Two buckets", true], ["Three buckets", false]]) {
+    await field.fill(text);
+    await outage(true);
+    await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+    await press(own, "Comment");
+    await press(own, "Close card");
+    if (isEarly) await open();
+    await outage(false);
+    if (!isEarly) {
+      const all = async () => (await owner.ask("board.comments", { card: trail.cards["Buy tar"] })).comments;
+      await expect.poll(async () => (await all()).map((one) => one.body), late).toContain(text);
+      await open();
+    }
+    await expect(own.getByRole("listitem").filter({ hasText: text })).toHaveCount(1, late);
+    await expect(field).toHaveValue("");
+  }
+});
+
+withBoard("a title that is refused after its card was closed isn't lost silently", async ({
+  owner,
+  trail,
+}) => {
+  const page = await owner.open(`/board/${trail.id}/card/${trail.cards["Buy tar"]}`);
+  const own = sheet(page, "Buy tar");
+  await press(own, "Rename");
+  await stage(owner.context, "outage", { on: true, only: "sync" });
+  await expect(page.getByText(/^Reconnecting/)).toBeVisible();
+  await own.getByRole("textbox", { name: "Title" }).fill("Buy more tar");
+  await press(own, "Save");
+  await press(own, "Close card");
+  await owner.run("board.delete_card", { card: trail.cards["Buy tar"] });
+  await stage(owner.context, "outage", { on: false });
+  await expect(page.getByText(/^“Buy more tar” wasn't saved\./)).toBeVisible({ timeout: 45_000 });
+});
+
 withBoard("cards that were found go with their board", async ({ owner, member, trail }) => {
   const theo = await worker(owner, member);
   const share = (revision, members) =>

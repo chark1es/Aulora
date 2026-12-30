@@ -118,8 +118,9 @@ impl Writer {
                 }
             });
         });
-        // The shell has given back what was stored, right when it heard of this. What is still here
-        // would leave by itself if the right came back.
+        // The shell has given back what was stored, right when it heard of this, unless the draft
+        // was too long for its words. What is still here would leave by itself if the right came
+        // back.
         Effect::new(move |_| {
             if !page.shelf.closed.get() || !untrack(|| writer.is_open()) {
                 return;
@@ -127,7 +128,9 @@ impl Writer {
             let own = writer
                 .editing
                 .with_untracked(|own| own.as_ref().map(Editing::own_words));
-            let own = own.filter(|own| !own.is_empty() && !draft.is_kept());
+            let is_back =
+                draft.is_kept() && draft.text.with_untracked(|text| Editing::has_words(text));
+            let own = own.filter(|own| !own.is_empty() && !is_back);
             writer.close();
             writer.lost.set(own);
         });

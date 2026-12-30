@@ -255,9 +255,9 @@ test("signing out leaves no words of a person on the page", async ({ owner, memb
   await expect(body).not.toContainText("third stone");
 });
 
-test("signing out deletes what this browser can't read any more", async ({ member, newChannel }) => {
-  const theo = await member("Theo Park");
-  const page = await theo.open(`/chat/${await newChannel("unreadable")}`);
+/** Opens a channel whose store can't be read, because something in it is damaged. */
+async function unreadable(theo, channel) {
+  const page = await theo.open(`/chat/${channel}`);
   await composer(page).fill("a private draft");
   await expect.poll(async () => (await everything(page)).cells).toBeGreaterThan(0);
   await page.evaluate(async () => {
@@ -274,9 +274,39 @@ test("signing out deletes what this browser can't read any more", async ({ membe
   });
   await page.reload();
   await expect(page.getByText(/^Aulora can't read what it stored/)).toBeVisible({ timeout: 30_000 });
+  return page;
+}
+
+test("signing out deletes what this browser can't read any more", async ({ member, newChannel }) => {
+  const page = await unreadable(await member("Theo Park"), await newChannel("unreadable"));
   await signOut(page);
   await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
   expect((await kept(page)).databases).toEqual([]);
+});
+
+test("a store that is gone only after signing out doesn't begin again", async ({ member, newChannel }) => {
+  const theo = await member("Theo Park");
+  const page = await unreadable(theo, await newChannel("unreadable"));
+  // As long as another page has it open, the browser doesn't delete it.
+  const other = await theo.context.newPage();
+  await other.goto("/licences.html");
+  await other.evaluate(async () => {
+    const [{ name }] = await indexedDB.databases();
+    window.held = await new Promise((done, fail) => {
+      const request = indexedDB.open(name);
+      request.onsuccess = () => done(request.result);
+      request.onerror = () => fail(request.error);
+    });
+  });
+  await page.getByRole("button", { name: "Delete it and continue" }).click();
+  await signOut(page);
+  await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
+  await other.evaluate(() => window.held.close());
+  const databases = async () => (await kept(page)).databases;
+  await expect.poll(databases).toEqual([]);
+  // Long enough to make a new one.
+  await page.waitForTimeout(1_000);
+  expect(await databases()).toEqual([]);
 });
 
 test("a store that opens after signing out takes only itself along", async ({ member, newChannel }) => {

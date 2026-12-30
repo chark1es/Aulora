@@ -419,7 +419,8 @@ fn composer(thread: Thread) -> AnyView {
                 let repository = thread.repository;
                 repository.with_value(|name| one.is_about(name, thread.number))
             };
-            let mut all = all.iter().filter(|one| one.once.is_some());
+            let is_away = |one: &&Going| one.once.is_some() && !hub.is_storing(&one.id);
+            let mut all = all.iter().filter(is_away);
             all.find(here).map(|one| one.body.clone())
         });
         if left.is_some_and(|body| text.with_untracked(|text| text.trim() == body)) {
