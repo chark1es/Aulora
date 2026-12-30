@@ -12,6 +12,7 @@ What isn't saved yet, and when others were faster, is in [`aulora-client-files`]
 | [`find`](src/find.rs) | Where words are in a text, in lines and in cells, and how far somebody is among them |
 | [`compare`](src/compare.rs) | Two versions side by side: where they differ, who has changed it since the version that both come from, and the steps that make one of both |
 | [`meanwhile`](src/meanwhile.rs) | What somebody typed into a Google document while others were faster, beside how it reads now, and the steps for what they choose |
+| [`same`](src/same.rs) | Whether a Google document that was read again is the old one with what this person has saved, and nothing else |
 | [`grid`](src/grid.rs) | Where the rows and columns of a table are: sizes, hidden ones, those that stay in sight, cells shown as one, and where scrolling and the keyboard lead |
 | [`canvas`](src/canvas.rs) | The shapes of a slide: which one is under the pointer, how it moves, grows, turns and is painted, by the pointer or the keyboard, and what to say about it |
 | [`dates`](src/dates.rs) | Which numbers of a workbook are a day or a time, by the format of their cell, and how they are shown |

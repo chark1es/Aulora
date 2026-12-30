@@ -1721,6 +1721,11 @@ impl Drive {
             Asked::OpenDoc(doc) => self.docs.opened(hub, &doc, parsed(answer), now),
             Asked::ReadDoc { doc, round } => {
                 self.docs.read(hub, &doc, round, parsed(answer), now);
+                self.soon(now);
+            }
+            Asked::Known { doc, round } => {
+                self.docs.known(hub, &doc, round, parsed(answer), now);
+                self.soon(now);
             }
             Asked::Cells { doc, round } => {
                 self.docs.cells(hub, &doc, round, parsed(answer), now);

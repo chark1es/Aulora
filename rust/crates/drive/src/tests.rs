@@ -2564,6 +2564,248 @@ fn whoever_looks_at_the_end_of_a_google_sheet_stays_there() {
     assert_eq!(app.wanted_cells(), "A901:E1000");
 }
 
+/// The cells of a sheet with this many rows, as Google has them at this revision. What begins with
+/// `=` is a formula.
+fn costs(revision: &str, tab: &str, rows: u32, cells: &[(&str, &str)]) -> Value {
+    let tab_of = |id: &str| json!({"id": id, "title": id, "level": 0, "size": [rows, 5]});
+    let cells: Vec<Value> = cells
+        .iter()
+        .map(|(at, text)| json!({"at": at, "holds": holds(text)}))
+        .collect();
+    json!({"revision": revision, "canEdit": true, "tabs": [tab_of("Costs"), tab_of("Plan")],
+        "tab": tab, "parts": 1, "content": {"kind": "workbook", "holds": {
+            "sheets": [{"name": tab, "hidden": false, "cells": true, "columns": [], "rows": [],
+                "merged": [], "frozen": [0, 0]}],
+            "formats": [], "cells": [{"sheet": 0, "cells": cells}]}}})
+}
+
+fn holds(text: &str) -> CellContent {
+    match text.strip_prefix('=') {
+        Some(formula) => CellContent::Formula(formula.into()),
+        None => CellContent::Text(text.into()),
+    }
+}
+
+const RENT: (&str, &str) = ("A1", "Rent");
+
+impl App {
+    /// Opens a Google Sheet with one word in it.
+    fn open_costs() -> Self {
+        let mut app = Self::online();
+        app.call(|drive, now| drive.open_doc(&id("plan"), now));
+        app.answer("OpenGoogle", Ok(opened_google("spreadsheet", 1)));
+        app.answer("ReadGoogle", Ok(costs("r1", "Costs", 100, &[RENT])));
+        app
+    }
+
+    /// Types into an empty cell of a sheet that was read at this revision.
+    fn sets(&mut self, seen: &str, sheet: &str, cell: &str, text: &str) {
+        let edits = Edits::Workbook(vec![SheetEdit::Set {
+            sheet: sheet.into(),
+            cell: cell.into(),
+            seen: CellContent::Empty,
+            content: holds(text),
+            number: None,
+        }]);
+        let typed = self.with(|drive, now| drive.edit_doc(&id("plan"), seen, None, edits, now));
+        typed.unwrap();
+    }
+
+    /// The version and the cells of the only save that is on its way.
+    fn saves_cells(&self) -> (String, Vec<String>) {
+        assert_eq!(self.has("EditGoogle"), 1);
+        let sent = self.wants.iter().find_map(|want| match want {
+            Want::Send { order, .. } => match &**order {
+                Order::EditGoogle(edit) => Some(serde_json::to_value(edit).unwrap()),
+                _ => None,
+            },
+            _ => None,
+        });
+        let sent = sent.unwrap();
+        let steps = sent["change"]["edits"]["steps"].as_array().unwrap().iter();
+        let cells = steps.map(|step| step["cell"].as_str().unwrap().to_owned());
+        (sent["revision"].as_str().unwrap().into(), cells.collect())
+    }
+
+    /// The cells that wait, and nobody is asked about them.
+    fn waits_quietly(&self) -> usize {
+        assert!(self.doc().stop().is_none(), "{:?}", self.doc().stop());
+        assert_eq!(self.has("EditGoogle"), 0);
+        self.unsaved_cells()
+    }
+
+    fn unsaved_cells(&self) -> usize {
+        match self.doc().unsaved() {
+            Some(Edits::Workbook(steps)) => steps.len(),
+            None => 0,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// Three formulas, one right after the other. The first one is on its way while the others are typed.
+fn three_formulas() -> App {
+    let mut app = App::open_costs();
+    app.sets("r1", "Costs", "B1", "=A1");
+    app.passes(2_000);
+    assert_eq!(app.saves_cells(), ("r1".into(), vec!["B1".into()]));
+    app.sets("r1", "Costs", "B2", "=A2");
+    app.sets("r1", "Costs", "B3", "=A3");
+    app.answer("EditGoogle", Ok(saved_google("r2+")));
+    app.passes(2_000);
+    // Nobody has read that version yet.
+    assert_eq!(app.waits_quietly(), 2);
+    assert_eq!(app.doc().saving(), State::Unsaved);
+    assert_eq!(app.wanted_cells(), "A1:E100");
+    app
+}
+
+#[test]
+fn formulas_that_somebody_types_quickly_are_saved_without_a_question() {
+    let mut app = three_formulas();
+    let now = costs("r2", "Costs", 100, &[RENT, ("B1", "=A1")]);
+    app.answer("ReadGoogle", Ok(now));
+    app.passes(1_000);
+    let both = vec!["B2".into(), "B3".into()];
+    assert_eq!(app.saves_cells(), ("r2".into(), both));
+    app.answer("EditGoogle", Ok(saved_google("r3+")));
+    assert_eq!((app.waits_quietly(), app.doc().saving()), (0, State::Saved));
+    // The view gets what is there now.
+    assert_eq!(app.wanted_cells(), "A1:E100");
+}
+
+#[test]
+fn a_formula_waits_for_somebody_if_there_is_a_new_row() {
+    let mut app = three_formulas();
+    let now = costs(
+        "r2",
+        "Costs",
+        101,
+        &[("A1", "New"), ("A2", "Rent"), ("B2", "=A2")],
+    );
+    app.answer("ReadGoogle", Ok(now));
+    // One question about both of them, beside how it is now.
+    assert!(matches!(app.doc().stop(), Some(Stop::Moved { .. })));
+    assert!(app.doc().is_beside());
+    app.passes(10_000);
+    assert_eq!((app.has("EditGoogle"), app.unsaved_cells()), (0, 2));
+}
+
+#[test]
+fn a_formula_that_waits_can_read_another_sheet() {
+    for other in ["Rent", "Food"] {
+        let mut app = App::open_costs();
+        app.call(|drive, now| drive.show_tab(&id("plan"), "Plan".into(), now));
+        app.answer("ReadGoogle", Ok(costs("r1", "Plan", 100, &[])));
+        app.sets("r1", "Plan", "A1", "=Costs!A1");
+        app.passes(2_000);
+        app.sets("r1", "Plan", "A2", "=Costs!A1");
+        app.answer("EditGoogle", Ok(saved_google("r2+")));
+        app.passes(2_000);
+        // First what is on screen, and then what they have seen of the other sheet.
+        let plan = costs("r2", "Plan", 100, &[("A1", "=Costs!A1")]);
+        app.answer("ReadGoogle", Ok(plan));
+        assert_eq!(app.waits_quietly(), 1);
+        app.answer(
+            "ReadGoogle",
+            Ok(costs("r2", "Costs", 100, &[("A1", other)])),
+        );
+        app.passes(1_000);
+        let is_same = other == "Rent";
+        assert_eq!(app.has("EditGoogle"), usize::from(is_same), "{other}");
+        assert_eq!(app.doc().stop().is_none(), is_same, "{other}");
+        assert_eq!(app.unsaved_cells(), 1);
+    }
+}
+
+/// The cell was open while the sheet was read again, so it belongs to the version from before.
+#[test]
+fn an_open_cell_goes_on_only_if_nobody_else_was_there() {
+    for (rows, cells) in [
+        (100, [RENT, ("B1", "=A1")]),
+        (101, [("A2", "Rent"), ("B2", "=A2")]),
+    ] {
+        let mut app = App::open_costs();
+        app.sets("r1", "Costs", "B1", "=A1");
+        app.passes(2_000);
+        app.answer("EditGoogle", Ok(saved_google("r2+")));
+        let now = || Ok(costs("r2", "Costs", rows, &cells));
+        app.answer("ReadGoogle", now());
+        app.sets("r1", "Costs", "B2", "=A2");
+        app.passes(2_000);
+        assert_eq!(app.waits_quietly(), 1);
+        app.answer("ReadGoogle", now());
+        app.passes(1_000);
+        if rows == 100 {
+            assert_eq!(app.saves_cells(), ("r2".into(), vec!["B2".into()]));
+        } else {
+            assert_eq!((app.has("EditGoogle"), app.unsaved_cells()), (0, 1));
+            assert!(app.doc().stop().is_some() && app.doc().is_beside());
+        }
+    }
+}
+
+#[test]
+fn what_waits_for_a_reading_is_kept_until_that_comes() {
+    let mut app = three_formulas();
+    app.answer("ReadGoogle", no(Code::Unavailable));
+    assert_eq!(app.waits_quietly(), 2);
+    assert!(matches!(app.doc().saving(), State::Waiting(_)));
+    assert!(app.drive.unsaved_mark().is_some());
+    app.passes(5_000);
+    // The connection goes and comes back in the middle of it.
+    app.cut();
+    app.passes(5_000);
+    assert_eq!(app.waits_quietly(), 2);
+    app.welcome(2);
+    app.passes(1_000);
+    let now = costs("r2", "Costs", 100, &[RENT, ("B1", "=A1")]);
+    app.answer("ReadGoogle", Ok(now));
+    app.passes(1_000);
+    assert_eq!(app.saves_cells().0, "r2");
+}
+
+/// Google says that somebody changed the spreadsheet, and nothing of it is on this screen.
+#[test]
+fn a_formula_that_google_refused_is_tried_again_only_so_often() {
+    let mut app = App::open_costs();
+    app.sets("r1", "Costs", "B1", "=A1");
+    app.passes(2_000);
+    let moved = json!({"is": "moved", "revision": null, "why": "Somebody was faster."});
+    for round in 2..5 {
+        app.answer("EditGoogle", Ok(moved.clone()));
+        assert_eq!(app.waits_quietly(), 1);
+        let revision = format!("r{round}");
+        app.answer("ReadGoogle", Ok(costs(&revision, "Costs", 100, &[RENT])));
+        app.passes(1_000);
+        assert_eq!(app.saves_cells().0, revision);
+    }
+    app.answer("EditGoogle", Ok(moved));
+    assert!(app.doc().stop().is_some() && app.unsaved_cells() == 1);
+}
+
+#[test]
+fn what_waits_in_a_google_document_asks_only_if_others_have_written() {
+    for (now, is_same) in [("blue tiles", true), ("blue red tiles", false)] {
+        let mut app = App::online();
+        app.open_doc("tiles");
+        app.type_into_doc("tiles", "blue ");
+        app.type_into_doc("blue tiles", "new ");
+        let mut saved = saved_google("r2");
+        saved["merged"] = json!(true);
+        app.answer("EditGoogle", Ok(saved));
+        assert!(app.doc().stop().is_none() && app.has("EditGoogle") == 0);
+        assert_eq!(app.doc().saving(), State::Unsaved);
+        let tab = json!({"id": "t1", "title": "Tab 1", "level": 0});
+        app.answer("ReadGoogle", Ok(read_google("r2", &tab, &page(now))));
+        app.passes(1_000);
+        assert_eq!(app.has("EditGoogle"), usize::from(is_same), "{now}");
+        assert_eq!(app.doc().stop().is_none(), is_same, "{now}");
+        assert_eq!(app.doc().is_beside(), !is_same, "{now}");
+        assert_eq!(typed(&app.doc().unsaved().unwrap()), "new ");
+    }
+}
+
 #[test]
 fn what_someone_typed_into_a_google_document_is_offered_when_access_ends() {
     let mut app = App::online();

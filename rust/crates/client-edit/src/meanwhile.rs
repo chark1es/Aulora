@@ -159,7 +159,7 @@ fn number_alone(format: &CellFormat) -> Option<&String> {
 }
 
 /// A text after a step. The places of a step count characters.
-fn after(seen: &str, range: Range<usize>, new: &str) -> Option<String> {
+pub(crate) fn after(seen: &str, range: Range<usize>, new: &str) -> Option<String> {
     let byte = |at: usize| {
         let ends = std::iter::once(seen.len());
         seen.char_indices()

@@ -2,7 +2,7 @@
 //! after part, and what someone types is written there in their own name. There is no stream for
 //! them, so an open one is looked at again from time to time.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use aulora_api::{
     Failure, Id,
@@ -12,9 +12,13 @@ use aulora_api::{
         ReadGoogle,
     },
 };
-use aulora_client_edit::structure::{is_structure, waits};
+use aulora_client_edit::{
+    same::is_only_mine,
+    structure::{is_structure, needs_version, waits},
+};
 use aulora_client_files::{
     session::{Effect, Request, Session, State, Stop, Target},
+    trouble::{Trouble, again},
     view::{self, Step},
 };
 
@@ -38,7 +42,15 @@ const FIRST_CELLS: Cells = Cells {
     count: (200, 26),
 };
 
+/// So many readings of cells are known, and so many of them are read again before something leaves
+/// that needs the very version.
+const KNOWN: usize = 12;
+const LOOKED: usize = 4;
+/// After so many versions that others have made meanwhile, somebody is asked.
+const ROUNDS: u32 = 3;
+
 const TRASHED: &str = "This document is in Google’s trash.";
+const CHANGED: &str = "Others have changed the document since you looked at it.";
 const BUSY: &str = "Others are writing in this document all the time. Try again.";
 const ODD: &str = "Google sent something odd. Try again.";
 const CANT_EDIT: &str = "This document can’t be changed here.";
@@ -65,7 +77,39 @@ struct All {
     problem: Option<String>,
 }
 
+/// Cells of a sheet as somebody had them on screen.
+#[derive(Clone)]
+struct Known {
+    revision: String,
+    tab: String,
+    cells: Cells,
+    tabs: Vec<GoogleTab>,
+    content: Arc<Content>,
+    /// How many saves had landed before it was asked for. Those after it can be in it or not.
+    from: usize,
+}
+
+impl Known {
+    fn question(&self, doc: &Id) -> Option<ReadGoogle> {
+        let own = self.tabs.iter().find(|tab| tab.id == self.tab);
+        let Cells { at, count } = self.cells;
+        view::cells(doc, &self.tab, at, count, own?.size?)
+    }
+}
+
+/// The known cells are read once more, one part after the other.
+struct Check {
+    round: u64,
+    left: Vec<Known>,
+    /// The first of them, which mostly is what is on screen.
+    first: Option<(Cells, GoogleContent)>,
+}
+
 /// An open Google document.
+///
+/// **What waits behind a save** was made for what is on screen. If Google can't prove that nobody
+/// else was there meanwhile, the document is read again quietly. What waits goes on from the new
+/// version only if that is the old one with what was saved from here. Otherwise somebody is asked.
 pub struct Doc {
     id: Id,
     views: u32,
@@ -92,6 +136,23 @@ pub struct Doc {
     session: Option<Session>,
     /// What each revision has become by a save from here alone.
     own: BTreeMap<String, String>,
+    /// All that was saved from here, and how much of it the reading that is here can lack, and the
+    /// one that is on its way.
+    landed: Vec<Edits>,
+    read_from: usize,
+    next_from: usize,
+    known: Vec<Known>,
+    /// The revision that was on screen when the first thing that isn't saved was typed.
+    since: Option<String>,
+    /// The version that was read again, and has nothing new in it.
+    checked: Option<String>,
+    /// The saving has stopped, and only a new reading says whether somebody has to look at it.
+    quiet: bool,
+    check: Option<Check>,
+    rounds: u32,
+    /// So often in a row that reading has failed, and when to try again.
+    failed: u32,
+    again_at: Option<u64>,
     leaves: Option<u64>,
     /// The version of the draft that has what leaves next. It has to be on the disk first.
     needs: u64,
@@ -205,11 +266,19 @@ impl Doc {
     }
 
     pub fn saving(&self) -> State {
-        self.session.as_ref().map_or(State::Saved, Session::state)
+        let state = self.session.as_ref().map_or(State::Saved, Session::state);
+        match state {
+            State::Unsaved | State::Stopped if self.failed > 0 => {
+                State::Waiting(self.again_at.unwrap_or(0))
+            }
+            State::Stopped if self.quiet => State::Unsaved,
+            state => state,
+        }
     }
 
+    /// Nothing while the document is still read again to see whether anybody has to decide.
     pub fn stop(&self) -> Option<&Stop> {
-        self.session.as_ref()?.stop()
+        self.session.as_ref()?.stop().filter(|_| !self.quiet)
     }
 
     /// Whether what is shown can be compared with what was typed: it was read after the saving
@@ -255,6 +324,7 @@ impl Doc {
             return;
         }
         self.round = hub.number();
+        self.next_from = self.landed.len();
         let (doc, round) = (self.id.clone(), self.round);
         self.problem = None;
         if self.is_sheet() {
@@ -336,6 +406,17 @@ impl Docs {
                 all: All::default(),
                 session: None,
                 own: BTreeMap::new(),
+                landed: vec![],
+                read_from: 0,
+                next_from: 0,
+                known: vec![],
+                since: None,
+                checked: None,
+                quiet: false,
+                check: None,
+                rounds: 0,
+                failed: 0,
+                again_at: None,
                 leaves: None,
                 needs: 0,
                 doubt: false,
@@ -431,6 +512,8 @@ impl Docs {
         if let Some(doc) = self.open.get_mut(id) {
             doc.tab = Some(tab);
             (doc.reading, doc.next, doc.cells) = (None, None, None);
+            // A sheet is compared by the cells that are known, and the tab of a document can't be.
+            doc.quiet &= !doc.known.is_empty();
             doc.read(hub);
             hub.say(Say::Doc(id.clone()));
         }
@@ -445,6 +528,7 @@ impl Docs {
         if let Some(question) = doc.ask_cells(cells) {
             doc.asked = cells;
             doc.round = hub.number();
+            doc.next_from = doc.landed.len();
             let asked = Asked::Cells {
                 doc: id.clone(),
                 round: doc.round,
@@ -540,7 +624,7 @@ impl Docs {
                 // Whoever types here hears of others' changes with the answer. Whoever compares
                 // what they typed needs the newest one.
                 let waits = doc.unsaved().is_none() || doc.stop().is_some();
-                if doc.views > 0 && (doc.behind || newer && waits) {
+                if doc.views > 0 && !doc.quiet && (doc.behind || newer && waits) {
                     doc.read(hub);
                 }
             }
@@ -570,16 +654,22 @@ impl Docs {
                     let doc = id.clone();
                     hub.send(question, Asked::ReadDoc { doc, round });
                 }
-                None => doc.problem = Some(BUSY.into()),
+                None => doc.unread_yet(hub, BUSY, now),
             },
             Ok(Ok(Step::Done)) => {
-                doc.reading = doc.next.take();
+                let old = std::mem::replace(&mut doc.reading, doc.next.take());
+                let from = std::mem::replace(&mut doc.read_from, doc.next_from);
+                if std::mem::take(&mut doc.quiet) {
+                    doc.settle(hub, old.as_ref(), from, now);
+                }
                 doc.arrived(hub);
             }
-            Ok(Err(_)) => doc.problem = Some(ODD.into()),
+            Ok(Err(_)) => doc.unread_yet(hub, ODD, now),
+            Err(why) if doc.quiet => doc.not_read(hub, &why, now),
             Err(why) => doc.unread(hub, &why, now),
         }
         hub.say(Say::Doc(id.clone()));
+        self.pump(hub, now);
     }
 
     pub fn cells(
@@ -595,12 +685,36 @@ impl Docs {
         };
         match answer {
             Ok(cells) => {
+                doc.know(&cells, doc.asked, doc.next_from);
                 (doc.cells, doc.shown) = (Some(cells), doc.asked);
                 doc.arrived(hub);
             }
             Err(why) => doc.unread(hub, &why, now),
         }
         hub.say(Say::Doc(id.clone()));
+    }
+
+    /// Known cells that were read once more.
+    pub fn known(
+        &mut self,
+        hub: &mut Hub,
+        id: &Id,
+        round: u64,
+        answer: Result<GoogleContent, Failure>,
+        now: Now,
+    ) {
+        let Some(doc) = self.open.get_mut(id) else {
+            return;
+        };
+        let Some(check) = doc.check.take_if(|check| check.round == round) else {
+            return;
+        };
+        match answer {
+            Ok(cells) => doc.compared(hub, check, cells, now),
+            Err(why) => doc.not_read(hub, &why, now),
+        }
+        hub.say(Say::Doc(id.clone()));
+        self.pump(hub, now);
     }
 
     /// `seen` is the revision that they had on screen, and `tab` the tab of a Google Doc. Another
@@ -630,6 +744,9 @@ impl Docs {
             return Err(why.into());
         }
         let revision = doc.became(seen);
+        if doc.unsaved().is_none() {
+            doc.since = Some(seen.to_owned());
+        }
         let of_doc = doc.opened.as_ref().map(|it| it.file.kind) == Some(GoogleKind::Document);
         // Steps of a spreadsheet name their sheet.
         let tab = tab.or(doc.tab()).filter(|_| of_doc).map(str::to_owned);
@@ -684,21 +801,37 @@ impl Docs {
         let old = revision_of(session);
         // Whoever has the revision before it on screen has other places than this one.
         let moves = session.unsaved().as_ref().is_some_and(is_structure);
+        let batch = session.sent().cloned();
         let effect = match &answer {
             Ok(edited) => session.answered_google(Ok(edited.clone()), now.ticks),
             Err(why) => session.answered_google(Err(Some(why)), now.ticks),
         };
-        // Nothing but this person's own changes lies between the two.
-        if let (Effect::Saved { .. }, Some(old), Some(new)) = (effect, old, revision_of(session))
-            && !moves
-        {
-            doc.own.insert(old, new);
-        }
         let gone = session.stop() == Some(&Stop::Gone);
         let stopped = session.stop().is_some();
+        let new = revision_of(session);
+        if let (Ok(EditedGoogle::Saved { .. }), Some(batch)) = (&answer, batch) {
+            if is_structure(&batch) {
+                // What was read before has other places.
+                doc.known.clear();
+            }
+            doc.landed.push(batch);
+        }
+        // Nothing but this person's own changes lies between the two, as far as Google says.
+        if let (Effect::Saved { .. }, Some(old), Some(new)) = (effect, old, new)
+            && !moves
+        {
+            doc.becomes(&old, &new);
+        }
+        let quiet = stopped && !gone && doc.can_compare();
         doc.write_down(hub);
         match effect {
+            Effect::Stopped if quiet => {
+                doc.quiet = true;
+                doc.rounds += 1;
+                doc.next = None;
+            }
             Effect::Saved { .. } => {
+                doc.rounds = 0;
                 doc.leaves = Some(now.ticks);
                 // What was read before doesn't have it, and another view would show that.
                 if doc.views > 0 && doc.unsaved().is_none() {
@@ -722,7 +855,7 @@ impl Docs {
                 doc.read(hub);
             }
         }
-        if doc.views == 0 && stopped && !gone {
+        if doc.views == 0 && stopped && !gone && !quiet {
             hub.tell(UNDECIDED);
         }
         hub.say(Say::Doc(id.clone()));
@@ -738,6 +871,8 @@ impl Docs {
         let Some(revision) = doc.revision().map(str::to_owned) else {
             return;
         };
+        // They have seen this one.
+        (doc.since, doc.checked, doc.rounds) = (Some(revision.clone()), None, 0);
         if let Some(session) = &mut doc.session {
             // What they still want belongs to its own tab, whichever is on screen.
             let tab = match session.target() {
@@ -771,6 +906,10 @@ impl Docs {
                 Some(at) if doc.views > 0 => hub.wake(at),
                 _ => {}
             }
+            if doc.quiet {
+                doc.read_first(hub, now);
+                continue;
+            }
             match doc.leaves {
                 Some(at) if at > now.ticks => {
                     hub.wake(at);
@@ -778,6 +917,10 @@ impl Docs {
                 }
                 Some(_) => {}
                 None => continue,
+            }
+            if doc.needs_reading() {
+                doc.read_first(hub, now);
+                continue;
             }
             let (Some(session), Some(id)) = (&mut doc.session, hub.new_id()) else {
                 hub.tell(NO_CHANCE);
@@ -804,7 +947,7 @@ impl Docs {
         if let Some(doc) = self.open.get_mut(id) {
             doc.fresh = Fresh::Gone(why.to_owned());
             (doc.reading, doc.next, doc.cells) = (None, None, None);
-            (doc.all, doc.round) = (All::default(), 0);
+            (doc.all, doc.round, doc.check) = (All::default(), 0, None);
             hub.say(Say::Doc(id.clone()));
         }
     }
@@ -848,7 +991,8 @@ impl Docs {
         (doc.reading, doc.next) = (None, None);
         (doc.session, doc.leaves, doc.look_at) = (None, None, None);
         // An answer that is still on its way belongs to nothing.
-        (doc.all, doc.round) = (All::default(), 0);
+        (doc.all, doc.round, doc.check) = (All::default(), 0, None);
+        (doc.quiet, doc.known) = (false, vec![]);
         doc.fresh = Fresh::Gone(why.to_owned());
         doc.tries = None;
         hub.say(Say::Doc(id.clone()));
@@ -880,6 +1024,11 @@ impl Docs {
     pub fn online(&mut self, hub: &mut Hub, now: Now) {
         for doc in self.open.values_mut() {
             doc.looking = false;
+            // Nobody answers any more what was asked over the old connection.
+            (doc.check, doc.failed, doc.again_at) = (None, 0, None);
+            if doc.quiet {
+                doc.next = None;
+            }
             if let Some(session) = &mut doc.session {
                 session.go_on();
                 doc.leaves = Some(now.ticks);
@@ -918,6 +1067,259 @@ impl Doc {
             }
         }
         now.to_owned()
+    }
+
+    /// `to` is what this revision has become, and all that was the same as it.
+    fn becomes(&mut self, from: &str, to: &str) {
+        let last = self.became(from);
+        if last != to {
+            // Google can call it as it did before, and then that is the newest one again.
+            self.own.remove(to);
+            self.own.insert(last, to.to_owned());
+        }
+    }
+
+    /// Keeps cells that somebody sees now, or has seen.
+    fn know(&mut self, cells: &GoogleContent, at: Cells, from: usize) {
+        let new = Known {
+            revision: cells.revision.clone(),
+            tab: cells.tab.clone(),
+            cells: at,
+            tabs: cells.tabs.clone(),
+            content: Arc::new(cells.content.clone()),
+            from,
+        };
+        let mut before = self.known.iter().rev();
+        let before = before.find(|old| old.tab == new.tab && old.cells == at);
+        // As long as nothing new is seen, what was read elsewhere before still counts.
+        let same = before.filter(|old| self.has_only_mine(old, cells));
+        if let Some(old) = same.map(|old| old.revision.clone()) {
+            self.becomes(&old, &new.revision);
+        }
+        if self.known.len() == KNOWN {
+            self.known.remove(0);
+        }
+        self.known.push(new);
+    }
+
+    /// Whether these cells are as they were, but for what was saved from here.
+    fn has_only_mine(&self, old: &Known, new: &GoogleContent) -> bool {
+        let mine = self.landed.get(old.from..).unwrap_or_default();
+        old.tabs == new.tabs && is_only_mine(&old.content, &new.content, &old.tab, mine)
+    }
+
+    /// The cells that whoever typed first what waits had seen until then. What is on screen comes
+    /// first.
+    fn seen_before(&self) -> Vec<Known> {
+        let Some(since) = &self.since else {
+            return vec![];
+        };
+        let newest = self.became(since);
+        let mut all: Vec<Known> = vec![];
+        for known in self.known.iter().rev() {
+            let mut others = all.iter();
+            let is_new = others.all(|own| own.tab != known.tab || own.cells != known.cells);
+            let belongs = self.became(&known.revision) == newest;
+            if all.len() < LOOKED && is_new && belongs && known.question(&self.id).is_some() {
+                all.push(known.clone());
+            }
+        }
+        let is_shown =
+            |known: &Known| Some(known.tab.as_str()) == self.tab() && known.cells == self.asked;
+        all.sort_by_key(|known| !is_shown(known));
+        all
+    }
+
+    /// What leaves next is only for the very version that somebody has read, and that isn't the one
+    /// that it would go to. After a restart nobody knows what they had read: then the server says it.
+    fn needs_reading(&self) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        let waiting = session.unsaved().filter(|_| session.sent().is_none());
+        let goes_to = revision_of(session);
+        session.state() == State::Unsaved
+            && waiting.is_some_and(|edits| needs_version(&edits))
+            && goes_to != self.since
+            && goes_to != self.checked
+            && !self.seen_before().is_empty()
+    }
+
+    /// Whether a new reading can say that nobody has to look at what has stopped.
+    fn can_compare(&self) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        let Some(unsaved) = session.unsaved().filter(|_| self.rounds < ROUNDS) else {
+            return false;
+        };
+        let stops = match session.stop() {
+            Some(Stop::Read { review }) => review.is_empty(),
+            Some(Stop::Moved { .. }) => needs_version(&unsaved),
+            _ => false,
+        };
+        let is_here = match (&unsaved, session.target()) {
+            (Edits::Workbook(_), _) => !self.seen_before().is_empty(),
+            (_, Target::Google { tab, .. }) => {
+                self.reading.is_some() && tab.as_deref() == self.tab()
+            }
+            _ => false,
+        };
+        stops && is_here
+    }
+
+    /// Reads the document again before anything leaves. Whoever looks at it sees nothing of that.
+    fn read_first(&mut self, hub: &mut Hub, now: Now) {
+        if let Some(at) = self.again_at.filter(|at| *at > now.ticks) {
+            return hub.wake(at);
+        }
+        if self.check.is_some() || self.quiet && self.next.is_some() {
+            return;
+        }
+        self.again_at = None;
+        if matches!(self.unsaved(), Some(Edits::Workbook(_))) {
+            self.begin_check(hub);
+        } else {
+            self.read(hub);
+        }
+    }
+
+    fn begin_check(&mut self, hub: &mut Hub) {
+        let left = self.seen_before();
+        if left.is_empty() {
+            return self.ask(hub, None);
+        }
+        self.check = Some(Check {
+            round: hub.number(),
+            left,
+            first: None,
+        });
+        self.ask_known(hub);
+    }
+
+    fn ask_known(&self, hub: &mut Hub) {
+        let Some(check) = &self.check else { return };
+        let next = check.left.first();
+        if let Some(question) = next.and_then(|known| known.question(&self.id)) {
+            let (doc, round) = (self.id.clone(), check.round);
+            hub.send(question, Asked::Known { doc, round });
+        }
+    }
+
+    fn compared(&mut self, hub: &mut Hub, mut check: Check, cells: GoogleContent, now: Now) {
+        (self.failed, self.problem) = (0, None);
+        let is_other = |first: &(Cells, GoogleContent)| first.1.revision != cells.revision;
+        if check.first.as_ref().is_some_and(is_other) {
+            // Somebody has written while the parts were read.
+            self.rounds += 1;
+            return match self.rounds < ROUNDS {
+                true => self.begin_check(hub),
+                false => self.ask(hub, None),
+            };
+        }
+        let old = check.left.remove(0);
+        let same = cells.can_edit && self.has_only_mine(&old, &cells);
+        let revision = cells.revision.clone();
+        let first = check.first.take().unwrap_or((old.cells, cells));
+        if !same {
+            self.ask(hub, Some(first));
+        } else if check.left.is_empty() {
+            self.goes_on_from(hub, revision, now);
+        } else {
+            check.first = Some(first);
+            self.check = Some(check);
+            self.ask_known(hub);
+        }
+    }
+
+    /// A document was read again. `old` is what was on screen, with all but the saves after `from`.
+    fn settle(&mut self, hub: &mut Hub, old: Option<&view::Google>, from: usize, now: Now) {
+        let both = old.and_then(view::Google::seen).zip(self.seen());
+        let same = both.is_some_and(|(old, new)| {
+            let mine = self.landed.get(from..).unwrap_or_default();
+            new.can_edit
+                && (&old.tab, &old.tabs) == (&new.tab, &new.tabs)
+                && is_only_mine(&old.content, &new.content, &old.tab, mine)
+        });
+        self.failed = 0;
+        if let Some(revision) = self.revision().filter(|_| same).map(str::to_owned) {
+            self.goes_on_from(hub, revision, now);
+        } else if self.views == 0 {
+            hub.tell(UNDECIDED);
+        }
+    }
+
+    /// Nothing is new in this version. What waits, and what somebody types into a line that is still
+    /// open, belongs to it from now on.
+    fn goes_on_from(&mut self, hub: &mut Hub, revision: String, now: Now) {
+        if let Some(since) = self.since.clone() {
+            self.becomes(&since, &revision);
+        }
+        if let Some(session) = &mut self.session {
+            session.belongs_to(revision.clone());
+        }
+        (self.checked, self.quiet) = (Some(revision), false);
+        self.leaves.get_or_insert(now.ticks);
+        self.write_down(hub);
+    }
+
+    /// Something is another, or nobody can say it. Whoever typed it looks at it as it is now.
+    fn ask(&mut self, hub: &mut Hub, now: Option<(Cells, GoogleContent)>) {
+        (self.quiet, self.failed, self.again_at) = (false, 0, None);
+        if let Some(session) = &mut self.session {
+            session.ask(CHANGED.into());
+        }
+        self.write_down(hub);
+        // What was known before says nothing any more.
+        self.known.clear();
+        let is_shown = |(at, cells): &(Cells, GoogleContent)| {
+            *at == self.asked && Some(cells.tab.as_str()) == self.tab()
+        };
+        if let Some((at, cells)) = now.filter(is_shown) {
+            // An older one can still be on its way.
+            self.round = hub.number();
+            self.know(&cells, at, self.landed.len());
+            (self.cells, self.shown) = (Some(cells), at);
+            self.arrived(hub);
+        } else {
+            self.behind = true;
+            self.read(hub);
+        }
+        if self.views == 0 {
+            hub.tell(UNDECIDED);
+        }
+    }
+
+    /// It couldn't be read again. What waits stays, and it is tried again as with any save.
+    fn not_read(&mut self, hub: &mut Hub, why: &Failure, now: Now) {
+        self.problem = Some(refusal(why));
+        self.next = None;
+        match Trouble::of(Some(why)) {
+            Trouble::Gone | Trouble::Moved(_) | Trouble::Refused(_) => {
+                self.ask(hub, None);
+                // It says whether the document is still there.
+                self.looking = false;
+                self.look(hub);
+            }
+            Trouble::Later(_) | Trouble::SignIn | Trouble::Epoch => {
+                self.failed += 1;
+                let at = again(self.failed, why.retry_after_ms, now.ticks);
+                self.again_at = Some(at);
+                hub.wake(at);
+            }
+        }
+    }
+
+    /// The answers didn't become one whole. It is tried again only if something waits for it.
+    fn unread_yet(&mut self, hub: &mut Hub, why: &str, now: Now) {
+        self.problem = Some(why.into());
+        if self.quiet {
+            self.next = None;
+            self.failed += 1;
+            let at = again(self.failed, None, now.ticks);
+            self.again_at = Some(at);
+            hub.wake(at);
+        }
     }
 
     /// The tab is here as a whole.

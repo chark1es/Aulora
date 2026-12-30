@@ -906,6 +906,79 @@ fn a_formula_goes_into_no_other_row_by_itself(cx: &mut TestAppContext) {
     assert_eq!(formulas, wanted);
 }
 
+/// Somebody saves a formula and has the next cell open while the sheet is read again. Then this is
+/// how it reads, with so many rows.
+fn types_while_it_is_read_again(size: u32, now: &[(&str, &str)], cx: &mut TestAppContext) -> Stage {
+    let mut stage = Stage::new(cx);
+    stage.go("drive/google/plan", cx);
+    let opened = json!({
+        "file": {"id": "plan", "name": "Plan", "kind": "spreadsheet", "modifiedAt": 1,
+            "addedAt": 1, "connected": true},
+        "trashed": false, "formats": [], "copies": [],
+    });
+    stage.answer("google/open", &opened, cx);
+    let read = |revision: &str, size: u32, content: Value| {
+        json!({"revision": revision, "canEdit": true, "tab": "Costs", "parts": 1,
+            "tabs": [{"id": "Costs", "title": "Costs", "level": 0, "size": [size, 40]}],
+            "content": content})
+    };
+    let first = read("r1", 1_000, costs(&[("A1", "first")]));
+    stage.answer("google/read", &first, cx);
+    says(&mut stage, "A1: first", cx);
+    tab_until(&stage, "Table Costs", cx);
+    stage.press("down", cx);
+    stage.press("enter", cx);
+    type_in(stage.window, "=B6*2", cx);
+    stage.press("enter", cx);
+    settles(cx);
+    let saved = json!({"is": "saved", "revision": "r2+", "merged": false, "checked": true,
+        "review": []});
+    stage.answer("google/edit", &saved, cx);
+    stage.press("down", cx);
+    stage.press("enter", cx);
+    assert!(stage.focused(cx).starts_with("Content of A"));
+    type_in(stage.window, "=B7*2", cx);
+    let mut content = costs(now);
+    let cells = content["holds"]["cells"][0]["cells"]
+        .as_array_mut()
+        .unwrap();
+    // The formula from before stands in the last of them.
+    cells.last_mut().unwrap()["holds"] = json!(CellContent::Formula("B6*2".into()));
+    let now = read("r2", size, content);
+    stage.answer("google/read", &now, cx);
+    // The letters stay, whatever has come.
+    assert!(stage.focused(cx).starts_with("Content of A"));
+    stage.press("enter", cx);
+    settles(cx);
+    assert!(stage.question("google/edit").is_none());
+    stage.answer("google/read", &now, cx);
+    stage
+}
+
+#[gpui::test]
+fn a_formula_from_an_open_cell_is_saved_without_a_question(cx: &mut TestAppContext) {
+    let now = [("A1", "first"), ("A2", "")];
+    let mut stage = types_while_it_is_read_again(1_000, &now, cx);
+    stage.wait("the second formula", cx, |this, _| {
+        this.question("google/edit").is_some()
+    });
+    let sent = stage.question("google/edit").unwrap();
+    assert_eq!(sent["revision"], json!("r2"), "{sent}");
+    let step = &sent["change"]["edits"]["steps"][0];
+    assert_eq!(step["content"], json!(CellContent::Formula("B7*2".into())));
+    assert!(!stage.page(cx).contains("Yours beside how it is now"));
+}
+
+#[gpui::test]
+fn a_formula_from_an_open_cell_is_asked_about_after_a_new_row(cx: &mut TestAppContext) {
+    let now = [("A1", "new"), ("A2", "first"), ("A3", "")];
+    let mut stage = types_while_it_is_read_again(1_001, &now, cx);
+    says(&mut stage, "Change 1 of 1, Costs, A", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Yours: “=B7*2”"), "{page}");
+    assert!(stage.question("google/edit").is_none());
+}
+
 /// The rows that Jump or the window's search offers, and whether each is chosen.
 fn offers(stage: &Stage, cx: &mut TestAppContext) -> Vec<(String, bool)> {
     let page: Value = serde_json::from_str(&stage.page(cx)).unwrap();
