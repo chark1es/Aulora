@@ -94,6 +94,12 @@ const WRITABLE: &str = "
     _XLFN.XLOOKUP:3-6 _XLFN.XMATCH:2-4 _XLFN.XOR:1-254
     CELL:1-2 INDIRECT:1-2 INFO:1 NOW:0 OFFSET:3-5 RAND:0 RANDBETWEEN:2 TODAY:0";
 
+/// Whether a function changes by itself, and not by what any cell holds.
+pub(crate) fn reads_nothing(name: &str) -> bool {
+    let all = ["NOW", "RAND", "RANDBETWEEN", "TODAY"];
+    all.iter().any(|own| own.eq_ignore_ascii_case(name))
+}
+
 /// How many arguments a function takes.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Arity {

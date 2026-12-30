@@ -230,7 +230,7 @@ fn slides_and_sheets_keep_their_numbers() {
 fn what_a_formula_reads_is_told_by_its_sheets_and_cells() {
     let budget = workbook::budget();
     let reads = |bytes: &[u8], sheet: &str, formula: &str| {
-        let found = open(Format::Xlsx, bytes).reads(&[(sheet, formula)]);
+        let found = open(Format::Xlsx, bytes).reads(&[(sheet, (1, 1), formula)]);
         found.unwrap().remove(0)
     };
     let sheets = |formula: &str| reads(&budget, "Summary", formula).unwrap().sheets;
@@ -250,9 +250,25 @@ fn what_a_formula_reads_is_told_by_its_sheets_and_cells() {
         .bytes;
     let same =
         |formula: &str| reads(&budget, "Summary", formula) == reads(&shifted, "Summary", formula);
-    assert!(!same("SUM(FixedCosts)") && !same("INDIRECT(\"B2\")"));
+    assert!(!same("SUM(FixedCosts)"));
     assert!(
         same("Costs!B7*5"),
         "its rows are for somebody else to compare"
     );
+    // Whoever compares two versions has to know where more than cells counts.
+    let known = |formula: &str| {
+        let found = reads(&budget, "Summary", formula).unwrap();
+        (found.is_told, found.by_name)
+    };
+    assert_eq!(known("Costs!B7*5"), (true, false));
+    assert_eq!(known("SUM(FixedCosts)"), (true, true));
+    assert_eq!(known("TODAY()+Costs!B7"), (true, false));
+    assert!(!known("INDIRECT(\"B2\")").0 && !known("CELL(\"row\")").0);
+    let defined = |bytes: &[u8]| open(Format::Xlsx, bytes).defined().unwrap();
+    assert!(
+        defined(&budget)
+            .iter()
+            .any(|own| own.contains("FixedCosts"))
+    );
+    assert_ne!(defined(&budget), defined(&shifted));
 }
