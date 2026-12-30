@@ -49,7 +49,7 @@ def facts(**changes):
         "confirmed": "aulora-2.0.0", "strays": [], "stores": STORES,
         "old_stores": OLD,
         "on_main": True, "published": ["aulora-2.0.0-rc.1"], "notes": True, "offer": True,
-        "checks": dict.fromkeys(release.WORKFLOWS, "success"), "unguarded": [], "signed": False, "keys": KEYS,
+        "checks": dict.fromkeys(release.WORKFLOWS, "success"), "unguarded": [], "signed": False, "new_packages": [], "keys": KEYS,
         "parts": parts_with(*release.APPS), **changes,
     }
 
@@ -78,6 +78,8 @@ class Plan(unittest.TestCase):
             ({"offer": False}, "source-offer.txt"),
             ({"unguarded": ["rust-release"]}, "the environment rust-release asks nobody"),
             ({"unguarded": ["release-signing"]}, "the environment release-signing asks nobody"),
+            ({"published": []}, "-f new-packages='proxy push server speech tools'"),
+            ({"new_packages": ["push", "relay"]}, "new-packages names relay, and"),
             ({"keys": ""}, "keys.txt has no key"),
             ({"keys": KEYS.split(",")[0]}, "needs two different keys"),
             ({"keys": f"{KEYS.split(',')[0]} {KEYS.split(',')[0]}"}, "needs two different keys"),
@@ -594,22 +596,28 @@ if file and out != "/dev/null":
 OPERATOR = """#!/bin/sh
 if [ "$2" = show ]; then echo AULORA_VERSION=2.0.0; else exit 1; fi
 """
-# A registry whose tags are files. In REGISTRY stands how it answers for what it doesn't have.
+# A registry whose tags are files. In REGISTRY stands what it says instead, first to the first
+# question for a tag and so on, and the last one to all that follow. Without a word it tells what
+# it has.
 SKOPEO = """#!/usr/bin/env python3
 import hashlib, os, pathlib, sys
 images, args = pathlib.Path(os.environ["STORE"]) / "images", sys.argv[1:]
 if args[0] == "inspect":
-    if os.environ["REGISTRY"] == "away":
-        sys.exit("reading manifest: received unexpected HTTP status: 503 Service Unavailable")
     name = args[-1].split("/")[-1]
     image, _, digest = name.partition("@")
+    if not digest:
+        asked, answers = pathlib.Path(os.environ["RUNNER_TEMP"]) / "asked", os.environ["REGISTRY"].split(";")
+        before = len(asked.read_text()) if asked.exists() else 0
+        asked.write_text("x" * (before + 1))
+        if answer := answers[min(before, len(answers) - 1)]:
+            sys.exit(f"reading manifest: {answer}")
     for file in images.iterdir():
         content = file.read_text()
         if file.name == name or (file.name.startswith(image + ":") and digest
                                  and digest == "sha256:" + hashlib.sha256(content.encode()).hexdigest()):
             print(content, end="")
             sys.exit()
-    sys.exit(os.environ["REGISTRY"] or "reading manifest: manifest unknown")
+    sys.exit("reading manifest: manifest unknown")
 if args[0] == "copy":
     source, target = args[-2:]
     (images / target.split("/")[-1]).write_text("image of " + source.split("/")[-1].split(":")[0])
@@ -686,7 +694,7 @@ class Publish(unittest.TestCase):
         folder = self.store / "releases" / tag
         return {path.name: path.read_bytes() for path in folder.iterdir()} if folder.exists() else {}
 
-    def attempt(self, broken="", hidden="", swapped="", registry=""):
+    def attempt(self, broken="", hidden="", swapped="", registry="", new=""):
         """Runs the jobs once, and those that worked not again. Uploads to the release `broken`
         fail."""
         temp = self.place / "temp"
@@ -702,7 +710,8 @@ class Publish(unittest.TestCase):
         env = {
             **os.environ, "PATH": f"{self.place / 'tools'}:{os.environ['PATH']}",
             "STORE": str(self.store), "BROKEN": broken, "RUNNER_TEMP": str(temp),
-            "HIDDEN": hidden, "SWAPPED": swapped, "REGISTRY": registry, "AULORA_RELEASE_KEYS": self.public,
+            "HIDDEN": hidden, "SWAPPED": swapped, "REGISTRY": registry, "NEW_PACKAGES": new,
+            "AULORA_RELEASE_KEYS": self.public,
             "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(release.ROOT),
             "GITHUB_REPOSITORY": "owner/Aulora", "GH_REPO": "owner/Aulora",
             "GITHUB_REPOSITORY_OWNER": "owner", "GITHUB_ACTOR": "owner", "GITHUB_SHA": "c" * 40,
@@ -829,13 +838,26 @@ class Publish(unittest.TestCase):
         self.assertFalse(failed, said)
 
     def test_no_image_is_replaced(self):
-        tag = "aulora-push:2.0.0"
+        tag, before = "aulora-push:2.0.0", "What an earlier attempt pushed"
         images = self.store / "images"
-        (images / tag).write_text("What an earlier attempt pushed")
-        before = "What an earlier attempt pushed"
-        for registry, word in (("", "is another image already"), ("away", "doesn't say whether")):
-            with self.subTest(word):
-                ran, failed, said = self.attempt(registry=registry)
+        (images / tag).write_text(before)
+        away, denied = "received unexpected HTTP status: 503", "requested access to the resource is denied"
+        everything = " ".join(release.IMAGES)
+        for registry, new, word in (
+            ("", "", "is another image already"),
+            ("", everything, "is another image already"),
+            (away, "", "doesn't say whether"),
+            (away, everything, "doesn't say whether"),
+            # It can't be read just now. That doesn't mean that it isn't there.
+            (denied, "", "doesn't say whether"),
+            ("name unknown", "", "doesn't say whether"),
+            # Named as new, and yet the registry doesn't say the same each time.
+            (";".join([away] * 4 + [denied]), everything, "doesn't say whether"),
+            # Only the others were named.
+            (denied, "proxy server speech tools", "doesn't say whether"),
+        ):
+            with self.subTest(registry=registry, new=new):
+                ran, failed, said = self.attempt(registry=registry, new=new)
                 self.assertTrue(failed)
                 self.assertIn(word, said)
                 # Not even one of the others.
@@ -843,15 +865,19 @@ class Publish(unittest.TestCase):
                 self.assertEqual(self.files(TAG), {})
         # Without an answer nobody knows that there is none either.
         (images / tag).unlink()
-        self.assertTrue(self.attempt(registry="away")[1])
+        self.assertTrue(self.attempt(registry=away)[1])
         self.assertEqual([*images.iterdir()], [])
 
     def test_the_first_images_make_their_packages(self):
         # What a registry says about a package that nobody has made yet.
-        for registry in ("", "name unknown", "requested access to the resource is denied"):
+        everything = " ".join(release.IMAGES)
+        for registry, new in (
+            ("", ""), ("manifest unknown", ""),
+            ("name unknown", everything), ("requested access to the resource is denied", everything),
+        ):
             with self.subTest(registry):
                 self.fresh()
-                ran, failed, said = self.attempt(registry=registry)
+                ran, failed, said = self.attempt(registry=registry, new=new)
                 self.assertFalse(failed, said)
                 images = {one.name: one.read_text() for one in (self.store / "images").iterdir()}
                 self.assertEqual(images, {f"aulora-{name}:2.0.0": f"image of {name}" for name in release.IMAGES})

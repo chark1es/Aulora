@@ -332,6 +332,14 @@ def decide(facts):
         why.append(f"{', '.join(later)} is out already, and versions only go up")
     if tag in facts["published"]:
         why.append(f"{tag} is out already, and nobody may change a release")
+    strange = sorted({*facts["new_packages"]} - {*IMAGES})
+    if strange:
+        why.append(f"new-packages names {', '.join(strange)}, and the images are {', '.join(IMAGES)}")
+    if not facts["published"] and not facts["new_packages"]:
+        why.append(
+            "nothing of 2.x is out yet, so ghcr.io doesn't have the packages. Start the workflow with "
+            f"-f new-packages='{' '.join(IMAGES)}'"
+        )
     if not facts["notes"]:
         why.append(f"docs/release-notes-{tag}.md is missing")
     for name in WORKFLOWS:
@@ -457,6 +465,7 @@ def plan():
         "offer": offered(OFFER.read_text()),
         "unguarded": [name for name in (ENVIRONMENT, SIGNING) if not is_guarded(repo, name)],
         "signed": env.get("SIGNED") == "true",
+        "new_packages": env.get("NEW_PACKAGES", "").split(),
         "keys": keys,
         "parts": read_parts(),
     })
