@@ -242,7 +242,8 @@ fn new_link(book: Book, hosted: StoredValue<Hosted>, made: Callback<()>) -> AnyV
         });
     };
     view! {
-        <form on:submit=submit>
+        // `uses` says what is wrong. The browser would say it instead, and keep that from `submit`.
+        <form on:submit=submit novalidate=true>
             <Choice
                 label="The link works for"
                 options
