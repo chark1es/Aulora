@@ -379,7 +379,7 @@ requests! { Command:
     /// hold, and nobody can grant what is in [`BLOCKED`].
     ///
     /// It is large, because both lists can name every channel. It is refused if whoever made the
-    /// token or deployed the code would open something with the bot that they can't open themselves.
+    /// token or deployed the code would get further in a channel with the bot than by themselves.
     SetGrants("bots.set_grants", LARGE = true) -> () {
         bot: Id,
         grants: Permissions,
@@ -484,7 +484,9 @@ requests! { Query:
         #[serde(default)]
         revision: Option<i64>,
     }
-    /// The newest lines, oldest first.
+    /// The newest lines, oldest first. They can quote whatever the bot reads. It is refused if the
+    /// bot sees or reads more in a channel than the person who asks. The server deletes them when
+    /// somebody makes the token or deploys the code who did neither before.
     Logs("bots.logs") -> Vec<LogLine> {
         bot: Id,
         /// By default 200, and at most [`MAX_LOG_LINES`].

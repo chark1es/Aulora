@@ -77,6 +77,11 @@ pub fn module() -> Module {
             "bot reach",
             include_str!("../../migrations/1703_bot_reach.sql"),
         )
+        .migration(
+            1704,
+            "bot rights",
+            include_str!("../../migrations/1704_bot_rights.sql"),
+        )
         .sealed("bot_files", "content", scope::BOT_FILE, "bot_id")
         .sealed("bot_revisions", "env", scope::BOT_ENV, "bot_id")
         .sealed("bot_logs", "line", scope::BOT_LOG, "bot_id")
