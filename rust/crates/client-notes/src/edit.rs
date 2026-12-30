@@ -1,6 +1,6 @@
 //! Writing in a note while others may do the same. Nothing that was typed is
 //! lost: it is a draft until the server has it.
-use crate::diff::{Kind, lines};
+use crate::diff::added;
 use aulora_api::{
     Id, decode,
     notes::{Note, UpdateNote},
@@ -209,9 +209,7 @@ impl Editing {
         if !same_title(&self.text.title, &self.base.title) {
             own.push(self.text.title.trim());
         }
-        let changes = lines(&self.base.body, &self.text.body);
-        let added = changes.iter().filter(|line| line.kind == Kind::Added);
-        own.extend(added.map(|line| line.text));
+        own.extend(added(&self.base.body, &self.text.body));
         own.join("\n").trim().to_owned()
     }
 
@@ -406,6 +404,18 @@ pub(crate) mod tests {
         less.text.body = "one".into();
         assert_eq!(less.own_words(), "");
         assert!(!less.stored_with_words().is_empty());
+    }
+
+    /// The first line and the last one, so that everything between them is in the change.
+    #[test]
+    fn in_a_long_note_only_the_lines_of_its_author_are_theirs() {
+        let middle: String = (0..500).map(|n| format!("line {n}\n")).collect();
+        let before = note("Trip", &format!("first\n{middle}last"), 1);
+        let mut own = Editing::new(&before);
+        own.text.body = format!("my first\n{middle}my last");
+        assert_eq!(own.own_words(), "my first\nmy last");
+        let whole: serde_json::Value = serde_json::from_str(&own.stored_with_words()).unwrap();
+        assert_eq!(whole["words"], "my first\nmy last");
     }
 
     #[test]
