@@ -100,8 +100,8 @@ pub fn tools(picker: Part) -> AnyView {
     match tool {
         Tool::Title { whole, now, close } => {
             let change = Callback::new(Change::Title);
-            let slot = ("title".to_owned(), "Title of");
-            view! { <LineForm whole label="Title" slot now change close /> }.into_any()
+            let at = ("title".to_owned(), "Title of");
+            view! { <LineForm whole label="Title" at now change close /> }.into_any()
         }
         Tool::Notes {
             whole,

@@ -25,13 +25,13 @@ struct Kept {
 const EARLIER: &str = "You began this change earlier. It isn't saved yet.";
 
 /// One line to change, in place of what it shows. `now` is the text as it is
-/// saved, or `None` if it is gone. `slot` is the place of its draft on the card, and what that is
+/// saved, or `None` if it is gone. `at` is the place of its draft on the card, and what that is
 /// about, such as "Title of".
 #[component]
 pub fn LineForm(
     whole: Whole,
     label: &'static str,
-    slot: (String, &'static str),
+    at: (String, &'static str),
     #[prop(into)] now: Signal<Option<String>>,
     change: Callback<Writing, Change>,
     close: Callback<()>,
@@ -44,7 +44,7 @@ pub fn LineForm(
     let saving = RwSignal::new(false);
     // Something was written after what was saved last.
     let left = RwSignal::new(false);
-    let draft = whole.draft(&slot.0, slot.1, Some("text"));
+    let draft = whole.draft(&at.0, at.1, Some("text"));
     draft.keeps(
         move || {
             // What it began from is another text after each save.

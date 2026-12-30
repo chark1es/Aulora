@@ -402,7 +402,7 @@ pub fn ItemDialog(
             <LineForm
                 whole
                 label="Text"
-                slot=slot()
+                at=slot()
                 now
                 change=write
                 close=Callback::new(move |()| open.set(false))
