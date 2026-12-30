@@ -248,6 +248,15 @@ step 'a second run keeps every setting'
 cp "$site/.env" "$work/before"
 ctl install --yes
 cmp "$site/.env" "$work/before"
+# The answers that made it leave these to the installer, and by now they are there.
+for name in AULORA_ENCRYPTION_KEY POSTGRES_PASSWORD S3_SECRET_KEY; do echo "$name=" >> "$work/answers"; done
+ctl install --yes --answers "$work/answers"
+cmp "$site/.env" "$work/before" || fail 'an empty answer replaced a key'
+if ctl install --yes --set AULORA_ENCRYPTION_KEY="$(openssl rand -base64 32)" 2> "$work/errors"; then
+  fail 'it put another root key over the one of the data'
+fi
+grep -q 'another AULORA_ENCRYPTION_KEY than' "$work/errors" || { cat "$work/errors"; fail 'it failed otherwise'; }
+cmp "$site/.env" "$work/before"
 
 step 'changed settings reach exactly what needs them'
 named() { sed -n 's/^warning *changed settings: .*: \(.*\)\. Run.*/\1/p' "$work/check"; }

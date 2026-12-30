@@ -29,6 +29,16 @@ const OPEN: [(&str, &str); 2] = [
     ("AULORA_HTTPS_BIND", "0.0.0.0:443"),
 ];
 
+/// They say which root key opens the stored data. No answer changes them once there is one.
+const ROOT: [&str; 6] = [
+    "AULORA_EKM_PROVIDER",
+    "AULORA_ENCRYPTION_KEY",
+    "INSTANCE_SECRET",
+    "AULORA_KEK_WRAPPED",
+    "AULORA_ENCRYPTION_KEY_VERSION",
+    "AULORA_RETIRED_KEYS",
+];
+
 /// The setup ran and the server isn't open yet.
 #[derive(Debug)]
 pub struct Unfinished(pub String);
@@ -485,11 +495,7 @@ impl Installer<'_> {
         }
         let mut env = old.clone();
         for name in options.answers.names() {
-            ensure!(
-                settings::find(name).is_some(),
-                "there is no setting called {name}"
-            );
-            env.set(name, options.answers.exact(name).unwrap_or_default());
+            self.answer(&mut env, &old, name)?;
         }
         // Nobody shall answer everything and then hear that it can't work here.
         if !options.unattended {
@@ -567,6 +573,32 @@ impl Installer<'_> {
         }
         self.start()?;
         self.open(env)
+    }
+
+    /// Takes over what was answered. Somebody repairs an installation with the answers that made
+    /// it, and by then it has its keys. So an empty one takes away nothing that was made up here
+    /// or that opens the stored data, and none puts another root key in the place of that one.
+    fn answer(&self, env: &mut EnvFile, old: &EnvFile, name: &str) -> anyhow::Result<()> {
+        let setting = settings::find(name);
+        let setting = setting.with_context(|| format!("there is no setting called {name}"))?;
+        let Some(value) = self.options.answers.exact(name) else {
+            let is_key = setting.group == settings::ENCRYPTION;
+            let stays = is_key || setting.default.starts_with(settings::MADE);
+            if !stays || old.get(name).is_none() {
+                env.set(name, "");
+            }
+            return Ok(());
+        };
+        let before = old.get(name).unwrap_or(setting.default);
+        ensure!(
+            old.is_empty() || !ROOT.contains(&name) || before == value.trim(),
+            "the answers have another {name} than {}, and that says which key opens what is \
+             already stored. Nothing was changed. Take it out of the answers. If you want a new \
+             key, follow \"Changing the root key\" in the guide for deployments",
+            self.folder.env().display()
+        );
+        env.set(name, value);
+        Ok(())
     }
 
     /// What can stand in the way on this machine, and the release.
@@ -1086,10 +1118,99 @@ mod tests {
         assert_eq!(env.get("INSTANCE_SECRET"), Some("a synthetic old secret"));
         let said = fake.said.borrow().join("\n");
         assert!(said.contains("a copy of INSTANCE_SECRET"));
-        // Repairing it asks for no other key either.
-        run(&fake, &place.0, &answers(&[])).unwrap();
+        // Repairing it asks for no other key either, and makes none.
+        let empty = [("INSTANCE_SECRET", ""), ("AULORA_ENCRYPTION_KEY", "")];
+        for again in [answers(&[]), answers(&empty)] {
+            run(&fake, &place.0, &again).unwrap();
+            let env = place.0.load().unwrap();
+            assert_eq!(env.get("AULORA_ENCRYPTION_KEY"), None);
+            assert_eq!(env.get("INSTANCE_SECRET"), Some("a synthetic old secret"));
+        }
+        // With both, the server would take the newer one.
+        let other = answers(&[("AULORA_ENCRYPTION_KEY", "another")]);
+        assert!(run(&fake, &place.0, &other).is_err());
         let env = place.0.load().unwrap();
         assert_eq!(env.get("AULORA_ENCRYPTION_KEY"), None);
+    }
+
+    #[test]
+    fn no_answer_replaces_a_key_that_is_there() {
+        let fake = docker(Rc::new(Cell::new(true)));
+        let place = Temporary::create();
+        // Left empty, so that the installer makes them.
+        let made = [
+            "POSTGRES_PASSWORD",
+            "AULORA_DB_OWNER_PASSWORD",
+            "AULORA_DB_SERVER_PASSWORD",
+            "AULORA_DB_BACKUP_PASSWORD",
+            "S3_SECRET_KEY",
+            "AULORA_ENCRYPTION_KEY",
+            "LIVEKIT_API_SECRET",
+            "TURN_SECRET",
+            push::PUBLIC,
+            push::PRIVATE,
+        ];
+        let same = Options {
+            calls: true,
+            relay: true,
+            ..answers(&made.map(|name| (name, "")))
+        };
+        run(&fake, &place.0, &same).unwrap();
+        let first = place.0.load().unwrap();
+        for name in made {
+            assert!(first.get(name).is_some(), "{name}");
+        }
+        run(&fake, &place.0, &same).unwrap();
+        assert_eq!(place.0.load().unwrap(), first);
+
+        for (name, value) in [
+            ("AULORA_ENCRYPTION_KEY", "another"),
+            ("INSTANCE_SECRET", "another"),
+            ("AULORA_ENCRYPTION_KEY_VERSION", "2"),
+            ("AULORA_EKM_PROVIDER", "vault"),
+            ("AULORA_RETIRED_KEYS", "{}"),
+        ] {
+            let error = run(&fake, &place.0, &answers(&[(name, value)])).unwrap_err();
+            let error = error.to_string();
+            assert!(
+                error.contains(name) && error.contains("Nothing was changed"),
+                "{error}"
+            );
+            assert_eq!(place.0.load().unwrap(), first);
+        }
+        // What is there already is no other key.
+        let key = first.get("AULORA_ENCRYPTION_KEY").unwrap();
+        let known = answers(&[
+            ("AULORA_ENCRYPTION_KEY", key),
+            ("AULORA_ENCRYPTION_KEY_VERSION", "1"),
+            ("AULORA_EKM_PROVIDER", "local"),
+        ]);
+        run(&fake, &place.0, &known).unwrap();
+        let env = place.0.load().unwrap();
+        assert_eq!(env.get("AULORA_ENCRYPTION_KEY"), Some(key));
+
+        // Older keys and the one in Vault can't be made up again at all.
+        let mut env = first.clone();
+        for (name, value) in [
+            ("AULORA_EKM_PROVIDER", "vault"),
+            ("AULORA_KEK_WRAPPED", "vault:v1:synthetic"),
+            (
+                "AULORA_RETIRED_KEYS",
+                r#"{"1":{"AULORA_EKM_PROVIDER":"local"}}"#,
+            ),
+            ("VAULT_TOKEN", "synthetic"),
+        ] {
+            env.set(name, value);
+        }
+        env.save(&place.0.env()).unwrap();
+        let empty = answers(&[
+            ("AULORA_EKM_PROVIDER", ""),
+            ("AULORA_KEK_WRAPPED", ""),
+            ("AULORA_RETIRED_KEYS", ""),
+            ("VAULT_TOKEN", ""),
+        ]);
+        run(&fake, &place.0, &empty).unwrap();
+        assert_eq!(place.0.load().unwrap(), env);
     }
 
     #[test]
