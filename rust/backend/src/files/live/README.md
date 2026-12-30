@@ -17,6 +17,7 @@ Google. Nothing is converted and nobody else gets access by it.
 | [`slides.rs`](slides.rs) | Slides: reading, an edit from the request to its answer, and its place in a newer version |
 | [`deck.rs`](deck.rs) | Slides: what Google sends, and as the model of a PowerPoint file |
 | [`shapes.rs`](shapes.rs) | Slides: steps of an edit as Google's requests |
+| [`proof.rs`](proof.rs) | From where the next edit goes on. It is decided only there, for all kinds |
 | [`whole.rs`](whole.rs) | Whether a slide, a paragraph or a tab is still the same, also in what isn't shown here |
 
 ## What is removed was seen
@@ -37,6 +38,22 @@ isn't touched.
 **What still can't be known:** Google's API says nothing of animations and transitions on a slide. Comments are kept
 by Drive and stay. For a spreadsheet, the second between the last look and the edit stays, as described below.
 
+## What waits behind a save
+
+Somebody types on while a save is on its way, and that goes out with the revision in the save's answer. They have seen
+nothing of what others did meanwhile. **So a revision only passes as theirs if it is proven that nothing but their own change
+made it.** Any other one ends with a `+`, and clients give it back as it is.
+
+| | Proven if | What goes on from a `+` |
+| --- | --- | --- |
+| Docs, Slides | Google was asked to take the edit for nothing but the revision that the person saw, and the document read after it has the revision that Google says it made | Nothing, until the document has been read again. The answer says `merged` |
+| Sheets | Never: Google has no revisions there, and the time of the last change says nothing about who else was there | Plain values, looks and sizes, each only if its own place is as the person knows it: as they saw it, with what they have changed themselves. A formula and everything else that needs the very version is `Moved` |
+
+If an answer of Google's was lost, or nobody could read the document after a save, nothing is proven either.
+
+**Looks are compared by all that Google says of them,** also where only a part can be shown here: a colour of the theme, how
+much shines through, dashes.
+
 ## One editor for Word files and Google Docs
 
 `ReadGoogle` gives the same `Content::Word` as a view of a Word file, and `EditGoogle` takes the same
@@ -50,8 +67,9 @@ tab don't add up to what Google says, it can be read and not edited.
 ## An edit of a Doc
 
 1. The server plans it on the revision that the person saw. It remembers those for half an hour.
-2. It is written to `google_edits`, and then sent with `targetRevisionId`. Google puts it together with what
-   others wrote since. An edit that removes something, types over letters, joins two paragraphs, or sets a look or a link has
+2. It is written to `google_edits`, and then sent with `requiredRevisionId`, so that Google takes it only if nobody
+   has written since. If somebody has, new letters, paragraphs, tables, rows and columns are sent with
+   `targetRevisionId`: Google puts them together with what others wrote, and says nothing of that. An edit that removes something, types over letters, joins two paragraphs, or sets a look or a link has
    `requiredRevisionId` instead, and Google refuses it if there is a newer one. Otherwise it would take away what
    somebody has just set there, and nobody would hear of it.
 3. The document is read again and compared. `merged` says that others have written too. `review` lists each
@@ -59,9 +77,6 @@ tab don't add up to what Google says, it can be read and not edited.
 4. If Google refuses the revision, the server finds the places in the newer document and sends the edit
    once more. If a place is gone or changed, or what the edit would replace isn't as the person saw it, nothing is
    done and the answer is `Moved`.
-
-`merged` also says that others have only given something in the tab another look. What waits behind this edit goes on from its
-answer, and could replace that look unseen.
 
 ## Once, in a Doc
 
@@ -104,15 +119,13 @@ as a view of an Excel file. `EditGoogle` takes the same `SheetEdit` steps. Texts
    that they can put it back, and the format that a number was meant in: 20 dollars aren't 20 euros. **The server never
    does that by itself.**
 
-**Whoever types on while a save is on its way goes on from its answer.** If somebody had changed the spreadsheet before that
-save, the revision in the answer ends with a `+`, also if nothing on the screen is another. From there on plain values still
-go in, compared with what the person saw and has written since. A formula, or anything else that needs the very version, is
-`Moved` until the document has been read again. Clients need to know nothing of the `+`.
+**What a column is called counts for a number far down in it too.** So the first ten rows are read and remembered with every
+window that doesn't begin at the top.
 
 **What isn't certain:** if somebody writes into the same cell between steps 1 and 2, which are about a second
 apart, their text is overwritten, and neither of them is told. Google keeps it in the version history. The same
-goes for whatever they do elsewhere in it, which then has no `+`, and for rows that somebody adds in that second: then
-the edit lands beside its place, and `review` shows it only for cells that were set, not for formats.
+goes for rows that somebody adds in that second: then the edit lands beside its place, and `review` shows it only for
+cells that were set, not for formats.
 
 Google's data doesn't show afterwards that this has happened. The last person who changed the file is then the one
 whose edit overwrote the other's, the time is that edit's, and Drive's `version` rises by a number that nobody states,

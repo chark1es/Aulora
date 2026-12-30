@@ -5,6 +5,7 @@ use super::super::edit::Refusal;
 use super::deck::{Affine, Deck, Shape, Slide};
 use super::doc::{BREAK, Par, Unit};
 use super::plan::{style_json, typable, with};
+use super::whole::changed;
 use aulora_api::documents::{
     Align, Geometry, Line, ListItem, ListKind, Paint, ShapeKind, SlideEdit, TextFormat,
 };
@@ -226,7 +227,6 @@ impl<'a> Plan<'a> {
             look,
             link: None,
             lock: None,
-            fresh: true,
         });
         let (from, to) = (spot.start + par.offset(start), spot.start + par.offset(end));
         par.units.splice(start..end, units.collect::<Vec<_>>());
@@ -295,12 +295,15 @@ impl<'a> Plan<'a> {
 
     /// The number of a look once `format` is set.
     fn look(&mut self, old: u32, format: &TextFormat, clear: bool) -> u32 {
-        let looks = &mut self.deck.looks;
+        let (looks, wholes) = (&mut self.deck.looks, &mut self.deck.whole_looks);
+        let whole = wholes.get(old as usize).copied().unwrap_or_default();
+        let whole = changed(&whole, &(format, clear));
         let old = looks.get(old as usize).cloned().unwrap_or_default();
         let new = with(old, format, clear);
-        let known = looks.iter().rposition(|look| *look == new);
-        let at = known.unwrap_or_else(|| {
+        let at = wholes.iter().rposition(|own| *own == whole);
+        let at = at.unwrap_or_else(|| {
             looks.push(new);
+            wholes.push(whole);
             looks.len() - 1
         });
         u32::try_from(at).unwrap_or(0)
@@ -647,6 +650,10 @@ impl<'a> Plan<'a> {
         }
         if let Some(fill) = fill {
             shape.fill = Some(plain(fill));
+            shape.whole_fill = changed(&shape.whole_fill, fill);
+        }
+        if let Some(line) = line {
+            shape.whole_line = changed(&shape.whole_line, line);
         }
         if let Some(paint) = paint {
             shape.line.paint = Some(plain(paint));

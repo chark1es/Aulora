@@ -4,7 +4,7 @@ use super::super::edit::Refusal;
 use aulora_api::documents::{self as wire, Cell, CellContent, CellFormat, CellResult, Horizontal};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The structure of a spreadsheet, without its cells.
 pub(super) const STRUCTURE: &str = "sheets(properties(sheetId,title,index,sheetType,hidden,\
@@ -162,7 +162,7 @@ struct RawError {
 #[serde(default, rename_all = "camelCase")]
 struct RawFormat {
     number_format: Option<RawNumber>,
-    background_color_style: Option<RawColor>,
+    background_color_style: Option<Value>,
     horizontal_alignment: Option<String>,
     wrap_strategy: Option<String>,
     text_format: RawText,
@@ -179,9 +179,8 @@ struct RawNumber {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct RawColor {
+    /// Nothing for one of the document's own colours, which have names.
     rgb_color: Option<RawRgb>,
-    /// One of the document's own colours, by its name.
-    theme_color: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -195,7 +194,7 @@ struct RawRgb {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct RawText {
-    foreground_color_style: Option<RawColor>,
+    foreground_color_style: Option<Value>,
     font_family: Option<String>,
     font_size: Option<f64>,
     bold: Option<bool>,
@@ -350,10 +349,8 @@ pub(super) struct Book {
 pub(super) struct Held {
     pub content: CellContent,
     result: Option<CellResult>,
-    /// Its place in [`Window::formats`]. The first is none.
+    /// Its place in [`Window::formats`] and in [`Window::rests`]. The first is none.
     format: u32,
-    /// See [`RawFormat::rest`].
-    rest: Rest,
     /// See [`RawCell::unseen`].
     unseen: Option<String>,
     /// Which of its letters look another way than the cell. They go with its value.
@@ -361,8 +358,8 @@ pub(super) struct Held {
     is_parted: bool,
 }
 
-/// What a format says that a [`CellFormat`] can't: the kind of its numbers, the names of its two
-/// colours, and how it wraps.
+/// What a format says that a [`CellFormat`] can't: the kind of its numbers, all that Google says of its
+/// two colours, and how it wraps.
 type Rest = [Option<String>; 4];
 
 #[derive(Clone, Debug)]
@@ -371,17 +368,18 @@ pub(super) struct Window {
     pub area: Area,
     pub cells: BTreeMap<(u32, u32), Held>,
     formats: Vec<CellFormat>,
+    rests: Vec<Rest>,
     columns: Vec<wire::Column>,
     rows: Vec<wire::Row>,
 }
 
 impl RawFormat {
     fn rest(&self) -> Rest {
-        let theme = |color: &Option<RawColor>| color.as_ref()?.theme_color.clone();
+        let all = |color: &Option<Value>| color.as_ref().map(Value::to_string);
         [
             self.number_format.as_ref().and_then(|it| it.kind.clone()),
-            theme(&self.background_color_style),
-            theme(&self.text_format.foreground_color_style),
+            all(&self.background_color_style),
+            all(&self.text_format.foreground_color_style),
             self.wrap_strategy.clone(),
         ]
     }
@@ -394,8 +392,8 @@ pub(super) type Looks = BTreeMap<(u32, u32), (CellFormat, Rest)>;
 /// A column or a row, how wide or high it is if somebody has changed that, and whether it is hidden.
 pub(super) type Size = (u32, Option<f64>, bool);
 
-fn color(raw: Option<&RawColor>) -> Option<String> {
-    let rgb = raw?.rgb_color.as_ref()?;
+fn color(raw: Option<&Value>) -> Option<String> {
+    let rgb = RawColor::deserialize(raw?).ok()?.rgb_color?;
     let part = |value: f64| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
     let (red, green, blue) = (part(rgb.red), part(rgb.green), part(rgb.blue));
     Some(format!("{red:02x}{green:02x}{blue:02x}"))
@@ -528,23 +526,47 @@ pub(super) fn read_windows(bytes: &[u8], asked: &[(i64, Area)]) -> Result<Vec<Wi
     Ok(windows)
 }
 
+/// The place of a format among those that are known.
+fn placed(
+    formats: &mut Vec<CellFormat>,
+    rests: &mut Vec<Rest>,
+    look: CellFormat,
+    rest: Rest,
+) -> u32 {
+    let mut same = formats.iter().zip(rests.iter());
+    let same = same.rposition(|(own, other)| *own == look && *other == rest);
+    let at = same.unwrap_or_else(|| {
+        formats.push(look);
+        rests.push(rest);
+        formats.len() - 1
+    });
+    u32::try_from(at).unwrap_or(0)
+}
+
+/// A letter is about seven pixels wide, with five around all of them. Nothing for the usual width.
+fn width(pixels: u32) -> Option<f64> {
+    let own = (pixels != USUAL.0).then_some(pixels)?;
+    Some((f64::from(own) - 5.0).max(0.0) / 7.0)
+}
+
+/// In points.
+fn height(pixels: u32) -> Option<f64> {
+    let own = (pixels != USUAL.1).then_some(pixels)?;
+    Some(f64::from(own) * 0.75)
+}
+
 fn window(sheet: i64, area: Area, raw: &RawData) -> Window {
-    let mut formats = vec![CellFormat::default()];
+    let (mut formats, mut rests) = (vec![CellFormat::default()], vec![Rest::default()]);
     let mut cells = BTreeMap::new();
     for (row, found) in (area.top..area.bottom).zip(&raw.row_data) {
         for (column, cell) in (area.left..area.right).zip(&found.values) {
             let raw = cell.user_entered_format.as_ref();
             let (look, rest) = (raw.map(format), raw.map(RawFormat::rest));
             let (look, rest) = (look.unwrap_or_default(), rest.unwrap_or_default());
-            let known = formats.iter().rposition(|it| *it == look);
-            let look = known.unwrap_or_else(|| {
-                formats.push(look);
-                formats.len() - 1
-            });
+            let format = placed(&mut formats, &mut rests, look, rest);
             let content = content(cell.user_entered_value.as_ref());
             let unseen = cell.unseen();
-            let is_plain = look == 0 && rest.iter().all(Option::is_none);
-            if content == CellContent::Empty && is_plain && unseen.is_none() {
+            if content == CellContent::Empty && format == 0 && unseen.is_none() {
                 continue;
             }
             let result = matches!(content, CellContent::Formula(_))
@@ -552,8 +574,7 @@ fn window(sheet: i64, area: Area, raw: &RawData) -> Window {
             let held = Held {
                 content,
                 result,
-                format: u32::try_from(look).unwrap_or(0),
-                rest,
+                format,
                 unseen,
                 runs: cell.runs(),
                 is_parted: cell.is_parted(),
@@ -564,22 +585,20 @@ fn window(sheet: i64, area: Area, raw: &RawData) -> Window {
     let hidden = |size: &RawSize| size.hidden_by_user || size.hidden_by_filter;
     let columns = (area.left..area.right).zip(&raw.column_metadata);
     let columns = columns.filter_map(|(column, size)| {
-        let pixels = size.pixel_size.filter(|size| *size != USUAL.0);
-        (pixels.is_some() || hidden(size)).then(|| wire::Column {
+        let width = size.pixel_size.and_then(width);
+        (width.is_some() || hidden(size)).then(|| wire::Column {
             first: column + 1,
             last: column + 1,
-            // A letter is about seven pixels wide, with five around all of them.
-            width: pixels.map(|pixels| (f64::from(pixels) - 5.0).max(0.0) / 7.0),
+            width,
             hidden: hidden(size),
         })
     });
     let rows = (area.top..area.bottom).zip(&raw.row_metadata);
     let rows = rows.filter_map(|(row, size)| {
-        let pixels = size.pixel_size.filter(|size| *size != USUAL.1);
-        (pixels.is_some() || hidden(size)).then(|| wire::Row {
+        let height = size.pixel_size.and_then(height);
+        (height.is_some() || hidden(size)).then(|| wire::Row {
             row: row + 1,
-            // In points.
-            height: pixels.map(|pixels| f64::from(pixels) * 0.75),
+            height,
             hidden: hidden(size),
         })
     });
@@ -590,7 +609,70 @@ fn window(sheet: i64, area: Area, raw: &RawData) -> Window {
         rows: rows.collect(),
         cells,
         formats,
+        rests,
     }
+}
+
+/// What `wanted` names from the first, and everything else from the second.
+fn mixed(
+    wanted: &CellFormat,
+    (new, new_rest): (CellFormat, Rest),
+    (old, old_rest): (CellFormat, Rest),
+) -> (CellFormat, Rest) {
+    fn of<T, U>(wanted: &Option<T>, new: Option<U>, old: Option<U>) -> Option<U> {
+        if wanted.is_some() { new } else { old }
+    }
+    let ([kind, fill, ink, wrap], [old_kind, old_fill, old_ink, old_wrap]) = (new_rest, old_rest);
+    let look = CellFormat {
+        number: of(&wanted.number, new.number, old.number),
+        bold: of(&wanted.bold, new.bold, old.bold),
+        italic: of(&wanted.italic, new.italic, old.italic),
+        underline: of(&wanted.underline, new.underline, old.underline),
+        strike: of(&wanted.strike, new.strike, old.strike),
+        size: of(&wanted.size, new.size, old.size),
+        color: of(&wanted.color, new.color, old.color),
+        font: of(&wanted.font, new.font, old.font),
+        fill: of(&wanted.fill, new.fill, old.fill),
+        align: of(&wanted.align, new.align, old.align),
+        wrap: of(&wanted.wrap, new.wrap, old.wrap),
+    };
+    let rest = [
+        of(&wanted.number, kind, old_kind),
+        of(&wanted.fill, fill, old_fill),
+        of(&wanted.color, ink, old_ink),
+        of(&wanted.wrap, wrap, old_wrap),
+    ];
+    (look, rest)
+}
+
+/// Whether a cell looks as an edit wanted it to, in everything that it named.
+fn shows(wanted: &CellFormat, found: &CellFormat) -> bool {
+    let mark = |wanted: Option<bool>, found: Option<bool>| {
+        wanted.is_none_or(|wanted| wanted == found.unwrap_or_default())
+    };
+    let text = |wanted: &Option<String>, found: &Option<String>| {
+        let plain = |text: &Option<String>| text.clone().unwrap_or_default().to_ascii_lowercase();
+        wanted.is_none() || plain(wanted) == plain(found)
+    };
+    let side = |side: Option<Horizontal>| side.filter(|side| *side != Horizontal::General);
+    // The letters of a format can mean something else as capitals.
+    let number = |own: &Option<String>| usual(own.as_deref()).to_owned();
+    (wanted.number.is_none() || number(&wanted.number) == number(&found.number))
+        && mark(wanted.bold, found.bold)
+        && mark(wanted.italic, found.italic)
+        && mark(wanted.underline, found.underline)
+        && mark(wanted.strike, found.strike)
+        && mark(wanted.wrap, found.wrap)
+        && (wanted.size.is_none() || wanted.size == found.size)
+        && text(&wanted.color, &found.color)
+        && text(&wanted.fill, &found.fill)
+        && text(&wanted.font, &found.font)
+        && (wanted.align.is_none() || side(wanted.align) == side(found.align))
+}
+
+/// The format of a cell under the name that the wire has for one without any.
+pub(super) fn usual(pattern: Option<&str>) -> &str {
+    pattern.filter(|own| !own.is_empty()).unwrap_or("General")
 }
 
 #[cfg(test)]
@@ -636,7 +718,7 @@ impl Window {
             && own.right >= area.right;
         let said = |held: &Held| {
             let look = self.formats.get(held.format as usize)?;
-            let [kind, fill, ink, wrap] = held.rest.clone();
+            let [kind, fill, ink, wrap] = self.rests.get(held.format as usize)?.clone();
             fn kept<T, U: Clone>(wanted: &Option<T>, held: &Option<U>) -> Option<U> {
                 held.clone().filter(|_| wanted.is_some())
             }
@@ -677,7 +759,8 @@ impl Window {
         let held = self.cells.get(&(row, column));
         let look = held.and_then(|held| self.formats.get(held.format as usize));
         let pattern = look.and_then(|look| look.number.as_deref());
-        Some((pattern, held.and_then(|held| held.rest[0].as_deref())))
+        let rest = held.and_then(|held| self.rests.get(held.format as usize));
+        Some((pattern, rest.and_then(|rest| rest[0].as_deref())))
     }
 
     /// Which letters of a cell look another way than the rest. `None` if the window doesn't show the
@@ -688,40 +771,93 @@ impl Window {
         self.area.holds(row, column).then_some(runs)
     }
 
-    /// The same window after somebody has written `content` into a cell of it. If they have also given
-    /// it a format for its number, that comes from how the cell is `now`. Whatever else is another
-    /// one there stays as it was in this window: they haven't seen it.
-    pub fn write(&mut self, (row, column): (u32, u32), content: CellContent, now: Option<&Self>) {
-        if !self.area.holds(row, column) {
-            return;
-        }
-        let place = (row, column);
-        let held = self.cells.entry(place).or_insert_with(|| Held {
+    fn cell(&mut self, place: (u32, u32)) -> &mut Held {
+        self.cells.entry(place).or_insert_with(|| Held {
             content: CellContent::Empty,
             result: None,
             format: 0,
-            rest: Rest::default(),
             unseen: None,
             runs: None,
             is_parted: false,
-        });
-        (held.content, held.result) = (content, None);
-        (held.runs, held.is_parted) = (None, false);
-        let Some((pattern, kind)) = now.and_then(|now| now.number(row, column)) else {
-            return;
+        })
+    }
+
+    // What somebody has done since they saw this window. Whatever others have done meanwhile stays out
+    // of it: the person hasn't seen that.
+
+    /// They wrote this into a cell.
+    pub fn write(&mut self, place: (u32, u32), content: CellContent) {
+        if self.area.holds(place.0, place.1) {
+            let held = self.cell(place);
+            (held.content, held.result) = (content, None);
+            (held.runs, held.is_parted) = (None, false);
+        }
+    }
+
+    /// They gave these cells a look. `now` is the same window as it was read after that. Only those that
+    /// show just that look there have it here: any other one can be somebody else's.
+    pub fn dress(&mut self, area: &Area, wanted: &CellFormat, now: &Self) {
+        let look = |window: &Self, place: &(u32, u32)| {
+            let at = window.cells.get(place).map_or(0, |held| held.format) as usize;
+            let look = window.formats.get(at).cloned().unwrap_or_default();
+            (look, window.rests.get(at).cloned().unwrap_or_default())
         };
-        held.rest[0] = kind.map(str::to_owned);
-        let look = self.formats.get(held.format as usize);
-        let look = CellFormat {
-            number: pattern.map(str::to_owned),
-            ..look.cloned().unwrap_or_default()
+        let places = self.cells.keys().chain(now.cells.keys());
+        let places = places.filter(|(row, column)| area.holds(*row, *column));
+        let places: BTreeSet<(u32, u32)> = places.copied().collect();
+        for place in places {
+            let new = look(now, &place);
+            if !self.area.holds(place.0, place.1) || !shows(wanted, &new.0) {
+                continue;
+            }
+            let (own, rest) = mixed(wanted, new, look(self, &place));
+            let at = placed(&mut self.formats, &mut self.rests, own, rest);
+            self.cell(place).format = at;
+        }
+    }
+
+    /// They gave these columns, or these rows, a size in pixels.
+    pub fn resize(
+        &mut self,
+        columns: bool,
+        (from, to): (u32, u32),
+        pixels: u32,
+        now: &Self,
+    ) -> Option<()> {
+        let is = |size: &Size, line: u32| size.0 == line;
+        let (shown, wanted) = match columns {
+            true => ((self.area.left, self.area.right), width(pixels)),
+            false => ((self.area.top, self.area.bottom), height(pixels)),
         };
-        let known = self.formats.iter().rposition(|it| *it == look);
-        let at = known.unwrap_or_else(|| {
-            self.formats.push(look);
-            self.formats.len() - 1
-        });
-        held.format = u32::try_from(at).unwrap_or(0);
+        for line in from.max(shown.0)..to.min(shown.1) {
+            let sizes = now.sizes(columns, (line, line + 1))?;
+            let found = sizes.iter().find(|size| is(size, line));
+            if found.and_then(|size| size.1) != wanted {
+                continue;
+            }
+            let own = self.sizes(columns, (line, line + 1))?;
+            let hidden = own.iter().any(|size| is(size, line) && size.2);
+            let kept = wanted.is_some() || hidden;
+            if columns {
+                self.columns.retain(|own| own.first != line + 1);
+                self.columns.extend(kept.then(|| wire::Column {
+                    first: line + 1,
+                    last: line + 1,
+                    width: wanted,
+                    hidden,
+                }));
+            } else {
+                self.rows.retain(|own| own.row != line + 1);
+                self.rows.extend(kept.then(|| wire::Row {
+                    row: line + 1,
+                    height: wanted,
+                    hidden,
+                }));
+            }
+        }
+        self.columns.sort_unstable_by_key(|own| own.first);
+        self.rows.sort_unstable_by_key(|own| own.row);
+        Some(())
     }
 
     /// The widths of these columns, or the heights of these rows, and whether they are hidden.
@@ -756,7 +892,7 @@ impl Window {
             let cells = cells.filter(|((_, column), _)| !columns || *column == line);
             let cells = cells.map(|(place, held)| {
                 let look = window.formats.get(held.format as usize).cloned();
-                let rest = held.rest.clone();
+                let rest = window.rests.get(held.format as usize).cloned();
                 (
                     *place,
                     held.content.clone(),

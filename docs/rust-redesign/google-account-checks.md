@@ -37,12 +37,12 @@ an address with one in it.
 | --- | --- | --- | --- | --- |
 | **8** | Desktop | A opens the Doc, the Sheet and the presentation | Text, cells and slides as in Google | `drive.file` doesn't allow the editors' APIs for picked files. We need another plan |
 | 9 | Browser, phone | The same, to read. Then B changes the Doc while it is open there | Colors and fonts can differ, and it says so. The new text comes by itself | |
-| **10** | Desktop | **Docs.** A types, makes a list and a table row | In Google within seconds, and undo works there | Tell us the step |
+| **10** | Desktop | **Docs.** A types, makes a list and a table row, and types on without a pause | In Google within seconds, and undo works there. Nobody else is there, so nothing asks A to look again | Tell us the step. If it asks after every save, Google names a revision otherwise than it says |
 | 11 | Desktop | A and B change different paragraphs, then the same words, at the same time. Then A types over a sentence while B adds a word inside it | Both are in. For the same words Aulora shows the paragraph to look at. B's word isn't gone without a trace | How Google merges is a guess of ours. If B's word is lost, typing over words has to ask for the exact revision too |
 | **12** | Desktop | **Sheets.** `=1+1` as text, a formula, a date, a color, a new row | As typed: the text stays text | Tell us the cell |
 | 13 | Desktop | B changes a cell that A has open, then A changes it | Aulora writes nothing and says that it changed | Serious: stop using Sheets |
 | 14 | Script, 2 min | We send an edit with a number that is there already | Google refuses all of it | Nothing breaks. We wait for two minutes in any case |
-| **15** | Desktop | **Slides.** A types, moves and turns a shape, adds and moves a slide | As in Aulora, to about a tenth of a point. Animations and design stay | Tell us the shape |
+| **15** | Desktop | **Slides.** A types, moves and turns a shape, adds and moves a slide, without a pause | As in Aulora, to about a tenth of a point. Animations and design stay. Nothing asks A to look again | Tell us the shape |
 | 16 | Desktop | B types in the same presentation all the time while A saves | A's edit gets in, or Aulora says that others are writing. Nothing of B's is lost | Serious: stop using Slides |
 | 17 | Drive | B edits, and we look at the file's time in Drive | It moves within seconds | Changes by others are noticed late |
 | 18 | Desktop | A makes a Word copy of the Doc, changes the Doc, and fetches it again | A new version. Above 10 MB Google refuses, and Aulora says so | |

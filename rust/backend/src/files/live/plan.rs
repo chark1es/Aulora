@@ -346,7 +346,6 @@ impl<'a> Plan<'a> {
             look,
             link,
             lock: None,
-            fresh: true,
         });
         let (from, to) = (spot.start + par.offset(start), spot.start + par.offset(end));
         par.units.splice(start..end, units.collect::<Vec<_>>());

@@ -296,7 +296,8 @@ async fn cells_formats_and_sheets_are_changed_in_one_step() {
     assert_eq!(rig.value(2, 0), json!({"stringValue": "2027-01-02"}));
     assert_eq!(rig.value(3, 1), json!({"formulaValue": "=9*100"}));
     let now = rig.read().await;
-    assert_eq!(now.revision, revision);
+    // Google has no revisions there. So the answer's one says that nobody knows who else was there.
+    assert_eq!(format!("{}+", now.revision), revision);
     let book = workbook(&now);
     for place in ["A4", "B4"] {
         let look = cell(book, place).unwrap().format as usize;
@@ -311,7 +312,7 @@ async fn cells_formats_and_sheets_are_changed_in_one_step() {
     assert_eq!((sheet.rows[0].row, sheet.rows[0].height), (1, Some(30.0)));
     assert_eq!(sheet.merged, ["A12:B13"]);
 
-    // The answer's revision is enough for the next edit.
+    // The next one needs the very version.
     let steps = vec![
         SheetEdit::AddSheet {
             name: "Neu".into(),
@@ -331,16 +332,19 @@ async fn cells_formats_and_sheets_are_changed_in_one_step() {
             to: 1,
         },
     ];
-    let answer = rig.send(&rig.edit("b", &revision, steps)).await;
-    let revision = alone(&answer.unwrap());
+    is_moved(rig.send(&rig.edit("b", &revision, steps.clone())).await);
+    let answer = rig.send(&rig.edit("b", &now.revision, steps)).await;
+    alone(&answer.unwrap());
     let titles = async || {
         let tabs = rig.read().await.tabs.into_iter();
         tabs.map(|tab| tab.title).collect::<Vec<_>>()
     };
     assert_eq!(titles().await, ["Plan", "Its", "Neu"]);
     let gone = |name: &str| SheetEdit::RemoveSheet { sheet: name.into() };
+    let revision = rig.read().await.revision;
     let edit = rig.edit("c", &revision, vec![gone("Its"), gone("Neu")]);
-    let revision = alone(&rig.send(&edit).await.unwrap());
+    alone(&rig.send(&edit).await.unwrap());
+    let revision = rig.read().await.revision;
     assert_eq!(titles().await, ["Plan"]);
 
     // Refused before Google hears of it, and as a whole.
@@ -836,15 +840,46 @@ async fn what_waits_behind_a_save_does_not_take_over_what_nobody_has_seen() {
             },
         }]
     };
-    // Nobody else has been there, so everything goes on.
+    // Nobody else has been there, and Google can't say so. What was compared goes on.
     let seen = rig.read().await.revision;
     let first = alone(
         &rig.send(&rig.edit("a", &seen, label("A1", "a", "A")))
             .await
             .unwrap(),
     );
+    is_moved(rig.send(&rig.edit("b", &first, formula("D1"))).await);
+    let mut last = first;
+    let bold = |on: bool| SheetEdit::FormatCells {
+        sheet: "Plan".into(),
+        range: "A1:B2".into(),
+        format: CellFormat {
+            bold: Some(on),
+            ..CellFormat::default()
+        },
+    };
+    let wide = |width: f64| SheetEdit::SetColumnWidth {
+        sheet: "Plan".into(),
+        columns: "B".into(),
+        width: Some(width),
+    };
+    for (at, step) in [bold(true), bold(false), wide(20.0), wide(30.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let edit = rig.edit(&format!("b{at}"), &last, vec![step]);
+        last = unnoticed(rig.send(&edit).await);
+    }
+    let more = rig.edit("b9", &last, label("A1", "A", "AA"));
+    unnoticed(rig.send(&more).await);
+    let seen = rig.read().await.revision;
     alone(
-        &rig.send(&rig.edit("b", &first, formula("D1")))
+        &rig.send(&rig.edit("b", &seen, formula("D1")))
+            .await
+            .unwrap(),
+    );
+    let seen = rig.read().await.revision;
+    alone(
+        &rig.send(&rig.edit("b10", &seen, label("A1", "AA", "A")))
             .await
             .unwrap(),
     );
@@ -879,6 +914,78 @@ async fn what_waits_behind_a_save_does_not_take_over_what_nobody_has_seen() {
             .await
             .unwrap(),
     );
+    rig.close().await;
+}
+
+/// The spreadsheet is as the person saw it, and Google takes their change. Only then somebody puts rows
+/// in front of the amount, before the server has looked.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_goes_on_from_what_came_right_after_a_save() {
+    let mut plan = Sheet::new(0, "Plan", 50, 10);
+    plan.set(0, 0, json!({"stringValue": "a"}));
+    let mut costs = Sheet::new(5, "Costs", 20, 5);
+    costs.set(6, 1, json!({"numberValue": 900}));
+    let Some(rig) = Rig::new(vec![plan, costs]).await else {
+        return;
+    };
+    let range = json!({"sheetId": 5, "dimension": "ROWS", "startIndex": 3, "endIndex": 5});
+    let rows = json!({"insertDimension": {"range": range, "inheritFromBefore": false}});
+    let blue = json!({"rgbColor": {"red": 0.0, "green": 0.0, "blue": 1.0}});
+    let blue = look(0, 0, "backgroundColorStyle", blue);
+    rig.google
+        .in_book("budget", |book| book.after = vec![rows, blue]);
+    // Nobody has changed anything before this look.
+    let seen = rig.read().await.revision;
+    let label = rig.edit("a", &seen, vec![set("Plan", "A1", text("a"), text("A"))]);
+    let revision = unnoticed(rig.send(&label).await);
+    let formula = CellContent::Formula("Costs!B7*5".into());
+    let formula = vec![set("Plan", "D1", CellContent::Empty, formula)];
+    is_moved(rig.send(&rig.edit("b", &revision, formula)).await);
+    let fill = SheetEdit::FormatCells {
+        sheet: "Plan".into(),
+        range: "A1".into(),
+        format: CellFormat {
+            fill: Some("00c000".into()),
+            ..CellFormat::default()
+        },
+    };
+    is_moved(rig.send(&rig.edit("c", &revision, vec![fill])).await);
+    assert_eq!(rig.value(0, 3), Value::Null);
+    // A plain value goes into its own cell, which is as it was.
+    let number = set("Plan", "B2", CellContent::Empty, CellContent::Number(5.0));
+    unnoticed(rig.send(&rig.edit("d", &revision, vec![number])).await);
+    assert_eq!(rig.value(1, 1), json!({"numberValue": 5.0}));
+    rig.close().await;
+}
+
+/// Hours far down in a long sheet. The name of the column isn't on the screen there, and somebody makes
+/// minutes of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_number_far_down_belongs_to_what_its_column_is_called() {
+    let mut plan = Sheet::new(0, "Plan", 1_000, 5);
+    plan.set(0, 1, json!({"stringValue": "Hours"}));
+    plan.set(898, 0, json!({"stringValue": "June"}));
+    let Some(rig) = Rig::new(vec![plan]).await else {
+        return;
+    };
+    let part = rig.asked(Some("Plan"), Some("A890:E910"));
+    let read = async || rig.world.act("mira", &part).await.unwrap().revision;
+    let five = |cell: &str| {
+        vec![set(
+            "Plan",
+            cell,
+            CellContent::Empty,
+            CellContent::Number(5.0),
+        )]
+    };
+    let seen = read().await;
+    rig.theirs(put(0, 1, "Minutes"));
+    is_moved(rig.send(&rig.edit("a", &seen, five("B900"))).await);
+    // Others can change what stands far above, but for that.
+    let seen = read().await;
+    rig.theirs(put(500, 1, "elsewhere"));
+    let revision = unnoticed(rig.send(&rig.edit("a", &seen, five("B900"))).await);
+    unnoticed(rig.send(&rig.edit("b", &revision, five("B901"))).await);
     rig.close().await;
 }
 
@@ -965,6 +1072,36 @@ async fn a_review_of_an_amount_says_in_which_currency_it_was_typed() {
         let found = review[0].cell.as_ref().unwrap();
         assert_eq!(found.yours, CellContent::Number(20.0));
         assert_eq!(found.number.as_deref(), Some(DOLLARS));
+    }
+    // Typed as euros, and somebody makes dollars of it again. Google may write a format in other
+    // letters, which is no change.
+    let euros = |save: &str, seen: &str, was: CellContent| {
+        let format = SheetEdit::FormatCells {
+            sheet: "Plan".into(),
+            range: "B1".into(),
+            format: CellFormat {
+                number: Some("\"€\"0".into()),
+                ..CellFormat::default()
+            },
+        };
+        let amount = set("Plan", "B1", was, CellContent::Number(20.0));
+        rig.edit(save, seen, vec![amount, format])
+    };
+    for (save, after, is_other) in [("d", DOLLARS, true), ("e", "[$€-407]0", false)] {
+        let now = rig.read().await;
+        let was = cell(workbook(&now), "B1").unwrap().holds.clone();
+        rig.google
+            .in_book("budget", |book| book.after = vec![money(after)]);
+        let seen = rig.read().await.revision;
+        let answer = rig.send(&euros(save, &seen, was)).await.unwrap();
+        let EditedGoogle::Saved { review, .. } = &answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(review.len(), usize::from(is_other), "{answer:?}");
+        let number = review
+            .first()
+            .and_then(|one| one.cell.as_ref()?.number.clone());
+        assert_eq!(number.as_deref(), is_other.then_some("\"€\"0"));
     }
     rig.close().await;
 }
@@ -1195,7 +1332,8 @@ async fn rows_are_added_once_also_when_google_s_answer_is_lost() {
     // So long ago that a later edit has cleared the number away: nobody can say.
     let seen = rig.read().await.revision;
     let edit = rig.edit("d", &seen, vec![insert_rows("2")]);
-    let revision = alone(&rig.send(&edit).await.unwrap());
+    alone(&rig.send(&edit).await.unwrap());
+    let revision = rig.read().await.revision;
     let forget = "UPDATE google_edits SET answer = NULL WHERE save_id = 'd'";
     let pool = rig.world.server.state.pool();
     sqlx::query(forget).execute(pool).await.unwrap();

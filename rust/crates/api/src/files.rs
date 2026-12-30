@@ -862,13 +862,15 @@ pub enum GoogleChange {
 pub enum EditedGoogle {
     /// It is in the document.
     Saved {
-        /// The document's by now, to go on from. `None` if it couldn't be read again. For a
-        /// spreadsheet that others have changed where this person may not have looked, only plain
-        /// values can go on from it: anything else is `Moved` until the document was read again.
+        /// The document's by now, to go on from. `None` if it couldn't be read again. If the
+        /// server can't prove that nobody else was there, it takes from here only what it can
+        /// compare, such as plain values in a spreadsheet. Anything else is `Moved` until the
+        /// document was read again.
         revision: Option<String>,
-        /// The tab reads differently than after this change alone: read it again.
+        /// The document reads differently than after this change alone, or can: read it again
+        /// before anything else is sent.
         merged: bool,
-        /// Whether the result was compared at all.
+        /// Whether the result was compared at all. If not, read it again as well.
         checked: bool,
         /// Paragraphs or cells of this change that hold something else now, because
         /// somebody wrote at the same time. **Show each with what the person wanted**, so
