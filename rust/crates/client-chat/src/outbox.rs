@@ -268,7 +268,11 @@ pub fn send(due: Vec<Next>, mut leave: impl FnMut(Next) -> bool, mut left: impl 
 /// The server has this operation. The copy of a reply takes its place, and what somebody else can
 /// still refuse goes to where it is kept.
 fn acknowledge(store: &mut Store, op: &Id, sequence: i64, output: &Value) -> bool {
-    let operations = store.operations().unwrap_or_default();
+    // Without them nobody knows what has to follow, such as the copy of a reply. The operation
+    // stays, and the server is asked for its answer again.
+    let Ok(operations) = store.operations() else {
+        return false;
+    };
     let own = operations.iter().find(|own| own.id == op.as_str());
     let keeps = own.and_then(|own| {
         let saved: Value = serde_json::from_slice(&own.payload).ok()?;
@@ -771,6 +775,27 @@ mod tests {
     fn reply() -> SendMessage {
         let reply = json!({"channel": "a", "body": "both", "thread": "m1", "replyTo": "m2"});
         serde_json::from_value(reply).unwrap()
+    }
+
+    #[test]
+    fn an_answer_that_finds_the_store_closed_costs_no_copy() {
+        let mut client = Client::with(&[]);
+        save(
+            &mut client.store,
+            &id("a1"),
+            &reply(),
+            Some(&id("a2")),
+            None,
+        )
+        .unwrap();
+        assert_eq!(client.pump(1, 8), ["a1"]);
+        client.time.pass(15 * 24 * 60 * 60 * 1000);
+        let sent = json!({"id": "m", "seq": 7, "at": 1});
+        assert!(!client.answer("a1", Answer::Done(&sent)));
+        client.store.authorize().unwrap();
+        // The server is asked again, and says the same.
+        client.done("a1");
+        assert_eq!(client.unsent().len(), 1);
     }
 
     #[test]
