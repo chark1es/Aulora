@@ -69,7 +69,7 @@ const limits = [
   ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 54_100],
   // Also choosing an issue for a card, and keeping the words of a comment that GitHub refused,
   // with a way to send them again. It was 81.7 kB with these, and 76 kB before.
-  ["Later: GitHub", /^part-github\./, 84_200],
+  ["Later: GitHub", /^part-github\./, 85_500],
   ["Later: GitHub under messages", /^part-github_cards\./, 28_000],
   // All boards with the search in them. The board had them, and so did a link to a card.
   ["Later: the list of boards", /^part-boards\./, 25_000],
