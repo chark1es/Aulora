@@ -156,6 +156,11 @@ impl Whole {
         self.detail.with(|detail| detail.as_ref().map(read))
     }
 
+    /// Reads the card as the server has it, without what is on its way, and tracks that.
+    pub fn held<T>(&self, read: impl FnOnce(&Card) -> Option<T>) -> Option<T> {
+        self.detail.with(|detail| read(detail.as_ref()?.held()))
+    }
+
     /// Asks the shared rules about this card. False while it isn't here.
     pub fn may(&self, ask: impl FnOnce(Rights<'_>, &CardSummary) -> bool) -> bool {
         self.card.with(|card| {

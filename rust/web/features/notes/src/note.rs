@@ -2,7 +2,7 @@
 use crate::{
     actions::{NoteDialog, folder_name, note_title},
     shelf::Shelf,
-    write::{Form, Writer},
+    write::{Form, LeftOver, Writer},
 };
 use aulora_api::{
     Code, Failure, Id,
@@ -176,25 +176,13 @@ pub fn note(shell: Shell, place: Place, id: Id) -> AnyView {
             .unwrap_or_default()
     });
     let tick = Callback::new(move |tick: Tick| writer.tick(tick));
-    let left_over = move || {
-        let text = writer.left_over()?;
-        Some(view! {
-            <p>"This is what you wrote, and it wasn't saved. Copy what you need."</p>
-            <pre tabindex="0" role="group" aria-label="What you wrote">
-                {text}
-            </pre>
-            <button class="button" type="button" on:click=move |_| writer.close()>
-                "Discard it"
-            </button>
-        })
-    };
     let shown = move || {
         if page.gone.get() {
             return view! {
                 <div class="page">
                     <h1>"Not available"</h1>
                     <p>"This note doesn't exist, or you can't open it any more."</p>
-                    {left_over}
+                    <LeftOver writer />
                     <p>
                         <a href=Route::Notes.to_string()>"All notes"</a>
                     </p>
@@ -204,7 +192,9 @@ pub fn note(shell: Shell, place: Place, id: Id) -> AnyView {
         }
         view! {
             <article class="note">
-                {move || writer.has_lost().then(left_over).flatten()}
+                <Show when=move || writer.has_lost()>
+                    <LeftOver writer />
+                </Show>
                 <header>
                     <a href=Route::Notes.to_string()>"All notes"</a>
                     <h1>{move || title.get().unwrap_or_else(|| "Note".into())}</h1>
