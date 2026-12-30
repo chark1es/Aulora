@@ -323,6 +323,8 @@ withHall("an event doesn't leave before this browser has it", async ({ page, hal
 withHall("an event that this browser remembers late leaves a newer one alone", async ({ page, hall }) => {
   await hall.opens();
   await hasClock(page);
+  // On a phone, what the page says about its locked store can stand above the button.
+  await page.addLocatorHandler(page.getByRole("button", { name: "Dismiss" }), (one) => one.click());
   await start(page, `/calendar/day/${DAY}`);
   const form = dialog(page, "New event");
   const title = form.getByRole("textbox", { name: "Title" });
