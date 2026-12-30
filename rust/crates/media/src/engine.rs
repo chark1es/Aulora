@@ -991,6 +991,7 @@ impl Driver {
                 match answer {
                     Ok(connection) => {
                         if let Some(old) = self.connection.replace(connection) {
+                            old.set_muted(true);
                             close(old);
                         }
                         let (publisher, mut jobs) =
@@ -998,6 +999,11 @@ impl Driver {
                         self.publisher = Some(publisher);
                         tokio::spawn(async move {
                             while let Some(job) = jobs.recv().await {
+                                // The connection is dropped, and nothing more may begin in that
+                                // room: publishing alone opens the microphone of a phone.
+                                if jobs.is_closed() {
+                                    return;
+                                }
                                 job.await;
                             }
                         });
