@@ -140,9 +140,12 @@ test("what is typed while a note is being saved can be saved right after it", as
     await field(page, "Your private note").fill(words);
     await press(page, "Save the note");
   }
+  // They go on writing, and haven't saved that.
+  await field(page, "Your private note").fill("Has a boat and");
   await stage(owner.context, "slow");
   await expect.poll(kept, { timeout: 20_000 }).toBe("Has a boat");
   await expect(view(page).getByText(/^Your saved note says this/)).toHaveCount(0);
+  await expect(field(page, "Your private note")).toHaveValue("Has a boat and");
 });
 
 test("someone is banned for a week with a reason, and the log says so", async ({

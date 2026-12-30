@@ -218,8 +218,11 @@ impl One {
         let mut newest = from;
         let mut asks = vec![];
         let mut seen = vec![];
+        let mut others = vec![];
         for one in &self.threads {
-            let last = one.root.replies.as_ref().map_or(0, |own| own.last_at);
+            let replies = one.root.replies.as_ref();
+            let now = replies.map_or((0, 0), |own| (own.count, own.last_at));
+            let last = now.1;
             newest = newest.max(last);
             if !one.mentioned {
                 seen.push(one.root.id.clone());
@@ -227,13 +230,26 @@ impl One {
             let channel = Some(&one.root.channel);
             let wanted = self.is_wanted(Reason::Message, channel, server)
                 || one.mentioned && self.is_wanted(Reason::Mention, channel, server);
-            let known = self.said.contains_key(&one.root.id);
-            let news = !known || last > from;
-            let for_list = self.listed && one.mentioned && news && asks.len() < WORDS;
-            if last > from && wanted || for_list {
+            let said = self.said.get(&one.root.id);
+            let is_same = said.is_some_and(|said| said.of == Some(now));
+            let for_list = self.listed && !is_same && (one.mentioned || said.is_some());
+            let is_asked = last > from && wanted || for_list && asks.len() < WORDS;
+            if is_asked {
                 let (thread, burst) = (one.root.id.clone(), Burst::default());
-                asks.push(Question::Thread(thread, from, one.mentioned, burst));
+                asks.push(Question::Thread(thread, from, one.mentioned, now, burst));
             }
+            if is_asked || said.is_some() && !is_same {
+                // What was said can be deleted. While nobody looks, nobody asks whether it is.
+                let before = said.and_then(|said| said.of);
+                let is_less = before.is_some_and(|old| now.0 < old.0 || now.1 < old.1);
+                let stays = self.listed && !is_less;
+                others.push((one.root.id.clone(), is_asked.then_some(now), stays));
+            }
+        }
+        for (thread, of, stays) in others {
+            let old = self.said.remove(&thread);
+            let message = old.and_then(|said| said.message).filter(|_| stays);
+            self.said.insert(thread, Said { of, message });
         }
         self.threads_looked = Some(newest);
         let all = self.threads.iter().chain(self.older.iter().flatten());
@@ -281,8 +297,7 @@ impl One {
         &mut self,
         view: ThreadView,
         mut burst: Burst,
-        from: i64,
-        mentioned: bool,
+        (from, mentioned, of): (i64, bool, Replied),
         cx: &mut Cx<'_>,
     ) {
         let server = cx.server(self.number);
@@ -299,15 +314,19 @@ impl One {
             && let Some((seq, _)) = older.filter(|(_, at)| *at > from.max(server - FRESH))
         {
             burst.before = Some(seq);
-            self.want(Question::Thread(root.id, from, mentioned, burst));
+            self.want(Question::Thread(root.id, from, mentioned, of, burst));
             return;
         }
         let news = burst.messages.into_iter();
         let news: Vec<Message> = news.filter(|one| is_news(one, &self.me)).collect();
         // What names this person comes before what only came last.
         let named = news.iter().rfind(|message| message.mentions_me);
-        if let Some(message) = named.or(news.last()) {
-            self.said.insert(root.id.clone(), message.clone());
+        let message = named.or(news.last()).cloned();
+        // The thread can be another one by now, and this from before something was deleted there.
+        let is_current = |said: &Said| said.of == Some(of);
+        if self.said.get(&root.id).is_some_and(is_current) {
+            let of = Some(of);
+            self.said.insert(root.id.clone(), Said { of, message });
         }
         for message in news.into_iter().filter(|message| message.at > from) {
             let reason = match message.mentions_me {
@@ -639,6 +658,11 @@ impl One {
     pub(super) fn all_reviews(&mut self, items: Vec<Queued>, cx: &mut Cx<'_>) {
         let server = cx.server(self.number);
         let first = self.queue.is_none();
+        self.queue = Some(items.clone());
+        // The same can be there for another reason too, such as because it is assigned to them.
+        // Only this one is announced.
+        let mut items = items;
+        items.retain(|one| one.reason == github::Reason::ReviewRequested);
         let there: Vec<String> = items.iter().map(|one| review(&one.item)).collect();
         self.hide(cx, |one| {
             one.id.starts_with("review:") && !there.contains(&one.id)
@@ -648,25 +672,20 @@ impl One {
             let gone = |id: &str| id.starts_with("review:") && !there.iter().any(|own| own == id);
             book.decided.retain(|(id, _)| !gone(id));
         }
-        self.queue = Some(items.clone());
         for one in items {
             let id = review(&one.item);
             // Only the first answer tells what was there before.
-            if first {
+            if first || self.choices.no_reviews() {
                 self.decide(&id, server);
-            } else if one.reason == github::Reason::ReviewRequested {
-                if self.choices.no_reviews() {
-                    self.decide(&id, server);
-                    continue;
-                }
-                let place = Place::Review {
-                    repository: one.item.repository.clone(),
-                    number: one.item.number,
-                };
-                let what = What::Review(Box::new(one));
-                let saying = self.say(id, Kind::Review, Reason::Mention, place, what);
-                self.offer(saying, cx);
+                continue;
             }
+            let place = Place::Review {
+                repository: one.item.repository.clone(),
+                number: one.item.number,
+            };
+            let what = What::Review(Box::new(one));
+            let saying = self.say(id, Kind::Review, Reason::Mention, place, what);
+            self.offer(saying, cx);
         }
     }
 

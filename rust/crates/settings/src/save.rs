@@ -290,6 +290,9 @@ impl Settings {
                     add(Act::command(page, SetName { name }), some(&[Field::Name]));
                 }
                 if let Some(bio) = text(&Field::About) {
+                    // It could replace a text that they have never seen.
+                    self.current(account, page, &Field::About)
+                        .ok_or_else(loading)?;
                     add(Act::command(page, SetBio { bio }), some(&[Field::About]));
                 }
                 let both = [Field::Status, Field::StatusUntil];

@@ -582,6 +582,31 @@ fn reviews_and_lost_connections_are_announced_when_they_are_new() {
 }
 
 #[test]
+fn a_review_is_asked_for_although_the_same_was_assigned_before() {
+    let requested = super::world::review(1);
+    let mut assigned = requested.clone();
+    assigned["reason"] = json!("assigned");
+    let mut app = App::world(|world| world.queue = json!([assigned]));
+    let queue = |app: &mut App, all: &[&serde_json::Value]| {
+        app.world.queue = json!(all);
+        app.emit("user:mira", "github.queue", json!({}));
+    };
+    let review = (
+        "A review is waiting for you",
+        "ridge/maps#1: Draw the north trail",
+    );
+    // Once it is done, somebody asks for it once more. It stays assigned all the time.
+    for times in 1..=2 {
+        queue(&mut app, &[&assigned, &requested]);
+        assert_eq!((app.sees(), app.shown.len()), (vec![review], times));
+        // One row, although there are two reasons.
+        assert_eq!(app.rows().len(), 1);
+        queue(&mut app, &[&assigned]);
+        assert!(app.screen.is_empty());
+    }
+}
+
+#[test]
 fn a_quiet_day_asks_the_server_nothing() {
     let mut app = App::start();
     app.say("general", "theo", "one");

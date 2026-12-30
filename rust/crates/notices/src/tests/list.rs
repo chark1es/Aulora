@@ -154,6 +154,104 @@ fn a_thread_waits_with_the_words_that_name_someone() {
     assert_eq!(args, json!({"thread": "m1", "seq": 2}));
 }
 
+fn closes(app: &mut App) {
+    let number = app.number();
+    app.call(|notices, accounts, now| notices.list(accounts, number, false, now));
+}
+
+/// Nobody has the list open when that happens.
+#[test]
+fn a_list_that_is_opened_again_has_the_words_of_now() {
+    let mut app = App::start();
+    app.say("dm", "theo", "one");
+    let gone = app.say("dm", "theo", "two");
+    app.list();
+    let text = |app: &App| app.inbox().entries[0].text.clone();
+    assert_eq!(text(&app).as_deref(), Some("two"));
+    closes(&mut app);
+    app.delete(&gone);
+    app.list();
+    assert_eq!(text(&app).as_deref(), Some("one"));
+    closes(&mut app);
+    app.say("dm", "theo", "three");
+    app.list();
+    assert_eq!(text(&app).as_deref(), Some("three"));
+}
+
+/// The answer for what was there before is still on its way.
+#[test]
+fn an_older_answer_takes_the_place_of_no_newer_one() {
+    let mut app = App::start();
+    app.say("dm", "theo", "one");
+    let gone = app.say("dm", "theo", "two");
+    app.slow.insert("chat.history");
+    app.list();
+    app.slow.clear();
+    app.delete(&gone);
+    let text = |app: &App| app.inbox().entries[0].text.clone();
+    assert_eq!(text(&app).as_deref(), Some("one"));
+    app.answer_all();
+    assert_eq!(text(&app).as_deref(), Some("one"));
+}
+
+#[test]
+fn a_deleted_reply_leaves_the_row_of_its_thread() {
+    for is_open in [true, false] {
+        let mut app = App::start();
+        let root = app.say("general", "mira", "who comes?");
+        app.world.threads.insert(root, 0);
+        let reply = |app: &mut App, text: &str, named: bool| {
+            app.write("general", "theo", text, |message| {
+                message.thread = Some(id("m1"));
+                message.mentions_me = named;
+            })
+        };
+        reply(&mut app, "bring shoes", false);
+        let gone = reply(&mut app, "@Mira you?", true);
+        app.list();
+        app.pass(3_000);
+        let has = |app: &App, words: &str| {
+            let entries = app.inbox().entries;
+            let mut texts = entries.iter().filter_map(|one| one.text.as_deref());
+            texts.any(|text| text == words)
+        };
+        assert!(has(&app, "@Mira you?"));
+        if !is_open {
+            closes(&mut app);
+        }
+        app.delete(&gone);
+        app.pass(3_000);
+        assert!(!has(&app, "@Mira you?"));
+        app.list();
+        app.pass(3_000);
+        assert!(!has(&app, "@Mira you?"));
+    }
+}
+
+/// More than one answer has, and the mention is the last of them.
+#[test]
+fn a_mention_behind_a_hundred_messages_is_seen_with_the_others() {
+    for one in [true, false] {
+        let mut app = App::start();
+        for _ in 0..100 {
+            app.add("trips", "nina", "and on", |_| {});
+        }
+        app.write("trips", "theo", "@Mira look", |message| {
+            message.mentions_me = true;
+        });
+        app.list();
+        assert_eq!(app.rows(), ["* 1 mention in #trips"]);
+        let number = app.number();
+        app.call(|notices, accounts, now| match one {
+            true => notices.see(accounts, number, "channel:trips", now),
+            false => notices.see_all(accounts, number, now),
+        });
+        let (name, args) = app.settle_change(None);
+        assert_eq!(name, "chat.mark_read");
+        assert_eq!(args, json!({"channel": "trips", "seq": 101}));
+    }
+}
+
 #[test]
 fn a_lost_channel_leaves_the_list_at_once() {
     let mut app = busy();

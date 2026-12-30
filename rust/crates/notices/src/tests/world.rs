@@ -184,6 +184,7 @@ impl World {
                 .thread
                 .as_ref()
                 .is_some_and(|own| own.as_str() == thread)
+                && message.deleted_at.is_none()
         };
         self.messages.iter().filter(own)
     }
@@ -304,7 +305,12 @@ impl World {
                 let own = self.messages.iter().filter(|one| {
                     one.channel.as_str() == channel && one.thread.is_none() && is_there(one)
                 });
-                window(own.collect(), limit)
+                let mut own: Vec<&Message> = own.collect();
+                if args["from"]["type"] == "after" {
+                    // Those that come next, and not the newest.
+                    own.truncate(limit);
+                }
+                window(own, limit)
             }
             "chat.messages" => {
                 let wanted = args["messages"].as_array().unwrap();

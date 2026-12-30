@@ -1,6 +1,9 @@
 //! What this account wants others to see of its presence.
-use crate::run;
-use aulora_api::people::{Choice as Wanted, GetStatus, SetStatus, SetStatusText};
+use crate::{act, run};
+use aulora_api::{
+    Failure,
+    people::{Choice as Wanted, GetStatus, SetStatus, SetStatusText},
+};
 use aulora_web_shell::Shell;
 use aulora_web_ui::{Choice, Text, TextField};
 use leptos::{prelude::*, task::spawn_local};
@@ -17,26 +20,39 @@ const CHOICES: [(&str, &str, Wanted); 4] = [
 pub fn StatusForm(shell: Shell) -> impl IntoView {
     let (says, status) = (Text::new(""), Text::new("automatic"));
     shell.protect(Signal::derive(move || says.is_changed()));
+    let look = move || async move {
+        let found = shell.http().ask(&GetStatus {}).await?;
+        let own = CHOICES.iter().find(|(.., choice)| *choice == found.choice);
+        status.follow(own.map_or("automatic", |own| own.0).to_owned());
+        let text = found.presence.text.map(|text| text.text);
+        says.follow(text.unwrap_or_default());
+        Ok::<(), Failure>(())
+    };
     spawn_local(async move {
-        // Someone who isn't a member yet has none.
-        if let Ok(found) = shell.http().ask(&GetStatus {}).await {
-            let own = CHOICES.iter().find(|(.., choice)| *choice == found.choice);
-            status.follow(own.map_or("automatic", |own| own.0).to_owned());
-            let text = found.presence.text.map(|text| text.text);
-            says.follow(text.unwrap_or_default());
-        }
+        // Someone who isn't a member yet has none. Saving asks again.
+        let _ = look().await;
     });
     let tell = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let typed = says.value.get_untracked();
-        let text = typed.trim().to_owned();
-        let command = SetStatusText {
-            text: (!text.is_empty()).then_some(text),
-            until: None,
-        };
-        run(shell, command, move |()| {
-            says.saved(typed);
-            shell.say("Saved");
+        let taken = says.take();
+        spawn_local(async move {
+            if taken.is_untouched() {
+                // The field is empty only because the answer isn't here yet.
+                match look().await {
+                    Ok(()) => shell.say("Saved"),
+                    Err(failure) => shell.tell(failure.message),
+                }
+                return;
+            }
+            let text = taken.text.trim().to_owned();
+            let command = SetStatusText {
+                text: (!text.is_empty()).then_some(text),
+                until: None,
+            };
+            if act(shell, &command).await.is_some() {
+                says.saved(taken.text);
+                shell.say("Saved");
+            }
         });
     };
     let options = Signal::derive(|| {

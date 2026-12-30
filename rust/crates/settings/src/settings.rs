@@ -353,7 +353,9 @@ impl Settings {
         // Rights are put together when they are saved, one by one, and nobody has to read both
         // sides of a choice again.
         let merges = !field.is_words();
-        let theirs = now.filter(|now| draft.base.as_ref() != Some(now));
+        // An empty field that came after they had begun has nothing to lose.
+        let is_nothing = |now: &String| draft.base.is_none() && now.trim().is_empty();
+        let theirs = now.filter(|now| draft.base.as_ref() != Some(now) && !is_nothing(now));
         Written {
             text: draft.text.clone(),
             changed,
