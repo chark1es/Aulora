@@ -286,7 +286,7 @@ pub(crate) struct One {
     /// Those of them that may have new ones.
     loose_due: Table<Id, ()>,
     /// The last thing that was said to this person in a thread.
-    pub(crate) said: Table<Id, Said>,
+    pub(crate) said: Table<Id, LastSaid>,
     /// For the list: what waits in a channel, and the counts that it belongs to.
     pub(crate) words: Table<Id, Words>,
     pub(crate) calls: Table<Id, Call>,
@@ -374,7 +374,7 @@ type Replied = (u32, i64);
 
 /// The last thing that was said to this person in a thread.
 #[derive(Debug)]
-pub(crate) struct Said {
+pub(crate) struct LastSaid {
     /// How the thread was when somebody asked for this. Nothing if it is another one by now and
     /// nobody has asked since.
     of: Option<Replied>,

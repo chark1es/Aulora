@@ -249,7 +249,7 @@ impl One {
         for (thread, of, stays) in others {
             let old = self.said.remove(&thread);
             let message = old.and_then(|said| said.message).filter(|_| stays);
-            self.said.insert(thread, Said { of, message });
+            self.said.insert(thread, LastSaid { of, message });
         }
         self.threads_looked = Some(newest);
         let all = self.threads.iter().chain(self.older.iter().flatten());
@@ -323,10 +323,10 @@ impl One {
         let named = news.iter().rfind(|message| message.mentions_me);
         let message = named.or(news.last()).cloned();
         // The thread can be another one by now, and this from before something was deleted there.
-        let is_current = |said: &Said| said.of == Some(of);
+        let is_current = |said: &LastSaid| said.of == Some(of);
         if self.said.get(&root.id).is_some_and(is_current) {
             let of = Some(of);
-            self.said.insert(root.id.clone(), Said { of, message });
+            self.said.insert(root.id.clone(), LastSaid { of, message });
         }
         for message in news.into_iter().filter(|message| message.at > from) {
             let reason = match message.mentions_me {
