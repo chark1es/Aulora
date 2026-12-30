@@ -27,7 +27,8 @@ as in 1.x.
   note in a deleted folder, and no more than the limits: 2,000 notes, 500 folders and 200 tags.
   Renaming or moving a folder and changing a tag name the revision that someone saw, as saving
   a note does.
-- **Deleting** a note closes its history at once. A job removes the revisions.
+- **Deleting** a note, a folder or a tag names the revision that the person saw when they were asked. If it has
+  another one by then, it stays. An older client doesn't name one. Deleting a note closes its history at once. A job removes the revisions.
 - **What can't be opened** is shown as `damaged` and can't be edited, so that it isn't overwritten.
 
 The stream `notes` carries the library with a short preview of each note, not the bodies. The preview is

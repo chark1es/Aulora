@@ -394,6 +394,10 @@ requests! { Command:
     /// For good, with everything on it.
     DeleteBoard("board.delete") -> () {
         board: Id,
+        /// The one that the person saw when they were asked. If there is another one by now,
+        /// nothing is deleted and the answer is a conflict. An older client doesn't say it.
+        #[serde(default)]
+        revision: Option<i64>,
     }
     /// At the end of the column.
     CreateCard("board.create_card") -> Id {
@@ -449,6 +453,9 @@ requests! { Command:
     /// For good, with its comments and files.
     DeleteCard("board.delete_card") -> () {
         card: Id,
+        /// As with [`DeleteBoard`].
+        #[serde(default)]
+        revision: Option<i64>,
     }
     /// One for each card, and one for each person in all boards.
     StartTimer("board.start_timer") -> () {
@@ -486,6 +493,9 @@ requests! { Command:
     /// The caller's own, or with `ManageKanban` anyone's.
     DeleteComment("board.delete_comment") -> () {
         comment: Id,
+        /// As with [`DeleteBoard`].
+        #[serde(default)]
+        revision: Option<i64>,
     }
 }
 

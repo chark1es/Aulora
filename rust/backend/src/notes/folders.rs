@@ -179,7 +179,10 @@ impl Handle for DeleteFolder {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         enter(ctx, Permission::DeleteNotes).await?;
         hold(ctx, true).await?;
-        exists(ctx, &self.folder).await?;
+        match self.revision {
+            Some(seen) => unchanged(ctx, &self.folder, seen).await?,
+            None => exists(ctx, &self.folder).await?,
+        }
         let (folders, notes): (bool, bool) = sqlx::query_as(
             "SELECT EXISTS (SELECT 1 FROM note_folders WHERE parent_id = $1),
                 EXISTS (SELECT 1 FROM notes WHERE folder_id = $1)",

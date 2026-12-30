@@ -433,6 +433,7 @@ impl Handle for ArchiveBoard {
 impl Handle for DeleteBoard {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let (_, board) = enter(ctx, &self.board, Permission::ManageKanban).await?;
+        content::as_seen(self.revision, board.revision)?;
         timer::stop_board(ctx, &board.id).await?;
         let now = ctx.now;
         // From here on nobody can see it. The rest goes in batches.
