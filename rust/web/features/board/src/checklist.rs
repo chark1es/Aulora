@@ -4,7 +4,10 @@ use crate::{
     tools::{Tool, dialog},
     words::LineForm,
 };
-use aulora_api::{board::ChecklistItem, decode};
+use aulora_api::{
+    board::{Card, ChecklistItem},
+    decode,
+};
 use aulora_client_board::{Change, ItemChange, Writing};
 use aulora_web_client::new_id;
 use aulora_web_ui::{Dialog, For, Show, TextField, Toggle, icon, icons};
@@ -75,7 +78,7 @@ pub fn Checklist(whole: Whole) -> impl IntoView {
                 <For each=move || items.get() key=|item| item.id.clone() children=row />
             </ul>
             <Show when=move || may.get()>
-                <NewItem whole items />
+                <NewItem whole />
             </Show>
             {dialog(
                 whole.open,
@@ -152,7 +155,7 @@ impl Lines {
 
 /// The field is free at once for the next line. One that the server refuses comes back.
 #[component]
-fn NewItem(whole: Whole, items: Memo<Vec<ChecklistItem>>) -> impl IntoView {
+fn NewItem(whole: Whole) -> impl IntoView {
     let draft = whole.draft("lines", "Checklist of", Some("words"));
     let (text, problem) = (RwSignal::new(String::new()), RwSignal::new(None::<String>));
     let lines = RwSignal::new(Vec::<Line>::new());
@@ -183,13 +186,16 @@ fn NewItem(whole: Whole, items: Memo<Vec<ChecklistItem>>) -> impl IntoView {
             });
         },
     );
-    // The answer to one from an earlier page got lost, or comes with the card. One that is on
-    // its way is shown among the items too, and waits for its answer.
+    // The answer to one from an earlier page or form got lost, or comes with the card. Being shown
+    // among the items says nothing: one that is on its way is there too, and can be refused.
+    let held: Memo<Vec<String>> = Memo::new(move |_| {
+        let ids = |card: &Card| Some(card.checklist.iter().map(|item| item.id.clone()).collect());
+        whole.held(ids).unwrap_or_default()
+    });
     Effect::new(move |_| {
-        let is_there = |line: &Line| {
-            line.why.is_some() && items.with(|items| items.iter().any(|item| item.id == line.id))
-        };
-        items.with(|_| ());
+        let is_there =
+            |line: &Line| line.why.is_some() && held.with(|held| held.contains(&line.id));
+        held.with(|_| ());
         if lines.with_untracked(|lines| lines.iter().any(is_there)) {
             lines.update(|lines| lines.retain(|line| !is_there(line)));
         }
@@ -331,6 +337,13 @@ pub fn ItemDialog(
             Some(item.text.clone())
         })
     });
+    let held = Signal::derive(move || {
+        let id = changing.get()?;
+        whole.held(|card| {
+            let item = card.checklist.iter().find(|item| item.id == id)?;
+            Some(item.text.clone())
+        })
+    });
     // Each time that this opens, it is about another line.
     let slot = move || {
         let id = changing.get_untracked().unwrap_or_default();
@@ -404,6 +417,7 @@ pub fn ItemDialog(
                 label="Text"
                 at=slot()
                 now
+                held
                 change=write
                 close=Callback::new(move |()| open.set(false))
             />

@@ -892,6 +892,57 @@ withBoard("a refused change of a line stays until somebody gives it up", async (
   await expect(own.getByRole("checkbox", { name: "Measure twice" })).toHaveCount(1);
 });
 
+withBoard("what is written in a line during its save stays when its form is closed before the answer", async ({
+  owner,
+  trail,
+}) => {
+  const id = trail.cards["Buy tar"];
+  const { summary } = await owner.ask("board.card", { card: id });
+  const checklist = [{ id: "one", text: "Measure", done: false }];
+  await owner.run("board.update_card", { card: id, revision: summary.revision, checklist });
+  const saved = async () => (await ask(owner, id)).checklist[0].text;
+  const page = await owner.open(`/board/${trail.id}/card/${id}`);
+  const own = sheet(page, "Buy tar");
+  const dialog = page.getByRole("dialog");
+  const line = dialog.getByRole("textbox", { name: "Text", exact: true });
+  // Its name changes with the line.
+  const open = () => own.getByRole("button", { name: /^Actions for/ }).click();
+  await open();
+  await stage(owner.context, "slow", { ms: 2_000 });
+  await line.fill("Measure twice");
+  await press(dialog, "Save");
+  // They go back to the old words, and the server takes the others.
+  await line.fill("Measure");
+  await press(dialog, "Close");
+  await expect.poll(saved, { timeout: 15_000 }).toBe("Measure twice");
+  await open();
+  await expect(line).toHaveValue("Measure");
+  await expect(dialog.getByText("Saving…")).toHaveCount(0, { timeout: 15_000 });
+  await press(dialog, "Save");
+  await expect(dialog).toHaveCount(0, { timeout: 15_000 });
+  expect(await saved()).toBe("Measure");
+
+  // The card shows a line that is on its way as if it were saved. This one is refused.
+  const long = "Tar for the roof ".repeat(40).trim();
+  await open();
+  await line.fill(long);
+  await press(dialog, "Save");
+  await press(dialog, "Close");
+  await open();
+  await expect(line).toHaveValue(long);
+  await expect(dialog.getByText("Saving…")).toBeVisible();
+  await expect(page.getByText(/” wasn't saved\. /)).toBeVisible({ timeout: 15_000 });
+  await expect(line).toHaveValue(long);
+  await press(dialog, "Close");
+  await press(page, "Dismiss");
+  await open();
+  await expect(line).toHaveValue(long);
+  await press(dialog, "Cancel");
+  await expect(own.getByRole("checkbox", { name: "Measure", exact: true })).toHaveCount(1);
+  expect(await saved()).toBe("Measure");
+  await stage(owner.context, "slow");
+});
+
 withBoard("cards that were found go with their board", async ({ owner, member, trail }) => {
   const theo = await worker(owner, member);
   const share = (revision, members) =>
