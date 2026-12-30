@@ -929,7 +929,8 @@ fn a_file_that_was_stopped_while_it_was_prepared_leaves_nothing() {
         .unwrap();
     phone.tap("ladder.dng");
     assert!(!titles(&mut phone.client).contains(&"ladder.dng".to_owned()));
-    (phone.client.chores(), phone.client.hints());
+    phone.client.chores();
+    phone.client.hints();
     let picked = Picked {
         source: "copy1".into(),
         name: "ladder.dng".into(),
