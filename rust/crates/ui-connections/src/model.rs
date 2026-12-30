@@ -117,6 +117,11 @@ impl Model {
         self.services.as_ref()?.unsaved_mark()
     }
 
+    /// The same for what only the memory has.
+    pub fn unwritten_mark(&self) -> Option<u64> {
+        self.services.as_ref()?.unwritten_mark()
+    }
+
     pub fn notice(&self) -> Option<SharedString> {
         self.notice.clone()
     }

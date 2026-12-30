@@ -75,6 +75,28 @@ fn kept<T: DeserializeOwned>(store: &Store, slot: &Slot) -> Result<Option<T>> {
 }
 
 impl Drive {
+    /// Stands for what only the memory has: the device hasn't written it down, or its place is gone
+    /// and nobody has [taken](Self::take_rescued) it. Ask after [`rest`](Self::rest), once the
+    /// device has answered.
+    pub fn unwritten_mark(&self) -> Option<u64> {
+        let behind = self.hub.behind().filter(|(slot, _)| slot.name != SLOT);
+        let behind: Vec<_> = behind
+            .map(|(slot, version)| (slot.stream.clone(), slot.name.to_string(), version))
+            .collect();
+        let rescued: Vec<&str> = self
+            .hub
+            .rescued
+            .iter()
+            .map(|own| own.text.as_str())
+            .collect();
+        if behind.is_empty() && rescued.is_empty() {
+            return None;
+        }
+        let mut mark = DefaultHasher::new();
+        (behind, rescued).hash(&mut mark);
+        Some(mark.finish())
+    }
+
     /// Stands for the same things, of what is known here. Another number after each change, and
     /// nothing if there is none. What a restart left is in it once [`is_ready`](Self::is_ready):
     /// before that, only [`has_unsaved`] knows.

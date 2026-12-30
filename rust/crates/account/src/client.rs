@@ -161,7 +161,8 @@ impl Accounts {
                 Ok(why) => {
                     // Nothing that it showed goes along, and no answer that is on its way.
                     let kept = gone.lapsed(why);
-                    let rest = Account::new(gone.number, kept, self.chance.unit);
+                    let mut rest = Account::new(gone.number, kept, self.chance.unit);
+                    rest.parting = gone.parting;
                     if why == Lapse::Unknown {
                         // Some refusals come without their reason, and the server may know it.
                         out.push(rest.ask_why(&mut self.tickets));
@@ -193,13 +194,17 @@ impl Accounts {
 
     /// After an account is gone from the list. Its sign-in doesn't stay, here or on disk.
     fn left(&mut self, gone: &Account, why: Gone) -> Do {
+        self.goes(gone, why);
+        self.keep_without(vec![gone.kept.session.clone()], Asked::Nothing)
+    }
+
+    fn goes(&mut self, gone: &Account, why: Gone) {
         self.makes.forget(gone.number);
         self.told.push(Told::Left {
             number: gone.number,
             name: gone.name().to_owned(),
             why,
         });
-        self.keep_without(vec![gone.kept.session.clone()], Asked::Nothing)
     }
 
     /// After an account has lost its session, and stays.
@@ -247,10 +252,15 @@ impl Accounts {
     }
 
     fn keep_without(&mut self, mut gone: Vec<Id>, then: Asked) -> Do {
-        let accounts = self.accounts.iter().map(|a| a.kept.clone()).collect();
-        let more = self.unsettled.iter().filter(|own| !gone.contains(own));
-        let more: Vec<Id> = more.cloned().collect();
-        gone.extend(more);
+        // Whoever is signing out must not come back, whatever this is about.
+        let (leave, stay): (Vec<_>, Vec<_>) = self.accounts.iter().partition(|a| a.is_leaving());
+        let accounts = stay.into_iter().map(|a| a.kept.clone()).collect();
+        let leave = leave.into_iter().map(|a| &a.kept.session);
+        for own in self.unsettled.iter().chain(leave) {
+            if !gone.contains(own) {
+                gone.push(own.clone());
+            }
+        }
         let ticket = self.tickets.ask(then);
         if !gone.is_empty() {
             self.leaving.insert(ticket, gone.clone());
@@ -349,15 +359,25 @@ impl Accounts {
                 |account, tickets| account.recount(tickets),
             ),
             // Whoever is here has heard already whether their own sign-in is kept.
-            Event::Woke(Timer::Leave) if self.is_leaving() => vec![self.keep(Asked::Mark)],
+            Event::Woke(Timer::Leave) if !self.unsettled.is_empty() => {
+                vec![self.keep(Asked::Mark)]
+            }
             Event::Woke(Timer::Leave) => vec![],
         }
     }
 
-    /// Whether the next start could still sign somebody in who has left. The app tries again by
-    /// itself, so wait for it before the end.
+    /// Whether the next start could still sign somebody in who has left: also while nobody has said
+    /// yet that it can't. The app tries again by itself, so wait for it before the end.
     pub fn is_leaving(&self) -> bool {
         !self.unsettled.is_empty()
+            || !self.leaving.is_empty()
+            || self.accounts.iter().any(Account::is_leaving)
+    }
+
+    /// Who can go now. Call it after each other call, and then [`Accounts::sign_out`] for each.
+    pub fn parted(&self) -> Vec<u64> {
+        let parted = self.accounts.iter().filter(|a| a.parting == Some(true));
+        parted.map(|a| a.number).collect()
     }
 
     /// What came of leaving some sessions out of the saved ones.
@@ -373,6 +393,11 @@ impl Accounts {
                 timer,
                 after: LEAVE_AGAIN,
             });
+        } else {
+            let mine = |a: &&mut Account| a.is_leaving() && gone.contains(&a.kept.session);
+            for account in self.accounts.iter_mut().filter(mine) {
+                account.parting = Some(true);
+            }
         }
         if how != Departed::Gone && is_new {
             let noted = how == Departed::Noted;
@@ -1094,7 +1119,21 @@ impl Accounts {
         self.work(number, Work::Join, &RedeemInvite { code }, now)
     }
 
-    /// Someone signs out here, or removes an account that has an [`Account::lapse`].
+    /// Someone signs out here, or removes an account that has an [`Account::lapse`]. It stays in the
+    /// list and [is leaving](Account::is_leaving) until this device can't sign them in again, also
+    /// if the app ends right then: nobody may believe that before it is true. [`Accounts::parted`]
+    /// says when it is.
+    pub fn leave(&mut self, number: u64) -> Vec<Do> {
+        let account = self.accounts.iter_mut().find(|a| a.number == number);
+        let Some(account) = account.filter(|a| !a.is_leaving()) else {
+            return vec![];
+        };
+        account.parting = Some(false);
+        vec![self.keep(Asked::Nothing)]
+    }
+
+    /// Ends the session of an account that has [`parted`](Accounts::parted), and takes it from the
+    /// list. Without [`Accounts::leave`] before that, this device still has to forget the sign-in.
     pub fn sign_out(&mut self, number: u64, now: Now) -> Vec<Do> {
         let Some(at) = self.accounts.iter().position(|a| a.number == number) else {
             return vec![];
@@ -1105,7 +1144,13 @@ impl Accounts {
         if gone.lapse().is_none() {
             out.push(gone.send(sign_out(), Asked::SignOut, &mut self.tickets));
         }
-        out.push(self.left(&gone, Gone::SignedOut));
+        if gone.parting == Some(true) {
+            self.goes(&gone, Gone::SignedOut);
+            // Ahead of what this device couldn't do for it, so that nobody misses that.
+            self.told.rotate_right(1);
+        } else {
+            out.push(self.left(&gone, Gone::SignedOut));
+        }
         out
     }
 }

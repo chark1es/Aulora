@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use aulora_account::{Chance, Do, Now, thread::Net};
+use aulora_account::{Chance, Do, Notes, Now, thread::Net};
 use aulora_api::{Id, identity::Device, notifications::PushTarget};
 use aulora_api_client::{is_authenticator, is_link};
 use aulora_calls::MakeHosts;
@@ -324,8 +324,10 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         return Ok(app);
     }
     let folder = private_folder(env, context);
-    let net = net::start(env, folder.as_deref())?;
-    let stores = net::stores(env, folder.as_deref())?;
+    // Without this thread the main one writes them, as before.
+    let notes = Notes::start().unwrap_or_else(|_| Notes::at_once());
+    let net = net::start(env, folder.as_deref(), notes.clone())?;
+    let stores = net::stores(env, folder.as_deref(), notes)?;
     let files = Files::start(env, context, folder.as_deref())?;
     let device = Device {
         // Such as "Pixel 8". People see it in the list of their sessions.

@@ -729,6 +729,18 @@ impl Notebook {
         is_there.then(|| mark.finish())
     }
 
+    /// The same for what this device hasn't confirmed, for whatever reason. Ask after
+    /// [`Notebook::pause`], once the device has answered.
+    pub fn unwritten_mark(&self) -> Option<u64> {
+        let mut mark = DefaultHasher::new();
+        let mut is_there = false;
+        for (note, page) in self.unsaved().filter(|(_, page)| !page.is_kept()) {
+            (note, page.version()).hash(&mut mark);
+            is_there = true;
+        }
+        is_there.then(|| mark.finish())
+    }
+
     fn standing(&self, whole: bool) -> About {
         About {
             at: self.at.unwrap_or_default(),

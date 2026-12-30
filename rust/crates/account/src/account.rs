@@ -84,6 +84,8 @@ pub enum Status {
     /// Trying again won't help until someone does something about it.
     Refused(Refusal),
     SignedOut,
+    /// Somebody signs out here. It goes once this device can't sign them in again.
+    Leaving,
 }
 
 impl Status {
@@ -95,6 +97,7 @@ impl Status {
             Self::Offline => "Offline. Trying again by itself.",
             Self::Refused(refusal) => refusal.message(),
             Self::SignedOut => "Signed out.",
+            Self::Leaving => "Signing out…",
         }
     }
 }
@@ -129,6 +132,8 @@ pub struct Account {
     asking: bool,
     /// The server has deleted the account.
     deleted: bool,
+    /// Somebody signs out of it here, and whether the next start knows that already.
+    pub(crate) parting: Option<bool>,
     live: Connection,
     /// The one socket that counts.
     socket: Option<u64>,
@@ -169,6 +174,7 @@ impl Account {
             unclear: false,
             asking: false,
             deleted: false,
+            parting: None,
             live,
             socket: None,
             refused: None,
@@ -196,6 +202,12 @@ impl Account {
     /// changed.
     pub fn lapse(&self) -> Option<Lapse> {
         self.kept.lapsed.as_ref().map(|it| it.why)
+    }
+
+    /// Somebody has just signed out of it here, with [`Accounts::leave`](crate::Accounts::leave).
+    /// Show that, and let nobody write anything there any more.
+    pub fn is_leaving(&self) -> bool {
+        self.parting.is_some()
     }
 
     /// Every channel that can be searched, with the time of its last message. The busiest
@@ -262,6 +274,9 @@ impl Account {
 
     /// Nothing while all is well.
     pub fn status(&self) -> Option<Status> {
+        if self.is_leaving() {
+            return Some(Status::Leaving);
+        }
         if self.kept.lapsed.is_some() {
             return Some(Status::SignedOut);
         }

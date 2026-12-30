@@ -512,6 +512,22 @@ fn what_someone_took_back_never_leaves_after_a_restart() {
     }
 }
 
+#[test]
+fn what_the_device_has_not_confirmed_is_only_in_memory() {
+    let mut app = opened();
+    app.write("a", "one two");
+    app.pass(1000);
+    app.call(Notebook::pause);
+    assert_eq!(app.book().unwritten_mark(), None);
+    app.broken = true;
+    app.write("a", "one two three");
+    app.call(Notebook::pause);
+    assert!(app.book().unwritten_mark().is_some());
+    app.broken = false;
+    app.call(Notebook::pause);
+    assert_eq!(app.book().unwritten_mark(), None);
+}
+
 /// The disk is full in the moment in which the draft has to go. The next start would save it.
 #[test]
 fn a_change_that_could_not_be_thrown_away_says_so_before_the_app_ends() {

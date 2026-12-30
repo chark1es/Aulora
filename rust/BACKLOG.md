@@ -566,3 +566,11 @@ GitHub gives at most a thousand results of one search. The queue reads all of th
 assigned issues than that, the rest isn't shown and nothing says so, but nothing that was known goes away either.
 **Why it stays:** nobody works through a thousand reviews in a list, and saying it needs a new field in `GetQueue` and
 words in all clients.
+
+## Words written while an account is being deleted
+
+The desktop asks before it deletes an account, and looks once more after the password: whatever was written since the
+question is asked about again. Between the request and the server's answer, which is mostly less than a second, somebody
+can still write in another window, and those words go with the account. While somebody signs out, the windows show that
+and take nothing. For a deletion that isn't so, because the server can refuse it or not answer, and then the account
+goes on. A cover that goes away again after such an answer would solve it.

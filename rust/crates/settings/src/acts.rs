@@ -309,6 +309,19 @@ impl Settings {
         true
     }
 
+    /// Whether this is the question whether it's really them.
+    pub fn is_confirming(&self, ticket: u64) -> bool {
+        self.proof.ticket == Some(ticket)
+    }
+
+    /// This command, by its [`Command::NAME`], doesn't go out by itself once they have confirmed.
+    /// Whether it would have.
+    pub fn take_back(&mut self, name: &str) -> bool {
+        let before = self.proof.waiting.len();
+        self.proof.waiting.retain(|act| act.name != name);
+        self.proof.waiting.len() < before
+    }
+
     pub(crate) fn is_connected(&self, accounts: &Accounts) -> bool {
         let account = accounts.account(self.number);
         account.is_some_and(Account::is_online)

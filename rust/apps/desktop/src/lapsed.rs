@@ -1,6 +1,7 @@
 //! The page of an account whose session is over: with another password, after a long time, or if
 //! the server doesn't know it any more. What this computer has kept stays sealed until somebody
-//! signs in again, or removes it.
+//! signs in again, or removes it. It is also there for the moment that signing out takes, so that
+//! nobody writes anything that goes with it.
 
 use aulora_ui_gpui::{
     AccountRequest, Shell,
@@ -15,6 +16,9 @@ use crate::people::People;
 
 const KEPT: &str = "What you haven’t sent is still on this computer. It is there again once you \
                     sign in, and nobody can read it until then.";
+
+const LEAVING: &str = "Signing out… Until this is gone, don’t end Aulora or turn this computer off, or \
+                       you could be signed in again.";
 
 pub struct Lapsed {
     people: Entity<People>,
@@ -72,24 +76,41 @@ impl Render for Lapsed {
         let colors = colors.unwrap_or(aulora_tokens::Scheme::Dark.palette());
         let people = self.people.read(cx);
         let account = people.account(&self.server);
-        let known = account.and_then(|own| Some((people.name_of(own), own.lapse()?)));
-        // The next frame has something else here if it isn't so any more.
-        let column = kit::column().children(known.map(|(name, why)| {
-            let again = kit::button(colors, "lapsed.again", "Sign in again", Kind::Main, true)
-                .on_click(cx.listener(|this, _, _, cx| this.again(cx)));
-            let words = "Remove from this computer";
-            let remove = kit::button(colors, "lapsed.remove", words, Kind::Other, true)
-                .on_click(cx.listener(|this, _, _, cx| this.remove(cx)));
+        let leaving = account.filter(|own| own.is_leaving());
+        let leaving = leaving.map(|own| {
             div()
                 .flex()
                 .flex_col()
                 .gap_4()
-                .child(kit::title("lapsed.title", name))
-                .child(kit::status(colors, "lapsed.why", why.message(), false))
-                .child(kit::paragraph("lapsed.kept", KEPT))
-                .child(div().flex().flex_wrap().gap_2().child(again).child(remove))
-        }));
-        kit::page("lapsed", "Signed out")
+                .child(kit::title("lapsed.title", people.name_of(own)))
+                .child(kit::status(colors, "lapsed.why", LEAVING, false))
+        });
+        let known = account.filter(|own| !own.is_leaving());
+        let known = known.and_then(|own| Some((people.name_of(own), own.lapse()?)));
+        let title = if leaving.is_some() {
+            "Signing out"
+        } else {
+            "Signed out"
+        };
+        // The next frame has something else here if it isn't so any more.
+        let column = kit::column()
+            .children(leaving)
+            .children(known.map(|(name, why)| {
+                let again = kit::button(colors, "lapsed.again", "Sign in again", Kind::Main, true)
+                    .on_click(cx.listener(|this, _, _, cx| this.again(cx)));
+                let words = "Remove from this computer";
+                let remove = kit::button(colors, "lapsed.remove", words, Kind::Other, true)
+                    .on_click(cx.listener(|this, _, _, cx| this.remove(cx)));
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(kit::title("lapsed.title", name))
+                    .child(kit::status(colors, "lapsed.why", why.message(), false))
+                    .child(kit::paragraph("lapsed.kept", KEPT))
+                    .child(div().flex().flex_wrap().gap_2().child(again).child(remove))
+            }));
+        kit::page("lapsed", title)
             .track_focus(&self.focus)
             .child(column)
     }

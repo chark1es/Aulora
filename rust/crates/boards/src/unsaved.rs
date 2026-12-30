@@ -74,4 +74,30 @@ impl Boards {
         all.hash(&mut mark);
         Some(mark.finish())
     }
+
+    /// The same for what only the memory has: the store hasn't confirmed it, or wasn't given it,
+    /// because nobody knows yet what is there. Ask after [`Boards::pause`], once the store has
+    /// answered.
+    pub fn unwritten_mark(&self) -> Option<u64> {
+        let mut all: BTreeSet<Text> = BTreeSet::new();
+        for (place, words) in &self.left {
+            if self.unkept.contains_key(place) {
+                all.insert((place.0.clone(), format!("{:?}", place.1), words.clone()));
+            }
+        }
+        let boards = self.boards.iter();
+        for (board, open) in boards.filter(|(_, own)| !own.loaded && !own.fresh.is_gone()) {
+            all.extend(texts(board, &open.forms));
+        }
+        let cards = self.cards.iter();
+        for (card, sheet) in cards.filter(|(_, own)| !own.loaded && !own.fresh.is_gone()) {
+            all.extend(texts(card, &sheet.forms));
+        }
+        if all.is_empty() {
+            return None;
+        }
+        let mut mark = DefaultHasher::new();
+        all.hash(&mut mark);
+        Some(mark.finish())
+    }
 }

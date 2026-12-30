@@ -471,10 +471,19 @@ fn signing_out_forgets_the_account_even_if_the_server_is_away() {
     let number = client.accounts.all()[0].number;
     let socket = socket(&out);
     assert!(client.has(number));
-    let out = client.act(&Action::SignOut(number), &Typed::default(), NOW);
-    assert!(!client.has(number));
-    assert!(matches!(out[0], Do::Close { socket: closed } if closed == socket));
+    let mut out = client.act(&Action::SignOut(number), &Typed::default(), NOW);
     assert!(saved(&out).accounts.is_empty());
+    // The app can end now, and then the next start signs them in again. So nobody may think that
+    // they have left.
+    assert!(client.has(number) && client.accounts.all()[0].is_leaving());
+    let closes = |out: &[Do]| {
+        let mut all = out.iter();
+        all.any(|one| matches!(one, Do::Close { socket: closed } if *closed == socket))
+    };
+    assert!(!closes(&out));
+    forgets(&mut client, &mut out, NOW);
+    assert!(!client.has(number));
+    assert!(closes(&out));
     let (ticket, _) = only(&out, "/v2/auth/sign-out");
     assert_eq!(status(&mut client), "");
     client.handle(silence(ticket), NOW);
@@ -630,7 +639,7 @@ fn a_sign_in_that_wont_last_is_said() {
         gone: Departed::Gone,
     };
     // A phone gives up its whole file then, so that nobody comes back who has left.
-    assert!(client.handle(event, NOW).is_empty());
+    client.handle(event, NOW);
     assert_eq!(status(&mut client), UNSAVED);
 }
 
@@ -680,7 +689,25 @@ fn labels(client: &mut Client) -> Vec<String> {
 }
 
 fn tap(client: &mut Client, action: Action) -> Vec<Do> {
-    client.act(&action, &Typed::default(), NOW)
+    let mut out = client.act(&action, &Typed::default(), NOW);
+    if matches!(action, Action::SignOut(_)) {
+        forgets(client, &mut out, NOW);
+    }
+    out
+}
+
+/// The phone has deleted the sign-in of whoever leaves with this, and only then they are gone.
+fn forgets(client: &mut Client, out: &mut Vec<Do>, now: Now) {
+    let ticket = out.iter().find_map(|one| match one {
+        Do::Keep { ticket, gone, .. } if !gone.is_empty() => Some(*ticket),
+        _ => None,
+    });
+    let event = Event::Saved {
+        ticket: ticket.expect("somebody leaves"),
+        kept: true,
+        gone: Departed::Gone,
+    };
+    out.extend(client.handle(event, now));
 }
 
 #[test]

@@ -21,6 +21,8 @@ mod left;
 mod lists;
 #[cfg(feature = "device")]
 pub mod net;
+#[cfg(feature = "device")]
+mod notes;
 mod once;
 #[cfg(feature = "device")]
 mod progress;
@@ -53,6 +55,7 @@ pub use self::{
 pub use self::{
     desk::{Desk, Happened, Setup, Step, Trouble, now},
     left::{Here, Left},
+    notes::Notes,
 };
 
 /// One request, to a path on a server that is named apart from it.
@@ -378,7 +381,7 @@ pub enum Told {
     },
     /// This account has no session any more. It stays in [`Accounts::all`] under its number, with
     /// what the device has kept, and has an [`Account::lapse`] until someone signs in again or
-    /// removes it with [`Accounts::sign_out`]. Whatever was on its way for it has no answer. So
+    /// removes it with [`Accounts::leave`]. Whatever was on its way for it has no answer. So
     /// stop its calls and players, and show nothing of it. The same account can lapse once more
     /// with a better reason, or leave after all.
     Lapsed {

@@ -71,6 +71,23 @@ pub fn unsaved_mark(account: u64, cx: &App) -> Option<u64> {
     model.read(cx).unsaved_mark(cx)
 }
 
+/// The same for what only the memory has. Ask after [`aulora_feature::rest`], and once the store is
+/// done with it.
+pub fn unwritten_mark(account: u64, cx: &App) -> Option<u64> {
+    let model = cx.try_global::<Known>()?.0.get(&account)?.upgrade()?;
+    let model = model.read(cx);
+    let written = model.boards(cx).and_then(Boards::unwritten_mark);
+    if written.is_none() && model.rescued.is_empty() {
+        return None;
+    }
+    let mut mark = DefaultHasher::new();
+    written.hash(&mut mark);
+    for one in &model.rescued {
+        (&one.what, &one.text).hash(&mut mark);
+    }
+    Some(mark.finish())
+}
+
 impl Model {
     /// The one of this account, which every tab shares.
     pub fn of(access: &Access, cx: &mut App) -> Entity<Self> {

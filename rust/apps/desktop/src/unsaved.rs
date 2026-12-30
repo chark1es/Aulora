@@ -1,15 +1,28 @@
 //! What somebody wrote and no server has, in every feature. Signing out and deleting the account
 //! take all of it from this computer, so the question before that names it. Everything else
-//! leaves it where it is.
+//! leaves it where it is, except for what only the memory has: that goes with the app.
+//!
+//! **Whoever keeps words has a [`Place`] here,** and each has to say both. A test looks through the
+//! code for others.
 use aulora_api::Id;
 use aulora_conversation::is_written;
 use aulora_storage::{Result, Risk, Store, Why};
 use gpui::App;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::{
+    collections::BTreeSet,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 /// A feature that keeps such words. Add yours to [`PLACES`].
 struct Place {
-    /// What people call it, at the end of "What isn’t saved yet in".
+    /// The crates that write its drafts into the store.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "a test reads the code of these")
+    )]
+    crates: &'static [&'static str],
+    /// What people call it, at the end of "What isn’t saved yet in". Nothing if the question names it
+    /// in another way.
     names: &'static [&'static str],
     /// Whether the store has any, also if nobody has looked there since the start. An error
     /// means that nobody knows. It runs in the store's thread.
@@ -17,42 +30,65 @@ struct Place {
     /// Stands for what is there now, in the account with this number. Another number after each
     /// change.
     mark: fn(u64, &App) -> Option<u64>,
+    /// The same for what only the memory has, for whatever reason: the store refused it, or couldn't
+    /// say what is there, so that nobody gave it anything. The store itself can't know of that. It is
+    /// asked once every model has handed over all that it had, and has heard what came of it.
+    unwritten: fn(u64, &App) -> Option<u64>,
     /// The slots of its drafts that nobody has written.
     own: &'static [&'static str],
 }
 
-const COUNT: usize = 5;
+const COUNT: usize = 6;
 static PLACES: [Place; COUNT] = [
     Place {
+        crates: &["notebook"],
         names: &["notes"],
         store: |store, _| aulora_desktop_notes::has_unsaved(store),
         mark: aulora_desktop_notes::unsaved_mark,
+        unwritten: aulora_desktop_notes::unwritten_mark,
         own: &aulora_desktop_notes::OWN_SLOTS,
     },
     // Those about people.
     Place {
+        crates: &["desktop-people"],
         names: &["notes"],
         store: |store, me| aulora_desktop_people::has_unsaved(store, &format!("user:{me}")),
         mark: aulora_desktop_people::unsaved_mark,
+        unwritten: aulora_desktop_people::unwritten_mark,
         own: &[],
     },
     Place {
+        crates: &["boards"],
         names: &["boards"],
         store: |store, _| aulora_desktop_board::has_unsaved(store),
         mark: aulora_desktop_board::unsaved_mark,
+        unwritten: aulora_desktop_board::unwritten_mark,
         own: &aulora_desktop_board::OWN_SLOTS,
     },
     Place {
+        crates: &["drive"],
         names: &["Drive"],
         store: |store, _| aulora_drive::has_unsaved(store),
         mark: aulora_drive_gpui::unsaved_mark,
+        unwritten: aulora_drive_gpui::unwritten_mark,
         own: &aulora_drive::OWN_SLOTS,
     },
     Place {
+        crates: &["connections"],
         names: &["GitHub", "Calendar", "Meetings"],
         store: aulora_ui_connections::has_unsaved,
         mark: aulora_ui_connections::unsaved_mark,
+        unwritten: aulora_ui_connections::unwritten_mark,
         own: &aulora_ui_connections::OWN_SLOTS,
+    },
+    // Messages. The question before signing out has words of its own for them.
+    Place {
+        crates: &["conversation"],
+        names: &[],
+        store: |_, _| Ok(false),
+        mark: |_, _| None,
+        unwritten: crate::people::unwritten_mark,
+        own: &[],
     },
 ];
 
@@ -70,25 +106,47 @@ pub fn kept(store: &Store, me: &Id) -> Kept {
 /// some features only count.
 pub fn now(account: u64, cx: &App) -> (There, Vec<u64>) {
     let marks = PLACES.each_ref().map(|place| (place.mark)(account, cx));
-    let there = marks.map(|mark| mark.is_some());
+    (marks.map(|mark| mark.is_some()), told_apart(account, marks))
+}
+
+fn told_apart(account: u64, marks: [Option<u64>; COUNT]) -> Vec<u64> {
     let marks = marks.into_iter().enumerate().filter_map(|(at, mark)| {
         let mut own = DefaultHasher::new();
         (account, at, mark?).hash(&mut own);
         Some(own.finish())
     });
-    (there, marks.collect())
+    marks.collect()
+}
+
+/// The marks of all that only the memory has, in the same way.
+pub fn unwritten(account: u64, cx: &App) -> Vec<u64> {
+    let marks = PLACES.each_ref();
+    told_apart(account, marks.map(|place| (place.unwritten)(account, cx)))
+}
+
+/// Nobody has written what is in this slot.
+fn is_own(slot: &str) -> bool {
+    let mut features = PLACES.iter().flat_map(|place| place.own);
+    slot == crate::workspace::closed::SLOT
+        || aulora_client_notices::SLOTS.contains(&slot)
+        || features.any(|own| *own == slot)
+}
+
+/// What somebody has written since the start and this store has, each as a number that stands for the
+/// place and the text. Call it in the store's thread.
+pub fn typed(store: &Store) -> BTreeSet<u64> {
+    let all = store.typed().filter(|(_, slot, _)| !is_own(slot));
+    let marks = all.map(|own| {
+        let mut mark = DefaultHasher::new();
+        own.hash(&mut mark);
+        mark.finish()
+    });
+    marks.collect()
 }
 
 /// What of this store goes with the app, and somebody has written it. Call it in the store's thread.
 pub fn risks(store: &Store) -> Vec<Risk> {
     let mut all = store.risks();
-    // Nobody has written these.
-    let is_own = |slot: &str| {
-        let mut features = PLACES.iter().flat_map(|place| place.own);
-        slot == crate::workspace::closed::SLOT
-            || aulora_client_notices::SLOTS.contains(&slot)
-            || features.any(|own| *own == slot)
-    };
     all.retain(|risk| risk.why == Why::Unsent || !is_own(&risk.place));
     // Whoever opens something for editing has a draft before they have changed anything. Only the
     // features know that, and only this store has to ask them.
@@ -119,6 +177,47 @@ pub fn words(there: There) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, path::Path};
+
+    /// Whoever writes drafts can also hold some that it couldn't write. Quitting has forgotten one
+    /// feature after the other that way.
+    #[test]
+    fn everybody_who_writes_words_down_has_a_place_here() {
+        /// They write drafts, and hold nothing that the desktop could lose: the store itself, the list
+        /// of notices that were shown, and the phones.
+        const OTHERS: [&str; 3] = ["storage", "notices", "screens"];
+        fn writes(folder: &Path) -> bool {
+            let mut all = fs::read_dir(folder).unwrap().map(|own| own.unwrap().path());
+            all.any(|path| {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if path.is_dir() {
+                    return name != "tests" && writes(&path);
+                }
+                if path.extension().is_none_or(|kind| kind != "rs") || name == "tests.rs" {
+                    return false;
+                }
+                let text = fs::read_to_string(&path).unwrap();
+                let code = text
+                    .split("#[cfg(test)]\nmod tests {")
+                    .next()
+                    .unwrap_or_default();
+                // Stages of tests that aren't called so.
+                let is_stage = matches!(&*name, "together.rs" | "fixtures.rs");
+                !is_stage
+                    && ["save_draft(", "save_long_draft("]
+                        .iter()
+                        .any(|own| code.contains(own))
+            })
+        }
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates");
+        let all = fs::read_dir(crates).unwrap().map(|own| own.unwrap().path());
+        let found = all.filter(|own| own.join("src").is_dir() && writes(&own.join("src")));
+        let found = found.map(|own| own.file_name().unwrap().to_string_lossy().into_owned());
+        let found: BTreeSet<String> = found.collect();
+        let known = PLACES.iter().flat_map(|place| place.crates).chain(&OTHERS);
+        let known: BTreeSet<String> = known.map(|own| (*own).to_owned()).collect();
+        assert_eq!(found, known, "add a place for it, or say why it needs none");
+    }
 
     #[test]
     fn the_question_names_every_place_once() {

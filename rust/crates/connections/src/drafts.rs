@@ -142,6 +142,20 @@ impl Drafts {
         self.changes
     }
 
+    /// The words that the device hasn't confirmed, with their slots.
+    pub fn unwritten(&self) -> impl Iterator<Item = (&str, &str)> {
+        let all = self.all.iter().flat_map(|(slot, draft)| {
+            let is_open = draft.writing > 0 || draft.lost || draft.early;
+            let own = draft.text.as_deref().filter(|_| is_open);
+            // The outbox hasn't said that it has these.
+            let going = draft.sending.as_ref().map(|sending| sending.text.as_str());
+            own.into_iter()
+                .chain(going)
+                .map(move |text| (slot.as_str(), text))
+        });
+        all.filter(|(_, text)| !text.is_empty())
+    }
+
     /// The list has a draft for at least as long as it is there. Nobody writes over one that
     /// wasn't read yet.
     fn keep_list(&self, ctx: &mut Ctx<'_>) {

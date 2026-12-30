@@ -1,6 +1,9 @@
 //! Everything of one account together.
 
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use aulora_account::{Accounts, Now, Once, Standing, Told, is_unclear};
 use aulora_api::{
@@ -1467,6 +1470,17 @@ impl Services {
         // Both only go up, so their sum is never the same again.
         let changes = self.drafts.changes() + self.letters.changes();
         (self.has_drafts() == Some(true)).then_some(changes)
+    }
+
+    /// The same for what only the memory has: the device hasn't confirmed it, or couldn't take it.
+    /// Ask once the device is done with all that it was given.
+    pub fn unwritten_mark(&self) -> Option<u64> {
+        let all: Vec<_> = self.drafts.unwritten().collect();
+        (!all.is_empty()).then(|| {
+            let mut mark = DefaultHasher::new();
+            all.hash(&mut mark);
+            mark.finish()
+        })
     }
 
     /// Whether what was written there is on its way, such as from another window. Then nobody may

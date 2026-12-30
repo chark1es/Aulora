@@ -35,7 +35,10 @@ use aulora_ui_gpui::{
     features::open_external,
     profile::{self, Presence, Profile, Server},
 };
-use gpui::{App, AppContext, Context, Entity, EventEmitter, SharedString, Task, WindowId};
+use gpui::{
+    App, AppContext, Context, Entity, EventEmitter, Global, SharedString, Task, WeakEntity,
+    WindowId,
+};
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
@@ -123,13 +126,26 @@ const SETTLE: Duration = Duration::from_secs(10);
 /// Between two looks for what is new in it, and at whether the computer can spare it.
 const AGAIN: Duration = Duration::from_secs(60);
 
-/// What goes with the app, by account, as each store has said it last.
-type Risks = BTreeMap<u64, Vec<Risk>>;
+/// What goes with the app, by account, as each store has said it last, and what was typed there. See
+/// [`unsaved::typed`].
+type Risks = BTreeMap<u64, (Vec<Risk>, BTreeSet<u64>)>;
+
+/// For whoever only has the app.
+struct Everyone(WeakEntity<People>);
+impl Global for Everyone {}
+
+/// Stands for the messages of an account that only the memory has. See
+/// [`Talks::unwritten_mark`].
+pub fn unwritten_mark(account: u64, cx: &App) -> Option<u64> {
+    let people = cx.try_global::<Everyone>()?.0.upgrade()?;
+    let talking = people.read(cx).talking.get(&account)?;
+    talking.talks.unwritten_mark()
+}
 
 /// Call it after everything that can write a draft, so that whoever wants to end the app hears of
 /// it at once and only once.
 fn note_risks(all: &Mutex<Risks>, number: u64, store: &Store) {
-    let risks = unsaved::risks(store);
+    let risks = (unsaved::risks(store), unsaved::typed(store));
     let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
     all.insert(number, risks);
 }
@@ -209,7 +225,7 @@ impl Drop for Answer {
 }
 
 /// Lets whatever waits for its turn go first.
-async fn turn() {
+pub(crate) async fn turn() {
     let mut waited = false;
     std::future::poll_fn(|cx| {
         if std::mem::replace(&mut waited, true) {
@@ -479,6 +495,7 @@ impl People {
             heard,
         });
         aulora_feature::install(features::Behind(people.downgrade()), cx);
+        cx.set_global(Everyone(people.downgrade()));
         cx.observe(&people, |_, cx| aulora_feature::touch(cx))
             .detach();
         // GPUI gives this only a moment. The app waits longer before it quits by itself, so
@@ -877,11 +894,26 @@ impl People {
     /// screen anywhere.
     pub fn risks(&self, number: u64) -> Vec<Risk> {
         let all = self.risks.lock().unwrap_or_else(PoisonError::into_inner);
-        let own = all.get(&number).into_iter().flatten();
+        let own = all.get(&number).into_iter().flat_map(|(risks, _)| risks);
         // In a test every store is in memory. See `Self::forgets`.
         let is_lasting = self.desk.is_lasting(number);
         let own = own.filter(|risk| risk.why == Why::Refused || !is_lasting);
         own.cloned().collect()
+    }
+
+    /// What was written in this account since the start and its store has. Whoever has agreed to lose
+    /// an account's words hasn't agreed to any that weren't in here then.
+    pub fn typed(&self, number: u64) -> BTreeSet<u64> {
+        let all = self.risks.lock().unwrap_or_else(PoisonError::into_inner);
+        let own = all.get(&number);
+        own.map(|(_, typed)| typed.clone()).unwrap_or_default()
+    }
+
+    /// Tries once more what the stores couldn't take or read before, such as before the app ends.
+    pub fn write_again(&mut self, cx: &mut Context<Self>) {
+        for number in self.talking.keys().copied().collect::<Vec<_>>() {
+            self.talk(number, cx, |talks, _, now| talks.write_again(now));
+        }
     }
 
     /// See [`Desk::forgets`].

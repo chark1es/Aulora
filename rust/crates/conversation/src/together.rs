@@ -1307,8 +1307,11 @@ fn whoever_leaves_right_after_the_disk_is_back_keeps_older_and_newer_words() {
     app.write("c", "the new one");
     let there = |app: &App| app.store.draft("chat:c", "").unwrap().text;
     assert_eq!(there(&app), "the old one", "nothing is written over it");
+    // The store was given nothing, so it can't know. Whoever ends the app has to ask here.
+    assert!(app.talks.unwritten_mark().is_some());
     app.call(|talks, _, now| talks.write_again(now));
     assert_eq!(there(&app), "the old one the new one");
+    assert_eq!(app.talks.unwritten_mark(), None);
 }
 
 impl App {

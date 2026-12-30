@@ -21,7 +21,7 @@ use aulora_storage::{Account as Owner, Error, KeyProvider, Persistence, SecretVa
 use rustls::crypto::CryptoProvider;
 
 use crate::{
-    Accounts, Chance, Do, Event, Left, Now, Told,
+    Accounts, Chance, Do, Event, Left, Notes, Now, Told,
     hands::{Hands, Source},
     net::Trust,
     shelf::{Place, Shelf},
@@ -127,6 +127,11 @@ pub struct Desk<K> {
     going: usize,
     /// See [`Desk::finish`]. They wait for those.
     waits: RefCell<Vec<Box<dyn Any>>>,
+    /// What has to be on the disk before the sign-in is forgotten.
+    notes: Notes,
+    /// See [`Desk::holds_keys`].
+    #[cfg(any(test, feature = "fixtures"))]
+    is_held: bool,
 }
 
 impl<K: KeyProvider + 'static> Desk<K> {
@@ -140,11 +145,13 @@ impl<K: KeyProvider + 'static> Desk<K> {
         let mark = within("signed-in");
         let left = within("signed-out").map(Left::new);
         let from = tell.clone();
+        let notes = Notes::start()?;
         let hands = Hands::start(
             setup.version,
             setup.agent,
             setup.trust,
             Vault::new(setup.vault, mark).noting(left),
+            notes.clone(),
             Arc::new(move |it| from(Happened(What::Told(it)))),
         )?;
         let (accounts, first) = Accounts::new(setup.device, chance());
@@ -171,6 +178,9 @@ impl<K: KeyProvider + 'static> Desk<K> {
             revoking: BTreeMap::new(),
             going: 0,
             waits: RefCell::default(),
+            notes,
+            #[cfg(any(test, feature = "fixtures"))]
+            is_held: false,
         };
         for one in first {
             this.hands.carry_out(one);
@@ -194,7 +204,15 @@ impl<K: KeyProvider + 'static> Desk<K> {
             revoking: BTreeMap::new(),
             going: 0,
             waits: RefCell::default(),
+            notes: Notes::at_once(),
+            is_held: false,
         }
+    }
+
+    /// From here on the key store and the disk don't answer whoever leaves. The test does that.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn holds_keys(&mut self) {
+        self.is_held = true;
     }
 
     /// The same as if the computer's key store or disk had refused this store. All stores of a test
@@ -325,11 +343,24 @@ impl<K: KeyProvider + 'static> Desk<K> {
         for told in &step.told {
             self.follow(told);
         }
+        #[cfg(any(test, feature = "fixtures"))]
+        let mut played = vec![];
         for one in out {
+            #[cfg(any(test, feature = "fixtures"))]
+            if !self.is_held {
+                played.extend(self.hands.plays(&one));
+            }
             match one {
                 Do::Browse(page) => step.browse = Some(page),
                 one => self.hands.carry_out(one),
             }
+        }
+        #[cfg(any(test, feature = "fixtures"))]
+        for event in played {
+            step.join(self.hear_of(event));
+        }
+        for number in self.accounts.parted() {
+            step.join(self.part(number));
         }
         self.let_go();
         (result, step)
@@ -380,12 +411,20 @@ impl<K: KeyProvider + 'static> Desk<K> {
         self.shelves.get(self.owners.get(&number)?)
     }
 
-    /// Ends the connection first, then blocks the store, tells the server, and deletes the key
-    /// and the data. Ask before this if anything isn't saved or sent.
+    /// Forgets the sign-in first. The account [is leaving](crate::Account::is_leaving) until the disk
+    /// has that, and only then goes. Ask before this if anything isn't saved or sent.
     pub fn sign_out(&mut self, number: u64) -> Step {
+        if let Some(owner) = self.owners.get(&number) {
+            // Before the sign-in is forgotten, because nobody looks for the store after that.
+            drop(self.mark(owner));
+        }
+        self.act(|accounts, _| accounts.leave(number))
+    }
+
+    /// Ends the connection, then blocks the store, tells the server, and deletes the key and the
+    /// data.
+    fn part(&mut self, number: u64) -> Step {
         let owner = self.owners.remove(&number);
-        // Before the sign-in is forgotten, because nobody looks for the store after that.
-        self.mark(owner.as_ref());
         let shelf = owner.and_then(|owner| self.shelves.remove(&owner));
         let ends = |one: &Do| matches!(one, Do::Send { ask, .. } if ask.path == path::SIGN_OUT);
         let mut revoke = None;
@@ -419,10 +458,17 @@ impl<K: KeyProvider + 'static> Desk<K> {
         step
     }
 
-    fn mark(&self, owner: Option<&Owner>) {
-        if let (Some(place), Some(owner)) = (&self.place, owner) {
-            place.mark(owner);
+    /// Whoever waits for this hears nothing but the end of it.
+    fn mark(&self, owner: &Owner) -> mpsc::Receiver<()> {
+        let (done, marked) = mpsc::channel();
+        if let Some(place) = self.place.clone() {
+            let owner = owner.clone();
+            self.notes.run(move || {
+                place.mark(&owner);
+                drop(done);
+            });
         }
+        marked
     }
 
     fn follow(&mut self, told: &Told) {
@@ -437,14 +483,19 @@ impl<K: KeyProvider + 'static> Desk<K> {
             // After `Self::sign_out` neither is here any more.
             Told::Left { number, .. } => {
                 let owner = self.owners.remove(number);
-                self.mark(owner.as_ref());
+                let marked = owner.as_ref().map(|owner| self.mark(owner));
                 let shelf = owner.and_then(|owner| self.shelves.remove(&owner));
                 if let Some(shelf) = shelf {
                     let tell = self.tell.clone();
                     let done = move |cleared| tell(Happened(What::Cleared(cleared)));
                     self.going += 1;
-                    // The session is over already.
-                    shelf.sign_out(|| true, done);
+                    let ends = move || {
+                        // The session is over already. A mark that came after the end would be there
+                        // for the next sign-in.
+                        let _ = marked.map(|marked| marked.recv());
+                        true
+                    };
+                    shelf.sign_out(ends, done);
                 }
             }
             // This is only about which stores are open. The app gets all of these in
@@ -555,7 +606,7 @@ mod tests {
     use zeroize::Zeroizing;
 
     use super::*;
-    use crate::{Gone, Kept, Saved};
+    use crate::{Departed, Gone, Kept, Saved, Timer};
 
     #[test]
     fn a_session_that_the_server_no_longer_knows_is_over() {
@@ -623,6 +674,8 @@ mod tests {
             revoking: BTreeMap::new(),
             going: 0,
             waits: RefCell::default(),
+            notes: Notes::at_once(),
+            is_held: false,
         };
         let saved = Saved {
             accounts: vec![kept(user, "s1")],
@@ -859,6 +912,65 @@ mod tests {
         assert!(told);
         let ended = done.recv_timeout(SOON);
         assert_eq!(ended, Err(mpsc::RecvTimeoutError::Disconnected));
+    }
+
+    /// The disk takes a while, or the app ends right after somebody has signed out.
+    #[test]
+    fn nobody_seems_to_have_left_before_the_next_start_knows_it() {
+        let (mut desk, happened, number, _) = online("hana");
+        desk.orders();
+        desk.holds_keys();
+        let step = desk.sign_out(number);
+        assert!(step.told.is_empty(), "{:?}", step.told);
+        let is_leaving = |desk: &Played| {
+            let account = desk.accounts().account(number);
+            account.is_some_and(|account| account.is_leaving())
+        };
+        assert!(is_leaving(&desk) && desk.is_leaving());
+        // A second click changes nothing, and nobody tells the server yet.
+        desk.sign_out(number);
+        let keeps = |desk: &Played| {
+            let mut all = desk.orders().into_iter().map(|one| match one {
+                Do::Keep {
+                    ticket,
+                    saved,
+                    gone,
+                } => (ticket, saved.accounts.len(), gone),
+                other => panic!("{other:?}"),
+            });
+            let one = all.next();
+            assert!(all.next().is_none());
+            one.unwrap()
+        };
+        let (ticket, stay, gone) = keeps(&desk);
+        assert_eq!((stay, &gone[..]), (0, &[Id::new("s1").unwrap()][..]));
+        let came = |ticket, gone| Event::Saved {
+            ticket,
+            kept: true,
+            gone,
+        };
+        // Neither the mark nor the deletion has worked, so it goes on.
+        let step = desk.hear_of(came(ticket, Departed::Unsure));
+        assert_eq!(step.told, [Told::Undeleted { noted: false }]);
+        assert!(is_leaving(&desk));
+        desk.orders();
+        desk.hear_of(Event::Woke(Timer::Leave));
+        let (ticket, _, gone) = keeps(&desk);
+        assert_eq!(gone.len(), 1);
+        let step = desk.hear_of(came(ticket, Departed::Noted));
+        let has_left = |one: &Told| {
+            matches!(
+                one,
+                Told::Left {
+                    why: Gone::SignedOut,
+                    ..
+                }
+            )
+        };
+        assert!(step.told.iter().any(has_left));
+        assert!(desk.accounts().all().is_empty() && desk.is_leaving());
+        // And now the server hears of it.
+        while !matches!(happened.recv_timeout(SOON).unwrap().0, What::Revoke(_)) {}
     }
 
     #[test]

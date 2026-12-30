@@ -160,7 +160,10 @@ fn a_note_that_is_not_kept_yet_outlives_the_last_view(cx: &mut TestAppContext) {
         assert!(mark.is_some());
         assert!(!is_kept(&access, cx));
         // And so is whoever quits.
-        assert!(cx.update(|cx| crate::unkept(SERVER, cx)).is_some());
+        assert!(
+            cx.update(|cx| crate::unwritten_mark(access.number(), cx))
+                .is_some()
+        );
 
         is_full.store(false, Relaxed);
         if quits {
@@ -171,7 +174,10 @@ fn a_note_that_is_not_kept_yet_outlives_the_last_view(cx: &mut TestAppContext) {
         }
         cx.run_until_parked();
         assert!(is_kept(&access, cx));
-        assert!(cx.update(|cx| crate::unkept(SERVER, cx)).is_none());
+        assert!(
+            cx.update(|cx| crate::unwritten_mark(access.number(), cx))
+                .is_none()
+        );
         assert!(left.upgrade().is_none(), "nothing needs it any more");
     }
 }
@@ -190,6 +196,16 @@ fn an_older_note_stands_beside_the_one_from_before_it_could_be_read(cx: &mut Tes
     lease.runs_out();
     let model = stage.model(cx);
     write(&model, "Moves in May", cx);
+    // Nothing was given to the store, and the last view can go now.
+    let view = model.downgrade();
+    drop(model);
+    cx.update(|cx| aulora_feature::rest(cx, |_| {}));
+    cx.run_until_parked();
+    assert!(
+        cx.update(|cx| crate::unwritten_mark(access.number(), cx))
+            .is_some()
+    );
+    let model = view.upgrade().expect("its words are nowhere else");
     cx.update(|cx| {
         access
             .store(|store| store.authorize().unwrap(), cx)
@@ -204,6 +220,10 @@ fn an_older_note_stands_beside_the_one_from_before_it_could_be_read(cx: &mut Tes
     };
     let both = "Knows the boat house Moves in May";
     assert_eq!(text(&model, cx), both);
+    assert_eq!(
+        cx.update(|cx| crate::unwritten_mark(access.number(), cx)),
+        None
+    );
     // So it is in the store too.
     drop(model);
     cx.run_until_parked();

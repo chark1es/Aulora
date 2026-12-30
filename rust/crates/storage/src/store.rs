@@ -146,6 +146,8 @@ pub struct Store {
     /// The drafts whose last save failed, and all drafts of a store that is only in memory, each
     /// once for either reason. See [`Store::risks`].
     pub(crate) risky: Vec<Risk>,
+    /// See [`Store::typed`].
+    pub(crate) typed: BTreeMap<(String, String), u64>,
     /// The latest denial or sign-out, and the change that completed it.
     cleared: Option<(Cleared, u64)>,
 }
@@ -206,6 +208,7 @@ impl Store {
             unpurged: BTreeSet::new(),
             carried: vec![],
             risky: vec![],
+            typed: BTreeMap::new(),
             cleared: None,
         };
         if store.backend.blocked() {

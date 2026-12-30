@@ -123,6 +123,15 @@ pub fn unsaved_mark(account: u64, cx: &App) -> Option<u64> {
         .unsaved_mark()
 }
 
+/// The same for what only the memory has. Ask once the store is done with all that it was given.
+pub fn unwritten_mark(account: u64, cx: &App) -> Option<u64> {
+    let kept = &cx.try_global::<Kept>()?.0;
+    let mut models = kept.iter().map(|model| model.read(cx));
+    models
+        .find(|model| model.access().number() == account)?
+        .unwritten_mark()
+}
+
 struct Connections;
 impl Feature for Connections {
     fn manifest(&self) -> Manifest {
