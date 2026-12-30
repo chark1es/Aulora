@@ -92,14 +92,14 @@ nobody can say who has changed something, so every place needs a choice.
 A Google document has no versions here, but each step names the words that it was made for. `Meanwhile::new` takes the
 steps that weren't saved and the document as it is now. Read that after the saving stopped: `Doc::is_beside` says when.
 
-1. Begin with `first_picks`. What nobody else has touched in a paragraph is chosen, if that still stands at its place and
-   nothing else looks like it. Where others have changed the same words, somebody has to say. **The same words elsewhere can
-   be another paragraph, or another box of a slide.** So up to four places are offered then, each with what stands before it,
-   and none is chosen. That it says so elsewhere already never counts as done. Letters of several looks aren't replaced
-   without a word either. What only others have changed is no choice and always stays. A number whose cell shows numbers in another way by now brings the format along that it
-   was typed in.
-   **No cell is chosen by itself**, also if it reads as before: after a new row the same name is another cell, and a
-   formula reads others. `is_as_before` says for which ones a client can offer one button. A text with
+1. Begin with `first_picks`. **No place is chosen by itself,** also if it still reads as before: a paragraph and a box of a
+   slide are known by their number and their words, and after another one went, the next can have both. `place` says what
+   stands before each. If the same words stand elsewhere too, up to four places are offered.
+   That it says so elsewhere already never counts as done. Letters of several looks aren't replaced without a word either.
+   What only others have changed is no choice and always stays. A number whose cell shows numbers in another way by now
+   brings the format along that it was typed in.
+   The same goes for a cell that reads as before: after a new row the same name is another cell, and a formula reads
+   others. `is_as_before` says for which ones a client can offer one button. A text with
    several looks isn't one of them: whatever is typed over it has one. After `Stop::Unsure`, call
    `doubt_all`: what was typed can have arrived, and somebody can have taken it back.
 2. Read out `spoken`, and mark what `marks` says in both texts.

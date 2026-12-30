@@ -2,10 +2,10 @@
 //! now. No older version of it is here, but each step names the words that it was made for. Those,
 //! the words after it and the words of today say who has changed what.
 //!
-//! **Others' words never go unless somebody chooses that.** What only this person has changed in a
-//! paragraph is chosen at once, if it is still at its place and nothing else looks like it. Everything
-//! else waits for them. So does every cell: it is known by its name alone, and after a new row above it
-//! that name is another cell.
+//! **Nothing goes anywhere unless somebody chooses that.** A paragraph is only known by its number and
+//! its words, and a cell by its name. After something above it went or came, both can be those of
+//! another one, also if it reads as before: a second project whose status is pending, too. So each
+//! place is named with what stands before it, and none is chosen beforehand.
 
 use std::{
     cmp::Reverse,
@@ -100,7 +100,7 @@ struct Place {
     now: String,
     mine: String,
     parts: Vec<Part>,
-    /// What stands before a paragraph.
+    /// What stands around a paragraph, see [`around_line`]. Another one doesn't have the same.
     before: String,
     /// A cell that isn't on screen. It read so when it was last here.
     is_away: bool,
@@ -252,7 +252,7 @@ const OFFERED: usize = 4;
 enum Home {
     /// All of it is there already, at its own place.
     There(usize),
-    /// Certainly here: it is the same place, and nothing else looks like it.
+    /// The same place, and nothing else looks like it. It can be another one all the same.
     Here(usize),
     /// It can be one of these, and only the person knows. None if nothing is left of it.
     Perhaps(Vec<usize>),
@@ -353,6 +353,17 @@ fn before(lines: &[Line], at: usize) -> &str {
     let mut above = above.take_while(|line| !matches!(line.look, Look::Slide(_)));
     let found = above.find(|line| line.spot.is_some() && !line.text.trim().is_empty());
     found.map_or("", |line| &line.text)
+}
+
+/// By what a choice for a line is known again in a newer version: the lines before and behind it, and
+/// how many read as it does. A box that went leaves its number and its words to the next one.
+fn around_line(lines: &[Line], at: usize) -> String {
+    let behind = lines[at + 1..].iter();
+    let mut behind = behind.take_while(|line| !matches!(line.look, Look::Slide(_)));
+    let behind = behind.find(|line| line.spot.is_some() && !line.text.trim().is_empty());
+    let behind = behind.map_or("", |line| &line.text);
+    let same = lines.iter().filter(|line| line.text == lines[at].text);
+    format!("{}\0{behind}\0{}", before(lines, at), same.count())
 }
 
 /// Whether some of these letters look different than the others.
@@ -473,7 +484,7 @@ fn name_of(spot: Spot) -> String {
     }
 }
 
-/// The same for a place that isn't certain, so that somebody knows which one it is.
+/// The same with what stands before it, so that somebody knows which one it is.
 fn name_with(spot: Spot, before: &str) -> String {
     const MOST: usize = 40;
     let mut name = name_of(spot);
@@ -593,8 +604,10 @@ impl Meanwhile {
         for (own, home) in own.iter().zip(homes(&own, &lines)) {
             let (offers, sure) = match home {
                 Home::There(at) => {
-                    let name = lines[at].spot.map(name_of).unwrap_or_default();
-                    self.is_there(&own.mine, &name);
+                    let name = lines[at]
+                        .spot
+                        .map(|spot| name_with(spot, before(&lines, at)));
+                    self.is_there(&own.mine, &name.unwrap_or_default());
                     continue;
                 }
                 Home::Here(at) => (vec![at], true),
@@ -607,33 +620,29 @@ impl Meanwhile {
                 let Some(spot) = line.spot.filter(|_| !used.contains(&at)) else {
                     continue;
                 };
+                let name = name_with(spot, before(&lines, at));
                 let was = own.is_base.then_some(own.was.as_str());
                 let mut parts = parts(was, &line.text, &own.mine);
                 if parts.is_empty() {
                     if sure {
                         // Others have made the same change, and more.
-                        self.is_there(&line.text, &name_of(spot));
+                        self.is_there(&line.text, &name);
                         has_place = true;
                     }
                     continue;
                 }
                 for part in &mut parts {
                     part.is_mixed = is_mixed(line, &part.now);
-                    if !sure || part.is_mixed && part.by == By::Other {
+                    // That nobody else has changed these words doesn't say that they are the same ones.
+                    if !sure || part.by == By::Other {
                         part.by = By::Unknown;
                     }
                 }
-                let before = before(&lines, at).to_owned();
-                let name = if sure {
-                    name_of(spot)
-                } else {
-                    name_with(spot, &before)
-                };
                 has_place |= used.insert(at);
                 let place = Place {
                     to: To::Line(spot),
                     name,
-                    before,
+                    before: around_line(&lines, at),
                     now: line.text.clone(),
                     mine: own.mine.clone(),
                     parts,
@@ -1248,15 +1257,14 @@ mod tests {
         let now = ["Plan", "The lake is cold today"];
         let steps = typed(1, &["The lake is cold", "The blue lake is cold"]);
         let own = beside(steps, &now).unwrap();
-        assert_eq!((own.len(), own.by(0)), (1, By::Other));
-        assert_eq!(own.place(0), "Paragraph 2");
+        assert_eq!((own.len(), own.by(0)), (1, By::Unknown));
+        assert_eq!(own.place(0), "Paragraph 2, after “Plan”");
         assert_eq!(own.text(0, Side::Current), now[1]);
         assert_eq!(own.text(0, Side::Other), "The blue lake is cold");
         assert_eq!(own.marks(0, Side::Other), [(4..9, true)]);
         assert!(own.marks(0, Side::Current).is_empty());
-        let picks = own.first_picks();
-        assert_eq!(picks, [MINE]);
-        let lines = made(&now, own.steps(&picks).unwrap());
+        assert_eq!(own.first_picks(), [None]);
+        let lines = made(&now, own.steps(&[MINE]).unwrap());
         assert_eq!(lines, ["Plan", "The blue lake is cold today"]);
     }
 
@@ -1295,7 +1303,7 @@ mod tests {
         // Without others in between it is what was typed.
         let old = [texts[0]];
         let own = beside(typed(0, &texts), &old).unwrap();
-        let all = own.steps(&own.first_picks()).unwrap();
+        let all = own.steps(&vec![MINE; own.len()]).unwrap();
         assert_eq!(made(&old, all), [texts[2]]);
     }
 
@@ -1308,7 +1316,7 @@ mod tests {
         // Signs that stand without spaces count one by one.
         let steps = typed(0, &["湖水很冷", "湖水不冷"]);
         let own = beside(steps, &["湖水很冷吗"]).unwrap();
-        assert_eq!((own.len(), own.by(0)), (1, By::Other));
+        assert_eq!((own.len(), own.by(0)), (1, By::Unknown));
         assert_eq!(own.marks(0, Side::Other), [(6..9, true)]);
     }
 
@@ -1336,9 +1344,40 @@ mod tests {
         let own = beside(steps(), &["Bring a coat", "Bring a coat"]).unwrap();
         assert_eq!((own.len(), own.first_picks()), (2, vec![None; 2]));
         let own = beside(steps(), &["Tides", "Bring a coat"]).unwrap();
+        assert_eq!(own.place(0), "Paragraph 2, after “Tides”");
+        assert_eq!(own.first_picks(), [None]);
+    }
+
+    /// The status of each of two projects, typed while there was no connection. Meanwhile somebody has
+    /// put the second project first, and only its name says so.
+    #[test]
+    fn two_changes_of_the_same_words_are_not_chosen_after_their_headings_changed_places() {
+        let mut steps = typed(1, &["Pending", "Approved"]);
+        steps.extend(typed(3, &["Pending", "Rejected"]));
+        let own = beside(steps, &["Bridge", "Pending", "Harbour", "Pending"]).unwrap();
+        assert_eq!((own.len(), own.first_picks()), (2, vec![None; 2]));
+        assert_eq!(own.place(0), "Paragraph 2, after “Bridge”");
+        assert_eq!(own.place(1), "Paragraph 4, after “Harbour”");
+        assert_eq!(own.steps(&own.first_picks()), Err(0));
+    }
+
+    /// The first project is gone, and the second one has its number and its words.
+    #[test]
+    fn what_took_the_place_of_another_is_not_chosen() {
+        let steps = || typed(1, &["Pending", "Approved"]);
+        let old = beside(steps(), &["Bridge", "Pending", "Harbour", "Pending"]).unwrap();
+        let new = beside(steps(), &["Harbour", "Pending"]).unwrap();
+        assert_eq!((new.len(), new.first_picks()), (1, vec![None]));
+        assert_eq!(new.place(0), "Paragraph 2, after “Harbour”");
+        assert!(new.who(0).contains("another place by now"));
+        // Nor is a choice that was for the first one.
+        assert_eq!(old.carry(&[MINE, THEIRS], &new), [None]);
+        // It can have been written there, and be somebody else's.
+        let there = beside(steps(), &["Harbour", "Approved"]).unwrap();
+        let words: Vec<&str> = there.there().collect();
         assert_eq!(
-            (own.place(0), own.first_picks()),
-            ("Paragraph 2", vec![MINE])
+            words,
+            ["Paragraph 2, after “Harbour” already reads “Approved”."]
         );
     }
 
@@ -1382,9 +1421,17 @@ mod tests {
         // Its own box does.
         let own = beside(&two("Approved", "Rejected"));
         assert_eq!((own.len(), own.there().count()), (0, 1));
-        // Nobody else has touched it.
+        // It reads as before, and nobody can say whether it is still the same box.
         let own = beside(&two("Pending", "Rejected"));
-        assert_eq!((own.place(0), own.first_picks()), ("Slide 1", vec![MINE]));
+        assert_eq!(
+            (own.place(0), own.first_picks()),
+            ("Slide 1, box 1", vec![None])
+        );
+        // Somebody takes the first one away. The other one gets its number, and no choice for it.
+        let both = beside(&two("Pending", "Pending"));
+        let left = beside(&slides(&["Pending"]));
+        assert_eq!((left.len(), left.first_picks()), (1, vec![None]));
+        assert_eq!(both.carry(&[MINE, THEIRS], &left), [None]);
     }
 
     #[test]
@@ -1430,7 +1477,7 @@ mod tests {
         let mixed = own("blue short tiles");
         assert_eq!(mixed.first_picks(), [None]);
         assert!(mixed.who(0).contains("Yours gives all of it one look"));
-        assert_eq!(own("red tall boats").first_picks(), [MINE]);
+        assert!(!own("red tall boats").who(0).contains("one look"));
     }
 
     #[test]
@@ -1758,8 +1805,11 @@ mod tests {
         assert_eq!(old.len(), 2);
         // Somebody has written the first one, so only the second one is left.
         let new = beside(steps, &["blue", "red"]).unwrap();
-        assert_eq!((new.len(), new.place(0)), (1, "Paragraph 2"));
-        assert_eq!(old.carry(&[THEIRS, MINE], &new), [MINE]);
+        assert_eq!(new.place(0), "Paragraph 2, after “blue”");
+        assert_eq!(
+            (new.len(), old.carry(&[THEIRS, MINE], &new)),
+            (1, vec![None])
+        );
     }
 
     #[test]
@@ -1827,7 +1877,6 @@ mod tests {
     fn nothing_is_chosen_while_nobody_knows_what_arrived() {
         let steps = || typed(0, &["The lake is cold", "The blue lake is cold"]);
         let mut own = beside(steps(), &["The lake is cold"]).unwrap();
-        assert_eq!(own.first_picks(), [MINE]);
         own.doubt_all();
         assert_eq!((own.by(0), own.first_picks()), (By::Unknown, vec![None]));
         assert_eq!(own.steps(&own.first_picks()), Err(0));
@@ -1996,7 +2045,7 @@ mod tests {
         let texts = ["red tiles and wood", "blue tiles and slate"];
         let now = "green tiles and wood";
         let old = beside(typed(1, &texts), &["Plan", now]).unwrap();
-        assert_eq!(old.first_picks(), [None, MINE]);
+        assert_eq!(old.first_picks(), [None; 2]);
         // Somebody writes further above, and it still stands behind the same words.
         let new = beside(typed(1, &texts), &["New", "Plan", now]).unwrap();
         assert_eq!(old.carry(&[MINE, THEIRS], &new), [MINE, THEIRS]);
