@@ -42,8 +42,6 @@ pub struct Sheet {
     pub detail: RwSignal<Option<TranscriptDetail>>,
     /// Why that couldn't be read.
     pub unread: RwSignal<Option<String>>,
-    /// An answer to an older question about it comes too late.
-    asked: StoredValue<u32>,
     refused: RwSignal<Option<String>>,
     /// Older lines are on their way.
     loading: RwSignal<bool>,
@@ -67,7 +65,6 @@ impl Sheet {
             reading: RwSignal::new(Reading::default()),
             detail: RwSignal::new(None),
             unread: RwSignal::new(None),
-            asked: StoredValue::new(0),
             refused: RwSignal::new(None),
             loading: RwSignal::new(false),
             gap: RwSignal::new(false),
@@ -114,7 +111,6 @@ impl Sheet {
                 self.loading.set(false);
                 self.gap.set(false);
                 self.reading.set(Reading::default());
-                self.asked.update_value(|asked| *asked += 1);
                 self.detail.set(None);
                 self.unread.set(None);
                 self.refused.set(Some(failure.message.clone()));
@@ -128,19 +124,15 @@ impl Sheet {
         let question = GetTranscript {
             transcript: self.id.get_value(),
         };
-        self.asked.update_value(|asked| *asked += 1);
-        let own = self.asked.get_value();
         spawn_local(async move {
-            let found = self.shell.http().ask(&question).await;
-            if self.asked.try_get_value() != Some(own) {
-                return;
-            }
-            match found {
+            match self.shell.http().ask(&question).await {
                 Ok(found) => {
-                    self.unread.set(None);
-                    self.detail.set(Some(found));
+                    self.unread.try_set(None);
+                    self.detail.try_set(Some(found));
                 }
-                Err(failure) => self.unread.set(Some(failure.message)),
+                Err(failure) => {
+                    self.unread.try_set(Some(failure.message));
+                }
             }
         });
     }
