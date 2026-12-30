@@ -2,7 +2,7 @@
 //! carries. Only those near the viewport are in the page. The others keep their room.
 use crate::known;
 use aulora_api::files::{Action, GetPageText, GetPages, PageSource, PageText, Pages};
-use aulora_client_files::pages::{Column, MISSING, ask};
+use aulora_client_files::pages::{Column, MISSING, ask, without_places};
 use aulora_web_shell::{Shell, pause, piece};
 use aulora_web_ui::{For, Show, once_drawn};
 use leptos::{
@@ -361,7 +361,7 @@ impl Sheets {
                 if let Some(sheet) = all.get_mut(page) {
                     // Without an answer it is asked for when it comes near again.
                     sheet.asked = text.is_some();
-                    sheet.text = text;
+                    sheet.text = text.map(without_places);
                 }
             });
         });
