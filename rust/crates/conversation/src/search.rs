@@ -697,7 +697,10 @@ impl Search {
         self.is_busy = false;
         self.is_done = true;
         for message in std::mem::take(&mut self.meanwhile) {
-            self.put(&message);
+            // It can have been deleted or changed again since.
+            if !self.is_old(&message) {
+                self.put(&message);
+            }
         }
         self.trim();
         // Older ones can be left where all of these have changed.
