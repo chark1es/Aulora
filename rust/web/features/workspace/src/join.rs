@@ -8,7 +8,7 @@ use aulora_api::{
     },
 };
 use aulora_web_identity::{account, act, sign_out};
-use aulora_web_shell::{Feature, Place, Route, Shell, View};
+use aulora_web_shell::{Feature, Place, Route, Shell, View, failed};
 use aulora_web_ui::TextField;
 use leptos::{prelude::*, task::spawn_local};
 
@@ -16,16 +16,19 @@ use leptos::{prelude::*, task::spawn_local};
 pub fn join(shell: Shell) -> AnyView {
     let joining = RwSignal::new(None::<Joining>);
     let problem = RwSignal::new(None::<String>);
-    spawn_local(async move {
-        match shell.http().ask(&GetJoining {}).await {
-            Ok(found) => {
-                let _ = joining.try_set(Some(found));
-            }
-            Err(failure) => {
-                let _ = problem.try_set(Some(failure.message));
-            }
-        }
-    });
+    let unread = RwSignal::new(None::<String>);
+    let ask = move || {
+        spawn_local(async move {
+            let _ = match shell.http().ask(&GetJoining {}).await {
+                Ok(found) => {
+                    let _ = joining.try_set(Some(found));
+                    unread.try_set(None)
+                }
+                Err(failure) => unread.try_set(Some(failure.message)),
+            };
+        });
+    };
+    ask();
     let code = RwSignal::new(String::new());
     let look = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
@@ -100,6 +103,7 @@ pub fn join(shell: Shell) -> AnyView {
                 }}
             </p>
             {ways}
+            {failed(shell, move || unread.get(), ask)}
             <p class="problem" role="alert">
                 {move || problem.get()}
             </p>

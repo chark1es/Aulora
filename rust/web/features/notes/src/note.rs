@@ -11,7 +11,7 @@ use aulora_api::{
 use aulora_client_chat::document::Tick;
 use aulora_web_client::Link;
 use aulora_web_identity::moment;
-use aulora_web_shell::{Place, Route, Shell};
+use aulora_web_shell::{Place, Route, Shell, failed};
 use aulora_web_ui::Show;
 use aulora_web_workspace::{document, workspace};
 use leptos::{prelude::*, task::spawn_local};
@@ -24,7 +24,8 @@ pub struct Page {
     pub note: RwSignal<Option<Note>>,
     /// Deleted, or not for this person any more. Set it with `set_gone`.
     pub gone: RwSignal<bool>,
-    problem: RwSignal<Option<String>>,
+    /// Why it couldn't be read the last time.
+    pub problem: RwSignal<Option<String>>,
     /// Changes when the text has to be drawn again as it is.
     pub redraw: RwSignal<u32>,
     asking: StoredValue<bool>,
@@ -79,7 +80,7 @@ impl Page {
     }
 
     /// Asks for the note, unless that is happening already.
-    fn load(self) {
+    pub fn load(self) {
         if self.asking.get_value() {
             return;
         }
@@ -237,10 +238,10 @@ pub fn note(shell: Shell, place: Place, id: Id) -> AnyView {
                     </Show>
                 </header>
                 <p class="hint">{place_line}</p>
-                <p class="problem" role="alert">
-                    {move || page.problem.get()}
-                </p>
-                <Show when=move || title.with(Option::is_none)>
+                {failed(shell, move || page.problem.get(), move || page.load())}
+                <Show when=move || {
+                    title.with(Option::is_none) && page.problem.with(Option::is_none)
+                }>
                     <p class="hint" role="status">
                         "Loading…"
                     </p>

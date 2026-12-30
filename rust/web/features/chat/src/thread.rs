@@ -15,7 +15,7 @@ use aulora_api::{
 };
 use aulora_web_client::Link;
 use aulora_web_identity::{act, run};
-use aulora_web_shell::{Route, Shell};
+use aulora_web_shell::{Route, Shell, failed};
 use aulora_web_ui::{For, Show, Timeline, fresh_id};
 use leptos::{prelude::*, task::spawn_local};
 use std::{hash::Hash, time::Duration};
@@ -25,17 +25,15 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
     let shell = room.shell;
     let line = Line::new(shell, room.id(), Some(root.clone()));
     let id = StoredValue::new(root);
-    let following = RwSignal::new(false);
+    let following = line.following;
     room.root.set(None);
     room.thread.set(Some(line));
     let target = StoredValue::new(room.target.try_update_value(Option::take).flatten());
     let last = StoredValue::new(0_u32);
-    // Somebody has chosen it since the question, so the answer can be older.
-    let has_chosen = StoredValue::new(false);
     let load = move || {
         let ask = line.expect();
         last.set_value(ask);
-        has_chosen.set_value(false);
+        line.followed.set_value(None);
         room.root_heard.set_value(false);
         let reply = target.get_value();
         let from = match (&reply, line.first()) {
@@ -60,9 +58,8 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
             match found {
                 Ok(found) => {
                     target.set_value(None);
-                    if !has_chosen.get_value() {
-                        following.set(found.following);
-                    }
+                    // Somebody can have chosen it since the question, or replied.
+                    following.set(line.followed.get_value().unwrap_or(found.following));
                     // One from an event is as new or newer.
                     if !room.root_heard.get_value() {
                         room.root.set(Some(found.root));
@@ -152,8 +149,7 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
                 following: now,
             };
             if act(shell, &command).await.is_some() {
-                has_chosen.try_set_value(true);
-                following.try_set(now);
+                line.follows(now);
             }
         });
     };
@@ -384,7 +380,7 @@ pub fn ThreadList(shell: Shell) -> impl IntoView {
     };
     view! {
         <div>
-            <p class="problem">{move || problem.get()}</p>
+            {failed(shell, move || problem.get(), move || load(false))}
             // The same words in the same place as before this part was here.
             <Show when=move || found.with(Option::is_none) && problem.with(Option::is_none)>
                 <p class="hint" role="status">

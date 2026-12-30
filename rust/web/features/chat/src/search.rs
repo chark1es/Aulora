@@ -48,7 +48,7 @@ pub struct Index {
     visited: StoredValue<ById<Mark>>,
     /// Grows when something new came into the index, so that a search looks again.
     news: RwSignal<u32>,
-    /// The messages that the open search has asked the server about.
+    /// The messages that the open search shows, and those that it has just asked the server about.
     asked: StoredValue<Vec<Id>>,
     /// Those of them that a stream has told of since.
     changed: RwSignal<ById<Message>>,
@@ -451,6 +451,23 @@ impl Index {
         }
     }
 
+    /// The open search shows `messages` now, and nothing else that it has asked about. What was
+    /// heard of the others meanwhile can make one of them belong there.
+    fn has_found(&self, messages: &[Message]) {
+        let shown: Vec<Id> = messages.iter().map(|message| message.id.clone()).collect();
+        let mut others = vec![];
+        self.changed.update_untracked(|changed| {
+            let is_other = |(id, _): &(&Id, &Message)| !shown.contains(id);
+            let all = changed.iter().filter(is_other);
+            others.extend(all.map(|(_, message)| message.clone()));
+            for message in &others {
+                changed.remove(&message.id);
+            }
+        });
+        self.asked.set_value(shown);
+        self.tell_of(&others);
+    }
+
     /// Finds messages, newest first, in one channel or in all. Each is read
     /// from the server, which leaves out what this account can't see any more.
     async fn find(&self, text: &str, channel: Option<Id>) -> Result<Found, String> {
@@ -613,6 +630,7 @@ pub(crate) fn Hits(hunt: Hunt) -> impl IntoView {
             }
             let is_full = result.as_ref().is_ok_and(|found| found.more);
             index().full.set_value(is_full);
+            index().has_found(result.as_ref().map_or(&[][..], |found| &found.messages[..]));
             // The same results aren't drawn again, or whoever is on one of them loses their place.
             if found.with_untracked(|known| known.as_ref() != Some(&result)) {
                 found.set(Some(result));

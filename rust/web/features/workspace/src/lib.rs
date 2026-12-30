@@ -38,7 +38,7 @@ pub use naming::{Naming, Suggestions};
 pub use order::LOOSE;
 pub use paint::paint;
 pub use people::{OwnStatus, People, Presence};
-pub use picker::{Finder, talk_to};
+pub use picker::{Chosen, Finder, talk_to};
 pub use portrait::portrait;
 pub use text::{body, document, named};
 

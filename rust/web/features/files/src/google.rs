@@ -8,7 +8,7 @@ use crate::{
     saving::{Changes, new_file, once},
 };
 use aulora_api::{
-    Code, Id, Query,
+    Code, Failure, Id, Query,
     connections::Connections,
     files::{
         Action, AddGoogle, Decide, DriveHistory, DriveLink, FilePlace, GetDriveHistory,
@@ -22,7 +22,7 @@ use aulora_client_files::{
 };
 use aulora_web_client::{Link as Line, StreamUpdate, Subscription};
 use aulora_web_identity::{moment, run};
-use aulora_web_shell::{Route, Shell, piece};
+use aulora_web_shell::{Route, Shell, failed, piece};
 use aulora_web_ui::{Dialog, For, Show, once_drawn};
 use aulora_web_workspace::workspace;
 use leptos::{html, prelude::*, task::spawn_local};
@@ -126,7 +126,7 @@ fn status(shell: Shell, linked: Linked) -> AnyView {
         let ids = links.get_untracked();
         spawn_local(async move {
             let mut all = vec![];
-            let mut failed = None;
+            let mut why = None;
             for link in ids {
                 let question = GetLink { link };
                 let answer = shell.http().call(GetLink::PATH, &question).await;
@@ -144,12 +144,12 @@ fn status(shell: Shell, linked: Linked) -> AnyView {
                             });
                             all.extend(old);
                         }
-                        failed = Some(failure.message);
+                        why = Some(failure.message);
                     }
                 }
             }
             found.set(all);
-            problem.set(failed);
+            problem.set(why);
         });
     };
     Effect::new(move |_| {
@@ -294,9 +294,7 @@ fn status(shell: Shell, linked: Linked) -> AnyView {
     view! {
         <section class="stack" aria-label="Google Drive">
             <For each=move || ids.get() key=Clone::clone children=one />
-            <p class="problem" role="alert">
-                {move || problem.get()}
-            </p>
+            {failed(shell, move || problem.get(), look)}
             <Dialog open=asks title="End the link to Google Drive?">
                 {text}
                 <p class="problem" role="alert">
@@ -330,7 +328,11 @@ struct Desk {
     picks: RwSignal<Option<Vec<Picked>>>,
     files: RwSignal<Option<Vec<GoogleFile>>>,
     notices: RwSignal<Vec<Notice>>,
-    problem: RwSignal<Option<String>>,
+    /// Why each of the two couldn't be read.
+    no_picks: RwSignal<Option<String>>,
+    no_files: RwSignal<Option<String>>,
+    /// An answer to an older question comes too late.
+    round: StoredValue<u32>,
     /// Something is on its way, so that nobody asks for it twice.
     busy: RwSignal<bool>,
     changes: Changes,
@@ -344,35 +346,49 @@ struct Desk {
     open: RwSignal<Option<GoogleFile>>,
 }
 
+/// Shows what an answer holds, or why there is none.
+fn take<T: Send + Sync + 'static>(
+    to: RwSignal<Option<T>>,
+    problem: RwSignal<Option<String>>,
+    answer: Result<T, Failure>,
+) {
+    match answer {
+        Ok(found) => {
+            problem.set(None);
+            to.set(Some(found));
+        }
+        Err(failure) => problem.set(Some(failure.message)),
+    }
+}
+
 impl Desk {
-    /// Shows what an answer holds, or why there is none.
-    fn take<T: Send + Sync + 'static>(self, to: RwSignal<Option<T>>, answer: Result<T, String>) {
-        if to.is_disposed() {
-            return;
-        }
-        match answer {
-            Ok(found) => {
-                self.problem.set(None);
-                to.set(Some(found));
-            }
-            Err(why) => self.problem.set(Some(why)),
-        }
+    fn problem(self) -> Option<String> {
+        self.no_picks.get().or_else(|| self.no_files.get())
     }
 
     /// All of it is small, so everything is asked for again whatever has happened.
     fn load(self) {
         let http = self.shell.http();
+        self.round.update_value(|round| *round += 1);
+        let own = self.round.get_value();
+        let is_last = move || self.round.try_get_value() == Some(own);
         spawn_local(async move {
             let picks = http.call(GetPicked::PATH, &GetPicked {}).await;
-            self.take(self.picks, picks.map_err(|failure| failure.message));
+            if is_last() {
+                take(self.picks, self.no_picks, picks);
+            }
         });
         spawn_local(async move {
             let files = http.ask(&GetGoogleFiles {}).await;
-            self.take(self.files, files.map_err(|failure| failure.message));
+            if is_last() {
+                take(self.files, self.no_files, files);
+            }
         });
         spawn_local(async move {
-            if let Ok(notices) = http.ask(&GetNotices {}).await {
-                self.notices.try_set(notices);
+            if let Ok(notices) = http.ask(&GetNotices {}).await
+                && is_last()
+            {
+                self.notices.set(notices);
             }
         });
     }
@@ -527,7 +543,9 @@ fn shelf(shell: Shell, inside: Inside) -> AnyView {
         picks: RwSignal::new(None),
         files: RwSignal::new(None),
         notices: RwSignal::new(vec![]),
-        problem: RwSignal::new(None),
+        no_picks: RwSignal::new(None),
+        no_files: RwSignal::new(None),
+        round: StoredValue::new(0),
         busy: RwSignal::new(false),
         changes: Changes::new(shell),
         linking: RwSignal::new(None),
@@ -541,9 +559,7 @@ fn shelf(shell: Shell, inside: Inside) -> AnyView {
     let is_open = Memo::new(move |_| desk.open.with(Option::is_some));
     view! {
         <section class="stack" aria-label="Google Drive">
-            <p class="problem" role="alert">
-                {move || desk.problem.get()}
-            </p>
+            {failed(shell, move || desk.problem(), move || desk.load())}
             <Show
                 when=move || is_open.get()
                 fallback=move || view! { <Lists desk /> }
@@ -664,7 +680,7 @@ fn Lists(desk: Desk) -> impl IntoView {
     let files = move || desk.files.get().unwrap_or_default();
     let waits = move || {
         let lacks = desk.picks.with(Option::is_none) || desk.files.with(Option::is_none);
-        lacks && desk.problem.with(Option::is_none)
+        lacks && desk.problem().is_none()
     };
     let no_picks = move || {
         desk.picks

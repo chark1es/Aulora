@@ -407,6 +407,34 @@ withBoard("comments call people, and are changed and deleted", async ({ owner, m
   await expect(card(theirs, "Paint the signs")).toHaveCount(0);
 });
 
+withBoard("whoever chooses people for a card sees what others change", async ({
+  owner,
+  member,
+  trail,
+}) => {
+  const name = only("Theo Park");
+  const theo = await worker(owner, member, name);
+  const id = trail.cards["Buy tar"];
+  const now = async () => (await ask(owner, id)).summary;
+  const has = async (assignees) =>
+    owner.run("board.update_card", { card: id, revision: (await now()).revision, assignees });
+  await has([theo.user]);
+  const page = await owner.open(`/board/${trail.id}/card/${id}`);
+  await press(sheet(page, "Buy tar"), "Choose people");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "Find by name" }).fill(name);
+  const box = dialog.getByRole("checkbox", { name });
+  await expect(box).toBeChecked();
+  await has([]);
+  await expect(box).not.toBeChecked();
+  await has([theo.user]);
+  await expect(box).toBeChecked();
+  // What others have done isn't sent once more, and a click is.
+  await box.click();
+  await expect.poll(async () => (await now()).assignees).toEqual([]);
+  await expect(box).not.toBeChecked();
+});
+
 withBoard("what is typed after a save stays when the answer comes", async ({ owner, trail }) => {
   const id = trail.cards["Buy tar"];
   await owner.run("board.add_comment", { card: id, body: "Which color?", mentions: [] });

@@ -430,7 +430,7 @@ impl Lane {
                 self.list.scroll_to_end();
             }
             Say::Speak(message)
-                if message.channel == self.channel && self.place == Place::Channel =>
+                if message.channel == self.channel && self.place == Place::of(message) =>
             {
                 let name = self.name(&message.author, cx);
                 let names = self.named_in(message, cx);

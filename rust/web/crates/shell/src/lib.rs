@@ -51,6 +51,8 @@ pub use {
     theme::ThemePicker,
 };
 
+#[cfg(target_family = "wasm")]
+pub use again::failed;
 pub use aulora_web_client::{Badge, Feature, Owner, Route, mistakes};
 
 #[cfg(target_family = "wasm")]

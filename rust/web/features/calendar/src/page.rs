@@ -16,7 +16,7 @@ use aulora_web_client::Section;
 use aulora_web_connections::{links, offset};
 use aulora_web_identity::run;
 use aulora_web_meetings::plan;
-use aulora_web_shell::{Part, Place, Route, Shell, piece};
+use aulora_web_shell::{Part, Place, Route, Shell, failed, piece};
 use aulora_web_ui::{IconButton, Show, icon, icons};
 use aulora_web_workspace::workspace;
 use leptos::prelude::*;
@@ -159,9 +159,7 @@ fn standing(face: Face) -> AnyView {
                 {icon(icons::REFRESH)} "Ask Google now"
             </button>
         </div>
-        <p class="problem" role="alert">
-            {move || face.problem.get()}
-        </p>
+        {failed(face.shell, move || face.problem(), move || face.refresh())}
         <Show when=move || lacks().is_some()>
             <p class="hint">{lacks}</p>
         </Show>

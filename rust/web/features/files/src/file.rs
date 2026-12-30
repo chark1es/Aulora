@@ -15,7 +15,9 @@ use aulora_api::{
     Code, Id,
     attachments::Place as Upload,
     documents::TextKind,
-    files::{Conflict, Conflicts, File, FilePlace, Open, Opened, PageSource, Save},
+    files::{
+        Conflict, Conflicts, Content as Address, File, FilePlace, Open, Opened, PageSource, Save,
+    },
 };
 use aulora_client_files::{
     save::Work,
@@ -24,7 +26,7 @@ use aulora_client_files::{
 use aulora_web_attachments::{Arrived, Care, Pick, Tray, pages};
 use aulora_web_client::StreamUpdate;
 use aulora_web_identity::moment;
-use aulora_web_shell::{Place, Route, Shell, follow_stream, piece};
+use aulora_web_shell::{Place, Route, Shell, failed, follow_stream, piece};
 use aulora_web_ui::Show;
 use aulora_web_workspace::{document, workspace};
 use leptos::{prelude::*, task::spawn_local};
@@ -127,9 +129,9 @@ impl Page {
         let found = http.ask(&Open { file: file.clone() }).await;
         let waits = matches!(&found, Ok(opened) if opened.file.conflicts > 0);
         let conflicts = if waits {
-            http.ask(&Conflicts { file }).await.ok()
+            http.ask(&Conflicts { file }).await
         } else {
-            Some(vec![])
+            Ok(vec![])
         };
         if self.opened.is_disposed() {
             return;
@@ -137,11 +139,15 @@ impl Page {
         match found {
             Ok(opened) => {
                 self.set_gone(false);
-                self.problem.set(None);
                 self.opened.set(Some(opened));
-                if let Some(conflicts) = conflicts {
-                    self.conflicts.set(conflicts);
-                }
+                // Nobody would hear that they have to decide.
+                self.problem.set(match conflicts {
+                    Ok(conflicts) => {
+                        self.conflicts.set(conflicts);
+                        None
+                    }
+                    Err(failure) => Some(failure.message),
+                });
             }
             Err(failure) if failure.code == Code::NotFound => self.close(),
             Err(failure) => self.problem.set(Some(failure.message)),
@@ -320,9 +326,7 @@ pub fn file(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
                     </Show>
                 </header>
                 <p class="hint">{line}</p>
-                <p class="problem" role="alert">
-                    {move || page.problem.get()}
-                </p>
+                {failed(shell, move || page.problem.get(), move || page.load())}
                 {tray.draw()}
                 <Show when=move || changes.any()>
                     <p class="hint" role="status">
@@ -403,15 +407,18 @@ fn Content(
             let opened = opened.as_ref()?;
             Some((opened.url.clone()?, opened.file.size))
         })?;
-        let play = |address, named, kind| {
-            let version = (page.id.get_value(), revision);
-            player(shell, version, address, named, kind)
+        let of = Address {
+            file: page.id.get_value(),
+            revision,
+        };
+        let play = |of: Address, address, named, kind| {
+            player(shell, (of.file, of.revision), address, named, kind)
         };
         Some(match viewer.get_untracked()? {
-            Viewer::Picture => picture(address, named),
-            Viewer::Film => play(address, named, Kind::Film),
-            Viewer::Sound => play(address, named, Kind::Sound),
-            Viewer::Text(kind) => text(shell, address, size, kind == TextKind::Markdown),
+            Viewer::Picture => picture(shell, of, address, named),
+            Viewer::Film => play(of, address, named, Kind::Film),
+            Viewer::Sound => play(of, address, named, Kind::Sound),
+            Viewer::Text(kind) => text(shell, of, address, size, kind == TextKind::Markdown),
             _ => return None,
         })
     };
@@ -436,12 +443,30 @@ fn Content(
     view! { <div class="content">{hints} {drawn}</div> }
 }
 
-fn picture(address: String, named: String) -> AnyView {
+fn picture(shell: Shell, of: Address, address: String, named: String) -> AnyView {
     let (whole, broken) = (RwSignal::new(false), RwSignal::new(false));
+    let (of, address) = (StoredValue::new(of), RwSignal::new(address));
+    // Its address ends after a few minutes, so another one can help. Nobody knows whether the
+    // browser can draw it, and it can be large, so it isn't asked for again by itself.
+    let again = move |_| {
+        let of = of.get_value();
+        spawn_local(async move {
+            if let Ok(new) = shell.http().ask(&of).await
+                && broken.try_set(false).is_none()
+            {
+                address.set(new);
+            }
+        });
+    };
     view! {
         <Show when=move || broken.get()>
             <p class="problem" role="alert">
                 "This picture can't be shown here. Save the file to open it."
+            </p>
+            <p>
+                <button class="button" type="button" on:click=again>
+                    "Try again"
+                </button>
             </p>
         </Show>
         <div
@@ -451,7 +476,7 @@ fn picture(address: String, named: String) -> AnyView {
             role="group"
             aria-label="Picture"
         >
-            <img src=address alt=named on:error=move |_| broken.set(true) />
+            <img src=move || address.get() alt=named on:error=move |_| broken.set(true) />
         </div>
         <button
             class="button"
@@ -465,17 +490,32 @@ fn picture(address: String, named: String) -> AnyView {
     .into_any()
 }
 
-fn text(shell: Shell, address: String, size: i64, markdown: bool) -> AnyView {
+fn text(shell: Shell, of: Address, address: String, size: i64, markdown: bool) -> AnyView {
     if size > MOST_TEXT {
         return view! { <p>"This text is too long to show here. Save the file to open it."</p> }
             .into_any();
     }
     // The outer one is there once there is an answer.
     let found = RwSignal::new(None::<Option<String>>);
-    spawn_local(async move {
+    let read = move |address: String| async move {
         let text = shell.http().text(&address).await;
         found.try_set(Some(text));
-    });
+    };
+    spawn_local(read(address));
+    let of = StoredValue::new(of);
+    // The address can have ended.
+    let again = move || {
+        let of = of.get_value();
+        spawn_local(async move {
+            if let Ok(address) = shell.http().ask(&of).await {
+                read(address).await;
+            }
+        });
+    };
+    let why = move || {
+        let is_lost = found.with(|found| matches!(found, Some(None)));
+        is_lost.then(|| "This text can't be loaded now.".to_owned())
+    };
     let drawn = move || match found.get() {
         None => view! {
             <p class="hint" role="status">
@@ -483,12 +523,7 @@ fn text(shell: Shell, address: String, size: i64, markdown: bool) -> AnyView {
             </p>
         }
         .into_any(),
-        Some(None) => view! {
-            <p class="problem" role="alert">
-                "This text can't be loaded now. Open the file again."
-            </p>
-        }
-        .into_any(),
+        Some(None) => ().into_any(),
         Some(Some(text)) if text.is_empty() => {
             view! { <p class="hint">"This file is empty."</p> }.into_any()
         }
@@ -502,5 +537,9 @@ fn text(shell: Shell, address: String, size: i64, markdown: bool) -> AnyView {
         }
         .into_any(),
     };
-    drawn.into_any()
+    view! {
+        {failed(shell, why, again)}
+        {drawn}
+    }
+    .into_any()
 }

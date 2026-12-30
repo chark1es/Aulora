@@ -40,6 +40,8 @@ pub struct Sheet {
     pub id: StoredValue<Id>,
     reading: RwSignal<Reading>,
     pub detail: RwSignal<Option<TranscriptDetail>>,
+    /// Why that couldn't be read.
+    pub unread: RwSignal<Option<String>>,
     refused: RwSignal<Option<String>>,
     /// Older lines are on their way.
     loading: RwSignal<bool>,
@@ -65,6 +67,7 @@ impl Sheet {
             id: StoredValue::new(id),
             reading: RwSignal::new(Reading::default()),
             detail: RwSignal::new(None),
+            unread: RwSignal::new(None),
             refused: RwSignal::new(None),
             loading: RwSignal::new(false),
             gap: RwSignal::new(false),
@@ -118,6 +121,7 @@ impl Sheet {
                 self.gap.set(false);
                 self.reading.set(Reading::default());
                 self.detail.set(None);
+                self.unread.set(None);
                 self.refused.set(Some(failure.message.clone()));
             }
             _ => {}
@@ -133,10 +137,17 @@ impl Sheet {
         let own = self.asked.get_value();
         spawn_local(async move {
             let answer = self.shell.http().ask(&question).await;
-            if let Ok(found) = answer
-                && self.asked.try_get_value() == Some(own)
-            {
-                self.detail.try_set(Some(found));
+            if self.asked.try_get_value() != Some(own) {
+                return;
+            }
+            match answer {
+                Ok(found) => {
+                    self.unread.try_set(None);
+                    self.detail.try_set(Some(found));
+                }
+                Err(failure) => {
+                    self.unread.try_set(Some(failure.message));
+                }
             }
         });
     }

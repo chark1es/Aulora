@@ -126,7 +126,9 @@ impl Shelf {
                 }
                 match page {
                     Ok(page) => shelf.update(|shelves| shelves.add(page)),
-                    Err(failure) if failure.code == Code::Unavailable => {
+                    Err(failure)
+                        if matches!(failure.code, Code::Unavailable | Code::RateLimited) =>
+                    {
                         aulora_web_shell::pause(std::time::Duration::from_secs(5)).await;
                     }
                     Err(_) => return,

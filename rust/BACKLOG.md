@@ -502,6 +502,18 @@ it with each new token, and the bot's page can't show today which files those ar
 
 **Proposal:** once the apps list what a bot owns, let whoever makes the token choose what goes along.
 
+## Web client: the form for one's status after a failure
+
+If the request for one's status fails, the form stands there as if the status followed the devices, until the page or
+the dialog is opened again (`identity/src/status.rs`). Saving the text asks again first, so nothing is lost. An account
+that isn't a member yet has no status, which has to stay silent, so this needs a look at the reason of the failure.
+
+## What a page of a PDF says on a phone, after a failure
+
+A screen reader hears the number of a page and the words on it. If the request for the words fails, it hears only the
+number until the app asks for the picture of that page again (`screens/src/drive/paging.rs`). The web says that the
+words are missing, and asks again. A phone would need a time for that, which its pages of a PDF don't have yet.
+
 ## Search results after a long break
 
 An open search follows every message that is changed or deleted. If a device missed so many events that the server sends

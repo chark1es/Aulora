@@ -72,7 +72,7 @@ of Playwright 1.64.1, at the size of a desktop, and in Chromium and WebKit at th
 | The keyboard reaches everything on each page, each stop is on screen and marked | The same ◦, at a desktop's size. Each page is walked from its beginning to its end |
 | Moving channels, cards and folders by keys and by a menu | Proved: `real/15-order`, `real/6-board`. Folders and notes: by a dialog |
 | Dialogs keep the focus and give it back | Proved in many tests, for example `real/2-chat` |
-| New messages are spoken once, and old ones never | Proved: `demo`, `real/2-chat` |
+| New messages are spoken once, also in an open thread, and old ones never | Proved: `demo`, `real/2-chat` |
 | A list of 10,000 messages by keys, with position and size | Proved on the component: `trial` |
 | 320 pixels wide, and text at 200%, without scrolling to the side | Proved on the same pages ◦ |
 | Contrast of text, controls and focus in both themes | Proved on the tokens: `crates/tokens`. Role colours are only a dot beside the name |

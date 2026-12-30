@@ -62,6 +62,14 @@ pub enum Place {
     Thread(Id),
 }
 
+impl Place {
+    /// Where this message stands.
+    pub fn of(message: &Message) -> Self {
+        let root = message.thread.clone();
+        root.map_or(Self::Channel, Self::Thread)
+    }
+}
+
 /// Somewhere to write.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Slot {
@@ -106,7 +114,8 @@ pub enum Want {
     Show { place: Place, message: Id },
     /// Go to the end of the list.
     End(Place),
-    /// Someone who is looking has a new message. Read it out.
+    /// Someone who is looking at the channel, or at the thread that this is in, has a new
+    /// message. Read it out.
     Speak(Box<Message>),
     /// Say that something didn't work, and why.
     Tell(String),

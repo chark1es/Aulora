@@ -7,7 +7,7 @@ use aulora_api::{
     },
 };
 use aulora_web_identity::moment;
-use aulora_web_shell::{Place, Route, Shell};
+use aulora_web_shell::{Place, Route, Shell, failed};
 use aulora_web_ui::{Confirm, For, Show};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
@@ -46,25 +46,42 @@ pub fn history(shell: Shell, place: Place, id: Id) -> AnyView {
         page.note
             .with(|note| note.as_ref().map(|note| note.summary.revision))
     });
-    Effect::new(move |_| {
-        if newest.get().is_none() {
-            return;
-        }
+    // Every change of the note asks again, and an answer to an older question comes too late.
+    let round = StoredValue::new(0_u32);
+    let look = move || {
+        round.update_value(|round| *round += 1);
+        let own = round.get_value();
         let question = NoteHistory {
             note: page.id.get_value(),
         };
         spawn_local(async move {
-            match shell.http().ask(&question).await {
+            let found = shell.http().ask(&question).await;
+            if round.try_get_value() != Some(own) {
+                return;
+            }
+            match found {
                 Ok(found) => {
-                    entries.try_set(Some(found));
-                    problem.try_set(None);
+                    entries.set(Some(found));
+                    problem.set(None);
                 }
-                Err(failure) => {
-                    problem.try_set(Some(failure.message));
-                }
+                Err(failure) => problem.set(Some(failure.message)),
             }
         });
+    };
+    Effect::new(move |_| {
+        if newest.get().is_some() {
+            look();
+        }
     });
+    // Without the note itself nobody knows which changes there are.
+    let why = move || page.problem.get().or_else(|| problem.get());
+    let again = move || {
+        if page.problem.with_untracked(Option::is_some) {
+            page.load();
+        } else {
+            look();
+        }
+    };
     let edits = Memo::new(move |_| page.shelf.may(|rights| rights.edit().is_ok()));
     let row = move |entry: RevisionEntry| {
         view! { <Entry page entry newest edits /> }
@@ -91,10 +108,8 @@ pub fn history(shell: Shell, place: Place, id: Id) -> AnyView {
                     }}
                 </h1>
                 <p class="hint">"The last 100 changes are kept."</p>
-                <p class="problem" role="alert">
-                    {move || problem.get()}
-                </p>
-                <Show when=move || entries.with(Option::is_none)>
+                {failed(shell, why, again)}
+                <Show when=move || entries.with(Option::is_none) && why().is_none()>
                     <p class="hint" role="status">
                         "Loading…"
                     </p>
@@ -126,11 +141,7 @@ fn Entry(
     let found = RwSignal::new(None::<Revision>);
     let problem = RwSignal::new(None::<String>);
     let asking = RwSignal::new(false);
-    let toggle = move |_| {
-        open.update(|open| *open = !*open);
-        if !open.get_untracked() || found.with_untracked(Option::is_some) {
-            return;
-        }
+    let look = move || {
         let question = GetRevision {
             note: page.id.get_value(),
             number,
@@ -138,6 +149,7 @@ fn Entry(
         spawn_local(async move {
             match shell.http().ask(&question).await {
                 Ok(revision) => {
+                    problem.try_set(None);
                     found.try_set(Some(revision));
                 }
                 Err(failure) => {
@@ -145,6 +157,12 @@ fn Entry(
                 }
             }
         });
+    };
+    let toggle = move |_| {
+        open.update(|open| *open = !*open);
+        if open.get_untracked() && found.with_untracked(Option::is_none) {
+            look();
+        }
     };
     let changes = move || {
         let revision = found.get()?;
@@ -216,10 +234,8 @@ fn Entry(
                 ", "
                 {moment(entry.at)}
             </button>
-            <p class="problem" role="alert">
-                {move || problem.get()}
-            </p>
             <Show when=move || open.get()>
+                {failed(shell, move || problem.get(), look)}
                 {changes}
                 <Show when=can>
                     <button

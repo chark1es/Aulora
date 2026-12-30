@@ -10,7 +10,7 @@ use crate::{
 use aulora_api::notifications::{Devices, Dnd, PushDevice, RevokeDevice};
 use aulora_client_notices::{Content, Cue, Edit, Scope, Sounds};
 use aulora_web_identity::{moment, run};
-use aulora_web_shell::{Place, Route, Shell};
+use aulora_web_shell::{Place, Route, Shell, failed};
 use aulora_web_ui::{Choice, For, Show, TextField, Toggle};
 use leptos::{prelude::*, task::spawn_local};
 
@@ -392,16 +392,22 @@ fn channels(shell: Shell) -> AnyView {
 fn devices(shell: Shell) -> AnyView {
     let found = RwSignal::new(None::<Vec<PushDevice>>);
     let problem = RwSignal::new(None::<String>);
+    // Each change asks again, and an answer to an older question comes too late.
+    let round = StoredValue::new(0_u32);
     let load = move || {
+        round.update_value(|round| *round += 1);
+        let own = round.get_value();
         spawn_local(async move {
-            match shell.http().ask(&Devices {}).await {
+            let answer = shell.http().ask(&Devices {}).await;
+            if round.try_get_value() != Some(own) {
+                return;
+            }
+            match answer {
                 Ok(devices) => {
-                    problem.try_set(None);
-                    found.try_set(Some(devices));
+                    problem.set(None);
+                    found.set(Some(devices));
                 }
-                Err(failure) => {
-                    problem.try_set(Some(failure.message));
-                }
+                Err(failure) => problem.set(Some(failure.message)),
             }
         });
     };
@@ -447,9 +453,7 @@ fn devices(shell: Shell) -> AnyView {
             <Show when=none>
                 <p>"None yet."</p>
             </Show>
-            <p class="problem" role="alert">
-                {move || problem.get()}
-            </p>
+            {failed(shell, move || problem.get(), load)}
         </section>
     }
     .into_any()

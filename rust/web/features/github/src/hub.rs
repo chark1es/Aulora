@@ -54,6 +54,8 @@ pub struct Hub {
     tries: StoredValue<u32>,
     /// Changes with the account, so that a late answer isn't used for another.
     round: StoredValue<u32>,
+    /// Counts the questions about the queue. An answer to an older one comes too late.
+    queue_asked: StoredValue<u32>,
 }
 
 thread_local! {
@@ -89,6 +91,7 @@ impl Hub {
             sleeps: StoredValue::new(false),
             tries: StoredValue::new(0),
             round: StoredValue::new(0),
+            queue_asked: StoredValue::new(0),
         };
         let grant = Memo::new(move |_| links().grant(Service::Github));
         Effect::new(move |_| {
@@ -131,10 +134,12 @@ impl Hub {
 
     /// Reads the queue again from the server, which follows GitHub by itself.
     pub fn refresh(self) {
-        let round = self.round.get_value();
+        self.queue_asked.update_value(|asked| *asked += 1);
+        let turn = move || (self.round.get_value(), self.queue_asked.get_value());
+        let own = turn();
         spawn_local(async move {
             let found = self.shell.http().ask(&GetQueue {}).await;
-            if self.round.get_value() != round {
+            if turn() != own {
                 return;
             }
             match found {

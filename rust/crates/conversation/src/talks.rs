@@ -88,7 +88,7 @@ pub enum Say {
     },
     /// Go to the end of the list.
     End { channel: Id, place: Place },
-    /// Read it out.
+    /// Read it out. It is a reply if [`Message::thread`] says so.
     Speak(Box<Message>),
     /// Say why something didn't work.
     Tell(String),
