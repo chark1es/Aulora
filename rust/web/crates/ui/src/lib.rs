@@ -14,6 +14,7 @@ mod menu;
 mod near;
 mod once;
 mod rows;
+mod saves;
 mod text;
 pub use aulora_web_theme::icons::{self, Icon};
 pub use avatar::{Face, Paint, Painter, avatar, begin as begin_faces, for_good};
@@ -29,6 +30,7 @@ pub use menu::{Menu, MenuItem};
 pub use near::{follows, when_near};
 pub use once::{For, Show};
 pub use rows::{Rows, Timeline};
+pub use saves::Saves;
 pub use text::{Flag, Text, merged};
 
 use leptos::{
