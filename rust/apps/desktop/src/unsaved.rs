@@ -196,7 +196,8 @@ mod tests {
                 if path.extension().is_none_or(|kind| kind != "rs") || name == "tests.rs" {
                     return false;
                 }
-                let text = fs::read_to_string(&path).unwrap();
+                // Git gives Windows other ends of lines.
+                let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
                 let code = text
                     .split("#[cfg(test)]\nmod tests {")
                     .next()
