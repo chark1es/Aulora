@@ -88,11 +88,13 @@ pub fn MailPage(shell: Shell) -> impl IntoView {
                 .zip(&taken)
                 .map(|(text, taken)| text.ready_as(taken))
                 .collect();
-            if ready.iter().any(Option::is_none) {
+            // Of a field that nobody had touched before the answer, what the server has.
+            let ready: Option<Vec<String>> = ready.into_iter().collect();
+            let sent = ready.and_then(|all| <[String; 6]>::try_from(all).ok());
+            let Some(sent) = sent else {
                 problem.set(Some("Choose first which of both to keep.".into()));
                 return;
-            }
-            let sent = taken.map(|taken| taken.text);
+            };
             let [sender, host, port, username, provider, tls] = sent.clone();
             let Ok(number) = port.trim().parse::<u16>() else {
                 problem.set(Some("The port is a number, usually 587 or 465.".into()));

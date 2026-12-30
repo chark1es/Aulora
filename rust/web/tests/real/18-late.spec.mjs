@@ -75,6 +75,38 @@ test("a profile leaves alone what is typed before it is here", async ({ member }
   await expect(field(view(page), "About you")).toHaveValue("Keeps the maps");
 });
 
+test("saving what isn't here yet empties nothing", async ({ member }) => {
+  const theo = await member("Theo Park");
+  await theo.run("people.set_bio", { bio: "Keeps the huts" });
+  await theo.run("people.set_status_text", { text: "On the ridge", until: null });
+  const bio = async () => (await theo.ask("people.profile", { user: theo.user })).bio;
+  const profile = await hold(theo, "people.profile");
+  const status = await hold(theo, "people.status");
+  const page = await theo.open("/settings");
+  const press = (name) => view(page).getByRole("button", { name, exact: true }).click();
+  await press("Save the text");
+  await press("Save the status");
+  profile();
+  status();
+  await expect(field(view(page), "About you")).toHaveValue("Keeps the huts");
+  await expect(field(view(page), "Status text")).toHaveValue("On the ridge");
+  await expect(page.locator("body > .quiet")).toContainText("Saved");
+  expect(await bio()).toBe("Keeps the huts");
+  expect((await theo.ask("people.status")).presence.text.text).toBe("On the ridge");
+  // Whoever has typed by then reads what they would replace.
+  const late = await hold(theo, "people.profile");
+  await page.reload();
+  await field(view(page), "About you").fill("Keeps the maps");
+  await press("Save the text");
+  late();
+  await expect(view(page).getByText("Keeps the huts", { exact: true })).toBeVisible();
+  await expect(field(view(page), "About you")).toHaveValue("Keeps the maps");
+  expect(await bio()).toBe("Keeps the huts");
+  await press("Keep mine");
+  await press("Save the text");
+  await expect.poll(bio).toBe("Keeps the maps");
+});
+
 test("a page asks before it closes over a profile or a note that isn't saved", async ({ member }) => {
   const theo = await member("Theo Park");
   const nora = await member("Nora Finch");

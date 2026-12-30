@@ -24,6 +24,15 @@ pub struct Taken {
     pub text: String,
     /// What the server had then. Nothing if it hadn't said that yet.
     base: Option<String>,
+    is_untouched: bool,
+}
+
+impl Taken {
+    /// The field was still waiting for the server, and nobody had typed into it. So they can't
+    /// have wanted to save what was in there.
+    pub fn is_untouched(&self) -> bool {
+        self.is_untouched
+    }
 }
 
 impl Text {
@@ -69,6 +78,23 @@ impl Text {
         }
     }
 
+    /// The same for a text that is worth reading before it is replaced. If they were quicker than
+    /// the server's first answer, both stand there, and they choose.
+    pub fn follow_beside(self, now: String) {
+        let is_early = self.known.try_get_value() == Some(false);
+        self.follow(now.clone());
+        let is_other = |typed: &String| typed.trim() != now.trim();
+        let is_hidden = is_early && !now.trim().is_empty();
+        if is_hidden && self.value.try_with_untracked(is_other) == Some(true) {
+            self.theirs.set(Some(now));
+        }
+    }
+
+    /// Whether the server has said anything yet.
+    pub fn is_known(self) -> bool {
+        self.known.get_value()
+    }
+
     /// The server takes the blanks around a text away, so they are no change.
     pub fn is_changed(self) -> bool {
         self.value
@@ -89,16 +115,23 @@ impl Text {
     /// Call it with the click, for a form that asks the server something before it saves. What
     /// is typed from then on isn't what they wanted to save.
     pub fn take(self) -> Taken {
+        let is_known = self.is_known();
         Taken {
             text: self.value.get_untracked(),
-            base: self.known.get_value().then(|| self.base.get_untracked()),
+            base: is_known.then(|| self.base.get_untracked()),
+            is_untouched: !is_known && !untrack(|| self.is_changed()),
         }
     }
 
     /// The same as [`Text::ready`] for what was taken before. Nothing, too, if somebody else has
-    /// changed it since, also if this person has gone back to the old text meanwhile.
+    /// changed it since, also if this person has gone back to the old text meanwhile. If nobody had
+    /// typed anything, it is what the server has.
     pub fn ready_as(self, taken: &Taken) -> Option<String> {
         let now = self.base.get_untracked();
+        if taken.is_untouched {
+            let waits = self.theirs.with_untracked(Option::is_some);
+            return (!waits).then_some(now);
+        }
         let is_other = |one: &str| one.trim() != now.trim();
         let is_theirs = is_other(&taken.text) && taken.base.as_deref().is_some_and(is_other);
         let waits = is_theirs || self.theirs.with_untracked(Option::is_some);
@@ -329,6 +362,46 @@ mod tests {
             text.follow("old".into());
             assert_eq!(text.ready_as(&taken).as_deref(), Some("new"));
         });
+    }
+
+    #[test]
+    fn a_field_that_nobody_has_touched_never_empties_what_the_server_has() {
+        // Save was pressed before the server's first answer.
+        Owner::new().with(|| {
+            let text = Text::new("");
+            let taken = text.take();
+            assert!(taken.is_untouched());
+            text.follow("old".into());
+            assert_eq!(text.ready_as(&taken).as_deref(), Some("old"));
+        });
+        // Whoever empties it afterwards wants that.
+        with(|text| {
+            text.value.set(String::new());
+            let taken = text.take();
+            assert!(!taken.is_untouched());
+            assert_eq!(text.ready_as(&taken).as_deref(), Some(""));
+        });
+    }
+
+    #[test]
+    fn a_long_text_that_comes_late_stands_beside_what_was_typed() {
+        Owner::new().with(|| {
+            let text = Text::new("");
+            text.value.set("mine".into());
+            let taken = text.take();
+            text.follow_beside("old".into());
+            assert_eq!(text.ready_as(&taken), None);
+            assert_eq!(now(text), ("mine".into(), true, Some("old".into())));
+        });
+        // There is nothing to read, or nothing was typed.
+        for (typed, saved) in [("mine", ""), ("", "old")] {
+            Owner::new().with(|| {
+                let text = Text::new("");
+                text.value.set(typed.into());
+                text.follow_beside(saved.into());
+                assert_eq!(now(text).2, None);
+            });
+        }
     }
 
     #[test]
