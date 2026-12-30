@@ -143,9 +143,11 @@ impl Index {
         channels
     }
 
-    /// A stream tells of this message. It can be among the results.
+    /// A stream tells of this message, and the index has it by now. It can be among the results,
+    /// or belong there from now on: a page of the past can still have its old words.
     pub(crate) fn heard(&self, message: &Message) {
         if !self.asked.with_value(|asked| asked.contains(&message.id)) {
+            self.tell_of(std::slice::from_ref(message));
             return;
         }
         self.changed.update(|changed| {
@@ -439,8 +441,12 @@ impl Index {
     fn tell_of(&self, messages: &[Message]) {
         let words = self.hunt().and_then(|hunt| hunt.text.try_get_untracked());
         let words = words.filter(|words| !words.trim().is_empty() && !self.full.get_value());
-        let letters = BrowserUnicode::default();
-        if words.is_some_and(|words| messages.iter().any(|one| shows(&letters, one, &words))) {
+        let Some(words) = words else { return };
+        let (only, letters) = (self.only(), BrowserUnicode::default());
+        let is_sought = |one: &Message| {
+            only.as_ref().is_none_or(|only| *only == one.channel) && shows(&letters, one, &words)
+        };
+        if messages.iter().any(is_sought) {
             self.tell();
         }
     }

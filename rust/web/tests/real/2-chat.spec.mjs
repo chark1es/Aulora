@@ -1795,6 +1795,7 @@ test("what is typed while a change is being saved isn't lost", async ({ owner, n
 test("search finds words here, and forgets what was deleted", async ({ owner, newChannel }) => {
   const id = await newChannel("archive");
   const old = await owner.say(id, "The heliotrope compass points north");
+  const lamp = await owner.say(id, "The lamp is broken");
   for (let n = 0; n < 120; n++) await owner.say(id, `filler ${n}`);
   const [read, gate] = [[], Promise.withResolvers()];
   await owner.context.route("**/v2/query/chat.archive", async (route) => {
@@ -1812,8 +1813,13 @@ test("search finds words here, and forgets what was deleted", async ({ owner, ne
   // that a look into each takes more than 20 seconds.
   await expect.poll(() => read, { timeout: 10_000 }).toEqual([id]);
   await expect(dialog.getByText("Nothing found so far.")).toBeVisible();
+  // Its old words are still on their way, and nobody has to search again for the new ones.
+  await owner.run("chat.edit", { message: lamp.id, body: "The helio lamp is mended" });
+  await expect(dialog.getByRole("article")).toContainText("The helio lamp is mended");
+  await owner.run("chat.delete", { message: lamp.id });
+  await expect(dialog.getByRole("article")).toHaveCount(0);
   gate.resolve();
-  // It is on the second page. Nobody has to search again.
+  // It is on the second page, and what was deleted meanwhile doesn't come back with that.
   await expect(dialog.getByText("1 message")).toBeVisible({ timeout: 10_000 });
   expect(read.slice(0, 2)).toEqual([id, id]);
   // What becomes of a message on screen is there at once.
