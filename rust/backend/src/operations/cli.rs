@@ -320,7 +320,7 @@ async fn go_live(state: &State) -> anyhow::Result<()> {
     );
     if installation::go_live(state.pool(), &state.settings().origin).await? {
         println!("After a restore:");
-        for line in restore::returned(state.pool()).await? {
+        for line in restore::returned(state.pool(), state.now()).await? {
             println!("- {line}");
         }
         println!("this is the real server now. Restart it so that it sends again");

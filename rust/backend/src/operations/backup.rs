@@ -205,6 +205,8 @@ fn copied_before<'a>(
 
 struct Done {
     name: String,
+    /// The newest migration in the dump.
+    schema: i64,
     bytes: i64,
     /// Files that the backup doesn't have either.
     lost: usize,
@@ -356,15 +358,23 @@ impl Runner {
     }
 
     /// Coolify has no `auloractl` to say which backups have to stay, so this does. It is the one
-    /// from before the last update that proved itself, and the newest from before an update,
-    /// which may still have to. The older one goes only once the newer version runs.
+    /// from before the last update that proved itself, and those of every attempt since, because
+    /// a deployment can still land long after somebody has tried again. Of several attempts for
+    /// one version and with one shape of the database, the newest is enough. All of them go once
+    /// a newer version runs.
     pub async fn keep_ways_back(&self, made: Option<&str>) -> anyhow::Result<()> {
         let mut names: Vec<String> = sqlx::query_scalar(
-            "(SELECT name FROM backup_runs WHERE accepted_at IS NOT NULL AND name IS NOT NULL
+            "WITH accepted AS (
+                SELECT name, requested_at FROM backup_runs
+                WHERE accepted_at IS NOT NULL AND name IS NOT NULL
                 ORDER BY accepted_at DESC, requested_at DESC LIMIT 1)
+             SELECT name FROM accepted
              UNION
-             (SELECT name FROM backup_runs WHERE trigger = 'update' AND name IS NOT NULL
-                ORDER BY requested_at DESC LIMIT 1)",
+             SELECT name FROM (
+                SELECT DISTINCT ON (update_to, dump_schema) name FROM backup_runs
+                WHERE trigger = 'update' AND name IS NOT NULL
+                    AND requested_at > coalesce((SELECT requested_at FROM accepted), -1)
+                ORDER BY update_to, dump_schema, requested_at DESC) AS attempts",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -514,7 +524,8 @@ impl Runner {
         sqlx::query(
             "UPDATE backup_runs SET state = $2, finished_at = $3, bytes = $4, name = $5,
                 one_disk = $6, message = $7, lost_files = $8, kept_bytes = $9, free_bytes = $10,
-                growing_bytes = $11, without_vault = $12, newly_lost = $13 WHERE id = $1",
+                growing_bytes = $11, without_vault = $12, newly_lost = $13, dump_schema = $14
+             WHERE id = $1",
         )
         .bind(id)
         .bind(state)
@@ -529,6 +540,7 @@ impl Runner {
         .bind(done.map(|done| done.growing as i64))
         .bind(done.is_some_and(|done| done.without_vault.is_some()))
         .bind(done.map(|done| done.new as i64))
+        .bind(done.map(|done| done.schema))
         .execute(&self.pool)
         .await?;
         result
@@ -652,6 +664,7 @@ impl Runner {
         let missing = (2 * self.settings.keep - 1).saturating_sub(runs);
         Ok(Done {
             name,
+            schema: manifest.migration,
             bytes: manifest.bytes().try_into().unwrap_or(i64::MAX),
             kept,
             free,
@@ -1106,6 +1119,7 @@ mod tests {
         let told = |lost: usize, saved: usize, vault: bool| {
             let done = Done {
                 name: "20261228T030000Z".into(),
+                schema: 1,
                 bytes: 1,
                 lost,
                 new: 0,
