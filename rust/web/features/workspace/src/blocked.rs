@@ -8,9 +8,8 @@ use aulora_api::{
     Id,
     access::{BlockUsers, GetOverrides, Override, Permission, Scope, Target},
 };
-use aulora_web_identity::act;
 use aulora_web_ui::Show;
-use leptos::{prelude::*, task::spawn_local};
+use leptos::prelude::*;
 use std::collections::BTreeSet;
 
 fn out(overrides: &[Override]) -> BTreeSet<Id> {
@@ -25,43 +24,23 @@ fn out(overrides: &[Override]) -> BTreeSet<Id> {
 /// others then.
 #[component]
 pub(crate) fn Blocked(channel: Id, changed: Callback<()>) -> impl IntoView {
-    let shell = workspace().shell();
     let scope = Scope::Channel(channel.clone());
     let channel = StoredValue::new(channel);
-    let found = Asked::new(shell, GetOverrides { scope });
+    let found = Asked::new(workspace().shell(), GetOverrides { scope });
     let people = Memo::new(move |_| found.with(|found| out(found)));
-    let problem = RwSignal::new(None::<String>);
-    let read = move || async move {
-        let scope = Scope::Channel(channel.get_value());
-        let found = shell.http().ask(&GetOverrides { scope }).await;
-        found.map(|found| out(&found))
-    };
-    // The server takes the whole list. So it is read again first, or somebody
-    // else's change of the last minutes would be lost.
+    // Only what changes, so that nobody else's change of the last minutes is lost.
     let set = move |user: Id, keep_out: bool| {
-        spawn_local(async move {
-            let id = channel.get_value();
-            let mut now = match read().await {
-                Ok(now) => now,
-                Err(failure) => {
-                    problem.try_set(Some(failure.message));
-                    return;
-                }
-            };
-            if keep_out {
-                now.insert(user);
-            } else {
-                now.remove(&user);
-            }
-            let command = BlockUsers {
-                channel: id,
-                users: now.iter().cloned().collect(),
-            };
-            problem.try_set(None);
-            if act(shell, &command).await.is_some() {
-                found.load();
-                changed.try_run(());
-            }
+        let (block, unblock) = match keep_out {
+            true => (vec![user], vec![]),
+            false => (vec![], vec![user]),
+        };
+        let command = BlockUsers {
+            channel: channel.get_value(),
+            block,
+            unblock,
+        };
+        found.then(command, move |()| {
+            changed.try_run(());
         });
     };
     let rows = move || {
@@ -80,9 +59,6 @@ pub(crate) fn Blocked(channel: Id, changed: Callback<()>) -> impl IntoView {
             <h3 id="blocked-title">"Kept out"</h3>
             <p class="hint">"They can't see this channel, whatever their roles allow."</p>
             {found.state()}
-            <p class="problem" role="alert">
-                {move || problem.get()}
-            </p>
             <Show when=move || people.with(|people| people.as_ref().is_some_and(BTreeSet::is_empty))>
                 <p>"Nobody."</p>
             </Show>

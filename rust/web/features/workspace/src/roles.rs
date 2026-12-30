@@ -5,11 +5,14 @@ use crate::{
     permissions::RightsEditor,
     workspace,
 };
-use aulora_api::access::{
-    ArrangeRoles, CreateRole, DeleteRole, EVERYONE, Permission, Permissions, Role,
-    SetRolePermissions, UpdateRole,
+use aulora_api::{
+    Id,
+    access::{
+        ArrangeRoles, CreateRole, DeleteRole, EVERYONE, Permission, Permissions, Role,
+        SetRolePermissions, UpdateRole,
+    },
 };
-use aulora_client_settings::words::right;
+use aulora_client_settings::{Rights, Why, words::right};
 use aulora_web_identity::{act, run};
 use aulora_web_shell::Shell;
 use aulora_web_ui::{Confirm, Dialog, Flag, Show, Text, TextField, Toggle, empties};
@@ -33,20 +36,33 @@ pub(crate) fn Roles(shell: Shell) -> impl IntoView {
         let empty = empties(name);
         run(shell, command, move |_| empty());
     };
-    // Only roles below one's own can move, and the server knows which.
+    // Only roles below one's own can move, and the server wants exactly those.
     let raise = move |role: &Role| {
-        let mut order: Vec<_> = workspace()
-            .roles()
-            .get_untracked()
-            .into_iter()
-            .filter(|r| r.id.as_str() != EVERYONE)
-            .map(|r| r.id)
-            .collect();
-        if let Some(at) = order.iter().position(|id| *id == role.id)
-            && at > 0
-        {
+        let roles = workspace().roles().get_untracked();
+        let before: Vec<Id> = workspace().me().with_untracked(|me| {
+            let rights = me.as_ref().map(|me| Rights {
+                me,
+                roles: &roles,
+                now: shell.live().server_time(),
+            });
+            let may = |one: &&Role| {
+                rights
+                    .as_ref()
+                    .is_some_and(|rights| rights.delete_role(one).is_ok())
+            };
+            roles.iter().filter(may).map(|one| one.id.clone()).collect()
+        });
+        let Some(at) = before.iter().position(|id| *id == role.id) else {
+            return shell.tell(Why::RoleRank.message());
+        };
+        if at > 0 {
+            let mut order = before.clone();
             order.swap(at, at - 1);
-            run(shell, ArrangeRoles { roles: order }, |()| {});
+            let command = ArrangeRoles {
+                roles: order,
+                before: Some(before),
+            };
+            run(shell, command, |()| {});
         }
     };
     let row = move |role: Role| {

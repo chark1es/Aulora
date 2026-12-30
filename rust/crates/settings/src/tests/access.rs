@@ -749,58 +749,39 @@ fn it_is_known_before_who_stays_in_a_channel_that_becomes_private() {
     assert!(many.contains(" and 5 more. "), "{many}");
 }
 
+/// Whatever others have done to the list a moment ago stays, because nobody sends it whole.
 #[test]
-fn whoever_is_kept_out_is_added_to_the_newest_list() {
+fn keeping_somebody_out_says_only_what_changes() {
     let (mut app, page) = at_channel(&["theo"]);
     let keep = |app: &mut App, user: &str, out: bool| {
         app.call(|settings, accounts, now| {
             settings.keep_out(accounts, &id("c"), &id(user), out, now)
         });
+        app.last("access.block_users").1.clone()
     };
-    // Somebody else has kept Ana out a moment ago, and nothing has said so here.
-    app.server
-        .insert("access.overrides", kept_out_of(&["theo", "ana"]));
-    keep(&mut app, "sam", true);
-    let (_, args) = app.last("access.block_users");
+    let args = keep(&mut app, "sam", true);
     assert_eq!(
-        *args,
-        json!({"channel": "c", "users": ["theo", "ana", "sam"]})
+        args,
+        json!({"channel": "c", "block": ["sam"], "unblock": []})
     );
-
-    // The next one waits for that, because the whole list goes out.
-    keep(&mut app, "lena", true);
-    assert_eq!(app.count("access.block_users"), 1);
-    assert!(app.settings.problem(&page).unwrap().contains("Wait"));
-    let all = kept_out_of(&["theo", "ana", "sam"]);
-    app.server.insert("access.overrides", all);
-    app.done("access.block_users", Value::Null);
-    keep(&mut app, "theo", false);
-    let (_, args) = app.last("access.block_users");
-    assert_eq!(args["users"], json!(["ana", "sam"]));
-    app.done("access.block_users", Value::Null);
-
-    // Nothing to do is no command.
-    keep(&mut app, "ana", true);
+    // The next one needn't wait for that.
+    let args = keep(&mut app, "theo", false);
+    assert_eq!(
+        args,
+        json!({"channel": "c", "block": [], "unblock": ["theo"]})
+    );
     assert_eq!(app.count("access.block_users"), 2);
-    assert_eq!(app.says.last(), Some(&Say::Done { page }));
+    assert_eq!(app.settings.problem(&page), None);
 }
 
 #[test]
-fn nobody_is_kept_out_by_a_guess() {
+fn nobody_is_kept_out_without_a_connection() {
     let (mut app, page) = at_channel(&["theo"]);
     let keep = |app: &mut App| {
         app.call(|settings, accounts, now| {
             settings.keep_out(accounts, &id("c"), &id("sam"), true, now)
         });
     };
-    // The server can't say how things are, so nothing changes.
-    app.server.remove("access.overrides");
-    keep(&mut app);
-    app.refuse("access.overrides", Code::Denied);
-    assert_eq!(app.count("access.block_users"), 0);
-    assert_eq!(app.settings.problem(&page), Some("Not like this."));
-    assert!(!app.settings.is_busy(&page));
-
     app.cut();
     keep(&mut app);
     assert_eq!(app.count("access.block_users"), 0);

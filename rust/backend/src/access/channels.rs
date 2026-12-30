@@ -899,6 +899,18 @@ impl Handle for LeaveChannel {
     }
 }
 
+/// Whoever is blocked now.
+fn kept_out(overrides: &[Override]) -> BTreeSet<Id> {
+    let denied = overrides
+        .iter()
+        .filter(|entry| !entry.deny.both(VIEW).is_empty());
+    let people = denied.filter_map(|entry| match &entry.target {
+        Target::Member(id) => Some(id.clone()),
+        Target::Role(_) => None,
+    });
+    people.collect()
+}
+
 /// Blocks exactly these people: each gets a denial of `ViewChannel`, and
 /// everyone else loses it. Other bits stay as they are. Returns the new
 /// overrides and who was blocked before.
@@ -938,8 +950,17 @@ impl Handle for BlockUsers {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let actor = manage_channel(ctx, &self.channel).await?;
         let scope = Scope::Channel(self.channel.clone());
-        let blocked: BTreeSet<Id> = self.users.into_iter().collect();
+        if self.block.iter().any(|user| self.unblock.contains(user)) {
+            return Err(Error::invalid(
+                "Nobody can be kept out and let in at the same time.",
+            ));
+        }
+        // Nobody else changes them until this commits, so everybody who isn't named stays as they
+        // are.
         let before = store::overrides(ctx.db(), &scope).await?;
+        let mut blocked = kept_out(&before);
+        blocked.retain(|user| !self.unblock.contains(user));
+        blocked.extend(self.block);
         let (after, already) = block(&before, &blocked);
         check_overrides(ctx.db(), &actor, &before, &after).await?;
         save_overrides(ctx.db(), &scope, &after).await?;

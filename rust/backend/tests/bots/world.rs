@@ -135,6 +135,16 @@ pub async fn look(server: &Fixture, bot: &Id) -> Bot {
     bots.into_iter().find(|found| found.id == *bot).unwrap()
 }
 
+/// Keeps people out of a channel, or lets them in again.
+pub fn keep_out(channel: &str, block: &[&str], unblock: &[&str]) -> BlockUsers {
+    let all = |users: &[&str]| users.iter().map(|user| id(user)).collect();
+    BlockUsers {
+        channel: id(channel),
+        block: all(block),
+        unblock: all(unblock),
+    }
+}
+
 /// The channels where the bot may be.
 pub async fn places(server: &Fixture, bot: &Id) -> Option<Vec<Id>> {
     let question = GetGrants { bot: bot.clone() };

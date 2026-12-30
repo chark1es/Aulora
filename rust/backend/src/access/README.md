@@ -101,6 +101,9 @@ This is the proposal for question Q7, built as the default. The owner can still 
 - `ManageEmoji`, `EmbedLinks`, `DeafenMembers` and `MoveMembers` are retired. Stored bits stay, and
   nobody can add them.
 - `MuteMembers` and `MoveMembers` still end calls, through `Permissions::ends_calls`.
+- **Nobody undoes what another manager has just done.** `block_users` names only who is kept out or let in. Whoever
+  replaces a whole list, such as overrides, the rights of a role or the order of roles, sends what they saw in
+  `before`, and gets a conflict if it is another one by now.
 - Muting someone needs the new `ModerateAudio`, bit 50. Nobody has it until a role or an override
   grants it by name, not even owners and administrators. An owner can assign themselves a role with
   it. To give it to them automatically, remove it from `Permissions::EXPLICIT`.

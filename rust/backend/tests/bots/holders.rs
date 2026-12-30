@@ -134,12 +134,8 @@ async fn whoever_loses_a_channel_loses_the_bot_that_reads_it() {
         return;
     };
     let bot = talking(&server, "Helper").await;
-    let keep_out = |channel: &str, users: Vec<Id>| BlockUsers {
-        channel: id(channel),
-        users,
-    };
     let own = token_of(&server, "admin", &bot.id).await;
-    run(&server, "owner", keep_out("random", vec![id("admin")]))
+    run(&server, "owner", keep_out("random", &["admin"], &[]))
         .await
         .unwrap();
     assert_eq!(answers(&server, &own).await, OVER);
@@ -147,14 +143,14 @@ async fn whoever_loses_a_channel_loses_the_bot_that_reads_it() {
 
     // One that somebody else made goes on, whatever `admin` loses.
     let owners = token_of(&server, "owner", &bot.id).await;
-    run(&server, "owner", keep_out("random", vec![]))
+    run(&server, "owner", keep_out("random", &[], &["admin"]))
         .await
         .unwrap();
-    run(&server, "owner", keep_out("random", vec![id("admin")]))
+    run(&server, "owner", keep_out("random", &["admin"], &[]))
         .await
         .unwrap();
     assert_eq!(answers(&server, &owners).await, WORKS);
-    run(&server, "owner", keep_out("random", vec![]))
+    run(&server, "owner", keep_out("random", &[], &["admin"]))
         .await
         .unwrap();
 
@@ -174,7 +170,7 @@ async fn whoever_loses_a_channel_loses_the_bot_that_reads_it() {
         user: bot.user.clone(),
     };
     run(&server, "owner", join).await.unwrap();
-    run(&server, "owner", keep_out("general", vec![id("mira")]))
+    run(&server, "owner", keep_out("general", &["mira"], &[]))
         .await
         .unwrap();
     assert_eq!(answers(&server, &own).await, WORKS);
@@ -210,16 +206,10 @@ async fn whoever_loses_a_channel_loses_the_bot_that_only_sees_it() {
     grant(&server, "admin", &bot.id, blind, None).await.unwrap();
 
     let own = token_of(&server, "admin", &bot.id).await;
-    let block = BlockUsers {
-        channel: id("random"),
-        users: vec![id("admin")],
-    };
+    let block = keep_out("random", &["admin"], &[]);
     run(&server, "owner", block).await.unwrap();
     assert_eq!(answers(&server, &own).await, OVER);
-    let open = BlockUsers {
-        channel: id("random"),
-        users: vec![],
-    };
+    let open = keep_out("random", &[], &["admin"]);
     run(&server, "owner", open).await.unwrap();
 
     // They still see this one, and may not join its calls any more.
@@ -308,10 +298,7 @@ async fn whoever_had_a_right_in_one_channel_only_loses_the_bot_with_it() {
     };
     run(&server, "owner", new).await.unwrap();
     assert_eq!(works().await, WORKS);
-    let nobody = BlockUsers {
-        channel: id("general"),
-        users: vec![],
-    };
+    let nobody = keep_out("general", &[], &[]);
     run(&server, "owner", nobody).await.unwrap();
     assert_eq!(works().await, WORKS);
 

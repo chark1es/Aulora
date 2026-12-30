@@ -210,15 +210,18 @@ impl Handle for ArrangeRoles {
             return Err(Error::invalid("Name the roles to arrange."));
         }
         let rank = actor.person.rank();
-        let below: HashSet<String> =
-            sqlx::query_scalar("SELECT id FROM roles WHERE position::bigint < $1 AND id <> $2")
-                .bind(rank)
-                .bind(EVERYONE)
-                .fetch_all(ctx.db())
-                .await?
-                .into_iter()
-                .collect();
-        let named: HashSet<String> = self.roles.iter().map(|id| id.to_string()).collect();
+        // In the order in which everybody sees them.
+        let now: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM roles WHERE position::bigint < $1 AND id <> $2
+             ORDER BY position DESC, id",
+        )
+        .bind(rank)
+        .bind(EVERYONE)
+        .fetch_all(ctx.db())
+        .await?;
+        let wanted = views::ids(&self.roles);
+        let below: HashSet<&String> = now.iter().collect();
+        let named: HashSet<&String> = wanted.iter().collect();
         if named.len() != self.roles.len() {
             return Err(Error::invalid("A role is named twice."));
         }
@@ -227,6 +230,8 @@ impl Handle for ArrangeRoles {
                 "Name every role below your highest one. They may have changed in the meantime.",
             ));
         }
+        let seen = self.before.as_deref().map(views::ids);
+        check_seen(seen.as_ref(), &now, &wanted)?;
         // From 1 upwards. Whatever stands above moves up together if there
         // isn't room, so nobody's rank changes against it.
         let count = i64::try_from(self.roles.len()).unwrap_or(i64::MAX);
