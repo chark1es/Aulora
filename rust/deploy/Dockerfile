@@ -33,9 +33,7 @@ FROM pdfium-${TARGETARCH} AS pdfium-archive
 FROM rust AS pdfium
 COPY --from=pdfium-archive /pdfium.tgz /pdfium.tgz
 # For Chinese, Japanese and Korean whose own font isn't in a PDF.
-ADD --checksum=sha256:56d3edfb377a8bc3c4b77f4476405c770173c0e31221ad7c77d0a8e1f3039a3e \
-  https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/5fdb80059e6cb1ffb3590ac3415c9072c1a8b17c/data/fonts/DroidSansFallback.ttf /DroidSansFallback.ttf
-COPY pdf-pages/DroidSansFallback-NOTICE.txt /DroidSansFallback-NOTICE.txt
+COPY pdf-pages/DroidSansFallback.ttf pdf-pages/DroidSansFallback-NOTICE.txt /
 # For Greek, Cyrillic and Hebrew.
 ADD --checksum=sha256:7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0 \
   https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz /liberation.tgz
