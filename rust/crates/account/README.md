@@ -70,7 +70,8 @@ from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::
   `Account::is_leaving` until the mark or the deletion is sure. Show that. Then `Accounts::parted` names it, and
   `Accounts::sign_out` ends the session and says `Told::Left`. `Desk` does the last two by itself.
 - **Nothing is sent once somebody has agreed to leave.** `Accounts::leave` ends the connection at once, and nothing can
-  be asked or changed for that account any more, however long the device takes to forget the sign-in.
+  be asked or changed for that account any more, however long the device takes to forget the sign-in. What still waits
+  in the connection doesn't leave either.
 - **Nothing that draws waits for the disk.** All of these marks go through `Notes`, one thread that keeps their order.
   Give the same one to `Net::noting` and to an app's own stores.
 - **A second process of the app** can read the key store too, such as the one for pushes on an iPhone. `Here` is a

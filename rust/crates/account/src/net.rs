@@ -13,7 +13,10 @@ use reqwest::{
 };
 use rustls::{ClientConfig, client::danger::ServerCertVerifier, crypto::CryptoProvider};
 use serde_json::Value;
-use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
+use tokio::{
+    sync::{mpsc::UnboundedReceiver, oneshot},
+    time::timeout,
+};
 use tokio_tungstenite::{
     Connector, connect_async_tls_with_config,
     tungstenite::{
@@ -154,6 +157,7 @@ impl Server {
         &self,
         token: &Secret,
         mut frames: UnboundedReceiver<String>,
+        mut closed: oneshot::Receiver<()>,
         received: impl Fn(Frame, usize) -> bool,
     ) -> End {
         let Ok(mut request) = self.origin.socket().into_client_request() else {
@@ -171,9 +175,7 @@ impl Server {
         let connecting = connect_async_tls_with_config(request, Some(config), true, connector);
         let connected = tokio::select! {
             connected = timeout(CONNECT, connecting) => connected,
-            // Nobody sends a frame before it is open, so this only ends with the app's
-            // patience.
-            None = frames.recv() => return End::Asked,
+            _ = &mut closed => return End::Asked,
         };
         let mut socket = match connected {
             Ok(Ok((socket, _))) => socket,
@@ -188,17 +190,27 @@ impl Server {
         };
         loop {
             tokio::select! {
-                frame = frames.recv() => match frame {
-                    Some(text) => {
-                        if socket.send(Message::text(text)).await.is_err() {
-                            return End::Closed(None);
-                        }
-                    }
-                    None => {
-                        let _ = timeout(GOODBYE, socket.close(None)).await;
+                // Ahead of the frames that still wait.
+                biased;
+                _ = &mut closed => {
+                    let _ = timeout(GOODBYE, socket.close(None)).await;
+                    return End::Asked;
+                }
+                frame = frames.recv() => {
+                    let Some(text) = frame else {
                         return End::Asked;
+                    };
+                    let sent = tokio::select! {
+                        biased;
+                        // On a slow line this can take long. A polite end would send the rest of it
+                        // first, and half a frame is nothing to the server.
+                        _ = &mut closed => return End::Asked,
+                        sent = socket.send(Message::text(text)) => sent,
+                    };
+                    if sent.is_err() {
+                        return End::Closed(None);
                     }
-                },
+                }
                 message = socket.next() => match message {
                     Some(Ok(Message::Text(text))) => {
                         // A frame from a newer server that this can't read is skipped.
