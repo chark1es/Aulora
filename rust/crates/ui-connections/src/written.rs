@@ -33,10 +33,21 @@ impl Written {
 
     /// Someone typed here.
     pub fn typed(&mut self, model: &Entity<Model>, cx: &mut App) {
-        let value = self.field.value(cx);
+        let mut value = self.field.value(cx);
         // Only text that was compared with the draft once can replace it.
         if self.known.is_none() && value.is_empty() || self.known.as_ref() == Some(&value) {
             return;
+        }
+        if self.known.is_none() {
+            // The device can have said what was there before these letters are reported.
+            let services = model.read(cx).services(cx);
+            let there = services.and_then(|services| services.draft(&self.name));
+            let there = there.filter(|there| !there.is_empty() && **there != *value);
+            let both = there.map(|there| format!("{there}\n\n{value}"));
+            if let Some(both) = both {
+                value = both.into();
+                self.field.set_value(value.clone(), cx);
+            }
         }
         self.known = Some(value.clone());
         let (name, text) = (self.name.clone(), value.to_string());

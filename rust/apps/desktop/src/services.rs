@@ -95,6 +95,56 @@ fn a_comment_is_written_and_sent_with_the_keyboard_alone(cx: &mut TestAppContext
     assert!(page.contains("This conversation is locked."), "{page}");
 }
 
+/// They connect another GitHub account before they send what they have begun.
+#[gpui::test]
+fn a_comment_goes_out_under_another_name_only_after_a_yes(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.answer("connections.list", &connection("active"), cx);
+    stage.go("github/pull/ridgeline~maps~7", cx);
+    let detail = json!({
+        "item": {
+            "repository": "ridgeline/maps", "number": 7, "kind": "pull", "title": "Faster maps",
+            "state": "open", "draft": false, "url": "https://github.com/ridgeline/maps/pull/7",
+            "author": "eli", "labels": [], "updatedAt": "2027-01-15T08:00:00Z",
+        },
+        "body": "", "createdAt": "2027-01-15T08:00:00Z", "assignees": [], "comments": 0,
+        "pull": null,
+    });
+    stage.answer("github/item", &detail, cx);
+    stage.answer("github/comments", &json!({"items": [], "more": false}), cx);
+    assert!(stage.page(cx).contains("You write as mira."));
+    stage.tab_to("Write a comment", cx);
+    type_in(stage.window, "Looks good", cx);
+
+    let mut other = connection("active");
+    other[0]["id"] = json!("c2");
+    other[0]["account"] = json!({"id": "8", "name": "mira-work"});
+    let event = Server::Event {
+        stream: "user:mira".into(),
+        seq: 2,
+        kind: "connection".into(),
+        data: Some(json!({})),
+    };
+    stage.hear(event, cx);
+    stage.answer("connections.list", &other, cx);
+    stage.page(cx);
+    stage.tab_to("Comment", cx);
+    stage.press("enter", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Send it as mira-work?"), "{page}");
+    assert!(stage.left("github.comment").is_empty());
+    stage.tab_to("Send as mira-work", cx);
+    stage.press("enter", cx);
+    stage.wait("the comment", cx, |this, _| {
+        this.left("github.comment").len() == 1
+    });
+    let args = stage.left("github.comment")[0]["args"].clone();
+    assert_eq!(
+        (&args["account"], &args["body"]),
+        (&json!("8"), &json!("Looks good"))
+    );
+}
+
 /// The page of a transcript with one line, and that line.
 fn shows_transcript(stage: &mut Stage, cx: &mut TestAppContext) -> Value {
     stage.go("meetings/transcript/roof", cx);

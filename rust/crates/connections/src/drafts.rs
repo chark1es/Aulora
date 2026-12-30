@@ -8,6 +8,7 @@ use aulora_storage::{Result, Store};
 
 use crate::{
     Ctx, Part,
+    authors::SLOT as AUTHORS,
     cabinet::{Came, Job, stream},
     letters::has_refused,
 };
@@ -21,7 +22,7 @@ const WRITTEN: &str = "connections.drafts";
 const ON_ITS_WAY: &str = "connections.draft.meeting.once";
 /// Where this crate keeps something of its own among the drafts. Nobody has written that: the words
 /// of a meeting on its way are in its draft too, and nobody has to hear of them twice.
-pub const OWN_SLOTS: [&str; 2] = [WRITTEN, ON_ITS_WAY];
+pub const OWN_SLOTS: [&str; 3] = [WRITTEN, ON_ITS_WAY, AUTHORS];
 const UNKEPT: &str = "What you write here can’t be saved on this device. It’s gone when you quit.";
 const AGAIN: &str = "What you began here before is back.";
 /// What a view says while [`Services::is_draft_unknown`](crate::Services::is_draft_unknown).

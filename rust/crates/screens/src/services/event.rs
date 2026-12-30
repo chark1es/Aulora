@@ -126,6 +126,15 @@ impl Writing {
         })
     }
 
+    /// Whether it changes this very event, and not another time of its series.
+    pub fn is_about(&self, event: &Event) -> bool {
+        let Rough {
+            of, calendar, at, ..
+        } = &self.rough;
+        of.as_ref()
+            .is_some_and(|(id, _)| invite::is_one(event, (calendar, id), at.as_ref()))
+    }
+
     /// Nothing if there is none, or if another version wrote it and this one can't read it.
     pub fn read(text: &str) -> Option<Self> {
         let rough = serde_json::from_str(text).ok()?;

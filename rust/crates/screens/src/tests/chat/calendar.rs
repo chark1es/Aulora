@@ -399,6 +399,85 @@ fn a_change_of_a_series_says_which_times_it_is_for() {
     assert_eq!((&args["reach"], &args["at"]), (&json!("all"), &start));
 }
 
+/// All times of a series share the ID of their event.
+#[test]
+fn a_draft_for_one_time_of_a_series_is_not_taken_for_another() {
+    let mut late = series();
+    late["title"] = json!("Late standup");
+    let start = NOW.unix + 5 * HOUR;
+    late["start"]["at"] = json!(start);
+    late["end"]["at"] = json!(start + HOUR);
+    let all = [series(), late];
+    let mut phone = Phone::new().with_events("write", &all);
+    phone.press("Calendar");
+    phone.answer(EVENTS, events(&all));
+    phone.press("Standup");
+    phone.press("Change");
+    let before = "“Standup” · Today, 09:00 to 09:30";
+    assert_eq!(phone.row("What you change").detail, before);
+    phone.put(&FORM, 0, "Sit-down");
+    phone.act(&Action::Back);
+    // The same one goes on without a word.
+    phone.press("Change");
+    assert!(!status(&mut phone.client).contains("began before"));
+    phone.act(&Action::Back);
+    phone.act(&Action::Back);
+    phone.press("Late standup");
+    phone.press("Change");
+    assert!(status(&mut phone.client).contains("began before"));
+    assert_eq!(phone.row("What you change").detail, before);
+    phone.button(&FORM, "Discard");
+    phone.press("Discard");
+
+    // What is on its way for one of them says nothing on the page of the other.
+    phone.press("Delete");
+    phone.press("Only this one");
+    phone.press("Delete without a mail");
+    let is_going = |phone: &mut Phone| {
+        let titles = titles(&mut phone.client);
+        titles
+            .iter()
+            .any(|title| title.starts_with("Deleting “Late standup”"))
+    };
+    phone.press("Standup");
+    assert!(!is_going(&mut phone));
+    phone.act(&Action::Back);
+    phone.press("Late standup");
+    assert!(is_going(&mut phone));
+}
+
+/// They only change the title, before and after a journey.
+#[test]
+fn whoever_travels_with_an_unfinished_change_moves_no_event() {
+    for ends in [false, true] {
+        let mut phone = Phone::new().scheduled("write");
+        phone.press("Calendar");
+        phone.answer(EVENTS, events(&[standup(), trip()]));
+        phone.press("Standup");
+        phone.press("Change");
+        phone.put(&FORM, 0, "Sit-down");
+        assert_eq!(phone.row("Starts at").detail, "09:00");
+        if ends {
+            phone.is_left();
+            phone = phone.again().scheduled("write");
+        }
+        phone
+            .client
+            .use_zone("Europe/Helsinki".into(), |_| 2 * HOUR);
+        if ends {
+            phone.press("Calendar");
+            phone.press("Go on with your event");
+        }
+        phone.pass(0);
+        assert_eq!(phone.row("Starts at").detail, "11:00");
+        phone.button(&FORM, "Save");
+        let draft = phone.args("calendar.update")["draft"].clone();
+        assert_eq!(draft["title"], "Sit-down");
+        assert_eq!(draft["start"], standup()["start"]);
+        assert_eq!(draft["end"], standup()["end"]);
+    }
+}
+
 #[test]
 fn someone_answers_an_invitation_with_a_note() {
     let dinner = || {

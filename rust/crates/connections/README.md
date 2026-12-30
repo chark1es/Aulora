@@ -50,6 +50,9 @@ Tell it what happens:
   `start_without_draft`. The store is asked again by itself, and nothing is written over it before.
 - **A comment names its GitHub account,** because everybody sees who has written it. `try_again` keeps it. If another
   one is connected by now, `other_author` has its name: ask with that name before `send_as`.
+- **A comment is begun with one account,** and `aulora-connections` keeps which one beside its draft. `commenter` has
+  the name to show where somebody writes. If `other_commenter` has one, ask with it before `comment_as`: `comment` sends
+  nothing then.
 - **It asks before `agree`,** with the name of the account, from `connect::confirm`.
 
 A meeting is planned and changed with `plan` and `replan`. Its draft has the name `meeting` in every client. They return

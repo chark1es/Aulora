@@ -10,7 +10,7 @@ use aulora_client_connections::{
     day::{Date, Offset, clock as show_clock, local, read_clock},
     event::soon,
     meeting::{Door, ELSEWHERE, Form, NEWER, NO_BASE, NOTE_FOR_ALL, Note, invitees},
-    words::length,
+    words::{DRAFTED, length},
 };
 use aulora_connections::{Hosted, Loaded, Meetings, Say, Services};
 use aulora_ui_gpui::{
@@ -401,6 +401,11 @@ impl MeetingsView {
         if self.draft(cx).is_some() {
             // Another one must not take its place.
             self.begin(w, cx);
+            if let Some(plan) = &mut self.plan
+                && plan.rough.of.as_ref() != Some(&meeting.id)
+            {
+                plan.problem = Some(DRAFTED.into());
+            }
             return;
         }
         let Some(model) = &self.model else { return };

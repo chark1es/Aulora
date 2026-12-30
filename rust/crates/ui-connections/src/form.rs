@@ -197,6 +197,32 @@ impl EventForm {
         }
     }
 
+    /// Shows the same moments as the clocks here do by now. See [`Form::keep_up`].
+    pub fn keep_up(&mut self, offset: Offset, cx: &mut App) {
+        // Half of a time stands for nothing.
+        if self.when().is_err() || !self.rough.form.keep_up(offset) {
+            return;
+        }
+        let new = typed(&self.rough.form);
+        let before = std::mem::replace(&mut self.rough.typed, new);
+        let times = self.times.iter().zip(&before).zip(&self.rough.typed);
+        take_over(times.map(|((field, before), now)| (field, before, now)), cx);
+    }
+
+    /// Which event it changes, as that was. Nothing for a new one.
+    pub fn before(&self, today: Date, offset: Offset) -> Option<String> {
+        self.rough.form.before(today, offset)
+    }
+
+    /// Whether it changes this very event, and not another time of its series.
+    pub fn is_about(&self, event: &Event) -> bool {
+        let rough = &self.rough;
+        rough
+            .of
+            .as_ref()
+            .is_some_and(|(id, _)| invite::is_one(event, (&rough.calendar, id), rough.at.as_ref()))
+    }
+
     pub fn text(&self) -> String {
         serde_json::to_string(&self.rough).unwrap_or_default()
     }
