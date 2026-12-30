@@ -136,9 +136,11 @@ follow() {
   get -H 'content-type: application/json' -d "{\"code\":\"$1\"}" $api/v2/guest/preview
 }
 # The page is the same for both, and this is what it asks. The export is older than
-# this day, so the meeting and its link get their time back first.
+# this day, so the meeting and its link get their time back first. And a link works only
+# while whoever made it may join calls, which nobody in this export may.
 follow "$code" | has '"code":"not_found"'
 sql "UPDATE workspace SET settings = settings || '{\"addons\": [\"guestCalls\", \"scheduledCalls\"]}'"
+sql "UPDATE roles SET permissions = permissions | (1 << 23) WHERE id = 'everyone'"
 sql "UPDATE guest_links SET expires_at = 9e15 WHERE meeting_id = 'sc1'"
 sql "UPDATE meetings SET starts_at = (extract(epoch FROM now()) * 1000)::bigint + 3600000 WHERE id = 'sc1'"
 follow "$code" > "$work/guest"

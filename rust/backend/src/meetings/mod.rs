@@ -172,7 +172,7 @@ impl Cleanup for Endings {
             ctx.emit(STREAM, "meetings", json!({"user": user}));
             turn::Copies::check(ctx).await?;
         }
-        Ok(())
+        guests::tell_again(ctx, user, None).await
     }
 }
 

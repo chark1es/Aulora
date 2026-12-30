@@ -2326,6 +2326,31 @@ fn a_host_sees_who_waits_and_an_old_answer_takes_nobody_away() {
 }
 
 #[test]
+fn guests_go_from_the_screen_of_whoever_loses_their_call() {
+    let mut app = App::online();
+    app.snapshot("meetings", meetings(&[hosted()]));
+    let there = lobby("call", &["Ada"])["lobby"].clone();
+    app.answer("guests.lobby", there.clone());
+    assert_eq!(waits(&app), ["Ada"]);
+    let gone = json!({"call": "call", "lobby": null});
+    app.event("meetings", "lobby", gone.clone());
+    assert!(waits(&app).is_empty());
+    assert!(!app.services.guests().lobbies().answers(&id("call")));
+
+    // They look again. An answer from before the next loss doesn't bring anybody back.
+    app.call(|services, accounts, now| services.open_lobby(accounts, &id("call"), now));
+    let (ticket, _) = app.request("guests.lobby");
+    app.event("meetings", "lobby", gone);
+    app.reply(ticket, 200, there.to_string());
+    assert!(waits(&app).is_empty());
+    app.answer("guests.lobby", json!(null));
+    assert!(!app.services.guests().lobbies().answers(&id("call")));
+    // Once they answer for them again, the stream says so.
+    app.event("meetings", "lobby", lobby("call", &["Ada"]));
+    assert_eq!(waits(&app), ["Ada"]);
+}
+
+#[test]
 fn a_link_is_shown_once_and_the_server_sees_only_its_code() {
     let mut app = App::online();
     app.snapshot("meetings", meetings(&[hosted()]));

@@ -67,6 +67,8 @@ pub enum Stand {
     Revoked,
     Expired,
     UsedUp,
+    /// Whoever made it may not join there now.
+    Paused,
 }
 
 #[must_use]
@@ -77,6 +79,8 @@ pub fn stand(link: &GuestLink, now: i64) -> Stand {
         Stand::Expired
     } else if link.uses >= link.max_uses {
         Stand::UsedUp
+    } else if link.paused {
+        Stand::Paused
     } else {
         Stand::Works
     }
@@ -90,7 +94,14 @@ impl Stand {
             Self::Revoked => "Revoked",
             Self::Expired => "Expired",
             Self::UsedUp => "Used up",
+            Self::Paused => "Paused while whoever made it can’t join",
         }
+    }
+
+    /// A paused link can work again by itself.
+    #[must_use]
+    pub fn can_be_revoked(self) -> bool {
+        matches!(self, Self::Works | Self::Paused)
     }
 }
 
@@ -115,6 +126,12 @@ impl Lobbies {
             Some(lobby) => self.0.insert(call, lobby),
             None => self.0.remove(&call),
         };
+    }
+
+    /// The calls whose guests this person answers for.
+    #[must_use]
+    pub fn calls(&self) -> Vec<Id> {
+        self.0.keys().cloned().collect()
     }
 
     /// Whether this person answers for the guests of a call.
@@ -173,6 +190,7 @@ mod tests {
             max_uses: 2,
             uses: 0,
             revoked: false,
+            paused: false,
             label: None,
         }
     }
@@ -228,7 +246,11 @@ mod tests {
     fn a_link_says_why_it_does_not_work() {
         let mut one = link();
         assert_eq!(stand(&one, 99), Stand::Works);
+        one.paused = true;
+        assert_eq!(stand(&one, 99), Stand::Paused);
+        assert!(stand(&one, 99).can_be_revoked());
         assert_eq!(stand(&one, 100), Stand::Expired);
+        assert!(!stand(&one, 100).can_be_revoked());
         one.uses = 2;
         assert_eq!(stand(&one, 99), Stand::UsedUp);
         one.revoked = true;
@@ -271,6 +293,7 @@ mod tests {
             let pending = lobbies.pending(&call, now);
             pending.map(|guest| guest.name.as_str()).collect()
         };
+        assert_eq!(lobbies.calls(), [call.clone()]);
         assert_eq!(names(9), ["ada", "bo"]);
         assert_eq!(names(10), ["bo"]);
         assert_eq!(lobbies.wake(10), Some(20));

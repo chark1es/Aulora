@@ -8,6 +8,7 @@ mod page;
 pub(super) use host::{lobby, lobby_changed};
 pub(super) use page::routes;
 
+use super::STREAM;
 use crate::{Ctx, Module, Result, State, access, stored_id};
 use aulora_api::{
     Id,
@@ -15,6 +16,7 @@ use aulora_api::{
     guests::{self as api, GuestStatus},
 };
 use aulora_crypto::{Context, scope};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, PgConnection, Row as _, postgres::PgRow};
 
@@ -174,6 +176,26 @@ pub(super) async fn displaced(ctx: &mut Ctx, guests: &[&Id]) -> Result<()> {
         .bind(ids)
         .execute(ctx.db())
         .await?;
+    Ok(())
+}
+
+/// Whoever answers for guests may be somebody else now: this person, or with `None` anybody.
+/// They get the lobby again, or hear that it isn't theirs, so that no name stays on a screen. For
+/// one call, or for each that has guests.
+pub(super) async fn tell_again(ctx: &mut Ctx, user: Option<&Id>, call: Option<&Id>) -> Result<()> {
+    let now = ctx.now;
+    let calls: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT call_id FROM guests
+         WHERE status IN ('pending', 'admitted') AND expires_at > $1 AND call_id IS NOT NULL
+            AND ($2::text IS NULL OR call_id = $2) ORDER BY call_id",
+    )
+    .bind(now)
+    .bind(call.map(Id::as_str))
+    .fetch_all(ctx.db())
+    .await?;
+    for call in calls {
+        ctx.emit(STREAM, "lobby", json!({"call": call, "user": user}));
+    }
     Ok(())
 }
 

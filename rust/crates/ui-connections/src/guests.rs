@@ -201,7 +201,7 @@ impl GuestsView {
             let words = format!("{label}: {}", about(link, stands, now, offset));
             line()
                 .child(look.text(&id, words).flex_1())
-                .when(stands == Stand::Works, |x| {
+                .when(stands.can_be_revoked(), |x| {
                     x.child(
                         look.button(&format!("{id}.revoke"), "Revoke", Kind::Quiet, revoke)
                             .aria_label(format!("Revoke the link: {label}")),
@@ -434,10 +434,14 @@ mod tests {
             max_uses: 5,
             uses: 2,
             revoked: false,
+            paused: false,
         };
         let words = |link: &GuestLink, now| about(link, stand(link, now), now, &|_| 0);
         assert_eq!(words(&link, 0), "2 of 5 let in, works until Today, 01:30");
         assert_eq!(words(&link, 91 * 60_000), "Expired, 2 of 5 let in");
+        link.paused = true;
+        let paused = "Paused while whoever made it can’t join, 2 of 5 let in";
+        assert_eq!(words(&link, 0), paused);
         link.revoked = true;
         assert_eq!(words(&link, 0), "Revoked, 2 of 5 let in");
     }

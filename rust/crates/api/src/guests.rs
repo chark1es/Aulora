@@ -210,6 +210,9 @@ pub struct GuestLink {
     /// Guests who were let in with it.
     pub uses: i32,
     pub revoked: bool,
+    /// Whoever made it may not join there now, so it lets nobody in. It works again once they may.
+    #[serde(default)]
+    pub paused: bool,
     pub label: Option<String>,
 }
 
@@ -233,12 +236,14 @@ pub struct Lobby {
     pub admitted: Vec<LobbyGuest>,
 }
 
-/// The event `lobby` of the `meetings` stream, only for those in charge of it.
+/// The event `lobby` of the `meetings` stream.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LobbyChange {
     pub call: Id,
-    pub lobby: Lobby,
+    /// `None` for whoever isn't in charge of this call's guests. They may have been until now, so
+    /// the client has to forget them.
+    pub lobby: Option<Lobby>,
 }
 
 macro_rules! requests {
@@ -259,8 +264,9 @@ macro_rules! requests {
 }
 
 requests! { Command:
-    /// For the call of a channel or for a meeting. Needs `CreateGuestLinks`. The
-    /// client makes the code and shows the link. It can't be shown again.
+    /// For the call of a channel or for a meeting. Needs `CreateGuestLinks`, and
+    /// whoever makes it has to be able to join there themselves. The client makes
+    /// the code and shows the link. It can't be shown again.
     CreateGuestLink("guests.create_link") -> GuestLink {
         code: String,
         #[serde(default)]
@@ -276,7 +282,8 @@ requests! { Command:
         #[serde(default)]
         max_uses: Option<i32>,
     }
-    /// Guests who are already in stay.
+    /// Guests who are already in stay. Whoever holds `ManageGuestAccess` can end
+    /// every link, also one to a place that they don't see.
     RevokeGuestLink("guests.revoke_link") -> () {
         link: Id,
     }

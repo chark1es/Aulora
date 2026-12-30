@@ -125,10 +125,26 @@ impl Guests {
             return false;
         }
         if let Ok(LobbyChange { call, lobby }) = serde_json::from_value(data.clone()) {
-            self.set(call, Some(lobby));
+            match lobby {
+                Some(_) => self.set(call, lobby),
+                None => self.lose(ctx, call),
+            }
             ctx.changed(Part::Guests);
         }
         true
+    }
+
+    /// Its guests aren't this person's business now. They can be again, such as from inside the
+    /// call, so it counts as a call that nobody has asked about.
+    fn lose(&mut self, ctx: &mut Ctx<'_>, call: Id) {
+        self.known.retain(|known| *known != call);
+        let asked = self.looks.len();
+        self.looks.retain(|(_, own)| *own != call);
+        // The answer that is on its way can be older than this.
+        if self.looks.len() < asked {
+            self.look(ctx, &call);
+        }
+        self.lobbies.set(call, None);
     }
 
     fn set(&mut self, call: Id, lobby: Option<Lobby>) {

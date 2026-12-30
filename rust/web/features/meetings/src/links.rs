@@ -87,7 +87,7 @@ pub fn links(book: Book) -> AnyView {
             <ul role="list" class="rows" aria-label="Links">
                 <For
                     each=move || all.get()
-                    key=|link| (link.id.clone(), link.revoked, link.uses)
+                    key=|link| (link.id.clone(), link.revoked, link.paused, link.uses)
                     let(link)
                 >
                     {one_link(book, link, load)}
@@ -160,7 +160,7 @@ fn one_link(
                 <span>{label}</span>
                 <span class="hint">{words}</span>
             </span>
-            <Show when=move || stands.get() == Stand::Works>
+            <Show when=move || stands.get().can_be_revoked()>
                 <button class="button" type="button" aria-label=about.clone() on:click=revoke>
                     "Revoke"
                 </button>
