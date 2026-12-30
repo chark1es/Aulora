@@ -351,6 +351,50 @@ pub enum CellContent {
     Error(String),
 }
 
+/// A formula without what Google can write in its own way: capitals, and blanks that part
+/// nothing. What stands in quotes, such as a text or the name of a sheet, stays as it is.
+fn plain(formula: &str) -> String {
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '$');
+    let mut made = String::with_capacity(formula.len());
+    let (mut quote, mut blank) = (None, false);
+    for c in formula.chars() {
+        if quote.is_some() {
+            made.push(c);
+            // One that is doubled closes, and opens again.
+            quote = quote.filter(|own| *own != c);
+            continue;
+        }
+        if c.is_whitespace() {
+            blank = true;
+            continue;
+        }
+        // Between two areas, a blank means what both have.
+        let apart = made.chars().next_back().is_some_and(|last| match last {
+            ')' => c == '(' || word(c),
+            last => word(last) && word(c),
+        });
+        if std::mem::take(&mut blank) && apart {
+            made.push(' ');
+        }
+        quote = matches!(c, '"' | '\'').then_some(c);
+        made.extend(c.to_uppercase());
+    }
+    made
+}
+
+impl CellContent {
+    /// Whether a Google Sheet can give this back as `found` after it was written there. Both the
+    /// server and whoever waits for it ask that.
+    pub fn arrives_as(&self, found: &Self) -> bool {
+        match (self, found) {
+            (Self::Formula(a), Self::Formula(b)) => plain(a) == plain(b),
+            // An empty text is no text.
+            (Self::Text(text), Self::Empty) => text.is_empty(),
+            (a, b) => a == b,
+        }
+    }
+}
+
 /// What a formula gives.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "is", rename_all = "snake_case", rename_all_fields = "camelCase")]
@@ -979,6 +1023,24 @@ mod tests {
         let extra =
             json!({"change": "remove_paragraph", "paragraph": 1, "seen": "", "force": true});
         assert!(serde_json::from_value::<WordEdit>(extra).is_err());
+    }
+
+    #[test]
+    fn a_formula_is_the_same_only_if_it_means_the_same() {
+        let formula = |text: &str| CellContent::Formula(text.into());
+        for (a, b, same) in [
+            ("sum( a1 , B2 )", "SUM(A1,B2)", true),
+            ("IF(A1 > 1, 2, 3)", "if (A1>1,2,3)", true),
+            ("\"New York\"", "\"NEWYORK\"", false),
+            ("\"a\"&B1", "\"A\"&B1", false),
+            ("\"a \"\"b\"\" c\"", "\"a \"\"B\"\" c\"", false),
+            ("\"a\"\"\" & b1", "\"a\"\"\"&B1", true),
+            ("'My Sheet'!a1", "'My Sheet'!A1", true),
+            ("'My Sheet'!A1", "'MySheet'!A1", false),
+            ("SUM(A1:B2 B1:C3)", "SUM(A1:B2B1:C3)", false),
+        ] {
+            assert_eq!(formula(a).arrives_as(&formula(b)), same, "{a} and {b}");
+        }
     }
 
     /// What a client saw goes back with its edit, and has to be the same number.

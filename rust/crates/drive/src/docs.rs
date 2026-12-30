@@ -48,6 +48,8 @@ const KNOWN: usize = 12;
 const LOOKED: usize = 4;
 /// After so many versions that others have made meanwhile, somebody is asked.
 const ROUNDS: u32 = 3;
+/// So many saves are kept to compare a reading with, if none comes that has them.
+const LANDED: usize = 64;
 
 const TRASHED: &str = "This document is in Google’s trash.";
 const CHANGED: &str = "Others have changed the document since you looked at it.";
@@ -90,6 +92,17 @@ struct Known {
 }
 
 impl Known {
+    fn new(of: &GoogleContent, cells: Cells, from: usize) -> Self {
+        Self {
+            revision: of.revision.clone(),
+            tab: of.tab.clone(),
+            cells,
+            tabs: of.tabs.clone(),
+            content: Arc::new(of.content.clone()),
+            from,
+        }
+    }
+
     fn question(&self, doc: &Id) -> Option<ReadGoogle> {
         let own = self.tabs.iter().find(|tab| tab.id == self.tab);
         let Cells { at, count } = self.cells;
@@ -101,6 +114,8 @@ impl Known {
 struct Check {
     round: u64,
     left: Vec<Known>,
+    /// Those that are read, as they are now.
+    done: Vec<Known>,
     /// The first of them, which mostly is what is on screen.
     first: Option<(Cells, GoogleContent)>,
 }
@@ -136,11 +151,12 @@ pub struct Doc {
     session: Option<Session>,
     /// What each revision has become by a save from here alone.
     own: BTreeMap<String, String>,
-    /// All that was saved from here, and how much of it the reading that is here can lack, and the
-    /// one that is on its way.
+    /// What was saved from here and isn't in every reading that counts. The reading that is here can
+    /// lack it from this one on, and so can the one that is on its way. Nothing if there is none, or
+    /// too much was saved since.
     landed: Vec<Edits>,
-    read_from: usize,
-    next_from: usize,
+    read_from: Option<usize>,
+    next_from: Option<usize>,
     known: Vec<Known>,
     /// The revision that was on screen when the first thing that isn't saved was typed.
     since: Option<String>,
@@ -324,7 +340,7 @@ impl Doc {
             return;
         }
         self.round = hub.number();
-        self.next_from = self.landed.len();
+        self.next_from = Some(self.landed.len());
         let (doc, round) = (self.id.clone(), self.round);
         self.problem = None;
         if self.is_sheet() {
@@ -407,8 +423,8 @@ impl Docs {
                 session: None,
                 own: BTreeMap::new(),
                 landed: vec![],
-                read_from: 0,
-                next_from: 0,
+                read_from: None,
+                next_from: None,
                 known: vec![],
                 since: None,
                 checked: None,
@@ -512,6 +528,7 @@ impl Docs {
         if let Some(doc) = self.open.get_mut(id) {
             doc.tab = Some(tab);
             (doc.reading, doc.next, doc.cells) = (None, None, None);
+            doc.read_from = None;
             // A sheet is compared by the cells that are known, and the tab of a document can't be.
             doc.quiet &= !doc.known.is_empty();
             doc.read(hub);
@@ -528,7 +545,7 @@ impl Docs {
         if let Some(question) = doc.ask_cells(cells) {
             doc.asked = cells;
             doc.round = hub.number();
-            doc.next_from = doc.landed.len();
+            doc.next_from = Some(doc.landed.len());
             let asked = Asked::Cells {
                 doc: id.clone(),
                 round: doc.round,
@@ -658,7 +675,7 @@ impl Docs {
             },
             Ok(Ok(Step::Done)) => {
                 let old = std::mem::replace(&mut doc.reading, doc.next.take());
-                let from = std::mem::replace(&mut doc.read_from, doc.next_from);
+                let from = std::mem::replace(&mut doc.read_from, doc.next_from.take());
                 if std::mem::take(&mut doc.quiet) {
                     doc.settle(hub, old.as_ref(), from, now);
                 }
@@ -685,7 +702,9 @@ impl Docs {
         };
         match answer {
             Ok(cells) => {
-                doc.know(&cells, doc.asked, doc.next_from);
+                if let Some(from) = doc.next_from.take() {
+                    doc.know(&cells, doc.asked, from);
+                }
                 (doc.cells, doc.shown) = (Some(cells), doc.asked);
                 doc.arrived(hub);
             }
@@ -815,6 +834,7 @@ impl Docs {
                 doc.known.clear();
             }
             doc.landed.push(batch);
+            doc.let_go();
         }
         // Nothing but this person's own changes lies between the two, as far as Google says.
         if let (Effect::Saved { .. }, Some(old), Some(new)) = (effect, old, new)
@@ -1081,14 +1101,7 @@ impl Doc {
 
     /// Keeps cells that somebody sees now, or has seen.
     fn know(&mut self, cells: &GoogleContent, at: Cells, from: usize) {
-        let new = Known {
-            revision: cells.revision.clone(),
-            tab: cells.tab.clone(),
-            cells: at,
-            tabs: cells.tabs.clone(),
-            content: Arc::new(cells.content.clone()),
-            from,
-        };
+        let new = Known::new(cells, at, from);
         let mut before = self.known.iter().rev();
         let before = before.find(|old| old.tab == new.tab && old.cells == at);
         // As long as nothing new is seen, what was read elsewhere before still counts.
@@ -1100,6 +1113,34 @@ impl Doc {
             self.known.remove(0);
         }
         self.known.push(new);
+    }
+
+    /// Lets go of what every reading that counts has in it. After too many saves without a new one
+    /// nothing is compared any more, and if something isn't certain, somebody is asked.
+    fn let_go(&mut self) {
+        if self.check.is_some() {
+            return;
+        }
+        if self.landed.len() > LANDED {
+            (self.read_from, self.next_from) = (None, None);
+            self.known.clear();
+        }
+        let known = self.known.iter().map(|known| known.from);
+        let others = [self.read_from, self.next_from].into_iter().flatten();
+        let oldest = known.chain(others).min().unwrap_or(self.landed.len());
+        self.landed.drain(..oldest);
+        for known in &mut self.known {
+            known.from -= oldest;
+        }
+        let others = [&mut self.read_from, &mut self.next_from];
+        for from in others.into_iter().flatten() {
+            *from -= oldest;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn landed(&self) -> usize {
+        self.landed.len()
     }
 
     /// Whether these cells are as they were, but for what was saved from here.
@@ -1153,6 +1194,10 @@ impl Doc {
         let Some(unsaved) = session.unsaved().filter(|_| self.rounds < ROUNDS) else {
             return false;
         };
+        if is_structure(&unsaved) {
+            // It takes along what no reading here shows.
+            return false;
+        }
         let stops = match session.stop() {
             Some(Stop::Read { review }) => review.is_empty(),
             Some(Stop::Moved { .. }) => needs_version(&unsaved),
@@ -1161,7 +1206,9 @@ impl Doc {
         let is_here = match (&unsaved, session.target()) {
             (Edits::Workbook(_), _) => !self.seen_before().is_empty(),
             (_, Target::Google { tab, .. }) => {
-                self.reading.is_some() && tab.as_deref() == self.tab()
+                // A presentation has no tabs.
+                let same = tab.as_deref().is_none_or(|tab| self.tab() == Some(tab));
+                self.read_from.is_some() && self.reading.is_some() && same
             }
             _ => false,
         };
@@ -1192,6 +1239,7 @@ impl Doc {
         self.check = Some(Check {
             round: hub.number(),
             left,
+            done: vec![],
             first: None,
         });
         self.ask_known(hub);
@@ -1220,10 +1268,14 @@ impl Doc {
         let old = check.left.remove(0);
         let same = cells.can_edit && self.has_only_mine(&old, &cells);
         let revision = cells.revision.clone();
+        let new = Known::new(&cells, old.cells, self.landed.len());
+        check.done.push(new);
         let first = check.first.take().unwrap_or((old.cells, cells));
         if !same {
             self.ask(hub, Some(first));
         } else if check.left.is_empty() {
+            // They have all that was saved until now, so nothing older counts any more.
+            self.known = check.done;
             self.goes_on_from(hub, revision, now);
         } else {
             check.first = Some(first);
@@ -1233,9 +1285,9 @@ impl Doc {
     }
 
     /// A document was read again. `old` is what was on screen, with all but the saves after `from`.
-    fn settle(&mut self, hub: &mut Hub, old: Option<&view::Google>, from: usize, now: Now) {
+    fn settle(&mut self, hub: &mut Hub, old: Option<&view::Google>, from: Option<usize>, now: Now) {
         let both = old.and_then(view::Google::seen).zip(self.seen());
-        let same = both.is_some_and(|(old, new)| {
+        let same = both.zip(from).is_some_and(|((old, new), from)| {
             let mine = self.landed.get(from..).unwrap_or_default();
             new.can_edit
                 && (&old.tab, &old.tabs) == (&new.tab, &new.tabs)
@@ -1277,7 +1329,7 @@ impl Doc {
         };
         if let Some((at, cells)) = now.filter(is_shown) {
             // An older one can still be on its way.
-            self.round = hub.number();
+            (self.round, self.next_from) = (hub.number(), None);
             self.know(&cells, at, self.landed.len());
             (self.cells, self.shown) = (Some(cells), at);
             self.arrived(hub);

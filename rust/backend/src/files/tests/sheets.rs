@@ -182,6 +182,8 @@ async fn a_google_sheet_reads_like_a_workbook() {
         ("Big", Some((100_000, 26))),
     ];
     assert_eq!(tabs, expected);
+    // The name says nothing about which sheet it is.
+    assert_eq!(first.tabs[1].sheet, Some(7));
     let book = workbook(&first);
     assert_eq!(cell(book, "A1").unwrap().holds, text("Posten"));
     assert_eq!(cell(book, "B2").unwrap().holds, CellContent::Number(900.0));

@@ -106,7 +106,7 @@ steps that weren't saved and the document as it is now. Read that after the savi
 3. Show `there`, which is in the document already, and `rest`, which has no place any more. Offer to copy the rest: it is
    gone once somebody goes on.
 4. Give `steps` to `Drive::go_on_doc`. It names a formula for a cell that isn't on screen as missing, too, and
-   the same number there: it can be shown in another currency by now. If somebody
+   the same number or a text there: it can be shown in another currency by now, or have parts that look different. If somebody
    is faster once more, nothing is saved and it all comes back.
 5. If other cells of the same revision are here, make a new one, `recall` the old one and `carry` the choices over. So
    a choice for a cell stays when somebody scrolls away from it. Of a newer revision, only `carry` them over, and then

@@ -203,6 +203,7 @@ pub(super) async fn read(
     let window = &found[0];
     let tabs = book.sheets.iter().map(|info| GoogleTab {
         id: info.title.clone(),
+        sheet: Some(info.id),
         title: info.title.clone(),
         level: 0,
         size: info.grid.then_some((info.rows, info.columns)),
@@ -512,46 +513,6 @@ fn same(
     Ok(known.is_some() && stays && looks && !needs.exact)
 }
 
-/// A formula without what Google can write in its own way: capitals, and blanks that part
-/// nothing. What stands in quotes, such as a text or the name of a sheet, stays as it is.
-fn plain(formula: &str) -> String {
-    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '$');
-    let mut made = String::with_capacity(formula.len());
-    let (mut quote, mut blank) = (None, false);
-    for c in formula.chars() {
-        if quote.is_some() {
-            made.push(c);
-            // One that is doubled closes, and opens again.
-            quote = quote.filter(|own| *own != c);
-            continue;
-        }
-        if c.is_whitespace() {
-            blank = true;
-            continue;
-        }
-        // Between two areas, a blank means what both have.
-        let apart = made.chars().next_back().is_some_and(|last| match last {
-            ')' => c == '(' || word(c),
-            last => word(last) && word(c),
-        });
-        if std::mem::take(&mut blank) && apart {
-            made.push(' ');
-        }
-        quote = matches!(c, '"' | '\'').then_some(c);
-        made.extend(c.to_uppercase());
-    }
-    made
-}
-
-fn alike(wanted: &CellContent, found: &CellContent) -> bool {
-    match (wanted, found) {
-        (CellContent::Formula(a), CellContent::Formula(b)) => plain(a) == plain(b),
-        // An empty text is no text.
-        (CellContent::Text(text), CellContent::Empty) => text.is_empty(),
-        (a, b) => a == b,
-    }
-}
-
 fn text(content: &CellContent) -> String {
     match content {
         CellContent::Empty => String::new(),
@@ -595,7 +556,7 @@ impl Sent {
                 })
             };
             let stays = meant.as_ref().is_none_or(same);
-            let is_there = |found: &CellContent| alike(&cell.content, found);
+            let is_there = |found: &CellContent| cell.content.arrives_as(found);
             if stays && found.as_ref().is_some_and(is_there) {
                 continue;
             }
@@ -625,7 +586,7 @@ impl Sent {
             for (_, cell) in self.written.iter().filter(|(_, cell)| cell.sheet == sheet) {
                 let found = content(now, sheet, cell.row, cell.column);
                 // Google can write a formula in other letters.
-                let found = found.filter(|found| alike(&cell.content, found));
+                let found = found.filter(|found| cell.content.arrives_as(found));
                 let content = found.unwrap_or_else(|| cell.content.clone());
                 own.write((cell.row, cell.column), content);
             }
@@ -875,24 +836,6 @@ fn moved(why: impl std::fmt::Display) -> EditedGoogle {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_formula_is_the_same_only_if_it_means_the_same() {
-        let formula = |text: &str| CellContent::Formula(text.into());
-        for (a, b, same) in [
-            ("sum( a1 , B2 )", "SUM(A1,B2)", true),
-            ("IF(A1 > 1, 2, 3)", "if (A1>1,2,3)", true),
-            ("\"New York\"", "\"NEWYORK\"", false),
-            ("\"a\"&B1", "\"A\"&B1", false),
-            ("\"a \"\"b\"\" c\"", "\"a \"\"B\"\" c\"", false),
-            ("\"a\"\"\" & b1", "\"a\"\"\"&B1", true),
-            ("'My Sheet'!a1", "'My Sheet'!A1", true),
-            ("'My Sheet'!A1", "'MySheet'!A1", false),
-            ("SUM(A1:B2 B1:C3)", "SUM(A1:B2B1:C3)", false),
-        ] {
-            assert_eq!(alike(&formula(a), &formula(b)), same, "{a} and {b}");
-        }
-    }
 
     fn window(rows: u32) -> Window {
         let row = |row: u32| json!({"values": [{"userEnteredValue": {"numberValue": row}}]});
