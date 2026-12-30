@@ -31,7 +31,8 @@ Phones use the same `aulora-account`. It has two halves:
 - **Signing out** has one order. The connection ends first, so nothing is sent any more. Then the store
   is marked, the server ends the session, and key and data go. If the server can't be told, the app says
   that the session is still there. If something unsaved or unsent would be lost, it asks before the first
-  step.
+  step. From the yes on, nobody can write there and nothing leaves, while the app looks once whether they
+  have agreed to all of it. If not, everything goes on where it was, and it asks again.
 - **Logging out of the computer** loses nothing, on Linux as well. Slice 1 asks through the desktop portal
   or the session manager, with a time limit, and keeps drafts on disk in any case. Until that works, nobody
   uses a real account.

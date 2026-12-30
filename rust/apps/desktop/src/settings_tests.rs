@@ -1,7 +1,7 @@
 //! The settings as whole screens, with real accounts. The test plays the server, and nothing
 //! here ever reaches a network.
 use crate::{
-    chat::tests::{ELSEWHERE, HOME, Stage, kept},
+    chat::tests::{ELSEWHERE, HOME, Stage, hold_the_disk, kept},
     desktop::tests::type_in,
     people::id_of,
     people_tests::answer_later,
@@ -533,6 +533,76 @@ fn a_message_that_no_store_took_is_there_after_the_next_sign_in(cx: &mut TestApp
 #[gpui::test]
 fn a_note_that_no_store_took_is_there_after_the_next_sign_in(cx: &mut TestAppContext) {
     lapses_without_a_store(cx, note_about_theo, "Knows the boat house");
+}
+
+/// The disk is slow and then full, and her session ends in between. Nobody knew that it had refused
+/// anything when that happened.
+#[gpui::test]
+fn a_message_that_is_refused_after_the_session_ended_is_there_again(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    stage.rests(cx);
+    let goes_on = hold_the_disk(&stage, cx);
+    cx.update(|cx| {
+        let number = stage.people.read(cx).accounts().all()[0].number;
+        let access = aulora_feature::numbered(number, cx).unwrap();
+        let stops = |store: &mut Store| {
+            let _ = store.deny();
+        };
+        access.store(stops, cx).detach();
+    });
+    type_in(stage.window, "Half a thought", cx);
+    ends(&stage, Some(SessionOver::PasswordChanged), cx);
+    drop(goes_on);
+    stage.rests(cx);
+    assert!(!cx.has_pending_prompt(), "nobody may read it now");
+    signs_in_as("mira", &mut stage, cx);
+    stage.wait("what she wrote", cx, |_, cx| cx.has_pending_prompt());
+    let (_, detail) = cx.pending_prompt().unwrap();
+    assert!(detail.contains("Half a thought"), "{detail}");
+}
+
+/// From the yes on she writes nothing there any more, and nothing leaves, however long the app has to
+/// look. So one look is enough.
+#[gpui::test]
+fn nothing_is_written_and_nothing_leaves_after_the_yes(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    stage.rests(cx);
+    let number = cx.update(|cx| stage.people.read(cx).accounts().all()[0].number);
+    let asks = |_: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+        cx.emit(AccountRequest::SignOut);
+    };
+    stage.window.update(cx, asks).unwrap();
+    stage.wait("the question", cx, |_, cx| cx.has_pending_prompt());
+    let goes_on = hold_the_disk(&stage, cx);
+    cx.simulate_prompt_answer("Sign out");
+    cx.run_until_parked();
+    let page = stage.page(cx);
+    assert!(page.contains("Aulora looks whether"), "{page}");
+    type_in(stage.window, "Half a thought", cx);
+    let draft = |stage: &Stage, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let talk = stage.people.read(cx);
+            let talk = talk.conversation(number, &fixtures::id("general"));
+            talk.map(|talk| talk.draft(&Slot::Channel).to_owned())
+        })
+    };
+    assert!(draft(&stage, cx).is_none_or(|text| text.is_empty()));
+    // Work that was due already.
+    cx.update(|cx| {
+        stage.people.update(cx, |people, cx| {
+            let session = fixtures::id("s9");
+            people.run(
+                |accounts, now| accounts.end_session(number, session, now),
+                cx,
+            );
+        });
+    });
+    drop(goes_on);
+    stage.wait("the way out", cx, |stage, cx| !is_signed_in(stage, cx));
+    assert!(!cx.has_pending_prompt(), "one yes is enough");
+    assert!(stage.left("identity.revoke_session").is_empty());
 }
 
 /// The store is busy, so it can't know yet what she wrote after the question. The tab is closed again.
