@@ -384,6 +384,8 @@ withNotes.describe("while the new text of a note is still coming", () => {
     await remove();
     await expect(page.getByText(/^Someone else has changed this meanwhile/).first()).toBeVisible();
     expect(await text(owner, id)).toBe("The new way in");
+    // On a phone it stands over the page's own buttons until somebody has read it.
+    await press(page, "Dismiss");
     gate.resolve();
     await expect(view(page).getByText("The new way in", { exact: true })).toBeVisible();
     await remove();
