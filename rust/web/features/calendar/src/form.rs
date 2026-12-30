@@ -16,7 +16,7 @@ use aulora_client_connections::{
 };
 use aulora_web_connections::offset;
 use aulora_web_identity::{End, Once, act};
-use aulora_web_shell::UNSTORED;
+use aulora_web_shell::{UNSETTLED, UNSTORED};
 use aulora_web_ui::{Choice, Dialog, Show, TextArea, TextField, Toggle, fresh_id};
 use js_sys::{Array, Intl::DateTimeFormat, Object, Reflect};
 use leptos::{prelude::*, task::spawn_local};
@@ -300,7 +300,8 @@ impl Desk {
 
     /// Sends what is marked for it, also after the page was loaded again. The server does the same
     /// one only once. So a new one doesn't leave before this browser has it: after a crash nobody
-    /// would know of it, and somebody would save the event a second time.
+    /// would know of it, and somebody would save the event a second time. Until that is certain, nobody
+    /// takes it back either: the next start can find it, and sends it.
     fn leave(self) {
         let once = self
             .rough
@@ -316,24 +317,35 @@ impl Desk {
         }
         self.sending.set(true);
         self.write_down();
+        let is_fresh = FRESH.with_borrow(|own| own.as_ref() == Some(&once.op));
+        // One from before is there already.
+        let stored = is_fresh.then(|| self.face.draft.stores());
+        if matches!(stored, Some(None)) {
+            FRESH.set(None);
+            self.sending.set(false);
+            self.mark(|rough| rough.once = None);
+            return self.problem.set(Some(UNSTORED.into()));
+        }
+        let user = shell.user().get_untracked();
         spawn_local(async move {
-            let is_kept = self.face.draft.stored().await;
-            let is_fresh = FRESH.with_borrow(|own| own.as_ref() == Some(&once.op));
-            if is_fresh && !is_kept {
-                if self.sending.is_disposed() {
-                    // The next view tries it again, and says what comes of it.
-                    return;
+            if let Some(stored) = stored.flatten() {
+                if !stored.is_quick().await {
+                    if self.open.try_get_untracked() == Some(false) {
+                        shell.tell(format!("Your event isn’t saved yet. {UNSETTLED}"));
+                    }
+                    self.problem.try_set(Some(UNSETTLED.into()));
+                    stored.ends().await;
+                    self.problem.try_set(None);
                 }
-                FRESH.set(None);
-                self.sending.set(false);
-                self.mark(|rough| rough.once = None);
-                if !self.open.get_untracked() {
-                    shell.tell(format!("Your event wasn’t saved. {UNSTORED}"));
-                }
-                return self.problem.set(Some(UNSTORED.into()));
+                FRESH.with_borrow_mut(|own| {
+                    if own.as_ref() == Some(&once.op) {
+                        *own = None;
+                    }
+                });
             }
-            if is_fresh {
-                FRESH.set(None);
+            // It goes on when they are back.
+            if shell.user().get_untracked() != user {
+                return;
             }
             let end = once.run(shell).await;
             // Then the next view goes on with it.

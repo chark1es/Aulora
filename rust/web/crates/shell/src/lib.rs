@@ -39,7 +39,7 @@ mod worker;
 #[cfg(target_family = "wasm")]
 pub use {
     again::{again, follow_stream},
-    draft::{Draft, Rewrite, UNSTORED, settled},
+    draft::{Draft, Rewrite, Storing, UNSETTLED, UNSTORED},
     frame::{Options, Section, run},
     part::{
         Draw, Later, Loading, Part, later, later_in, on_first_use, overhead, overhead_when, piece,

@@ -159,7 +159,9 @@ pub struct Event {
     /// Somebody is busy then, and nobody may see more. It has no title, and `event` is no ID.
     #[serde(default)]
     pub busy: bool,
-    /// Send it back with a change.
+    /// Send it back with a change, as it is: only the server knows what is in it. For one of a series
+    /// it also names all times that were changed on their own, because a change of more than one
+    /// sets them back.
     pub version: String,
     /// The version of the series, for one of its times that was changed on its own. Send it back
     /// with a change of more than this one.

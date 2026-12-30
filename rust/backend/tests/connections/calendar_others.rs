@@ -360,6 +360,108 @@ async fn a_change_of_all_from_a_single_one_needs_the_series_as_it_was() {
     world.server.close().await;
 }
 
+/// A command can wait on a device for long. Whoever said yes to it hasn't seen what changed since, and
+/// the version of the series doesn't tell.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_command_takes_nothing_with_it_that_changed_since() {
+    let Some((world, mira)) = world(Access::Write).await else {
+        return;
+    };
+    let id = "daily";
+    let put = |id: &str, value| world.net.google.lock().unwrap().put(MAIN, id, value);
+    let mut series = hour(id, FIRST);
+    series["recurrence"] = json!(["RRULE:FREQ=DAILY;COUNT=8"]);
+    put(id, series);
+    put(&mark(id, 2), single(id, 2, "Known", HOUR));
+    refresh(&world, &mira).await;
+    let all = events(&world, &mira).await;
+    let day = at(FIRST) + DAY;
+    let seen = of(&all, id).into_iter().find(|one| starts(one) == day);
+    let (seen, known) = (seen.unwrap(), of(&all, "Known")[0]);
+    let mut longer = draft(id, "2027-01-19T09:00:00Z");
+    longer.end = When::Time {
+        at: day + 2 * HOUR,
+        zone: "Europe/Berlin".into(),
+    };
+    let moved = draft(id, "2027-01-19T10:00:00Z");
+    let words = change(seen, Reach::All, draft("Renamed", "2027-01-19T09:00:00Z"));
+
+    // The third day gets a name of its own, and Aulora hears of it before the commands come.
+    let theirs = mark(id, 3);
+    put(&theirs, single(id, 3, "Theirs", 0));
+    refresh(&world, &mira).await;
+    for late in [
+        change(seen, Reach::All, longer),
+        change(seen, Reach::All, moved.clone()),
+        change(seen, Reach::Later, moved),
+    ] {
+        world.command(&mira, &late).await.refused("conflict");
+    }
+    // The same from a time that is an event of its own.
+    for late in [
+        gone(seen, Reach::All),
+        gone(seen, Reach::Later),
+        gone(known, Reach::All),
+        gone(known, Reach::Later),
+    ] {
+        world.command(&mira, &late).await.refused("conflict");
+    }
+    // Words alone set nothing back.
+    let made: Write = world.command(&mira, &words).await.read();
+    world.drain().await;
+    assert_eq!(written(&world, &mira, &made.id).await, Written::Done);
+    let there = |id: &str| world.net.google.lock().unwrap().event(MAIN, id).unwrap();
+    assert_eq!(there(&theirs)["summary"], "Theirs");
+    // Whoever looks again has seen it.
+    let all = events(&world, &mira).await;
+    let now = gone(of(&all, "Renamed")[0], Reach::All);
+    let made: Write = world.command(&mira, &now).await.read();
+    world.drain().await;
+    assert_eq!(written(&world, &mira, &made.id).await, Written::Done);
+    assert_eq!(there(id)["status"], "cancelled");
+    world.server.close().await;
+}
+
+/// The first half was cut, nobody heard of it, and then Mira moves what is left of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_half_stays_if_the_first_was_moved_since() {
+    let Some((world, mira)) = world(Access::Write).await else {
+        return;
+    };
+    let mut series = hour("Daily", FIRST);
+    series["recurrence"] = json!(["RRULE:FREQ=DAILY;COUNT=10"]);
+    world.net.google.lock().unwrap().put(MAIN, "daily", series);
+    refresh(&world, &mira).await;
+    let all = events(&world, &mira).await;
+    let new = draft("New", "2027-01-22T10:00:00Z");
+    let split = change(of(&all, "Daily")[4], Reach::Later, new);
+    world.net.fail(PATCH, Fault::AnswerLost);
+    let split: Write = world.command(&mira, &split).await.read();
+    world.drain().await;
+    // What is left has another name for its last change, and ends after the cut. No time passes until
+    // then, or the split is tried again first.
+    world.command(&mira, &Refresh {}).await.ok();
+    world.drain().await;
+    let all = events(&world, &mira).await;
+    let rest = of(&all, "Daily");
+    assert_eq!(rest.len(), 4);
+    let next = draft("Daily", "2027-01-19T09:00:00Z");
+    let moved = change(rest[0], Reach::All, next);
+    let moved: Write = world.command(&mira, &moved).await.read();
+    world.drain().await;
+    assert_eq!(written(&world, &mira, &moved.id).await, Written::Done);
+    for _ in 0..4 {
+        world.advance(5 * MINUTE);
+        world.drain().await;
+    }
+    let end = written(&world, &mira, &split.id).await;
+    assert!(matches!(end, Written::Failed { .. }), "{end:?}");
+    refresh(&world, &mira).await;
+    let all = events(&world, &mira).await;
+    assert_eq!((of(&all, "Daily").len(), of(&all, "New").len()), (4, 6));
+    world.server.close().await;
+}
+
 /// Mira is on the way with a yes, and says something else in Google Calendar.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_last_word_of_a_guest_counts_at_every_step() {

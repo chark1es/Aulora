@@ -292,18 +292,18 @@ withHall("an event doesn't leave before this browser has it", async ({ page, hal
   await hall.answer("calendar.write", { state: "done" });
   const save = form.getByRole("button", { name: "Save" });
   await save.click();
-  // A crash would forget that it was sent, and the next page would send it again.
+  // A crash would forget that it was sent, and the next page would send it again. Nobody says that it
+  // wasn't sent, because the next start can find it.
   await expect(form.getByRole("alert")).toHaveText(/^This browser can’t store this right now/, {
     timeout: 20_000,
   });
+  await expect(form.getByRole("alert")).toContainText("It leaves by itself");
   await expect(title).toHaveValue("Survey");
+  await expect(save).toBeDisabled();
   expect(await hall.operations("calendar.create")).toEqual([]);
 
   await page.evaluate(() => (window.full = false));
-  const notice = page.getByText(/^This browser can't store your work right now/);
-  await expect(notice).toHaveCount(0, { timeout: 60_000 });
-  await save.click();
-  await expect(form).toHaveCount(0);
+  await expect(form).toHaveCount(0, { timeout: 60_000 });
   expect((await hall.operations("calendar.create")).length).toBe(1);
 });
 

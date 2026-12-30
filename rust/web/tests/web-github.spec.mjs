@@ -197,6 +197,47 @@ const canBeFull = (page) =>
     };
   });
 
+/**
+ * The next batch of this browser is stored, and nothing after it. Something else changes while it is
+ * on its way, so there is always a later one. A page that goes away can't leave anything either.
+ */
+const storesOneMore = (page, words) =>
+  page.evaluate((words) => {
+    const transaction = IDBDatabase.prototype.transaction;
+    let isFirst = true;
+    IDBDatabase.prototype.transaction = function (...args) {
+      const made = transaction.apply(this, args);
+      if (args[1] === "readwrite" && isFirst) {
+        isFirst = false;
+        made.addEventListener("complete", () => (window.full = true));
+        setTimeout(() => {
+          const field = document.querySelector("[data-view]:not([inert]) textarea");
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(
+            field,
+            words,
+          );
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+      }
+      return made;
+    };
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key.startsWith("aulora-journal-")) throw new DOMException("No room", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    };
+  }, words);
+
+/** How often a comment has left for the server so far. */
+const counts = (hall) => {
+  let sent = 0;
+  return async () => {
+    const { log } = await hall.server("log");
+    sent += log.filter(({ frame }) => frame?.name === "github.comment").length;
+    return sent;
+  };
+};
+
 const withHall = test.extend({
   hall: async ({ page, server }, use) => use(new Hall(server, page)),
 });
@@ -417,19 +458,61 @@ withHall("a comment doesn't leave before this browser has it", async ({ page, ha
     return sent.length;
   };
   await button(page, "Comment").click();
-  // A crash would forget that it was sent, and somebody would send it again.
-  await expect(view(page).getByText(/^This browser can’t store this right now/)).toBeVisible({
-    timeout: 20_000,
-  });
+  // A crash would forget that it was sent, and somebody would send it again. Nobody says that it
+  // wasn't sent, because the next start can find it.
+  const waits = view(page).getByText(/^This browser can’t store this right now/);
+  await expect(waits).toContainText("It leaves by itself", { timeout: 20_000 });
   await expect(field).toHaveValue("Ship it");
+  await expect(button(page, "Comment")).toBeDisabled();
   expect(await count()).toBe(0);
 
   await page.evaluate(() => (window.full = false));
-  const notice = page.getByText(/^This browser can't store your work right now/);
-  await expect(notice).toHaveCount(0, { timeout: 60_000 });
-  await button(page, "Comment").click();
-  await expect(field).toHaveValue("");
+  await expect(field).toHaveValue("", { timeout: 60_000 });
   await expect.poll(count).toBe(1);
+  await expect(waits).toHaveCount(0);
+});
+
+withHall("a comment that is stored leaves, whatever else can't be", async ({ page, hall }) => {
+  await hall.opens();
+  await canBeFull(page);
+  await start(page, "/github/ridgeline/maps/pull/7");
+  const field = view(page).getByRole("textbox", { name: "Write a comment" });
+  await field.fill("Ship it");
+  await hall.answer("github.comment", "m1");
+  await hall.answer("github.sent", { state: "sent", url: PULL });
+  const count = counts(hall);
+  await expect(page.getByText(/^This browser can't store your work right now/)).toHaveCount(0);
+  await storesOneMore(page, "Ship it, and more");
+  await button(page, "Comment").click();
+  await expect.poll(count, { timeout: 20_000 }).toBe(1);
+  expect(await page.evaluate(() => window.full)).toBe(true);
+  await expect(view(page).getByText(/can’t store this right now/)).toHaveCount(0);
+  // What was typed since is the next one.
+  await expect(field).toHaveValue("Ship it, and more");
+});
+
+withHall("a comment that was posted is no draft after a crash", async ({ page, hall }) => {
+  await hall.opens();
+  await canBeFull(page);
+  await start(page, "/github/ridgeline/maps/pull/7");
+  const field = view(page).getByRole("textbox", { name: "Write a comment" });
+  await field.fill("Ship it");
+  await hall.answer("github.comment", "m1");
+  await hall.answer("github.sent", { state: "sent", url: PULL });
+  const count = counts(hall);
+  await expect(page.getByText(/^This browser can't store your work right now/)).toHaveCount(0);
+  // The browser has the comment, and nothing of what comes after it.
+  await storesOneMore(page, "Ship it");
+  await button(page, "Comment").click();
+  await expect.poll(() => page.evaluate(() => window.full)).toBe(true);
+  await expect.poll(count).toBe(1);
+  // The next start is on another page, which finishes it.
+  await start(page, "/github");
+  await expect(heading(page)).toHaveText("GitHub");
+  await expect.poll(count, { timeout: 20_000 }).toBe(2);
+  await start(page, "/github/ridgeline/maps/pull/7");
+  await expect(heading(page)).toHaveText("Faster maps #7");
+  await expect(field).toHaveValue("");
 });
 
 withHall("a comment that isn't stored yet waits through another connection", async ({ page, hall }) => {

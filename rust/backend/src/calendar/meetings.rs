@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     Ctx, Job, MeetingCopy, MeetingWatch, Result, Run,
-    connections::{Access, Trouble, allows, open, seal},
+    connections::{Access, Trouble, allows, open, personal, seal},
     meetings::copies_ended,
     new_id, stored_id,
 };
@@ -499,6 +499,12 @@ impl Job for Mirror {
                     .bind(user)
                     .execute(ctx.db())
                     .await?;
+                    // A copy that stays is an event like any other from now on.
+                    ctx.emit(
+                        personal(&self.user),
+                        "calendar",
+                        json!({"calendar": calendar}),
+                    );
                     // Wanted again meanwhile. Google doesn't take an ID twice.
                     let event = ctx.new_id();
                     sqlx::query(

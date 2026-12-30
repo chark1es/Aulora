@@ -94,7 +94,7 @@ impl MakeCard {
     fn follow(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let Some(making) = self.making(cx) else {
-            // Another tab makes one from something else now.
+            // This person's place in the workspace or their GitHub account is gone.
             cx.emit(Closed::Left);
             return;
         };
@@ -132,10 +132,10 @@ impl MakeCard {
         if self.sent.is_some() {
             return;
         }
-        let title = self.title.value(cx).to_string();
+        let (url, title) = (self.url.clone(), self.title.value(cx).to_string());
         let op = self.model.update(cx, |model, cx| {
             model.fill_in(cx, |services, accounts, now| {
-                services.make_card(accounts, &title, now)
+                services.make_card(accounts, &url, &title, now)
             })
         });
         self.problem = op
@@ -161,10 +161,11 @@ impl MakeCard {
                 name => name.to_owned(),
             };
             let (model, id) = (self.model.clone(), board.id.clone());
+            let url = self.url.clone();
             look.button(&format!("board.{id}"), words, kind, move |_, _, cx| {
                 model.update(cx, |model, cx| {
                     model.drive(cx, |services, accounts, now| {
-                        services.choose_board(accounts, &id, now)
+                        services.choose_board(accounts, &url, &id, now)
                     });
                 });
             })
@@ -174,11 +175,12 @@ impl MakeCard {
             let on = making.column() == Some(column.id.as_str());
             let kind = if on { Kind::Main } else { Kind::Other };
             let (model, id) = (self.model.clone(), column.id.clone());
+            let url = self.url.clone();
             let name = format!("column.{id}");
             look.button(&name, column.name.clone(), kind, move |_, _, cx| {
                 model.update(cx, |model, cx| {
                     model.drive(cx, |services, accounts, now| {
-                        services.choose_column(accounts, &id, now)
+                        services.choose_column(accounts, &url, &id, now)
                     });
                 });
             })
@@ -204,6 +206,7 @@ impl Render for MakeCard {
             && making.column().is_some()
             && !self.title.value(cx).trim().is_empty()
             && self.sent.is_none();
+        let title = self.title.value(cx).to_string();
         let problem = self.problem.clone();
         let problem = problem.or_else(|| Some(making.problem()?.message.clone().into()));
         let words = "Make the card";
@@ -225,7 +228,11 @@ impl Render for MakeCard {
             .gap_4()
             .child(kit::section(look.id("section"), "Make a card"))
             .child(self.boards(&look, making))
-            .child(self.title.show(look.colors, w, cx))
+            // Nobody changes it on its way, because the card has what was sent.
+            .child(match &self.sent {
+                None => stack().child(self.title.show(look.colors, w, cx)),
+                Some(_) => stack().child(look.text("title.sent", title)),
+            })
             .children(problem.map(|words| look.problem("problem", words)))
             .children(sees.map(|words| look.status("question", words)))
             .child(

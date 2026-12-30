@@ -159,11 +159,52 @@ impl Shell {
 
 const DAMAGED: &str = "Something that you had written here and not sent is damaged in this browser. It \
                        can't be read any more, so it is lost.";
-/// How long something waits for the disk before it doesn't leave.
+/// How long something waits for the disk before somebody hears of that.
 const SETTLE_MS: u32 = 5_000;
-/// Beside a form that wasn't sent, because [`settled`] said no.
+/// Beside a form that wasn't sent, because the store didn't take it. So nothing of it is there after
+/// the next start either.
 pub const UNSTORED: &str = "This browser can’t store this right now, so it wasn’t sent. What you \
                              wrote is still here. Try again in a moment.";
+
+/// While something waits for the disk. Nobody can say then whether the next start finds it, so nobody
+/// says that it wasn't sent.
+pub const UNSETTLED: &str = "This browser can’t store this right now, so it hasn’t left yet. It leaves by itself \
+                             once that works. Keep this page open until then.";
+
+/// Something that the store has taken, on its way to the disk. It must not leave for the server
+/// before it is there, or a page that ends now sends it a second time.
+pub struct Storing {
+    /// Nothing for a page that keeps nothing.
+    local: Option<Local>,
+    change: u64,
+}
+
+impl Storing {
+    /// Everything that was written up to now. Nothing if the store isn't open.
+    pub fn now(shell: Shell) -> Option<Self> {
+        let local = shell.local();
+        (local.is_some() || is_memory(shell)).then(|| Self {
+            change: local.as_ref().map_or(0, Local::latest),
+            local,
+        })
+    }
+
+    /// Whether it is stored within a few seconds. If not, say [`UNSETTLED`] and wait with
+    /// [`Storing::ends`].
+    pub async fn is_quick(&self) -> bool {
+        match &self.local {
+            Some(local) => local.stores(self.change, Some(SETTLE_MS)).await,
+            None => true,
+        }
+    }
+
+    /// Waits until it is stored, however long that takes.
+    pub async fn ends(&self) {
+        if let Some(local) = &self.local {
+            local.stores(self.change, None).await;
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct Draft {
@@ -181,6 +222,9 @@ pub struct Draft {
     unread: StoredValue<bool>,
     /// What was typed is only here, and isn't stored.
     unkept: RwSignal<bool>,
+    /// The text that went elsewhere with [`Draft::moves`]. It isn't a draft any more, although it is
+    /// still in the field.
+    taken: StoredValue<Option<String>>,
 }
 
 impl Draft {
@@ -198,6 +242,7 @@ impl Draft {
             revision: StoredValue::new(revision),
             unread: StoredValue::new(unread),
             unkept: RwSignal::new(false),
+            taken: StoredValue::new(None),
         };
         on_cleanup(move || draft.leave());
         shell.protect(draft.unkept.into());
@@ -317,6 +362,13 @@ impl Draft {
         let Some(local) = self.shell.local() else {
             return text.is_empty();
         };
+        if self
+            .taken
+            .with_value(|taken| taken.as_deref() == Some(text))
+        {
+            return true;
+        }
+        self.taken.set_value(None);
         if self.unread.get_value() {
             return text.is_empty();
         }
@@ -340,13 +392,29 @@ impl Draft {
         self.unkept.try_get_untracked() != Some(true)
     }
 
-    /// Stores the text as it is now, and waits until this browser has it. Call it before
-    /// something leaves that must not be sent twice after the page was closed, and don't send it if
-    /// this is false: say [`UNSTORED`].
-    pub async fn stored(self) -> bool {
+    /// Stores the text as it is now. Call it before something leaves that must not be sent twice
+    /// after the page was closed, and wait for what it returns. If the store doesn't take it, this
+    /// is nothing: say [`UNSTORED`].
+    pub fn stores(&self) -> Option<Storing> {
         let is_kept = self.save(&self.text.get_untracked());
-        let shell = self.shell;
-        settled(shell).await && (is_kept || is_memory(shell))
+        Storing::now(self.shell).filter(|_| is_kept || is_memory(self.shell))
+    }
+
+    /// Takes the text as it is now out of here, and writes `text` into another slot of the same
+    /// stream, in one step. So a page that ends at any moment leaves it in one of the two, and never
+    /// in both. The field still shows it. False if nothing changed.
+    pub fn moves(&self, to: &str, text: &str) -> bool {
+        let own = self.text.get_untracked();
+        let Some(local) = self.shell.local().filter(|_| self.save(&own)) else {
+            return false;
+        };
+        let (stream, slot) = (self.stream.get_value(), self.slot.get_value());
+        let from = (stream.as_str(), slot.as_str(), self.revision.get_value());
+        let moved = local.with(|store| store.set_aside(from, (stream.as_str(), to), text));
+        if moved.is_ok() {
+            self.taken.set_value(Some(own));
+        }
+        moved.is_ok()
     }
 
     /// Forgets the text as it is now, for a view that can be gone by then. Another text stays.
@@ -366,18 +434,6 @@ impl Draft {
 /// The page says already that nothing here outlives it.
 fn is_memory(shell: Shell) -> bool {
     shell.storage().get_untracked() == Storage::MemoryOnly
-}
-
-/// Waits until this browser has everything that was written. False if it can't store it now, as
-/// with a full disk. A page without any store never has more than it has now, so it doesn't wait.
-pub async fn settled(shell: Shell) -> bool {
-    if is_memory(shell) {
-        return true;
-    }
-    match shell.local() {
-        Some(local) => local.settle(SETTLE_MS).await,
-        None => false,
-    }
 }
 
 /// Another text for something that was sent already. It is a draft for as long as it differs,

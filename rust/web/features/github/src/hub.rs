@@ -14,7 +14,7 @@ use aulora_api::{
 use aulora_client_connections::github::{Pages, UNSURE};
 use aulora_web_connections::{hides, links, page_owner};
 use aulora_web_identity::End;
-use aulora_web_shell::{Shell, settled};
+use aulora_web_shell::{Draft, Shell, Storing};
 use aulora_web_workspace::{MISSED, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use std::{
@@ -44,9 +44,9 @@ pub struct Hub {
     pub sent: RwSignal<Option<(Id, Sent)>>,
     /// Comments that a view waits for.
     waits: StoredValue<BTreeSet<Id>>,
-    /// Comments that this browser doesn't have for certain yet, so none of them may leave. They
-    /// stay here with another connection to GitHub, too.
-    storing: RwSignal<BTreeSet<Id>>,
+    /// Comments that this browser doesn't have for certain yet, so none of them may leave, and
+    /// whether that takes long. They stay here with another connection to GitHub, too.
+    storing: RwSignal<BTreeMap<Id, bool>>,
     /// Comments that wait for the server's answer.
     leaving: StoredValue<BTreeSet<Id>>,
     /// Somebody looks again in a moment, and how often that was so.
@@ -84,7 +84,7 @@ impl Hub {
             going: RwSignal::new(vec![]),
             sent: RwSignal::new(None),
             waits: StoredValue::new(BTreeSet::new()),
-            storing: RwSignal::new(BTreeSet::new()),
+            storing: RwSignal::new(BTreeMap::new()),
             leaving: StoredValue::new(BTreeSet::new()),
             sleeps: StoredValue::new(false),
             tries: StoredValue::new(0),
@@ -233,7 +233,7 @@ impl Hub {
 
     /// What this browser kept before the page was loaded.
     fn recall(self) {
-        change(self.shell, self.going, &|_| {});
+        change(self.shell, self.going, None, &|_| {});
         self.follow();
     }
 
@@ -248,29 +248,43 @@ impl Hub {
         }
     }
 
-    /// A view wants this sent, and says by itself what came of it.
+    /// Takes the words of a draft to send them. Then [`Hub::send`] does that. If this is nothing, the
+    /// words are still the view's, and nothing of them is ever sent.
+    pub fn take(self, one: &Going, draft: Draft) -> Option<Storing> {
+        Storing::now(self.shell)?;
+        self.storing.update(|storing| {
+            storing.insert(one.id.clone(), false);
+        });
+        let add = |all: &mut Vec<Going>| all.push(one.clone());
+        if change(self.shell, self.going, Some(draft), &add) {
+            return Storing::now(self.shell);
+        }
+        self.storing.update(|storing| {
+            storing.remove(&one.id);
+        });
+        None
+    }
+
+    /// Sends what was taken, for a view that says by itself what came of it. This ends when it leaves.
     ///
     /// Nothing leaves before this browser has it. Otherwise nobody would know after a crash that
-    /// it was sent, and somebody would send it twice. If this is false, nothing was sent, and the
-    /// words are still the view's.
-    pub async fn send(self, one: Going) -> bool {
+    /// it was sent, and somebody would send it twice. For as long as nobody knows whether this browser
+    /// has it, nobody takes it back either: the next start can find it, and sends it.
+    pub async fn send(self, one: Going, stored: Storing) {
         let (id, round) = (one.id.clone(), self.round.get_value());
         let user = self.shell.user().get_untracked();
-        self.storing.update(|storing| {
-            storing.insert(id.clone());
-        });
-        let is_taken = change(self.shell, self.going, &|all| all.push(one.clone()));
-        let is_kept = is_taken && settled(self.shell).await;
+        if !stored.is_quick().await {
+            self.storing.update(|storing| {
+                storing.insert(id.clone(), true);
+            });
+            stored.ends().await;
+        }
         self.storing.update(|storing| {
             storing.remove(&id);
         });
         // Somebody else is here now. What is stored goes on when they are back.
         if self.shell.user().get_untracked() != user {
-            return is_kept;
-        }
-        if !is_kept {
-            self.forget(&id);
-            return false;
+            return;
         }
         self.waits.update_value(|waits| {
             waits.insert(id);
@@ -281,24 +295,23 @@ impl Hub {
             // There is another connection to GitHub since, or none.
             self.follow();
         }
-        true
     }
 
-    /// Whether this browser is still storing it. Until then its words are only in their field.
-    /// Tracks it.
-    pub fn is_storing(self, id: &Id) -> bool {
-        self.storing.with(|storing| storing.contains(id))
+    /// Whether this browser can't store it for now, so that it waits. Tracks it.
+    pub fn is_stuck(self, id: &Id) -> bool {
+        self.storing
+            .with(|storing| storing.get(id).is_some_and(|is_long| *is_long))
     }
 
     /// Its words are somewhere else now, or nobody wants them any more.
     pub fn forget(self, id: &Id) {
-        change(self.shell, self.going, &|all| {
+        change(self.shell, self.going, None, &|all| {
             all.retain(|one| one.id != *id)
         });
     }
 
     fn mark(self, id: &Id, how: &dyn Fn(&mut Going)) {
-        change(self.shell, self.going, &|all| {
+        change(self.shell, self.going, None, &|all| {
             all.iter_mut().filter(|one| one.id == *id).for_each(how);
         });
     }
@@ -307,7 +320,10 @@ impl Hub {
     /// only once. This browser has it by then: see [`Hub::send`].
     fn leave(self, one: Going) {
         let (id, round) = (one.id, self.round.get_value());
-        if self.storing.with_untracked(|storing| storing.contains(&id)) {
+        if self
+            .storing
+            .with_untracked(|storing| storing.contains_key(&id))
+        {
             return;
         }
         let Some(once) = one.once else {

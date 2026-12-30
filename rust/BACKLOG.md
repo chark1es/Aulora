@@ -541,3 +541,10 @@ small things are left as they are:
 - **Drafts of comments and forms for Google and GitHub:** if two changes wait for the store when it finds older words,
   the second one is written over them there. The app has them in memory by then and writes both a moment later, so they
   are lost only if it ends in between. Refusing the second write would join the older words twice.
+
+## What waits at GitHub, past a thousand
+
+GitHub gives at most a thousand results of one search. The queue reads all of those. If somebody has more reviews or
+assigned issues than that, the rest isn't shown and nothing says so, but nothing that was known goes away either.
+**Why it stays:** nobody works through a thousand reviews in a list, and saying it needs a new field in `GetQueue` and
+words in all clients.
