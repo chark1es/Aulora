@@ -148,6 +148,8 @@ enum Question {
     /// Whether these messages are still there.
     Still(Vec<Id>),
     Threads,
+    /// The threads after this one, for replies after this time. See [`One::look_behind`].
+    Behind(ThreadCursor, i64),
     /// The threads after this one, for someone who wants to see older ones. An answer with
     /// another number than [`One::pages`] is for a list that nobody sees any more.
     Older(ThreadCursor, u32),
@@ -167,6 +169,20 @@ enum Question {
     Files,
     /// What the system may still show and is over.
     Over,
+}
+
+impl Question {
+    /// A number for each of those whose answer is all that there is of something.
+    const fn whole(&self) -> Option<usize> {
+        match self {
+            Self::Status => Some(0),
+            Self::Threads => Some(1),
+            Self::Queue => Some(2),
+            Self::Connections => Some(3),
+            Self::Files => Some(4),
+            _ => None,
+        }
+    }
 }
 
 enum Asked {
@@ -293,6 +309,8 @@ pub(crate) struct One {
     threads_due: Option<u64>,
     /// Replies up to this time were looked at.
     threads_looked: Option<i64>,
+    /// The same for the threads that aren't on the first page.
+    behind_looked: i64,
     /// The channels that someone wants everything of, and up to where their replies were
     /// looked at. Nothing until the server said where that is.
     loose: Table<Id, Option<i64>>,
@@ -329,6 +347,8 @@ pub(crate) struct One {
     /// This run of the app has had the whole list.
     pub(crate) settled: bool,
     asks: Table<u64, Asked>,
+    /// The last question of each [`Question::whole`] that has its answer.
+    newest: [u64; 5],
     todo: VecDeque<Question>,
     /// No question before this.
     pause: u64,
@@ -470,6 +490,7 @@ impl One {
             second: None,
             threads_due: None,
             threads_looked: None,
+            behind_looked: 0,
             loose: Table::default(),
             loose_due: Table::default(),
             said: Table::default(),
@@ -493,6 +514,7 @@ impl One {
             keep_due: None,
             settled: false,
             asks: Table::default(),
+            newest: [0; 5],
             todo: VecDeque::new(),
             pause: 0,
             sayings: vec![],
@@ -1251,7 +1273,7 @@ impl One {
                 accounts.ask(number, &MessagesById { messages })
             }
             Question::Threads => accounts.ask(number, &Threads { before: None }),
-            Question::Older(from, _) => {
+            Question::Older(from, _) | Question::Behind(from, _) => {
                 let before = Some(from.clone());
                 accounts.ask(number, &Threads { before })
             }
@@ -1295,7 +1317,13 @@ impl One {
     }
 
     pub fn answered(&mut self, ticket: u64, answer: &Result<String, Failure>, cx: &mut Cx<'_>) {
-        match self.asks.remove(&ticket) {
+        let asked = self.asks.remove(&ticket);
+        if let Some(Asked::Own(question)) = &asked
+            && self.is_outdated(ticket, question, answer)
+        {
+            return;
+        }
+        match asked {
             Some(Asked::Own(question)) => match answer {
                 Ok(text) => {
                     if self.learn(&question, text, cx).is_none() {
@@ -1303,7 +1331,7 @@ impl One {
                     }
                     cx.step.changed = true;
                 }
-                Err(failure) if matches!(failure.code, Code::Unavailable | Code::RateLimited) => {
+                Err(failure) if is_busy(failure) => {
                     let after = failure.retry_after_ms.unwrap_or(0).max(AGAIN);
                     self.pause = cx.now.ticks + after;
                     self.want(question);
@@ -1321,6 +1349,25 @@ impl One {
             Some(Asked::About(wake, woken)) => self.woken_about(wake, &woken, answer, cx),
             None => {}
         }
+    }
+
+    /// Two of the same can be on their way at once, and the answer to the older one come last. The
+    /// tickets are in the order of the questions.
+    fn is_outdated(
+        &mut self,
+        ticket: u64,
+        question: &Question,
+        answer: &Result<String, Failure>,
+    ) -> bool {
+        let Some(at) = question.whole() else {
+            return false;
+        };
+        let is_outdated = ticket < self.newest[at];
+        // Otherwise it is asked for again.
+        if !is_outdated && !matches!(answer, Err(failure) if is_busy(failure)) {
+            self.newest[at] = ticket;
+        }
+        is_outdated
     }
 
     /// Nobody will answer this, such as after access was lost, or from a server that is so
@@ -1414,6 +1461,7 @@ impl One {
                 });
             }
             Question::Threads => self.all_threads(read::<ThreadPage>(text)?, cx),
+            Question::Behind(_, from) => self.behind(&read::<ThreadPage>(text)?, *from, cx),
             Question::Older(_, pages) => {
                 let page = read::<ThreadPage>(text)?;
                 if *pages == self.pages {
@@ -1774,6 +1822,11 @@ pub(crate) fn is_news(message: &Message, me: &Id) -> bool {
 /// Whether it names this person, or everyone.
 fn names(message: &Message) -> bool {
     message.mentions_me || message.mentions.everyone || message.mentions.here
+}
+
+/// The server can't answer now, and may later.
+fn is_busy(failure: &Failure) -> bool {
+    matches!(failure.code, Code::Unavailable | Code::RateLimited)
 }
 
 fn unreached(failure: &Failure) -> Outcome {

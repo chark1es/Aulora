@@ -210,6 +210,30 @@ fn words_that_were_edited_dont_stay() {
     assert_eq!(texts(&app), ["@Mira at 12", "Meet at 12"]);
 }
 
+/// The list of threads from before is still on its way.
+#[test]
+fn an_older_answer_brings_no_deleted_thread_back() {
+    let mut app = App::start();
+    let root = app.say("general", "mira", "who comes?");
+    app.world.threads.insert(root.clone(), 0);
+    let only = app.write("general", "theo", "@Mira you?", |message| {
+        message.thread = Some(id(&root));
+        message.mentions_me = true;
+    });
+    app.list();
+    app.pass(3_000);
+    assert_eq!(app.rows().len(), 1);
+    app.slow.insert("chat.threads");
+    app.emit("user:mira", "threads", json!({}));
+    app.pass(1_000);
+    app.slow.clear();
+    app.delete(&only);
+    app.pass(3_000);
+    assert!(app.rows().is_empty());
+    app.answer_all();
+    assert!(app.rows().is_empty());
+}
+
 /// More than the server counts, so the numbers are the same afterwards.
 #[test]
 fn a_deleted_message_among_a_hundred_doesnt_stay() {

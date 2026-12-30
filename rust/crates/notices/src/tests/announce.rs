@@ -409,6 +409,48 @@ fn a_reply_in_a_channel_without_a_stream_is_announced_too() {
     }
 }
 
+/// Threads with a mention that nobody has seen come first, and a page has room for two.
+#[test]
+fn a_reply_is_announced_although_older_mentions_fill_the_page() {
+    for mentions in [1, 3] {
+        let mut app = App::world(|world| world.page = 2);
+        let mut threads = vec![];
+        for _ in 0..mentions + 2 {
+            let root = app.say("general", "mira", "who comes?");
+            app.world.threads.insert(root.clone(), 0);
+            threads.push(root);
+        }
+        let quiet = threads.split_off(mentions);
+        let reply = |app: &mut App, root: &str, text: &str, named: bool| {
+            app.write("general", "nina", text, |message| {
+                message.thread = Some(id(root));
+                message.mentions_me = named;
+            });
+        };
+        for root in &threads {
+            reply(&mut app, root, "@Mira you?", true);
+        }
+        app.pass(5 * MINUTE);
+        assert_eq!(app.shown.len(), mentions);
+        reply(&mut app, &quiet[0], "one", false);
+        reply(&mut app, &quiet[1], "two", false);
+        app.pass(3_000);
+        let bodies = |app: &App| {
+            let new = app.shown[mentions..].iter();
+            let mut bodies: Vec<String> = new.map(|one| one.body.clone()).collect();
+            bodies.sort();
+            bodies
+        };
+        assert_eq!(bodies(&app), ["one", "two"], "{mentions}");
+        // Nothing comes twice, and the next one comes too.
+        reply(&mut app, &quiet[0], "three", false);
+        app.pass(3_000);
+        app.emit("user:mira", "threads", json!({}));
+        app.pass(3_000);
+        assert_eq!(bodies(&app), ["one", "three", "two"], "{mentions}");
+    }
+}
+
 #[test]
 fn a_followed_thread_needs_no_joined_channel() {
     let mut app = App::world(|world| world.channels[0]["joined"] = json!(false));
@@ -664,6 +706,24 @@ fn hundreds_of_reviews_that_were_there_before_are_no_news() {
     queue(&mut app, super::world::review(900));
     let shown: Vec<&str> = app.shown.iter().map(|one| &*one.body).collect();
     assert_eq!(shown, ["ridge/maps#900: Draw the north trail"]);
+}
+
+/// The answer from before somebody asked for the second one is still on its way.
+#[test]
+fn an_older_answer_takes_no_review_away() {
+    let mut app = App::start();
+    let review = super::world::review;
+    app.slow.insert("github.queue");
+    app.world.queue = json!([]);
+    app.emit("user:mira", "github.queue", json!({}));
+    app.slow.clear();
+    app.world.queue = json!([review(1)]);
+    app.emit("user:mira", "github.queue", json!({}));
+    assert_eq!(app.screen.len(), 1);
+    app.answer_all();
+    assert_eq!(app.screen.len(), 1);
+    app.emit("user:mira", "github.queue", json!({}));
+    assert_eq!((app.screen.len(), app.shown.len()), (1, 1));
 }
 
 #[test]
