@@ -46,9 +46,10 @@ In a container of its own:
   restore <name>                  try a backup and throw the copy away
   restore <name> --replace        put it in place of the live database
   restore <name> --rewind         the same, after a failed update
-      --force                     even if the backup isn't whole
+      --force                     even if the backup isn't whole. It needs its active key
   restore undo                    go back to the database from before a restore
-      --force                     even if stored files are lost, for good, or a key isn't here
+      --force                     even if stored files are lost, for good, or an older
+                                  key isn't here
   restore forget                  remove databases that restores replaced
   trial begin|end                 let a new version prove itself, or accept it
 
@@ -56,6 +57,12 @@ In a container of its own:
       --open                      and lets people in, so isn't on trial
   settings                        every setting, as Markdown
   files                           the files of this version's deployment";
+
+/// Why not even `--force` puts this database in place.
+const LOCKED: &str = "\
+the key that this database seals with isn't here, so nothing was changed. No server starts without \
+it, so --force doesn't help either. If `auloractl key remove` took it out, put the content of \
+old-key-<version>.json into AULORA_RETIRED_KEYS first. If a key manager has it, that has to be open";
 
 /// Commands that need no running server. `None` if it isn't one of them.
 pub async fn alone(args: &[&str]) -> Option<anyhow::Result<()>> {
@@ -195,6 +202,7 @@ async fn restores(env: &Env, args: &[&str]) -> anyhow::Result<()> {
         };
         let report = restore::Restore::new(env).await?.undo(force).await?;
         println!("{}", serde_json::to_string_pretty(&report)?);
+        ensure!(report.exchanged || !report.locked, "{LOCKED}");
         ensure!(
             report.exchanged || report.problems.is_empty(),
             "a key that the old database needs isn't here, so nothing was changed. If `auloractl \
@@ -233,6 +241,7 @@ async fn restores(env: &Env, args: &[&str]) -> anyhow::Result<()> {
     } else {
         report.exchanged
     };
+    ensure!(done || !report.locked, "{LOCKED}");
     ensure!(done, "the backup isn't whole, so nothing was changed");
     Ok(())
 }

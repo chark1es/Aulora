@@ -139,6 +139,13 @@ step 'without that key nothing goes back to the database from before the restore
 if ctl restore --undo > "$work/output" 2>&1; then fail 'it went back to data that nobody can read'; fi
 grep -q "key version 1 can't be read" "$work/output" || { cat "$work/output"; fail 'it failed otherwise'; }
 proxy_ready
+# No server would start with either of them.
+for back in --undo "$first --replace"; do
+  # shellcheck disable=SC2086 # Two words.
+  if ctl restore $back --force > "$work/output" 2>&1; then fail "force put it in place: $back"; fi
+  grep -q "force doesn't help" "$work/output" || { cat "$work/output"; fail 'it failed otherwise'; }
+  proxy_ready
+done
 [ "$(active)" = '4 vault' ]
 
 step 'a backup from now needs no key that is gone'

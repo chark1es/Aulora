@@ -485,20 +485,23 @@ async fn the_way_back_from_a_restore_needs_the_key_of_then() {
         .env
         .with("AULORA_ENCRYPTION_KEY", &another)
         .with("AULORA_ENCRYPTION_KEY_VERSION", "2");
-    let undo = async |env: Env| {
+    let undo = async |env: Env, force: bool| {
         let settings = Settings {
             env,
             ..place.settings(origin)
         };
         let restore = Restore::with(&place.env, settings).await.unwrap();
-        restore.undo(false).await.unwrap()
+        restore.undo(force).await.unwrap()
     };
-    let report = undo(without.clone()).await;
-    assert!(!report.exchanged, "{report:?}");
-    assert!(
-        report.problems.iter().any(|p| p.contains("key version 1")),
-        "{report:?}"
-    );
+    // Also not by force, because no server starts without the active key.
+    for force in [false, true] {
+        let report = undo(without.clone(), force).await;
+        assert!(!report.exchanged && report.locked, "{report:?}");
+        assert!(
+            report.problems.iter().any(|p| p.contains("key version 1")),
+            "{report:?}"
+        );
+    }
     assert!(
         database::database_exists(&place.admin, &kept)
             .await
@@ -506,7 +509,7 @@ async fn the_way_back_from_a_restore_needs_the_key_of_then() {
     );
     // With what `auloractl key remove` saved, it goes.
     let saved = json!({"1": {"AULORA_ENCRYPTION_KEY": KEY}}).to_string();
-    let report = undo(without.with("AULORA_RETIRED_KEYS", &saved)).await;
+    let report = undo(without.with("AULORA_RETIRED_KEYS", &saved), false).await;
     assert!(report.exchanged, "{report:?}");
     let state = place.begin(origin).await.unwrap();
     assert_eq!(state.keys().active_version().as_deref(), Some("1"));
@@ -521,7 +524,7 @@ async fn a_backup_never_replaces_data_of_which_nobody_can_tell_whose_it_is() {
         return;
     };
     let restore = place.restore().await;
-    let foreign = async |workspace: &str| {
+    let foreign = async |workspace: Option<&str>| {
         let sha = "ab".repeat(32);
         let manifest: Manifest = serde_json::from_value(json!({
             "format": 1, "name": "20261218T030000Z", "createdAt": 0, "serverVersion": "2.0.0",
@@ -532,10 +535,14 @@ async fn a_backup_never_replaces_data_of_which_nobody_can_tell_whose_it_is() {
         restore.foreign(&manifest).await
     };
     // It has no owner yet.
-    assert_eq!(foreign("another").await, None);
+    assert_eq!(foreign(Some("another")).await, None);
+    assert_eq!(foreign(None).await, None);
     place.claim().await;
-    assert_eq!(foreign("synthetic").await, None);
-    let said = foreign("another").await.unwrap();
+    assert_eq!(foreign(Some("synthetic")).await, None);
+    // The backup is from before anybody had claimed its server.
+    let said = foreign(None).await.unwrap();
+    assert!(said.contains("had no owner yet"), "{said}");
+    let said = foreign(Some("another")).await.unwrap();
     assert!(
         said.contains("another server") && said.contains("other.example"),
         "{said}"
@@ -552,9 +559,9 @@ async fn a_backup_never_replaces_data_of_which_nobody_can_tell_whose_it_is() {
     };
     // The serving role isn't the only one that can tell.
     revoke("server").await;
-    assert_eq!(foreign("synthetic").await, None);
+    assert_eq!(foreign(Some("synthetic")).await, None);
     revoke("owner").await;
-    for workspace in ["synthetic", "another"] {
+    for workspace in [Some("synthetic"), Some("another"), None] {
         let said = foreign(workspace).await.unwrap();
         assert!(said.contains("can't be read"), "{said}");
     }
@@ -566,7 +573,7 @@ async fn a_backup_never_replaces_data_of_which_nobody_can_tell_whose_it_is() {
     exchange(&place.admin, &gone, &live, "unused")
         .await
         .unwrap();
-    assert_eq!(foreign("another").await, None);
+    assert_eq!(foreign(Some("another")).await, None);
     exchange(&place.admin, &live, &gone, "unused")
         .await
         .unwrap();
