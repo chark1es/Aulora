@@ -248,7 +248,20 @@ class Plan(unittest.TestCase):
         self.assertIsNone(release.newest([part, run("A change", "success", "pull_request")]))
         self.assertIsNone(release.newest([]))
 
+    def test_no_workflow_is_forgotten(self):
+        there = {file.name for file in (release.ROOT / ".github/workflows").glob("rust-*.yml")}
+        asked = [name for name in release.WORKFLOWS if name.startswith("rust-")]
+        self.assertEqual(sorted([*asked, *release.NOT_ASKED_FOR]), sorted(there))
+        # The iPhone's app against a real server, and an installed app that becomes the next version.
+        self.assertLessEqual({"rust-ios-server.yml", "rust-release-desktop.yml"}, {*asked})
+        text = (release.ROOT / ".github/workflows/rust-release-desktop.yml").read_text()
+        exchange = text.partition("\n  exchange:\n")[2]
+        self.assertIn("    if: ${{ !cancelled() && inputs.version == '' }}\n", exchange)
+        self.assertIn("try_exchange.py", exchange)
+
     def test_every_choice_of_a_required_workflow_is_in_its_name(self):
+        # This one leaves nothing out. It only insists on our own libwebrtc.
+        whole = [("rust-media.yml", "without-h264")]
         chosen = 0
         for name in release.WORKFLOWS:
             text = (release.ROOT / ".github/workflows" / name).read_text()
@@ -256,6 +269,8 @@ class Plan(unittest.TestCase):
             choices = re.findall(r"^      ([\w-]+):", by_hand, re.M)
             title = re.search(r"^run-name: >-\n((?:  .*\n)+)", text, re.M)
             for choice in choices:
+                if (name, choice) in whole:
+                    continue
                 chosen += 1
                 self.assertTrue(title and f"inputs.{choice}" in title[1], f"{name}: {choice}")
                 self.assertIn(f"format('{release.PART} ", title[1])
